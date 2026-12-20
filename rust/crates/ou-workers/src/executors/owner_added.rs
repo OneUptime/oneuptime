@@ -344,6 +344,78 @@ pub(crate) async fn owner_added_request(
         ..NotificationAbout::default()
     };
     let told = match spec.words {
+        OwnerAddedWords::Resource { .. }
+        | OwnerAddedWords::CloudResource
+        | OwnerAddedWords::DataAsset
+        | OwnerAddedWords::DataPipeline
+        | OwnerAddedWords::DataStore => {
+            told_for_resource_or_data(deps, spec, project_id, record_id, &dashboard).await?
+        }
+        OwnerAddedWords::AiAgent
+        | OwnerAddedWords::Probe
+        | OwnerAddedWords::StatusPage
+        | OwnerAddedWords::Slo => {
+            told_for_agent_probe_page_slo(pool, spec, project_id, record_id, &dashboard, &mut about)
+                .await?
+        }
+        OwnerAddedWords::Incident | OwnerAddedWords::Alert => {
+            told_for_incident_or_alert(pool, spec, project_id, record_id, &dashboard, &mut about)
+                .await?
+        }
+        OwnerAddedWords::IncidentEpisode
+        | OwnerAddedWords::AlertEpisode
+        | OwnerAddedWords::ScheduledMaintenance
+        | OwnerAddedWords::Monitor => {
+            told_for_episode_maintenance_monitor(
+                pool, spec, project_id, record_id, &dashboard, &mut about,
+            )
+            .await?
+        }
+    };
+    let Told {
+        subject,
+        template,
+        mut vars,
+        sms,
+        call,
+        push,
+        whatsapp,
+    } = told;
+    push.carry_data_in(&mut vars);
+    Some(SendUserNotificationRequest {
+        project_id,
+        user_id,
+        event_type: spec.event_type.to_string(),
+        channels: NotificationChannelsScope::All,
+        email_envelope: EmailEnvelope {
+            subject,
+            is_subject_literal: true,
+            template_type: Some(template.to_string()),
+            vars,
+            body: None,
+            language: load_user_language(pool, user_id).await,
+        },
+        sms_message: sms,
+        call_message: call,
+        push_title: push.title,
+        push_body: push.body,
+        push_url: push.url,
+        whatsapp,
+        telegram_html: None,
+        workspace_markdown: None,
+        about,
+    })
+}
+
+async fn told_for_resource_or_data(
+    deps: &ExecutorDeps,
+    spec: &OwnerAddedSpec,
+    project_id: Uuid,
+    record_id: Uuid,
+    dashboard: &str,
+) -> Option<Told> {
+    let pool = &deps.pool;
+    let told = match spec.words {
         OwnerAddedWords::Resource {
             noun,
             title,
@@ -514,6 +586,20 @@ pub(crate) async fn owner_added_request(
                 "data-store-owner-added".to_string(),
             )
         }
+        _ => return None,
+    };
+    Some(told)
+}
+
+async fn told_for_agent_probe_page_slo(
+    pool: &PgPool,
+    spec: &OwnerAddedSpec,
+    project_id: Uuid,
+    record_id: Uuid,
+    dashboard: &str,
+    about: &mut NotificationAbout,
+) -> Option<Told> {
+    let told = match spec.words {
         OwnerAddedWords::AiAgent => {
             let row = record_row(
                 pool,
@@ -730,6 +816,20 @@ pub(crate) async fn owner_added_request(
                 whatsapp: None,
             }
         }
+        _ => return None,
+    };
+    Some(told)
+}
+
+async fn told_for_incident_or_alert(
+    pool: &PgPool,
+    spec: &OwnerAddedSpec,
+    project_id: Uuid,
+    record_id: Uuid,
+    dashboard: &str,
+    about: &mut NotificationAbout,
+) -> Option<Told> {
+    let told = match spec.words {
         OwnerAddedWords::Incident => {
             let row = record_row(
                 pool,
@@ -915,6 +1015,20 @@ pub(crate) async fn owner_added_request(
                 )),
             }
         }
+        _ => return None,
+    };
+    Some(told)
+}
+
+async fn told_for_episode_maintenance_monitor(
+    pool: &PgPool,
+    spec: &OwnerAddedSpec,
+    project_id: Uuid,
+    record_id: Uuid,
+    dashboard: &str,
+    about: &mut NotificationAbout,
+) -> Option<Told> {
+    let told = match spec.words {
         OwnerAddedWords::IncidentEpisode | OwnerAddedWords::AlertEpisode => {
             let is_incident = spec.words == OwnerAddedWords::IncidentEpisode;
             let (state_table, state_column, severity_table, severity_column) = if is_incident {
@@ -1196,40 +1310,9 @@ pub(crate) async fn owner_added_request(
                 )),
             }
         }
+        _ => return None,
     };
-    let Told {
-        subject,
-        template,
-        mut vars,
-        sms,
-        call,
-        push,
-        whatsapp,
-    } = told;
-    push.carry_data_in(&mut vars);
-    Some(SendUserNotificationRequest {
-        project_id,
-        user_id,
-        event_type: spec.event_type.to_string(),
-        channels: NotificationChannelsScope::All,
-        email_envelope: EmailEnvelope {
-            subject,
-            is_subject_literal: true,
-            template_type: Some(template.to_string()),
-            vars,
-            body: None,
-            language: load_user_language(pool, user_id).await,
-        },
-        sms_message: sms,
-        call_message: call,
-        push_title: push.title,
-        push_body: push.body,
-        push_url: push.url,
-        whatsapp,
-        telegram_html: None,
-        workspace_markdown: None,
-        about,
-    })
+    Some(told)
 }
 
 /// `runResourceOwnerAddedJob`'s message of `row` (its name, description and project).

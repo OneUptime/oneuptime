@@ -793,118 +793,7 @@ pub fn extract_from_human_merged_edit(
     }
 
     // 3. Conventions, imports and guards a person put in, read from the diffs.
-    let mut fired: HashSet<&'static str> = HashSet::new();
-    let mut import_swaps: Vec<(String, String, String)> = Vec::new();
-    let mut tenant_guard_files: Vec<String> = Vec::new();
-    let mut error_guard_files: Vec<String> = Vec::new();
-    for file in files.iter().filter(|file| {
-        !matches!(file.status.to_lowercase().as_str(), "removed" | "deleted")
-            && file.patch.as_deref().is_some_and(|patch| !patch.is_empty())
-    }) {
-        let (added_lines, removed_lines) =
-            split_patch_lines(file.patch.as_deref().unwrap_or_default());
-        let added = added_lines.join("\n");
-        let removed = removed_lines.join("\n");
-        let scope = directory_of(&file.path).unwrap_or_else(|| file.path.clone());
-        for rule in CONVENTION_SWAPS.iter() {
-            if fired.contains(rule.id)
-                || !matches(&rule.removed, &removed)
-                || !matches(&rule.added, &added)
-            {
-                continue;
-            }
-            fired.insert(rule.id);
-            let summary =
-                sanitize_untrusted_text(&(rule.summary)(&scope), MAX_LESSON_SUMMARY_LENGTH);
-            let guidance =
-                sanitize_untrusted_text(&(rule.guidance)(&scope), MAX_LESSON_GUIDANCE_LENGTH);
-            if !summary.is_empty() && !guidance.is_empty() {
-                candidates.push(candidate(
-                    LessonSource::HumanMergedEdit,
-                    rule.category,
-                    summary,
-                    guidance,
-                    patterns([&scope, &file.path]),
-                    rule.confidence,
-                    &meta,
-                ));
-            }
-        }
-        if let Some((old_module, new_module)) = detect_import_swap(&removed_lines, &added_lines) {
-            import_swaps.push((old_module, new_module, file.path.clone()));
-        }
-        if !is_test_file_path(&file.path) && added_guard(&TENANT_GUARDS, &added, &removed) {
-            tenant_guard_files.push(file.path.clone());
-        }
-        if !is_test_file_path(&file.path) && added_guard(&ERROR_GUARDS, &added, &removed) {
-            error_guard_files.push(file.path.clone());
-        }
-    }
-    for (old_module, new_module, file_path) in import_swaps.iter().take(2) {
-        let scope = directory_of(file_path).unwrap_or_else(|| file_path.clone());
-        let summary = sanitize_untrusted_text(
-            &format!("Prefer importing from \"{new_module}\" over \"{old_module}\" in {scope}"),
-            MAX_LESSON_SUMMARY_LENGTH,
-        );
-        let guidance = sanitize_untrusted_text(
-            &format!("Before merging, a developer replaced import \"{old_module}\" with \"{new_module}\" in {scope}. Follow this module preference for changes in this area."),
-            MAX_LESSON_GUIDANCE_LENGTH,
-        );
-        if !summary.is_empty() && !guidance.is_empty() {
-            candidates.push(candidate(
-                LessonSource::HumanMergedEdit,
-                LessonCategory::CodingConvention,
-                summary,
-                guidance,
-                patterns([&scope, file_path]),
-                0.74,
-                &meta,
-            ));
-        }
-    }
-    for (guard_files, category, summary_of, guidance_of, confidence) in [
-        (
-            &tenant_guard_files,
-            LessonCategory::DomainInvariant,
-            (|scope: &str| format!("Enforce tenant/permission scoping guards in {scope}"))
-                as fn(&str) -> String,
-            (|scope: &str| {
-                format!("Before merging, a developer added explicit tenant/permission scoping checks in {scope}. Always preserve projectId, permission, and privacy boundaries when modifying code in this area.")
-            }) as fn(&str) -> String,
-            0.78,
-        ),
-        (
-            &error_guard_files,
-            LessonCategory::ErrorHandling,
-            (|scope: &str| format!("Add defensive null/error handling guards in {scope}"))
-                as fn(&str) -> String,
-            (|scope: &str| {
-                format!("Before merging, a developer added explicit error handling or input/null validation guards in {scope}. Guard boundary inputs and failure paths defensively in this area.")
-            }) as fn(&str) -> String,
-            0.7,
-        ),
-    ] {
-        let Some(first_file) = guard_files.first() else {
-            continue;
-        };
-        let scopes = directory_scopes(guard_files.iter().map(String::as_str));
-        let primary_scope = scopes.first().unwrap_or(first_file);
-        let summary =
-            sanitize_untrusted_text(&summary_of(primary_scope), MAX_LESSON_SUMMARY_LENGTH);
-        let guidance =
-            sanitize_untrusted_text(&guidance_of(primary_scope), MAX_LESSON_GUIDANCE_LENGTH);
-        if !summary.is_empty() && !guidance.is_empty() {
-            candidates.push(candidate(
-                LessonSource::HumanMergedEdit,
-                category,
-                summary,
-                guidance,
-                patterns(scopes.iter().chain(guard_files.iter().take(3))),
-                confidence,
-                &meta,
-            ));
-        }
-    }
+    extract_diff_convention_and_guard_lessons(&files, &meta, &mut candidates);
 
     // 4. What the people's commits say they changed, when it says something.
     let edited_scopes = directory_scopes(files.iter().map(|file| file.path.as_str()));
@@ -985,6 +874,125 @@ pub fn extract_from_human_merged_edit(
         }
     }
     deduplicate_and_cap(candidates)
+}
+
+fn extract_diff_convention_and_guard_lessons(
+    files: &[&ChangedFile],
+    meta: &(Option<i64>, Option<String>),
+    candidates: &mut Vec<LessonCandidate>,
+) {
+    let mut fired: HashSet<&'static str> = HashSet::new();
+    let mut import_swaps: Vec<(String, String, String)> = Vec::new();
+    let mut tenant_guard_files: Vec<String> = Vec::new();
+    let mut error_guard_files: Vec<String> = Vec::new();
+    for file in files.iter().filter(|file| {
+        !matches!(file.status.to_lowercase().as_str(), "removed" | "deleted")
+            && file.patch.as_deref().is_some_and(|patch| !patch.is_empty())
+    }) {
+        let (added_lines, removed_lines) =
+            split_patch_lines(file.patch.as_deref().unwrap_or_default());
+        let added = added_lines.join("\n");
+        let removed = removed_lines.join("\n");
+        let scope = directory_of(&file.path).unwrap_or_else(|| file.path.clone());
+        for rule in CONVENTION_SWAPS.iter() {
+            if fired.contains(rule.id)
+                || !matches(&rule.removed, &removed)
+                || !matches(&rule.added, &added)
+            {
+                continue;
+            }
+            fired.insert(rule.id);
+            let summary =
+                sanitize_untrusted_text(&(rule.summary)(&scope), MAX_LESSON_SUMMARY_LENGTH);
+            let guidance =
+                sanitize_untrusted_text(&(rule.guidance)(&scope), MAX_LESSON_GUIDANCE_LENGTH);
+            if !summary.is_empty() && !guidance.is_empty() {
+                candidates.push(candidate(
+                    LessonSource::HumanMergedEdit,
+                    rule.category,
+                    summary,
+                    guidance,
+                    patterns([&scope, &file.path]),
+                    rule.confidence,
+                    meta,
+                ));
+            }
+        }
+        if let Some((old_module, new_module)) = detect_import_swap(&removed_lines, &added_lines) {
+            import_swaps.push((old_module, new_module, file.path.clone()));
+        }
+        if !is_test_file_path(&file.path) && added_guard(&TENANT_GUARDS, &added, &removed) {
+            tenant_guard_files.push(file.path.clone());
+        }
+        if !is_test_file_path(&file.path) && added_guard(&ERROR_GUARDS, &added, &removed) {
+            error_guard_files.push(file.path.clone());
+        }
+    }
+    for (old_module, new_module, file_path) in import_swaps.iter().take(2) {
+        let scope = directory_of(file_path).unwrap_or_else(|| file_path.clone());
+        let summary = sanitize_untrusted_text(
+            &format!("Prefer importing from \"{new_module}\" over \"{old_module}\" in {scope}"),
+            MAX_LESSON_SUMMARY_LENGTH,
+        );
+        let guidance = sanitize_untrusted_text(
+            &format!("Before merging, a developer replaced import \"{old_module}\" with \"{new_module}\" in {scope}. Follow this module preference for changes in this area."),
+            MAX_LESSON_GUIDANCE_LENGTH,
+        );
+        if !summary.is_empty() && !guidance.is_empty() {
+            candidates.push(candidate(
+                LessonSource::HumanMergedEdit,
+                LessonCategory::CodingConvention,
+                summary,
+                guidance,
+                patterns([&scope, file_path]),
+                0.74,
+                meta,
+            ));
+        }
+    }
+    for (guard_files, category, summary_of, guidance_of, confidence) in [
+        (
+            &tenant_guard_files,
+            LessonCategory::DomainInvariant,
+            (|scope: &str| format!("Enforce tenant/permission scoping guards in {scope}"))
+                as fn(&str) -> String,
+            (|scope: &str| {
+                format!("Before merging, a developer added explicit tenant/permission scoping checks in {scope}. Always preserve projectId, permission, and privacy boundaries when modifying code in this area.")
+            }) as fn(&str) -> String,
+            0.78,
+        ),
+        (
+            &error_guard_files,
+            LessonCategory::ErrorHandling,
+            (|scope: &str| format!("Add defensive null/error handling guards in {scope}"))
+                as fn(&str) -> String,
+            (|scope: &str| {
+                format!("Before merging, a developer added explicit error handling or input/null validation guards in {scope}. Guard boundary inputs and failure paths defensively in this area.")
+            }) as fn(&str) -> String,
+            0.7,
+        ),
+    ] {
+        let Some(first_file) = guard_files.first() else {
+            continue;
+        };
+        let scopes = directory_scopes(guard_files.iter().map(String::as_str));
+        let primary_scope = scopes.first().unwrap_or(first_file);
+        let summary =
+            sanitize_untrusted_text(&summary_of(primary_scope), MAX_LESSON_SUMMARY_LENGTH);
+        let guidance =
+            sanitize_untrusted_text(&guidance_of(primary_scope), MAX_LESSON_GUIDANCE_LENGTH);
+        if !summary.is_empty() && !guidance.is_empty() {
+            candidates.push(candidate(
+                LessonSource::HumanMergedEdit,
+                category,
+                summary,
+                guidance,
+                patterns(scopes.iter().chain(guard_files.iter().take(3))),
+                confidence,
+                meta,
+            ));
+        }
+    }
 }
 
 /// The lessons of people's review comments on a pull request of OneUptime AI's

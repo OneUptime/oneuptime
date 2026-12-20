@@ -960,78 +960,45 @@ pub struct CostWindows {
     pub baseline_7d_start: DateTime<Utc>,
 }
 
-/// `buildCandidate`: the insight a slice whose cost regressed becomes.
-pub fn cost_regression_candidate(
+struct CostRegressionLabels<'a> {
+    service_id: &'a str,
+    safe_service_name: Option<&'a str>,
+    service_label: &'a str,
+    safe_model: Option<&'a str>,
+    safe_operation: Option<&'a str>,
+    safe_provider: Option<&'a str>,
+    driver_label: &'a str,
+    baseline_window_label: &'a str,
+    baseline_kind: &'static str,
+    baseline_start: DateTime<Utc>,
+}
+
+fn cost_regression_detail_markdown(
     finding: &CostRegressionFinding,
-    service_name: Option<&str>,
-    windows: CostWindows,
-) -> InsightCandidate {
+    labels: &CostRegressionLabels<'_>,
+) -> String {
     let row = &finding.row;
     let decision = &finding.decision;
     let deploy = finding.deploy.as_ref();
-    let service_id = js::trim(&row.service_id).to_string();
-    let safe_service_name = service_name.and_then(label_or_none);
-    let safe_model = label_or_none(&row.model);
-    let safe_operation = label_or_none(&row.operation_name);
-    let safe_provider = label_or_none(&row.provider);
-    let service_label = safe_service_name
-        .clone()
-        .unwrap_or_else(|| service_id.clone());
-    let subject: Vec<&str> = [safe_model.as_deref(), safe_operation.as_deref()]
-        .into_iter()
-        .flatten()
-        .collect();
-    let subject_label = if subject.is_empty() {
-        "LLM calls".to_string()
-    } else {
-        subject.join(" ")
-    };
-    let baseline_kind = if deploy.is_some() {
-        "post_deploy"
-    } else if decision.used_7d {
-        "prior_7d"
-    } else {
-        "prior_24h"
-    };
-    let baseline_start = if decision.used_7d {
-        windows.baseline_7d_start
-    } else {
-        windows.baseline_24h_start
-    };
-    let baseline_window_label = if decision.used_7d {
-        format!("prior {LLM_COST_BASELINE_7D_WINDOW_DAYS}d")
-    } else {
-        format!("prior {LLM_COST_BASELINE_24H_WINDOW_HOURS}h")
-    };
-    let driver_label = decision
-        .regression_driver
-        .map_or("tokens per call", CostDriver::label);
-    let deploy_suffix = match deploy {
-        Some(CostDeployContext {
-            version: Some(version),
-            ..
-        }) => format!(" after deploy {version}"),
-        Some(_) => " after a deploy".to_string(),
-        None => String::new(),
-    };
-
     let mut lines = vec![
         "**AI cost / token regression detected**".to_string(),
         String::new(),
-        format!("- Service: {service_label}"),
+        format!("- Service: {}", labels.service_label),
     ];
-    if let Some(model) = &safe_model {
+    if let Some(model) = labels.safe_model {
         lines.push(format!("- Model: `{model}`"));
     }
-    if let Some(operation) = &safe_operation {
+    if let Some(operation) = labels.safe_operation {
         lines.push(format!("- Operation: `{operation}`"));
     }
-    if let Some(provider) = &safe_provider {
+    if let Some(provider) = labels.safe_provider {
         lines.push(format!("- Provider: `{provider}`"));
     }
     lines.push(format!(
-        "- Regression driver: {driver_label} ({}x vs {baseline_window_label} baseline)",
-        to_fixed(decision.driver_multiplier, 1)
+        "- Regression driver: {} ({}x vs {} baseline)",
+        labels.driver_label,
+        to_fixed(decision.driver_multiplier, 1),
+        labels.baseline_window_label
     ));
     lines.push(format!(
         "- Avg cost per call: {} vs {} ({}x) across {} recent calls ({} baseline)",
@@ -1100,17 +1067,26 @@ pub fn cost_regression_candidate(
             deploy.change_time
         ));
     }
+    lines.join("\n")
+}
 
+fn cost_regression_evidence_map(
+    finding: &CostRegressionFinding,
+    labels: &CostRegressionLabels<'_>,
+    windows: CostWindows,
+) -> Map<String, Value> {
+    let row = &finding.row;
+    let decision = &finding.decision;
     let number = ou_telemetry::inventory::js::js_number_value;
     let mut evidence = Map::new();
-    if !service_id.is_empty() {
-        evidence.insert("serviceId".to_string(), json!(service_id));
+    if !labels.service_id.is_empty() {
+        evidence.insert("serviceId".to_string(), json!(labels.service_id));
     }
     for (key, value) in [
-        ("serviceName", &safe_service_name),
-        ("model", &safe_model),
-        ("operationName", &safe_operation),
-        ("provider", &safe_provider),
+        ("serviceName", labels.safe_service_name),
+        ("model", labels.safe_model),
+        ("operationName", labels.safe_operation),
+        ("provider", labels.safe_provider),
     ] {
         if let Some(value) = value {
             evidence.insert(key.to_string(), json!(value));
@@ -1122,13 +1098,16 @@ pub fn cost_regression_candidate(
             .regression_driver
             .map_or("cost_per_call", CostDriver::as_str)),
     );
-    evidence.insert("baselineKind".to_string(), json!(baseline_kind));
+    evidence.insert("baselineKind".to_string(), json!(labels.baseline_kind));
     evidence.insert(
         "windowStartTime".to_string(),
         json!(iso(windows.window_start)),
     );
     evidence.insert("windowEndTime".to_string(), json!(iso(windows.window_end)));
-    evidence.insert("baselineStartTime".to_string(), json!(iso(baseline_start)));
+    evidence.insert(
+        "baselineStartTime".to_string(),
+        json!(iso(labels.baseline_start)),
+    );
     evidence.insert(
         "baselineEndTime".to_string(),
         json!(iso(windows.window_start)),
@@ -1241,7 +1220,7 @@ pub fn cost_regression_candidate(
     if let Some(percent) = decision.cost_increase_percent {
         evidence.insert("costIncreasePercent".to_string(), number(percent));
     }
-    if let Some(deploy) = deploy {
+    if let Some(deploy) = finding.deploy.as_ref() {
         evidence.insert("deployChangeId".to_string(), json!(deploy.change_id));
         if let Some(version) = &deploy.version {
             evidence.insert("deployVersion".to_string(), json!(version));
@@ -1251,6 +1230,78 @@ pub fn cost_regression_candidate(
         }
         evidence.insert("deployTime".to_string(), json!(deploy.change_time));
     }
+    evidence
+}
+
+/// `buildCandidate`: the insight a slice whose cost regressed becomes.
+pub fn cost_regression_candidate(
+    finding: &CostRegressionFinding,
+    service_name: Option<&str>,
+    windows: CostWindows,
+) -> InsightCandidate {
+    let row = &finding.row;
+    let decision = &finding.decision;
+    let deploy = finding.deploy.as_ref();
+    let service_id = js::trim(&row.service_id).to_string();
+    let safe_service_name = service_name.and_then(label_or_none);
+    let safe_model = label_or_none(&row.model);
+    let safe_operation = label_or_none(&row.operation_name);
+    let safe_provider = label_or_none(&row.provider);
+    let service_label = safe_service_name
+        .clone()
+        .unwrap_or_else(|| service_id.clone());
+    let subject: Vec<&str> = [safe_model.as_deref(), safe_operation.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let subject_label = if subject.is_empty() {
+        "LLM calls".to_string()
+    } else {
+        subject.join(" ")
+    };
+    let baseline_kind = if deploy.is_some() {
+        "post_deploy"
+    } else if decision.used_7d {
+        "prior_7d"
+    } else {
+        "prior_24h"
+    };
+    let baseline_start = if decision.used_7d {
+        windows.baseline_7d_start
+    } else {
+        windows.baseline_24h_start
+    };
+    let baseline_window_label = if decision.used_7d {
+        format!("prior {LLM_COST_BASELINE_7D_WINDOW_DAYS}d")
+    } else {
+        format!("prior {LLM_COST_BASELINE_24H_WINDOW_HOURS}h")
+    };
+    let driver_label = decision
+        .regression_driver
+        .map_or("tokens per call", CostDriver::label);
+    let deploy_suffix = match deploy {
+        Some(CostDeployContext {
+            version: Some(version),
+            ..
+        }) => format!(" after deploy {version}"),
+        Some(_) => " after a deploy".to_string(),
+        None => String::new(),
+    };
+
+    let labels = CostRegressionLabels {
+        service_id: &service_id,
+        safe_service_name: safe_service_name.as_deref(),
+        service_label: &service_label,
+        safe_model: safe_model.as_deref(),
+        safe_operation: safe_operation.as_deref(),
+        safe_provider: safe_provider.as_deref(),
+        driver_label,
+        baseline_window_label: &baseline_window_label,
+        baseline_kind,
+        baseline_start,
+    };
+    let detail_markdown = cost_regression_detail_markdown(finding, &labels);
+    let evidence = cost_regression_evidence_map(finding, &labels, windows);
 
     InsightCandidate {
         insight_type: LLM_COST_REGRESSION,
@@ -1263,7 +1314,7 @@ pub fn cost_regression_candidate(
             "AI {driver_label} jumped {}x on {subject_label} in {service_label}{deploy_suffix}",
             to_fixed(decision.driver_multiplier, 1)
         ),
-        detail_markdown: lines.join("\n"),
+        detail_markdown,
         severity: decision.severity,
         evidence: json!({ "llmCostRegression": Value::Object(evidence) }),
         service_name: safe_service_name,

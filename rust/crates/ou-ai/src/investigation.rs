@@ -21,7 +21,7 @@ use crate::external_mcp::toolkit::{
     ExternalMcpAccess, McpPurpose, McpRunToolkit, McpServerAllowance, CALL_MCP_TOOL, LIST_MCP_TOOLS,
 };
 use crate::governance::{
-    AIRunLane, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
+    AIAgentRunLimits, AIRunLane, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
     AI_INSIGHT_TRIAGE_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
 use crate::insight_triage::{insight_summary, keep_triage};
@@ -31,7 +31,7 @@ use crate::investigation_engine::{
     EngineTools, ReportReader, RunActivity, COMMAND_ACCESS_ADDENDUM, INVESTIGATION_PERSONA,
     INVESTIGATION_QUESTION,
 };
-use crate::investigation_impact::take_impact_numbers;
+use crate::investigation_impact::{take_impact_numbers, ImpactNumbers};
 use crate::investigation_recording::{
     is_run_recorded, save_for_run as save_investigation_recording,
     InvestigationRecordedToolDefinition, InvestigationRecorder, InvestigationRecordingInputs,
@@ -836,55 +836,133 @@ pub async fn run_agentic_investigation(
         return Err(ATTEMPT_SUPERSEDED.to_string());
     }
 
-    // What the run saw, kept for a replay once this attempt has won the Running -> Completed
-    // transition (`AIInvestigationEngine.saveRecording`, #14717). Best-effort: a recording that
-    // cannot be saved never fails the investigation.
     if let Some(recorder) = recorder {
-        // Mark `readForItsReaders: true` only when no team, custom role, or API key narrows
-        // reads by owner or label — in that case, leaving out other private incidents/alerts
-        // (`shared_report_of`) and company AI tool chats guarantees every tool result holds
-        // only what every reader of the subject may read. Fail closed otherwise.
-        let read_for_its_readers = FixAudience::read(pool, project_id, &[])
-            .await
-            .is_ok_and(|audience| audience.narrows_nobody())
-            .then_some(true);
-        let provider_name = services
-            .llm
-            .last_provider_name()
-            .map(|name| name.trim().to_string())
-            .filter(|name| !name.is_empty());
-        let model_name = {
-            let trimmed = result.model_name.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
-        };
-        let inputs = InvestigationRecordingInputs {
+        save_completed_investigation_recording(
+            services,
+            project_id,
+            run_id,
+            recorder,
             context_text,
-            additional_instructions: briefing.additional_instructions,
-            persona_override: None,
-            question_override: None,
-            ai_context: ai_context.as_ref().map(AiContextActivity::to_json),
-            prompt_time: prompt_time.to_rfc3339_opts(SecondsFormat::Millis, true),
-            run_limits: InvestigationRecordingRunLimits::from(&run_limits),
-            max_output_tokens: step.max_tokens,
-            excluded_tool_names: vec![
-                "get_ai_investigation".to_string(),
-                "start_investigation".to_string(),
-            ],
-            extra_tools: briefing.extra_tools,
-            provider_name,
-            model_name,
-            read_for_its_readers,
-        };
-        let recording = recorder.lock().get_recording(inputs);
-        if let Err(error) = save_investigation_recording(pool, project_id, run_id, &recording).await
-        {
-            tracing::error!(
-                %run_id,
-                "AI: failed to keep what run {run_id} saw for a replay: {error}"
-            );
-        }
+            briefing.additional_instructions,
+            briefing.extra_tools,
+            ai_context.as_ref(),
+            prompt_time,
+            &run_limits,
+            step.max_tokens,
+            &result.model_name,
+        )
+        .await;
     }
 
+    let (summary, ruled_out_causes) = finalize_and_post_investigation_report(
+        services,
+        &activity,
+        project_id,
+        run_id,
+        subject_kind,
+        subject_id,
+        run.llm_provider_id,
+        fix_subject,
+        completed_at,
+        &report,
+        impact.as_ref(),
+        &citations,
+        &result,
+    )
+    .await;
+
+    // The record waited for its investigation: the rules that fix it are asked now.
+    let settled = hand_off_settled_investigation(pool, run_id)
+        .await
+        .is_some_and(|outcome| outcome.settled_waiting_decision);
+    Ok(executed(
+        run_id,
+        report,
+        summary,
+        citations,
+        ruled_out_causes,
+        &result,
+        settled,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn save_completed_investigation_recording(
+    services: &InvestigationServices,
+    project_id: Uuid,
+    run_id: Uuid,
+    recorder: Arc<Mutex<InvestigationRecorder>>,
+    context_text: String,
+    additional_instructions: Option<String>,
+    extra_tools: Vec<InvestigationRecordedToolDefinition>,
+    ai_context: Option<&AiContextActivity>,
+    prompt_time: DateTime<Utc>,
+    run_limits: &AIAgentRunLimits,
+    max_output_tokens: u32,
+    raw_model_name: &str,
+) {
+    let pool = &services.pool;
+    // Mark `readForItsReaders: true` only when no team, custom role, or API key narrows
+    // reads by owner or label — in that case, leaving out other private incidents/alerts
+    // (`shared_report_of`) and company AI tool chats guarantees every tool result holds
+    // only what every reader of the subject may read. Fail closed otherwise.
+    let read_for_its_readers = FixAudience::read(pool, project_id, &[])
+        .await
+        .is_ok_and(|audience| audience.narrows_nobody())
+        .then_some(true);
+    let provider_name = services
+        .llm
+        .last_provider_name()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty());
+    let model_name = {
+        let trimmed = raw_model_name.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    };
+    let inputs = InvestigationRecordingInputs {
+        context_text,
+        additional_instructions,
+        persona_override: None,
+        question_override: None,
+        ai_context: ai_context.map(AiContextActivity::to_json),
+        prompt_time: prompt_time.to_rfc3339_opts(SecondsFormat::Millis, true),
+        run_limits: InvestigationRecordingRunLimits::from(run_limits),
+        max_output_tokens,
+        excluded_tool_names: vec![
+            "get_ai_investigation".to_string(),
+            "start_investigation".to_string(),
+        ],
+        extra_tools,
+        provider_name,
+        model_name,
+        read_for_its_readers,
+    };
+    let recording = recorder.lock().get_recording(inputs);
+    if let Err(error) = save_investigation_recording(pool, project_id, run_id, &recording).await {
+        tracing::error!(
+            %run_id,
+            "AI: failed to keep what run {run_id} saw for a replay: {error}"
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finalize_and_post_investigation_report(
+    services: &InvestigationServices,
+    activity: &Arc<RunActivity>,
+    project_id: Uuid,
+    run_id: Uuid,
+    subject_kind: &'static str,
+    subject_id: Uuid,
+    llm_provider_id: Option<Uuid>,
+    fix_subject: Option<FixSubject>,
+    completed_at: DateTime<Utc>,
+    report: &str,
+    impact: Option<&ImpactNumbers>,
+    citations: &[ReportCitation],
+    result: &AgenticStepRunResult,
+) -> (Option<String>, Vec<String>) {
+    let pool = &services.pool;
     // A run a limit stopped says so in its activity, as a warning: which limit, and where to
     // change it, whatever it went on to write (Node's `ProgressLog` of `stopNoteText`).
     if let Some(stop_note_text) = result.stop_note_text.as_deref() {
@@ -903,18 +981,18 @@ pub async fn run_agentic_investigation(
         run_id,
         incident_id: (subject_kind == "incident").then_some(subject_id),
         alert_id: (subject_kind == "alert").then_some(subject_id),
-        llm_provider_id: run.llm_provider_id,
+        llm_provider_id,
     });
     let (tldr, confidence) = match &reader {
         Some(reader) => {
             let (tldr, confidence) =
-                tokio::join!(reader.tldr(&report), reader.confidence(&report, &citations));
+                tokio::join!(reader.tldr(report), reader.confidence(report, citations));
             (tldr, Some(confidence))
         }
         None => (None, None),
     };
     // What the card shows above the report, stored before the report is posted.
-    let summary = tldr.or_else(|| InvestigationTldr::summarize(&report).map(|tldr| tldr.summary));
+    let summary = tldr.or_else(|| InvestigationTldr::summarize(report).map(|tldr| tldr.summary));
     if let Some(summary) = &summary {
         let stored = sqlx::query(
             r#"UPDATE "AIRun" SET "analysisTldr" = $2, "updatedAt" = now() WHERE "_id" = $1"#,
@@ -927,7 +1005,7 @@ pub async fn run_agentic_investigation(
             tracing::error!(%run_id, "AI: failed to store the TL;DR: {error}");
         }
     }
-    if let Some(impact) = &impact {
+    if let Some(impact) = impact {
         activity
             .emit(ActivityEvent {
                 event_type: "InvestigationImpact",
@@ -943,9 +1021,9 @@ pub async fn run_agentic_investigation(
     // The report as it is posted, kept and shown: the heading, the analysis, the note of a
     // limit that stopped the run, the evidence it checked (Node's `buildBrandedMarkdown`).
     let posted = build_branded_report(
-        &report,
+        report,
         result.stop_note.as_deref(),
-        &citations,
+        citations,
         result.tool_call_count,
         Some(result.model_name.as_str()),
     );
@@ -955,7 +1033,7 @@ pub async fn run_agentic_investigation(
         _ => None,
     };
     if subject_kind == "insight" {
-        if let Err(error) = keep_triage(pool, subject_id, &report).await {
+        if let Err(error) = keep_triage(pool, subject_id, report).await {
             tracing::error!(%run_id, "AI insights: could not keep a triage on its insight: {error}");
         }
     }
@@ -1025,7 +1103,7 @@ pub async fn run_agentic_investigation(
             }
         }
     }
-    let ruled_out_causes = extract_ruled_out_causes(&report, 5);
+    let ruled_out_causes = extract_ruled_out_causes(report, 5);
     activity
         .emit(ActivityEvent {
             event_type: "RunCompleted",
@@ -1039,20 +1117,7 @@ pub async fn run_agentic_investigation(
             ..ActivityEvent::default()
         })
         .await;
-
-    // The record waited for its investigation: the rules that fix it are asked now.
-    let settled = hand_off_settled_investigation(pool, run_id)
-        .await
-        .is_some_and(|outcome| outcome.settled_waiting_decision);
-    Ok(executed(
-        run_id,
-        report,
-        summary,
-        citations,
-        ruled_out_causes,
-        &result,
-        settled,
-    ))
+    (summary, ruled_out_causes)
 }
 
 /// What the run came to, for its caller.

@@ -437,6 +437,155 @@ fn put(watch: &mut Map<String, Value>, key: &str, value: Option<Value>) {
     }
 }
 
+fn infer_watch_check_type(input: &PlanInput, has_monitors: bool) -> Option<&'static str> {
+    let inferred = if input.exception_id.is_some() || input.exception_fingerprint.is_some() {
+        Some("Exception")
+    } else if input.profile_function.is_some() {
+        Some("Profile")
+    } else if input.incident_id.is_some() || input.alert_id.is_some() {
+        Some("Recurrence")
+    } else if input.metric_kind.is_some()
+        || input.metric_name.is_some()
+        || input.name_pattern.is_some()
+        || input.attribute_key.is_some()
+    {
+        Some("MetricHealth")
+    } else if input.log_kind.is_some()
+        || input.log_pattern.is_some()
+        || input.log_search_text.is_some()
+    {
+        Some("LogPattern")
+    } else if input.span_name.is_some() {
+        Some("Performance")
+    } else if input
+        .telemetry_signals
+        .as_ref()
+        .is_some_and(|s| !s.is_empty())
+        || input
+            .telemetry_candidates
+            .as_ref()
+            .is_some_and(|c| !c.is_empty())
+    {
+        Some("Telemetry")
+    } else {
+        // The check its insight's fixes are watched with - when a registration can name
+        // it: Node took any, and a frontend UX or LLM insight's failed the request.
+        input
+            .insight_type
+            .as_deref()
+            .and_then(FixProductionCheck::for_insight_type)
+            .and_then(|check| CHECK_TYPES.iter().copied().find(|t| *t == check.as_str()))
+    };
+    inferred.or_else(|| (input.service_id.is_some() || has_monitors).then_some("DeployGuardrail"))
+}
+
+fn apply_log_pattern_plan(
+    input: &PlanInput,
+    watch: &mut Map<String, Value>,
+) -> Result<(FixProductionCheck, &'static str), DbError> {
+    let log_kind = infer_log_kind(input);
+    if input.insight_id.is_none() {
+        if matches!(
+            log_kind,
+            "NoisyPattern" | "NoTraceContext" | "SilentFailures"
+        ) && input.service_id.is_none()
+        {
+            return Err(bad(format!(
+                "LogPattern check '{log_kind}' requires serviceId."
+            )));
+        }
+        if matches!(log_kind, "ErrorPattern" | "NoisyPattern")
+            && input.log_pattern.is_none()
+            && input.log_search_text.is_none()
+        {
+            return Err(bad(format!(
+                "LogPattern check '{log_kind}' requires logPattern or logSearchText."
+            )));
+        }
+        if log_kind == "SilentFailures" && input.span_name.is_none() {
+            return Err(bad(
+                "LogPattern check 'SilentFailures' requires spanName (operation name).",
+            ));
+        }
+    }
+    watch.insert("targetLogKind".to_string(), json!(log_kind));
+    put(
+        watch,
+        "targetLogPattern",
+        input.log_pattern.clone().map(Value::from),
+    );
+    put(
+        watch,
+        "targetLogSearchText",
+        input.log_search_text.clone().map(Value::from),
+    );
+    put(
+        watch,
+        "targetSpanName",
+        input.span_name.clone().map(Value::from),
+    );
+    Ok((FixProductionCheck::LogPattern, "TargetCheck"))
+}
+
+fn apply_metric_health_plan(
+    input: &PlanInput,
+    watch: &mut Map<String, Value>,
+) -> Result<(FixProductionCheck, &'static str), DbError> {
+    let metric_kind = infer_metric_kind(input);
+    if input.insight_id.is_none() {
+        let Some(kind) = metric_kind else {
+            return Err(bad("MetricHealth verification requires metricKind, metricName, namePattern, or serviceId."));
+        };
+        if kind != "MetricDrift" && input.service_id.is_none() {
+            return Err(bad(format!(
+                "MetricHealth check '{kind}' requires serviceId."
+            )));
+        }
+        if kind == "HighCardinalityAttribute"
+            && (input.metric_name.is_none() || input.attribute_key.is_none())
+        {
+            return Err(bad("MetricHealth check 'HighCardinalityAttribute' requires metricName and attributeKey."));
+        }
+        if kind == "HighCardinalityName" && input.name_pattern.is_none() {
+            return Err(bad(
+                "MetricHealth check 'HighCardinalityName' requires namePattern.",
+            ));
+        }
+        if matches!(kind, "HistogramBuckets" | "MetricDrift") && input.metric_name.is_none() {
+            return Err(bad(format!(
+                "MetricHealth check '{kind}' requires metricName."
+            )));
+        }
+    }
+    put(watch, "targetMetricKind", metric_kind.map(Value::from));
+    put(
+        watch,
+        "targetMetricName",
+        input.metric_name.clone().map(Value::from),
+    );
+    put(
+        watch,
+        "targetMetricAttributeKey",
+        input.attribute_key.clone().map(Value::from),
+    );
+    put(
+        watch,
+        "targetMetricNamePattern",
+        input.name_pattern.clone().map(Value::from),
+    );
+    put(
+        watch,
+        "targetMetricBucketProblem",
+        input.bucket_problem.clone().map(Value::from),
+    );
+    put(
+        watch,
+        "targetMetricTargetValue",
+        input.target_value.clone().map(Value::Number),
+    );
+    Ok((FixProductionCheck::MetricHealth, "TargetCheck"))
+}
+
 /// `resolveExternalWatchPlan`: what a registration is watched for, and how - each check held
 /// to what it needs, so a watch that could never be decided is refused when it is registered.
 fn resolve_external_watch_plan(
@@ -447,48 +596,9 @@ fn resolve_external_watch_plan(
         .monitor_ids
         .as_ref()
         .is_some_and(|ids| !ids.is_empty());
-    let chosen = input.check_type.or_else(|| {
-        let inferred = if input.exception_id.is_some() || input.exception_fingerprint.is_some() {
-            Some("Exception")
-        } else if input.profile_function.is_some() {
-            Some("Profile")
-        } else if input.incident_id.is_some() || input.alert_id.is_some() {
-            Some("Recurrence")
-        } else if input.metric_kind.is_some()
-            || input.metric_name.is_some()
-            || input.name_pattern.is_some()
-            || input.attribute_key.is_some()
-        {
-            Some("MetricHealth")
-        } else if input.log_kind.is_some()
-            || input.log_pattern.is_some()
-            || input.log_search_text.is_some()
-        {
-            Some("LogPattern")
-        } else if input.span_name.is_some() {
-            Some("Performance")
-        } else if input
-            .telemetry_signals
-            .as_ref()
-            .is_some_and(|s| !s.is_empty())
-            || input
-                .telemetry_candidates
-                .as_ref()
-                .is_some_and(|c| !c.is_empty())
-        {
-            Some("Telemetry")
-        } else {
-            // The check its insight's fixes are watched with - when a registration can name
-            // it: Node took any, and a frontend UX or LLM insight's failed the request.
-            input
-                .insight_type
-                .as_deref()
-                .and_then(FixProductionCheck::for_insight_type)
-                .and_then(|check| CHECK_TYPES.iter().copied().find(|t| *t == check.as_str()))
-        };
-        inferred
-            .or_else(|| (input.service_id.is_some() || has_monitors).then_some("DeployGuardrail"))
-    });
+    let chosen = input
+        .check_type
+        .or_else(|| infer_watch_check_type(input, has_monitors));
     let Some(chosen) = chosen else {
         return Err(bad(NOTHING_TO_VERIFY_MESSAGE));
     };
@@ -621,106 +731,8 @@ fn resolve_external_watch_plan(
             );
             (FixProductionCheck::Profile, "TargetCheck")
         }
-        "LogPattern" => {
-            let log_kind = infer_log_kind(input);
-            if input.insight_id.is_none() {
-                if matches!(
-                    log_kind,
-                    "NoisyPattern" | "NoTraceContext" | "SilentFailures"
-                ) && input.service_id.is_none()
-                {
-                    return Err(bad(format!(
-                        "LogPattern check '{log_kind}' requires serviceId."
-                    )));
-                }
-                if matches!(log_kind, "ErrorPattern" | "NoisyPattern")
-                    && input.log_pattern.is_none()
-                    && input.log_search_text.is_none()
-                {
-                    return Err(bad(format!(
-                        "LogPattern check '{log_kind}' requires logPattern or logSearchText."
-                    )));
-                }
-                if log_kind == "SilentFailures" && input.span_name.is_none() {
-                    return Err(bad(
-                        "LogPattern check 'SilentFailures' requires spanName (operation name).",
-                    ));
-                }
-            }
-            watch.insert("targetLogKind".to_string(), json!(log_kind));
-            put(
-                &mut watch,
-                "targetLogPattern",
-                input.log_pattern.clone().map(Value::from),
-            );
-            put(
-                &mut watch,
-                "targetLogSearchText",
-                input.log_search_text.clone().map(Value::from),
-            );
-            put(
-                &mut watch,
-                "targetSpanName",
-                input.span_name.clone().map(Value::from),
-            );
-            (FixProductionCheck::LogPattern, "TargetCheck")
-        }
-        "MetricHealth" => {
-            let metric_kind = infer_metric_kind(input);
-            if input.insight_id.is_none() {
-                let Some(kind) = metric_kind else {
-                    return Err(bad("MetricHealth verification requires metricKind, metricName, namePattern, or serviceId."));
-                };
-                if kind != "MetricDrift" && input.service_id.is_none() {
-                    return Err(bad(format!(
-                        "MetricHealth check '{kind}' requires serviceId."
-                    )));
-                }
-                if kind == "HighCardinalityAttribute"
-                    && (input.metric_name.is_none() || input.attribute_key.is_none())
-                {
-                    return Err(bad("MetricHealth check 'HighCardinalityAttribute' requires metricName and attributeKey."));
-                }
-                if kind == "HighCardinalityName" && input.name_pattern.is_none() {
-                    return Err(bad(
-                        "MetricHealth check 'HighCardinalityName' requires namePattern.",
-                    ));
-                }
-                if matches!(kind, "HistogramBuckets" | "MetricDrift") && input.metric_name.is_none()
-                {
-                    return Err(bad(format!(
-                        "MetricHealth check '{kind}' requires metricName."
-                    )));
-                }
-            }
-            put(&mut watch, "targetMetricKind", metric_kind.map(Value::from));
-            put(
-                &mut watch,
-                "targetMetricName",
-                input.metric_name.clone().map(Value::from),
-            );
-            put(
-                &mut watch,
-                "targetMetricAttributeKey",
-                input.attribute_key.clone().map(Value::from),
-            );
-            put(
-                &mut watch,
-                "targetMetricNamePattern",
-                input.name_pattern.clone().map(Value::from),
-            );
-            put(
-                &mut watch,
-                "targetMetricBucketProblem",
-                input.bucket_problem.clone().map(Value::from),
-            );
-            put(
-                &mut watch,
-                "targetMetricTargetValue",
-                input.target_value.clone().map(Value::Number),
-            );
-            (FixProductionCheck::MetricHealth, "TargetCheck")
-        }
+        "LogPattern" => apply_log_pattern_plan(input, &mut watch)?,
+        "MetricHealth" => apply_metric_health_plan(input, &mut watch)?,
         _ => {
             // DeployGuardrail: kept under the telemetry check, which its mode sends to the
             // side-effect guard.
@@ -1275,181 +1287,233 @@ pub(crate) async fn watch_pull_request(
     let carried_incidents = merged(&[&targets.incident_ids]);
     let carried_alerts = merged(&[&targets.alert_ids]);
 
+    let write_ctx = WatchRowWriteContext {
+        project_id,
+        repository: &repository,
+        number,
+        asked: &asked,
+        plan: &plan,
+        host_state,
+        merged_now,
+        merge_commit_sha,
+        merged_at,
+        canonical_url,
+        title,
+        carried_incidents,
+        carried_alerts,
+        now,
+    };
+
     // 6. The same pull request registered again updates its row.
     if let Some(existing) = read_existing(state, project_id, repository.id, number).await? {
-        // Never a row carrying a private incident or alert hidden from the caller.
-        if !props.is_root && !props.is_master_admin {
-            let mut query = Map::new();
-            query.insert("_id".to_string(), json!(existing.id.to_string()));
-            query.insert("projectId".to_string(), json!(project_id.to_string()));
-            let visible = state
-                .db
-                .find_by(
-                    table("AIAgentTaskPullRequest")?,
-                    query,
-                    Some(&select_of(&["_id"])),
-                    None,
-                    0,
-                    1,
-                    props,
-                    false,
-                )
-                .await?;
-            if visible.rows.is_empty() {
-                return Err(DbError::NotFound(EXTERNAL_PR_NOT_FOUND_MESSAGE.to_string()));
-            }
-        }
-        let existing_state = existing.pull_request_state.as_deref();
-        if existing_state == Some(PullRequestState::Closed.as_str())
-            && host_state != Some(PullRequestState::Open)
-            && !merged_now
-        {
-            return Err(bad(CLOSED_MESSAGE));
-        }
-        let mut baseline = existing
-            .production_baseline
-            .as_ref()
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        baseline.insert(
-            "externalWatch".to_string(),
-            Value::Object(plan.external_watch.clone()),
-        );
-        let incidents = merged(&[&existing.carried_incident_ids, &carried_incidents]);
-        let alerts = merged(&[&existing.carried_alert_ids, &carried_alerts]);
-        let final_merged = existing_state == Some(PullRequestState::Merged.as_str()) || merged_now;
-
-        let mut columns: Vec<(&'static str, Column)> = vec![
-            (
-                "productionCheck",
-                Column::Text(plan.production_check.as_str().to_string()),
-            ),
-            ("productionBaseline", Column::Json(Value::Object(baseline))),
-        ];
-        if let Some(url) = canonical_url
-            .clone()
-            .filter(|_| existing.pull_request_url.is_none())
-        {
-            columns.push(("pullRequestUrl", Column::Text(url)));
-        }
-        if asked.title.is_some() {
-            columns.push(("title", Column::Text(title.clone())));
-        }
-        for (column, value) in [
-            ("description", &asked.description),
-            ("headRefName", &asked.head_ref_name),
-            ("baseRefName", &asked.base_ref_name),
-        ] {
-            if let Some(value) = value {
-                columns.push((column, Column::Text(value.clone())));
-            }
-        }
-        if !incidents.is_empty() {
-            columns.push(("carriedIncidentIds", Column::Json(json!(incidents))));
-        }
-        if !alerts.is_empty() {
-            columns.push(("carriedAlertIds", Column::Json(json!(alerts))));
-        }
-
-        let mut status = existing.production_status.clone();
-        let mut summary = existing.production_summary.clone();
-        let mut result_merged_at = existing.merged_at;
-        let mut result_sha = existing.merge_commit_sha.clone();
-        if final_merged {
-            columns.push((
-                "pullRequestState",
-                Column::Text(PullRequestState::Merged.as_str().to_string()),
-            ));
-            result_sha = existing.merge_commit_sha.clone().or(merge_commit_sha);
-            result_merged_at = Some(existing.merged_at.or(merged_at).unwrap_or(now));
-            if existing.production_status.is_none() {
-                let fields = fields_when_merged(
-                    result_sha.as_deref(),
-                    result_merged_at,
-                    Some(plan.production_check),
-                    now,
-                );
-                columns.push(("mergedAt", Column::At(fields.merged_at)));
-                if let Some(sha) = &fields.merge_commit_sha {
-                    columns.push(("mergeCommitSha", Column::Text(sha.clone())));
-                }
-                if let Some(start) = &fields.production {
-                    columns.push((
-                        "productionStatus",
-                        Column::Text(start.status.as_str().to_string()),
-                    ));
-                    columns.push(("productionStatusAt", Column::At(start.status_at)));
-                    columns.push(("productionSummary", Column::Text(start.summary.to_string())));
-                    status = Some(start.status.as_str().to_string());
-                    summary = Some(start.summary.to_string());
-                }
-                result_merged_at = Some(fields.merged_at);
-                result_sha = fields.merge_commit_sha.or(result_sha);
-            } else {
-                if let Some(sha) = result_sha
-                    .clone()
-                    .filter(|_| existing.merge_commit_sha.is_none())
-                {
-                    columns.push(("mergeCommitSha", Column::Text(sha)));
-                }
-                if let Some(at) = result_merged_at.filter(|_| existing.merged_at.is_none()) {
-                    columns.push(("mergedAt", Column::At(at)));
-                }
-            }
-        }
-        update_row(state, existing.id, columns).await?;
-
-        return Ok(answer(Answer {
-            pull_request_id: existing.id,
-            repository_id: repository.id,
-            number,
-            url: existing.pull_request_url.or(canonical_url),
-            merged: final_merged,
-            status,
-            plan: &plan,
-            already_registered: true,
-            summary,
-            merged_at: result_merged_at,
-            merge_commit_sha: result_sha,
-        }));
+        return update_existing_external_watch(state, props, existing, write_ctx).await;
     }
 
     // A new row: an open one is read by the next sync at once.
+    insert_new_external_watch(state, props, write_ctx).await
+}
+
+struct WatchRowWriteContext<'a> {
+    project_id: Uuid,
+    repository: &'a Repository,
+    number: i64,
+    asked: &'a WatchAsked,
+    plan: &'a WatchPlan,
+    host_state: Option<PullRequestState>,
+    merged_now: bool,
+    merge_commit_sha: Option<String>,
+    merged_at: Option<DateTime<Utc>>,
+    canonical_url: Option<String>,
+    title: String,
+    carried_incidents: Vec<String>,
+    carried_alerts: Vec<String>,
+    now: DateTime<Utc>,
+}
+
+async fn update_existing_external_watch(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+    existing: Existing,
+    ctx: WatchRowWriteContext<'_>,
+) -> Result<Value, DbError> {
+    // Never a row carrying a private incident or alert hidden from the caller.
+    if !props.is_root && !props.is_master_admin {
+        let mut query = Map::new();
+        query.insert("_id".to_string(), json!(existing.id.to_string()));
+        query.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
+        let visible = state
+            .db
+            .find_by(
+                table("AIAgentTaskPullRequest")?,
+                query,
+                Some(&select_of(&["_id"])),
+                None,
+                0,
+                1,
+                props,
+                false,
+            )
+            .await?;
+        if visible.rows.is_empty() {
+            return Err(DbError::NotFound(EXTERNAL_PR_NOT_FOUND_MESSAGE.to_string()));
+        }
+    }
+    let existing_state = existing.pull_request_state.as_deref();
+    if existing_state == Some(PullRequestState::Closed.as_str())
+        && ctx.host_state != Some(PullRequestState::Open)
+        && !ctx.merged_now
+    {
+        return Err(bad(CLOSED_MESSAGE));
+    }
+    let mut baseline = existing
+        .production_baseline
+        .as_ref()
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    baseline.insert(
+        "externalWatch".to_string(),
+        Value::Object(ctx.plan.external_watch.clone()),
+    );
+    let incidents = merged(&[&existing.carried_incident_ids, &ctx.carried_incidents]);
+    let alerts = merged(&[&existing.carried_alert_ids, &ctx.carried_alerts]);
+    let final_merged = existing_state == Some(PullRequestState::Merged.as_str()) || ctx.merged_now;
+
+    let mut columns: Vec<(&'static str, Column)> = vec![
+        (
+            "productionCheck",
+            Column::Text(ctx.plan.production_check.as_str().to_string()),
+        ),
+        ("productionBaseline", Column::Json(Value::Object(baseline))),
+    ];
+    if let Some(url) = ctx
+        .canonical_url
+        .clone()
+        .filter(|_| existing.pull_request_url.is_none())
+    {
+        columns.push(("pullRequestUrl", Column::Text(url)));
+    }
+    if ctx.asked.title.is_some() {
+        columns.push(("title", Column::Text(ctx.title.clone())));
+    }
+    for (column, value) in [
+        ("description", &ctx.asked.description),
+        ("headRefName", &ctx.asked.head_ref_name),
+        ("baseRefName", &ctx.asked.base_ref_name),
+    ] {
+        if let Some(value) = value {
+            columns.push((column, Column::Text(value.clone())));
+        }
+    }
+    if !incidents.is_empty() {
+        columns.push(("carriedIncidentIds", Column::Json(json!(incidents))));
+    }
+    if !alerts.is_empty() {
+        columns.push(("carriedAlertIds", Column::Json(json!(alerts))));
+    }
+
+    let mut status = existing.production_status.clone();
+    let mut summary = existing.production_summary.clone();
+    let mut result_merged_at = existing.merged_at;
+    let mut result_sha = existing.merge_commit_sha.clone();
+    if final_merged {
+        columns.push((
+            "pullRequestState",
+            Column::Text(PullRequestState::Merged.as_str().to_string()),
+        ));
+        result_sha = existing.merge_commit_sha.clone().or(ctx.merge_commit_sha);
+        result_merged_at = Some(existing.merged_at.or(ctx.merged_at).unwrap_or(ctx.now));
+        if existing.production_status.is_none() {
+            let fields = fields_when_merged(
+                result_sha.as_deref(),
+                result_merged_at,
+                Some(ctx.plan.production_check),
+                ctx.now,
+            );
+            columns.push(("mergedAt", Column::At(fields.merged_at)));
+            if let Some(sha) = &fields.merge_commit_sha {
+                columns.push(("mergeCommitSha", Column::Text(sha.clone())));
+            }
+            if let Some(start) = &fields.production {
+                columns.push((
+                    "productionStatus",
+                    Column::Text(start.status.as_str().to_string()),
+                ));
+                columns.push(("productionStatusAt", Column::At(start.status_at)));
+                columns.push(("productionSummary", Column::Text(start.summary.to_string())));
+                status = Some(start.status.as_str().to_string());
+                summary = Some(start.summary.to_string());
+            }
+            result_merged_at = Some(fields.merged_at);
+            result_sha = fields.merge_commit_sha.or(result_sha);
+        } else {
+            if let Some(sha) = result_sha
+                .clone()
+                .filter(|_| existing.merge_commit_sha.is_none())
+            {
+                columns.push(("mergeCommitSha", Column::Text(sha)));
+            }
+            if let Some(at) = result_merged_at.filter(|_| existing.merged_at.is_none()) {
+                columns.push(("mergedAt", Column::At(at)));
+            }
+        }
+    }
+    update_row(state, existing.id, columns).await?;
+
+    Ok(answer(Answer {
+        pull_request_id: existing.id,
+        repository_id: ctx.repository.id,
+        number: ctx.number,
+        url: existing.pull_request_url.or(ctx.canonical_url),
+        merged: final_merged,
+        status,
+        plan: ctx.plan,
+        already_registered: true,
+        summary,
+        merged_at: result_merged_at,
+        merge_commit_sha: result_sha,
+    }))
+}
+
+async fn insert_new_external_watch(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+    ctx: WatchRowWriteContext<'_>,
+) -> Result<Value, DbError> {
     let id = Uuid::new_v4();
-    let fields = merged_now.then(|| {
+    let fields = ctx.merged_now.then(|| {
         fields_when_merged(
-            merge_commit_sha.as_deref(),
-            merged_at,
-            Some(plan.production_check),
-            now,
+            ctx.merge_commit_sha.as_deref(),
+            ctx.merged_at,
+            Some(ctx.plan.production_check),
+            ctx.now,
         )
     });
     let start = fields
         .as_ref()
         .and_then(|fields| fields.production.as_ref());
-    let state_text = if merged_now {
+    let state_text = if ctx.merged_now {
         PullRequestState::Merged
     } else {
         PullRequestState::Open
     };
     sqlx::query(INSERT_SQL)
         .bind(id)
-        .bind(project_id)
-        .bind(repository.id)
-        .bind(number)
-        .bind(title)
+        .bind(ctx.project_id)
+        .bind(ctx.repository.id)
+        .bind(ctx.number)
+        .bind(ctx.title)
         .bind(state_text.as_str())
-        .bind(plan.production_check.as_str())
-        .bind(json!({ "externalWatch": plan.external_watch }))
-        .bind(canonical_url.as_deref())
-        .bind(asked.description.as_deref())
-        .bind(asked.head_ref_name.as_deref())
-        .bind(asked.base_ref_name.as_deref())
-        .bind(non_empty(repository.organization_name.as_deref()))
-        .bind(non_empty(repository.repository_name.as_deref()))
-        .bind((!carried_incidents.is_empty()).then(|| json!(carried_incidents)))
-        .bind((!carried_alerts.is_empty()).then(|| json!(carried_alerts)))
+        .bind(ctx.plan.production_check.as_str())
+        .bind(json!({ "externalWatch": ctx.plan.external_watch }))
+        .bind(ctx.canonical_url.as_deref())
+        .bind(ctx.asked.description.as_deref())
+        .bind(ctx.asked.head_ref_name.as_deref())
+        .bind(ctx.asked.base_ref_name.as_deref())
+        .bind(non_empty(ctx.repository.organization_name.as_deref()))
+        .bind(non_empty(ctx.repository.repository_name.as_deref()))
+        .bind((!ctx.carried_incidents.is_empty()).then(|| json!(ctx.carried_incidents)))
+        .bind((!ctx.carried_alerts.is_empty()).then(|| json!(ctx.carried_alerts)))
         .bind(
             props
                 .user_id
@@ -1465,19 +1529,19 @@ pub(crate) async fn watch_pull_request(
         .bind(start.map(|start| start.status.as_str()))
         .bind(start.map(|start| start.status_at))
         .bind(start.map(|start| start.summary))
-        .bind((!merged_now).then_some(now))
+        .bind((!ctx.merged_now).then_some(ctx.now))
         .execute(state.pool())
         .await
         .map_err(failed)?;
 
     Ok(answer(Answer {
         pull_request_id: id,
-        repository_id: repository.id,
-        number,
-        url: canonical_url,
-        merged: merged_now,
+        repository_id: ctx.repository.id,
+        number: ctx.number,
+        url: ctx.canonical_url,
+        merged: ctx.merged_now,
         status: start.map(|start| start.status.as_str().to_string()),
-        plan: &plan,
+        plan: ctx.plan,
         already_registered: false,
         summary: start.map(|start| start.summary.to_string()),
         merged_at: fields.as_ref().map(|fields| fields.merged_at),

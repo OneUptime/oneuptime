@@ -997,6 +997,212 @@ fn slo_service_ids(slo: &SloErrorBudgetInput) -> Vec<String> {
     ids
 }
 
+struct SloBudgetThresholds {
+    elevated_burn_rate: f64,
+    high_burn_rate: f64,
+    critical_burn_rate: f64,
+    caution_tier: f64,
+}
+
+fn evaluate_single_slo(
+    slo_id: String,
+    slo: &SloErrorBudgetInput,
+    slo_tiers: &[&SloPolicyTierInput],
+    slo_rules: &[&SloBurnRateInput],
+    thresholds: &SloBudgetThresholds,
+) -> (EvaluatedSloSummary, bool) {
+    let slo_name = {
+        let name = js_trim(slo.name.as_deref().unwrap_or_default());
+        if name.is_empty() {
+            slo_id.clone()
+        } else {
+            name.to_string()
+        }
+    };
+    let remaining_budget = finite(slo.error_budget_remaining_percentage);
+    let current_tier_id = slo
+        .current_error_budget_policy_tier_id
+        .as_deref()
+        .filter(|id| !id.is_empty());
+
+    // The tier it is in: the one its row names, else the one its budget is in.
+    let mut active_tier: Option<&SloPolicyTierInput> = None;
+    if current_tier_id.is_some() && !slo_tiers.is_empty() {
+        active_tier = slo_tiers
+            .iter()
+            .find(|tier| is_same_tier(tier.id.as_deref(), current_tier_id))
+            .copied();
+    }
+    if active_tier.is_none() && !slo_tiers.is_empty() {
+        if let Some(remaining) = remaining_budget {
+            active_tier = compute_policy_tier(remaining, slo_tiers, current_tier_id);
+        }
+    }
+
+    let stored_allowed = slo.deployments_allowed != Some(false);
+    let tier_allowed = match slo.deployments_allowed {
+        None => !active_tier.is_some_and(|tier| tier.freezes_deployments == Some(true)),
+        Some(_) => true,
+    };
+    let deployments_allowed = stored_allowed && tier_allowed;
+    let is_frozen = !deployments_allowed;
+
+    let mut slo_burn_rate = finite(slo.current_burn_rate);
+    let (mut has_firing_rule, mut has_critical_firing_rule) = (false, false);
+    for rule in slo_rules {
+        if let Some(rule_burn) = finite(rule.current_burn_rate) {
+            if slo_burn_rate.is_none_or(|burn| rule_burn > burn) {
+                slo_burn_rate = Some(rule_burn);
+            }
+        }
+        if is_rule_actively_firing(slo, rule) {
+            has_firing_rule = true;
+            let rule_threshold = finite(rule.burn_rate_threshold);
+            if rule.should_create_incident == Some(true)
+                || rule_threshold
+                    .is_some_and(|threshold| threshold >= thresholds.critical_burn_rate)
+            {
+                has_critical_firing_rule = true;
+            }
+        }
+    }
+
+    let active_tier_threshold =
+        active_tier.and_then(|tier| tier_threshold(tier.threshold_percentage));
+    let active_tier_name = active_tier
+        .and_then(|tier| tier.name.as_deref())
+        .filter(|name| !name.is_empty())
+        .or(slo
+            .current_error_budget_policy_tier_name
+            .as_deref()
+            .filter(|name| !name.is_empty()))
+        .map(js_trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string);
+    let active_tier_what_we_do = active_tier
+        .and_then(|tier| tier.what_we_do.as_deref())
+        .map(js_trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+
+    let status = slo.slo_status.as_deref();
+    let is_exhausted = status == Some(SLO_STATUS_BUDGET_EXHAUSTED);
+    let is_at_risk_or_exhausted = is_exhausted || status == Some(SLO_STATUS_AT_RISK);
+    let is_burn_rate_critical = has_critical_firing_rule
+        || slo_burn_rate.is_some_and(|burn| burn >= thresholds.critical_burn_rate)
+        || (is_exhausted && slo_burn_rate.is_some_and(|burn| burn >= thresholds.high_burn_rate));
+    let is_burn_rate_elevated = is_burn_rate_critical
+        || has_firing_rule
+        || slo_burn_rate.is_some_and(|burn| burn >= thresholds.high_burn_rate)
+        || (slo_burn_rate.is_some_and(|burn| burn >= thresholds.elevated_burn_rate)
+            && (is_at_risk_or_exhausted || active_tier_name.is_some()));
+    let is_tight_tier = !is_frozen
+        && (active_tier_threshold.is_some_and(|threshold| threshold <= thresholds.caution_tier)
+            || is_exhausted);
+
+    let summary = EvaluatedSloSummary {
+        service_ids: slo_service_ids(slo),
+        deployments_allowed,
+        is_frozen,
+        is_burn_rate_elevated,
+        is_burn_rate_critical,
+        has_firing_burn_rate_rule: has_firing_rule,
+        policy_tier_id: normalize_id(
+            active_tier
+                .and_then(|tier| tier.id.as_deref())
+                .filter(|id| !id.is_empty())
+                .or(current_tier_id),
+        ),
+        policy_tier_name: active_tier_name,
+        policy_tier_threshold_percentage: active_tier_threshold,
+        policy_tier_what_we_do: active_tier_what_we_do,
+        error_budget_remaining_percentage: remaining_budget,
+        current_burn_rate: slo_burn_rate,
+        slo_status: status
+            .filter(|status| !status.is_empty())
+            .map(str::to_string),
+        frozen_at: slo
+            .deployments_frozen_at
+            .filter(|_| is_frozen)
+            .map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true)),
+        slo_id,
+        slo_name,
+    };
+    (summary, is_tight_tier)
+}
+
+fn build_policy_error_budget_freeze(
+    primary: &EvaluatedSloSummary,
+    frozen_count: usize,
+    tightening_mode: PolicyErrorBudgetTighteningMode,
+    recommended_effect: PolicyDecisionEffect,
+    active_policy_tier_name: Option<String>,
+    highest_burn_rate: Option<f64>,
+    deployments_allowed: bool,
+) -> PolicyErrorBudgetFreezeStatus {
+    let reason = match tightening_mode {
+        PolicyErrorBudgetTighteningMode::Frozen => {
+            let tier = primary
+                .policy_tier_name
+                .as_ref()
+                .map(|name| format!(" (tier \"{name}\")"))
+                .unwrap_or_default();
+            let extra = frozen_count - 1;
+            let more = if extra > 0 {
+                format!(
+                    " and {extra} other frozen {}",
+                    if extra == 1 { "SLO" } else { "SLOs" }
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "Deployments are frozen by SLO error budget policy for \"{}\"{tier}{more}.",
+                primary.slo_name
+            )
+        }
+        PolicyErrorBudgetTighteningMode::CriticalBurn => format!(
+            "SLO \"{}\" is experiencing a critical error-budget burn-rate spike{}; two-person approval is required for non-fix changes.",
+            primary.slo_name,
+            highest_burn_rate
+                .map(|burn| format!(" at {}", format_burn_rate(burn)))
+                .unwrap_or_default()
+        ),
+        PolicyErrorBudgetTighteningMode::ElevatedBurn => format!(
+            "SLO \"{}\" has an elevated error-budget burn rate{}; human approval is required for non-fix changes.",
+            primary.slo_name,
+            highest_burn_rate
+                .map(|burn| format!(" ({} burn rate)", format_burn_rate(burn)))
+                .unwrap_or_default()
+        ),
+        _ => format!(
+            "SLO \"{}\" is in the {} error-budget policy tier; human approval is required for non-fix changes.",
+            primary.slo_name,
+            primary
+                .policy_tier_name
+                .as_ref()
+                .map_or_else(|| "restricted".to_string(), |name| format!("\"{name}\""))
+        ),
+    };
+    PolicyErrorBudgetFreezeStatus {
+        is_frozen: true,
+        reason: Some(reason),
+        service_id: match primary.service_ids.as_slice() {
+            [only] => Some(only.clone()),
+            _ => None,
+        },
+        slo_id: Some(primary.slo_id.clone()),
+        slo_name: Some(primary.slo_name.clone()),
+        exempt_reliability_fixes: Some(true),
+        effect: Some(recommended_effect),
+        active_tier_name: active_policy_tier_name,
+        highest_burn_rate,
+        deployments_allowed: Some(deployments_allowed),
+        tightening_mode: Some(tightening_mode),
+        request_exempted_reason: None,
+    }
+}
+
 /// What the SLOs, their policy tiers and their burn rate rules say about changing their
 /// services now (`evaluateSloErrorBudgetState`), and the freeze the policy gateway weighs: a
 /// frozen SLO denies, a critical burn asks two people, an elevated burn or a policy tier at 25%
@@ -1007,18 +1213,20 @@ pub fn evaluate_slo_error_budget_state(
     burn_rates: &[SloBurnRateInput],
     options: &EvaluateSloErrorBudgetOptions,
 ) -> SloErrorBudgetEvaluation {
-    let elevated_threshold = options
-        .elevated_burn_rate_threshold
-        .unwrap_or(SLO_ELEVATED_BURN_RATE_THRESHOLD);
-    let high_threshold = options
-        .high_burn_rate_threshold
-        .unwrap_or(SLO_HIGH_BURN_RATE_THRESHOLD);
-    let critical_threshold = options
-        .critical_burn_rate_threshold
-        .unwrap_or(SLO_CRITICAL_BURN_RATE_THRESHOLD);
-    let caution_threshold = options
-        .caution_tier_threshold_percentage
-        .unwrap_or(SLO_CAUTION_TIER_TIGHTENING_THRESHOLD_PERCENTAGE);
+    let thresholds = SloBudgetThresholds {
+        elevated_burn_rate: options
+            .elevated_burn_rate_threshold
+            .unwrap_or(SLO_ELEVATED_BURN_RATE_THRESHOLD),
+        high_burn_rate: options
+            .high_burn_rate_threshold
+            .unwrap_or(SLO_HIGH_BURN_RATE_THRESHOLD),
+        critical_burn_rate: options
+            .critical_burn_rate_threshold
+            .unwrap_or(SLO_CRITICAL_BURN_RATE_THRESHOLD),
+        caution_tier: options
+            .caution_tier_threshold_percentage
+            .unwrap_or(SLO_CAUTION_TIER_TIGHTENING_THRESHOLD_PERCENTAGE),
+    };
 
     let mut active: Vec<(String, &SloErrorBudgetInput)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -1057,133 +1265,20 @@ pub fn evaluate_slo_error_budget_state(
     let mut highest_burn_rate: Option<f64> = None;
     let (mut any_critical, mut any_elevated, mut any_tight_tier) = (false, false, false);
     for (slo_id, slo) in active {
-        let slo_name = {
-            let name = js_trim(slo.name.as_deref().unwrap_or_default());
-            if name.is_empty() {
-                slo_id.clone()
-            } else {
-                name.to_string()
-            }
-        };
         let slo_tiers: &[&SloPolicyTierInput] =
             tiers_by_slo.get(&slo_id).map_or(&[], Vec::as_slice);
         let slo_rules: &[&SloBurnRateInput] = rules_by_slo.get(&slo_id).map_or(&[], Vec::as_slice);
-        let remaining_budget = finite(slo.error_budget_remaining_percentage);
-        let current_tier_id = slo
-            .current_error_budget_policy_tier_id
-            .as_deref()
-            .filter(|id| !id.is_empty());
-
-        // The tier it is in: the one its row names, else the one its budget is in.
-        let mut active_tier: Option<&SloPolicyTierInput> = None;
-        if current_tier_id.is_some() && !slo_tiers.is_empty() {
-            active_tier = slo_tiers
-                .iter()
-                .find(|tier| is_same_tier(tier.id.as_deref(), current_tier_id))
-                .copied();
-        }
-        if active_tier.is_none() && !slo_tiers.is_empty() {
-            if let Some(remaining) = remaining_budget {
-                active_tier = compute_policy_tier(remaining, slo_tiers, current_tier_id);
-            }
-        }
-
-        let stored_allowed = slo.deployments_allowed != Some(false);
-        let tier_allowed = match slo.deployments_allowed {
-            None => !active_tier.is_some_and(|tier| tier.freezes_deployments == Some(true)),
-            Some(_) => true,
-        };
-        let deployments_allowed = stored_allowed && tier_allowed;
-        let is_frozen = !deployments_allowed;
-
-        let mut slo_burn_rate = finite(slo.current_burn_rate);
-        let (mut has_firing_rule, mut has_critical_firing_rule) = (false, false);
-        for rule in slo_rules {
-            if let Some(rule_burn) = finite(rule.current_burn_rate) {
-                if slo_burn_rate.is_none_or(|burn| rule_burn > burn) {
-                    slo_burn_rate = Some(rule_burn);
-                }
-            }
-            if is_rule_actively_firing(slo, rule) {
-                has_firing_rule = true;
-                let rule_threshold = finite(rule.burn_rate_threshold);
-                if rule.should_create_incident == Some(true)
-                    || rule_threshold.is_some_and(|threshold| threshold >= critical_threshold)
-                {
-                    has_critical_firing_rule = true;
-                }
-            }
-        }
-        if let Some(burn) = slo_burn_rate {
+        let (summary, is_tight_tier) =
+            evaluate_single_slo(slo_id, slo, slo_tiers, slo_rules, &thresholds);
+        if let Some(burn) = summary.current_burn_rate {
             if highest_burn_rate.is_none_or(|highest| burn > highest) {
                 highest_burn_rate = Some(burn);
             }
         }
-
-        let active_tier_threshold =
-            active_tier.and_then(|tier| tier_threshold(tier.threshold_percentage));
-        let active_tier_name = active_tier
-            .and_then(|tier| tier.name.as_deref())
-            .filter(|name| !name.is_empty())
-            .or(slo
-                .current_error_budget_policy_tier_name
-                .as_deref()
-                .filter(|name| !name.is_empty()))
-            .map(js_trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_string);
-        let active_tier_what_we_do = active_tier
-            .and_then(|tier| tier.what_we_do.as_deref())
-            .map(js_trim)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string);
-
-        let status = slo.slo_status.as_deref();
-        let is_exhausted = status == Some(SLO_STATUS_BUDGET_EXHAUSTED);
-        let is_at_risk_or_exhausted = is_exhausted || status == Some(SLO_STATUS_AT_RISK);
-        let is_burn_rate_critical = has_critical_firing_rule
-            || slo_burn_rate.is_some_and(|burn| burn >= critical_threshold)
-            || (is_exhausted && slo_burn_rate.is_some_and(|burn| burn >= high_threshold));
-        let is_burn_rate_elevated = is_burn_rate_critical
-            || has_firing_rule
-            || slo_burn_rate.is_some_and(|burn| burn >= high_threshold)
-            || (slo_burn_rate.is_some_and(|burn| burn >= elevated_threshold)
-                && (is_at_risk_or_exhausted || active_tier_name.is_some()));
-        let is_tight_tier = !is_frozen
-            && (active_tier_threshold.is_some_and(|threshold| threshold <= caution_threshold)
-                || is_exhausted);
-        any_critical |= is_burn_rate_critical;
-        any_elevated |= is_burn_rate_elevated;
+        any_critical |= summary.is_burn_rate_critical;
+        any_elevated |= summary.is_burn_rate_elevated;
         any_tight_tier |= is_tight_tier;
-
-        evaluated.push(EvaluatedSloSummary {
-            service_ids: slo_service_ids(slo),
-            deployments_allowed,
-            is_frozen,
-            is_burn_rate_elevated,
-            is_burn_rate_critical,
-            has_firing_burn_rate_rule: has_firing_rule,
-            policy_tier_id: normalize_id(
-                active_tier
-                    .and_then(|tier| tier.id.as_deref())
-                    .filter(|id| !id.is_empty())
-                    .or(current_tier_id),
-            ),
-            policy_tier_name: active_tier_name,
-            policy_tier_threshold_percentage: active_tier_threshold,
-            policy_tier_what_we_do: active_tier_what_we_do,
-            error_budget_remaining_percentage: remaining_budget,
-            current_burn_rate: slo_burn_rate,
-            slo_status: status
-                .filter(|status| !status.is_empty())
-                .map(str::to_string),
-            frozen_at: slo
-                .deployments_frozen_at
-                .filter(|_| is_frozen)
-                .map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true)),
-            slo_id,
-            slo_name,
-        });
+        evaluated.push(summary);
     }
     evaluated.sort_by(compare_slo_severity);
 
@@ -1243,67 +1338,15 @@ pub fn evaluate_slo_error_budget_state(
     let policy_error_budget_freeze = primary
         .filter(|_| tightening_mode != PolicyErrorBudgetTighteningMode::None)
         .map(|primary| {
-            let reason = match tightening_mode {
-                PolicyErrorBudgetTighteningMode::Frozen => {
-                    let tier = primary
-                        .policy_tier_name
-                        .as_ref()
-                        .map(|name| format!(" (tier \"{name}\")"))
-                        .unwrap_or_default();
-                    let extra = frozen_slos.len() - 1;
-                    let more = if extra > 0 {
-                        format!(
-                            " and {extra} other frozen {}",
-                            if extra == 1 { "SLO" } else { "SLOs" }
-                        )
-                    } else {
-                        String::new()
-                    };
-                    format!(
-                        "Deployments are frozen by SLO error budget policy for \"{}\"{tier}{more}.",
-                        primary.slo_name
-                    )
-                }
-                PolicyErrorBudgetTighteningMode::CriticalBurn => format!(
-                    "SLO \"{}\" is experiencing a critical error-budget burn-rate spike{}; two-person approval is required for non-fix changes.",
-                    primary.slo_name,
-                    highest_burn_rate
-                        .map(|burn| format!(" at {}", format_burn_rate(burn)))
-                        .unwrap_or_default()
-                ),
-                PolicyErrorBudgetTighteningMode::ElevatedBurn => format!(
-                    "SLO \"{}\" has an elevated error-budget burn rate{}; human approval is required for non-fix changes.",
-                    primary.slo_name,
-                    highest_burn_rate
-                        .map(|burn| format!(" ({} burn rate)", format_burn_rate(burn)))
-                        .unwrap_or_default()
-                ),
-                _ => format!(
-                    "SLO \"{}\" is in the {} error-budget policy tier; human approval is required for non-fix changes.",
-                    primary.slo_name,
-                    primary
-                        .policy_tier_name
-                        .as_ref()
-                        .map_or_else(|| "restricted".to_string(), |name| format!("\"{name}\""))
-                ),
-            };
-            PolicyErrorBudgetFreezeStatus {
-                is_frozen: true,
-                reason: Some(reason),
-                service_id: match primary.service_ids.as_slice() {
-                    [only] => Some(only.clone()),
-                    _ => None,
-                },
-                slo_id: Some(primary.slo_id.clone()),
-                slo_name: Some(primary.slo_name.clone()),
-                exempt_reliability_fixes: Some(true),
-                effect: Some(recommended_effect),
-                active_tier_name: active_policy_tier_name.clone(),
+            build_policy_error_budget_freeze(
+                primary,
+                frozen_slos.len(),
+                tightening_mode,
+                recommended_effect,
+                active_policy_tier_name.clone(),
                 highest_burn_rate,
-                deployments_allowed: Some(deployments_allowed),
-                tightening_mode: Some(tightening_mode),
-                request_exempted_reason: None,
-            }
+                deployments_allowed,
+            )
         });
 
     SloErrorBudgetEvaluation {
