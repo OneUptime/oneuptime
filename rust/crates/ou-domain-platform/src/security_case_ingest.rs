@@ -118,6 +118,9 @@ pub struct SecurityDetectionSignal {
     pub firing_key: Option<String>,
     /// The names the same firing had before (#11130).
     pub former_firing_keys: Vec<String>,
+    /// Raised by the setup test (`SecuritySetup.runTest`): skips automatic response policies,
+    /// AI triage, and external playbooks so a test never notifies, pages, or contains anything.
+    pub is_setup_test: bool,
 }
 
 /// What [`record_detections`] did (`SecurityCaseIngestResult`).
@@ -200,6 +203,7 @@ struct Launch {
     trigger: &'static str,
     source: String,
     detection_rule_id: Option<Uuid>,
+    only_playbooks_that_stay_inside: bool,
 }
 
 async fn record_project_detections(
@@ -232,13 +236,14 @@ async fn record_project_detections(
     screen(deps, project_id, &recorded).await;
     // Playbooks start once the lock is given back, as Node starts them.
     for launch in launches {
-        launch_playbooks_for_case(
+        launch_playbooks_for_case_scoped(
             &deps.service,
             &deps.pool,
             project_id,
             launch.case_id,
             launch.trigger,
             Some((&launch.source, launch.detection_rule_id)),
+            launch.only_playbooks_that_stay_inside,
         )
         .await;
     }
@@ -497,6 +502,7 @@ async fn record_signal(
             trigger: TRIGGER_DETECTION_ADDED,
             source: signal.source.clone(),
             detection_rule_id: signal.detection_rule_id,
+            only_playbooks_that_stay_inside: signal.is_setup_test,
         });
         return Ok(());
     }
@@ -514,6 +520,7 @@ async fn record_signal(
         trigger: TRIGGER_CASE_OPENED,
         source: signal.source.clone(),
         detection_rule_id: signal.detection_rule_id,
+        only_playbooks_that_stay_inside: signal.is_setup_test,
     });
     Ok(())
 }
@@ -532,7 +539,7 @@ fn recorded_detection(
         detection_rule_id: signal.detection_rule_id,
         mitre_techniques: normalize_mitre_ids(&signal.mitre_techniques, MitreIdKind::Technique),
         group_value: signal.group_value.clone(),
-        is_setup_test: false,
+        is_setup_test: signal.is_setup_test,
     }
 }
 
@@ -919,6 +926,35 @@ async fn record_repeat(
     widen_case(deps, case_id, signal, values, open_cases).await
 }
 
+/// Playbook action types whose steps only read and write the case inside OneUptime
+/// (`SECURITY_PLAYBOOK_INSIDE_CATEGORIES`: Case, Investigate, FlowControl).
+const INSIDE_ONEUPTIME_ACTIONS: [&str; 10] = [
+    "Assign Case",
+    "Set Case Priority",
+    "Set Case Status",
+    "Add Case Note",
+    "Add Case Labels",
+    "Add Case Tasks",
+    "Check Threat Intel",
+    "Look Up Entity Activity",
+    "Preserve Evidence",
+    "Stop Run",
+];
+
+/// Whether every step in a playbook's stored `steps` JSON array stays inside OneUptime
+/// (`doStepsStayInsideOneUptime`). Any unrecognized or malformed step errs on the side of false.
+pub fn do_steps_stay_inside_oneuptime(steps: Option<&Value>) -> bool {
+    let Some(Value::Array(items)) = steps else {
+        return false;
+    };
+    items.iter().all(|step| {
+        step.as_object()
+            .and_then(|obj| obj.get("action"))
+            .and_then(Value::as_str)
+            .is_some_and(|action| INSIDE_ONEUPTIME_ACTIONS.contains(&action))
+    })
+}
+
 /// Starts the project's enabled playbooks of `trigger` that `case` and `detection` meet - their
 /// minimum priority, detection source and rules - as runs of the case, through the run's hooks
 /// that queue them (`SecurityPlaybookLauncher.launchForCase` with `doesPlaybookMatch`). Never
@@ -931,8 +967,23 @@ pub async fn launch_playbooks_for_case(
     trigger: &str,
     detection: Option<(&str, Option<Uuid>)>,
 ) -> u64 {
+    launch_playbooks_for_case_scoped(
+        service, pool, project_id, case_id, trigger, detection, false,
+    )
+    .await
+}
+
+async fn launch_playbooks_for_case_scoped(
+    service: &PgService,
+    pool: &PgPool,
+    project_id: Uuid,
+    case_id: Uuid,
+    trigger: &str,
+    detection: Option<(&str, Option<Uuid>)>,
+    only_playbooks_that_stay_inside: bool,
+) -> u64 {
     let playbooks = sqlx::query(
-        r#"SELECT "_id", "minimumSecurityCasePriorityId", "detectionSource", "detectionRuleIds"
+        r#"SELECT "_id", "minimumSecurityCasePriorityId", "detectionSource", "detectionRuleIds", "steps"
            FROM "SecurityPlaybook"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isEnabled" = TRUE AND "trigger" = $2
            LIMIT $3"#,
@@ -998,6 +1049,12 @@ pub async fn launch_playbooks_for_case(
         if !rule_ids.is_empty() {
             let rule = detection.and_then(|(_, rule)| rule).map(|r| r.to_string());
             if rule.is_none_or(|rule| !rule_ids.contains(&rule)) {
+                continue;
+            }
+        }
+        if only_playbooks_that_stay_inside {
+            let steps: Option<Value> = playbook.try_get("steps").ok().flatten();
+            if !do_steps_stay_inside_oneuptime(steps.as_ref()) {
                 continue;
             }
         }

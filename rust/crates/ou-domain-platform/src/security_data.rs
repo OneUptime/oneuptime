@@ -627,8 +627,16 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             post(crate::security_incident_security::post_incident_security),
         )
         .route(
-            "/security-case/setup/{action}",
-            refusing_actions(MethodFilter::POST, &SECURITY_SETUP_ACTIONS),
+            "/security-case/setup/status",
+            post(crate::security_setup::post_setup_status),
+        )
+        .route(
+            "/security-case/setup/turn-on-recommended",
+            post(crate::security_setup::post_turn_on_recommended),
+        )
+        .route(
+            "/security-case/setup/test",
+            post(crate::security_setup::post_setup_test),
         )
         .route(
             "/security-case/{caseId}/declare-incident",
@@ -3542,75 +3550,6 @@ pub(crate) static INCIDENT_SECURITY: Unserved = Unserved::thrown(
     ],
     "Reading an incident's security cases is not served by this OneUptime server yet.",
 );
-
-/// `SecurityCaseAPI`'s `/setup/*` routes.
-static SECURITY_SETUP_ACTIONS: [(&str, Unserved); 3] = [
-    (
-        "status",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::Member,
-                Check::CanRead(
-                    "SecurityCase",
-                    "Reading how security is set up takes a Security role, or Project Owner or Project Admin.",
-                ),
-            ],
-            "Reading how security is set up is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        // What it turns on is what it asks for: each part unless the body
-        // turns it off.
-        "turn-on-recommended",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::SecurityEvents),
-                Check::Member,
-                Check::CanCreateUnlessOff(
-                    "logs",
-                    "SecurityLogSource",
-                    "Turning on your logs as a security source takes Security Admin, or Project Owner or Project Admin.",
-                ),
-                Check::CanCreateUnlessOff(
-                    "detections",
-                    "DetectionRule",
-                    "Turning on detection rules takes a role that can create them.",
-                ),
-                Check::CanCreateUnlessOff(
-                    "playbook",
-                    "SecurityPlaybook",
-                    "Turning on a playbook takes a role that can create playbooks.",
-                ),
-            ],
-            "Turning on the recommended security setup is not served by this OneUptime server yet.",
-        ),
-    ),
-    (
-        "test",
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::SecurityEvents),
-                Check::Member,
-                Check::Permitted(
-                    Permissions::Of(
-                        Model::Analytics("SecurityEventItemV1"),
-                        DatabaseRequestType::Create,
-                    ),
-                    "Running a test takes a role that can create security events.",
-                ),
-                Check::CanCreate(
-                    "DetectionRule",
-                    "Running a test takes a role that can create detection rules.",
-                ),
-                Check::CanRead("SecurityCase", "Running a test takes a role that can read cases."),
-            ],
-            "Running a security test is not served by this OneUptime server yet.",
-        ),
-    ),
-];
 
 /// `SecurityCaseContextAPI`'s `/story`, `/impact` and `/matches`.
 static SECURITY_CASE_CONTEXT_ACTIONS: [(&str, Unserved); 3] = [

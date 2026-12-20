@@ -439,6 +439,9 @@ struct RuleRead {
     read_first_seen: bool,
     /// Which firing it is, for a scheduled run's; a real-time one has no other to tell it from.
     firing: Option<Firing>,
+    /// True during `SecuritySetup.runTest`: skips alerts, incidents, findings, entity risk,
+    /// overflow cases, and schedule stamps; marks case signals as `is_setup_test`.
+    is_setup_test: bool,
 }
 
 /// What a judgement did (`DetectionRuleEvaluationResult`).
@@ -564,6 +567,79 @@ fn describe_overflow(
     format!(
         "This run matched {matched_text} groups. {opened_text}; {recorded}. Raise the Match Count Threshold, or group by a coarser field."
     )
+}
+
+/// Evaluates one detection rule for the setup test (`DetectionRuleEvaluator.evaluateRule` with
+/// `setupTest`): restricted to `restrict_to` between `start_time` and `end_time`, with no
+/// exceptions, no alerts/incidents/findings/entity-risk, no schedule updates on the rule, and
+/// `is_setup_test = true` on opened/joined case signals.
+///
+/// # Errors
+///
+/// When the rule cannot be read, ClickHouse is unreachable, or the rule YAML fails to compile.
+pub async fn evaluate_rule_for_setup_test(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    rule_id: Uuid,
+    restrict_to: Statement,
+    start_time: DateTime<Utc>,
+    end_time: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<u64, String> {
+    let clickhouse = deps
+        .clickhouse
+        .as_ref()
+        .ok_or("ClickHouse is not reachable; the setup test's rule cannot be evaluated.")?;
+    let sql = format!(
+        r#"SELECT {RULE_COLUMNS} FROM "DetectionRule"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL LIMIT 1"#
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(rule_id)
+        .bind(project_id)
+        .fetch_optional(&deps.pool)
+        .await
+        .map_err(|e| format!("The setup test's detection rule could not be read: {e}"))?
+        .ok_or("The setup test's detection rule does not exist.")?;
+    let rule =
+        read_rule(&row).ok_or("The setup test's detection rule is missing required fields.")?;
+    let mut reader = RuleReader::new(&deps.pool, project_id);
+    let definition = bind_definition(&rule, &mut reader).await?;
+    let context = RunContext {
+        deps,
+        clickhouse,
+        encryption_secret: deps.service.encryption_secret().to_string(),
+        deadline: Instant::now() + StdDuration::from_secs(60),
+        now,
+    };
+    let read = RuleRead {
+        start: start_time,
+        end: end_time,
+        covered_from: None,
+        covered_until: end_time,
+        restrict_to: Some(restrict_to),
+        count_arrival: None,
+        read_first_seen: false,
+        firing: None,
+        is_setup_test: true,
+    };
+    let range = ArrivalRange {
+        arrived_after: start_time,
+        arrived_until: end_time,
+    };
+    let mut marked = true;
+    let judgement = judge(
+        &context,
+        &rule,
+        &definition,
+        &read,
+        &[],
+        &range,
+        end_time,
+        &mut marked,
+    )
+    .await?;
+    Ok(judgement.cases_opened)
 }
 
 /// Evaluates the due scheduled rules of every project, the longest overdue first, until
@@ -895,6 +971,7 @@ async fn judge_arrivals(
                 window_start: None,
                 may_repeat,
             }),
+            is_setup_test: false,
         };
         let judgement = judge(
             context,
@@ -964,6 +1041,7 @@ async fn judge_arrivals(
                 window_start: Some(window_start),
                 may_repeat,
             }),
+            is_setup_test: false,
         };
         let judgement = judge(
             context,
@@ -1519,8 +1597,9 @@ async fn judge(
             covered_from = covered_from.min(first);
         }
     }
+    let setup_test = read.is_setup_test;
     let covered_until = read.covered_until;
-    let writes_findings = rule.should_write_detection_finding != Some(false);
+    let writes_findings = !setup_test && rule.should_write_detection_finding != Some(false);
     let overflow_notice = (!overflow.is_empty() || more_than_read).then(|| {
         describe_overflow(
             recorded.len(),
@@ -1539,7 +1618,7 @@ async fn judge(
         return Ok(judgement);
     }
     // The stretch is marked on the rule before any of its firings does anything.
-    if !*marked {
+    if !setup_test && !*marked {
         mark_scheduled_run(context, rule, range.arrived_after, judged_until).await?;
         *marked = true;
     }
@@ -1551,7 +1630,9 @@ async fn judge(
     let level = definition.header.level.as_str();
     let severity = sigma_level_severity(level);
 
-    if rule.should_create_alert != Some(false) || rule.should_create_incident == Some(true) {
+    if !setup_test
+        && (rule.should_create_alert != Some(false) || rule.should_create_incident == Some(true))
+    {
         let matches: Vec<AlertableMatch> = opened
             .iter()
             .map(|group| {
@@ -1635,7 +1716,7 @@ async fn judge(
         judgement.findings_written = written;
     }
 
-    if rule.should_create_case != Some(false) {
+    if setup_test || rule.should_create_case != Some(false) {
         let matched_events =
             read_matched_events_of(context, rule, definition, read, filter.as_ref(), &opened).await;
         let description = if rule.description.is_empty() {
@@ -1647,8 +1728,11 @@ async fn judge(
             .iter()
             .map(|group| {
                 let fingerprints = fingerprints_of(context, rule, &group.group_value);
-                let (firing_key, former_firing_keys) =
-                    firing_keys_of(context, rule, read.firing.as_ref(), &group.group_value);
+                let (firing_key, former_firing_keys) = if setup_test {
+                    (None, Vec::new())
+                } else {
+                    firing_keys_of(context, rule, read.firing.as_ref(), &group.group_value)
+                };
                 SecurityDetectionSignal {
                     project_id: rule.project_id,
                     source: SOURCE_DETECTION_RULE.to_string(),
@@ -1683,37 +1767,42 @@ async fn judge(
                     seen_at: covered_until,
                     firing_key,
                     former_firing_keys,
+                    is_setup_test: setup_test,
                     ..SecurityDetectionSignal::default()
                 }
             })
             .collect();
         if let Some(notice) = &overflow_notice {
-            signals.push(overflow_signal(
-                rule,
-                definition,
-                &rule_name,
-                &overflow,
-                notice,
-                covered_from,
-                covered_until,
-                read.firing.as_ref(),
-            ));
+            if !setup_test {
+                signals.push(overflow_signal(
+                    rule,
+                    definition,
+                    &rule_name,
+                    &overflow,
+                    notice,
+                    covered_from,
+                    covered_until,
+                    read.firing.as_ref(),
+                ));
+            }
         }
         let ingested = record_detections(context.deps, signals).await;
         judgement.cases_opened = ingested.cases_opened;
     }
 
-    record_risk(
-        context,
-        rule,
-        &rule_name,
-        severity,
-        definition,
-        &opened,
-        read,
-        covered_until,
-    )
-    .await;
+    if !setup_test {
+        record_risk(
+            context,
+            rule,
+            &rule_name,
+            severity,
+            definition,
+            &opened,
+            read,
+            covered_until,
+        )
+        .await;
+    }
     Ok(judgement)
 }
 

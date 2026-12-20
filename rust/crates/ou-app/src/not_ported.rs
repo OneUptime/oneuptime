@@ -133,13 +133,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Reading how security is set up is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/setup/status",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Reading security events is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case-context/impact",
@@ -160,23 +153,9 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Running a security test is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/setup/test",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-triage/start",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Turning on the recommended security setup is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-case/setup/turn-on-recommended",
         ],
         issue: 14511,
     },
@@ -184,15 +163,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
 
 /// The tables whose Node service did something on a create, update, delete
 /// or read that this server does not do, wholly or in part, sorted by table.
-pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
-    NotPortedHook {
-        table: "SecurityCasePullRequest",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14524,
-        missing: "Said on the case's timeline that OneUptime then checks the attack is turned away; a case's steps are not checked on this server yet.",
-    },
-];
+pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[];
 
 /// `entries`, grouped by the issue that tracks them, `#N: a, b; #M: c`.
 fn by_issue<'a>(entries: impl Iterator<Item = (u32, &'a str)>) -> String {
