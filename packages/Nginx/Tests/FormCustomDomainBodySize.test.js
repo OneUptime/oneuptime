@@ -84,7 +84,8 @@ const FORM_ROUTES_SOURCE = path.join(
   "crates",
   "ou-domain-platform",
   "src",
-  "status_pages_forms.rs",
+  "status_pages_forms",
+  "mod.rs",
 );
 
 // What a location that sets nothing gets: nginx's compiled-in default.

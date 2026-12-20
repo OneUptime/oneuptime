@@ -37,9 +37,9 @@ const TELEMETRY_FEATURES_SOURCE =
 const TELEMETRY_INDEX = TELEMETRY_FEATURES_SOURCE;
 const RUST_TELEMETRY_ROUTERS = [
   "rust/crates/ou-telemetry/src/otlp_http.rs",
-  "rust/crates/ou-ingest/src/compatible.rs",
-  "rust/crates/ou-ingest/src/secondary.rs",
-  "rust/crates/ou-ingest/src/session_replay.rs",
+  "rust/crates/ou-ingest/src/compatible/mod.rs",
+  "rust/crates/ou-ingest/src/secondary/mod.rs",
+  "rust/crates/ou-ingest/src/session_replay/mod.rs",
   "rust/crates/ou-ingest/src/source_maps.rs",
 ];
 
@@ -675,7 +675,7 @@ const TELEMETRY_INGEST_ADDRESSES = [
         address: "/telemetry/change-events/v1/ingest",
         handedOutBy: [
           {
-            file: "rust/crates/ou-cli/src/commands.rs",
+            file: "rust/crates/ou-cli/src/commands/integrations.rs",
             contains: '"/telemetry/change-events/v1/ingest"',
           },
         ],
@@ -709,7 +709,7 @@ const TELEMETRY_INGEST_ADDRESSES = [
         address: "/telemetry/dbt/v1/artifacts",
         handedOutBy: [
           {
-            file: "rust/crates/ou-cli/src/commands.rs",
+            file: "rust/crates/ou-cli/src/commands/integrations.rs",
             contains: '"/telemetry/dbt/v1/artifacts"',
           },
         ],
@@ -800,7 +800,7 @@ const TELEMETRY_INGEST_ADDRESSES = [
               'curl --fail --retry 5 -X POST "https://oneuptime.com/dsyms/v1/upload"',
           },
           {
-            file: "rust/crates/ou-cli/src/commands.rs",
+            file: "rust/crates/ou-cli/src/commands/integrations.rs",
             contains: '"/dsyms/v1/upload"',
           },
         ],
@@ -984,15 +984,41 @@ const TELEMETRY_INGEST_ADDRESSES = [
  */
 const NON_PUBLIC_RUST_TELEMETRY_ROUTES = new Set([
   "POST /telemetry-writer/insert",
+  "POST /telemetry-writer/handoff",
   "GET /metrics/telemetry-writer-shed-rate",
   "GET /mqtt",
 ]);
 
+function stripRustTests(source) {
+  // Only cut at an inline `#[cfg(test)] mod <name> {` block, not a top-of-file
+  // `#[cfg(test)] mod tests;` external module declaration.
+  const match = /#\[cfg\(test\)\]\s*(?:pub\s+)?mod\s+\w+\s*\{/.exec(source);
+  return match ? source.slice(0, match.index) : source;
+}
+
+/** Reads a Rust module's production source (if `.../mod.rs`, includes sibling `.rs` files). */
+function readRustModuleProdSource(file) {
+  const absPath = path.join(REPOSITORY_ROOT, file);
+  if (!file.endsWith("/mod.rs")) {
+    return stripRustTests(fs.readFileSync(absPath, "utf8"));
+  }
+  const dir = path.dirname(absPath);
+  const files = fs
+    .readdirSync(dir)
+    .filter((name) => {
+      return name.endsWith(".rs") && name !== "tests.rs";
+    })
+    .sort();
+  return files
+    .map((name) => {
+      return stripRustTests(fs.readFileSync(path.join(dir, name), "utf8"));
+    })
+    .join("\n");
+}
+
 /** Every Axum route a Rust telemetry router file registers, as { method, route, file }. */
 function readRouterRoutes(file) {
-  const source = readRepositoryFile(file);
-  const testStart = source.indexOf("#[cfg(test)]");
-  const prodSource = testStart === -1 ? source : source.slice(0, testStart);
+  const prodSource = readRustModuleProdSource(file);
   const routes = [];
 
   const routePattern =
