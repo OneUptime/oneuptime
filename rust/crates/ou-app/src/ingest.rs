@@ -80,6 +80,11 @@ use ou_ingest::telemetry_writer::{
     WriterSheds, DEFAULT_WRITER_CONCURRENT_INSERTS, DEFAULT_WRITER_MAX_INFLIGHT_BYTES,
     DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS,
 };
+use ou_monitor::incoming_request_stores::{
+    incoming_request_ingest_coalesce_enabled, pending_request_limits_from_env,
+    IncomingRequestLatestPayloadStore, IncomingRequestPendingStore, IncomingRequestReceivedAtStore,
+    PendingRequestLimits,
+};
 use ou_monitor::ingest_loss::{self, IngestLossLedger, STORAGE_REFUSED};
 use ou_monitor::monitor_keys::KeySecrets as MonitorKeySecrets;
 use ou_realtime::RealtimeModelEventEmitter;
@@ -1432,10 +1437,55 @@ pub fn rum_metrics(datastores: &Datastores, runtime: &ProductionOtlpRuntime) -> 
     )))
 }
 
+/// Shared incoming-request Valkey/in-memory stores used by both the ingest
+/// endpoint (`ou-ingest`) and the monitor workers (`ou-monitor`) so single-node
+/// zero-Valkey processes share the exact same in-process maps (#14207).
+#[derive(Debug, Clone)]
+pub struct IncomingRequestStores {
+    /// Per-monitor waiting-request list (`IncomingRequestPendingStore`).
+    pub pending: IncomingRequestPendingStore,
+    /// Per-monitor edge arrival-time tracker (`IncomingRequestReceivedAtStore`).
+    pub received_at: IncomingRequestReceivedAtStore,
+    /// Legacy coalesced payload store (`IncomingRequestLatestPayloadStore`).
+    pub latest_payload: IncomingRequestLatestPayloadStore,
+}
+
+impl IncomingRequestStores {
+    /// Builds Valkey-backed stores when Valkey is configured, or shared
+    /// in-memory stores for single-node zero-Valkey mode.
+    pub fn for_datastores(datastores: &Datastores) -> Self {
+        match &datastores.cache {
+            Some(valkey) => Self {
+                pending: IncomingRequestPendingStore::valkey(
+                    valkey.client().clone(),
+                    PendingRequestLimits::default(),
+                ),
+                received_at: IncomingRequestReceivedAtStore::valkey(valkey.client().clone()),
+                latest_payload: IncomingRequestLatestPayloadStore::valkey(valkey.client().clone()),
+            },
+            None => Self {
+                pending: IncomingRequestPendingStore::in_memory(PendingRequestLimits::default()),
+                received_at: IncomingRequestReceivedAtStore::in_memory(),
+                latest_payload: IncomingRequestLatestPayloadStore::in_memory(),
+            },
+        }
+    }
+}
+
 /// The `ServerMonitorIngest` and `IncomingRequestIngest` routes backed by
 /// PostgreSQL `Monitor` rows, `AppCache` edge cache & wrong-secret rate
-/// limiting, and `PgJobEnqueuer`.
+/// limiting, `IncomingRequestPendingStore` + `IncomingRequestReceivedAtStore`
+/// coalescing & arrival tracking (#14207), and `PgJobEnqueuer`.
 pub fn monitor_ingest_router(context: &Context<'_>) -> Router {
+    let mut warnings = Vec::new();
+    let coalesce_enabled = incoming_request_ingest_coalesce_enabled(context.env, &mut warnings);
+    let pending_limits = pending_request_limits_from_env(context.env, &mut warnings);
+    log_setting_warnings(&warnings);
+
+    let stores = context
+        .incoming_request_stores
+        .cloned()
+        .unwrap_or_else(|| IncomingRequestStores::for_datastores(context.datastores));
     let db_config = context.database.config();
     let key_secrets = MonitorKeySecrets::new(
         db_config.encryption_secret,
@@ -1447,7 +1497,9 @@ pub fn monitor_ingest_router(context: &Context<'_>) -> Router {
         Some(context.datastores.app_cache()),
         context.signing_key.active_key(),
         ClientIpResolver::from_env(context.env),
-    );
+    )
+    .with_pending_store(stores.pending, coalesce_enabled, pending_limits)
+    .with_received_at_store(stores.received_at);
     monitor_ingest::router(state)
 }
 

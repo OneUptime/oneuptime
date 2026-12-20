@@ -11,9 +11,10 @@
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use fred::interfaces::KeysInterface;
 use http_body_util::BodyExt;
-use ou_cache::LocalCacheBackend;
+use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_db_pg::testing::fresh_pool;
 use ou_ingest::auth::MemoryJobEnqueuer;
@@ -25,10 +26,14 @@ use ou_ingest::monitor_ingest::{
     MONITOR_NOT_FOUND_MESSAGE, WRONG_INCOMING_REQUEST_SECRETS_MESSAGE,
 };
 use ou_ingest::wire::UNEXPLAINED_SERVER_ERROR_MESSAGE;
+use ou_monitor::incoming_request_stores::{
+    IncomingRequestPendingStore, IncomingRequestReceivedAtStore, PendingRequestLimits,
+};
 use ou_monitor::incoming_secrets::{
     hash_secret, PolicyMonitor, SecretDecision, SecretPolicy, SecretProblem, SecretVerdict,
 };
 use ou_monitor::incoming_signature::{sign, MatchedSignature, SignatureScheme, SigningSecret};
+use ou_monitor::ingest_jobs::jobs;
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::server_process_watch::WatchedProcesses;
 use ou_security::{
@@ -1186,5 +1191,153 @@ async fn checks_a_server_monitors_key_over_nodes_tables() -> TestResult {
     let (status, _, answer) = send(&app, verify(&key)?).await?;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(answer, json!({ "error": UNEXPLAINED_SERVER_ERROR_MESSAGE }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn incoming_request_endpoint_coalesces_in_valkey_and_advances_received_at() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some(valkey_url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+
+    let (secret, secrets) = key_secrets();
+    let project = seed_project(&pool, false).await?;
+    let (_, key) = seed_monitor(
+        &pool,
+        &secret,
+        project,
+        "Incoming Request",
+        "incomingRequestSecretKey",
+    )
+    .await?;
+
+    let pending_store = IncomingRequestPendingStore::valkey(
+        valkey.client().clone(),
+        PendingRequestLimits::default(),
+    );
+    let received_at_store = IncomingRequestReceivedAtStore::valkey(valkey.client().clone());
+
+    // Pre-track key at t0 so advance_if_tracked advances it when edge accepts a request.
+    let t0 = DateTime::from_timestamp(NOW - 300, 0).unwrap_or_default();
+    let t1 = DateTime::from_timestamp(NOW, 0).unwrap_or_default();
+    received_at_store.track(Some(&key), t0).await;
+
+    // 1. Coalescing enabled (`INCOMING_REQUEST_INGEST_COALESCE_ENABLED=true`):
+    let mut coalesced = MonitorIngestState::on_postgres(
+        pool.clone(),
+        secrets.clone(),
+        Some(Arc::clone(&valkey)),
+        &signing_key(),
+        ClientIpResolver::default(),
+    )
+    .with_pending_store(pending_store.clone(), true, PendingRequestLimits::default())
+    .with_received_at_store(received_at_store.clone());
+    coalesced.clock = node_now;
+    let app = monitor_ingest::router(coalesced);
+
+    // Prime edge lookup with an Okta-free request or direct POST (with requireSecret=false,
+    // first POST may be untracked; second POST after known-key OR okta verification marks known;
+    // wait: remember the monitor's key in KnownKeys so may_record_arrival is true at the edge!).
+    let known =
+        ou_monitor::edge::KnownKeys::new(Arc::clone(&valkey) as Arc<dyn ou_cache::CacheBackend>);
+    known.remember(&[key.as_str()]).await;
+
+    for body in [r#"{"seq":1}"#, r#"{"seq":2}"#] {
+        let (status, _, answer) = send(&app, post(&key, "198.51.100.40", &[], body)?).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(answer, json!({}));
+    }
+
+    // Both requests wait in Valkey FIFO order.
+    let hash = IncomingRequestPendingStore::get_secret_key_hash(&key);
+    let first = pending_store
+        .peek_oldest(&hash)
+        .await?
+        .ok_or("first waiting request")?;
+    assert_eq!(first.waiting, 2);
+    assert_eq!(first.payload["requestBody"]["seq"], 1);
+    let newest = pending_store
+        .peek_newest(&hash)
+        .await?
+        .ok_or("newest waiting request")?;
+    assert_eq!(newest.payload["requestBody"]["seq"], 2);
+
+    // PostgreSQL ou_jobs has ONLY ONE deduplicated `incoming-request-pending` job,
+    // carrying `secretKeyHash` (never the raw secretKey credential!).
+    let jobs_rows: Vec<(Value, Option<String>)> = sqlx::query_as(
+        r#"SELECT "payload", "waiting_dedup_key" FROM "ou_jobs" WHERE "queue" = 'MonitorIngest' AND "status" = 'queued'"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        jobs_rows.len(),
+        1,
+        "two bursts must coalesce into 1 waiting job"
+    );
+    assert_eq!(jobs_rows[0].0["jobName"], jobs::INCOMING_REQUEST_PENDING);
+    assert_eq!(jobs_rows[0].0["data"]["secretKeyHash"], hash);
+    assert!(jobs_rows[0].0["data"].get("secretKey").is_none());
+    assert!(jobs_rows[0].1.is_some());
+
+    // Edge arrival store advanced to t1 (NOW).
+    let tracked = received_at_store
+        .track(Some(&key), t0 + ChronoDuration::seconds(1))
+        .await;
+    assert_eq!(tracked.timestamp_millis(), t1.timestamp_millis());
+
+    // 2. Coalescing disabled (`INCOMING_REQUEST_INGEST_COALESCE_ENABLED=false`):
+    sqlx::query(r#"DELETE FROM "ou_jobs""#)
+        .execute(&pool)
+        .await?;
+    let mut uncoalesced = MonitorIngestState::on_postgres(
+        pool.clone(),
+        secrets,
+        Some(Arc::clone(&valkey)),
+        &signing_key(),
+        ClientIpResolver::default(),
+    )
+    .with_pending_store(
+        pending_store.clone(),
+        false,
+        PendingRequestLimits::default(),
+    )
+    .with_received_at_store(received_at_store);
+    uncoalesced.clock = node_now;
+    let uncoalesced_app = monitor_ingest::router(uncoalesced);
+
+    for body in [r#"{"seq":3}"#, r#"{"seq":4}"#] {
+        let (status, _, _) =
+            send(&uncoalesced_app, post(&key, "198.51.100.41", &[], body)?).await?;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let direct_jobs: Vec<(Value,)> = sqlx::query_as(
+        r#"SELECT "payload" FROM "ou_jobs" WHERE "queue" = 'MonitorIngest' AND "status" = 'queued' ORDER BY "id" ASC"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        direct_jobs.len(),
+        2,
+        "uncoalesced mode queues one job per request"
+    );
+    assert_eq!(direct_jobs[0].0["jobName"], jobs::INCOMING_REQUEST_INGEST);
+    assert_eq!(direct_jobs[1].0["jobName"], jobs::INCOMING_REQUEST_INGEST);
+
+    // Cleanup Valkey keys.
+    let mut keys_to_del = vec![
+        IncomingRequestPendingStore::get_list_key(&hash),
+        IncomingRequestPendingStore::get_requests_key(&hash),
+    ];
+    if let Some(rk) = IncomingRequestReceivedAtStore::redis_key(&key) {
+        keys_to_del.push(rk);
+    }
+    let _: i64 = valkey.client().del(keys_to_del).await?;
     Ok(())
 }
