@@ -1,0 +1,1168 @@
+//! Audit, workflow, and realtime event emission and pre/post-update diff computation.
+
+use super::*;
+use crate::hooks::UpdateBy;
+use crate::metadata::{
+    find_column, find_relation, is_server_owned_on_create, is_server_owned_on_update,
+    join_table_columns,
+};
+use crate::props::{DatabaseRequestType, DbError, InteractionProps};
+use crate::query::{is_virtual_column, unwrap_typed_wire_scalar, ScopedQueryBranch};
+use crate::relation_id;
+use crate::rule_emptied_limits;
+use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use uuid::Uuid;
+
+impl PgService {
+    pub(super) async fn emit_post_write_events(
+        &self,
+        table: &PgTableDescriptor,
+        (op, starts_workflows): (DatabaseRequestType, bool),
+        (record_id, readers_before): (&str, Option<RealtimeWriteDecision>),
+        row: &PgRow,
+        props: &InteractionProps,
+    ) {
+        let tenant_id = Self::event_tenant_id(table, row, props);
+        self.emit_audit(table, op, record_id, tenant_id.clone(), props)
+            .await;
+        self.emit_workflow(
+            table,
+            (op, starts_workflows),
+            record_id,
+            tenant_id.clone(),
+            row,
+        )
+        .await;
+        self.emit_realtime_with(table, (op, readers_before), record_id, tenant_id)
+            .await;
+    }
+
+    /// Node's `getRealtimeAccessBeforeDelete`: who could read the rows `ids` before this delete,
+    /// asked of the realtime emitter before the `DELETE`, with each row's project as read before
+    /// it (`snapshots`).
+    pub(super) async fn decide_realtime_before_delete(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids: &[Uuid],
+        snapshots: &HashMap<Uuid, PgRow>,
+        props: &InteractionProps,
+    ) -> Option<RealtimeWriteDecision> {
+        let rt = self.config.realtime_emitter.as_ref()?;
+        if ids.is_empty() {
+            return None;
+        }
+        let rows: Vec<PgRow> = ids
+            .iter()
+            .map(|id| {
+                let mut row = snapshots.get(id).cloned().unwrap_or_default();
+                row.insert("_id".to_string(), Value::String(id.to_string()));
+                row
+            })
+            .collect();
+        rt.decide_before_delete(table, &rows, props).await
+    }
+
+    /// Tells the audit log of a write made round a table's hooks - labels a rule added to a
+    /// record, a page's own change of one (Node's `AuditLogService.recordUpdate` and
+    /// `recordDelete`, which such a write calls itself) - as a write of the record by `props`.
+    /// Like every audit entry, it never fails what it records.
+    pub async fn record_in_audit_log(
+        &self,
+        table: &PgTableDescriptor,
+        op: DatabaseRequestType,
+        record_id: &str,
+        project_id: Option<&str>,
+        props: &InteractionProps,
+    ) {
+        self.emit_audit(table, op, record_id, project_id.map(str::to_string), props)
+            .await;
+    }
+
+    /// Each rule a delete switched off or noted, in its audit log: changed by whoever made the
+    /// delete, in the rule's own project (`RuleEmptiedLimits.recordInAuditTrail`).
+    pub(super) async fn record_rules_switched_off(
+        &self,
+        noted: &[rule_emptied_limits::RuleNotedByDelete],
+        props: &InteractionProps,
+    ) {
+        for rule in noted {
+            let Some(table) = crate::metadata::find_table(rule.rule_table) else {
+                continue;
+            };
+            let project = rule
+                .project_id
+                .map(|id| id.to_string())
+                .or_else(|| props.tenant_id.clone());
+            self.emit_audit(
+                table,
+                DatabaseRequestType::Update,
+                &rule.rule_id.to_string(),
+                project,
+                props,
+            )
+            .await;
+        }
+    }
+
+    /// The audit log's entry of a change to a record written around `update_by` - the labels a
+    /// rule adds to it - by `props`.
+    pub async fn record_update_in_audit_log(
+        &self,
+        table: &PgTableDescriptor,
+        record_id: Uuid,
+        project_id: Uuid,
+        props: &InteractionProps,
+    ) {
+        let (record, project) = (record_id.to_string(), project_id.to_string());
+        self.emit_audit(
+            table,
+            DatabaseRequestType::Update,
+            &record,
+            Some(project),
+            props,
+        )
+        .await;
+    }
+
+    pub(super) async fn emit_audit(
+        &self,
+        table: &PgTableDescriptor,
+        op: DatabaseRequestType,
+        record_id: &str,
+        tenant_id: Option<String>,
+        props: &InteractionProps,
+    ) {
+        if table.enable_audit_log {
+            if let Some(ref emitter) = self.config.audit_emitter {
+                let (actor_type, actor_id) = props.actor_attribution();
+                emitter
+                    .emit_audit(AuditEvent {
+                        table_name: table.table_name.to_string(),
+                        operation: op.verb().to_string(),
+                        record_id: record_id.to_string(),
+                        tenant_id,
+                        user_id: props.user_id.clone(),
+                        actor_type: actor_type.to_string(),
+                        actor_id,
+                        api_key_name: props.api_key_name.clone(),
+                        mcp_client_name: props.mcp_client_name.clone(),
+                        workflow_name: props.workflow_name.clone(),
+                    })
+                    .await;
+            }
+        }
+    }
+
+    pub(super) async fn emit_workflow(
+        &self,
+        table: &PgTableDescriptor,
+        (op, starts_workflows): (DatabaseRequestType, bool),
+        record_id: &str,
+        tenant_id: Option<String>,
+        row: &PgRow,
+    ) {
+        self.emit_workflow_with_meta(
+            table,
+            (op, starts_workflows),
+            record_id,
+            tenant_id,
+            row,
+            WorkflowUpdateMeta::default(),
+        )
+        .await;
+    }
+
+    pub(super) async fn emit_workflow_with_meta(
+        &self,
+        table: &PgTableDescriptor,
+        (op, starts_workflows): (DatabaseRequestType, bool),
+        record_id: &str,
+        tenant_id: Option<String>,
+        row: &PgRow,
+        meta: WorkflowUpdateMeta,
+    ) {
+        if starts_workflows {
+            if let Some(ref wf) = self.config.workflow_emitter {
+                wf.emit_workflow(WorkflowTriggerEvent {
+                    table_name: table.table_name.to_string(),
+                    trigger: format!("on-{}", op.verb()),
+                    record_id: record_id.to_string(),
+                    tenant_id,
+                    data: row.clone(),
+                    is_part_of_create: meta.is_part_of_create,
+                    heard_only_where_watched: meta.heard_only_where_watched,
+                    updated_custom_fields: meta.updated_custom_fields,
+                })
+                .await;
+            }
+        }
+    }
+
+    /// Starts the `on-update` workflows of the row `id` of `table` in `tenant_id` that watch one
+    /// of `columns`, and only those, handing them what the row holds in those columns now (Node's
+    /// `onTriggerWorkflow` with `HEARD_ONLY_WHERE_WATCHED_KEY`). For a write of OneUptime's own
+    /// bookkeeping made without the service, such as a reminder moved on: it reaches only the
+    /// workflows that ask for it. Nothing when the table starts no workflows on update, when no
+    /// workflows are wired, or when the row is gone.
+    pub async fn start_workflows_watching(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        tenant_id: Option<String>,
+        columns: &[&str],
+    ) {
+        let Some(ref emitter) = self.config.workflow_emitter else {
+            return;
+        };
+        if !table.workflow_update || columns.is_empty() {
+            return;
+        }
+        let columns: Vec<String> = columns.iter().map(|column| (*column).to_owned()).collect();
+        let mut data = match self
+            .executor
+            .snapshot_row_for_diff(table, id, &columns)
+            .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::error!(
+                    table = table.table_name,
+                    %id,
+                    %error,
+                    "Could not start the workflows that watch a row's bookkeeping"
+                );
+                return;
+            }
+        };
+        data.retain(|column, _| columns.contains(column));
+        emitter
+            .emit_workflow(WorkflowTriggerEvent {
+                table_name: table.table_name.to_owned(),
+                trigger: "on-update".to_owned(),
+                record_id: id.to_string(),
+                tenant_id,
+                data,
+                is_part_of_create: false,
+                heard_only_where_watched: true,
+                updated_custom_fields: None,
+            })
+            .await;
+    }
+
+    pub(super) async fn read_update_diff_snapshot(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        spec: &UpdateWriteSpec<'_>,
+        include_m2m: bool,
+    ) -> UpdateDiffSnapshot {
+        let mut cols: Vec<String> = Vec::with_capacity(
+            spec.written_scalars.len()
+                + spec.valid_row_sql_cols.len()
+                + spec.switch_stamps.len()
+                + 2,
+        );
+        if let Some(tc) = table.tenant_column {
+            cols.push(tc.to_string());
+        }
+        for col in spec.written_scalars.keys() {
+            if col != "_id"
+                && col != "updatedAt"
+                && find_column(table, col)
+                    .is_some_and(|c| !is_virtual_column(table.table_name, c.name))
+                && !cols.contains(col)
+            {
+                cols.push(col.clone());
+            }
+        }
+        for stamp in spec.switch_stamps {
+            let col = stamp.switch_column.to_string();
+            if find_column(table, &col).is_some() && !cols.contains(&col) {
+                cols.push(col);
+            }
+        }
+        for col in spec.valid_row_sql_cols {
+            if !cols.contains(col) {
+                cols.push(col.clone());
+            }
+        }
+        let state = match self.executor.snapshot_row_for_diff(table, id, &cols).await {
+            Ok(Some(mut row)) => {
+                self.decrypt_row(table, &mut row);
+                RowSnapshotState::Found(row)
+            }
+            Ok(None) => RowSnapshotState::Missing,
+            Err(_) => RowSnapshotState::Unread,
+        };
+
+        let mut m2m_before: BTreeMap<String, Option<BTreeSet<Uuid>>> = BTreeMap::new();
+        if include_m2m {
+            for (prop, write) in spec.m2m_prop_names.iter().zip(spec.m2m_replacements.iter()) {
+                let ids = self
+                    .executor
+                    .read_m2m_pairs(&write.join_table, &write.src_col, &write.dst_col, &[id])
+                    .await
+                    .ok()
+                    .map(|pairs| pairs.into_iter().map(|(_, dst)| dst).collect());
+                m2m_before.insert(prop.clone(), ids);
+            }
+            if let Some(changes) = spec.list_changes {
+                for rel_name in changes.keys() {
+                    if m2m_before.contains_key(rel_name) {
+                        continue;
+                    }
+                    if let Some(rel) = find_relation(table, rel_name) {
+                        if let Some(jt) = rel.join_table {
+                            let (src_col, dst_col) = join_table_columns(table, rel);
+                            let ids = self
+                                .executor
+                                .read_m2m_pairs(jt, &src_col, &dst_col, &[id])
+                                .await
+                                .ok()
+                                .map(|pairs| pairs.into_iter().map(|(_, dst)| dst).collect());
+                            m2m_before.insert(rel_name.clone(), ids);
+                        }
+                    }
+                }
+            }
+        }
+
+        UpdateDiffSnapshot { state, m2m_before }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn compute_row_update_changes(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        before: &UpdateDiffSnapshot,
+        spec: &UpdateWriteSpec<'_>,
+        stored_patch: &PgRow,
+        heard_only_where_watched: bool,
+        need_workflow_payload: bool,
+    ) -> Option<RowUpdateChange> {
+        let mut changed_scalar_cols: Vec<String> = Vec::new();
+        let mut row_sql_after_values: PgRow = Map::new();
+
+        // Columns computed by the database in the UPDATE itself (`UpdateBy.row_write_sql`,
+        // Node's `DatabaseService.getRowWriteSql`): on real PostgreSQL read back what the DB
+        // stored and compare against `before`; on the in-memory executor (which does not run
+        // raw SQL expressions) count them as changed.
+        if !spec.valid_row_sql_cols.is_empty() {
+            if self.primary_pool().is_some() {
+                match self
+                    .executor
+                    .snapshot_row_for_diff(table, id, spec.valid_row_sql_cols)
+                    .await
+                {
+                    Ok(Some(mut after_sql_row)) => {
+                        self.decrypt_row(table, &mut after_sql_row);
+                        for col_name in spec.valid_row_sql_cols {
+                            let col_desc = find_column(table, col_name);
+                            let changed = match (before.found_row(), after_sql_row.get(col_name)) {
+                                (Some(before_row), Some(after_val)) => {
+                                    row_sql_after_values
+                                        .insert(col_name.clone(), after_val.clone());
+                                    is_column_value_changed(
+                                        col_desc,
+                                        before_row.get(col_name),
+                                        after_val,
+                                    )
+                                }
+                                (None, Some(after_val)) => {
+                                    row_sql_after_values
+                                        .insert(col_name.clone(), after_val.clone());
+                                    true
+                                }
+                                _ => true,
+                            };
+                            if changed {
+                                changed_scalar_cols.push(col_name.clone());
+                            }
+                        }
+                    }
+                    Ok(None) | Err(_) => {
+                        for col_name in spec.valid_row_sql_cols {
+                            changed_scalar_cols.push(col_name.clone());
+                        }
+                    }
+                }
+            } else {
+                for col_name in spec.valid_row_sql_cols {
+                    changed_scalar_cols.push(col_name.clone());
+                }
+            }
+        }
+
+        for (col_name, written_val) in spec.written_scalars {
+            if col_name == "_id"
+                || col_name == "updatedAt"
+                || spec.valid_row_sql_cols.contains(col_name)
+            {
+                continue;
+            }
+            let Some(col_desc) = find_column(table, col_name) else {
+                continue;
+            };
+            if is_virtual_column(table.table_name, col_desc.name) {
+                continue;
+            }
+            let changed = match before.found_row() {
+                Some(before_row) => {
+                    is_column_value_changed(Some(col_desc), before_row.get(col_name), written_val)
+                }
+                None => true,
+            };
+            if changed {
+                changed_scalar_cols.push(col_name.clone());
+            }
+        }
+
+        let mut changed_m2m: Vec<(String, BTreeSet<Uuid>)> = Vec::new();
+        for (prop, write) in spec.m2m_prop_names.iter().zip(spec.m2m_replacements.iter()) {
+            let after_set: BTreeSet<Uuid> = write.target_ids.iter().copied().collect();
+            let changed = match before.m2m_before.get(prop) {
+                Some(Some(before_set)) => *before_set != after_set,
+                _ => true,
+            };
+            if changed {
+                changed_m2m.push((prop.clone(), after_set));
+            }
+        }
+        if let Some(changes) = spec.list_changes {
+            for (rel_name, change) in changes {
+                if find_relation(table, rel_name)
+                    .and_then(|rel| rel.join_table)
+                    .is_none()
+                {
+                    continue;
+                }
+                match before.m2m_before.get(rel_name) {
+                    Some(Some(before_set)) => {
+                        let mut after_set = before_set.clone();
+                        for rem in &change.remove {
+                            after_set.remove(rem);
+                        }
+                        for add in &change.add {
+                            after_set.insert(*add);
+                        }
+                        if *before_set != after_set {
+                            changed_m2m.push((rel_name.clone(), after_set));
+                        }
+                    }
+                    _ => {
+                        let after_set: BTreeSet<Uuid> = change.add.iter().copied().collect();
+                        changed_m2m.push((rel_name.clone(), after_set));
+                    }
+                }
+            }
+        }
+
+        if changed_scalar_cols.is_empty() && changed_m2m.is_empty() {
+            return None;
+        }
+
+        let snapshot_tenant = before.tenant_id(table);
+        if !need_workflow_payload {
+            return Some(RowUpdateChange {
+                snapshot_tenant,
+                workflow: None,
+            });
+        }
+
+        // Read post-update stored values for non-secret changed scalar columns so the workflow
+        // receives stored DB values rather than raw API inputs (#14146).
+        let readable_after: Vec<String> = changed_scalar_cols
+            .iter()
+            .filter_map(|col| {
+                if row_sql_after_values.contains_key(col) {
+                    return None;
+                }
+                let desc = find_column(table, col)?;
+                (!desc.encrypted && !desc.hashed).then(|| col.clone())
+            })
+            .collect();
+        let after_row = if !readable_after.is_empty() {
+            let mut row = self
+                .executor
+                .snapshot_row_for_diff(table, id, &readable_after)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            self.decrypt_row(table, &mut row);
+            row
+        } else {
+            Map::new()
+        };
+
+        let mut changed_data = Map::new();
+        for col in &changed_scalar_cols {
+            let desc = find_column(table, col);
+            let value = if desc.is_some_and(|c| c.encrypted || c.hashed) {
+                stored_patch
+                    .get(col)
+                    .or_else(|| spec.written_scalars.get(col))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            } else {
+                row_sql_after_values
+                    .get(col)
+                    .or_else(|| after_row.get(col))
+                    .or_else(|| stored_patch.get(col))
+                    .or_else(|| spec.written_scalars.get(col))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            };
+            changed_data.insert(col.clone(), value);
+        }
+
+        for (rel_name, after_ids) in changed_m2m {
+            let list: Vec<Value> = after_ids
+                .into_iter()
+                .map(|uid| json!({ "_id": uid.to_string() }))
+                .collect();
+            changed_data.insert(rel_name, Value::Array(list));
+        }
+
+        let updated_custom_fields = if changed_data.contains_key("customFields") {
+            let after_cf = changed_data.get("customFields");
+            Some(get_changed_custom_field_names(
+                before.found_row().and_then(|row| row.get("customFields")),
+                after_cf,
+            ))
+        } else {
+            None
+        };
+
+        Some(RowUpdateChange {
+            snapshot_tenant,
+            workflow: Some((
+                changed_data,
+                WorkflowUpdateMeta {
+                    is_part_of_create: is_record_being_created(table.table_name, &id.to_string()),
+                    heard_only_where_watched,
+                    updated_custom_fields,
+                },
+            )),
+        })
+    }
+
+    pub(super) async fn emit_realtime(
+        &self,
+        table: &PgTableDescriptor,
+        op: DatabaseRequestType,
+        record_id: &str,
+        tenant_id: Option<String>,
+    ) {
+        self.emit_realtime_with(table, (op, None), record_id, tenant_id)
+            .await;
+    }
+
+    /// `emit_realtime`, with what the realtime emitter decided before the write about who could
+    /// read its rows then (`decide_before_update`, `decide_before_delete`), if it decided
+    /// anything.
+    pub(super) async fn emit_realtime_with(
+        &self,
+        table: &PgTableDescriptor,
+        (op, decision): (DatabaseRequestType, Option<RealtimeWriteDecision>),
+        record_id: &str,
+        tenant_id: Option<String>,
+    ) {
+        // The table's reads in the project are the primary's for a while, marked before a page
+        // open on it hears of the change and reads it again (Node's `markTableWrite`, in
+        // `onTriggerRealtime`). Nothing without a read replica.
+        if let Some(tenant) = tenant_id.as_deref() {
+            self.config
+                .replica_router
+                .mark_table_write(tenant, table.table_name)
+                .await;
+        }
+        if let Some(ref rt) = self.config.realtime_emitter {
+            let event = RealtimeEvent {
+                table_name: table.table_name.to_string(),
+                event_type: op.verb().to_string(),
+                record_id: record_id.to_string(),
+                tenant_id,
+            };
+            match (op, decision) {
+                (DatabaseRequestType::Update, Some(decision)) => {
+                    rt.emit_realtime_update(event, Some(decision)).await;
+                }
+                (DatabaseRequestType::Delete, Some(decision)) => {
+                    rt.emit_realtime_delete(event, Some(decision)).await;
+                }
+                _ => rt.emit_realtime(event).await,
+            }
+        }
+    }
+
+    /// Node's `getRealtimeAccessBeforeUpdate`: who could read the changing rows in
+    /// `ids_by_tenant` before this update, asked of the realtime emitter before the `UPDATE`
+    /// while the rows still read as they were. A write that leaves every row unchanged passes
+    /// an empty slice and asks nobody.
+    pub(super) async fn decide_realtime_before_update(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids_by_tenant: &[(String, Vec<String>)],
+        update_by: &UpdateBy,
+        valid_row_sql_cols: &[String],
+    ) -> Option<RealtimeWriteDecision> {
+        let rt = self.config.realtime_emitter.as_ref()?;
+        if ids_by_tenant.is_empty()
+            || (update_by.data.is_empty()
+                && update_by.list_changes.is_none()
+                && valid_row_sql_cols.is_empty())
+        {
+            return None;
+        }
+        let mut written: Vec<String> = update_by.data.keys().cloned().collect();
+        if let Some(changes) = &update_by.list_changes {
+            for key in changes.keys() {
+                if !written.contains(key) {
+                    written.push(key.clone());
+                }
+            }
+        }
+        for col in valid_row_sql_cols {
+            if !written.contains(col) {
+                written.push(col.clone());
+            }
+        }
+        rt.decide_before_update(table, ids_by_tenant, &written)
+            .await
+    }
+}
+
+/// Node's `enforceTenantRelationMatchesScalar`: a write made in a project, but by OneUptime
+/// itself (root) or a master admin, names its project only by the tenant column, which the
+/// request's project stamps. TypeORM stores a relation over a column it joins on in place of the
+/// column, so the tenant relation (`project: {"_id": ...}`) is refused when it names another
+/// project, and otherwise taken out of the write, on a create and on an update alike.
+pub(super) fn enforce_tenant_relation_matches_scalar(
+    table: &PgTableDescriptor,
+    data: &mut Map<String, Value>,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    // The tenant relation of a write made in a project by someone other than OneUptime or a
+    // master admin, as it was sent. A project has none: its tenant column is its own id.
+    let held = (!props.is_root && !props.is_master_admin)
+        .then_some(())
+        .and(table.tenant_column.zip(props.tenant_id.as_deref()))
+        .and_then(|(tenant_column, tenant_id)| {
+            let relation = table.relations().iter().find(|relation| {
+                is_single_relation(relation) && relation.join_column == Some(tenant_column)
+            })?;
+            Some((relation, data.get(relation.property_name)?, tenant_id))
+        });
+    let Some((relation, sent, tenant_id)) = held else {
+        return Ok(());
+    };
+    if relation_id::read(sent).is_some_and(|id| id != tenant_id) {
+        return Err(DbError::BadData(format!(
+            "The {} relation does not belong to this project.",
+            relation.property_name
+        )));
+    }
+    data.remove(relation.property_name);
+    Ok(())
+}
+
+/// A relation a row holds one record of, joined on a column of its own.
+fn is_single_relation(relation: &PgRelationDescriptor) -> bool {
+    matches!(relation.relation_type, "many-to-one" | "one-to-one")
+}
+
+/// Node's `fillIdColumnsFromRelations`, and TypeORM's write of what it leaves: a record a write
+/// names only by its relation - `statusPage: {"_id": ...}`, as the dashboard's forms send it, or
+/// the relation's id itself (`RelationIdUtil.read`) - is that id in the column the relation joins
+/// on, which TypeORM stores. A column the write sets already, a clear included, is left as it is.
+/// On an update, a relation cleared (`null`) clears its column, as TypeORM's UPDATE does; a create
+/// leaves a column it names nothing in unset. Done before the write's permissions are checked, so
+/// the column's create or update list, the tenant's pin, and every check and hook after them read
+/// the reference the row will hold.
+///
+/// A relation over a column only OneUptime writes (`createdByUser`) fills nothing, but on a write
+/// OneUptime makes itself or a master admin's, which write such columns: a create takes it out
+/// and returns its name, for the fields the create leaves out, as Node takes out both names of
+/// such a column (`ColumnsOnlyOneUptimeWrites`, `UserAttribution`); an update leaves it unwritten.
+/// The names taken out join `fields_left_out`, each once.
+pub(super) fn fill_id_columns_from_relations(
+    table: &PgTableDescriptor,
+    data: &mut Map<String, Value>,
+    props: &InteractionProps,
+    request: DatabaseRequestType,
+    fields_left_out: &mut Vec<String>,
+) {
+    let writes_server_owned = props.is_root || props.is_master_admin;
+    // Each single relation the write names: its name, the column it joins on, what was sent.
+    let named: Vec<_> = table
+        .relations()
+        .iter()
+        .filter(|relation| is_single_relation(relation))
+        .filter_map(|relation| {
+            let id_column = relation
+                .join_column
+                .filter(|name| *name != relation.property_name);
+            let (id_column, sent) = (id_column?, data.get(relation.property_name)?);
+            Some((
+                relation.property_name,
+                id_column,
+                find_column(table, id_column)?,
+                sent.clone(),
+            ))
+        })
+        .collect();
+    for (relation, id_column, column, sent) in named {
+        let server_owned = match request {
+            DatabaseRequestType::Create => is_server_owned_on_create(column),
+            _ => is_server_owned_on_update(table, column),
+        };
+        if server_owned && !writes_server_owned {
+            if request == DatabaseRequestType::Create {
+                data.remove(relation);
+                if !fields_left_out.iter().any(|left_out| left_out == relation) {
+                    fields_left_out.push(relation.to_string());
+                }
+            }
+            continue;
+        }
+        if data.contains_key(id_column) {
+            continue;
+        }
+        let id = match relation_id::read(&sent) {
+            Some(id) => Value::String(id),
+            None if sent.is_null() && request == DatabaseRequestType::Update => Value::Null,
+            None => continue,
+        };
+        data.insert(id_column.to_string(), id);
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct WorkflowUpdateMeta {
+    pub(super) is_part_of_create: bool,
+    pub(super) heard_only_where_watched: bool,
+    pub(super) updated_custom_fields: Option<Vec<String>>,
+}
+
+pub(super) enum RowSnapshotState {
+    Found(PgRow),
+    Missing,
+    Unread,
+}
+
+pub(super) struct UpdateDiffSnapshot {
+    state: RowSnapshotState,
+    m2m_before: BTreeMap<String, Option<BTreeSet<Uuid>>>,
+}
+
+impl UpdateDiffSnapshot {
+    pub(super) fn found_row(&self) -> Option<&PgRow> {
+        match &self.state {
+            RowSnapshotState::Found(row) => Some(row),
+            RowSnapshotState::Missing | RowSnapshotState::Unread => None,
+        }
+    }
+
+    pub(super) fn tenant_id(&self, table: &PgTableDescriptor) -> Option<String> {
+        self.found_row()
+            .and_then(|row| PgService::tenant_of_row(table, row))
+    }
+}
+
+pub(super) struct RowUpdateChange {
+    pub(super) snapshot_tenant: Option<String>,
+    pub(super) workflow: Option<(PgRow, WorkflowUpdateMeta)>,
+}
+
+pub(super) struct PreparedRowUpdate {
+    pub(super) id: Uuid,
+    pub(super) branches: Vec<ScopedQueryBranch>,
+    pub(super) before: Option<UpdateDiffSnapshot>,
+    pub(super) pre_write_changed: bool,
+}
+
+pub(super) struct UpdateWriteSpec<'a> {
+    pub(super) written_scalars: &'a PgRow,
+    pub(super) m2m_replacements: &'a [M2mWrite],
+    pub(super) m2m_prop_names: &'a [String],
+    pub(super) list_changes: Option<&'a ListChanges>,
+    pub(super) valid_row_sql_cols: &'a [String],
+    pub(super) switch_stamps: &'a [SwitchAttributionStamp],
+    pub(super) props: &'a InteractionProps,
+}
+
+/// Non-empty, non-virtual table columns present in `UpdateBy.row_write_sql`.
+pub(super) fn valid_row_write_sql_columns(
+    table: &PgTableDescriptor,
+    row_write_sql: &BTreeMap<String, String>,
+) -> Vec<String> {
+    row_write_sql
+        .iter()
+        .filter_map(|(col_name, expr)| {
+            if col_name == "_id" || col_name == "updatedAt" || expr.trim().is_empty() {
+                return None;
+            }
+            let col = find_column(table, col_name)?;
+            (!is_virtual_column(table.table_name, col.name)).then(|| col_name.clone())
+        })
+        .collect()
+}
+
+/// Whether `spec` changes `before` before the `UPDATE` runs, judged as Node's
+/// `hasSameValues(getRowWrite(...))` judges it:
+/// - a missing row changes nothing;
+/// - an unreadable snapshot fails open so real changes are not dropped;
+/// - any DB-computed column in `row_write_sql` counts as changing before the write;
+/// - switch attribution stamps on an unturned switch are excluded;
+/// - scalar columns, M2M replacements, and `list_changes` are compared via `is_column_value_changed`
+///   and set equality.
+pub(super) fn is_row_changing_before_write(
+    table: &PgTableDescriptor,
+    before: &UpdateDiffSnapshot,
+    spec: &UpdateWriteSpec<'_>,
+) -> bool {
+    let before_row = match &before.state {
+        RowSnapshotState::Found(row) => row,
+        RowSnapshotState::Missing => return false,
+        RowSnapshotState::Unread => return true,
+    };
+
+    // For a non-root single-PK lookup, a row belonging to a different project will not be
+    // matched by the tenant-scoped `UPDATE`, so it changes nothing and asks nobody.
+    if !spec.props.is_root {
+        if let (Some(caller_tenant), Some(row_tenant)) = (
+            spec.props.normalized_tenant_id(),
+            PgService::tenant_of_row(table, before_row),
+        ) {
+            if caller_tenant != row_tenant {
+                return false;
+            }
+        }
+    }
+
+    if !spec.valid_row_sql_cols.is_empty() {
+        return true;
+    }
+
+    for (col_name, written_val) in spec.written_scalars {
+        if col_name == "_id" || col_name == "updatedAt" {
+            continue;
+        }
+        let Some(col_desc) = find_column(table, col_name) else {
+            continue;
+        };
+        if is_virtual_column(table.table_name, col_desc.name) {
+            continue;
+        }
+        if is_column_value_changed(Some(col_desc), before_row.get(col_name), written_val) {
+            return true;
+        }
+    }
+
+    for (prop, write) in spec.m2m_prop_names.iter().zip(spec.m2m_replacements.iter()) {
+        let after_set: BTreeSet<Uuid> = write.target_ids.iter().copied().collect();
+        match before.m2m_before.get(prop) {
+            Some(Some(before_set)) if *before_set == after_set => {}
+            _ => return true,
+        }
+    }
+
+    if let Some(changes) = spec.list_changes {
+        for (rel_name, change) in changes {
+            if find_relation(table, rel_name)
+                .and_then(|rel| rel.join_table)
+                .is_none()
+            {
+                continue;
+            }
+            match before.m2m_before.get(rel_name) {
+                Some(Some(before_set)) => {
+                    let mut after_set = before_set.clone();
+                    for rem in &change.remove {
+                        after_set.remove(rem);
+                    }
+                    for add in &change.add {
+                        after_set.insert(*add);
+                    }
+                    if *before_set != after_set {
+                        return true;
+                    }
+                }
+                _ => return true,
+            }
+        }
+    }
+
+    false
+}
+
+/// Compares a column's stored value before an update against what the update writes, matching
+/// Node's `ColumnValueChange.isChanged` (`Server/Utils/Database/ColumnValueChange.ts`).
+pub(super) fn is_column_value_changed(
+    col: Option<&PgColumnDescriptor>,
+    stored: Option<&Value>,
+    written: &Value,
+) -> bool {
+    let is_stored_empty = stored.is_none() || matches!(stored, Some(Value::Null));
+    let is_written_empty = written.is_null();
+    if is_stored_empty || is_written_empty {
+        return !(is_stored_empty && is_written_empty);
+    }
+    let Some(stored) = stored else {
+        return true;
+    };
+
+    if col.is_some_and(|c| c.hashed) {
+        return stored != written;
+    }
+
+    let sql_type = col.map(|c| c.sql_type).unwrap_or("");
+    let col_type = col.and_then(|c| c.column_type);
+
+    if matches!(sql_type, "jsonb" | "json")
+        || matches!(col_type, Some("JSON" | "CustomFields" | "Array"))
+    {
+        return !json_values_deep_equal(stored, written);
+    }
+
+    if matches!(sql_type, "boolean" | "bool") || col_type == Some("Boolean") {
+        if let (Some(a), Some(b)) = (to_stored_bool(stored), to_stored_bool(written)) {
+            return a != b;
+        }
+    }
+
+    if sql_type.contains("timestamp")
+        || sql_type == "date"
+        || matches!(col_type, Some("Date" | "DateTime"))
+    {
+        if let (Some(a), Some(b)) = (to_instant_millis(stored), to_instant_millis(written)) {
+            return a != b;
+        }
+    }
+
+    if sql_type == "uuid" || matches!(col_type, Some("ObjectID" | "Entity")) {
+        if let (Some(a), Some(b)) = (extract_id_text(stored), extract_id_text(written)) {
+            return !a.eq_ignore_ascii_case(&b);
+        }
+    }
+
+    let unwrapped_stored = unwrap_typed_wire_scalar(stored).unwrap_or_else(|_| stored.clone());
+    let unwrapped_written = unwrap_typed_wire_scalar(written).unwrap_or_else(|_| written.clone());
+
+    if matches!(
+        sql_type,
+        "integer"
+            | "int"
+            | "int4"
+            | "bigint"
+            | "int8"
+            | "smallint"
+            | "int2"
+            | "numeric"
+            | "double precision"
+            | "real"
+            | "float4"
+            | "float8"
+    ) || matches!(
+        col_type,
+        Some(
+            "Number"
+                | "SmallPositiveNumber"
+                | "PositiveNumber"
+                | "BigPositiveNumber"
+                | "VeryBigNumber"
+                | "Port"
+        )
+    ) {
+        if let (Some(a), Some(b)) = (
+            to_finite_f64(&unwrapped_stored),
+            to_finite_f64(&unwrapped_written),
+        ) {
+            return a != b;
+        }
+    }
+
+    !json_values_deep_equal(&unwrapped_stored, &unwrapped_written)
+}
+
+/// Computes which `customFields` keys changed between `stored` and `written`, matching Node's
+/// `ColumnValueChange.getChangedCustomFieldNames`.
+pub(super) fn get_changed_custom_field_names(
+    stored: Option<&Value>,
+    written: Option<&Value>,
+) -> Vec<String> {
+    let empty = Map::new();
+    let stored_bag = stored.and_then(Value::as_object).unwrap_or(&empty);
+    let written_bag = written.and_then(Value::as_object).unwrap_or(&empty);
+    let mut keys: BTreeSet<&str> = BTreeSet::new();
+    for k in stored_bag.keys() {
+        keys.insert(k.as_str());
+    }
+    for k in written_bag.keys() {
+        keys.insert(k.as_str());
+    }
+    let null = Value::Null;
+    keys.into_iter()
+        .filter(|key| {
+            let a = stored_bag.get(*key).unwrap_or(&null);
+            let b = written_bag.get(*key).unwrap_or(&null);
+            !json_values_deep_equal(a, b)
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+pub(super) fn json_values_deep_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::String(x), Value::String(y)) => x == y,
+        (Value::Number(x), Value::Number(y)) => match (x.as_f64(), y.as_f64()) {
+            (Some(xf), Some(yf)) => xf == yf,
+            _ => x == y,
+        },
+        (Value::Array(xs), Value::Array(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys.iter())
+                    .all(|(x, y)| json_values_deep_equal(x, y))
+        }
+        (Value::Object(xm), Value::Object(ym)) => {
+            xm.len() == ym.len()
+                && xm
+                    .iter()
+                    .all(|(k, xv)| ym.get(k).is_some_and(|yv| json_values_deep_equal(xv, yv)))
+        }
+        _ => false,
+    }
+}
+
+fn to_stored_bool(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(b) => Some(*b),
+        Value::Number(n) => match n.as_i64() {
+            Some(1) => Some(true),
+            Some(0) => Some(false),
+            _ => None,
+        },
+        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "t" => Some(true),
+            "false" | "0" | "f" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub(super) fn to_instant_millis(value: &Value) -> Option<i64> {
+    let unwrapped = unwrap_typed_wire_scalar(value).unwrap_or_else(|_| value.clone());
+    match &unwrapped {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+                return Some(dt.timestamp_millis());
+            }
+            // Postgres text timestamps such as "2026-01-02 03:04:05.123+00" or naive ISO UTC.
+            let normalized = trimmed.replace(' ', "T");
+            if let Ok(dt) = DateTime::parse_from_rfc3339(&normalized) {
+                return Some(dt.timestamp_millis());
+            }
+            if let Ok(dt) = DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f%#z") {
+                return Some(dt.timestamp_millis());
+            }
+            if let Ok(ndt) = NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S%.f") {
+                return Some(ndt.and_utc().timestamp_millis());
+            }
+            if let Ok(nd) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+                return nd
+                    .and_hms_opt(0, 0, 0)
+                    .map(|ndt| ndt.and_utc().timestamp_millis());
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn extract_id_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.trim().to_string()),
+        Value::Object(map) => map
+            .get("_id")
+            .or_else(|| map.get("id"))
+            .or_else(|| map.get("value"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string()),
+        _ => None,
+    }
+}
+
+fn to_finite_f64(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
+        Value::String(s) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
+        _ => None,
+    }
+}
+
+pub(super) fn extract_m2m_writes(
+    table: &PgTableDescriptor,
+    data: &mut PgRow,
+) -> Result<Vec<M2mWrite>, DbError> {
+    extract_m2m_writes_with_names(table, data).map(|(writes, _)| writes)
+}
+
+pub(super) fn extract_m2m_writes_with_names(
+    table: &PgTableDescriptor,
+    data: &mut PgRow,
+) -> Result<(Vec<M2mWrite>, Vec<String>), DbError> {
+    let mut writes = Vec::new();
+    let mut names = Vec::new();
+    let lists = table
+        .relations()
+        .iter()
+        .filter(|rel| rel.relation_type == "many-to-many");
+    for rel in lists {
+        let rname = rel.property_name;
+        let Some(val) = data.remove(rname) else {
+            continue;
+        };
+        let arr = val.as_array().ok_or_else(|| {
+            DbError::BadData(format!(
+                "Relation '{rname}' on {} must be an array of IDs.",
+                table.singular_name
+            ))
+        })?;
+        let mut target_ids = Vec::with_capacity(arr.len());
+        for item in arr {
+            let uid = extract_list_entry_id(item).ok_or_else(|| {
+                DbError::BadData(format!(
+                    "Invalid ID inside relation '{rname}' on {}.",
+                    table.singular_name
+                ))
+            })?;
+            if !target_ids.contains(&uid) {
+                target_ids.push(uid);
+            }
+        }
+        if let Some(jt) = rel.join_table {
+            let (src_col, dst_col) = join_table_columns(table, rel);
+            writes.push(M2mWrite {
+                join_table: jt.to_string(),
+                src_col,
+                dst_col,
+                target_ids,
+            });
+            names.push(rname.to_string());
+        }
+    }
+    Ok((writes, names))
+}
