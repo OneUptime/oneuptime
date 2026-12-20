@@ -360,6 +360,78 @@ impl Clouds {
             .insert(key, (token.to_string(), Instant::now() + lifetime));
     }
 
+    /// Where each cloud is reached (real hosts or a test's fake cloud).
+    pub fn endpoints(&self) -> &Endpoints {
+        &self.endpoints
+    }
+
+    /// Whether this `Clouds` points at a local test server (shortens write spacing / polling in tests).
+    pub fn is_local(&self) -> bool {
+        self.retry_base < Duration::from_secs(1)
+    }
+
+    /// Sends one signed AWS JSON 1.1 call (e.g. `wafv2` `AWSWAF_20190729.*`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn aws_json_1_1(
+        &self,
+        settings: &ConnectionSettings,
+        account_id: &str,
+        service: &str,
+        region: &str,
+        target: &str,
+        body: &Value,
+        step: &str,
+        provider_title: &str,
+        safe_to_repeat: bool,
+    ) -> Result<(Value, &'static str), CloudError> {
+        aws::send_json_1_1(
+            self,
+            settings,
+            account_id,
+            service,
+            region,
+            target,
+            body,
+            step,
+            provider_title,
+            safe_to_repeat,
+        )
+        .await
+    }
+
+    /// Sends one signed Azure Resource Manager request with optional `If-Match`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn azure_arm_request(
+        &self,
+        settings: &ConnectionSettings,
+        method: reqwest::Method,
+        path_and_query: &str,
+        body: Option<&Value>,
+        if_match: Option<&str>,
+        step: &str,
+    ) -> Result<Value, CloudError> {
+        azure::arm_request(self, settings, method, path_and_query, body, if_match, step).await
+    }
+
+    /// Sends one authenticated Google Cloud API request with the `cloud-platform` scope.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn gcp_request_json(
+        &self,
+        settings: &ConnectionSettings,
+        method: reqwest::Method,
+        url: &str,
+        body: Option<&Value>,
+        step: &str,
+        provider_title: &str,
+    ) -> Result<Value, CloudError> {
+        gcp::request_json(self, settings, method, url, body, step, provider_title).await
+    }
+
+    /// Reads the `client_email` of a GCP connection's service account key.
+    pub fn gcp_service_account_email(settings: &ConnectionSettings) -> Result<String, CloudError> {
+        gcp::service_account_email(settings)
+    }
+
     /// Makes one step of a change.
     pub async fn apply(
         &self,

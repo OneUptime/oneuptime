@@ -105,17 +105,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Cloud WAFs are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-block-cloud-waf/:cloudWafId/check",
-            "POST /api/security-block-cloud-waf/:cloudWafId/put-back",
-            "POST /api/security-block-cloud-waf/:cloudWafId/remove",
-            "POST /api/security-block-cloud-waf/candidates",
-            "POST /api/security-block-cloud-waf/check-access",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Data Security is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/data-security-custom-data-type/draft-with-ai",
@@ -143,13 +132,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Declining OneUptime AI case actions is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/actions/:actionId/decline",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Finding your trusted proxies is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-trusted-proxies/automatic",
         ],
         issue: 14511,
     },
@@ -212,13 +194,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14524,
         missing: "Started following a linked fix at once: took a telemetry leak's baseline, set a pull request merged already waiting for the deploy that ships it and checked it, and said on the issue's timeline that OneUptime follows it to production.",
-    },
-    NotPortedHook {
-        table: "SecurityBlockCloudWaf",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14524,
-        missing: "Added an Azure WAF or Cloud Armor policy once its cloud said the connection may write it; here such a policy is refused, saying OneUptime could not ask its cloud.",
     },
     NotPortedHook {
         table: "SecurityCasePullRequest",

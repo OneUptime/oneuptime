@@ -1645,7 +1645,9 @@ impl PgProbeWorkStore {
                      WHERE c."_id" = "due"."_id"
                      RETURNING c."_id", c."projectId", c."name", c."address", c."connectionType",
                                c."username", c."password", c."apiToken", c."openMetricsSecret",
-                               c."trustedCertificateFingerprint", c."collectionSettingsVersion"
+                               c."trustedCertificateFingerprint", c."collectionSettingsVersion",
+                               c."xapiPoolId", c."xapiMasterAddress", c."xapiPoolHosts",
+                               c."messageWatermark", "due"."intervalMins" AS "collectionIntervalInMinutes"
                    )
                    SELECT * FROM "claimed""#,
             )
@@ -1660,21 +1662,29 @@ impl PgProbeWorkStore {
             for row in rows {
                 let id: Uuid = row.try_get("_id")?;
                 let project_id: Uuid = row.try_get("projectId")?;
+                let name: Option<String> = row.try_get("name")?;
                 let address: Option<String> = row.try_get("address")?;
+                let interval_mins: i32 = row.try_get("collectionIntervalInMinutes")?;
                 collections.push(json!({
                     "id": id.to_string(),
                     "xcpNgConnectionId": id.to_string(),
                     "projectId": project_id.to_string(),
-                    "name": row.try_get::<Option<String>, _>("name")?,
+                    "name": name,
+                    "connectionName": name.unwrap_or_default(),
                     "address": address,
                     "endpointUrl": address,
                     "connectionType": row.try_get::<Option<String>, _>("connectionType")?,
+                    "collectionIntervalInMinutes": interval_mins,
                     "username": row.try_get::<Option<String>, _>("username")?,
                     "password": self.reveal_opt(row.try_get("password")?),
                     "apiToken": self.reveal_opt(row.try_get("apiToken")?),
                     "openMetricsSecret": self.reveal_opt(row.try_get("openMetricsSecret")?),
                     "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
                     "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?,
+                    "xapiPoolId": row.try_get::<Option<String>, _>("xapiPoolId")?,
+                    "xapiMasterAddress": row.try_get::<Option<String>, _>("xapiMasterAddress")?,
+                    "xapiPoolHosts": row.try_get::<Option<Value>, _>("xapiPoolHosts")?,
+                    "messageWatermark": row.try_get::<Option<Value>, _>("messageWatermark")?,
                 }));
             }
         }

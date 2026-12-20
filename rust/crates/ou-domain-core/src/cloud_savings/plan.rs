@@ -38,6 +38,40 @@ pub const UNDO_FROM_SNAPSHOT: &str = "FromSnapshot";
 /// Gone for good.
 pub const UNDO_NEVER: &str = "Never";
 
+/// Group for stopping idle instances and databases (`CloudSavingsActionGroup.Stop`).
+pub const ACTION_GROUP_STOP: &str = "Stop";
+/// Group for changing gp2 volumes to gp3 (`CloudSavingsActionGroup.ChangeVolumeType`).
+pub const ACTION_GROUP_CHANGE_VOLUME_TYPE: &str = "ChangeVolumeType";
+/// Group for resizing instances and databases (`CloudSavingsActionGroup.Resize`).
+pub const ACTION_GROUP_RESIZE: &str = "Resize";
+/// Group for deleting unattached disks after a final snapshot (`CloudSavingsActionGroup.DeleteVolume`).
+pub const ACTION_GROUP_DELETE_VOLUME: &str = "DeleteVolume";
+
+/// All action groups an AI savings rule may cover (`CLOUD_SAVINGS_ACTION_GROUPS`).
+pub const ACTION_GROUPS: &[&str] = &[
+    ACTION_GROUP_STOP,
+    ACTION_GROUP_CHANGE_VOLUME_TYPE,
+    ACTION_GROUP_RESIZE,
+    ACTION_GROUP_DELETE_VOLUME,
+];
+
+/// Whether `value` is a known `CloudSavingsActionGroup` (`isCloudSavingsActionGroup`).
+pub fn is_action_group(value: &str) -> bool {
+    ACTION_GROUPS.contains(&value)
+}
+
+/// The group a kind belongs to, or `None` for one no rule may make without asking
+/// (`getCloudSavingsActionGroup`).
+pub fn action_group(kind: &str) -> Option<&'static str> {
+    match kind {
+        STOP_INSTANCE | STOP_DATABASE => Some(ACTION_GROUP_STOP),
+        CHANGE_VOLUME_TYPE => Some(ACTION_GROUP_CHANGE_VOLUME_TYPE),
+        RESIZE_INSTANCE | RESIZE_DATABASE => Some(ACTION_GROUP_RESIZE),
+        DELETE_VOLUME => Some(ACTION_GROUP_DELETE_VOLUME),
+        _ => None,
+    }
+}
+
 /// A saving's kind (`CloudSavingKind`): a commitment is bought, never made.
 pub const SAVING_COMMITMENT: &str = "commitment";
 /// Stop or delete something idle.

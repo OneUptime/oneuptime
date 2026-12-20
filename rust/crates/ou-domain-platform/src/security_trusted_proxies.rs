@@ -1,14 +1,25 @@
 //! The proxies a project trusts to say where a request came from (`SecurityTrustedProxies.ts`,
-//! `TrustedProxySources.ts`, `SecurityEdgeRanges.ts`): the addresses its Trusted Proxies list, the
-//! ranges of the edge it connected (Cloudflare), and the private addresses unless it says not to.
-//! Without them an attack is the proxy's; trusting too many, it is whatever the request claimed.
-//!
-//! Not here yet: the load balancers among the project's own cloud resources
-//! (`SecurityOwnLoadBalancers`). A project that has some is read as Node read one whose load
-//! balancers it could not: its list and its edges are trusted, and no address only for being
-//! private, since one of those load balancers may pass on what a client wrote.
+//! `TrustedProxySources.ts`, `SecurityEdgeRanges.ts`, `SecurityTrustedProxiesAPI.ts`):
+//! - the addresses its Trusted Proxies list;
+//! - the published ranges of the edge it connected (Cloudflare);
+//! - the project's own application load balancers, dedicated proxy-only/gateway subnets, and
+//!   Google's front ends when brought by a GCP ALB and not withheld (`security_own_load_balancers`);
+//! - private addresses unless the project turned that off (`securityTrustPrivateAddresses`);
+//! - minus `untrusted`: where pass-on load balancers connect from (never trusted even when listed
+//!   or private).
 
+use crate::caller::RequestHeaders;
+use crate::custom_domain_readiness::no_cache_json;
 use crate::security_detection::default_ssrf_policy;
+use crate::security_own_load_balancers::{
+    get_trusted_blocks, read_own_load_balancers, PassOnLoadBalancerReading, SecurityOwnLoadBalancer,
+};
+use crate::state::PlatformDomainState;
+use crate::unserved::{first_refusal, Check, Envelope};
+use axum::extract::State;
+use axum::response::{IntoResponse, Response};
+use ou_db_pg::server_products::ProductKey;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_security::log_parsers::access_log_format::{read_access_log_format, AccessLogFormat};
 use ou_security::log_parsers::client_address_trust::{
@@ -17,9 +28,10 @@ use ou_security::log_parsers::client_address_trust::{
 };
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -63,14 +75,10 @@ pub const CLOUDFLARE_KNOWN_RANGES: [&str; 22] = [
     "2c0f:f248::/32",
 ];
 
-/// The cloud resources the project's own load balancers are read from
-/// (`OWN_LOAD_BALANCER_RESOURCE_TYPES`): with none of these there is none to read.
-const OWN_LOAD_BALANCER_RESOURCE_TYPES: [&str; 5] = [
-    "AWS::ElasticLoadBalancingV2::LoadBalancer",
-    "AWS::ElasticLoadBalancing::LoadBalancer",
-    "compute.googleapis.com/ForwardingRule",
-    "Microsoft.Network/publicIPAddresses",
-    "Microsoft.Network/applicationGateways",
+static AUTOMATIC_CHECKS: [Check; 3] = [
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::SecurityEvents),
+    Check::Member,
 ];
 
 struct CachedRanges {
@@ -81,6 +89,12 @@ struct CachedRanges {
 static PROJECTS: LazyLock<Mutex<HashMap<Uuid, (Instant, TrustedProxies)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static CLOUDFLARE: LazyLock<Mutex<Option<CachedRanges>>> = LazyLock::new(|| Mutex::new(None));
+
+/// Clears cached trusted proxies and own load balancer reads (for tests).
+pub fn clear_cache() {
+    PROJECTS.lock().clear();
+    crate::security_own_load_balancers::clear_cache();
+}
 
 fn blocks_of<'a>(ranges: impl Iterator<Item = &'a str>) -> Vec<NetworkAddressBlock> {
     ranges.filter_map(NetworkAddressBlock::parse).collect()
@@ -146,31 +160,18 @@ pub async fn cloudflare_ranges(policy: &SsrfPolicy) -> Vec<NetworkAddressBlock> 
 
 /// Whether the project connected Cloudflare, turned on or off
 /// (`SecurityEdgeRanges.findConnectedEdges`).
+///
+/// Matches `provider = 'cloudflare'` case-insensitively because `SecurityEventConnectorProvider`
+/// stores `'cloudflare'` in lowercase.
 pub(crate) async fn is_behind_cloudflare(
     pool: &PgPool,
     project_id: Uuid,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         r#"SELECT EXISTS (SELECT 1 FROM "SecurityEventConnection"
-           WHERE "projectId" = $1 AND "provider" = 'Cloudflare' AND "deletedAt" IS NULL)"#,
+           WHERE "projectId" = $1 AND LOWER("provider") = 'cloudflare' AND "deletedAt" IS NULL)"#,
     )
     .bind(project_id)
-    .fetch_one(pool)
-    .await
-}
-
-async fn has_own_load_balancers(pool: &PgPool, project_id: Uuid) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        r#"SELECT EXISTS (SELECT 1 FROM "CloudResource"
-           WHERE "projectId" = $1 AND "isArchived" = false AND "deletedAt" IS NULL
-             AND "cloudResourceType" = ANY($2))"#,
-    )
-    .bind(project_id)
-    .bind(
-        OWN_LOAD_BALANCER_RESOURCE_TYPES
-            .map(str::to_string)
-            .to_vec(),
-    )
     .fetch_one(pool)
     .await
 }
@@ -182,6 +183,12 @@ pub struct TrustedProxySources {
     pub listed: Vec<NetworkAddressBlock>,
     /// The ranges of the edge it connected, by the edge's name.
     pub edges: Vec<(&'static str, Vec<NetworkAddressBlock>)>,
+    /// Addresses of the project's own application load balancers and dedicated proxy subnets.
+    pub own_load_balancers: Vec<NetworkAddressBlock>,
+    /// Google's front ends when brought by a GCP ALB and not withheld.
+    pub google_front_ends: Vec<NetworkAddressBlock>,
+    /// Where pass-on load balancers connect from (never trusted, whatever lists them).
+    pub untrusted: Vec<NetworkAddressBlock>,
     /// Whether an address is trusted for being private.
     pub trusts_private_addresses: bool,
     /// Whether the project's access logs end with the X-Forwarded-For header.
@@ -195,7 +202,7 @@ pub struct TrustedProxySources {
 pub struct TrustedProxyReason {
     /// The proxy.
     pub address: String,
-    /// `listed`, `edge` or `private` (`TrustedProxySource`).
+    /// `listed`, `edge`, `own-load-balancer`, `google-front-end`, or `private` (`TrustedProxySource`).
     pub source: &'static str,
     /// The edge, when it is one.
     pub edge_name: &'static str,
@@ -209,9 +216,11 @@ impl TrustedProxySources {
                 .listed
                 .iter()
                 .chain(self.edges.iter().flat_map(|(_, blocks)| blocks))
+                .chain(self.own_load_balancers.iter())
+                .chain(self.google_front_ends.iter())
                 .cloned()
                 .collect(),
-            untrusted_blocks: Vec::new(),
+            untrusted_blocks: self.untrusted.clone(),
             trusts_private_addresses: Some(self.trusts_private_addresses),
             reads_access_log_forwarded_for: Some(self.reads_access_log_forwarded_for),
             access_log_format: self.access_log_format.clone(),
@@ -223,6 +232,9 @@ impl TrustedProxySources {
         let scope = get_security_address_scope(address)?;
         let holds =
             |blocks: &[NetworkAddressBlock]| blocks.iter().any(|block| block.contains(address));
+        if holds(&self.untrusted) {
+            return None;
+        }
         let reason = |source, edge_name| TrustedProxyReason {
             address: address.to_string(),
             source,
@@ -233,6 +245,12 @@ impl TrustedProxySources {
         }
         if let Some((name, _)) = self.edges.iter().find(|(_, blocks)| holds(blocks)) {
             return Some(reason("edge", name));
+        }
+        if holds(&self.own_load_balancers) {
+            return Some(reason("own-load-balancer", ""));
+        }
+        if holds(&self.google_front_ends) {
+            return Some(reason("google-front-end", ""));
         }
         (scope != SecurityAddressScope::Public && self.trusts_private_addresses)
             .then(|| reason("private", ""))
@@ -248,8 +266,9 @@ pub async fn read_sources(
     project_id: Uuid,
 ) -> (TrustedProxySources, bool) {
     let row = sqlx::query(
-        r#"SELECT "securityTrustedProxies", "securityTrustPrivateAddresses",
-                  "securityReadAccessLogForwardedFor", "securityAccessLogFormat"
+        r#"SELECT "securityTrustedProxies", "securityTrustOwnLoadBalancers",
+                  "securityTrustPrivateAddresses", "securityReadAccessLogForwardedFor",
+                  "securityAccessLogFormat"
            FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
@@ -271,9 +290,13 @@ pub async fn read_sources(
         row.as_ref()
             .and_then(|row| row.try_get::<Option<bool>, _>(column).ok().flatten())
     };
+    let trusts_own = switch("securityTrustOwnLoadBalancers") != Some(false);
     let mut sources = TrustedProxySources {
         listed: to_trusted_proxies(&text("securityTrustedProxies")).blocks,
         edges: Vec::new(),
+        own_load_balancers: Vec::new(),
+        google_front_ends: Vec::new(),
+        untrusted: Vec::new(),
         trusts_private_addresses: switch("securityTrustPrivateAddresses") != Some(false),
         reads_access_log_forwarded_for: switch("securityReadAccessLogForwardedFor") == Some(true),
         // A format that cannot be read is none, as Node reads it.
@@ -292,10 +315,17 @@ pub async fn read_sources(
             return (sources, false);
         }
     }
-    match has_own_load_balancers(pool, project_id).await {
-        Ok(false) => (sources, true),
-        Ok(true) => {
-            sources.trusts_private_addresses = false;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    match get_trusted_blocks(&service, project_id, None).await {
+        Ok(own) => {
+            if trusts_own {
+                sources.own_load_balancers = own.load_balancers;
+                sources.google_front_ends = own.google_front_ends;
+            }
+            sources.untrusted = own.untrusted;
             (sources, true)
         }
         Err(error) => {
@@ -326,15 +356,145 @@ pub async fn trusted_proxies_of(deps: &ExecutorDeps, project_id: Uuid) -> Truste
     proxies
 }
 
+/// `POST /api/security-trusted-proxies/automatic` (`SecurityTrustedProxiesAPI.ts`):
+/// returns the edges, own application load balancers, Google front ends, and pass-on load
+/// balancers that Security Events discovers automatically for the project.
+pub(crate) async fn post_automatic(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+) -> Response {
+    if let Some(refused) = first_refusal(
+        &AUTOMATIC_CHECKS,
+        Envelope::Thrown,
+        &state,
+        &headers,
+        &HashMap::new(),
+        &Value::Null,
+    )
+    .await
+    {
+        return refused;
+    }
+
+    let props = match headers.props() {
+        Ok(props) => props.clone(),
+        Err(refused) => return refused.into_response(),
+    };
+    let Some(project_id) = props
+        .normalized_tenant_id()
+        .and_then(|id| Uuid::parse_str(&id).ok())
+    else {
+        return no_cache_json(json!({
+            "edges": [],
+            "loadBalancers": [],
+            "googleFrontEnds": null,
+            "passOnLoadBalancers": [],
+            "areLoadBalancersRead": true,
+            "areLoadBalancersComplete": true,
+        }));
+    };
+
+    let Some(pool) = state.store.pg_pool() else {
+        return no_cache_json(json!({
+            "edges": [],
+            "loadBalancers": [],
+            "googleFrontEnds": null,
+            "passOnLoadBalancers": [],
+            "areLoadBalancersRead": true,
+            "areLoadBalancersComplete": true,
+        }));
+    };
+
+    let service = state.hooked_service.clone().unwrap_or_else(|| {
+        Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ))
+    });
+
+    let mut load_balancers: Vec<Value> = Vec::new();
+    let mut google_front_ends: Value = Value::Null;
+    let mut pass_on_load_balancers: Vec<Value> = Vec::new();
+    let mut are_load_balancers_read = true;
+    let mut are_load_balancers_complete = true;
+
+    match read_own_load_balancers(
+        &service,
+        project_id,
+        &props,
+        state.own_load_balancer_dns.as_deref(),
+    )
+    .await
+    {
+        Ok(read) => {
+            load_balancers = read
+                .load_balancers
+                .iter()
+                .map(SecurityOwnLoadBalancer::to_json)
+                .collect();
+            are_load_balancers_complete = read.is_complete;
+            google_front_ends = read
+                .google_front_ends
+                .as_ref()
+                .map_or(Value::Null, |gfe| gfe.to_json());
+            pass_on_load_balancers = read
+                .pass_on_load_balancers
+                .iter()
+                .map(PassOnLoadBalancerReading::to_json)
+                .collect();
+        }
+        Err(error) => {
+            tracing::debug!(
+                %project_id,
+                error = %error,
+                "SecurityTrustedProxiesAPI: could not list the load balancers of project for this reader"
+            );
+            are_load_balancers_read = false;
+        }
+    }
+
+    let mut edges: Vec<Value> = Vec::new();
+    match is_behind_cloudflare(pool, project_id).await {
+        Ok(true) => {
+            let count = cloudflare_ranges(&SsrfPolicy::default()).await.len();
+            edges.push(json!({
+                "name": "Cloudflare",
+                "rangeCount": count,
+            }));
+        }
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(
+                %project_id,
+                error = %error,
+                "SecurityTrustedProxiesAPI: could not list the edges project sits behind"
+            );
+        }
+    }
+
+    no_cache_json(json!({
+        "edges": edges,
+        "loadBalancers": load_balancers,
+        "googleFrontEnds": google_front_ends,
+        "passOnLoadBalancers": pass_on_load_balancers,
+        "areLoadBalancersRead": are_load_balancers_read,
+        "areLoadBalancersComplete": are_load_balancers_complete,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_proxy_is_trusted_for_being_listed_then_the_edges_then_private() {
+    fn a_proxy_is_trusted_for_being_listed_then_edges_own_lb_gfe_then_private_and_never_untrusted()
+    {
         let sources = TrustedProxySources {
             listed: blocks_of(["10.9.0.0/16"].into_iter()),
             edges: vec![("Cloudflare", blocks_of(CLOUDFLARE_KNOWN_RANGES.into_iter()))],
+            own_load_balancers: blocks_of(["198.51.100.10"].into_iter()),
+            google_front_ends: blocks_of(["35.191.0.0/16"].into_iter()),
+            untrusted: blocks_of(["10.9.9.9", "192.168.50.0/24"].into_iter()),
             trusts_private_addresses: true,
             ..TrustedProxySources::default()
         };
@@ -344,7 +504,11 @@ mod tests {
                 .map(|reason| (reason.source, reason.edge_name))
         };
         assert_eq!(reason("10.9.1.1"), Some(("listed", "")));
+        assert_eq!(reason("10.9.9.9"), None);
+        assert_eq!(reason("192.168.50.12"), None);
         assert_eq!(reason("104.16.0.9"), Some(("edge", "Cloudflare")));
+        assert_eq!(reason("198.51.100.10"), Some(("own-load-balancer", "")));
+        assert_eq!(reason("35.191.1.2"), Some(("google-front-end", "")));
         assert_eq!(reason("192.168.0.4"), Some(("private", "")));
         assert_eq!(reason("203.0.113.7"), None);
         assert_eq!(reason("not an address"), None);

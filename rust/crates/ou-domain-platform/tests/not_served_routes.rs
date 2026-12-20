@@ -804,11 +804,6 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             "Reading what OneUptime protects takes a role that can read Protected Entities.",
             "Reading what OneUptime protects is not served by this OneUptime server yet.",
         ),
-        for_members(
-            "/api/security-trusted-proxies/automatic",
-            None,
-            "Finding your trusted proxies is not served by this OneUptime server yet.",
-        ),
         for_principals(
             "/api/security-user-erasure-request/progress",
             "Reading how far an erasure has got takes a role that can read Erasure Requests.",
@@ -865,19 +860,6 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             &format!("/api/security-block/{action}"),
             "Reading where the blocklist is enforced takes a role that can read the blocklist.",
             "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
-        ));
-    }
-    for uri in [
-        "/api/security-block-cloud-waf/candidates".to_string(),
-        "/api/security-block-cloud-waf/check-access".to_string(),
-        format!("/api/security-block-cloud-waf/{id}/check"),
-        format!("/api/security-block-cloud-waf/{id}/put-back"),
-        format!("/api/security-block-cloud-waf/{id}/remove"),
-    ] {
-        routes.push(for_principals(
-            &uri,
-            "Adding, checking and removing a WAF takes a role that can change where the blocklist is enforced: Project Owner, Project Admin or Security Admin.",
-            "Cloud WAFs are not served by this OneUptime server yet.",
         ));
     }
     for (uri, by_key) in [
