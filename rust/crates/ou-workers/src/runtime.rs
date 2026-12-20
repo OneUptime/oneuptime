@@ -33,7 +33,7 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{ConfigWarning, EnvSource};
 use ou_jobs::{ClaimedJob, EnqueueJob, NackOutcome};
 use ou_runtime::app_metrics::worker as worker_metrics;
-pub use ou_runtime::app_metrics::worker::QueueSizes;
+use ou_runtime::app_metrics::worker::QueueSizes;
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};

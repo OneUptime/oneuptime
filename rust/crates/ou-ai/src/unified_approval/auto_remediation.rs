@@ -35,7 +35,7 @@ const TABLE: &str = "AutoRemediationSuggestion";
 
 /// Who may approve or dismiss a fix: who may start runbook executions
 /// (`RUNBOOK_EXECUTE_PERMISSIONS`, RunbookExecution's create list).
-pub const RUNBOOK_RUN_PERMISSIONS: &[&str] = &[
+pub(super) const RUNBOOK_RUN_PERMISSIONS: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
     "CreateRunbookExecution",
@@ -45,13 +45,13 @@ pub const RUNBOOK_RUN_PERMISSIONS: &[&str] = &[
 ];
 
 /// Why the inbox offers a fix no Approve (`AutoRemediationApprovalAdapter.normalizeSuggestion`).
-pub const FIX_APPROVAL_MISSING_PERMISSION_MESSAGE: &str =
+pub(super) const FIX_APPROVAL_MISSING_PERMISSION_MESSAGE: &str =
     "You do not have permission to execute runbooks or approve fixes in this project.";
 /// A refused approval (`RUNBOOK_RUN_REFUSED_MESSAGE`).
-pub const RUNBOOK_RUN_REFUSED_MESSAGE: &str =
+pub(super) const RUNBOOK_RUN_REFUSED_MESSAGE: &str =
     "You do not have permission to start runbook executions in this project.";
 /// A refused dismissal (`FIX_DISMISS_REFUSED_MESSAGE`).
-pub const FIX_DISMISS_REFUSED_MESSAGE: &str = "You do not have permission to dismiss this fix. Dismissing a fix needs the same permission as approving one: starting runbook executions in this project.";
+pub(super) const FIX_DISMISS_REFUSED_MESSAGE: &str = "You do not have permission to dismiss this fix. Dismissing a fix needs the same permission as approving one: starting runbook executions in this project.";
 
 /// What a refused approval of a fix for a private record says it was (`APPROVE_FIX_ACTION`).
 const APPROVE_FIX_ACTION: &str = "approve this fix";

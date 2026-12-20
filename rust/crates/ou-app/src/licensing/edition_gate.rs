@@ -100,7 +100,7 @@ impl LicensingRelay {
 /// Maps an Enterprise-gated table (`@TableEditionAccessControl`) to its
 /// canonical feature name (`EnterpriseEdition.getModelFeature`).
 /// Returns `"*"` for any unlisted enterprise table (fail closed).
-pub fn feature_for_enterprise_table(table_name: &str) -> &'static str {
+pub(super) fn feature_for_enterprise_table(table_name: &str) -> &'static str {
     match table_name {
         "ProjectSCIM" | "StatusPageSCIM" => "scim",
         "TeamComplianceSetting" => "team-compliance",
@@ -116,7 +116,10 @@ pub fn feature_for_enterprise_table(table_name: &str) -> &'static str {
 
 /// Maps `(table_name, column_name)` to its Enterprise feature when the column
 /// is Enterprise-gated (`EnterpriseEdition.getEnterpriseColumnsForTableName`).
-pub fn feature_for_enterprise_column(table_name: &str, column_name: &str) -> Option<&'static str> {
+pub(super) fn feature_for_enterprise_column(
+    table_name: &str,
+    column_name: &str,
+) -> Option<&'static str> {
     match (table_name, column_name) {
         ("Project", "telemetryRetentionConfig") => Some("telemetry-retention"),
         (

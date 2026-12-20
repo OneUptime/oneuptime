@@ -46,13 +46,13 @@ use crate::stack_frame_enricher::{
 };
 
 /// `MAX_CONVERSATION_LENGTH`: the most characters the earlier turns are told in.
-pub const MAX_CONVERSATION_LENGTH: usize = 40_000;
+pub(crate) const MAX_CONVERSATION_LENGTH: usize = 40_000;
 
 /// `MAX_EARLIER_REPLY_LENGTH`: the most characters of one earlier reply.
-pub const MAX_EARLIER_REPLY_LENGTH: usize = 6_000;
+pub(crate) const MAX_EARLIER_REPLY_LENGTH: usize = 6_000;
 
 /// `CODE_TASK_BRIEF_ASKED_AGAIN`: what a fix asked again says it was asked.
-pub const CODE_TASK_BRIEF_ASKED_AGAIN: &str = "Asked OneUptime AI to try this fix again.";
+pub(crate) const CODE_TASK_BRIEF_ASKED_AGAIN: &str = "Asked OneUptime AI to try this fix again.";
 
 /// The conversation's entries a reply's turn makes: what the person asked, and what AI
 /// answered (`ENTRIES_PER_REPLY_TURN`).

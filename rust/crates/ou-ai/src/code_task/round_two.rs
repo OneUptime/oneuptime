@@ -67,36 +67,36 @@ use crate::production_review::host::{
 use crate::suspect_commits::short_commit_sha;
 
 /// A pull request still open, or closed unmerged.
-pub const ROUND_TWO_NOT_MERGED_MESSAGE: &str =
+pub(super) const ROUND_TWO_NOT_MERGED_MESSAGE: &str =
     "A Round-2 fix can only be started for a merged pull request.";
 
 /// A merged fix production did not show made things worse.
-pub const ROUND_TWO_NOT_REGRESSED_MESSAGE: &str =
+pub(super) const ROUND_TWO_NOT_REGRESSED_MESSAGE: &str =
     "A Round-2 fix can only be started for a fix marked as regressed in production.";
 
 /// A second click while the first one's second round is being started.
-pub const ROUND_TWO_BEING_STARTED_MESSAGE: &str = "A Round-2 fix is already being started for this pull request. Please wait a moment and try again.";
+pub(super) const ROUND_TWO_BEING_STARTED_MESSAGE: &str = "A Round-2 fix is already being started for this pull request. Please wait a moment and try again.";
 
 /// Where the lock two clicks at once are told apart by is kept (`ROUND2_MANUAL_LOCK_NAMESPACE`).
 const ROUND_TWO_LOCK_NAMESPACE: &str = "fix-regression-round2-manual";
 
 /// The most files of the first round's diff the second is told (`MAX_DIFF_FILES_IN_CONTEXT`).
-pub const MAX_DIFF_FILES_IN_CONTEXT: usize = 15;
+pub(super) const MAX_DIFF_FILES_IN_CONTEXT: usize = 15;
 
 /// The most of one file's diff it is told (`MAX_DIFF_CHARS_PER_FILE`).
-pub const MAX_DIFF_CHARS_PER_FILE: usize = 1_500;
+pub(super) const MAX_DIFF_CHARS_PER_FILE: usize = 1_500;
 
 /// The most of the whole diff it is told (`MAX_TOTAL_DIFF_CHARS`).
-pub const MAX_TOTAL_DIFF_CHARS: usize = 8_000;
+pub(super) const MAX_TOTAL_DIFF_CHARS: usize = 8_000;
 
 /// The most of what production showed it is told (`MAX_TELEMETRY_SUMMARY_CHARS`).
-pub const MAX_TELEMETRY_SUMMARY_CHARS: usize = 4_000;
+pub(super) const MAX_TELEMETRY_SUMMARY_CHARS: usize = 4_000;
 
 /// The most of one occurrence's stack trace it is told (`MAX_STACK_TRACE_CHARS`).
-pub const MAX_STACK_TRACE_CHARS: usize = 2_000;
+pub(super) const MAX_STACK_TRACE_CHARS: usize = 2_000;
 
 /// The occurrences since the deploy it is told at most (`MAX_POST_DEPLOY_EXCEPTIONS`).
-pub const MAX_POST_DEPLOY_EXCEPTIONS: usize = 3;
+pub(super) const MAX_POST_DEPLOY_EXCEPTIONS: usize = 3;
 
 /// The project's latest Code requests searched for a second round already started
 /// (`MAX_EXISTING_RUNS_SCAN`).
@@ -107,7 +107,7 @@ const MAX_REGRESSION_SUMMARY_CHARS: usize = 2_000;
 
 /// Who started a second round (`FixRegressionFollowUpTrigger`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoundTwoTrigger {
+pub(super) enum RoundTwoTrigger {
     /// OneUptime, when the verdict settled.
     Automatic,
     /// A person's click.
@@ -116,7 +116,7 @@ pub enum RoundTwoTrigger {
 
 impl RoundTwoTrigger {
     /// Its value on the wire.
-    pub fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Automatic => "automatic",
             Self::Manual => "manual",
@@ -126,7 +126,7 @@ impl RoundTwoTrigger {
 
 /// One file of the first round's diff (`DiffFileInput`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DiffFile {
+pub(super) struct DiffFile {
     pub filename: String,
     pub previous_filename: Option<String>,
     pub status: String,
@@ -164,7 +164,7 @@ impl DiffFile {
 
 /// How much of a diff is told (`formatRedactedDiffSummary`'s bounds).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DiffLimits {
+pub(super) struct DiffLimits {
     pub max_files: usize,
     pub max_chars_per_file: usize,
     pub max_total_chars: usize,
@@ -192,13 +192,16 @@ fn redacted(text: &str) -> String {
 
 /// The first round's diff, redacted before it is bounded so that no credential survives a cut
 /// (`formatRedactedDiffSummary`), within the default bounds.
-pub fn format_redacted_diff_summary(files: &[DiffFile], merge_commit_sha: Option<&str>) -> String {
+pub(super) fn format_redacted_diff_summary(
+    files: &[DiffFile],
+    merge_commit_sha: Option<&str>,
+) -> String {
     format_redacted_diff_summary_within(files, merge_commit_sha, DiffLimits::default())
 }
 
 /// The first round's diff within `limits`: each file's name, status, renaming and counts, then
 /// its redacted hunks - none of the files when the host gave none, but where to read them.
-pub fn format_redacted_diff_summary_within(
+pub(super) fn format_redacted_diff_summary_within(
     files: &[DiffFile],
     merge_commit_sha: Option<&str>,
     limits: DiffLimits,
@@ -284,7 +287,7 @@ pub fn format_redacted_diff_summary_within(
 
 /// One occurrence of the exception since the deploy (`PostDeployExceptionSample`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PostDeployException {
+pub(super) struct PostDeployException {
     pub exception_type: Option<String>,
     pub message: Option<String>,
     pub stack_trace: Option<String>,
@@ -295,7 +298,7 @@ pub struct PostDeployException {
 /// What production showed, as the second round is told it (`buildPostDeployTelemetrySummary`'s
 /// input).
 #[derive(Debug, Clone, Copy)]
-pub struct PostDeployTelemetry<'a> {
+pub(super) struct PostDeployTelemetry<'a> {
     pub production_check: FixProductionCheck,
     pub production_summary: Option<&'a str>,
     pub deployed_version: Option<&'a str>,
@@ -451,7 +454,7 @@ fn baseline_facts(baseline: &Value) -> Option<String> {
 /// (`buildPostDeployTelemetrySummary`): the check, the deploy, the verdict, what the check
 /// measured before the merge, and - unless left out - the latest occurrences with their stack
 /// traces.
-pub fn build_post_deploy_telemetry_summary(telemetry: &PostDeployTelemetry<'_>) -> String {
+pub(super) fn build_post_deploy_telemetry_summary(telemetry: &PostDeployTelemetry<'_>) -> String {
     let mut lines: Vec<String> = vec![format!(
         "Production verification check: {}",
         telemetry.production_check.as_str()
@@ -549,7 +552,7 @@ pub fn build_post_deploy_telemetry_summary(telemetry: &PostDeployTelemetry<'_>) 
 
 /// What the second round is asked (`buildRound2FixPrompt`'s input).
 #[derive(Debug, Clone, Copy)]
-pub struct RoundTwoPrompt<'a> {
+pub(super) struct RoundTwoPrompt<'a> {
     pub pull_request_number: Option<i64>,
     pub original_title: Option<&'a str>,
     pub merge_commit_sha: Option<&'a str>,
@@ -561,7 +564,7 @@ pub struct RoundTwoPrompt<'a> {
 
 /// The second round's request (`buildRound2FixPrompt`): what regressed and why it did not hold,
 /// framed as data, and what to do differently.
-pub fn build_round_two_fix_prompt(prompt: &RoundTwoPrompt<'_>) -> String {
+pub(super) fn build_round_two_fix_prompt(prompt: &RoundTwoPrompt<'_>) -> String {
     let term = if prompt.pull_request_term.is_empty() {
         "pull request"
     } else {
@@ -609,7 +612,7 @@ pub fn build_round_two_fix_prompt(prompt: &RoundTwoPrompt<'_>) -> String {
 
 /// The second round's notes (`buildRound2ContextNotes`): the first round's diff and what
 /// production showed, each fenced as diagnostic data.
-pub fn build_round_two_context_notes(
+pub(super) fn build_round_two_context_notes(
     previous_diff_summary: &str,
     post_deploy_telemetry_summary: &str,
 ) -> Vec<Value> {
@@ -689,7 +692,7 @@ struct ExistingFollowUps {
 
 /// What a second round is answered with (`ManualRound2Result`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ManualRoundTwo {
+pub(super) struct ManualRoundTwo {
     pub ai_run_id: Uuid,
     /// Whether an earlier click, or OneUptime, started it.
     pub already_existed: bool,
@@ -697,7 +700,7 @@ pub struct ManualRoundTwo {
 
 impl ManualRoundTwo {
     /// The route's answer (`{ runId, alreadyExisted }`), which the Dashboard opens the task by.
-    pub fn to_json(self) -> Value {
+    pub(super) fn to_json(self) -> Value {
         json!({
             "runId": self.ai_run_id.to_string(),
             "alreadyExisted": self.already_existed,

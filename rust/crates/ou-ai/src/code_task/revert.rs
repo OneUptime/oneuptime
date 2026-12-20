@@ -56,26 +56,26 @@ use crate::production_review::host::{
 use crate::suspect_commits::short_commit_sha;
 
 /// A pull request the caller may not read, or none (`REVERT_PULL_REQUEST_NOT_FOUND_MESSAGE`).
-pub const REVERT_PULL_REQUEST_NOT_FOUND_MESSAGE: &str =
+pub(crate) const REVERT_PULL_REQUEST_NOT_FOUND_MESSAGE: &str =
     "Pull request not found, or you do not have access to it.";
 
 /// A pull request still open, or closed unmerged.
-pub const REVERT_NOT_MERGED_MESSAGE: &str =
+pub(crate) const REVERT_NOT_MERGED_MESSAGE: &str =
     "Only merged pull requests can be reverted with a Git revert pull request.";
 
 /// A merged fix production did not show made things worse.
-pub const REVERT_NOT_REGRESSED_MESSAGE: &str =
+pub(crate) const REVERT_NOT_REGRESSED_MESSAGE: &str =
     "A Git revert pull request can only be opened for a fix marked as regressed in production.";
 
 /// A merged pull request whose merge commit was not read.
-pub const REVERT_NO_MERGE_COMMIT_MESSAGE: &str = "This pull request did not record a valid merge commit SHA, so it cannot be reverted automatically.";
+pub(crate) const REVERT_NO_MERGE_COMMIT_MESSAGE: &str = "This pull request did not record a valid merge commit SHA, so it cannot be reverted automatically.";
 
 /// A pull request of no repository OneUptime knows.
-pub const REVERT_NO_REPOSITORY_MESSAGE: &str =
+pub(crate) const REVERT_NO_REPOSITORY_MESSAGE: &str =
     "This pull request is not linked to a connected code repository.";
 
 /// A second click while the first one's revert is being made.
-pub const REVERT_BEING_CREATED_MESSAGE: &str = "A Git revert pull request is already being created for this fix. Please wait a moment and try again.";
+pub(crate) const REVERT_BEING_CREATED_MESSAGE: &str = "A Git revert pull request is already being created for this fix. Please wait a moment and try again.";
 
 /// Where the lock two clicks at once are told apart by is kept (`REVERT_PR_LOCK_NAMESPACE`).
 const REVERT_PR_LOCK_NAMESPACE: &str = "fix-production-revert-pr";
@@ -98,7 +98,7 @@ pub(super) const TERMINAL_STATUSES: [&str; 5] =
 
 /// How a revert was made: opened on the host, or queued for a Runner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RevertMode {
+pub(crate) enum RevertMode {
     /// The revert pull request is open.
     Opened,
     /// A Runner reverts it and opens the pull request.
@@ -116,7 +116,7 @@ impl RevertMode {
 
 /// What a click on Open revert made, or found made already (`GitRevertPullRequestResult`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RevertResult {
+pub(crate) struct RevertResult {
     pub mode: RevertMode,
     /// Whether an earlier click made it.
     pub already_existed: bool,
@@ -131,7 +131,7 @@ pub struct RevertResult {
 impl RevertResult {
     /// The route's answer: what the Dashboard reads (`runId` when a Runner makes it, the pull
     /// request's address when it is open).
-    pub fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         let mut answer = Map::new();
         answer.insert("mode".to_string(), json!(self.mode.as_str()));
         answer.insert("alreadyExisted".to_string(), json!(self.already_existed));
@@ -165,7 +165,7 @@ impl RevertResult {
 /// The revert's branch (`buildRevertBranchName`): `oneuptime-revert-`, the pull request's number,
 /// and the merge commit's short SHA - with `-<n>` for a later attempt - or a fixed name when that
 /// is no branch name Git takes.
-pub fn build_revert_branch_name(
+pub(crate) fn build_revert_branch_name(
     pull_request_number: Option<i64>,
     merge_commit_sha: &str,
     suffix: Option<u32>,
@@ -200,7 +200,7 @@ pub fn build_revert_branch_name(
 
 /// What the revert task asks its Runner (`buildRevertRunnerPrompt`).
 #[derive(Debug, Clone, Default)]
-pub struct RevertPrompt<'a> {
+pub(crate) struct RevertPrompt<'a> {
     pub pull_request_number: Option<i64>,
     pub original_title: Option<&'a str>,
     pub merge_commit_sha: &'a str,
@@ -215,7 +215,7 @@ pub struct RevertPrompt<'a> {
 
 /// The revert task's request: the commit to revert, where, and how - and, unless it is left out,
 /// production's verdict, redacted and marked as data.
-pub fn build_revert_runner_prompt(prompt: &RevertPrompt<'_>) -> String {
+pub(crate) fn build_revert_runner_prompt(prompt: &RevertPrompt<'_>) -> String {
     let term = if prompt.pull_request_term.is_empty() {
         "pull request"
     } else {
@@ -972,14 +972,14 @@ pub(super) async fn release_lock(state: &CodeTaskApiState, key: &str) {
 }
 
 /// The most files a revert is written through the host's API for (`MAX_DIRECT_REVERT_FILES`).
-pub const MAX_DIRECT_REVERT_FILES: usize = 15;
+pub(crate) const MAX_DIRECT_REVERT_FILES: usize = 15;
 
 /// The most names a revert branch is tried under before giving up (`MAX_REVERT_BRANCH_ATTEMPTS`).
-pub const MAX_REVERT_BRANCH_ATTEMPTS: u32 = 3;
+pub(crate) const MAX_REVERT_BRANCH_ATTEMPTS: u32 = 3;
 
 /// One file of the reverted commit, as the host listed it (`CodeHostCommitFile`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RevertedFile {
+pub(crate) struct RevertedFile {
     pub path: String,
     pub status: String,
 }
@@ -988,7 +988,7 @@ pub struct RevertedFile {
 /// (`evaluateDirectRevertEligibility`): 1 to 15 files, each modified or removed - an added or a
 /// renamed one needs a file deleted, which a whole-file commit does not do - and no path that
 /// climbs out, starts at the root or has a backslash.
-pub fn evaluate_direct_revert_eligibility(files: &[RevertedFile]) -> Result<(), String> {
+pub(crate) fn evaluate_direct_revert_eligibility(files: &[RevertedFile]) -> Result<(), String> {
     if files.is_empty() {
         return Err("The commit reported no changed files for direct revert.".to_string());
     }
@@ -1017,7 +1017,7 @@ pub fn evaluate_direct_revert_eligibility(files: &[RevertedFile]) -> Result<(), 
 }
 
 /// The revert pull request's title (`buildRevertPullRequestTitle`).
-pub fn build_revert_pull_request_title(
+pub(crate) fn build_revert_pull_request_title(
     pull_request_number: Option<i64>,
     original_title: Option<&str>,
     merge_commit_sha: &str,
@@ -1043,7 +1043,7 @@ pub fn build_revert_pull_request_title(
 }
 
 /// The revert commit's message (`buildRevertCommitMessage`).
-pub fn build_revert_commit_message(
+pub(crate) fn build_revert_commit_message(
     pull_request_number: Option<i64>,
     original_title: Option<&str>,
     merge_commit_sha: &str,
@@ -1062,7 +1062,7 @@ pub fn build_revert_commit_message(
 
 /// What a revert pull request's description is made of (`BuildRevertPullRequestBodyInput`).
 #[derive(Debug, Clone, Copy)]
-pub struct RevertBody<'a> {
+pub(crate) struct RevertBody<'a> {
     pub pull_request_number: Option<i64>,
     pub pull_request_url: Option<&'a str>,
     pub merge_commit_sha: &'a str,
@@ -1079,7 +1079,7 @@ pub struct RevertBody<'a> {
 
 /// The revert pull request's description (`buildRevertPullRequestBody`): why it was opened -
 /// only where the repository may show production, and the fix carries no private record.
-pub fn build_revert_pull_request_body(input: &RevertBody<'_>) -> String {
+pub(crate) fn build_revert_pull_request_body(input: &RevertBody<'_>) -> String {
     use crate::production_review::composer::text::github_safe_text;
     use crate::production_review::report::ProductionReviewPosting;
     use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
@@ -1209,7 +1209,7 @@ pub fn build_revert_pull_request_body(input: &RevertBody<'_>) -> String {
 /// What a revert through the host's API did (`DirectRevertAttemptResult`): the pull request it
 /// opened, or why the Runner reverts instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DirectRevert {
+pub(crate) struct DirectRevert {
     pub branch_name: String,
     pub pull_request_url: String,
     pub pull_request_number: i64,

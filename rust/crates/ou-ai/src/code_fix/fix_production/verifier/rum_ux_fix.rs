@@ -897,7 +897,7 @@ impl FixProductionVerifier {
 /// The sessions of an app and their frustration events, by route or app-wide
 /// (`buildFrustrationMeasureStatement`): each session folded to its last write, filed under every
 /// page it went through.
-pub fn frustration_measure_statement(
+pub(super) fn frustration_measure_statement(
     project_id: Uuid,
     app_id: Uuid,
     has_route_filter: bool,
@@ -955,7 +955,7 @@ pub fn frustration_measure_statement(
 /// (`buildWebVitalsMeasureStatement`): under every name the vital is reported by, and the one
 /// the insight named.
 #[allow(clippy::too_many_arguments)]
-pub fn web_vitals_measure_statement(
+pub(super) fn web_vitals_measure_statement(
     project_id: Uuid,
     app_id: Uuid,
     vital: CoreWebVital,
@@ -1025,7 +1025,7 @@ pub fn web_vitals_measure_statement(
 /// The sessions that entered a step and those that went straight on to the next, in an inferred
 /// funnel transition (`buildInferredFunnelMeasureStatement`): each session's page and custom
 /// events, in order, distinct, the first 50.
-pub fn inferred_funnel_measure_statement(
+pub(super) fn inferred_funnel_measure_statement(
     project_id: Uuid,
     app_id: Uuid,
     from_step_key: &str,
