@@ -6,6 +6,7 @@ pub mod client;
 pub mod cluster_key;
 pub mod egress;
 pub mod guarded;
+pub mod metrics;
 pub mod proxy;
 pub mod request_host;
 pub mod ssrf;
@@ -28,6 +29,7 @@ pub use cluster_key::{
     CLUSTER_KEY_HEADER, SHIPPED_SECRET_FALLBACK, SHIPPED_SECRET_PLACEHOLDER_MARK,
 };
 pub use guarded::{GuardedClient, NoAnswer};
+pub use metrics::MeasuredRequestExt;
 pub use proxy::{format_proxy_tunnel_refusal, ProxyConfig};
 pub use request_host::{normalize_request_host, request_host};
 pub use ssrf::{

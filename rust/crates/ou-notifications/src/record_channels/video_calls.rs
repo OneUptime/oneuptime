@@ -346,7 +346,12 @@ impl RecordChannels {
                 }
                 match self
                     .posts
-                    .find_slack_channel_by_name(&auth, trimmed, group.team_id.as_deref())
+                    .find_slack_channel_by_name(
+                        project_id,
+                        &auth,
+                        trimmed,
+                        group.team_id.as_deref(),
+                    )
                     .await
                 {
                     Ok(Some(ch)) if is_slack_id(&ch.id) => {

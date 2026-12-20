@@ -51,10 +51,13 @@ sequenceDiagram
 | ホストネットワーク | プローブがホスト自身のインターフェースとミラーポートを見られるようにします。これがないと、プローブにはコンテナのネットワークしか見えません。 |
 | `NET_RAW` ケーパビリティ | tcpdump がキャプチャできるようにします。Docker はデフォルトで付与します。Kubernetes の Pod Security の restricted 標準では外されるので、追加してください。 |
 
+The official probe image runs as a non-root user (`65532`), whose effective capability set stays empty even when `NET_RAW` is granted. Run a probe that captures as root (`--user root` in Docker, `user: root` in Docker Compose, `securityContext.runAsUser: 0` in Kubernetes) so `tcpdump` inherits `NET_RAW`.
+
 :::tabs
 @tab Docker
 ```bash
 docker run --name oneuptime-probe --network host --restart unless-stopped \
+  --user root \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
@@ -69,6 +72,7 @@ services:
     image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
+    user: root
     cap_add:
       - NET_RAW
     environment:
@@ -99,6 +103,7 @@ spec:
         - name: oneuptime-probe
           image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
+            runAsUser: 0
             capabilities:
               add: ["NET_RAW"]
           env:
@@ -209,6 +214,8 @@ spec:
 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump がインターフェースを開けませんでした。プローブのコンテナに `NET_RAW` ケーパビリティを付与してください。Docker では `--cap-add NET_RAW`、Docker Compose では `cap_add`、Kubernetes では `securityContext.capabilities.add` を使います。
+
+If the probe runs as the official image's default non-root user (`65532`), `NET_RAW` alone does not reach `tcpdump`'s effective capabilities: run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

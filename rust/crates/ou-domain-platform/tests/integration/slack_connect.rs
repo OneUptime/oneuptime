@@ -57,6 +57,10 @@ struct FakeSlackState {
     publishes: Mutex<Vec<RecordedPublish>>,
     publish_delay_ms: AtomicU64,
     fail_publish: AtomicBool,
+    /// Workspaces returned by `auth.teams.list` (served across 2 pages when len > 1).
+    org_teams: Mutex<Vec<(String, String)>>,
+    /// `auth.test` responses by Bearer token -> (team_id, enterprise_id).
+    auth_test_by_token: Mutex<HashMap<String, (String, String)>>,
 }
 
 impl FakeSlackState {
@@ -155,27 +159,50 @@ fn remember(forms: &Forms, method: &str, form: &HashMap<String, String>) {
         .push((method.to_owned(), form.clone()));
 }
 
-/// `oauth.v2.access`: the install of the app into workspace T1, or another.
+/// `oauth.v2.access`: the install of the app into workspace T1, another workspace, or a whole
+/// Slack Enterprise organization.
 async fn oauth_access(State(slack): State<Arc<FakeSlackState>>, body: String) -> Json<Value> {
     let form = form_of(&body);
     remember(&slack.forms, "oauth.v2.access", &form);
-    let team = match form.get("code").map(String::as_str) {
-        Some("install-code") => json!({ "id": "T1", "name": "Acme" }),
-        Some("other-workspace-code") => json!({ "id": "T2", "name": "Elsewhere" }),
-        _ => return Json(json!({ "ok": false, "error": "invalid_code" })),
-    };
-    Json(json!({
-        "ok": true,
-        "access_token": "xoxb-bot-token",
-        "token_type": "bot",
-        "scope": "commands,chat:write",
-        "bot_user_id": "UBOT",
-        "app_id": "A1",
-        "team": team,
-        "enterprise": null,
-        "authed_user": { "id": "UADMIN" },
-        "is_enterprise_install": false,
-    }))
+    match form.get("code").map(String::as_str) {
+        Some("install-code") => Json(json!({
+            "ok": true,
+            "access_token": "xoxb-bot-token",
+            "token_type": "bot",
+            "scope": "commands,chat:write",
+            "bot_user_id": "UBOT",
+            "app_id": "A1",
+            "team": { "id": "T1", "name": "Acme" },
+            "enterprise": null,
+            "authed_user": { "id": "UADMIN" },
+            "is_enterprise_install": false,
+        })),
+        Some("other-workspace-code") => Json(json!({
+            "ok": true,
+            "access_token": "xoxb-bot-token",
+            "token_type": "bot",
+            "scope": "commands,chat:write",
+            "bot_user_id": "UBOT",
+            "app_id": "A1",
+            "team": { "id": "T2", "name": "Elsewhere" },
+            "enterprise": null,
+            "authed_user": { "id": "UADMIN" },
+            "is_enterprise_install": false,
+        })),
+        Some("org-install-code") => Json(json!({
+            "ok": true,
+            "access_token": "xoxb-org-token",
+            "token_type": "bot",
+            "scope": "commands,chat:write",
+            "bot_user_id": "UORGBOT",
+            "app_id": "A1",
+            "team": null,
+            "enterprise": { "id": "E0GRID", "name": "Acme Enterprise" },
+            "authed_user": { "id": "UADMIN" },
+            "is_enterprise_install": true,
+        })),
+        _ => Json(json!({ "ok": false, "error": "invalid_code" })),
+    }
 }
 
 /// `openid.connect.token`: a person of workspace T1 signed in, or of another.
@@ -184,6 +211,7 @@ async fn openid_token(State(slack): State<Arc<FakeSlackState>>, body: String) ->
     remember(&slack.forms, "openid.connect.token", &form);
     let (team, user) = match form.get("code").map(String::as_str) {
         Some("member-code") => ("T1", "UMEMBER"),
+        Some("new-org-ws-code") => ("TNEW", "UNEWWS"),
         Some("stranger-code") => ("T9", "USTRANGER"),
         _ => return Json(json!({ "ok": false, "error": "invalid_code" })),
     };
@@ -199,6 +227,69 @@ async fn openid_token(State(slack): State<Arc<FakeSlackState>>, body: String) ->
             "email": "member@acme.test",
         })),
     }))
+}
+
+/// `auth.teams.list`: paginated list of workspaces for an Enterprise Grid org token.
+async fn auth_teams_list(State(slack): State<Arc<FakeSlackState>>, body: String) -> Json<Value> {
+    let form = form_of(&body);
+    remember(&slack.forms, "auth.teams.list", &form);
+    let teams = slack
+        .org_teams
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if teams.len() > 1 {
+        if form.get("cursor").map(String::as_str) == Some("page-2") {
+            let rest: Vec<Value> = teams[1..]
+                .iter()
+                .map(|(id, name)| json!({ "id": id, "name": name }))
+                .collect();
+            return Json(json!({
+                "ok": true,
+                "teams": rest,
+                "response_metadata": { "next_cursor": "" }
+            }));
+        }
+        return Json(json!({
+            "ok": true,
+            "teams": [{ "id": teams[0].0, "name": teams[0].1 }],
+            "response_metadata": { "next_cursor": "page-2" }
+        }));
+    }
+    let all: Vec<Value> = teams
+        .iter()
+        .map(|(id, name)| json!({ "id": id, "name": name }))
+        .collect();
+    Json(json!({ "ok": true, "teams": all }))
+}
+
+/// `auth.test`: returns `(team_id, enterprise_id)` for a stored token when moving workspace -> org.
+async fn auth_test(
+    State(slack): State<Arc<FakeSlackState>>,
+    headers: HeaderMap,
+    body: String,
+) -> Json<Value> {
+    let form = form_of(&body);
+    remember(&slack.forms, "auth.test", &form);
+    let token = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or_default();
+    let entry = slack
+        .auth_test_by_token
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(token)
+        .cloned();
+    match entry {
+        Some((team_id, enterprise_id)) => Json(json!({
+            "ok": true,
+            "team_id": team_id,
+            "enterprise_id": enterprise_id
+        })),
+        None => Json(json!({ "ok": false, "error": "invalid_auth" })),
+    }
 }
 
 /// `views.publish`: records the published App Home tab and optionally delays/fails.
@@ -236,6 +327,8 @@ async fn fake_slack(slack: Arc<FakeSlackState>) -> TestResult<String> {
     let app = Router::new()
         .route("/api/oauth.v2.access", post(oauth_access))
         .route("/api/openid.connect.token", post(openid_token))
+        .route("/api/auth.teams.list", post(auth_teams_list))
+        .route("/api/auth.test", post(auth_test))
         .route("/api/views.publish", post(views_publish))
         .with_state(slack);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -981,5 +1074,266 @@ async fn slack_home_refresh_is_detached_and_never_fails_or_delays_connect() -> T
     assert!(publishes
         .iter()
         .any(|p| p.body["user_id"] == json!("UMEMBER")));
+    Ok(())
+}
+
+/// Issue #14738: Slack Enterprise Grid OAuth install (`is_enterprise_install`, paginated
+/// `auth.teams.list`, `defaultWorkspaceId`), reinstall preserving default/`channelCache`/
+/// `removedWorkspaces`, single-workspace -> org upgrade via `auth.test` (stamping `teamId`),
+/// unrelated workspace refusal, and sign-in one-time workspace refresh.
+#[tokio::test]
+async fn slack_enterprise_grid_install_upgrade_reinstall_and_signin_refresh() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let slack = Arc::new(FakeSlackState::default());
+    *slack.org_teams.lock().unwrap_or_else(|p| p.into_inner()) = vec![
+        ("TWEST".to_owned(), "West".to_owned()),
+        ("TEAST".to_owned(), "East".to_owned()),
+    ];
+    slack
+        .auth_test_by_token
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(
+            "xoxb-legacy-ws".to_owned(),
+            ("TLEGACY".to_owned(), "E0GRID".to_owned()),
+        );
+    slack
+        .auth_test_by_token
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(
+            "xoxb-other-org".to_owned(),
+            ("TOTHER".to_owned(), "E9OTHER".to_owned()),
+        );
+    let base = fake_slack(Arc::clone(&slack)).await?;
+    let router = platform(&pool, &base);
+
+    // 1. Fresh Enterprise Grid install: paginated auth.teams.list -> default is alphabetically first ("East" / TEAST).
+    let (project, admin, member) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    seed(&pool, project, admin, "ProjectAdmin").await?;
+    seed(&pool, project, member, "ProjectMember").await?;
+    let (pid, admin_id, member_id) = (project.to_string(), admin.to_string(), member.to_string());
+
+    let (url, cookie) = start(
+        &router,
+        "/api/slack/install-url?from=project-settings",
+        &user_headers(&admin_id, &pid),
+    )
+    .await?;
+    let landed = come_back(
+        &router,
+        &format!("/api/slack/auth/{pid}/{admin_id}"),
+        "org-install-code",
+        &url,
+        &cookie,
+    )
+    .await?;
+    assert_eq!(
+        landed,
+        format!("{SERVER}/dashboard/{pid}/settings/slack-integration")
+    );
+    let (ws_id, _, misc) = connection(&pool, project)
+        .await?
+        .ok_or("org connection missing")?;
+    assert_eq!(ws_id, "E0GRID");
+    assert_eq!(misc["isEnterpriseInstall"], json!(true));
+    assert_eq!(misc["enterpriseId"], json!("E0GRID"));
+    assert_eq!(misc["enterpriseName"], json!("Acme Enterprise"));
+    assert_eq!(misc["defaultWorkspaceId"], json!("TEAST"));
+    assert_eq!(
+        misc["workspaces"],
+        json!([
+            { "id": "TWEST", "name": "West" },
+            { "id": "TEAST", "name": "East" }
+        ])
+    );
+    assert!(misc["workspacesReadAt"].as_str().is_some());
+
+    // 2. Re-install same org after changing default to TWEST, adding channelCache, and removing TEAST:
+    //    default stays TWEST, channelCache preserved, TEAST remembered in removedWorkspaces.
+    sqlx::query(
+        r#"UPDATE "WorkspaceProjectAuthToken"
+           SET "miscData" = "miscData" || jsonb_build_object(
+               'defaultWorkspaceId', 'TWEST',
+               'channelCache', jsonb_build_object('ops', jsonb_build_object('id', 'C1', 'name', 'ops', 'teamId', 'TWEST'))
+           )
+           WHERE "projectId" = $1 AND "workspaceType" = 'Slack'"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    *slack.org_teams.lock().unwrap_or_else(|p| p.into_inner()) =
+        vec![("TWEST".to_owned(), "West".to_owned())];
+    let (url, cookie) = start(
+        &router,
+        "/api/slack/install-url?from=project-settings",
+        &user_headers(&admin_id, &pid),
+    )
+    .await?;
+    let landed = come_back(
+        &router,
+        &format!("/api/slack/auth/{pid}/{admin_id}"),
+        "org-install-code",
+        &url,
+        &cookie,
+    )
+    .await?;
+    assert_eq!(
+        landed,
+        format!("{SERVER}/dashboard/{pid}/settings/slack-integration")
+    );
+    let (_, _, misc) = connection(&pool, project)
+        .await?
+        .ok_or("org connection missing after reinstall")?;
+    assert_eq!(misc["defaultWorkspaceId"], json!("TWEST"));
+    assert_eq!(misc["channelCache"]["ops"]["id"], json!("C1"));
+    assert_eq!(
+        misc["removedWorkspaces"],
+        json!([{ "id": "TEAST", "name": "East" }])
+    );
+
+    // 3. Sign-in with Slack from newly-added workspace TNEW (not in stored workspaces yet, ID token
+    //    has no enterprise_id): refreshes auth.teams.list once, finds TNEW, and succeeds!
+    *slack.org_teams.lock().unwrap_or_else(|p| p.into_inner()) = vec![
+        ("TWEST".to_owned(), "West".to_owned()),
+        ("TNEW".to_owned(), "New Workspace".to_owned()),
+    ];
+    let (url, cookie) = start(
+        &router,
+        "/api/slack/sign-in-url?from=user-settings",
+        &member_headers(&member_id, &pid, "ProjectMember"),
+    )
+    .await?;
+    let landed = come_back(
+        &router,
+        &format!("/api/slack/auth/{pid}/{member_id}/user"),
+        "new-org-ws-code",
+        &url,
+        &cookie,
+    )
+    .await?;
+    assert_eq!(
+        landed,
+        format!("{SERVER}/dashboard/{pid}/user-settings/slack-integration")
+    );
+    assert_eq!(
+        account(&pool, project, member).await?.map(|(id, _)| id),
+        Some("UNEWWS".to_owned())
+    );
+
+    // Stranger from T9 (not in refreshed list) is still refused with SlackOtherWorkspace.
+    let (url, cookie) = start(
+        &router,
+        "/api/slack/sign-in-url?from=user-settings",
+        &member_headers(&member_id, &pid, "ProjectMember"),
+    )
+    .await?;
+    let landed = come_back(
+        &router,
+        &format!("/api/slack/auth/{pid}/{member_id}/user"),
+        "stranger-code",
+        &url,
+        &cookie,
+    )
+    .await?;
+    assert!(
+        landed.contains("error=slack-other-workspace"),
+        "stranger must be refused: {landed}"
+    );
+
+    // 4. Upgrade single workspace TLEGACY (no enterpriseId in miscData) -> E0GRID via auth.test!
+    let (project_legacy, admin_legacy) = (Uuid::new_v4(), Uuid::new_v4());
+    seed(&pool, project_legacy, admin_legacy, "ProjectAdmin").await?;
+    let encrypted_legacy = ou_crypto::encrypt(
+        "xoxb-legacy-ws",
+        &PlatformConfig::default().encryption_secret,
+    );
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "workspaceType",
+               "workspaceProjectId", "authToken", "miscData"
+           ) VALUES ($1, NOW(), NOW(), 1, $2, 'Slack', 'TLEGACY', $3, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_legacy)
+    .bind(encrypted_legacy)
+    .bind(json!({
+        "teamId": "TLEGACY",
+        "teamName": "Legacy Workspace",
+        "botUserId": "UOLD",
+        "channelCache": {
+            "alerts": { "id": "CALERTS", "name": "alerts" }
+        }
+    }))
+    .execute(&pool)
+    .await?;
+    let (pid_leg, admin_leg_id) = (project_legacy.to_string(), admin_legacy.to_string());
+    let (url, cookie) = start(
+        &router,
+        "/api/slack/install-url?from=project-settings",
+        &user_headers(&admin_leg_id, &pid_leg),
+    )
+    .await?;
+    let landed = come_back(
+        &router,
+        &format!("/api/slack/auth/{pid_leg}/{admin_leg_id}"),
+        "org-install-code",
+        &url,
+        &cookie,
+    )
+    .await?;
+    assert_eq!(
+        landed,
+        format!("{SERVER}/dashboard/{pid_leg}/settings/slack-integration")
+    );
+    let (ws_id, _, misc) = connection(&pool, project_legacy)
+        .await?
+        .ok_or("upgraded connection missing")?;
+    assert_eq!(ws_id, "E0GRID");
+    assert_eq!(misc["defaultWorkspaceId"], json!("TLEGACY"));
+    assert_eq!(misc["channelCache"]["alerts"]["teamId"], json!("TLEGACY"));
+
+    // 5. Refuse upgrading an unrelated workspace TOTHER (auth.test says E9OTHER != E0GRID).
+    let (project_other, admin_other) = (Uuid::new_v4(), Uuid::new_v4());
+    seed(&pool, project_other, admin_other, "ProjectAdmin").await?;
+    let encrypted_other = ou_crypto::encrypt(
+        "xoxb-other-org",
+        &PlatformConfig::default().encryption_secret,
+    );
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "workspaceType",
+               "workspaceProjectId", "authToken", "miscData"
+           ) VALUES ($1, NOW(), NOW(), 1, $2, 'Slack', 'TOTHER', $3, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_other)
+    .bind(encrypted_other)
+    .bind(json!({ "teamId": "TOTHER", "teamName": "Other" }))
+    .execute(&pool)
+    .await?;
+    let (pid_other, admin_other_id) = (project_other.to_string(), admin_other.to_string());
+    let (url, cookie) = start(
+        &router,
+        "/api/slack/install-url?from=project-settings",
+        &user_headers(&admin_other_id, &pid_other),
+    )
+    .await?;
+    let landed = come_back(
+        &router,
+        &format!("/api/slack/auth/{pid_other}/{admin_other_id}"),
+        "org-install-code",
+        &url,
+        &cookie,
+    )
+    .await?;
+    assert!(
+        landed.contains("error=could-not-finish"),
+        "unrelated workspace must be refused: {landed}"
+    );
+    let (still_ws, _, _) = connection(&pool, project_other)
+        .await?
+        .ok_or("unrelated connection missing")?;
+    assert_eq!(still_ws, "TOTHER");
     Ok(())
 }

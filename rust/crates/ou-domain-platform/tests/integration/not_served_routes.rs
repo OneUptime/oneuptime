@@ -688,7 +688,6 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
     let (state, _) = common::platform();
     let router = common::router(state);
     let who = callers();
-    let reading_events = "Reading security events is not served by this OneUptime server yet.";
     let no_database = "The project's database is not reachable.";
     let case = Uuid::new_v4();
     let id = Uuid::new_v4();
@@ -714,20 +713,23 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             Some("Reading security cases takes a Security role, or Project Owner or Project Admin."),
             "Reading an incident's security cases is not served by this OneUptime server yet.",
         ),
-        for_members(
-            "/api/security-case/setup/status",
-            Some("Reading how security is set up takes a Security role, or Project Owner or Project Admin."),
-            "Reading how security is set up is not served by this OneUptime server yet.",
+        Route::post("/api/security-case/setup/status").answers(
+            thrown(StatusCode::INTERNAL_SERVER_ERROR, no_database),
+            sign_in_required(),
+            not_authorized("Reading how security is set up takes a Security role, or Project Owner or Project Admin."),
+            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
         ),
-        for_members(
-            "/api/security-case/setup/turn-on-recommended",
-            Some("Turning on your logs as a security source takes Security Admin, or Project Owner or Project Admin."),
-            "Turning on the recommended security setup is not served by this OneUptime server yet.",
+        Route::post("/api/security-case/setup/turn-on-recommended").answers(
+            thrown(StatusCode::INTERNAL_SERVER_ERROR, no_database),
+            sign_in_required(),
+            not_authorized("Turning on your logs as a security source takes Security Admin, or Project Owner or Project Admin."),
+            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
         ),
-        for_members(
-            "/api/security-case/setup/test",
-            Some("Running a test takes a role that can create security events."),
-            "Running a security test is not served by this OneUptime server yet.",
+        Route::post("/api/security-case/setup/test").answers(
+            thrown(StatusCode::INTERNAL_SERVER_ERROR, no_database),
+            sign_in_required(),
+            not_authorized("Running a test takes a role that can create security events."),
+            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
         ),
         for_members(
             "/api/security-watchlist/import",
@@ -826,16 +828,30 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         ),
     ];
     for uri in [
+        "/api/security-case-context/story",
+        "/api/security-case-context/impact",
+        "/api/security-case-context/matches",
+    ] {
+        routes.push(Route::post(uri).answers(
+            thrown(StatusCode::BAD_REQUEST, "A valid case ID is required."),
+            sign_in_required(),
+            not_authorized(READ_EVENTS_REFUSED),
+            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
+        ));
+    }
+    for uri in [
         "/api/security-case/entity-activity",
         "/api/security-case/connections",
         "/api/security-case/connections/telemetry",
         "/api/security-case/resource-security",
         "/api/security-case/resource-security-scope",
-        "/api/security-case-context/story",
-        "/api/security-case-context/impact",
-        "/api/security-case-context/matches",
     ] {
-        routes.push(for_members(uri, Some(READ_EVENTS_REFUSED), reading_events));
+        routes.push(Route::post(uri).answers(
+            thrown(StatusCode::INTERNAL_SERVER_ERROR, no_database),
+            sign_in_required(),
+            not_authorized(READ_EVENTS_REFUSED),
+            not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
+        ));
     }
     for action in [
         "block-check",
@@ -1089,6 +1105,7 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
 
     // The recommended setup asks for what it would turn on: each part
     // unless the body turns it off.
+    let no_database = "The project's database is not reachable.";
     let security_member = member_headers(fresh(), project, "SecurityMember");
     let turn_on = "/api/security-case/setup/turn-on-recommended";
     for (body, expected) in [
@@ -1102,7 +1119,7 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         ),
         (
             json!({ "logs": false, "playbook": false }),
-            not_served("Turning on the recommended security setup is not served by this OneUptime server yet."),
+            thrown(StatusCode::INTERNAL_SERVER_ERROR, no_database),
         ),
         (
             json!({ "logs": "false", "playbook": false }),
@@ -1124,9 +1141,7 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             Some(&json!({ "logs": false, "detections": false, "playbook": false }))
         )
         .await?,
-        not_served(
-            "Turning on the recommended security setup is not served by this OneUptime server yet."
-        )
+        thrown(StatusCode::INTERNAL_SERVER_ERROR, no_database)
     );
     let roleless_test_writer = member_headers(fresh(), project, "SecurityMember");
     assert_eq!(
@@ -1138,7 +1153,7 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             None
         )
         .await?,
-        not_served("Running a security test is not served by this OneUptime server yet.")
+        thrown(StatusCode::INTERNAL_SERVER_ERROR, no_database)
     );
 
     // A group's fix plan is for whoever reads issues; its fix, for whoever
@@ -1215,13 +1230,10 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         );
     }
 
-    // An action none of Node's routes is: a path Node does not serve. Every Data Observability
-    // and `/api/data-store/:id/*` action is served, so a path of none of them is the app's to
-    // answer as Node's 404.
-    for uri in [
-        format!("/api/data-security-issue/{id}/everything"),
-        "/api/security-case/setup/everything".to_string(),
-    ] {
+    // An action none of Node's routes is: a path Node does not serve. Every Data Observability,
+    // `/api/data-store/:id/*`, `/api/data-security-issue/:id/*`, and Security Setup action is
+    // served as its own route, so a path of none of them is the app's to answer as Node's 404.
+    for uri in [format!("/api/data-security-ai-proposal/{id}/everything")] {
         assert_eq!(
             ask(&router, Method::POST, &uri, &who.owner, None).await?,
             sent(StatusCode::NOT_FOUND, &format!("Page not found - {uri}")),

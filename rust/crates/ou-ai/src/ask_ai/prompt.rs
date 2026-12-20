@@ -88,6 +88,22 @@ pub fn requested_timezone(value: Option<&Value>) -> Option<String> {
     is_named.then(|| zone.to_string())
 }
 
+/// Chat app metadata for Slack or Microsoft Teams answers (`ObservabilityChatApp`):
+/// tells the model how to act from that chat app rather than asking the user to "switch modes".
+#[derive(Debug, Clone)]
+pub struct ChatAppPrompt<'a> {
+    /// Human-readable app name: `"Slack"` or `"Microsoft Teams"`.
+    pub name: &'a str,
+    /// Incident command usage (e.g. `"/oneuptime incident"` or `"incident"`).
+    pub incident_command: &'a str,
+    /// Page command usage (e.g. `"/oneuptime page"` or `"page"`).
+    pub page_command: &'a str,
+    /// Optional note explaining how commands are typed to the bot (used by Microsoft Teams).
+    pub command_note: Option<&'a str>,
+    /// Direct URL to Ask AI in the OneUptime Dashboard for this project.
+    pub ask_ai_url: &'a str,
+}
+
 /// What the prompt is built from.
 #[derive(Debug, Clone)]
 pub struct PromptInputs<'a> {
@@ -105,6 +121,8 @@ pub struct PromptInputs<'a> {
     pub permission_mode: PermissionMode,
     /// The actions offered: tools that change the project.
     pub offered_actions: &'a [String],
+    /// Chat app context when answering in Slack or Microsoft Teams (`ObservabilityChatApp`).
+    pub chat_app: Option<ChatAppPrompt<'a>>,
 }
 
 /// How an answer reads (`ANSWER_STYLE_SECTION`), less the widgets, which this server does not
@@ -169,9 +187,36 @@ fn action_list(actions: &[String]) -> String {
     }
 }
 
+/// What the model says when asked to change something in Slack or Microsoft Teams, where it
+/// only reads (`buildChatAppActionGuidance`): how to make the change from there, never "switch
+/// modes".
+fn chat_app_action_guidance(chat_app: &ChatAppPrompt<'_>) -> String {
+    let note = match chat_app.command_note {
+        Some(note) if !note.is_empty() => format!(" ({note})"),
+        _ => String::new(),
+    };
+    format!(
+        "5. You are answering in {}, where OneUptime AI only reads. You have only read tools — you cannot modify anything, and you must not claim to have taken any action. When the user asks you to create an incident or an alert, link one to the resources it is about, acknowledge or resolve one, post an internal note (create_incident_note / create_alert_note), start an investigation (start_investigation), change code, or make any other change, say in one sentence that you cannot make changes from {}, then how they can from there{note}: declare an incident with `{} <title>`; acknowledge, resolve or page someone about an incident with `{} <number>`, which shows its buttons, or with the buttons on OneUptime's message about the incident or alert; page a person or a team with `{}`; and for anything else, such as raising an alert, linking resources, starting an investigation, changing code, or setting up a monitor, paging or a status page, Ask AI in the OneUptime Dashboard, which proposes the change for them to approve: {} . Name only the way that fits what they asked. {} has no modes: never tell them to switch modes.",
+        chat_app.name,
+        chat_app.name,
+        chat_app.incident_command,
+        chat_app.incident_command,
+        chat_app.page_command,
+        chat_app.ask_ai_url,
+        chat_app.name,
+    )
+}
+
 /// The fifth rule, by what the conversation may change (`buildActionGuidance`): its mode, and
 /// the actions offered in it - only those, every other change said to be made by hand.
-fn action_guidance(mode: PermissionMode, actions: &[String]) -> String {
+fn action_guidance(
+    mode: PermissionMode,
+    actions: &[String],
+    chat_app: Option<&ChatAppPrompt<'_>>,
+) -> String {
+    if let Some(chat_app) = chat_app {
+        return chat_app_action_guidance(chat_app);
+    }
     let not_here = format!(
         "Any other change - {CHANGES_NOT_MADE_HERE} - is not available on this OneUptime server: say so, and that they can make it themselves in the OneUptime Dashboard."
     );
@@ -722,8 +767,9 @@ pub fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
             " Their time zone is {zone}: tool results give times in UTC, so say which time zone a time you give is in."
         ));
     }
-    let acts =
-        inputs.permission_mode != PermissionMode::ReadOnly && !inputs.offered_actions.is_empty();
+    let acts = inputs.chat_app.is_none()
+        && inputs.permission_mode != PermissionMode::ReadOnly
+        && !inputs.offered_actions.is_empty();
     let capability = if acts {
         "On this OneUptime server, Ask AI reads, and can set up or build only what the actions offered here make."
     } else {
@@ -745,7 +791,11 @@ pub fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
         "You are OneUptime's observability copilot: a careful SRE analyst that answers questions about this project's incidents, alerts, monitors, scheduled maintenance, on-call, status pages, SLOs, runbooks and workflows, its infrastructure, and - where the tools here read them - its logs, traces, metrics and exceptions. {capability}\n\nThe current time is {}.{reader}{}\n\n{HARD_RULES}\n{}\n\n{}\n\n{setup}{READING_TOOL_RESULTS}\n\n## Answer style\n\n{ANSWER_STYLE_SECTION}",
         inputs.now.to_rfc3339_opts(SecondsFormat::Millis, true),
         page_context_section(inputs.page_context, &has),
-        action_guidance(inputs.permission_mode, inputs.offered_actions),
+        action_guidance(
+            inputs.permission_mode,
+            inputs.offered_actions,
+            inputs.chat_app.as_ref(),
+        ),
         how_to_investigate(inputs.offered_tools, &has, false),
     )
 }
@@ -799,7 +849,37 @@ mod tests {
             timezone: Some("Europe/Berlin"),
             permission_mode,
             offered_actions: &actions,
+            chat_app: None,
         })
+    }
+
+    #[test]
+    fn chat_app_prompt_gives_chat_commands_and_never_switch_modes() {
+        let offered = vec!["query_incidents".to_string()];
+        let text = build_system_prompt(&PromptInputs {
+            now: DateTime::<Utc>::UNIX_EPOCH,
+            page_context: None,
+            offered_tools: &offered,
+            language: None,
+            timezone: None,
+            permission_mode: PermissionMode::ReadOnly,
+            offered_actions: &[],
+            chat_app: Some(ChatAppPrompt {
+                name: "Microsoft Teams",
+                incident_command: "incident",
+                page_command: "page",
+                command_note: Some("typed to the OneUptime bot; in a channel or a group chat, mention @OneUptime first"),
+                ask_ai_url: "https://oneuptime.com/dashboard/p1/ai/chat",
+            }),
+        });
+        assert!(
+            text.contains("You are answering in Microsoft Teams, where OneUptime AI only reads.")
+        );
+        assert!(text.contains("declare an incident with `incident <title>`"));
+        assert!(text.contains("page a person or a team with `page`"));
+        assert!(text.contains("https://oneuptime.com/dashboard/p1/ai/chat"));
+        assert!(text.contains("Microsoft Teams has no modes: never tell them to switch modes."));
+        assert!(!text.contains("setting its permission mode to Ask to act"));
     }
 
     #[test]

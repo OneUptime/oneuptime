@@ -34,7 +34,6 @@ pub mod custom_role_sync;
 pub mod dashboard;
 pub mod dashboard_playlist;
 pub mod data_alert;
-pub mod data_pipeline_owner_rules;
 pub mod deps;
 pub mod discovered_names;
 pub mod edit_entries;
@@ -542,7 +541,6 @@ pub fn register_model_hooks(
         "CloudResource",
         Arc::new(cloud_resource::CloudResourceHooks),
     )?;
-    data_pipeline_owner_rules::register_data_pipeline_hooks(registry)?;
     team_owned_rules::register_team_owned_rule_hooks(registry)?;
     // Each kind's rules, once its feed says how it came; a monitor's own hooks apply its rules.
     resource_rules::register_new_resource_rule_hooks(registry, deps)?;
@@ -679,7 +677,6 @@ mod tests {
         tables.extend(resource_feeds::resource_feed_tables());
         tables.extend(discovered_names::discovered_name_tables());
         tables.extend(resource_ai_access::hooks::resource_tables());
-        tables.extend(data_pipeline_owner_rules::DATA_PIPELINE_HOOK_TABLES);
         for kind in &team_owned_rules::TEAM_OWNED_RULE_KINDS {
             tables.extend([kind.table, kind.owning_team_table]);
         }

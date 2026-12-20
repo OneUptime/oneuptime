@@ -7,9 +7,9 @@ use axum::Router;
 use chrono::{TimeZone, Utc};
 use http::{HeaderMap, StatusCode};
 use ou_notifications::email::{
-    format_mailbox, sign_aws_sigv4, AmazonSesTransport, EmailError, HttpMailApi, MailTransport,
-    MailgunRegion, MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
-    SendGridTransport,
+    format_mailbox, sign_aws_sigv4, sign_aws_sigv4_with_headers, AmazonSesTransport, EmailError,
+    HttpMailApi, MailTransport, MailgunRegion, MailgunTransport, MicrosoftGraphTransport,
+    PostmarkTransport, ResendTransport, SendGridTransport,
 };
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -501,6 +501,55 @@ fn a_session_token_that_cannot_be_a_header_is_refused() -> TestResult {
     assert!(
         matches!(signed, Err(EmailError::Validation(_))),
         "{signed:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn sigv4_with_headers_signs_extra_headers_and_encoded_paths_without_double_encoding() -> TestResult
+{
+    let headers = sign_aws_sigv4_with_headers(
+        "GET",
+        "https://s3.us-east-1.amazonaws.com/my-bucket/hello%20world/report%251.parquet?list-type=2",
+        "us-east-1",
+        "s3",
+        "AKIDEXAMPLE",
+        "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+        None,
+        &[
+            ("x-amz-expected-bucket-owner", "123456789012"),
+            ("Host", "ignored.example.com"),
+        ],
+        b"",
+        fixed_time()?,
+    )?;
+    let payload_hash = ou_http_kit::aws_sigv4::sha256_hex(b"");
+    let direct = ou_http_kit::sign_aws_request(&ou_http_kit::AwsSignInput {
+        method: "GET",
+        host: "s3.us-east-1.amazonaws.com",
+        path: "/my-bucket/hello world/report%1.parquet",
+        query: &[("list-type", "2")],
+        headers: &[
+            ("x-amz-expected-bucket-owner", "123456789012"),
+            ("x-amz-content-sha256", payload_hash.as_str()),
+        ],
+        body: b"",
+        access_key_id: "AKIDEXAMPLE",
+        secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+        session_token: None,
+        region: "us-east-1",
+        service: "s3",
+        now: fixed_time()?,
+    });
+    let expected_auth = direct
+        .iter()
+        .find(|(name, _)| name == "Authorization")
+        .map(|(_, value)| value.as_str())
+        .ok_or("Authorization")?;
+    assert_eq!(header(&headers, "authorization")?, expected_auth);
+    assert_eq!(
+        header(&headers, "x-amz-expected-bucket-owner")?,
+        "123456789012"
     );
     Ok(())
 }

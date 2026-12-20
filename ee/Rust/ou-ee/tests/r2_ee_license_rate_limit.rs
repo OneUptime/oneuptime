@@ -504,3 +504,93 @@ fn from_env_reads_each_buckets_window_and_limits() {
         config(900, 60, 120)
     );
 }
+
+/// Requesting a fresh license page link is held to Node's `EnterpriseLicensePageLink`
+/// per-contact and per-IP email limits (`#14689`), returning 429 with `Retry-After` and
+/// `Cache-Control: no-store` in Node's exact words.
+#[tokio::test]
+async fn request_link_enforces_per_contact_and_per_ip_limits() -> TestResult {
+    let env = EnvSource::from_pairs([
+        (
+            "PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP",
+            "3",
+        ),
+        (
+            "PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT",
+            "2",
+        ),
+    ]);
+    let limiter = LicenseServerRateLimiter::from_env(Arc::new(LocalCacheBackend::new(64)), &env);
+    let router = server(limiter);
+
+    let ask = |ip: &str, email: &str| {
+        let router = router.clone();
+        let ip = ip.to_string();
+        let email = email.to_string();
+        async move {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/enterprise-license-page/request-link")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", ip)
+                .body(Body::from(json!({ "email": email }).to_string()))?;
+            let resp = router.oneshot(req).await?;
+            let status = resp.status();
+            let retry_after = resp.headers().get(header::RETRY_AFTER).cloned();
+            let cache_control = resp.headers().get(header::CACHE_CONTROL).cloned();
+            let bytes = resp.into_body().collect().await?.to_bytes();
+            let body: serde_json::Value = serde_json::from_slice(&bytes)?;
+            Result::<_, Box<dyn std::error::Error + Send + Sync>>::Ok((
+                status,
+                retry_after,
+                cache_control,
+                body,
+            ))
+        }
+    };
+
+    // Per-contact limit (2): Gmail dots and +tag share one mailbox budget.
+    assert_eq!(
+        ask("203.0.113.1", "a.d.a@gmail.com").await?.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        ask("203.0.113.2", "ada+work@gmail.com").await?.0,
+        StatusCode::OK
+    );
+    let (status, retry_after, cache_control, body) = ask("203.0.113.3", "ada@gmail.com").await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(retry_after.is_some());
+    assert_eq!(
+        cache_control.as_ref().and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        body["error"],
+        "Too many license page links asked for this email address in the last hour. Please use the link in the latest email, or try again later."
+    );
+
+    // Per-IP limit (3): three distinct addresses pass, fourth is refused.
+    for addr in ["u1@example.com", "u2@example.com", "u3@example.com"] {
+        assert_eq!(ask("198.51.100.44", addr).await?.0, StatusCode::OK);
+    }
+    let (status, retry_after, cache_control, body) = ask("198.51.100.44", "u4@example.com").await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(retry_after.is_some());
+    assert_eq!(
+        cache_control.as_ref().and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        body["error"],
+        "Too many license page links asked for from your network. Please wait a few minutes and try again."
+    );
+
+    // Invalid emails bypass email counting and still return 200 (no enumeration).
+    assert_eq!(
+        ask("198.51.100.44", "not-an-email").await?.0,
+        StatusCode::OK
+    );
+
+    Ok(())
+}

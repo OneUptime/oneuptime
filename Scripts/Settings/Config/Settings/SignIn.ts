@@ -424,10 +424,42 @@ const SignInSettings: SettingGroupDefinition = {
       min: 1,
     },
     {
+      name: "PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT",
+      type: SettingType.Integer,
+      description:
+        "The Enterprise license page links one email address may be sent in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour).",
+      defaultValue: "5",
+      min: 1,
+    },
+    {
+      name: "PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP",
+      type: SettingType.Integer,
+      description:
+        "The requests for Enterprise license page links one client address may make in PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS (a quarter of an hour).",
+      defaultValue: "20",
+      min: 1,
+    },
+    {
+      name: "PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT",
+      type: SettingType.Integer,
+      description:
+        "The form follow-up invitations one email address may be sent in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour).",
+      defaultValue: "10",
+      min: 1,
+    },
+    {
+      name: "PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP",
+      type: SettingType.Integer,
+      description:
+        "The people one client address may add to form follow-up requests in PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS (a quarter of an hour).",
+      defaultValue: "60",
+      min: 1,
+    },
+    {
       name: "PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT",
       type: SettingType.Integer,
       description:
-        "The invitations to private status pages, dashboards and forms every project together may send one address in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). Past it, an invitation is answered that it cannot be sent now.",
+        "The invitations to teams, private status pages, dashboards and forms every project together may send one address in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). Past it, an invitation is answered that it cannot be sent now.",
       defaultValue: "50",
       min: 1,
     },
@@ -435,7 +467,7 @@ const SignInSettings: SettingGroupDefinition = {
       name: "PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT",
       type: SettingType.Integer,
       description:
-        "The invitations to its private status pages, dashboards and forms one project may send one address in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour).",
+        "The invitations to its teams, private status pages, dashboards and forms one project may send one address in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour).",
       defaultValue: "10",
       min: 1,
     },
@@ -535,6 +567,14 @@ const SignInSettings: SettingGroupDefinition = {
       description:
         "The status page sign-ups one client address may make in PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS (a quarter of an hour).",
       defaultValue: "60",
+      min: 1,
+    },
+    {
+      name: "PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP",
+      type: SettingType.Integer,
+      description:
+        "The text messages one client address may cause status page sign-ups and management link requests to send in PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS (a quarter of an hour).",
+      defaultValue: "10",
       min: 1,
     },
     {

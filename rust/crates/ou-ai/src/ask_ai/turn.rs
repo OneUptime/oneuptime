@@ -984,6 +984,7 @@ async fn initial_messages(
         timezone: request.timezone.as_deref(),
         permission_mode: request.permission_mode,
         offered_actions: &offered_actions,
+        chat_app: None,
     });
     let thread_instructions = request
         .shared_thread

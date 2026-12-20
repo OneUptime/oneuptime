@@ -37,6 +37,7 @@ use ou_db_pg::{
     ModelEventEmitters, PgService, PgServiceConfig, PlanType, RbacEngine, RealtimeEventEmitter,
     SqlxPgExecutor, WorkflowTriggerEmitter,
 };
+use ou_domain_core::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_notifications::email_service::MailService;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
@@ -228,6 +229,8 @@ pub struct PlatformConfig {
     /// Whether an address a project member names may not be on a private
     /// network ([`blocks_private_addresses_from_env`]).
     pub blocks_private_addresses: bool,
+    /// Whether this server is running OneUptime Enterprise Edition (`EnterpriseEdition.isLoaded`).
+    pub is_enterprise_edition: bool,
 }
 
 impl Default for PlatformConfig {
@@ -258,6 +261,7 @@ impl Default for PlatformConfig {
             subscriber_message_limits: SubscriberMessageLimits::default(),
             free_plan_active_monitor_limit: 10,
             blocks_private_addresses: true,
+            is_enterprise_edition: false,
         }
     }
 }
@@ -4696,6 +4700,9 @@ pub struct PlatformDomainState {
     pub calendar_rate_limit: OnCallCalendarFeedRateLimit,
     /// Public dashboard rate limiter (`ou-security`).
     pub public_dashboard_rate_limit: PublicDashboardRateLimit,
+    /// Public & follow-up message rate limits (Node's `PublicMessageRateLimit`,
+    /// including `FormFollowUpInvite`).
+    pub message_limits: Arc<MessageLimits>,
     /// Shared rate-limit counter store (Valkey in production, in-memory in tests).
     pub rate_limit_store: Arc<dyn RateLimitStore>,
     /// Optional production mail service for form follow-ups and notifications.
@@ -4866,6 +4873,11 @@ impl PlatformDomainState {
                 rl_store.clone(),
                 PublicDashboardRateLimitConfig::default(),
             ),
+            message_limits: Arc::new(MessageLimits::new(
+                rl_store.clone(),
+                MessageLimitConfig::default(),
+                ClientIpResolver::default(),
+            )),
             rate_limit_store: rl_store,
             mail_service: None,
             calendar_render_semaphore: Arc::new(Semaphore::new(concurrency)),
@@ -5170,7 +5182,18 @@ impl PlatformDomainState {
             store.clone(),
             PublicDashboardRateLimitConfig::from_env(env),
         );
+        self.message_limits = Arc::new(MessageLimits::new(
+            store.clone(),
+            MessageLimitConfig::from_env(env),
+            ClientIpResolver::from_env(env),
+        ));
         self.rate_limit_store = store;
+        self
+    }
+
+    /// Replaces the `MessageLimits` (useful for tests exercising custom tight limits).
+    pub fn with_message_limits(mut self, message_limits: Arc<MessageLimits>) -> Self {
+        self.message_limits = message_limits;
         self
     }
 

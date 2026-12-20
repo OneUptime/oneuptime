@@ -21,6 +21,7 @@ mod parent_rules;
 mod pg_live;
 mod project_people;
 mod project_references;
+mod query_timeout;
 mod read_audience_live;
 mod read_replica_live;
 mod readable_columns_live;

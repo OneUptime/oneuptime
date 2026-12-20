@@ -978,11 +978,11 @@ impl DataPipelineOwnerRules {
 #[async_trait::async_trait]
 impl DataPipelineFirstSeen for DataPipelineOwnerRules {
     async fn first_seen(&self, project_id: &str, pipeline_id: &str) {
-        ou_model_hooks::data_pipeline_owner_rules::apply_rules_to_data_pipeline(
-            &self.service,
-            project_id,
-            pipeline_id,
+        ou_model_hooks::resource_rules::NewResourceRules::new(
+            Arc::clone(&self.service),
+            ou_model_hooks::DashboardUrl::default(),
         )
+        .apply("DataPipeline", project_id, pipeline_id)
         .await;
     }
 }

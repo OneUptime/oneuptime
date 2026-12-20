@@ -3,11 +3,18 @@
 use crate::common;
 use crate::common::{member_headers, send_json, user_headers, TestResult};
 use axum::http::{Method, StatusCode};
+use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
+use ou_base_api::{PgAuthResolver, PgAuthSettings};
+use ou_db_pg::{
+    find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
+    UserGlobalAccessPermission,
+};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
     InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
     PlatformDomainState, PlatformStore,
 };
+use ou_domain_platform::{build_router, PlatformAuth};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -1005,6 +1012,373 @@ async fn dashboard_header_counts_and_home_overview_propagate_db_errors_never_zer
     // Verify response does not claim 0 incidents.
     let ho_val: Value = ho.json().unwrap_or(Value::Null);
     assert!(ho_val.get("activeIncidents").is_none());
+
+    Ok(())
+}
+
+/// Regression test for `#14496`: a master admin's notification bell (`POST /api/dashboard/header-counts`)
+/// and multi-tenant fallback queries (`is_multi_tenant_request: true`) must count ONLY unacknowledged
+/// incidents/alerts/episodes in projects the master admin actually belongs to — never projects they
+/// are not a member of — while still counting their own pending project invitations and keeping
+/// Admin Dashboard (non-multi-tenant, tenantless) reads instance-wide.
+#[tokio::test]
+async fn master_admin_header_counts_and_multi_tenant_reads_scope_to_member_projects_only(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let config = PlatformConfig::default();
+    let token_signing_key = config.token_signing_key.clone();
+    let resolver = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings {
+            encryption_secret: Some(config.encryption_secret.clone()),
+            previous_encryption_secret: config.previous_encryption_secret.clone(),
+            billing_enabled: config.is_billing_enabled,
+            ..Default::default()
+        },
+        token_signing_key.clone(),
+    ));
+    let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    let state = Arc::new(PlatformDomainState::with_components(
+        config,
+        Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+    ));
+    let router = build_router(state, PlatformAuth::new(resolver));
+
+    let proj_a = Uuid::new_v4();
+    let proj_b = Uuid::new_v4();
+    insert_project(&pool, proj_a, "Member Project A").await?;
+    insert_project(&pool, proj_b, "Other Project B").await?;
+
+    // Seed two master admins: one is a member of Project A only (plus invited to Project B);
+    // the second belongs to NO projects (plus invited to Project B).
+    let admin_in_a = Uuid::new_v4();
+    let admin_no_proj = Uuid::new_v4();
+    for (uid, email, name) in [
+        (admin_in_a, "admin-a@example.test", "Admin A"),
+        (admin_no_proj, "admin-none@example.test", "Admin None"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isMasterAdmin", "isBlocked", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, true, false, NOW(), NOW())"#,
+        )
+        .bind(uid)
+        .bind(email)
+        .bind(name)
+        .bind(format!("u-{}", uid.simple()))
+        .execute(&pool)
+        .await?;
+    }
+
+    let make_session_token = |uid: Uuid, email: &str| {
+        let session_id = Uuid::new_v4();
+        let tok = sign_session_token(
+            &token_signing_key,
+            &SessionTokenFields {
+                user_id: uid.to_string(),
+                email: email.to_string(),
+                name: "Master Admin".to_string(),
+                timezone: None,
+                is_master_admin: true,
+                is_global_login: true,
+                session_id: session_id.to_string(),
+                signed_in_at_ms: None,
+                last_active_at_ms: None,
+            },
+            chrono::Utc::now().timestamp() - 1,
+            900,
+        );
+        (session_id, tok)
+    };
+    let (sess_a, tok_a) = make_session_token(admin_in_a, "admin-a@example.test");
+    let (sess_none, tok_none) = make_session_token(admin_no_proj, "admin-none@example.test");
+    for (sid, uid) in [(sess_a, admin_in_a), (sess_none, admin_no_proj)] {
+        sqlx::query(
+            r#"INSERT INTO "UserSession" ("_id", "version", "userId", "refreshToken", "refreshTokenExpiresAt", "isRevoked")
+               VALUES ($1, 1, $2, $3, NOW() + interval '1 day', false)"#,
+        )
+        .bind(sid)
+        .bind(uid)
+        .bind(sid.to_string())
+        .execute(&pool)
+        .await?;
+    }
+
+    // Teams + memberships: admin_in_a accepted in Project A only; both have a pending invite in Project B.
+    let team_a = Uuid::new_v4();
+    let team_b = Uuid::new_v4();
+    for (tid, pid, name) in [(team_a, proj_a, "Owners A"), (team_b, proj_b, "Owners B")] {
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
+        )
+        .bind(tid)
+        .bind(pid)
+        .bind(name)
+        .bind(format!("t-{}", tid.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'ProjectOwner', false, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(tid)
+        .execute(&pool)
+        .await?;
+    }
+    for (pid, tid, uid, accepted) in [
+        (proj_a, team_a, admin_in_a, true),
+        (proj_b, team_b, admin_in_a, false),
+        (proj_b, team_b, admin_no_proj, false),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(tid)
+        .bind(uid)
+        .bind(accepted)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Seed IncidentStates / AlertStates / severities in BOTH projects.
+    let inc_created_a = Uuid::new_v4();
+    let inc_created_b = Uuid::new_v4();
+    let inc_sev_a = Uuid::new_v4();
+    let inc_sev_b = Uuid::new_v4();
+    let alert_created_a = Uuid::new_v4();
+    let alert_created_b = Uuid::new_v4();
+    let alert_sev_a = Uuid::new_v4();
+    let alert_sev_b = Uuid::new_v4();
+    for (sid, pid) in [(inc_created_a, proj_a), (inc_created_b, proj_b)] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order",
+                   "isCreatedState", "isAcknowledgedState", "isResolvedState", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Created', $3, '#ef4444', 1, true, false, false, NOW(), NOW())"#,
+        )
+        .bind(sid)
+        .bind(pid)
+        .bind(format!("is-{}", sid.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    for (sev, pid) in [(inc_sev_a, proj_a), (inc_sev_b, proj_b)] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Critical', $3, '#dc2626', 1, NOW(), NOW())"#,
+        )
+        .bind(sev)
+        .bind(pid)
+        .bind(format!("isev-{}", sev.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    for (sid, pid) in [(alert_created_a, proj_a), (alert_created_b, proj_b)] {
+        sqlx::query(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order",
+                   "isCreatedState", "isResolvedState", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Triggered', '#f59e0b', 1, true, false, NOW(), NOW())"#,
+        )
+        .bind(sid)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+    }
+    for (sev, pid) in [(alert_sev_a, proj_a), (alert_sev_b, proj_b)] {
+        sqlx::query(
+            r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'High', $3, '#f97316', 1, NOW(), NOW())"#,
+        )
+        .bind(sev)
+        .bind(pid)
+        .bind(format!("asev-{}", sev.simple()))
+        .execute(&pool)
+        .await?;
+    }
+
+    // Project A: 1 unacknowledged incident, 1 unacknowledged alert.
+    // Project B: 2 unacknowledged incidents, 1 unacknowledged alert, 1 incident episode, 1 alert episode.
+    for (pid, st, sev, title, num) in [
+        (proj_a, inc_created_a, inc_sev_a, "A outage", 1),
+        (proj_b, inc_created_b, inc_sev_b, "B outage 1", 1),
+        (proj_b, inc_created_b, inc_sev_b, "B outage 2", 2),
+    ] {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+                   "currentIncidentStateId", "incidentSeverityId", "incidentNumber",
+                   "incidentNumberWithPrefix", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(pid)
+        .bind(title)
+        .bind(format!("inc-{}", id.simple()))
+        .bind(st)
+        .bind(sev)
+        .bind(num)
+        .bind(format!("#{num}"))
+        .execute(&pool)
+        .await?;
+    }
+    for (pid, st, sev, title) in [
+        (proj_a, alert_created_a, alert_sev_a, "A alert"),
+        (proj_b, alert_created_b, alert_sev_b, "B alert"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "currentAlertStateId",
+                   "alertSeverityId", "alertNumber", "alertNumberWithPrefix", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, 1, '#1', NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(title)
+        .bind(st)
+        .bind(sev)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "IncidentEpisode" ("_id", "version", "projectId", "title", "currentIncidentStateId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'B Inc Ep', $3, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(proj_b)
+    .bind(inc_created_b)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertEpisode" ("_id", "version", "projectId", "title", "currentAlertStateId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'B Alert Ep', $3, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(proj_b)
+    .bind(alert_created_b)
+    .execute(&pool)
+    .await?;
+
+    // 1. Master admin in Project A only: bell counts ONLY Project A (never Project B), even when
+    //    sending no tenantid or sending Project B's tenantid, while still counting pending invites.
+    let auth_a = format!("Bearer {tok_a}");
+    let proj_a_str = proj_a.to_string();
+    let proj_b_str = proj_b.to_string();
+    for hdrs in [
+        vec![
+            ("authorization", auth_a.as_str()),
+            ("tenantid", proj_a_str.as_str()),
+        ],
+        vec![
+            ("authorization", auth_a.as_str()),
+            ("tenantid", proj_b_str.as_str()),
+        ],
+        vec![("authorization", auth_a.as_str())],
+    ] {
+        let resp = send_json(
+            &router,
+            Method::POST,
+            "/api/dashboard/header-counts",
+            &hdrs,
+            &json!({}),
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::OK, "body: {:?}", resp.text());
+        let body = resp.json()?;
+        assert_eq!(
+            body["incidentsCount"], 1,
+            "must count only Project A: {body}"
+        );
+        assert_eq!(body["alertsCount"], 1, "must count only Project A: {body}");
+        assert_eq!(
+            body["incidentEpisodesCount"], 0,
+            "must exclude Project B: {body}"
+        );
+        assert_eq!(
+            body["alertEpisodesCount"], 0,
+            "must exclude Project B: {body}"
+        );
+        assert_eq!(
+            body["invitationsCount"], 1,
+            "pending invite in Project B must still be counted: {body}"
+        );
+    }
+
+    // 2. Master admin belonging to NO projects: bell hits zero-member fallback path and counts 0
+    //    incidents/alerts/episodes (never instance-wide 3/2/1/1), while still counting their invite.
+    let auth_none = format!("Bearer {tok_none}");
+    let none_resp = send_json(
+        &router,
+        Method::POST,
+        "/api/dashboard/header-counts",
+        &[("authorization", auth_none.as_str())],
+        &json!({}),
+    )
+    .await?;
+    assert_eq!(
+        none_resp.status,
+        StatusCode::OK,
+        "body: {:?}",
+        none_resp.text()
+    );
+    let none_body = none_resp.json()?;
+    assert_eq!(none_body["incidentsCount"], 0, "{none_body}");
+    assert_eq!(none_body["alertsCount"], 0, "{none_body}");
+    assert_eq!(none_body["incidentEpisodesCount"], 0, "{none_body}");
+    assert_eq!(none_body["alertEpisodesCount"], 0, "{none_body}");
+    assert_eq!(none_body["invitationsCount"], 1, "{none_body}");
+
+    // 3. Direct multi-tenant relation-filter fallback query (Header.tsx client fallback & server
+    //    fallback: `{ currentIncidentState: { isCreatedState: true } }` with is_multi_tenant_request)
+    //    counts ONLY member projects; Admin Dashboard non-multi-tenant tenantless read still sees all 3.
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let inc_table = find_table("Incident").ok_or("Incident table")?;
+    let rel_query = json!({ "currentIncidentState": { "isCreatedState": true } })
+        .as_object()
+        .cloned()
+        .ok_or("query obj")?;
+
+    let mut mt_a = InteractionProps::master_admin(Some(admin_in_a.to_string()));
+    mt_a.is_multi_tenant_request = true;
+    mt_a.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: vec![proj_a_str.clone()],
+        global_permissions: Vec::new(),
+    });
+    assert_eq!(
+        svc.count_by(inc_table, rel_query.clone(), None, &mt_a, false)
+            .await?
+            .count,
+        1
+    );
+
+    let mut mt_none = InteractionProps::master_admin(Some(admin_no_proj.to_string()));
+    mt_none.is_multi_tenant_request = true;
+    mt_none.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: Vec::new(),
+        global_permissions: Vec::new(),
+    });
+    assert_eq!(
+        svc.count_by(inc_table, rel_query.clone(), None, &mt_none, false)
+            .await?
+            .count,
+        0
+    );
+
+    let admin_dashboard_props = InteractionProps::master_admin(Some(admin_no_proj.to_string()));
+    assert_eq!(
+        svc.count_by(inc_table, rel_query, None, &admin_dashboard_props, false)
+            .await?
+            .count,
+        3
+    );
 
     Ok(())
 }

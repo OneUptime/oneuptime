@@ -7,11 +7,12 @@
 use fred::prelude::{ClientLike, Expiration, KeysInterface};
 use fred::types::{ClusterHash, CustomCommand};
 use ou_cache::redis_semaphore::{LockRequest, PermitRequest, Semaphore};
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_runtime::app_metrics::cache::{
-    CACHE_REQUEST_COUNT, REDIS_CONNECTED, REDIS_RECONNECT_COUNT, SEMAPHORE_ACQUIRE_COUNT,
-    SEMAPHORE_ACQUIRE_DURATION, SEMAPHORE_LOCK_LOST_COUNT,
+    CACHE_EVICTION_COUNT, CACHE_REQUEST_COUNT, REDIS_CONNECTED, REDIS_RECONNECT_COUNT,
+    SEMAPHORE_ACQUIRE_COUNT, SEMAPHORE_ACQUIRE_DURATION, SEMAPHORE_LOCK_LOST_COUNT,
 };
+use ou_runtime::app_metrics::database as db_metrics;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -166,7 +167,75 @@ async fn each_lookup_of_the_shared_cache_is_counted_a_hit_a_miss_or_an_error() -
         .await?;
     assert!(valkey.get(&list).await.is_err());
     assert_eq!(lookups("error"), 1.0);
+    // Redis database operation and error counters were also updated on every Valkey GET.
+    assert!(
+        db_metrics::OPERATION_COUNT.sum_of(&[
+            ("db.system.name", "redis"),
+            ("db.operation.name", "GET"),
+            ("db.pool.role", "default"),
+            ("outcome", "success"),
+        ]) >= 2.0
+    );
+    assert!(
+        db_metrics::OPERATION_COUNT.sum_of(&[
+            ("db.system.name", "redis"),
+            ("db.operation.name", "GET"),
+            ("db.pool.role", "default"),
+            ("outcome", "error"),
+        ]) >= 1.0
+    );
+    assert!(
+        db_metrics::ERROR_COUNT.sum_of(&[
+            ("db.system.name", "redis"),
+            ("db.operation.name", "GET"),
+            ("db.pool.role", "default"),
+            ("error.type", "WRONGTYPE"),
+        ]) >= 1.0
+    );
     let _: i64 = valkey.client().del(vec![key, list]).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn in_memory_ttl_cache_counts_lookups_and_evictions() -> TestResult {
+    let cache = LocalCacheBackend::new(2);
+    assert_eq!(cache.get("absent").await?, None);
+    cache
+        .set("k1", "v1".to_string(), Duration::from_secs(60))
+        .await?;
+    assert_eq!(cache.get("k1").await?.as_deref(), Some("v1"));
+
+    assert_eq!(
+        CACHE_REQUEST_COUNT.sum_of(&[("cache.tier", "memory_ttl"), ("outcome", "hit")]),
+        1.0
+    );
+    assert_eq!(
+        CACHE_REQUEST_COUNT.sum_of(&[("cache.tier", "memory_ttl"), ("outcome", "miss")]),
+        1.0
+    );
+
+    // Expire an entry by TTL and read it so the TTL eviction is observed immediately.
+    cache
+        .set("short", "ephemeral".to_string(), Duration::from_millis(20))
+        .await?;
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert_eq!(cache.get("short").await?, None);
+    assert!(CACHE_EVICTION_COUNT.sum_of(&[("cache.tier", "memory_ttl"), ("reason", "ttl")]) >= 1.0);
+
+    // Exceed capacity (2) so moka evicts at least one entry for capacity.
+    for idx in 0..8 {
+        cache
+            .set(
+                &format!("cap-{idx}"),
+                "value".to_string(),
+                Duration::from_secs(60),
+            )
+            .await?;
+    }
+    cache.run_pending_tasks().await;
+    assert!(
+        CACHE_EVICTION_COUNT.sum_of(&[("cache.tier", "memory_ttl"), ("reason", "capacity")]) >= 1.0
+    );
     Ok(())
 }
 

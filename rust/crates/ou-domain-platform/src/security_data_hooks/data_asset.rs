@@ -3,19 +3,16 @@
 //! connected data stores. OneUptime writes them as it collects each store; people add a
 //! description, or set the column a table's freshness is read from - which must be one of its
 //! columns, as the name goes into a statement. A table seen for the first time takes its labels
-//! and owners from the project's rules, whoever writes it - the collection, as OneUptime,
-//! included.
+//! and owners from the project's rules (`ou_model_hooks::resource_rules`), whoever writes it -
+//! the collection, as OneUptime, included.
 
 use super::common::{id_of, select, SecurityDataHookDeps};
-use super::label_owner_rules::{apply_rules, label_ids_of, RuledRecords, RuledTable};
-use super::rule_criteria::RuleFacts;
 use crate::data_observability::check_rules::read_data_asset_column_names;
 use async_trait::async_trait;
 use ou_db_pg::{DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
-use ou_markdown::MarkdownText;
-use ou_model_hooks::feed::{record_markdown_link, FeedTable};
+use ou_model_hooks::feed::FeedTable;
+use ou_model_hooks::resource_rules::{apply_rules_to_new_resource, ruled_resource};
 use serde_json::Value;
-use sqlx::PgPool;
 use uuid::Uuid;
 
 /// A data asset's feed (`DataAssetFeed`).
@@ -23,19 +20,6 @@ pub const DATA_ASSET_FEED: FeedTable = FeedTable {
     table: "DataAssetFeed",
     record_column: "dataAssetId",
     event_type_column: "dataAssetFeedEventType",
-};
-
-/// The tables whose rules give a data asset its labels and owners.
-static DATA_ASSETS: RuledTable = RuledTable {
-    table: "DataAsset",
-    id_column: "dataAssetId",
-    noun: "data asset",
-    pattern_columns: &[
-        "nameRegexPattern",
-        "databaseRegexPattern",
-        "schemaRegexPattern",
-    ],
-    feed: DATA_ASSET_FEED,
 };
 
 /// `DataAssetService`'s hooks.
@@ -48,56 +32,6 @@ impl DataAssetHooks {
     /// The hooks, applying the project's rules in `deps`'s database.
     pub fn new(deps: SecurityDataHookDeps) -> Self {
         Self { deps }
-    }
-}
-
-#[async_trait]
-impl RuledRecords for DataAssetHooks {
-    fn table(&self) -> &'static RuledTable {
-        &DATA_ASSETS
-    }
-
-    async fn facts(&self, pool: &PgPool, id: Uuid) -> Result<Option<RuleFacts>, sqlx::Error> {
-        let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-            r#"SELECT "name", "dataStoreName", "schemaName" FROM "DataAsset" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(id)
-        .fetch_optional(pool)
-        .await?;
-        let Some((name, data_store_name, schema_name)) = row else {
-            return Ok(None);
-        };
-        let label_ids = label_ids_of(pool, &DATA_ASSETS, id).await?;
-        Ok(Some(RuleFacts::new(
-            label_ids,
-            &[
-                ("nameRegexPattern", name),
-                ("databaseRegexPattern", data_store_name),
-                ("schemaRegexPattern", schema_name),
-            ],
-        )))
-    }
-
-    /// `DataAssetService.getDataAssetMarkdownLink`: `[Table <schema>.<name>](<its page>)`.
-    async fn link(&self, pool: &PgPool, project_id: &str, id: Uuid) -> MarkdownText {
-        let names: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-            r#"SELECT "name", "schemaName" FROM "DataAsset" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-        let (name, schema) = names.unwrap_or_default();
-        let name = match schema.filter(|schema| !schema.is_empty()) {
-            Some(schema) => format!("{schema}.{}", name.unwrap_or_default()),
-            None => name.unwrap_or_default(),
-        };
-        let link = self
-            .deps
-            .dashboard_url
-            .add_route(&format!("/{project_id}/data-observability/tables/{id}"));
-        record_markdown_link("Table", &name, &link)
     }
 }
 
@@ -144,21 +78,34 @@ impl ModelHooks for DataAssetHooks {
         _on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let (Some(project_id), Some(data_asset_id)) = (
-            id_of(&created, "projectId"),
-            id_of(&created, "_id").and_then(|id| Uuid::parse_str(&id).ok()),
-        ) else {
+        let uuid_of = |column| id_of(&created, column).and_then(|id| Uuid::parse_str(&id).ok());
+        let (Some(project_id), Some(data_asset_id)) = (uuid_of("projectId"), uuid_of("_id")) else {
             return Ok(created);
         };
-        let Some(pool) = self.deps.postgres.as_ref() else {
+        let Some(pool) = self
+            .deps
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool())
+        else {
             tracing::error!(
-                project_id,
+                %project_id,
                 %data_asset_id,
                 "Error applying table rules in DataAssetService.onCreateSuccess: the database is not reachable from this process"
             );
             return Ok(created);
         };
-        apply_rules(self, ctx.service, pool, &project_id, data_asset_id).await;
+        if let Some(kind) = ruled_resource("DataAsset") {
+            apply_rules_to_new_resource(
+                pool,
+                ctx.service,
+                &self.deps.dashboard_url,
+                kind,
+                project_id,
+                data_asset_id,
+            )
+            .await;
+        }
         Ok(created)
     }
 }

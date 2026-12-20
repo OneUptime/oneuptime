@@ -1,5 +1,5 @@
 //! A data pipeline's owner rules, applied when OneUptime first sees the pipeline
-//! (`ou_model_hooks::data_pipeline_owner_rules`, #14522), through the service a create runs
+//! (`ou_model_hooks::resource_rules`, #14522, #15340), through the service a create runs
 //! through, over a real PostgreSQL holding the Node release's schema (`OU_TEST_PG_URL`; skipped
 //! without it unless `OU_TEST_REQUIRE_SERVICES=1`): the owners a matching rule names are added,
 //! told or not as the rule says, once each; the people and teams that are not the project's are
@@ -8,8 +8,8 @@
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
-use ou_model_hooks::data_pipeline_owner_rules::apply_rules_to_data_pipeline;
-use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_model_hooks::resource_rules::{apply_rules_to_new_resource, ruled_resource};
+use ou_model_hooks::{register_model_hooks, DashboardUrl, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -228,21 +228,24 @@ async fn a_new_pipeline_gets_the_owners_its_project_s_matching_rules_name() -> T
         vec![(SRE.to_string(), false)]
     );
 
-    // Applied again (another ingest naming it), nobody is added twice.
-    let again = apply_rules_to_data_pipeline(&service, PROJECT, &pipeline)
-        .await
-        .ok_or("the rules were not applied")?;
-    assert!(
-        again.user_ids.is_empty() && again.team_ids.is_empty(),
-        "{again:?}"
-    );
-    assert_eq!(again.users_not_in_project, vec![CY.to_string()]);
-    assert_eq!(again.teams_not_in_project, vec![OTHERS.to_string()]);
+    // Applied again (another ingest naming it), nobody is added twice and non-project owners stay excluded.
+    let kind = ruled_resource("DataPipeline").ok_or("DataPipeline ruled resource missing")?;
+    apply_rules_to_new_resource(
+        &pool,
+        &service,
+        &DashboardUrl::default(),
+        kind,
+        Uuid::parse_str(PROJECT)?,
+        Uuid::parse_str(&pipeline)?,
+    )
+    .await;
     assert_eq!(
-        owners(&pool, "DataPipelineOwnerUser", "userId", &pipeline)
-            .await?
-            .len(),
-        2
+        owners(&pool, "DataPipelineOwnerUser", "userId", &pipeline).await?,
+        vec![(ADA.to_string(), false), (BO.to_string(), true)]
+    );
+    assert_eq!(
+        owners(&pool, "DataPipelineOwnerTeam", "teamId", &pipeline).await?,
+        vec![(SRE.to_string(), false)]
     );
 
     // A pipeline no rule matches gets no owner.
@@ -265,9 +268,23 @@ async fn a_project_without_rules_gives_its_pipelines_no_owner() -> TestResult {
         owners(&pool, "DataPipelineOwnerUser", "userId", &pipeline).await?,
         Vec::new()
     );
+    let kind = ruled_resource("DataPipeline").ok_or("DataPipeline ruled resource missing")?;
+    apply_rules_to_new_resource(
+        &pool,
+        &service,
+        &DashboardUrl::default(),
+        kind,
+        Uuid::parse_str(PROJECT)?,
+        Uuid::parse_str(&pipeline)?,
+    )
+    .await;
     assert_eq!(
-        apply_rules_to_data_pipeline(&service, PROJECT, &pipeline).await,
-        None
+        owners(&pool, "DataPipelineOwnerUser", "userId", &pipeline).await?,
+        Vec::new()
+    );
+    assert_eq!(
+        owners(&pool, "DataPipelineOwnerTeam", "teamId", &pipeline).await?,
+        Vec::new()
     );
     Ok(())
 }

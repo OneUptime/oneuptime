@@ -2,6 +2,7 @@
 
 mod account_emails_pg;
 mod app_platforms_pg;
+mod billing_change_plan_pg;
 mod cloud_budget_hooks_pg_ch;
 mod cloud_budget_routes_pg_ch;
 mod cloud_budgets_pg_ch;
@@ -66,6 +67,7 @@ mod setup_checklist_pg;
 mod sign_in_settings_cleared_pg;
 mod sso_provider_writes;
 mod team_grant_ceiling;
+mod team_member_invitation_limits;
 mod telemetry_ingestion_budget_metrics_pg_ch;
 mod telemetry_ingestion_budget_pg;
 mod telemetry_usage_pg;

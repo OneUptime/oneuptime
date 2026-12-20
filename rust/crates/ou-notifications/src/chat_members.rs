@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use crate::blocked_projects::PROJECT_BLOCKED_MESSAGE;
 use crate::router::admin_email::USER_BLOCKED_MESSAGE;
+use crate::workspace_app_outcomes::{self, SlackRequestWorkspace};
 
 /// `WorkspaceActionAuthorization.NOT_A_PROJECT_MEMBER_MESSAGE`.
 pub const NOT_A_PROJECT_MEMBER_MESSAGE: &str = "Your OneUptime account is not a member of this project. Ask a Project Admin to invite you, then try again.";
@@ -43,6 +44,9 @@ pub const TRY_AGAIN_MESSAGE: &str =
 pub enum ChatWorkspace<'a> {
     /// A Slack workspace, by its team id.
     Slack(&'a str),
+    /// A Slack request carrying workspace and optional Enterprise organization ids
+    /// (`SlackRequestWorkspaceUtil`).
+    SlackRequest(&'a SlackRequestWorkspace),
     /// A Microsoft Teams organization, by its tenant id.
     MicrosoftTeams(&'a str),
 }
@@ -51,22 +55,49 @@ impl<'a> ChatWorkspace<'a> {
     /// The `workspaceType` its connections are kept under.
     pub const fn workspace_type(self) -> &'static str {
         match self {
-            Self::Slack(_) => "Slack",
+            Self::Slack(_) | Self::SlackRequest(_) => "Slack",
             Self::MicrosoftTeams(_) => "MicrosoftTeams",
         }
     }
 
-    /// The id a project's connection names it by (`workspaceProjectId`).
-    pub const fn id(self) -> &'a str {
+    /// The primary id a project's connection names it by (`workspaceProjectId`),
+    /// or the organization's id for a Slack Enterprise installation (`getScopeId`).
+    pub fn id(self) -> &'a str {
         match self {
             Self::Slack(id) | Self::MicrosoftTeams(id) => id,
+            Self::SlackRequest(req) => {
+                let team = req.team_id.trim();
+                let enterprise = req.enterprise_id.as_deref().unwrap_or_default().trim();
+                if req.is_enterprise_install && !enterprise.is_empty() {
+                    enterprise
+                } else if !team.is_empty() {
+                    team
+                } else {
+                    enterprise
+                }
+            }
+        }
+    }
+
+    /// All `workspaceProjectId` values to look up connections under, primary installation first.
+    pub fn connection_ids(self) -> Vec<String> {
+        match self {
+            Self::Slack(id) | Self::MicrosoftTeams(id) => {
+                let trimmed = id.trim();
+                if trimmed.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![trimmed.to_owned()]
+                }
+            }
+            Self::SlackRequest(req) => workspace_app_outcomes::connection_ids(req),
         }
     }
 
     /// Its name in a sentence.
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Slack(_) => "Slack",
+            Self::Slack(_) | Self::SlackRequest(_) => "Slack",
             Self::MicrosoftTeams(_) => "Microsoft Teams",
         }
     }
@@ -210,24 +241,34 @@ pub async fn member_props(
     Ok(props)
 }
 
-/// The projects connected to `workspace`, the one connected last first.
+/// The projects connected to `workspace`, primary installation first and last-updated first.
 pub async fn connected_projects(
     pool: &PgPool,
     workspace: ChatWorkspace<'_>,
 ) -> Result<Vec<Uuid>, ChatRefusal> {
-    if workspace.id().trim().is_empty() {
+    let ids = workspace.connection_ids();
+    if ids.is_empty() {
         return Ok(Vec::new());
     }
-    sqlx::query_scalar(
+    let rows: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT "projectId" FROM "WorkspaceProjectAuthToken"
-           WHERE "workspaceType" = $1 AND "workspaceProjectId" = $2 AND "deletedAt" IS NULL
-           ORDER BY "updatedAt" DESC"#,
+           WHERE "workspaceType" = $1
+             AND "workspaceProjectId" = ANY($2)
+             AND "deletedAt" IS NULL
+           ORDER BY array_position($2::text[], "workspaceProjectId"), "updatedAt" DESC"#,
     )
     .bind(workspace.workspace_type())
-    .bind(workspace.id())
+    .bind(&ids)
     .fetch_all(pool)
     .await
-    .map_err(|e| unreadable(&e))
+    .map_err(|e| unreadable(&e))?;
+    let mut projects: Vec<Uuid> = Vec::with_capacity(rows.len());
+    for pid in rows {
+        if !projects.contains(&pid) {
+            projects.push(pid);
+        }
+    }
+    Ok(projects)
 }
 
 /// The OneUptime account `chat_user_id` connected in `project_id`, if any.

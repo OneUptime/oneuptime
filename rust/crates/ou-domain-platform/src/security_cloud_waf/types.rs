@@ -422,6 +422,31 @@ impl ClientAddress {
     }
 }
 
+/// Extracts the canonical client address from an AWS WAF sampled request
+/// (`getAwsWafSampleClientAddress`).
+pub fn get_aws_waf_sample_client_address(
+    client_ip: &str,
+    headers: &HashMap<String, Vec<String>>,
+    client_address: ClientAddress,
+) -> Option<String> {
+    let Some((header_name, position)) = client_address.aws_header() else {
+        return from_aws_waf_address(client_ip);
+    };
+    let values = headers.get(&header_name.to_lowercase())?;
+    let addresses: Vec<&str> = values
+        .iter()
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let picked = if position == "LAST" {
+        addresses.last()
+    } else {
+        addresses.first()
+    };
+    picked.and_then(|addr| from_aws_waf_address(addr))
+}
+
 /// Kind of cloud resource left behind on WAF removal (`SecurityBlockCloudWafLeftKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloudWafLeftKind {

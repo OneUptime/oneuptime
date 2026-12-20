@@ -671,10 +671,39 @@ impl WorkspaceUserGroupSync {
                 // Enterprise organization, its default workspace: never the
                 // organization's own id, which no workspace call takes.
                 let workspace_project_id = match workspace {
-                    GroupWorkspace::Slack => organization::workspace_id_for_calls(
-                        &auth.misc_data,
-                        &auth.workspace_project_id,
-                    ),
+                    GroupWorkspace::Slack => {
+                        if organization::is_organization(&auth.misc_data) {
+                            let base_url = self.slack.api_base_url();
+                            let slack_client = SlackClient::new(
+                                base_url,
+                                base_url.starts_with("https://slack.com/"),
+                            );
+                            if let Ok(project_uuid) = Uuid::parse_str(&group.project_id) {
+                                organization::get_of_connection(
+                                    &self.pool,
+                                    &slack_client,
+                                    project_uuid,
+                                    &auth.workspace_project_id,
+                                    &auth.auth_token,
+                                    &auth.misc_data,
+                                    false,
+                                )
+                                .await
+                                .and_then(|org| org.default_workspace_id)
+                                .unwrap_or_default()
+                            } else {
+                                organization::workspace_id_for_calls(
+                                    &auth.misc_data,
+                                    &auth.workspace_project_id,
+                                )
+                            }
+                        } else {
+                            organization::workspace_id_for_calls(
+                                &auth.misc_data,
+                                &auth.workspace_project_id,
+                            )
+                        }
+                    }
                     GroupWorkspace::MicrosoftTeams => auth.workspace_project_id.clone(),
                 };
                 let target = Target {

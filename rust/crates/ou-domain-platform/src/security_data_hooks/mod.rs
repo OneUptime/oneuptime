@@ -36,8 +36,8 @@
 //! - `DataSecurityComplianceSetting`: [`data_security_compliance_setting`], against the
 //!   frameworks' catalog ([`compliance_catalog`]).
 //! - `DataAsset` and `DataStore`: [`data_asset`], [`data_store`], their labels and owners given
-//!   by the project's rules as Node's engines give them ([`label_owner_rules`],
-//!   [`rule_criteria`]), and a probe's stores made due at once ([`probe_stores`]).
+//!   by the project's rules through the shared engine (`ou_model_hooks::resource_rules`), and a
+//!   probe's stores made due at once ([`probe_stores`]).
 //! - `DataSecurityIssue`: [`data_security_issue`].
 //! - `SecurityEventDestination`, `SecurityEventConnection`: [`security_event_destination`],
 //!   [`security_event_connection`], the addresses their forms name held to what the server may
@@ -74,11 +74,9 @@ pub mod data_store_finding;
 pub mod detection_rule;
 pub mod detection_rule_exception;
 pub mod egress;
-pub mod label_owner_rules;
 pub mod network_address_block;
 pub mod probe_stores;
 pub mod pull_request_links;
-pub mod rule_criteria;
 pub mod security_automatic_response_policy;
 pub mod security_block;
 pub mod security_block_cloud_waf;

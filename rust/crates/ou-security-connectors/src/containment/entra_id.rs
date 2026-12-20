@@ -29,6 +29,10 @@ pub const ENTRA_ID_PRIVILEGED_USER_HINT: &str =
 
 /// Permission required for reading MFA methods.
 pub const ENTRA_ID_AUTHENTICATION_METHODS_PERMISSION: &str = "UserAuthenticationMethod.Read.All";
+/// Permission required for reading directory roles, groups, and app role assignments (`#10603`).
+pub const ENTRA_ID_DIRECTORY_READ_PERMISSION: &str = "Directory.Read.All";
+/// Permission required for reading application and service principal keys (`#10603`).
+pub const ENTRA_ID_APPLICATION_READ_PERMISSION: &str = "Application.Read.All";
 
 /// Graph `@odata.type` values that represent a second factor (`ENTRA_ID_MFA_METHOD_TYPES`).
 pub const ENTRA_ID_MFA_METHOD_TYPES: [&str; 8] = [
@@ -407,29 +411,148 @@ impl EntraIdResponseClient {
         &self,
         user: &EntraIdUser,
     ) -> Result<Vec<EntraIdDirectoryObject>, ConnectorError> {
-        let step = "Microsoft Entra ID authentication methods lookup";
+        Ok(self
+            .list_authentication_methods(user)
+            .await?
+            .into_iter()
+            .filter(|m| ENTRA_ID_MFA_METHOD_TYPES.contains(&m.object_type.as_str()))
+            .collect())
+    }
+
+    /// Reads all directory roles the account holds (`listDirectoryRoles`, `#10603`).
+    pub async fn list_directory_roles(
+        &self,
+        user: &EntraIdUser,
+    ) -> Result<Vec<EntraIdDirectoryObject>, ConnectorError> {
+        let url = format!(
+            "{}/v1.0/users/{}/memberOf/microsoft.graph.directoryRole?$select=id,roleTemplateId,displayName",
+            self.hosts.graph_host,
+            encode_uri_component(&user.id)
+        );
+        self.read_objects(
+            "Microsoft Entra ID directory roles lookup",
+            url,
+            ENTRA_ID_DIRECTORY_READ_PERMISSION,
+        )
+        .await
+    }
+
+    /// Reads groups the account is a member of (`listGroups`, `#10603`).
+    pub async fn list_groups(
+        &self,
+        user: &EntraIdUser,
+    ) -> Result<Vec<EntraIdDirectoryObject>, ConnectorError> {
+        let url = format!(
+            "{}/v1.0/users/{}/memberOf/microsoft.graph.group?$select=id,displayName&$top=999",
+            self.hosts.graph_host,
+            encode_uri_component(&user.id)
+        );
+        self.read_objects(
+            "Microsoft Entra ID groups lookup",
+            url,
+            ENTRA_ID_DIRECTORY_READ_PERMISSION,
+        )
+        .await
+    }
+
+    /// Reads app role assignments on `user` (`listAppRoleAssignments`, `#10603`).
+    pub async fn list_app_role_assignments(
+        &self,
+        user: &EntraIdUser,
+    ) -> Result<Vec<EntraIdDirectoryObject>, ConnectorError> {
+        let url = format!(
+            "{}/v1.0/users/{}/appRoleAssignments?$select=id,resourceId,appRoleId,resourceDisplayName&$top=999",
+            self.hosts.graph_host,
+            encode_uri_component(&user.id)
+        );
+        self.read_objects(
+            "Microsoft Entra ID app role assignments lookup",
+            url,
+            ENTRA_ID_DIRECTORY_READ_PERMISSION,
+        )
+        .await
+    }
+
+    /// Reads every authentication method registered on `user` (`listAuthenticationMethods`, `#10603`).
+    pub async fn list_authentication_methods(
+        &self,
+        user: &EntraIdUser,
+    ) -> Result<Vec<EntraIdDirectoryObject>, ConnectorError> {
         let url = format!(
             "{}/v1.0/users/{}/authentication/methods",
             self.hosts.graph_host,
             encode_uri_component(&user.id)
         );
+        self.read_objects(
+            "Microsoft Entra ID authentication methods lookup",
+            url,
+            ENTRA_ID_AUTHENTICATION_METHODS_PERMISSION,
+        )
+        .await
+    }
+
+    /// Reads secret/certificate `keyId`s on an `Application` or `ServicePrincipal`, or `None` on 404
+    /// (`readAppKeyIds`, `#10603`).
+    pub async fn read_app_key_ids(
+        &self,
+        owner_type: &str,
+        id: &str,
+    ) -> Result<Option<Vec<String>>, ConnectorError> {
+        let step = "Microsoft Entra ID app keys lookup";
+        let collection = if owner_type == "Application" {
+            "applications"
+        } else {
+            "servicePrincipals"
+        };
+        let url = format!(
+            "{}/v1.0/{collection}/{}?$select=id,passwordCredentials,keyCredentials",
+            self.hosts.graph_host,
+            encode_uri_component(id)
+        );
+        let resp = self.ask(step, Method::GET, url, None).await?;
+        if resp.status == 404 {
+            return Ok(None);
+        }
+        if !resp.is_success() {
+            return Err(self.graph_failure(step, &resp, ENTRA_ID_APPLICATION_READ_PERMISSION));
+        }
+        let body = serde_json::from_str::<Value>(&resp.body_text).ok();
+        let mut ids = Vec::new();
+        for field in ["passwordCredentials", "keyCredentials"] {
+            if let Some(arr) = body
+                .as_ref()
+                .and_then(|v| v.get(field))
+                .and_then(Value::as_array)
+            {
+                for cred in arr {
+                    if let Some(key_id) = cred
+                        .get("keyId")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        ids.push(key_id.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+        Ok(Some(ids))
+    }
+
+    async fn read_objects(
+        &self,
+        step: &str,
+        url: String,
+        permission: &str,
+    ) -> Result<Vec<EntraIdDirectoryObject>, ConnectorError> {
         let resp = self.ask(step, Method::GET, url, None).await?;
         if !resp.is_success() {
-            return Err(self.graph_failure(
-                step,
-                &resp,
-                ENTRA_ID_AUTHENTICATION_METHODS_PERMISSION,
-            ));
+            return Err(self.graph_failure(step, &resp, permission));
         }
         let items = serde_json::from_str::<Value>(&resp.body_text)
             .ok()
             .and_then(|v| v.get("value").and_then(Value::as_array).cloned())
             .unwrap_or_default();
-        Ok(items
-            .iter()
-            .map(read_directory_object)
-            .filter(|m| ENTRA_ID_MFA_METHOD_TYPES.contains(&m.object_type.as_str()))
-            .collect())
+        Ok(items.iter().map(read_directory_object).collect())
     }
 
     /// Disables `user` (`accountEnabled: false`); returns `AlreadyDone` if already disabled.
