@@ -2480,6 +2480,28 @@ async fn custom_billing_post_routes_and_enhanced_webhooks() -> TestResult {
     .await?;
     assert_eq!(stored_st, "past_due");
 
+    let ignored_before = ou_runtime::app_metrics::access::BILLING_WEBHOOK_COUNT.sum_of(&[
+        ("billing.event.type", "customer.subscription.updated"),
+        ("outcome", "ignored"),
+    ]);
+    assert_eq!(
+        send_webhook(json!({
+            "id": "evt_sub_unknown",
+            "type": "customer.subscription.updated",
+            "data": { "object": { "id": "sub_unknown_none", "status": "active", "customer": "cus_unknown_none" } }
+        }))
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        ou_runtime::app_metrics::access::BILLING_WEBHOOK_COUNT.sum_of(&[
+            ("billing.event.type", "customer.subscription.updated"),
+            ("outcome", "ignored"),
+        ]),
+        ignored_before + 1.0
+    );
+
     assert_eq!(
         send_webhook(json!({
             "id": "evt_inv_paid",

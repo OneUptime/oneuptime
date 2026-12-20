@@ -432,8 +432,6 @@ Jeder Prozess von OneUptime zeichnet diese auf. Im Format von Prometheus hat `pr
 
 ### Zustandsprüfungen, Logs und Fehler
 
-This release records the answers to the status checks, the lines OneUptime logs and the errors it met. It sends no log lines over OTLP yet, so it records none of `otel.sdk.processor.log.processed`, `otel.sdk.processor.log.queue.size` and `otel.sdk.processor.log.queue.capacity`.
-
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |
 | `status.check.success` | Zähler | `1` | — | Antworten auf `/status` |
@@ -602,8 +600,6 @@ This release records the workflow runs and components, the runbook runs and step
 | `oneuptime.mcp.tool.call.duration` | Histogramm | `ms` | `mcp.tool.name`, `outcome` | Wie lange jeder dauerte |
 
 ### Anmeldungen, Limits, Abrechnung und Integrationen
-
-This release records the sign-in attempts, the requests the rate limits refused and the integrations a minute's run left due for a read, and not yet `oneuptime.license.sync.count`, `oneuptime.billing.webhook.count`, `oneuptime.billing.metered_report.count`, `oneuptime.billing.metered_report.pass.count`, `oneuptime.billing.metered_report.pass.duration`, `oneuptime.billing.metered_report.pass.projects_left` and `oneuptime.marketplace.usage_report.count`.
 
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |

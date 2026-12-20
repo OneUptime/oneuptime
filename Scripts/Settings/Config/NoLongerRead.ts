@@ -135,11 +135,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
-      name: "OPENTELEMETRY_TRACE_PROPAGATION_HOSTS",
-      why: "OneUptime's server sends no traces of its own, so there are no trace headers to propagate.",
-      lastShippedIn: "18.7.0",
-    },
-    {
       name: "PUBSUB_BATCH_MAX_PENDING_MIB",
       why: "OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch.",
       lastShippedIn: "18.7.0",

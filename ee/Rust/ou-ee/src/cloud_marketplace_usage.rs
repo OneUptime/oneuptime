@@ -22,6 +22,9 @@ use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, TimeZone
 use ou_billing::SubscriptionPlans;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::CacheBackend;
+use ou_runtime::app_metrics::access::{
+    count_marketplace_usage_report, MarketplaceUsageReportOutcome,
+};
 use ou_workers::execution::JobDeadline;
 use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use serde_json::{json, Map, Value};
@@ -1123,16 +1126,18 @@ impl CloudMarketplaceBilling<'_> {
         report: &WrittenReport,
         adapter: &dyn MarketplaceAdapter,
     ) -> Result<(), String> {
+        let provider = purchase.marketplace.as_db_str();
         let age = Utc::now() - report.period_end;
         if age > ChronoDuration::hours(MAX_REPORT_AGE_IN_HOURS) {
-            return self
-                .mark_failed(
-                    purchase,
-                    report,
-                    "Not accepted before the marketplace's 24-hour deadline.",
-                    None,
-                )
-                .await;
+            self.mark_failed(
+                purchase,
+                report,
+                "Not accepted before the marketplace's 24-hour deadline.",
+                None,
+            )
+            .await?;
+            count_marketplace_usage_report(provider, MarketplaceUsageReportOutcome::Expired);
+            return Ok(());
         }
         let result: MarketplaceUsageResult = adapter
             .report_usage(
@@ -1161,6 +1166,7 @@ impl CloudMarketplaceBilling<'_> {
                 .execute(self.pool)
                 .await
                 .map_err(said)?;
+                count_marketplace_usage_report(provider, MarketplaceUsageReportOutcome::Accepted);
             }
             UsageOutcome::Retry => {
                 sqlx::query(
@@ -1174,6 +1180,7 @@ impl CloudMarketplaceBilling<'_> {
                 .execute(self.pool)
                 .await
                 .map_err(said)?;
+                count_marketplace_usage_report(provider, MarketplaceUsageReportOutcome::Retry);
             }
             UsageOutcome::Rejected => {
                 let error = result
@@ -1182,6 +1189,7 @@ impl CloudMarketplaceBilling<'_> {
                     .unwrap_or("Refused by the marketplace.");
                 self.mark_failed(purchase, report, error, Some(attempts))
                     .await?;
+                count_marketplace_usage_report(provider, MarketplaceUsageReportOutcome::Failed);
                 if result.is_purchase_inactive {
                     self.refresh_status(purchase, adapter).await;
                 }

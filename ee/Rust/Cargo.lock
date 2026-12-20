@@ -3753,6 +3753,7 @@ dependencies = [
  "ou-log-redaction",
  "ou-model-hooks",
  "ou-notifications",
+ "ou-runtime",
  "ou-schema-ir",
  "ou-security",
  "ou-telemetry-jobs",

@@ -712,6 +712,11 @@ async fn a_record_aws_did_not_process_is_sent_again_as_the_same_record() -> Test
         waiting.last_error.as_deref(),
         Some("AWS did not process the record.")
     );
+    assert_eq!(
+        ou_runtime::app_metrics::access::MARKETPLACE_USAGE_REPORT_COUNT
+            .sum_of(&[("marketplace.provider", "AWS"), ("outcome", "retry")]),
+        1.0
+    );
 
     let (result, _) = run(&executor, "Marketplace:ReportUsage").await?;
     assert_eq!(result.records_processed, 1);
@@ -720,6 +725,11 @@ async fn a_record_aws_did_not_process_is_sent_again_as_the_same_record() -> Test
     assert_eq!(sent.status, "Reported");
     assert_eq!(sent.attempts, 2);
     assert_eq!(sent.last_error, None);
+    assert_eq!(
+        ou_runtime::app_metrics::access::MARKETPLACE_USAGE_REPORT_COUNT
+            .sum_of(&[("marketplace.provider", "AWS"), ("outcome", "accepted")]),
+        1.0
+    );
     let seen = marketplaces.aws.seen();
     assert_eq!(seen.len(), 2);
     assert_eq!(aws_record(&seen[0]), aws_record(&seen[1]));
@@ -788,6 +798,11 @@ async fn a_buyer_aws_no_longer_bills_fails_the_report_and_the_purchase_is_read_a
         project_statuses(&pool, project).await?,
         ("canceled".to_string(), "canceled".to_string())
     );
+    assert_eq!(
+        ou_runtime::app_metrics::access::MARKETPLACE_USAGE_REPORT_COUNT
+            .sum_of(&[("marketplace.provider", "AWS"), ("outcome", "failed")]),
+        1.0
+    );
     Ok(())
 }
 
@@ -837,6 +852,11 @@ async fn a_report_past_the_marketplaces_deadline_is_failed_without_being_sent() 
         Some("Not accepted before the marketplace's 24-hour deadline.")
     );
     assert!(marketplaces.aws.seen().is_empty());
+    assert_eq!(
+        ou_runtime::app_metrics::access::MARKETPLACE_USAGE_REPORT_COUNT
+            .sum_of(&[("marketplace.provider", "AWS"), ("outcome", "expired")]),
+        1.0
+    );
     Ok(())
 }
 

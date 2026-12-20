@@ -8,18 +8,395 @@
 //! What a process sends is read here; the process sends it ([`OwnTelemetry`]).
 
 use crate::app_metrics;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Value};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::subscriber::Interest;
 use tracing::{Dispatch, Event, Level, Metadata, Subscriber};
+
+/// Extra operator-configured trace propagation hosts (`OPENTELEMETRY_TRACE_PROPAGATION_HOSTS`).
+pub const TRACE_PROPAGATION_HOSTS_SETTING: &str = "OPENTELEMETRY_TRACE_PROPAGATION_HOSTS";
+/// Trace sampling ratio for requests, jobs, and cron runs (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`).
+pub const TRACES_SAMPLE_RATIO_SETTING: &str = "OPENTELEMETRY_TRACES_SAMPLE_RATIO";
+/// Trace sampling ratio for telemetry ingest requests (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`).
+pub const INGEST_TRACES_SAMPLE_RATIO_SETTING: &str = "OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO";
+/// Default trace sampling ratio for telemetry ingest requests (1 in 10, `TraceSampling.ts`).
+pub const DEFAULT_INGEST_TRACES_SAMPLE_RATIO: f64 = 0.1;
+
+/// Bounds for OneUptime's OTLP log export queue (`LogExportQueue.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogExportLimits {
+    /// Maximum buffered log records (`OTEL_BLRP_MAX_QUEUE_SIZE`, default 16,384, range 2,048..=262,144).
+    pub max_queue_size: usize,
+    /// Maximum log records per export batch (`OTEL_BLRP_MAX_EXPORT_BATCH_SIZE`, default 1,024, range 64..=16,384).
+    pub max_export_batch_size: usize,
+    /// Delay between scheduled log exports (`OTEL_BLRP_SCHEDULE_DELAY`, default 1,000 ms, range 100..=60,000).
+    pub scheduled_delay: Duration,
+    /// Timeout per log export request (`OTEL_BLRP_EXPORT_TIMEOUT`, default 30,000 ms, range 1,000..=300,000).
+    pub export_timeout: Duration,
+}
+
+impl Default for LogExportLimits {
+    fn default() -> Self {
+        Self {
+            max_queue_size: 16_384,
+            max_export_batch_size: 1_024,
+            scheduled_delay: Duration::from_millis(1_000),
+            export_timeout: Duration::from_millis(30_000),
+        }
+    }
+}
+
+fn read_bounded_usize(raw: Option<&str>, default: usize, min: usize, max: usize) -> usize {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return default;
+    };
+    let Ok(parsed) = trimmed.parse::<f64>() else {
+        return default;
+    };
+    if !parsed.is_finite() || parsed <= 0.0 {
+        return default;
+    }
+    (parsed.floor() as usize).clamp(min, max)
+}
+
+impl LogExportLimits {
+    /// Reads OTLP log export queue limits using `env_get` (matching `getLogExportLimits` in
+    /// `LogExportQueue.ts`).
+    pub fn from_env(env_get: &dyn Fn(&str) -> Option<String>) -> Self {
+        let max_queue_size = read_bounded_usize(
+            env_get("OTEL_BLRP_MAX_QUEUE_SIZE").as_deref(),
+            16_384,
+            2_048,
+            262_144,
+        );
+        let max_export_batch_size = read_bounded_usize(
+            env_get("OTEL_BLRP_MAX_EXPORT_BATCH_SIZE").as_deref(),
+            1_024,
+            64,
+            16_384,
+        )
+        .min(max_queue_size);
+        let scheduled_delay = read_bounded_ms(
+            env_get("OTEL_BLRP_SCHEDULE_DELAY").as_deref(),
+            1_000,
+            100,
+            60_000,
+        );
+        let export_timeout = read_bounded_ms(
+            env_get("OTEL_BLRP_EXPORT_TIMEOUT").as_deref(),
+            30_000,
+            1_000,
+            300_000,
+        );
+        Self {
+            max_queue_size,
+            max_export_batch_size,
+            scheduled_delay,
+            export_timeout,
+        }
+    }
+}
+
+/// Reads a trace sampling ratio in `0.0..=1.0`, falling back to `default` when blank or invalid
+/// (`readSampleRatio` in `TraceSampling.ts`).
+pub fn read_trace_sample_ratio(raw: Option<&str>, default: f64) -> f64 {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return default;
+    };
+    match trimmed.parse::<f64>() {
+        Ok(value) if value.is_finite() => value.clamp(0.0, 1.0),
+        _ => default,
+    }
+}
+
+/// Parsed W3C `traceparent` header (`00-<32hex>-<16hex>-<2hex>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceParent {
+    /// 32 lowercase hex character trace id (non-zero).
+    pub trace_id: String,
+    /// 16 lowercase hex character parent span id (non-zero).
+    pub parent_span_id: String,
+    /// Whether the W3C sampled flag (`0x01`) is set.
+    pub sampled: bool,
+}
+
+fn is_valid_nonzero_hex(s: &str, expected_len: usize) -> bool {
+    s.len() == expected_len
+        && s.bytes().all(|b| b.is_ascii_hexdigit())
+        && s.bytes().any(|b| b != b'0')
+}
+
+/// Parses a W3C `traceparent` header value (version `00`..`fe`, non-zero trace and span ids).
+pub fn parse_traceparent(raw: &str) -> Option<TraceParent> {
+    let mut parts = raw.trim().split('-');
+    let version = parts.next()?;
+    let trace_id = parts.next()?;
+    let parent_span_id = parts.next()?;
+    let flags = parts.next()?;
+    if version.len() != 2
+        || !version.bytes().all(|b| b.is_ascii_hexdigit())
+        || version.eq_ignore_ascii_case("ff")
+    {
+        return None;
+    }
+    if version == "00" && parts.next().is_some() {
+        return None;
+    }
+    if !is_valid_nonzero_hex(trace_id, 32) || !is_valid_nonzero_hex(parent_span_id, 16) {
+        return None;
+    }
+    if flags.len() != 2 || !flags.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let flags_byte = u8::from_str_radix(flags, 16).ok()?;
+    Some(TraceParent {
+        trace_id: trace_id.to_ascii_lowercase(),
+        parent_span_id: parent_span_id.to_ascii_lowercase(),
+        sampled: (flags_byte & 0x01) == 0x01,
+    })
+}
+
+/// Formats a W3C `traceparent` version `00` header value.
+pub fn format_traceparent(trace_id: &str, span_id: &str, sampled: bool) -> String {
+    let flags = if sampled { "01" } else { "00" };
+    format!(
+        "00-{}-{}-{flags}",
+        trace_id.to_ascii_lowercase(),
+        span_id.to_ascii_lowercase()
+    )
+}
+
+/// Deterministic trace-id ratio decision matching OpenTelemetry's `TraceIdRatioBasedSampler`
+/// and Node's `TraceSampling.isTraceIdUnderRatio` (XOR of the four 32-bit hex chunks vs
+/// `floor(ratio * 0xffffffff)`).
+pub fn is_trace_id_under_ratio(trace_id: &str, ratio: f64) -> bool {
+    if !ratio.is_finite() || ratio >= 1.0 {
+        return true;
+    }
+    if ratio <= 0.0 {
+        return false;
+    }
+    if !is_valid_nonzero_hex(trace_id, 32) {
+        return false;
+    }
+    let mut accumulated: u32 = 0;
+    for chunk in trace_id.as_bytes().as_chunks::<8>().0 {
+        let Ok(hex) = std::str::from_utf8(chunk) else {
+            return false;
+        };
+        let Ok(part) = u32::from_str_radix(hex, 16) else {
+            return false;
+        };
+        accumulated ^= part;
+    }
+    let threshold = (ratio * (u32::MAX as f64)).floor() as u32;
+    accumulated < threshold
+}
+
+/// Returns whether an incoming HTTP request should create a `SERVER` span
+/// (`TraceContextPropagation.shouldTraceIncomingRequest`): skips `OPTIONS`, `HEAD`,
+/// `/status*`, `/metrics*`, `*/status/live`, `*/status/ready`, and static assets.
+pub fn should_trace_incoming_request(method: &str, path: &str) -> bool {
+    if method.eq_ignore_ascii_case("OPTIONS") || method.eq_ignore_ascii_case("HEAD") {
+        return false;
+    }
+    let path = path.split('?').next().unwrap_or(path);
+    if path == "/status"
+        || path.starts_with("/status/")
+        || path == "/metrics"
+        || path.starts_with("/metrics/")
+        || path.ends_with("/status/live")
+        || path.ends_with("/status/ready")
+    {
+        return false;
+    }
+    if let Some((_, ext)) = path.rsplit_once('.') {
+        if matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "js" | "mjs"
+                | "css"
+                | "map"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "svg"
+                | "ico"
+                | "webp"
+                | "woff"
+                | "woff2"
+                | "ttf"
+                | "eot"
+                | "txt"
+                | "json"
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Returns whether `path` is a high-volume telemetry ingestion route sampled at
+/// `OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO` (`IngestRequestPath.isIngestRequestPath`).
+pub fn is_ingest_request_path(path: &str) -> bool {
+    let path = path.split('?').next().unwrap_or(path);
+    path.starts_with("/otlp")
+        || path.starts_with("/fluent")
+        || path.starts_with("/syslog")
+        || path.starts_with("/incoming-request")
+        || path.starts_with("/probe-ingest")
+        || path.starts_with("/telemetry")
+        || path.starts_with("/pyroscope")
+        || path.starts_with("/rum")
+        || path.starts_with("/sentry")
+}
+
+/// Environment variables whose URLs point at OneUptime's own processes (`TraceContextPropagation.ts`).
+const PROPAGATION_URL_ENV_VARS: &[&str] =
+    &["ONEUPTIME_URL", "PROBE_INGEST_URL", "TELEMETRY_WRITER_URL"];
+/// Environment variables that hold bare OneUptime hostnames (`TraceContextPropagation.ts`).
+const PROPAGATION_HOST_ENV_VARS: &[&str] = &["HOST", "SERVER_APP_HOSTNAME", "SERVER_HOME_HOSTNAME"];
+
+fn normalize_propagation_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let after_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
+    let authority = after_scheme.split('/').next().unwrap_or(after_scheme);
+    let authority = authority.split('@').next_back().unwrap_or(authority);
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or(bracketed)
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    };
+    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty() {
+        None
+    } else {
+        Some(lower)
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host == "localhost"
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host == "0.0.0.0"
+        || host.starts_with("127.")
+        || host.ends_with(".localhost")
+}
+
+/// Resolves the set of hostnames that outgoing requests may carry W3C `traceparent` headers to
+/// (`TraceContextPropagation.resolvePropagationHosts`), excluding loopback hosts so local probes
+/// never leak trace headers to customer endpoints on the same machine.
+pub fn resolve_trace_propagation_hosts(
+    env_get: &dyn Fn(&str) -> Option<String>,
+) -> BTreeSet<String> {
+    let mut hosts = BTreeSet::new();
+    for var in PROPAGATION_URL_ENV_VARS
+        .iter()
+        .chain(PROPAGATION_HOST_ENV_VARS.iter())
+    {
+        if let Some(raw) = env_get(var) {
+            if let Some(host) = normalize_propagation_host(&raw) {
+                if !is_loopback_host(&host) {
+                    hosts.insert(host);
+                }
+            }
+        }
+    }
+    if let Some(extra) = env_get(TRACE_PROPAGATION_HOSTS_SETTING) {
+        for entry in extra.split(',') {
+            if let Some(host) = normalize_propagation_host(entry) {
+                if !is_loopback_host(&host) {
+                    hosts.insert(host);
+                }
+            }
+        }
+    }
+    hosts
+}
+
+static PROPAGATION_HOSTS: OnceLock<RwLock<BTreeSet<String>>> = OnceLock::new();
+
+fn propagation_hosts_lock() -> &'static RwLock<BTreeSet<String>> {
+    PROPAGATION_HOSTS.get_or_init(|| RwLock::new(BTreeSet::new()))
+}
+
+/// Installs the process-wide W3C trace propagation host allowlist read from environment settings.
+pub fn configure_trace_propagation_hosts(hosts: BTreeSet<String>) {
+    *propagation_hosts_lock().write() = hosts;
+}
+
+/// Returns `true` when `host` is in the configured internal trace propagation host allowlist.
+pub fn is_trace_propagation_host(host: &str) -> bool {
+    let Some(normalized) = normalize_propagation_host(host) else {
+        return false;
+    };
+    propagation_hosts_lock().read().contains(&normalized)
+}
+
+/// Returns the W3C `traceparent` header of the currently entered own-telemetry span on this
+/// thread, or `None` when trace export is inactive or no sampled span is active.
+pub fn current_traceparent() -> Option<String> {
+    ACTIVE_SPAN_STACK.with(|stack| {
+        stack
+            .borrow()
+            .last()
+            .map(|ctx| format_traceparent(&ctx.trace_id, &ctx.span_id, true))
+    })
+}
+
+/// Returns a `traceparent` header for an outgoing request to `url` iff trace export is active,
+/// a sampled span is entered, and `url`'s host is in the propagation allowlist.
+pub fn traceparent_for_outbound_url(url: &str) -> Option<String> {
+    if !is_trace_propagation_host(url) {
+        return None;
+    }
+    current_traceparent()
+}
+
+/// The process-wide [`OwnTelemetryCollector`] attached to [`crate::init_tracing_with`] and
+/// wired to `otel.sdk.processor.log.queue.{size,capacity}`.
+pub fn own_telemetry_collector() -> &'static OwnTelemetryCollector {
+    static GLOBAL_COLLECTOR: OnceLock<OwnTelemetryCollector> = OnceLock::new();
+    GLOBAL_COLLECTOR.get_or_init(|| {
+        let collector = OwnTelemetryCollector::new();
+        let reader_collector = collector.clone();
+        app_metrics::health::observe_log_export_queue(move || {
+            if !reader_collector.logs_enabled() {
+                return None;
+            }
+            Some((
+                reader_collector.pending_logs(),
+                reader_collector.log_queue_capacity(),
+            ))
+        });
+        collector
+    })
+}
+
+/// Process-wide wakeup fired when `POST /api/admin/self-monitoring` toggles Monitor This
+/// OneUptime so the local server's watcher applies the change immediately without waiting
+/// for its 60-second poll tick.
+pub fn self_monitoring_change_notify() -> &'static Arc<Notify> {
+    static CHANGE_NOTIFY: OnceLock<Arc<Notify>> = OnceLock::new();
+    CHANGE_NOTIFY.get_or_init(|| Arc::new(Notify::new()))
+}
+
+/// Wakes any in-process Monitor This OneUptime watcher to re-read `GlobalConfig.selfMonitoring`.
+pub fn notify_self_monitoring_changed() {
+    self_monitoring_change_notify().notify_waiters();
+}
 
 /// Tracing target used internally by own-telemetry exporters for failure warnings so they
 /// never re-enter the OTLP log buffer in a feedback loop.
@@ -1168,7 +1545,7 @@ pub fn otlp_spans_request(
 const FLAG_EXPORT_LOGS: u8 = 0b001;
 const FLAG_EXPORT_TRACES: u8 = 0b010;
 const FLAG_LOGS_INFO_ONLY: u8 = 0b100;
-const MAX_QUEUED_TELEMETRY_RECORDS: usize = 2048;
+const DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS: usize = 16_384;
 const NOTIFY_BATCH_THRESHOLD: usize = 64;
 const OWN_SPAN_ID_BIT: u64 = 1 << 63;
 
@@ -1238,6 +1615,8 @@ struct TelemetryQueues {
 pub struct OwnTelemetryCollector {
     flags: Arc<AtomicU8>,
     trace_sample_ratio_bits: Arc<AtomicU64>,
+    ingest_trace_sample_ratio_bits: Arc<AtomicU64>,
+    max_log_queue_size: Arc<AtomicUsize>,
     id_counter: Arc<AtomicU64>,
     queues: Arc<Mutex<TelemetryQueues>>,
     notify: Arc<Notify>,
@@ -1255,10 +1634,26 @@ impl OwnTelemetryCollector {
         Self {
             flags: Arc::new(AtomicU8::new(0)),
             trace_sample_ratio_bits: Arc::new(AtomicU64::new(1.0_f64.to_bits())),
+            ingest_trace_sample_ratio_bits: Arc::new(AtomicU64::new(
+                DEFAULT_INGEST_TRACES_SAMPLE_RATIO.to_bits(),
+            )),
+            max_log_queue_size: Arc::new(AtomicUsize::new(DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS)),
             id_counter: Arc::new(AtomicU64::new(1)),
             queues: Arc::new(Mutex::new(TelemetryQueues::default())),
             notify: Arc::new(Notify::new()),
         }
+    }
+
+    /// Sets the maximum number of buffered OTLP log records before drops occur
+    /// (`OTEL_BLRP_MAX_QUEUE_SIZE`).
+    pub fn set_log_queue_capacity(&self, capacity: usize) {
+        self.max_log_queue_size
+            .store(capacity.max(1), Ordering::Release);
+    }
+
+    /// Returns the configured OTLP log export queue capacity.
+    pub fn log_queue_capacity(&self) -> usize {
+        self.max_log_queue_size.load(Ordering::Acquire)
     }
 
     /// Updates which signals are actively captured, whether logs are capped to `INFO` and above
@@ -1270,6 +1665,25 @@ impl OwnTelemetryCollector {
         export_traces: bool,
         logs_info_only: bool,
         trace_sample_ratio: f64,
+    ) {
+        self.configure_with_ingest_ratio(
+            export_logs,
+            export_traces,
+            logs_info_only,
+            trace_sample_ratio,
+            DEFAULT_INGEST_TRACES_SAMPLE_RATIO,
+        );
+    }
+
+    /// Same as [`Self::configure`], also setting the separate telemetry-ingest trace sample ratio
+    /// (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`).
+    pub fn configure_with_ingest_ratio(
+        &self,
+        export_logs: bool,
+        export_traces: bool,
+        logs_info_only: bool,
+        trace_sample_ratio: f64,
+        ingest_trace_sample_ratio: f64,
     ) {
         let mut bits = 0u8;
         if export_logs {
@@ -1286,9 +1700,16 @@ impl OwnTelemetryCollector {
         } else {
             1.0
         };
+        let ingest_ratio = if ingest_trace_sample_ratio.is_finite() {
+            ingest_trace_sample_ratio.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_INGEST_TRACES_SAMPLE_RATIO
+        };
         self.trace_sample_ratio_bits
             .store(ratio.to_bits(), Ordering::Relaxed);
-        self.flags.store(bits, Ordering::Release);
+        self.ingest_trace_sample_ratio_bits
+            .store(ingest_ratio.to_bits(), Ordering::Relaxed);
+        let prev_bits = self.flags.swap(bits, Ordering::AcqRel);
         if !export_logs || !export_traces {
             let mut queues = self.queues.lock();
             if !export_logs {
@@ -1297,6 +1718,9 @@ impl OwnTelemetryCollector {
             if !export_traces {
                 queues.spans.clear();
             }
+        }
+        if prev_bits != bits {
+            tracing::callsite::rebuild_interest_cache();
         }
     }
 
@@ -1339,22 +1763,47 @@ impl OwnTelemetryCollector {
         OwnTelemetryTeeSubscriber {
             inner,
             collector: self.clone(),
+            filter_events_by_inner: false,
             next_span_id: Arc::new(AtomicU64::new(1)),
             active_spans: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    /// Pushes a captured log record into the bounded buffer.
+    /// Same as [`Self::tee_subscriber`], except log events are only forwarded to OTLP when
+    /// `inner` (the process's `LOG_LEVEL` / `RUST_LOG` filter) enables them, and low-level
+    /// wire library spans (`h2`, `hyper`, `rustls`, `mio`, etc.) are omitted from OTLP traces.
+    pub fn tee_subscriber_filtering_events_by_inner(
+        &self,
+        inner: Dispatch,
+    ) -> OwnTelemetryTeeSubscriber {
+        OwnTelemetryTeeSubscriber {
+            inner,
+            collector: self.clone(),
+            filter_events_by_inner: true,
+            next_span_id: Arc::new(AtomicU64::new(1)),
+            active_spans: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Pushes a captured log record into the bounded buffer, recording `queue_full` in
+    /// `otel.sdk.processor.log.processed` whenever the queue is saturated.
     pub fn push_log(&self, record: OtlpLogRecord) {
-        let should_notify = {
+        let capacity = self.max_log_queue_size.load(Ordering::Acquire).max(1);
+        let (should_notify, dropped) = {
             let mut queues = self.queues.lock();
-            if queues.logs.len() >= MAX_QUEUED_TELEMETRY_RECORDS {
+            let dropped = if queues.logs.len() >= capacity {
                 queues.logs.pop_front();
                 queues.dropped_logs = queues.dropped_logs.saturating_add(1);
-            }
+                true
+            } else {
+                false
+            };
             queues.logs.push_back(record);
-            queues.logs.len() >= NOTIFY_BATCH_THRESHOLD
+            (queues.logs.len() >= NOTIFY_BATCH_THRESHOLD, dropped)
         };
+        if dropped {
+            app_metrics::health::record_log_processed(1, Some("queue_full"));
+        }
         if should_notify {
             self.notify.notify_one();
         }
@@ -1364,7 +1813,7 @@ impl OwnTelemetryCollector {
     pub fn push_span(&self, span: OtlpSpanRecord) {
         let should_notify = {
             let mut queues = self.queues.lock();
-            if queues.spans.len() >= MAX_QUEUED_TELEMETRY_RECORDS {
+            if queues.spans.len() >= DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS {
                 queues.spans.pop_front();
                 queues.dropped_spans = queues.dropped_spans.saturating_add(1);
             }
@@ -1406,18 +1855,25 @@ impl OwnTelemetryCollector {
         (queues.dropped_logs, queues.dropped_spans)
     }
 
-    fn should_sample_trace(&self) -> bool {
-        let ratio = f64::from_bits(self.trace_sample_ratio_bits.load(Ordering::Relaxed));
-        if ratio >= 1.0 {
-            return true;
-        }
-        if ratio <= 0.0 {
-            return false;
-        }
-        let sample = next_nonzero_u64(&self.id_counter);
-        let unit = (sample as f64) / (u64::MAX as f64);
-        unit < ratio
+    fn trace_sample_ratio(&self, is_ingest: bool) -> f64 {
+        let bits = if is_ingest {
+            self.ingest_trace_sample_ratio_bits.load(Ordering::Relaxed)
+        } else {
+            self.trace_sample_ratio_bits.load(Ordering::Relaxed)
+        };
+        f64::from_bits(bits)
     }
+}
+
+fn is_noisy_library_span_target(target: &str) -> bool {
+    target.starts_with("h2")
+        || target.starts_with("hyper")
+        || target.starts_with("rustls")
+        || target.starts_with("mio")
+        || target.starts_with("want")
+        || target.starts_with("tokio_tungstenite")
+        || target.starts_with("tungstenite")
+        || target.starts_with("fred")
 }
 
 #[derive(Debug)]
@@ -1428,6 +1884,7 @@ struct ActiveSpanEntry {
     span_id: String,
     parent_span_id: Option<String>,
     name: String,
+    kind: u8,
     start_time_unix_nano: String,
     attributes: Vec<(String, String)>,
     status: OtlpSpanStatus,
@@ -1450,6 +1907,7 @@ thread_local! {
 pub struct OwnTelemetryTeeSubscriber {
     inner: Dispatch,
     collector: OwnTelemetryCollector,
+    filter_events_by_inner: bool,
     next_span_id: Arc<AtomicU64>,
     active_spans: Arc<Mutex<HashMap<u64, ActiveSpanEntry>>>,
 }
@@ -1468,10 +1926,30 @@ impl OwnTelemetryTeeSubscriber {
 }
 
 impl Subscriber for OwnTelemetryTeeSubscriber {
-    fn register_callsite(&self, _metadata: &'static Metadata<'static>) -> Interest {
-        // Export state can flip dynamically at runtime (e.g. `/alive` selfMonitoring), so never
-        // let tracing permanently cache `Interest::never()` for a callsite.
-        Interest::sometimes()
+    fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+        // Respect `inner`'s own callsite filtering (including per-layer `with_filter`
+        // layers such as `LogLevelSwitch` and `sqlx_slow_query_layer`). Whenever the
+        // collector's export flags flip, `OwnTelemetryCollector::configure_with_ingest_ratio`
+        // rebuilds tracing's interest cache so previously disabled callsites re-evaluate.
+        let inner_interest = self.inner.register_callsite(metadata);
+        if !inner_interest.is_never() {
+            return inner_interest;
+        }
+        if metadata.is_span() {
+            if self.filter_events_by_inner && is_noisy_library_span_target(metadata.target()) {
+                return Interest::never();
+            }
+            if self.collector.traces_enabled() {
+                return Interest::always();
+            }
+        }
+        if metadata.is_event()
+            && !self.filter_events_by_inner
+            && self.collector.accepts_log_level(*metadata.level())
+        {
+            return Interest::always();
+        }
+        Interest::never()
     }
 
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
@@ -1479,9 +1957,15 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
             return true;
         }
         if metadata.is_span() {
+            if self.filter_events_by_inner && is_noisy_library_span_target(metadata.target()) {
+                return false;
+            }
             return self.collector.traces_enabled();
         }
         if metadata.is_event() {
+            if self.filter_events_by_inner {
+                return false;
+            }
             return self.collector.accepts_log_level(*metadata.level());
         }
         false
@@ -1492,25 +1976,75 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
         if !self.collector.traces_enabled() {
             return inner_id;
         }
-        if attrs.metadata().target() == OWN_TELEMETRY_INTERNAL_TARGET {
+        let target = attrs.metadata().target();
+        if target == OWN_TELEMETRY_INTERNAL_TARGET
+            || (self.filter_events_by_inner && is_noisy_library_span_target(target))
+        {
             return inner_id;
         }
-        let parent = ACTIVE_SPAN_STACK.with(|stack| stack.borrow().last().cloned());
-        if parent.is_none() && !self.collector.should_sample_trace() {
-            return inner_id;
-        }
-        let (trace_id, parent_span_id) = match parent {
-            Some(ctx) => (ctx.trace_id, Some(ctx.span_id)),
-            None => (next_trace_id_hex(&self.collector.id_counter), None),
-        };
-        let span_id = next_span_id_hex(&self.collector.id_counter);
         let mut visitor = FieldCollectorVisitor::default();
         attrs.record(&mut visitor);
-        let mut attributes = visitor.attributes;
-        attributes.push((
-            "code.namespace".to_string(),
-            attrs.metadata().target().to_string(),
-        ));
+
+        let mut parent_trace_id: Option<String> = None;
+        let mut parent_span_id_override: Option<String> = None;
+        let mut parent_sampled: Option<bool> = None;
+        let mut is_ingest = false;
+        let mut span_kind: u8 = 1;
+        let mut custom_name: Option<String> = None;
+        let mut attributes = Vec::with_capacity(visitor.attributes.len() + 1);
+        for (k, v) in visitor.attributes {
+            match k.as_str() {
+                "otel.parent_trace_id" if is_valid_nonzero_hex(&v, 32) => {
+                    parent_trace_id = Some(v.to_ascii_lowercase());
+                }
+                "otel.parent_span_id" if is_valid_nonzero_hex(&v, 16) => {
+                    parent_span_id_override = Some(v.to_ascii_lowercase());
+                }
+                "otel.parent_sampled" => {
+                    parent_sampled = Some(v == "true");
+                }
+                "otel.is_ingest" => {
+                    is_ingest = v == "true";
+                }
+                "otel.span_kind" => {
+                    span_kind = match v.as_str() {
+                        "server" => 2,
+                        "client" => 3,
+                        "producer" => 4,
+                        "consumer" => 5,
+                        _ => 1,
+                    };
+                }
+                "otel.name" if !v.is_empty() => {
+                    custom_name = Some(v);
+                }
+                _ => attributes.push((k, v)),
+            }
+        }
+
+        let local_parent = ACTIVE_SPAN_STACK.with(|stack| stack.borrow().last().cloned());
+        let (trace_id, parent_span_id) = if let Some(ctx) = local_parent {
+            (ctx.trace_id, Some(ctx.span_id))
+        } else {
+            let ratio = self.collector.trace_sample_ratio(is_ingest);
+            if let Some(remote_trace_id) = parent_trace_id {
+                // Honor remote sampled decision AND deterministic ratio (TraceSampling.ts).
+                if parent_sampled == Some(false)
+                    || !is_trace_id_under_ratio(&remote_trace_id, ratio)
+                {
+                    return inner_id;
+                }
+                (remote_trace_id, parent_span_id_override)
+            } else {
+                let candidate = next_trace_id_hex(&self.collector.id_counter);
+                if !is_trace_id_under_ratio(&candidate, ratio) {
+                    return inner_id;
+                }
+                (candidate, None)
+            }
+        };
+        let span_id = next_span_id_hex(&self.collector.id_counter);
+        attributes.push(("code.namespace".to_string(), target.to_string()));
         let raw_seq = self
             .next_span_id
             .fetch_add(1, Ordering::Relaxed)
@@ -1525,7 +2059,8 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
                 trace_id,
                 span_id,
                 parent_span_id,
-                name: attrs.metadata().name().to_string(),
+                name: custom_name.unwrap_or_else(|| attrs.metadata().name().to_string()),
+                kind: span_kind,
                 start_time_unix_nano: now_unix_nanos_string(),
                 attributes,
                 status: OtlpSpanStatus::Unset,
@@ -1542,6 +2077,18 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
             let mut guard = self.active_spans.lock();
             if let Some(entry) = guard.get_mut(&raw) {
                 for (k, v) in visitor.attributes {
+                    if k == "otel.name" {
+                        if !v.is_empty() {
+                            entry.name = v;
+                        }
+                        continue;
+                    }
+                    if k == "otel.status_error" {
+                        if !v.is_empty() {
+                            entry.status = OtlpSpanStatus::Error(v);
+                        }
+                        continue;
+                    }
                     if let Some(existing) = entry.attributes.iter_mut().find(|(ek, _)| *ek == k) {
                         existing.1 = v;
                     } else {
@@ -1567,7 +2114,10 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
     fn event(&self, event: &Event<'_>) {
         let target = event.metadata().target();
         let level = *event.metadata().level();
-        if target != OWN_TELEMETRY_INTERNAL_TARGET {
+        let inner_enabled = self.inner.enabled(event.metadata());
+        if target != OWN_TELEMETRY_INTERNAL_TARGET
+            && (!self.filter_events_by_inner || inner_enabled)
+        {
             let current_ctx = ACTIVE_SPAN_STACK.with(|stack| stack.borrow().last().cloned());
             let record_log = self.collector.accepts_log_level(level);
             let mark_span_error = level == Level::ERROR && current_ctx.is_some();
@@ -1598,7 +2148,7 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
                 }
             }
         }
-        if self.inner.enabled(event.metadata()) {
+        if inner_enabled {
             self.inner.event(event);
         }
     }
@@ -1693,7 +2243,7 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
                             span_id: done.span_id,
                             parent_span_id: done.parent_span_id,
                             name: done.name,
-                            kind: 1,
+                            kind: done.kind,
                             start_time_unix_nano: done.start_time_unix_nano,
                             end_time_unix_nano: now_unix_nanos_string(),
                             attributes: done.attributes,
@@ -2288,5 +2838,138 @@ mod tests {
             spans_req["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["status"]["code"],
             2
         );
+    }
+
+    #[test]
+    fn traceparent_sampling_propagation_hosts_and_log_queue_full_match_node() {
+        let parsed = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+        assert_eq!(
+            parsed,
+            Some(TraceParent {
+                trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_string(),
+                parent_span_id: "00f067aa0ba902b7".to_string(),
+                sampled: true,
+            })
+        );
+        assert_eq!(
+            format_traceparent(
+                "4bf92f3577b34da6a3ce929d0e0e4736",
+                "00f067aa0ba902b7",
+                false
+            ),
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"
+        );
+        // Reject all-zero ids and version ff.
+        assert!(
+            parse_traceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01").is_none()
+        );
+        assert!(
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01").is_none()
+        );
+        assert!(
+            parse_traceparent("ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").is_none()
+        );
+
+        // Deterministic TraceIdRatioBasedSampler XOR check.
+        assert!(is_trace_id_under_ratio(
+            "ffffffffffffffffffffffffffffffff",
+            1.0
+        ));
+        assert!(!is_trace_id_under_ratio(
+            "00000000000000000000000000000001",
+            0.0
+        ));
+        assert!(is_trace_id_under_ratio(
+            "00000000000000000000000000000001",
+            0.5
+        ));
+
+        assert!(!should_trace_incoming_request("OPTIONS", "/api/monitor"));
+        assert!(!should_trace_incoming_request("HEAD", "/api/monitor"));
+        assert!(!should_trace_incoming_request("GET", "/status/ready"));
+        assert!(!should_trace_incoming_request("GET", "/metrics"));
+        assert!(!should_trace_incoming_request("GET", "/assets/app.js"));
+        assert!(should_trace_incoming_request("POST", "/api/monitor"));
+        assert!(is_ingest_request_path("/otlp/v1/logs"));
+        assert!(is_ingest_request_path("/probe-ingest/alive"));
+        assert!(!is_ingest_request_path("/api/incident"));
+
+        let env_map: HashMap<&str, &str> = HashMap::from([
+            ("ONEUPTIME_URL", "https://status.example.com:8443/app"),
+            ("SERVER_APP_HOSTNAME", "app.internal:3002"),
+            ("HOST", "localhost"),
+            (
+                TRACE_PROPAGATION_HOSTS_SETTING,
+                "extra.internal, 127.0.0.1, ::1, worker.internal:4000",
+            ),
+            ("OTEL_BLRP_MAX_QUEUE_SIZE", "4096"),
+            ("OTEL_BLRP_MAX_EXPORT_BATCH_SIZE", "512"),
+            ("OTEL_BLRP_SCHEDULE_DELAY", "2500"),
+            ("OTEL_BLRP_EXPORT_TIMEOUT", "15000"),
+        ]);
+        let hosts = resolve_trace_propagation_hosts(&|k| env_map.get(k).map(|v| (*v).to_string()));
+        assert!(hosts.contains("status.example.com"));
+        assert!(hosts.contains("app.internal"));
+        assert!(hosts.contains("extra.internal"));
+        assert!(hosts.contains("worker.internal"));
+        assert!(!hosts.contains("localhost"));
+        assert!(!hosts.contains("127.0.0.1"));
+        assert!(!hosts.contains("::1"));
+        configure_trace_propagation_hosts(hosts);
+        assert!(is_trace_propagation_host("https://app.internal:3002/api"));
+        assert!(!is_trace_propagation_host(
+            "https://customer.example.org/hook"
+        ));
+
+        let limits = LogExportLimits::from_env(&|k| env_map.get(k).map(|v| (*v).to_string()));
+        assert_eq!(limits.max_queue_size, 4096);
+        assert_eq!(limits.max_export_batch_size, 512);
+        assert_eq!(limits.scheduled_delay, Duration::from_millis(2500));
+        assert_eq!(limits.export_timeout, Duration::from_millis(15000));
+
+        // Queue-full drop increments otel.sdk.processor.log.processed{error.type="queue_full"}.
+        let collector = OwnTelemetryCollector::new();
+        collector.set_log_queue_capacity(2);
+        let qf_before = app_metrics::health::LOG_PROCESSED.sum_of(&[("error.type", "queue_full")]);
+        for i in 0..3 {
+            collector.push_log(OtlpLogRecord {
+                time_unix_nano: "1".to_string(),
+                severity_number: 9,
+                severity_text: "INFO",
+                body: format!("msg-{i}"),
+                attributes: Vec::new(),
+                trace_id: None,
+                span_id: None,
+            });
+        }
+        assert_eq!(collector.pending_logs(), 2);
+        assert_eq!(
+            app_metrics::health::LOG_PROCESSED.sum_of(&[("error.type", "queue_full")]),
+            qf_before + 1.0
+        );
+
+        // Entering a span exposes current_traceparent and propagates to internal hosts only.
+        collector.configure(false, true, false, 1.0);
+        let sub = collector.tee_subscriber(Dispatch::none());
+        tracing::subscriber::with_default(sub, || {
+            let span = tracing::info_span!(
+                "http.server.request",
+                "otel.span_kind" = "server",
+                "otel.parent_trace_id" = "4bf92f3577b34da6a3ce929d0e0e4736",
+                "otel.parent_span_id" = "00f067aa0ba902b7",
+                "otel.parent_sampled" = true,
+            );
+            let _entered = span.entered();
+            let tp = traceparent_for_outbound_url("http://app.internal:3002/api/test");
+            assert!(tp.as_deref().is_some_and(|v| v
+                .starts_with("00-4bf92f3577b34da6a3ce929d0e0e4736-")
+                && v.ends_with("-01")));
+            assert!(traceparent_for_outbound_url("https://customer.example.org/hook").is_none());
+        });
+        let spans = collector.drain_spans(10);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].kind, 2);
+        assert_eq!(spans[0].trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_eq!(spans[0].parent_span_id.as_deref(), Some("00f067aa0ba902b7"));
     }
 }

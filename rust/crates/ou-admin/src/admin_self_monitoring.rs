@@ -555,6 +555,7 @@ pub(crate) async fn handle_post(
     {
         return unexplained_answer(&req_id);
     }
+    ou_runtime::own_telemetry::notify_self_monitoring_changed();
 
     let (env_endpoint, telemetry_disabled) = state.telemetry_flags();
     match read_self_monitoring_status_with_heartbeat(
