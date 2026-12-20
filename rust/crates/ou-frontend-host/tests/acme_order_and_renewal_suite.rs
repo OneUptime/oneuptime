@@ -44,8 +44,7 @@ use ou_frontend_host::acme_order_error::{describe, OrderErrorFacts};
 use ou_frontend_host::dns01::{AcmeDnsProvider, AcmeDnsRecord};
 use ou_frontend_host::testing::{lets_encrypt_account_key_setting, Pages, Store};
 use ou_frontend_host::tls::{
-    compile_certified_key, generate_self_signed_with_window, parse_certificate_ndjson,
-    AcmeChallengeStore, AcmeConfig, CertificateSource, SniCertResolver,
+    compile_certified_key, generate_self_signed_with_window, AcmeChallengeStore, AcmeConfig,
 };
 use ou_http_kit::ProxyConfig;
 use parking_lot::Mutex;
@@ -983,32 +982,16 @@ async fn live_pg_http01_issuance_cleanup_and_renewal() -> TestResult {
         ca.seen_eab.lock().is_some(),
         "EAB JWS must be submitted to newAccount"
     );
-    // Issued cert and private key compile cleanly and load into SNI resolver.
+    // Issued cert and private key compile cleanly.
     let compiled = compile_certified_key(&cert1.certificate_pem, &cert1.private_key_pem)?;
     assert!(!compiled.cert.is_empty());
-    let resolver = SniCertResolver::new("oneuptime.example")?;
-    resolver.upsert_domain_cert(
-        domain,
-        CertificateSource::AcmeCertificate,
-        &cert1.certificate_pem,
-        &cert1.private_key_pem,
-    )?;
 
-    // Account key persisted & excluded from NDJSON / SNI serving!
+    // Account key persisted cleanly.
     let acct_key = storage
         .load_account_key()
         .await?
         .ok_or("account key should be stored")?;
     assert!(acct_key.contains("BEGIN PRIVATE KEY"));
-    let ndjson_line = serde_json::json!({
-        "domain": ACME_ACCOUNT_KEY_RECORD_DOMAIN,
-        "certificate": cert1.certificate_pem,
-        "privateKey": acct_key
-    });
-    assert!(
-        parse_certificate_ndjson(&ndjson_line.to_string()).is_empty(),
-        "internal ACME account key domain must NEVER be served over TLS"
-    );
 
     // HTTP-01 challenge row cleaned up from PG & memory store after issuance.
     let mut stored_account_key = None;

@@ -3,7 +3,7 @@ name = "ou-frontend-host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Built-in rustls + PQC + ACME/SNI TLS ingress, static frontend SPA host, 17-locale Docs engine, and Schema-IR APIReference"
+description = "Static frontend SPA host, ACME/X.509 certificate helpers, 17-locale Docs engine, and Schema-IR APIReference"
 
 [lints]
 workspace = true
@@ -24,16 +24,12 @@ flate2.workspace = true
 hex.workspace = true
 hmac.workspace = true
 http.workspace = true
-http-body-util.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
 icu_properties.workspace = true
 minijinja.workspace = true
-moka = { workspace = true, features = ["sync"] }
+moka.workspace = true
 ou-admin = { version = "18.8.0", path = "../ou-admin" }
 ou-auth.workspace = true
 ou-base-api.workspace = true
-ou-cache.workspace = true
 ou-config.workspace = true
 ou-db-pg.workspace = true
 ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform" }
@@ -56,15 +52,15 @@ sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-rustls.workspace = true
-tower.workspace = true
 tracing.workspace = true
 unicode-normalization.workspace = true
 url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+http-body-util.workspace = true
 ou-frontend-host = { path = ".", features = ["testing"] }
 ou-testkit.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+tower.workspace = true
