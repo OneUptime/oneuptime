@@ -835,15 +835,15 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     assert!(ov_json.get("metrics").is_some());
     assert_eq!(ov_json["metrics"]["openCases"], 1);
     let today_key = Utc::now().format("%Y-%m-%d").to_string();
-    let today_bucket = ov_json["detectionsPerDay"]
+    let today_bucket = ov_json["metrics"]["detectionsPerDay"]
         .as_array()
         .and_then(|arr| {
             arr.iter()
-                .find(|entry| entry.get("date").and_then(Value::as_str) == Some(today_key.as_str()))
+                .find(|entry| entry.get("day").and_then(Value::as_str) == Some(today_key.as_str()))
         })
         .ok_or("missing today's detectionsPerDay bucket")?;
-    assert_eq!(today_bucket["bySource"]["Detection Rule"], json!(1));
-    assert!(today_bucket["bySource"].get("DetectionRule").is_none());
+    assert_eq!(today_bucket["byKey"]["Detection Rule"], json!(1));
+    assert!(today_bucket["byKey"].get("DetectionRule").is_none());
 
     // 3b. AI start button returns 400 and preserves existing `aiVerdict = 'TruePositive'`
     let ai_resp = common::send(
