@@ -14,7 +14,7 @@
 //! listeners clear their local shared caches so entries read while bumps could have been missed
 //! are never kept for the longer Pub/Sub TTL (Node's `heardAgain` / `onDown`).
 
-use crate::{CacheError, PubSubBackend};
+use crate::{CacheError, PubSubBackend, PubSubEvent};
 use ou_config::{ConfigWarning, EnvSource};
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -292,7 +292,7 @@ pub async fn connect_pubsub_subscriber_with_retry(
     if !pubsub_enabled() {
         return Ok(None);
     }
-    let rx = pubsub.subscribe(CACHE_GENERATIONS_CHANNEL).await?;
+    let rx = pubsub.subscribe_events(CACHE_GENERATIONS_CHANNEL).await?;
     // Node's `heardAgain()`: forget anything read before subscription so it is never kept 30 s.
     clear_shared_on_all_listeners();
     PUBSUB_SUBSCRIBED.store(true, Ordering::Release);
@@ -301,8 +301,17 @@ pub async fn connect_pubsub_subscriber_with_retry(
         let mut current = Some(rx);
         loop {
             if let Some(mut rx) = current.take() {
-                while let Some(payload) = rx.recv().await {
-                    dispatch_bump_message(&payload);
+                while let Some(event) = rx.recv().await {
+                    match event {
+                        PubSubEvent::Message(payload) => {
+                            dispatch_bump_message(&payload);
+                        }
+                        PubSubEvent::ResyncRequired => {
+                            // Bumps may have been missed during a reconnect or burst lag:
+                            // clear all shared in-process caches immediately.
+                            clear_shared_on_all_listeners();
+                        }
+                    }
                 }
                 // Channel closed: bumps may be missed, drop back to 1 s polling immediately.
                 PUBSUB_SUBSCRIBED.store(false, Ordering::Release);
@@ -313,7 +322,7 @@ pub async fn connect_pubsub_subscriber_with_retry(
             if !pubsub_enabled() {
                 continue;
             }
-            match pubsub.subscribe(CACHE_GENERATIONS_CHANNEL).await {
+            match pubsub.subscribe_events(CACHE_GENERATIONS_CHANNEL).await {
                 Ok(rx) => {
                     clear_shared_on_all_listeners();
                     PUBSUB_SUBSCRIBED.store(true, Ordering::Release);
@@ -615,6 +624,91 @@ mod tests {
         handle.abort();
         set_pubsub_subscribed(false);
         assert_eq!(shared_read_ttl(), Duration::from_secs(1));
+        Ok(())
+    }
+
+    struct ResyncInjectingPubSub {
+        tx: Mutex<Option<tokio::sync::mpsc::Sender<PubSubEvent>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl PubSubBackend for ResyncInjectingPubSub {
+        async fn publish(&self, _channel: &str, _payload: String) -> Result<(), CacheError> {
+            Ok(())
+        }
+
+        async fn subscribe(
+            &self,
+            _channel: &str,
+        ) -> Result<tokio::sync::mpsc::Receiver<String>, CacheError> {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            Ok(rx)
+        }
+
+        async fn subscribe_events(
+            &self,
+            _channel: &str,
+        ) -> Result<tokio::sync::mpsc::Receiver<PubSubEvent>, CacheError> {
+            let (tx, rx) = tokio::sync::mpsc::channel(16);
+            *self.tx.lock() = Some(tx);
+            Ok(rx)
+        }
+    }
+
+    #[tokio::test]
+    async fn pubsub_subscriber_clears_shared_caches_on_resync_required_event(
+    ) -> Result<(), CacheError> {
+        let _guard = PROCESS_SETTINGS_LOCK.lock().await;
+        reset_process_settings();
+        let pubsub = Arc::new(ResyncInjectingPubSub {
+            tx: Mutex::new(None),
+        });
+        let listener = Arc::new(RecordingListener {
+            ns: "resync-ns".to_string(),
+            bumps: Mutex::new(Vec::new()),
+            clears: AtomicU64::new(0),
+        });
+        register_listener(Arc::downgrade(&listener) as Weak<dyn GenerationBumpListener>);
+
+        let handle = connect_pubsub_subscriber(Arc::clone(&pubsub) as Arc<dyn PubSubBackend>)
+            .await?
+            .ok_or_else(|| CacheError::Backend("subscriber disabled".to_string()))?;
+        assert!(is_pubsub_subscribed());
+        assert_eq!(listener.clears.load(Ordering::SeqCst), 1);
+
+        let sender = pubsub
+            .tx
+            .lock()
+            .clone()
+            .ok_or_else(|| CacheError::Backend("missing sender".to_string()))?;
+        let _ = sender.send(PubSubEvent::ResyncRequired).await;
+        for _ in 0..50 {
+            if listener.clears.load(Ordering::SeqCst) >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(listener.clears.load(Ordering::SeqCst), 2);
+        assert!(is_pubsub_subscribed());
+
+        let _ = sender
+            .send(PubSubEvent::Message(
+                r#"["resync-ns","k1","t2"]"#.to_string(),
+            ))
+            .await;
+        for _ in 0..50 {
+            if !listener.bumps.lock().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            listener.bumps.lock().clone(),
+            vec![("k1".to_string(), "t2".to_string())]
+        );
+
+        handle.abort();
+        set_pubsub_subscribed(false);
         Ok(())
     }
 }

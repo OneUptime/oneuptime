@@ -18,6 +18,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::broadcast;
 use uuid::Uuid;
 
 // ============================================================================
@@ -60,12 +61,25 @@ pub const INCREMENT_IF_EXISTS_LUA: &str =
 /// `PX ARGV[2]` and returns `1`.
 pub const SET_STRING_IF_CHANGED_LUA: &str = "if redis.call('GET', KEYS[1]) == ARGV[1] then return 0 else redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2]) return 1 end";
 
+pub(crate) struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Multi-replica Valkey/Redis implementation using `fred`.
 #[derive(Clone)]
 pub struct ValkeyCacheBackend {
     pub(crate) client: Client,
     /// Subscribes its channels again after each reconnection (`ValkeySubscriptions`).
     pub(crate) subscriber: SubscriberClient,
+    /// Signals active subscribers after each subscriber reconnect + resubscribe cycle
+    /// so caches clear entries that may have missed invalidations while disconnected.
+    pub(crate) subscriber_resync: broadcast::Sender<()>,
+    /// Stops the background reconnect/resubscribe task when the last clone is dropped.
+    pub(crate) _resubscribe_task: Arc<AbortOnDrop>,
 }
 
 impl std::fmt::Debug for ValkeyCacheBackend {
@@ -117,8 +131,29 @@ impl ValkeyCacheBackend {
         let subscriber =
             client_builder(config, timeouts.connect, None).build_subscriber_client()?;
         subscriber.init().await?;
-        let _resubscribing = subscriber.manage_subscriptions();
-        Ok(Self { client, subscriber })
+        let (subscriber_resync, _) = broadcast::channel(16);
+        let resub_client = subscriber.clone();
+        let resub_notify = subscriber_resync.clone();
+        let mut reconnect_rx = subscriber.reconnect_rx();
+        let resubscribe_handle = tokio::spawn(async move {
+            while let Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) =
+                reconnect_rx.recv().await
+            {
+                if let Err(error) = resub_client.resubscribe_all().await {
+                    tracing::warn!(
+                        %error,
+                        "Valkey subscriber resubscribe_all failed after reconnect"
+                    );
+                }
+                let _ = resub_notify.send(());
+            }
+        });
+        Ok(Self {
+            client,
+            subscriber,
+            subscriber_resync,
+            _resubscribe_task: Arc::new(AbortOnDrop(resubscribe_handle)),
+        })
     }
 
     /// Records the connection of the client the cache's commands go through as the Valkey
@@ -1088,16 +1123,80 @@ impl PubSubBackend for ValkeyCacheBackend {
         self.subscriber.subscribe(channel).await?;
         let (tx, mpsc_rx) = tokio::sync::mpsc::channel(256);
         tokio::spawn(async move {
-            while let Some(message) = next_message(&mut msg_rx).await {
-                if message.channel != target.as_str() {
-                    continue;
+            loop {
+                tokio::select! {
+                    biased;
+                    () = tx.closed() => break,
+                    received = msg_rx.recv() => {
+                        match received {
+                            Ok(message) => {
+                                if message.channel != target.as_str() {
+                                    continue;
+                                }
+                                // Another client may publish bytes that are not text: skip them.
+                                let Some(text) = message.value.as_string() else {
+                                    continue;
+                                };
+                                if tx.send(text).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => {}
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
                 }
-                // Another client may publish bytes that are not text: skip them.
-                let Some(text) = message.value.as_string() else {
-                    continue;
-                };
-                if tx.send(text).await.is_err() {
-                    break;
+            }
+        });
+        Ok(mpsc_rx)
+    }
+
+    async fn subscribe_events(
+        &self,
+        channel: &str,
+    ) -> Result<tokio::sync::mpsc::Receiver<PubSubEvent>, CacheError> {
+        let mut msg_rx = self.subscriber.message_rx();
+        let mut resync_rx = self.subscriber_resync.subscribe();
+        let target = channel.to_string();
+        self.subscriber.subscribe(channel).await?;
+        let (tx, mpsc_rx) = tokio::sync::mpsc::channel(256);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = tx.closed() => break,
+                    resync = resync_rx.recv() => {
+                        match resync {
+                            Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                                if tx.send(PubSubEvent::ResyncRequired).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                    received = msg_rx.recv() => {
+                        match received {
+                            Ok(message) => {
+                                if message.channel != target.as_str() {
+                                    continue;
+                                }
+                                // Another client may publish bytes that are not text: skip them.
+                                let Some(text) = message.value.as_string() else {
+                                    continue;
+                                };
+                                if tx.send(PubSubEvent::Message(text)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => {
+                                if tx.send(PubSubEvent::ResyncRequired).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
                 }
             }
         });

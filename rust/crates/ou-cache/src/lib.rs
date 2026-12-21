@@ -26,7 +26,6 @@ use ou_config::{ConfigError, ConfigWarning, EnvSource};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use std::time::Duration;
 use thiserror::Error;
-use tokio::sync::broadcast;
 
 pub mod generations;
 pub mod redis_semaphore;
@@ -581,6 +580,17 @@ pub trait AtomicCacheBackend: Send + Sync {
     }
 }
 
+/// Event delivered on a Pub/Sub subscription stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PubSubEvent {
+    /// Normal text message received on the subscribed channel.
+    Message(String),
+    /// The underlying subscription reconnected or fell behind a burst
+    /// (`RecvError::Lagged`), so messages may have been missed and local
+    /// cached state must be flushed / resynchronized.
+    ResyncRequired,
+}
+
 /// Asynchronous publish/subscribe messaging interface.
 #[async_trait]
 pub trait PubSubBackend: Send + Sync {
@@ -602,17 +612,32 @@ pub trait PubSubBackend: Send + Sync {
         &self,
         channel: &str,
     ) -> Result<tokio::sync::mpsc::Receiver<String>, CacheError>;
-}
 
-/// The next message `source` holds, skipping past any a slow subscriber fell behind on:
-/// a burst larger than the buffers loses its oldest messages, never the subscription.
-/// `None` once no publisher is left.
-pub(crate) async fn next_message<T: Clone>(source: &mut broadcast::Receiver<T>) -> Option<T> {
-    loop {
-        match source.recv().await {
-            Ok(message) => return Some(message),
-            Err(broadcast::error::RecvError::Lagged(_)) => {}
-            Err(broadcast::error::RecvError::Closed) => return None,
-        }
+    /// Subscribes to `channel`, returning a stream of [`PubSubEvent`]s that
+    /// also surfaces [`PubSubEvent::ResyncRequired`] when the transport
+    /// reconnects or falls behind a burst so listeners can flush stale caches.
+    async fn subscribe_events(
+        &self,
+        channel: &str,
+    ) -> Result<tokio::sync::mpsc::Receiver<PubSubEvent>, CacheError> {
+        let mut rx = self.subscribe(channel).await?;
+        let (tx, out) = tokio::sync::mpsc::channel(256);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = tx.closed() => break,
+                    received = rx.recv() => {
+                        let Some(payload) = received else {
+                            break;
+                        };
+                        if tx.send(PubSubEvent::Message(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        Ok(out)
     }
 }
