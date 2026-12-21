@@ -165,7 +165,7 @@ impl RevertResult {
 /// The revert's branch (`buildRevertBranchName`): `oneuptime-revert-`, the pull request's number,
 /// and the merge commit's short SHA - with `-<n>` for a later attempt - or a fixed name when that
 /// is no branch name Git takes.
-pub(crate) fn build_revert_branch_name(
+pub fn build_revert_branch_name(
     pull_request_number: Option<i64>,
     merge_commit_sha: &str,
     suffix: Option<u32>,
@@ -979,7 +979,7 @@ pub(crate) const MAX_REVERT_BRANCH_ATTEMPTS: u32 = 3;
 
 /// One file of the reverted commit, as the host listed it (`CodeHostCommitFile`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RevertedFile {
+pub struct RevertedFile {
     pub path: String,
     pub status: String,
 }
@@ -988,7 +988,7 @@ pub(crate) struct RevertedFile {
 /// (`evaluateDirectRevertEligibility`): 1 to 15 files, each modified or removed - an added or a
 /// renamed one needs a file deleted, which a whole-file commit does not do - and no path that
 /// climbs out, starts at the root or has a backslash.
-pub(crate) fn evaluate_direct_revert_eligibility(files: &[RevertedFile]) -> Result<(), String> {
+pub fn evaluate_direct_revert_eligibility(files: &[RevertedFile]) -> Result<(), String> {
     if files.is_empty() {
         return Err("The commit reported no changed files for direct revert.".to_string());
     }
@@ -1017,7 +1017,7 @@ pub(crate) fn evaluate_direct_revert_eligibility(files: &[RevertedFile]) -> Resu
 }
 
 /// The revert pull request's title (`buildRevertPullRequestTitle`).
-pub(crate) fn build_revert_pull_request_title(
+pub fn build_revert_pull_request_title(
     pull_request_number: Option<i64>,
     original_title: Option<&str>,
     merge_commit_sha: &str,
@@ -1062,7 +1062,7 @@ pub(crate) fn build_revert_commit_message(
 
 /// What a revert pull request's description is made of (`BuildRevertPullRequestBodyInput`).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RevertBody<'a> {
+pub struct RevertBody<'a> {
     pub pull_request_number: Option<i64>,
     pub pull_request_url: Option<&'a str>,
     pub merge_commit_sha: &'a str,
@@ -1079,7 +1079,7 @@ pub(crate) struct RevertBody<'a> {
 
 /// The revert pull request's description (`buildRevertPullRequestBody`): why it was opened -
 /// only where the repository may show production, and the fix carries no private record.
-pub(crate) fn build_revert_pull_request_body(input: &RevertBody<'_>) -> String {
+pub fn build_revert_pull_request_body(input: &RevertBody<'_>) -> String {
     use crate::production_review::composer::text::github_safe_text;
     use crate::production_review::report::ProductionReviewPosting;
     use ou_markdown::escape::{FeedMarkdown, MarkdownArg};

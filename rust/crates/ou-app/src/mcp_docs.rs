@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_ai::docs_tool_reads::{DocsPage, DocsSearchHit, DocsSection, DocsToolReader};
 use ou_frontend_host::docs::ai_reader::{DocsAiReader, DocsAiSection, DocsAiSource};
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore};
 use ou_mcp::{McpDocsHit, McpDocsPage, McpDocsReader, McpDocsSection};
@@ -57,6 +58,13 @@ fn section(section: DocsAiSection) -> McpDocsSection {
     }
 }
 
+fn ai_section(section: DocsAiSection) -> DocsSection {
+    DocsSection {
+        title: section.title,
+        anchor: section.anchor,
+    }
+}
+
 #[async_trait]
 impl McpDocsReader for McpDocs {
     async fn search(
@@ -88,5 +96,45 @@ impl McpDocsReader for McpDocs {
             markdown: page.markdown,
             sections: page.sections.into_iter().map(section).collect(),
         }))
+    }
+}
+
+#[async_trait]
+impl DocsToolReader for McpDocs {
+    async fn search(&self, query: &str, language: &str, limit: usize) -> Vec<DocsSearchHit> {
+        match self.reader.search(query, language, limit).await {
+            Ok(hits) => hits
+                .into_iter()
+                .map(|hit| DocsSearchHit {
+                    page: hit.page,
+                    title: hit.title,
+                    group: hit.group,
+                    section: hit.section.map(ai_section),
+                    summary: hit.summary,
+                    language: hit.language,
+                })
+                .collect(),
+            Err(error) => {
+                tracing::warn!(%error, query, language, "Ask AI docs search failed");
+                Vec::new()
+            }
+        }
+    }
+
+    async fn read_page(&self, page: &str, language: &str) -> Option<DocsPage> {
+        match self.reader.read_page(page, language).await {
+            Ok(read) => read.map(|doc| DocsPage {
+                page: doc.page,
+                title: doc.title,
+                group: doc.group,
+                language: doc.language,
+                sections: doc.sections.into_iter().map(ai_section).collect(),
+                markdown: doc.markdown,
+            }),
+            Err(error) => {
+                tracing::warn!(%error, page, language, "Ask AI docs read failed");
+                None
+            }
+        }
     }
 }

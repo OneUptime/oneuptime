@@ -760,38 +760,7 @@ impl UnservedApprovals {
             not_decided: not_decided.into(),
         }
     }
-
-    /// Security playbook steps waiting for approval: their run's next step cannot run on this
-    /// server yet (`SecurityPlaybooks:RunPlaybook`, #14511), so an approval here could not be
-    /// carried out.
-    pub fn security_playbooks() -> Self {
-        Self::new(
-            UnifiedApprovalEngine::SecurityPlaybook,
-            SECURITY_PLAYBOOK_NOT_LISTED_MESSAGE,
-            SECURITY_PLAYBOOK_DECIDE_NOT_AVAILABLE_MESSAGE,
-        )
-    }
-
-    /// Status page public notes waiting for approval.
-    pub fn public_notes() -> Self {
-        Self::new(
-            UnifiedApprovalEngine::PublicNote,
-            PUBLIC_NOTE_NOT_LISTED_MESSAGE,
-            PUBLIC_NOTE_DECIDE_NOT_AVAILABLE_MESSAGE,
-        )
-    }
 }
-
-/// What the inbox's listing says of security playbook steps on this server.
-pub const SECURITY_PLAYBOOK_NOT_LISTED_MESSAGE: &str =
-    "Security playbook steps waiting for approval are not listed in this inbox on this server yet.";
-/// What a decision on a security playbook step says on this server.
-pub const SECURITY_PLAYBOOK_DECIDE_NOT_AVAILABLE_MESSAGE: &str = "Approving or rejecting a security playbook step from the approval inbox is not available on this server yet. Nothing was changed.";
-/// What the inbox's listing says of public notes on this server.
-pub const PUBLIC_NOTE_NOT_LISTED_MESSAGE: &str =
-    "Public notes waiting for approval are not listed in this inbox on this server yet.";
-/// What a decision on a public note says on this server.
-pub const PUBLIC_NOTE_DECIDE_NOT_AVAILABLE_MESSAGE: &str = "Approving or rejecting a public note from the approval inbox is not available on this server yet. Approve or reject it on its incident's or event's Public Notes page. Nothing was changed.";
 
 #[async_trait]
 impl ApprovalSource for UnservedApprovals {

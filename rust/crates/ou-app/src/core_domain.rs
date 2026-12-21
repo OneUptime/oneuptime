@@ -209,6 +209,10 @@ where
         crate::billing_enabled(env),
         database.licensing(),
     );
+    // Enterprise seat limits apply to every new user created via core routes (#16133).
+    core = core.with_seat_limit_checker(Arc::new(crate::identity::LicensingRelaySeatLimitChecker(
+        database.licensing(),
+    )));
     core.account_mailer =
         crate::mail::account_mailer(app, env, database, Some(Arc::clone(&cache_backend)));
     core.server_alert_tests =

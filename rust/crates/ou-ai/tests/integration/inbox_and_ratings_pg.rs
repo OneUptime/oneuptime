@@ -24,10 +24,9 @@ use ou_ai::ask_ai_ratings::{
 };
 use ou_ai::remediation::compute_remediation_plan_fingerprint;
 use ou_ai::unified_approval::{
-    build_unified_approval_router, AskAiApprovals, AutoRemediationApprovals, UnifiedApprovalState,
-    UnservedApprovals, APPROVAL_NOT_FOUND_MESSAGE, ASK_AI_DECIDE_NOT_AVAILABLE_MESSAGE,
-    NOT_A_PROJECT_MEMBER_MESSAGE, PUBLIC_NOTE_NOT_LISTED_MESSAGE,
-    SECURITY_PLAYBOOK_DECIDE_NOT_AVAILABLE_MESSAGE, SECURITY_PLAYBOOK_NOT_LISTED_MESSAGE,
+    build_unified_approval_router, AskAiApprovals, AutoRemediationApprovals, UnifiedApprovalEngine,
+    UnifiedApprovalState, UnservedApprovals, APPROVAL_NOT_FOUND_MESSAGE,
+    ASK_AI_DECIDE_NOT_AVAILABLE_MESSAGE, NOT_A_PROJECT_MEMBER_MESSAGE,
 };
 use ou_ai::{AiState, LLMProviderConfig, LlmType};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
@@ -303,6 +302,27 @@ async fn seed_ask_ai_answer(
     Ok((conversation, message))
 }
 
+const TEST_UNSERVED_SECURITY_LIST_MSG: &str = "Security playbook test adapter unavailable.";
+const TEST_UNSERVED_SECURITY_DECIDE_MSG: &str = "Security playbook test decision unavailable.";
+const TEST_UNSERVED_PUBLIC_NOTE_LIST_MSG: &str = "Public note test adapter unavailable.";
+const TEST_UNSERVED_PUBLIC_NOTE_DECIDE_MSG: &str = "Public note test decision unavailable.";
+
+fn test_unserved_security_playbooks() -> UnservedApprovals {
+    UnservedApprovals::new(
+        UnifiedApprovalEngine::SecurityPlaybook,
+        TEST_UNSERVED_SECURITY_LIST_MSG,
+        TEST_UNSERVED_SECURITY_DECIDE_MSG,
+    )
+}
+
+fn test_unserved_public_notes() -> UnservedApprovals {
+    UnservedApprovals::new(
+        UnifiedApprovalEngine::PublicNote,
+        TEST_UNSERVED_PUBLIC_NOTE_LIST_MSG,
+        TEST_UNSERVED_PUBLIC_NOTE_DECIDE_MSG,
+    )
+}
+
 async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
@@ -392,8 +412,8 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
             pool.clone(),
             Arc::clone(&service),
         )))
-        .with_source(Arc::new(UnservedApprovals::security_playbooks()))
-        .with_source(Arc::new(UnservedApprovals::public_notes()))
+        .with_source(Arc::new(test_unserved_security_playbooks()))
+        .with_source(Arc::new(test_unserved_public_notes()))
         .with_source(Arc::new(AskAiApprovals::new(service)));
     Ok(Some(Harness {
         _db: db,
@@ -769,8 +789,8 @@ async fn kinds_this_server_cannot_list_or_decide_yet_say_so() -> TestResult {
     assert_eq!(
         listed["degradedEngines"],
         json!([
-            { "engine": "SecurityPlaybook", "error": SECURITY_PLAYBOOK_NOT_LISTED_MESSAGE },
-            { "engine": "PublicNote", "error": PUBLIC_NOTE_NOT_LISTED_MESSAGE },
+            { "engine": "SecurityPlaybook", "error": TEST_UNSERVED_SECURITY_LIST_MSG },
+            { "engine": "PublicNote", "error": TEST_UNSERVED_PUBLIC_NOTE_LIST_MSG },
         ])
     );
     assert_eq!(
@@ -787,10 +807,7 @@ async fn kinds_this_server_cannot_list_or_decide_yet_say_so() -> TestResult {
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(
-        body["message"],
-        json!(SECURITY_PLAYBOOK_DECIDE_NOT_AVAILABLE_MESSAGE)
-    );
+    assert_eq!(body["message"], json!(TEST_UNSERVED_SECURITY_DECIDE_MSG));
     // An engine this inbox was not given.
     let (status, body) = h
         .decide(

@@ -34,6 +34,7 @@ use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_config::{AppConfig, EnvSource};
 use ou_db_pg::DbError;
 use ou_domain_core::saas_analytics::{AttributionRow, SaasAnalytics};
+use ou_model_hooks::UserSeatLimitChecker;
 use ou_notifications::operator_slack::{
     post_operator_slack, user_created_text, OperatorSlackWebhooks, UserCreatedNotice,
 };
@@ -48,7 +49,7 @@ use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use crate::enterprise::{self, EnterpriseContext};
 use crate::features::Context;
 use crate::keys::encryption_secret;
-use crate::licensing::EnterpriseLicensing;
+use crate::licensing::{EnterpriseLicensing, LicensingRelay};
 
 /// What the installation's own setup token is derived for (Node's
 /// `DERIVED_SETUP_TOKEN_LABEL`).
@@ -334,16 +335,60 @@ impl AccountCreatedObserver for SaasAccountCreatedObserver {
     }
 }
 
+fn map_seat_limit_error(err: DbError) -> AuthError {
+    match err {
+        DbError::BadData(msg) => AuthError::BadData(msg),
+        DbError::NotAuthorized(msg) => AuthError::NotAuthorized(msg),
+        other => AuthError::ServiceUnavailable(other.to_string()),
+    }
+}
+
 #[async_trait]
 impl SeatLimitChecker for EnterpriseSeatLimitAdapter {
     async fn assert_seat_available_for_new_user(&self) -> Result<(), AuthError> {
         self.0
             .assert_seat_available_for_new_user()
             .await
-            .map_err(|err| match err {
-                DbError::BadData(msg) => AuthError::BadData(msg),
-                DbError::NotAuthorized(msg) => AuthError::NotAuthorized(msg),
-                other => AuthError::ServiceUnavailable(other.to_string()),
-            })
+            .map_err(map_seat_limit_error)
+    }
+}
+
+#[async_trait]
+impl UserSeatLimitChecker for EnterpriseSeatLimitAdapter {
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), DbError> {
+        self.0.assert_seat_available_for_new_user().await
+    }
+}
+
+/// Bridges the late-bound [`LicensingRelay`] into both `ou-model-hooks`'s [`UserSeatLimitChecker`]
+/// and `ou-auth`'s [`SeatLimitChecker`] (`#16133`).
+///
+/// On Community Edition (or before an Enterprise licensing provider is installed), the relay is
+/// empty and seat checks are a no-op; once `AppDatabase::set_licensing` fills the relay during
+/// Enterprise boot, every `User` creation through `PgService` and `CoreDomainState` checks seat
+/// availability against the live license.
+#[derive(Debug, Clone)]
+pub struct LicensingRelaySeatLimitChecker(pub LicensingRelay);
+
+#[async_trait]
+impl UserSeatLimitChecker for LicensingRelaySeatLimitChecker {
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), DbError> {
+        let Some(licensing) = self.0.get() else {
+            return Ok(());
+        };
+        licensing.assert_seat_available_for_new_user().await
+    }
+}
+
+#[async_trait]
+impl SeatLimitChecker for LicensingRelaySeatLimitChecker {
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), AuthError> {
+        let Some(licensing) = self.0.get() else {
+            return Ok(());
+        };
+        licensing
+            .assert_seat_available_for_new_user()
+            .await
+            .map_err(map_seat_limit_error)
     }
 }

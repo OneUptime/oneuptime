@@ -831,13 +831,17 @@ impl AppDatabase {
     ) -> Result<Self, HookRegistryError> {
         // The hooks post to the workspaces through the relay the engine fills once the service
         // it reads is built, below.
+        let licensing = LicensingRelay::new();
         let workspace_messaging = WorkspaceMessagingRelay::new();
         let private_user_invitations = PrivateUserInvitationsRelay::new();
         let status_page_subscriber_messages = StatusPageSubscriberMessagesRelay::new();
         let deps = model_hook_deps(env, datastores)
             .with_workspace_messaging(workspace_messaging.clone())
             .with_private_user_invitations(private_user_invitations.clone())
-            .with_status_page_subscriber_messages(status_page_subscriber_messages.clone());
+            .with_status_page_subscriber_messages(status_page_subscriber_messages.clone())
+            .with_seat_limit_checker(Arc::new(crate::identity::LicensingRelaySeatLimitChecker(
+                licensing.clone(),
+            )));
         let billing_enabled = deps.billing_enabled;
         let billing_relay = BillingProviderRelay::new();
         let billing_settings = BillingSettings::new(
@@ -927,7 +931,6 @@ impl AppDatabase {
         let realtime_emitter: Arc<dyn RealtimeEventEmitter> =
             Arc::clone(&realtime_model_emitter) as Arc<dyn RealtimeEventEmitter>;
         let realtime_bus = Some(bus);
-        let licensing = LicensingRelay::new();
         let enterprise_features =
             crate::licensing::server_features(module.is_some(), billing_enabled, licensing.clone());
         let edition_gate = Arc::new(AppEditionWriteGate::new(

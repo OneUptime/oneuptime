@@ -3,6 +3,12 @@
 //! its own engine as its own page decides it: a runbook run's step waiting on a person
 //! (ou-runbook), and a workflow's Request Approval step (ou-workflow).
 
+mod public_notes;
+mod security_playbooks;
+
+pub use public_notes::PublicNoteApprovals;
+pub use security_playbooks::SecurityPlaybookApprovals;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -15,7 +21,7 @@ use ou_ai::unified_approval::{
     ApprovalSource, AskAiApprovals, AutoRemediationApprovals, UnifiedApprovalDecisionAction,
     UnifiedApprovalDecisionRequest, UnifiedApprovalDecisionResult, UnifiedApprovalEngine,
     UnifiedApprovalItem, UnifiedApprovalRiskLevel, UnifiedApprovalState, UnifiedApprovalStatus,
-    UnservedApprovals, PREVIEW_MAX_LENGTH,
+    PREVIEW_MAX_LENGTH,
 };
 use ou_ai::AiError;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
@@ -902,8 +908,8 @@ pub struct ApprovalInboxParts {
     pub dashboard_url: Option<String>,
 }
 
-/// The inbox's state: every engine this server can list, and decides what it can; the
-/// engines it cannot decide yet say so in words.
+/// The inbox's state: every approval engine (Auto-Remediation, RunbookStep, SecurityPlaybook,
+/// PublicNote, AskAi, and Workflow) wired to its real domain engine.
 pub fn approval_inbox_state(
     ai: Arc<ou_ai::AiState>,
     parts: ApprovalInboxParts,
@@ -912,9 +918,12 @@ pub fn approval_inbox_state(
     let ask_ai = AskAiApprovals::new(Arc::clone(&parts.service)).with_turns(Arc::clone(&ai));
     UnifiedApprovalState::new(ai)
         .with_source(Arc::new(
-            AutoRemediationApprovals::new(parts.pool, Arc::clone(&parts.service))
+            AutoRemediationApprovals::new(parts.pool.clone(), Arc::clone(&parts.service))
                 .with_server_products(parts.products.clone())
-                .with_workspace_messaging(parts.workspace_messaging, parts.dashboard_url),
+                .with_workspace_messaging(
+                    Arc::clone(&parts.workspace_messaging),
+                    parts.dashboard_url,
+                ),
         ))
         .with_source(Arc::new(
             RunbookStepApprovals::new(
@@ -922,10 +931,20 @@ pub fn approval_inbox_state(
                 parts.runbook_store,
                 parts.runbook_engine,
             )
-            .with_server_products(parts.products),
+            .with_server_products(parts.products.clone()),
         ))
-        .with_source(Arc::new(UnservedApprovals::security_playbooks()))
-        .with_source(Arc::new(UnservedApprovals::public_notes()))
+        .with_source(Arc::new(
+            SecurityPlaybookApprovals::new(
+                parts.pool.clone(),
+                Arc::clone(&parts.service),
+                parts.workspace_messaging,
+            )
+            .with_server_products(parts.products.clone()),
+        ))
+        .with_source(Arc::new(
+            PublicNoteApprovals::new(parts.pool, Arc::clone(&parts.service))
+                .with_server_products(parts.products),
+        ))
         .with_source(Arc::new(ask_ai))
         .with_source(Arc::new(WorkflowApprovals::new(parts.workflow_engine)))
 }

@@ -77,6 +77,8 @@ pub enum CiRepairOutcome {
     NotOptedIn,
     /// It is merged or closed.
     PullRequestNotOpen,
+    /// The pull request was not authored by OneUptime AI.
+    NotOneUptimeAuthored,
     /// It has no branch a repair can be pushed to.
     MissingHeadBranch,
     /// A regression test, whose CI is meant to fail.
@@ -103,6 +105,7 @@ impl CiRepairOutcome {
             Self::RepositoryDisabled => "ci-repair-repository-disabled",
             Self::NotOptedIn => "ci-repair-not-opted-in",
             Self::PullRequestNotOpen => "ci-repair-pr-not-open",
+            Self::NotOneUptimeAuthored => "ci-repair-not-oneuptime-authored",
             Self::MissingHeadBranch => "ci-repair-missing-head-branch",
             Self::ExpectedFailureTaskType => "ci-repair-expected-failure-task-type",
             Self::MaxAttemptsReached => "ci-repair-max-attempts-reached",
@@ -283,28 +286,52 @@ impl CheckFailure {
 }
 
 /// What a repair is decided by (`CiFailureAutoRepairGateInput`).
-#[derive(Debug, Clone, Default)]
-struct Facts {
-    ai_enabled: bool,
-    asked_for_automatic_fixes: bool,
-    is_on_github: bool,
-    commands_enabled: bool,
-    max_open_fix_pull_requests: Option<i32>,
-    is_open: bool,
-    head_ref_name: String,
-    base_ref_name: String,
+#[derive(Debug, Clone)]
+pub struct CiRepairGateFacts {
+    pub ai_enabled: bool,
+    pub asked_for_automatic_fixes: bool,
+    pub is_on_github: bool,
+    pub commands_enabled: bool,
+    pub max_open_fix_pull_requests: Option<i32>,
+    pub is_open: bool,
+    pub is_oneuptime_authored: bool,
+    pub head_ref_name: String,
+    pub base_ref_name: String,
     /// The recipe of the run that opened it; none for one no run did.
-    task_type: Option<CodeFixTaskType>,
-    attempts: i64,
-    is_worked_on: bool,
-    is_commit_attempted: bool,
+    pub task_type: Option<CodeFixTaskType>,
+    pub attempts: i64,
+    pub is_worked_on: bool,
+    pub is_commit_attempted: bool,
     /// Why a limit of the day's lets nothing start, when one does.
-    is_limit_reached: bool,
+    pub is_limit_reached: bool,
 }
+
+impl Default for CiRepairGateFacts {
+    fn default() -> Self {
+        Self {
+            ai_enabled: false,
+            asked_for_automatic_fixes: false,
+            is_on_github: false,
+            commands_enabled: false,
+            max_open_fix_pull_requests: None,
+            is_open: false,
+            is_oneuptime_authored: true,
+            head_ref_name: String::new(),
+            base_ref_name: String::new(),
+            task_type: None,
+            attempts: 0,
+            is_worked_on: false,
+            is_commit_attempted: false,
+            is_limit_reached: false,
+        }
+    }
+}
+
+type Facts = CiRepairGateFacts;
 
 /// Why the facts let no repair start, or which attempt it is (`evaluateGate`). Nothing is read
 /// here.
-fn decide(facts: &Facts) -> Result<i64, CiRepairOutcome> {
+pub fn evaluate_ci_repair_gate(facts: &CiRepairGateFacts) -> Result<i64, CiRepairOutcome> {
     if !facts.ai_enabled {
         return Err(CiRepairOutcome::ProjectAiDisabled);
     }
@@ -325,6 +352,9 @@ fn decide(facts: &Facts) -> Result<i64, CiRepairOutcome> {
     if !facts.is_open {
         return Err(CiRepairOutcome::PullRequestNotOpen);
     }
+    if !facts.is_oneuptime_authored {
+        return Err(CiRepairOutcome::NotOneUptimeAuthored);
+    }
     if facts.head_ref_name.is_empty() || facts.head_ref_name == facts.base_ref_name {
         return Err(CiRepairOutcome::MissingHeadBranch);
     }
@@ -344,6 +374,10 @@ fn decide(facts: &Facts) -> Result<i64, CiRepairOutcome> {
         return Err(CiRepairOutcome::DailyBudgetExceeded);
     }
     Ok(facts.attempts + 1)
+}
+
+fn decide(facts: &Facts) -> Result<i64, CiRepairOutcome> {
+    evaluate_ci_repair_gate(facts)
 }
 
 /// What is known of the failure before its host is asked: the webhook's, or nothing.
@@ -487,7 +521,7 @@ fn host_evidence(kind: CodeRepositoryType, failing: &HostFailingCi) -> Evidence 
 }
 
 /// What a GitHub repair's run says it was asked (`buildRepairInstruction`).
-fn repair_instruction(attempt: i64, failing: &[String]) -> String {
+pub fn build_ci_repair_instruction(attempt: i64, failing: &[String]) -> String {
     let checks = if failing.is_empty() {
         "CI checks".to_string()
     } else {
@@ -502,6 +536,10 @@ fn repair_instruction(attempt: i64, failing: &[String]) -> String {
         "Automated CI repair (attempt {attempt} of {MAX_CI_REPAIR_ATTEMPTS}): fix the failing CI check(s): {checks}."
     ));
     js_trim(&said).to_string()
+}
+
+fn repair_instruction(attempt: i64, failing: &[String]) -> String {
+    build_ci_repair_instruction(attempt, failing)
 }
 
 /// One of OneUptime AI's pull requests, with its repository, its project and the run that
