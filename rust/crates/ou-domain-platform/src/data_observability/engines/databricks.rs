@@ -49,7 +49,7 @@ pub const DATABRICKS_BUSY_STATEMENT_CODES: &[&str] = &[
 ];
 
 /// Parsed Databricks connection (`DatabricksConnection`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DatabricksConnection {
     pub host: String,
     pub token: Option<String>,
@@ -57,6 +57,17 @@ pub struct DatabricksConnection {
     pub client_secret: Option<String>,
     pub catalog: String,
     pub warehouse_id: Option<String>,
+}
+
+impl std::fmt::Debug for DatabricksConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DatabricksConnection")
+            .field("host", &self.host)
+            .field("client_id", &self.client_id)
+            .field("catalog", &self.catalog)
+            .field("warehouse_id", &self.warehouse_id)
+            .finish_non_exhaustive()
+    }
 }
 
 fn is_valid_host(host: &str) -> bool {
@@ -1185,5 +1196,21 @@ mod tests {
                 warehouse_id: Some("abc123def".to_string()),
             })
         );
+    }
+
+    #[test]
+    fn debug_redacts_token_and_client_secret() {
+        let conn = DatabricksConnection {
+            host: "adb-123.7.azuredatabricks.net".to_string(),
+            token: Some("SUPER_SECRET_DATABRICKS_PAT".to_string()),
+            client_id: Some("client-123".to_string()),
+            client_secret: Some("SUPER_SECRET_OAUTH_CLIENT_SECRET".to_string()),
+            catalog: "main".to_string(),
+            warehouse_id: Some("abc123def".to_string()),
+        };
+        let rendered = format!("{conn:?}");
+        assert!(rendered.contains("adb-123.7.azuredatabricks.net"));
+        assert!(!rendered.contains("SUPER_SECRET_DATABRICKS_PAT"));
+        assert!(!rendered.contains("SUPER_SECRET_OAUTH_CLIENT_SECRET"));
     }
 }

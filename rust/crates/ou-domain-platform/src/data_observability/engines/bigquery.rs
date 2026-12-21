@@ -54,12 +54,22 @@ pub const BIGQUERY_BUSY_JOB_REASONS: &[&str] = &[
 ];
 
 /// Parsed BigQuery connection (`BigQueryConnection`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct BigQueryConnection {
     pub project_id: String,
     pub dataset: String,
     pub location: Option<String>,
     pub service_account_json: String,
+}
+
+impl std::fmt::Debug for BigQueryConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BigQueryConnection")
+            .field("project_id", &self.project_id)
+            .field("dataset", &self.dataset)
+            .field("location", &self.location)
+            .finish_non_exhaustive()
+    }
 }
 
 fn is_valid_project(project_id: &str) -> bool {
@@ -999,5 +1009,18 @@ mod tests {
         assert_eq!(edges[1].upstream_database, None);
         assert_eq!(edges[1].upstream_schema, "analytics");
         assert_eq!(edges[1].upstream_table, "orders");
+    }
+
+    #[test]
+    fn debug_redacts_service_account_json() {
+        let conn = BigQueryConnection {
+            project_id: "acme-prod".to_string(),
+            dataset: "analytics".to_string(),
+            location: Some("US".to_string()),
+            service_account_json: "SUPER_SECRET_SA_PRIVATE_KEY_SENTINEL".to_string(),
+        };
+        let rendered = format!("{conn:?}");
+        assert!(rendered.contains("acme-prod"));
+        assert!(!rendered.contains("SUPER_SECRET_SA_PRIVATE_KEY_SENTINEL"));
     }
 }

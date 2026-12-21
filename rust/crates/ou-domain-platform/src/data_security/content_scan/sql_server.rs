@@ -6,6 +6,7 @@
 //! string is read in each form a person has one: a URL, JDBC's, or ADO.NET's `Server=...;`.
 
 use super::sampler::{Column, Table, MAX_VALUE_LENGTH};
+use crate::data_observability::collection::ApprovedHosts;
 use std::collections::HashMap;
 use std::time::Duration;
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel, Row};
@@ -202,39 +203,55 @@ fn text_at(row: &Row, column: &str) -> Option<String> {
 }
 
 impl SqlServerSession {
-    pub(super) async fn open(connection_string: &str) -> Result<Self, String> {
+    /// Opens a read-only SQL Server session dialed strictly to guard-approved IP addresses from
+    /// `approved` (failing closed when none are approved) while preserving `target.host` on the
+    /// TDS `Config` for TLS SNI / certificate hostname verification.
+    pub(super) async fn open(
+        connection_string: &str,
+        approved: &ApprovedHosts,
+    ) -> Result<Self, String> {
         let target = read_sql_server_target(connection_string)?;
-        let mut config = Config::new();
-        config.host(&target.host);
-        config.port(target.port);
-        if let Some(database) = &target.database {
-            config.database(database);
+        let addresses = approved
+            .addresses_of(&target.host)
+            .filter(|addrs| !addrs.is_empty())
+            .ok_or_else(|| format!("Database host {} could not be reached.", target.host))?;
+
+        let mut last_error: Option<String> = None;
+        for &address in addresses {
+            let mut config = Config::new();
+            config.host(&target.host);
+            config.port(target.port);
+            if let Some(database) = &target.database {
+                config.database(database);
+            }
+            config.application_name(APPLICATION_NAME);
+            // To a readable secondary, where there is one.
+            config.readonly(true);
+            config.authentication(AuthMethod::sql_server(&target.user, &target.password));
+            config.encryption(if target.is_encrypted {
+                EncryptionLevel::Required
+            } else {
+                EncryptionLevel::Off
+            });
+            if target.trusts_certificate {
+                config.trust_cert();
+            }
+            let connect = async {
+                let tcp = TcpStream::connect((address, target.port))
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let _ = tcp.set_nodelay(true);
+                Client::connect(config, tcp.compat_write())
+                    .await
+                    .map_err(|error| error.to_string())
+            };
+            match tokio::time::timeout(CONNECT_TIMEOUT, connect).await {
+                Ok(Ok(client)) => return Ok(Self { client }),
+                Ok(Err(error)) => last_error = Some(error),
+                Err(_) => last_error = Some("Connecting timed out.".to_string()),
+            }
         }
-        config.application_name(APPLICATION_NAME);
-        // To a readable secondary, where there is one.
-        config.readonly(true);
-        config.authentication(AuthMethod::sql_server(&target.user, &target.password));
-        config.encryption(if target.is_encrypted {
-            EncryptionLevel::Required
-        } else {
-            EncryptionLevel::Off
-        });
-        if target.trusts_certificate {
-            config.trust_cert();
-        }
-        let connect = async {
-            let tcp = TcpStream::connect((target.host.as_str(), target.port))
-                .await
-                .map_err(|error| error.to_string())?;
-            let _ = tcp.set_nodelay(true);
-            Client::connect(config, tcp.compat_write())
-                .await
-                .map_err(|error| error.to_string())
-        };
-        match tokio::time::timeout(CONNECT_TIMEOUT, connect).await {
-            Ok(client) => Ok(Self { client: client? }),
-            Err(_) => Err("Connecting timed out.".to_string()),
-        }
+        Err(last_error.unwrap_or_else(|| "No database address to connect to.".to_string()))
     }
 
     pub(super) async fn close(self) {
@@ -400,5 +417,49 @@ mod tests {
     fn a_name_is_quoted_by_doubling_its_bracket() {
         assert_eq!(quote("odd]name").as_deref(), Ok("[odd]]name]"));
         assert!(quote(&"x".repeat(129)).is_err());
+    }
+
+    #[tokio::test]
+    async fn sql_server_session_fails_closed_without_approved_hosts_and_dials_pinned_ip() {
+        let empty = ApprovedHosts::default();
+        let err = SqlServerSession::open(
+            "mssql://reader:secret@db.test.invalid:1433/shop?encrypt=false",
+            &empty,
+        )
+        .await
+        .err()
+        .unwrap_or_default();
+        assert_eq!(err, "Database host db.test.invalid could not be reached.");
+
+        // Bind a local TCP listener on loopback and approve `db.test.invalid` -> 127.0.0.1.
+        // If SqlServerSession::open dialed `db.test.invalid` via OS DNS it would fail DNS lookup
+        // instead of reaching our listener; accepting a connection proves it dialed the pinned IP.
+        let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let accepted_flag = std::sync::Arc::clone(&accepted);
+        let server = tokio::spawn(async move {
+            if let Ok((_stream, _peer)) = listener.accept().await {
+                accepted_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let mut approved = ApprovedHosts::default();
+        approved.approve("db.test.invalid", vec![addr.ip()]);
+        let conn = format!(
+            "mssql://reader:secret@db.test.invalid:{}/shop?encrypt=false",
+            addr.port()
+        );
+        // Server closes immediately after accept (no TDS handshake), so open returns an error,
+        // AFTER dialing our pinned loopback address.
+        let _ = SqlServerSession::open(&conn, &approved).await;
+        let _ = server.await;
+        assert!(
+            accepted.load(std::sync::atomic::Ordering::SeqCst),
+            "SqlServerSession::open must dial the pinned approved IP, not re-resolve db.test.invalid"
+        );
     }
 }

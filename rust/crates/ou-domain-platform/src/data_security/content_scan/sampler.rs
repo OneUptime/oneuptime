@@ -202,15 +202,15 @@ ORDER BY ORDINAL_POSITION
 LIMIT 500";
 
 impl Session {
-    /// A session of the store: PostgreSQL and MySQL at the addresses the egress guard approved
-    /// (`approved`), never by the host names again; SQL Server by its host.
+    /// A session of the store: PostgreSQL, MySQL and SQL Server at the addresses the egress guard
+    /// approved (`approved`), never by the host names again.
     async fn open(
         engine: &str,
         connection_string: &str,
         approved: &ApprovedHosts,
     ) -> Result<Self, String> {
         if engine == "sqlserver" {
-            return SqlServerSession::open(connection_string)
+            return SqlServerSession::open(connection_string, approved)
                 .await
                 .map(|session| Self::SqlServer(Box::new(session)));
         }

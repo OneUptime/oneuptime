@@ -575,7 +575,7 @@ async fn search_get(
     if let Some(auth) = authorization {
         req = req.header(reqwest::header::AUTHORIZATION, auth);
     }
-    let resp = req.send().await.map_err(|err| {
+    let mut resp = req.send().await.map_err(|err| {
         if err.is_timeout() {
             SearchGetError::Timeout(err.to_string())
         } else {
@@ -589,12 +589,21 @@ async fn search_get(
     {
         return Err(SearchGetError::TooLarge);
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|err| SearchGetError::Transport(err.to_string()))?;
-    if bytes.len() > MAX_SEARCH_RESPONSE_BYTES {
-        return Err(SearchGetError::TooLarge);
+    let initial_cap = resp
+        .content_length()
+        .map_or(0, |len| (len as usize).min(MAX_SEARCH_RESPONSE_BYTES));
+    let mut bytes = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp.chunk().await.map_err(|err| {
+        if err.is_timeout() {
+            SearchGetError::Timeout(err.to_string())
+        } else {
+            SearchGetError::Transport(err.to_string())
+        }
+    })? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_SEARCH_RESPONSE_BYTES {
+            return Err(SearchGetError::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
     }
     Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
 }
@@ -779,12 +788,18 @@ async fn build_search_http_client(
         .approved_addresses(host)
         .await
         .map_err(|r| clean(&r))?;
+    if approved.is_empty() {
+        return Err(format!(
+            "Could not connect to the cluster: Database host {host} could not be reached."
+        ));
+    }
     let is_https = connection.base_url.starts_with("https://");
 
     let mut builder = ou_http_kit::trusting_process_roots(Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(STATEMENT_TIMEOUT);
-    if !approved.is_empty() && host.parse::<std::net::IpAddr>().is_err() {
+    let bare_host = host.trim_matches(['[', ']']);
+    if bare_host.parse::<std::net::IpAddr>().is_err() {
         let port = parsed_url.port_or_known_default().unwrap_or(9200);
         let addrs: Vec<SocketAddr> = approved
             .iter()
@@ -1345,4 +1360,97 @@ pub async fn sample_search_store(
     result.estimated_records =
         (result.objects_read > 0).then(|| acc.estimated_records.round() as i64);
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use std::net::IpAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[derive(Debug)]
+    struct EmptyApprovedGuard;
+
+    #[async_trait]
+    impl DatabaseHostGuard for EmptyApprovedGuard {
+        async fn refusal(&self, _host: &str) -> Option<String> {
+            None
+        }
+
+        async fn approved_addresses(&self, _host: &str) -> Result<Vec<IpAddr>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn build_search_http_client_fails_closed_when_approved_addresses_are_empty() {
+        let conn = SearchConnection {
+            base_url: "https://search.example.com:9200".to_string(),
+            authorization: None,
+            tls: ClusterTls::Default,
+        };
+        let err = build_search_http_client(&conn, &EmptyApprovedGuard, &[])
+            .await
+            .err()
+            .unwrap_or_default();
+        assert_eq!(
+            err,
+            "Could not connect to the cluster: Database host search.example.com could not be reached."
+        );
+    }
+
+    #[tokio::test]
+    async fn search_get_aborts_chunked_response_exceeding_max_bytes_incrementally() {
+        let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let total_chunks_planned: usize = 32; // 32 * 512 KiB = 16 MiB (> 8 MiB cap)
+        let chunks_sent = Arc::new(AtomicUsize::new(0));
+        let chunks_sent_server = Arc::clone(&chunks_sent);
+        let server = tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf).await;
+            let headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
+            if stream.write_all(headers.as_bytes()).await.is_err() {
+                return;
+            }
+            let payload = vec![b'a'; 512 * 1024];
+            let header = format!("{:x}\r\n", payload.len());
+            for _ in 0..total_chunks_planned {
+                if stream.write_all(header.as_bytes()).await.is_err()
+                    || stream.write_all(&payload).await.is_err()
+                    || stream.write_all(b"\r\n").await.is_err()
+                {
+                    break;
+                }
+                chunks_sent_server.fetch_add(1, Ordering::SeqCst);
+            }
+            let _ = stream.write_all(b"0\r\n\r\n").await;
+        });
+
+        let client = ou_http_kit::trusting_process_roots(Client::builder()).build();
+        assert!(client.is_ok());
+        if let Ok(client) = client {
+            let url = format!("http://{addr}/_search");
+            let res = search_get(&client, &url, None, Duration::from_secs(10)).await;
+            assert!(
+                matches!(res, Err(SearchGetError::TooLarge)),
+                "chunked >8 MiB response must fail with TooLarge"
+            );
+        }
+        let _ = server.await;
+        assert!(
+            chunks_sent.load(Ordering::SeqCst) < total_chunks_planned,
+            "client should abort before reading all 16 MiB"
+        );
+    }
 }

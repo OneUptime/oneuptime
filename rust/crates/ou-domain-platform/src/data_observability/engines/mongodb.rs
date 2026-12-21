@@ -29,7 +29,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures::TryStreamExt;
 use mongodb::bson::{self, doc, Bson, Document};
-use mongodb::options::{ClientOptions, ReadPreference, SelectionCriteria};
+use mongodb::options::{ClientOptions, ReadPreference, SelectionCriteria, ServerAddress};
 use mongodb::{Client as MongoClient, Collection, Database};
 use ou_database_agent::check_types::MAX_SEGMENTS_PER_CHECK;
 use ou_database_agent::rows::{Cell, Row};
@@ -501,52 +501,149 @@ pub struct MongoCatalog {
     is_complete: bool,
 }
 
+/// Builds single-host pinned `ClientOptions` candidates from `base` and `approved`:
+/// - fails closed if `base.hosts` is empty, contains any Unix socket address, or names any host
+///   without approved IP addresses in `approved`;
+/// - rewrites every `ServerAddress::Tcp` to its guard-approved IP literal (preventing TOCTOU
+///   DNS rebinding);
+/// - enforces `direct_connection = Some(true)` (with `repl_set_name = None`) unless
+///   `load_balanced == Some(true)` (which itself connects only to its single seed), preventing
+///   attacker-controlled replica-set `hello`/`ismaster` responses from redirecting the driver to
+///   internal addresses.
+fn pin_mongo_client_options(
+    base: &ClientOptions,
+    approved: &ApprovedHosts,
+) -> Result<Vec<ClientOptions>, EngineError> {
+    if base.hosts.is_empty() {
+        return Err(EngineError::plain(
+            "MongoDB connection string has no hosts.",
+        ));
+    }
+    let mut pinned = Vec::new();
+    for addr in &base.hosts {
+        match addr {
+            ServerAddress::Tcp { host, port } => {
+                let addrs = approved
+                    .addresses_of(host)
+                    .filter(|list| !list.is_empty())
+                    .ok_or_else(|| {
+                        EngineError::plain(format!("Database host {host} could not be reached."))
+                    })?;
+                for ip in addrs {
+                    let mut candidate = base.clone();
+                    candidate.hosts = vec![ServerAddress::Tcp {
+                        host: ip.to_string(),
+                        port: *port,
+                    }];
+                    if candidate.load_balanced == Some(true) {
+                        candidate.direct_connection = None;
+                    } else {
+                        candidate.direct_connection = Some(true);
+                        candidate.repl_set_name = None;
+                    }
+                    pinned.push(candidate);
+                }
+            }
+            #[cfg(unix)]
+            ServerAddress::Unix { .. } => {
+                return Err(EngineError::plain(
+                    "A database reached through a local socket cannot be connected from OneUptime's servers. Connect it through a probe.",
+                ));
+            }
+            _ => {
+                return Err(EngineError::plain(
+                    "Unsupported MongoDB server address type.",
+                ));
+            }
+        }
+    }
+    if pinned.is_empty() {
+        return Err(EngineError::plain(
+            "No approved MongoDB addresses to connect to.",
+        ));
+    }
+    Ok(pinned)
+}
+
 impl MongoCatalog {
     pub async fn open(
         connection_string: &str,
-        _approved: &ApprovedHosts,
+        approved: &ApprovedHosts,
     ) -> Result<Self, EngineError> {
-        let mut client_options = ClientOptions::parse(connection_string.trim())
+        let parsed_uri = read_mongo_uri(connection_string)
+            .ok_or_else(|| EngineError::plain("Not a valid MongoDB connection string."))?;
+        // Fail closed before ClientOptions::parse (which performs SRV lookups for mongodb+srv://)
+        // if any seed host in the URI lacks approved addresses.
+        for seed in &parsed_uri.hosts {
+            if approved
+                .addresses_of(&seed.host)
+                .is_none_or(<[std::net::IpAddr]>::is_empty)
+            {
+                return Err(EngineError::plain(format!(
+                    "Database host {} could not be reached.",
+                    seed.host
+                )));
+            }
+        }
+
+        let mut base_options = ClientOptions::parse(connection_string.trim())
             .await
             .map_err(|e| format_mongo_error(&e.to_string()))?;
-        client_options.app_name = Some(APPLICATION_NAME.to_string());
-        client_options.connect_timeout = Some(CONNECT_TIMEOUT);
-        client_options.server_selection_timeout = Some(CONNECT_TIMEOUT);
-        client_options.max_pool_size = Some(MONGO_COLLECTION_CONCURRENCY as u32);
-        client_options.selection_criteria = Some(SelectionCriteria::ReadPreference(
+        base_options.app_name = Some(APPLICATION_NAME.to_string());
+        base_options.connect_timeout = Some(CONNECT_TIMEOUT);
+        base_options.server_selection_timeout = Some(CONNECT_TIMEOUT);
+        base_options.max_pool_size = Some(MONGO_COLLECTION_CONCURRENCY as u32);
+        base_options.selection_criteria = Some(SelectionCriteria::ReadPreference(
             ReadPreference::SecondaryPreferred { options: None },
         ));
-        client_options.retry_writes = Some(false);
+        base_options.retry_writes = Some(false);
 
-        let client = MongoClient::with_options(client_options)
-            .map_err(|e| format_mongo_error(&e.to_string()))?;
+        let candidates = pin_mongo_client_options(&base_options, approved)?;
+        let named = parsed_uri.database;
+        let mut last_error: Option<EngineError> = None;
 
-        let named = read_mongo_uri(connection_string).and_then(|u| u.database);
-        let databases = if let Some(db) = named {
-            // Verify connectivity on open just like Node's `await client.connect()`.
-            client
-                .database(&db)
-                .run_command(doc! { "ping": 1 })
-                .await
-                .map_err(|e| format_mongo_error(&e.to_string()))?;
-            vec![db]
-        } else {
-            let mut names = client
-                .list_database_names()
-                .authorized_databases(true)
-                .await
-                .map_err(|e| format_mongo_error(&e.to_string()))?;
-            names.retain(|n| !is_mongo_system_database(n));
-            names.sort();
-            names
-        };
+        for candidate in candidates {
+            let client = match MongoClient::with_options(candidate) {
+                Ok(c) => c,
+                Err(e) => {
+                    last_error = Some(format_mongo_error(&e.to_string()));
+                    continue;
+                }
+            };
+            let connected = if let Some(ref db) = named {
+                // Verify connectivity on open just like Node's `await client.connect()`.
+                client
+                    .database(db)
+                    .run_command(doc! { "ping": 1 })
+                    .await
+                    .map(|_| vec![db.clone()])
+            } else {
+                client
+                    .list_database_names()
+                    .authorized_databases(true)
+                    .await
+                    .map(|mut names| {
+                        names.retain(|n| !is_mongo_system_database(n));
+                        names.sort();
+                        names
+                    })
+            };
+            match connected {
+                Ok(databases) => {
+                    return Ok(Self {
+                        client,
+                        databases,
+                        view_edges: Vec::new(),
+                        is_complete: false,
+                    });
+                }
+                Err(e) => {
+                    last_error = Some(format_mongo_error(&e.to_string()));
+                }
+            }
+        }
 
-        Ok(Self {
-            client,
-            databases,
-            view_edges: Vec::new(),
-            is_complete: false,
-        })
+        Err(last_error.unwrap_or_else(|| EngineError::plain("No database address to connect to.")))
     }
 
     async fn list_collections(
@@ -1046,5 +1143,106 @@ mod tests {
             friendly.as_deref(),
             Some("MongoDB server at db.internal:27017 runs MongoDB 3.6 (wire version 6), which is not supported. OneUptime requires MongoDB 4.2 or later.")
         );
+    }
+
+    #[tokio::test]
+    async fn mongo_pinning_fails_closed_rewrites_hosts_and_enforces_direct_connection() {
+        let empty = ApprovedHosts::default();
+        // Unapproved seed host fails closed before ClientOptions::parse or any socket connect.
+        let err = MongoCatalog::open("mongodb://u:p@db.test.invalid:27017/shop", &empty)
+            .await
+            .err()
+            .map(EngineError::into_message);
+        assert_eq!(
+            err.as_deref(),
+            Some("Database host db.test.invalid could not be reached.")
+        );
+        // Unapproved SRV host also fails closed immediately without DNS lookup.
+        let srv_err = MongoCatalog::open("mongodb+srv://u:p@cluster.test.invalid/shop", &empty)
+            .await
+            .err()
+            .map(EngineError::into_message);
+        assert_eq!(
+            srv_err.as_deref(),
+            Some("Database host cluster.test.invalid could not be reached.")
+        );
+
+        // Multi-host options with replicaSet are split into single-host pinned IP candidates
+        // with direct_connection = Some(true) and repl_set_name = None.
+        let mut base = ClientOptions::default();
+        base.hosts = vec![
+            ServerAddress::Tcp {
+                host: "db1.example.com".to_string(),
+                port: Some(27018),
+            },
+            ServerAddress::Tcp {
+                host: "db2.example.com".to_string(),
+                port: Some(27019),
+            },
+        ];
+        base.repl_set_name = Some("rs0".to_string());
+
+        // Missing approval for the second host fails closed.
+        let mut partial = ApprovedHosts::default();
+        partial.approve(
+            "db1.example.com",
+            vec![std::net::IpAddr::from([198, 51, 100, 1])],
+        );
+        assert!(pin_mongo_client_options(&base, &partial).is_err());
+
+        // Both hosts approved: produces pinned IP-only candidates with direct_connection=true.
+        let mut both = partial;
+        both.approve(
+            "db2.example.com",
+            vec![std::net::IpAddr::from([198, 51, 100, 2])],
+        );
+        let pinned = pin_mongo_client_options(&base, &both);
+        assert!(pinned.is_ok());
+        if let Ok(candidates) = pinned {
+            assert_eq!(candidates.len(), 2);
+            assert_eq!(
+                candidates[0].hosts,
+                vec![ServerAddress::Tcp {
+                    host: "198.51.100.1".to_string(),
+                    port: Some(27018),
+                }]
+            );
+            assert_eq!(candidates[0].direct_connection, Some(true));
+            assert_eq!(candidates[0].repl_set_name, None);
+            assert_eq!(
+                candidates[1].hosts,
+                vec![ServerAddress::Tcp {
+                    host: "198.51.100.2".to_string(),
+                    port: Some(27019),
+                }]
+            );
+            assert_eq!(candidates[1].direct_connection, Some(true));
+            assert_eq!(candidates[1].repl_set_name, None);
+        }
+
+        // Load-balanced options preserve load_balanced=true without conflicting direct_connection=true.
+        let mut lb = ClientOptions::default();
+        lb.hosts = vec![ServerAddress::Tcp {
+            host: "db1.example.com".to_string(),
+            port: Some(27017),
+        }];
+        lb.load_balanced = Some(true);
+        let lb_pinned = pin_mongo_client_options(&lb, &both);
+        assert!(lb_pinned.is_ok());
+        if let Ok(candidates) = lb_pinned {
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(candidates[0].direct_connection, None);
+            assert_eq!(candidates[0].load_balanced, Some(true));
+        }
+
+        // Unix socket ServerAddress is unconditionally refused.
+        #[cfg(unix)]
+        {
+            let mut unix_opts = ClientOptions::default();
+            unix_opts.hosts = vec![ServerAddress::Unix {
+                path: std::path::PathBuf::from("/tmp/mongodb-27017.sock"),
+            }];
+            assert!(pin_mongo_client_options(&unix_opts, &both).is_err());
+        }
     }
 }
