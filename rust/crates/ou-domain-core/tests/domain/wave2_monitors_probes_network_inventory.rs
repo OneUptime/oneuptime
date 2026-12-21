@@ -368,12 +368,17 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
         (
             Method::POST,
             "/api/monitor/kubernetes-warning-events-monitors",
-            Some(json!({})),
+            Some(json!({ "clusterIdentifier": "prod-eu" })),
         ),
         (
             Method::POST,
             "/api/monitor/host-service-monitors",
-            Some(json!({})),
+            Some(json!({
+                "kind": "WindowsService",
+                "serviceName": "Spooler",
+                "hostId": "12433000-0000-4000-8000-0000000000a1",
+                "hostIdentifier": "web-01",
+            })),
         ),
         (
             Method::POST,
