@@ -2,8 +2,9 @@
 //! limits scripts reach through them.
 
 use ou_sandbox::{
-    compute_hash_bytes, HashAlgorithm, LogBuffer, MemoryTracker, SandboxError, SandboxOptions,
-    SandboxRunner, TimerManager, DEFAULT_SCRIPT_TIMEOUT_MS,
+    compute_hash_bytes, DisabledHttpBridge, HashAlgorithm, HttpBridge, HttpBridgeRequest,
+    LogBuffer, MemoryTracker, SandboxError, SandboxOptions, SandboxRunner, TimerManager,
+    DEFAULT_SCRIPT_TIMEOUT_MS,
 };
 use serde_json::json;
 use std::time::Duration;
@@ -142,4 +143,50 @@ async fn edges_of_the_runner_api() {
     // VMRunner keeps an infinite metric; JSON could only carry it as null.
     assert_eq!(result.captured_metrics.len(), 1);
     assert_eq!(result.captured_metrics[0].name, "finite");
+}
+
+#[tokio::test]
+async fn without_http_omits_network_globals_and_refuses_requests() {
+    assert!(!DisabledHttpBridge.is_enabled());
+    assert!(!DisabledHttpBridge.opens_sockets());
+
+    let bridge_err = DisabledHttpBridge
+        .execute(HttpBridgeRequest {
+            method: "GET".to_string(),
+            url: "https://example.com".to_string(),
+            headers: Default::default(),
+            body: None,
+            timeout_ms: 1_000,
+            max_response_bytes: 1_024,
+            reject_unauthorized: true,
+            tls_options: Default::default(),
+        })
+        .await;
+    assert!(matches!(bridge_err, Err(SandboxError::HttpError(_))));
+
+    let hidden = SandboxRunner::default()
+        .run_code(
+            "return [typeof axios, typeof http, typeof https];",
+            SandboxOptions::default().without_http(),
+        )
+        .await;
+    assert_eq!(hidden.script_error, None);
+    assert_eq!(
+        hidden.return_value,
+        json!(["undefined", "undefined", "undefined"])
+    );
+
+    let called = SandboxRunner::default()
+        .run_code(
+            "return await axios.get('https://example.com');",
+            SandboxOptions::default().without_http(),
+        )
+        .await;
+    assert!(
+        called
+            .script_error
+            .as_deref()
+            .is_some_and(|e| e.contains("axios is not defined")),
+        "expected axios ReferenceError when HTTP disabled, got {called:?}"
+    );
 }

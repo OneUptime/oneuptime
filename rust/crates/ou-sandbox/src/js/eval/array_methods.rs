@@ -329,16 +329,28 @@ impl Evaluator {
                 Ok(JsValue::array(slice))
             }
             "concat" => {
-                let mut out = cell.snapshot();
+                let mut total_len = cell.len();
+                self.host
+                    .memory
+                    .ensure_room(total_len.saturating_mul(size_of::<JsValue>()))?;
+                for a in &args {
+                    let added = match a {
+                        JsValue::Array(other) => other.len(),
+                        _ => 1,
+                    };
+                    total_len = total_len.saturating_add(added);
+                    self.host
+                        .memory
+                        .ensure_room(total_len.saturating_mul(size_of::<JsValue>()))?;
+                }
+                let mut out = Vec::with_capacity(total_len);
+                out.extend(cell.snapshot());
                 for a in args {
                     match a {
                         JsValue::Array(other) => out.extend(other.snapshot()),
                         other => out.push(other),
                     }
                 }
-                self.host
-                    .memory
-                    .ensure_room(out.len().saturating_mul(size_of::<JsValue>()))?;
                 Ok(JsValue::array(out))
             }
             "flat" => {
@@ -346,12 +358,10 @@ impl Evaluator {
                     None | Some(JsValue::Undefined) => 1.0,
                     Some(depth) => depth.to_number(),
                 };
+                let max_depth = if d >= 1.0 { d as usize } else { 0 };
                 let arr = cell.snapshot();
                 let mut out = Vec::new();
-                flatten_into(&mut out, &arr, if d >= 1.0 { d as usize } else { 0 });
-                self.host
-                    .memory
-                    .ensure_room(out.len().saturating_mul(size_of::<JsValue>()))?;
+                flatten_into(&mut out, &arr, max_depth, 0, &self.host)?;
                 Ok(JsValue::array(out))
             }
             "entries" => {
@@ -424,8 +434,23 @@ impl Evaluator {
                         )
                         .await?;
                     match mapped {
-                        JsValue::Array(inner) => out.extend(inner.snapshot()),
-                        other => out.push(other),
+                        JsValue::Array(inner) => {
+                            let added = inner.len();
+                            self.host.memory.ensure_room(
+                                out.len()
+                                    .saturating_add(added)
+                                    .saturating_mul(size_of::<JsValue>()),
+                            )?;
+                            out.extend(inner.snapshot());
+                        }
+                        other => {
+                            self.host.memory.ensure_room(
+                                out.len()
+                                    .saturating_add(1)
+                                    .saturating_mul(size_of::<JsValue>()),
+                            )?;
+                            out.push(other);
+                        }
                     }
                 }
                 Ok(JsValue::array(out))

@@ -1,6 +1,7 @@
 //! Linear-time ReDoS-safe ECMAScript `RegExp` engine backed by `regex-automata`.
 
 use crate::error::SandboxError;
+use crate::host::{HostRuntime, MemoryTracker};
 use crate::js::regexp_backtrack::BacktrackRegex;
 use crate::js::regexp_case;
 use crate::js::utf16::{byte_to_utf16, utf16_len, utf16_to_byte_floor};
@@ -201,6 +202,26 @@ impl JsRegExp {
 
     /// Executes `re.exec(text)` updating `lastIndex` when `g` or `y` is set.
     pub fn exec(&self, text: &str) -> Option<RegExpMatch> {
+        let mut steps = 0usize;
+        self.exec_budgeted(text, None, &mut steps).ok().flatten()
+    }
+
+    /// Executes `re.exec(text)` under `host`'s wall-clock, fuel, and backtracking budgets.
+    pub fn exec_with_host(
+        &self,
+        text: &str,
+        host: &HostRuntime,
+    ) -> Result<Option<RegExpMatch>, SandboxError> {
+        let mut steps = 0usize;
+        self.exec_budgeted(text, Some(host), &mut steps)
+    }
+
+    fn exec_budgeted(
+        &self,
+        text: &str,
+        host: Option<&HostRuntime>,
+        steps: &mut usize,
+    ) -> Result<Option<RegExpMatch>, SandboxError> {
         let use_last_index = self.global || self.sticky;
         let text_u16_len = utf16_len(text);
         let start_u16 = if use_last_index {
@@ -212,22 +233,22 @@ impl JsRegExp {
             if use_last_index {
                 self.set_last_index(0);
             }
-            return None;
+            return Ok(None);
         }
         let start_byte = utf16_to_byte_floor(text, start_u16);
-        let found = self.match_at(text, start_byte, self.sticky);
+        let found = self.match_at_budgeted(text, start_byte, self.sticky, host, steps)?;
         match found {
             Some(m) => {
                 if use_last_index {
                     self.set_last_index(byte_to_utf16(text, m.byte_end));
                 }
-                Some(m)
+                Ok(Some(m))
             }
             None => {
                 if use_last_index {
                     self.set_last_index(0);
                 }
-                None
+                Ok(None)
             }
         }
     }
@@ -237,10 +258,41 @@ impl JsRegExp {
         self.exec(text).is_some()
     }
 
+    /// Executes `re.test(text)` under `host`'s wall-clock, fuel, and backtracking budgets.
+    pub fn test_with_host(&self, text: &str, host: &HostRuntime) -> Result<bool, SandboxError> {
+        Ok(self.exec_with_host(text, host)?.is_some())
+    }
+
     /// Matches starting at `byte_offset`, optionally anchored (`sticky`).
     pub fn match_at(&self, text: &str, byte_offset: usize, anchored: bool) -> Option<RegExpMatch> {
+        let mut steps = 0usize;
+        self.match_at_budgeted(text, byte_offset, anchored, None, &mut steps)
+            .ok()
+            .flatten()
+    }
+
+    /// Matches starting at `byte_offset` under `host`'s wall-clock, fuel, and backtracking budgets.
+    pub fn match_at_with_host(
+        &self,
+        text: &str,
+        byte_offset: usize,
+        anchored: bool,
+        host: &HostRuntime,
+    ) -> Result<Option<RegExpMatch>, SandboxError> {
+        let mut steps = 0usize;
+        self.match_at_budgeted(text, byte_offset, anchored, Some(host), &mut steps)
+    }
+
+    fn match_at_budgeted(
+        &self,
+        text: &str,
+        byte_offset: usize,
+        anchored: bool,
+        host: Option<&HostRuntime>,
+        steps: &mut usize,
+    ) -> Result<Option<RegExpMatch>, SandboxError> {
         if byte_offset > text.len() {
-            return None;
+            return Ok(None);
         }
         match self.matcher.as_ref() {
             CompiledMatcher::Automata {
@@ -253,7 +305,9 @@ impl JsRegExp {
                 }
                 let mut caps = regex.create_captures();
                 regex.captures(input, &mut caps);
-                let full = caps.get_match()?;
+                let Some(full) = caps.get_match() else {
+                    return Ok(None);
+                };
                 let byte_start = full.start();
                 let byte_end = full.end();
                 let utf16_index = byte_to_utf16(text, byte_start);
@@ -277,16 +331,19 @@ impl JsRegExp {
                     Some(map)
                 };
 
-                Some(RegExpMatch {
+                Ok(Some(RegExpMatch {
                     byte_start,
                     byte_end,
                     utf16_index,
                     groups,
                     named_groups: named_map,
-                })
+                }))
             }
             CompiledMatcher::Backtrack(bt) => {
-                let m = bt.match_at(text, byte_offset, anchored)?;
+                let Some(m) = bt.match_at_budgeted(text, byte_offset, anchored, host, steps)?
+                else {
+                    return Ok(None);
+                };
                 let utf16_index = byte_to_utf16(text, m.byte_start);
                 let groups: Vec<Option<String>> = m
                     .groups
@@ -308,13 +365,13 @@ impl JsRegExp {
                     }
                     Some(map)
                 };
-                Some(RegExpMatch {
+                Ok(Some(RegExpMatch {
                     byte_start: m.byte_start,
                     byte_end: m.byte_end,
                     utf16_index,
                     groups,
                     named_groups: named_map,
-                })
+                }))
             }
         }
     }
@@ -322,10 +379,33 @@ impl JsRegExp {
     /// Finds every non-overlapping match in `text` (used by `match(/.../g)`,
     /// `matchAll`, `replace(/.../g, ...)`, `replaceAll`, and `split`).
     pub fn find_all(&self, text: &str) -> Vec<RegExpMatch> {
+        self.find_all_budgeted(text, None).unwrap_or_default()
+    }
+
+    /// Finds every non-overlapping match in `text` under `host`'s wall-clock,
+    /// fuel, memory, and cumulative backtracking budgets.
+    pub fn find_all_with_host(
+        &self,
+        text: &str,
+        host: &HostRuntime,
+    ) -> Result<Vec<RegExpMatch>, SandboxError> {
+        self.find_all_budgeted(text, Some(host))
+    }
+
+    fn find_all_budgeted(
+        &self,
+        text: &str,
+        host: Option<&HostRuntime>,
+    ) -> Result<Vec<RegExpMatch>, SandboxError> {
         let mut matches = Vec::new();
         let mut byte_pos = 0usize;
+        let mut steps = 0usize;
         while byte_pos <= text.len() {
-            let Some(m) = self.match_at(text, byte_pos, self.sticky) else {
+            if let Some(h) = host {
+                h.check_budget(1)?;
+            }
+            let Some(m) = self.match_at_budgeted(text, byte_pos, self.sticky, host, &mut steps)?
+            else {
                 break;
             };
             let next_pos = if m.byte_end > m.byte_start {
@@ -335,15 +415,31 @@ impl JsRegExp {
                 match text[m.byte_end..].chars().next() {
                     Some(ch) => m.byte_end + ch.len_utf8(),
                     None => {
+                        if let Some(h) = host {
+                            h.memory.ensure_room(
+                                matches
+                                    .len()
+                                    .saturating_add(1)
+                                    .saturating_mul(std::mem::size_of::<RegExpMatch>()),
+                            )?;
+                        }
                         matches.push(m);
                         break;
                     }
                 }
             };
+            if let Some(h) = host {
+                h.memory.ensure_room(
+                    matches
+                        .len()
+                        .saturating_add(1)
+                        .saturating_mul(std::mem::size_of::<RegExpMatch>()),
+                )?;
+            }
             matches.push(m);
             byte_pos = next_pos;
         }
-        matches
+        Ok(matches)
     }
 }
 
@@ -351,42 +447,78 @@ impl JsRegExp {
 /// `$&`, `` $` ``, `$'`, `$1`..`$99`, `$<name>`).
 pub fn expand_replacement(template: &str, text: &str, m: &RegExpMatch) -> String {
     let mut out = String::with_capacity(template.len());
+    let _ = expand_replacement_bounded(&mut out, template, text, m, None);
+    out
+}
+
+/// Appends an expanded ECMAScript `String.prototype.replace` replacement template
+/// directly into `out`, checking `memory.ensure_room` before every appended slice.
+pub fn expand_replacement_into(
+    out: &mut String,
+    template: &str,
+    text: &str,
+    m: &RegExpMatch,
+    memory: &MemoryTracker,
+) -> Result<(), SandboxError> {
+    expand_replacement_bounded(out, template, text, m, Some(memory))
+}
+
+fn push_checked(
+    out: &mut String,
+    piece: &str,
+    memory: Option<&MemoryTracker>,
+) -> Result<(), SandboxError> {
+    if let Some(mem) = memory {
+        mem.ensure_room(out.len().saturating_add(piece.len()))?;
+    }
+    out.push_str(piece);
+    Ok(())
+}
+
+fn expand_replacement_bounded(
+    out: &mut String,
+    template: &str,
+    text: &str,
+    m: &RegExpMatch,
+    memory: Option<&MemoryTracker>,
+) -> Result<(), SandboxError> {
     let bytes = template.as_bytes();
     let mut i = 0usize;
     let matched = &text[m.byte_start..m.byte_end];
     while i < bytes.len() {
         if bytes[i] != b'$' || i + 1 >= bytes.len() {
             let ch = template[i..].chars().next().unwrap_or_default();
-            out.push(ch);
-            i += ch.len_utf8();
+            let end = i + ch.len_utf8();
+            push_checked(out, &template[i..end], memory)?;
+            i = end;
             continue;
         }
         match bytes[i + 1] {
             b'$' => {
-                out.push('$');
+                push_checked(out, "$", memory)?;
                 i += 2;
             }
             b'&' => {
-                out.push_str(matched);
+                push_checked(out, matched, memory)?;
                 i += 2;
             }
             b'`' => {
-                out.push_str(&text[..m.byte_start]);
+                push_checked(out, &text[..m.byte_start], memory)?;
                 i += 2;
             }
             b'\'' => {
-                out.push_str(&text[m.byte_end..]);
+                push_checked(out, &text[m.byte_end..], memory)?;
                 i += 2;
             }
             b'<' => {
                 if let (Some(named), Some(close)) = (&m.named_groups, template[i + 2..].find('>')) {
                     let name = &template[i + 2..i + 2 + close];
                     if let Some(JsValue::String(val)) = named.get(name) {
-                        out.push_str(val.as_str());
+                        push_checked(out, val.as_str(), memory)?;
                     }
                     i = i + 2 + close + 1;
                 } else {
-                    out.push('$');
+                    push_checked(out, "$", memory)?;
                     i += 1;
                 }
             }
@@ -409,21 +541,21 @@ pub fn expand_replacement(template: &str, text: &str, m: &RegExpMatch) -> String
                 };
                 if let Some(idx) = idx {
                     if let Some(Some(cap)) = m.groups.get(idx) {
-                        out.push_str(cap);
+                        push_checked(out, cap, memory)?;
                     }
                     i += consumed;
                 } else {
-                    out.push('$');
+                    push_checked(out, "$", memory)?;
                     i += 1;
                 }
             }
             _ => {
-                out.push('$');
+                push_checked(out, "$", memory)?;
                 i += 1;
             }
         }
     }
-    out
+    Ok(())
 }
 
 /// Returns `true` if `pattern` uses ECMAScript features better served by the

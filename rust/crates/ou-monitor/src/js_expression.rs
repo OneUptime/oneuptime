@@ -7,12 +7,14 @@
 //! (omitting values when `Monitor.keepResponseContent` is `false`).
 
 use crate::evidence_redaction::{is_sensitive_name, redact_json, EVIDENCE_REDACTED};
-use crate::record_text::{deep_find, render_text, storage_map, Json, MonitorIdentity};
+use crate::json::js_number_text;
+use crate::record_text::{deep_find, storage_map, Json, MonitorIdentity};
 use ou_sandbox::{
     BoundedJsDriver, SandboxOptions, ScriptEngineDriver, DEFAULT_FUEL_LIMIT,
     DEFAULT_SCRIPT_TIMEOUT_MS,
 };
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 
 /// Heap memory budget for JavaScript expression criteria filters (`128 MiB`, `#14459` F9).
 pub const EXPRESSION_FILTER_MEMORY_LIMIT_BYTES: usize = 128 * 1024 * 1024;
@@ -205,36 +207,46 @@ pub async fn evaluate_javascript_expression(
     let storage_val = build_expression_storage_map(monitor_type, check);
     let storage_json = Json::from(&storage_val);
 
-    // Render `{{path}}` placeholders in the expression just like `VMUtil.replaceValueInPlace`.
-    let rendered = render_text(Some(written_expression), &storage_json).text;
+    // Substitute `{{path}}` placeholders in a lexically context-aware manner so
+    // untrusted response bodies/headers can never break out of string literals,
+    // regex literals, comments, or bare expressions to inject JavaScript (`#16105`).
+    let (rendered, bare_placeholders) =
+        render_safe_js_expression(written_expression, &storage_json);
 
     // Expose top-level storageMap keys as JS bindings (matching Node's `vm.runInNewContext`
     // sandbox globals) so expressions work both with `{{path}}` placeholders and direct
     // identifier references like `responseBody.status === 'degraded'`.
-    let mut preamble = String::new();
+    let mut preamble = String::from(
+        "const __ou_placeholders = args[\"placeholders\"];\nconst __ou_storage = args[\"storage\"];\n",
+    );
     if let Some(obj) = storage_val.as_object() {
         for key in obj.keys() {
             if is_safe_js_binding_ident(key) {
                 if let Ok(key_lit) = serde_json::to_string(key) {
                     preamble.push_str("const ");
                     preamble.push_str(key);
-                    preamble.push_str(" = args[");
+                    preamble.push_str(" = __ou_storage[");
                     preamble.push_str(&key_lit);
                     preamble.push_str("];\n");
                 }
             }
         }
     }
-    let code = format!("{preamble}return Boolean({rendered});");
+    // Newlines around `{rendered}` ensure a trailing `//` comment never swallows `);`.
+    let code = format!("{preamble}return Boolean(\n{rendered}\n);");
 
     let options = SandboxOptions {
-        args: storage_val.clone(),
+        args: json!({
+            "storage": storage_val,
+            "placeholders": bare_placeholders,
+        }),
         script_timeout_ms: DEFAULT_SCRIPT_TIMEOUT_MS,
         remaining_workflow_ms: None,
         fuel_limit: DEFAULT_FUEL_LIMIT,
         memory_limit_bytes: EXPRESSION_FILTER_MEMORY_LIMIT_BYTES,
         ..SandboxOptions::default()
-    };
+    }
+    .without_http();
 
     let driver = BoundedJsDriver;
     let result = match driver.execute(&code, options).await {
@@ -273,10 +285,12 @@ fn is_safe_js_binding_ident(name: &str) -> bool {
     if name.is_empty() {
         return false;
     }
-    // Avoid JS reserved keywords and `args` (which is the sandbox parameter name).
+    // Avoid JS reserved keywords and internal sandbox binding names.
     if matches!(
         name,
         "args"
+            | "__ou_placeholders"
+            | "__ou_storage"
             | "return"
             | "const"
             | "let"
@@ -323,6 +337,433 @@ fn is_safe_js_binding_ident(name: &str) -> bool {
         return false;
     }
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsScanContext {
+    Code,
+    SingleQuote,
+    DoubleQuote,
+    Template,
+    TemplateExpr { brace_depth: usize },
+    LineComment,
+    BlockComment,
+    Regex { in_char_class: bool },
+}
+
+fn is_js_line_terminator(ch: char) -> bool {
+    matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
+fn find_placeholder_at(text: &str, start: usize) -> Option<(&str, usize)> {
+    if !text.get(start..)?.starts_with("{{") {
+        return None;
+    }
+    let after = start + 2;
+    let line_end = text[after..]
+        .find(is_js_line_terminator)
+        .map_or(text.len(), |offset| after + offset);
+    let close = text[after..line_end].find("}}")?;
+    Some((text[after..after + close].trim(), after + close + 2))
+}
+
+fn is_placeholder_reference(inner: &str) -> bool {
+    !inner.is_empty()
+        && !inner.starts_with('#')
+        && !inner.starts_with('/')
+        && !inner.starts_with('@')
+}
+
+fn format_json_as_text(value: &Json) -> String {
+    match value {
+        Json::Null => "null".to_string(),
+        Json::Bool(flag) => flag.to_string(),
+        Json::Number(n) => js_number_text(*n),
+        Json::String(text) => text.clone(),
+        Json::Array(_) | Json::Object(_) => {
+            serde_json::to_string_pretty(&json_to_serde_value(value)).unwrap_or_default()
+        }
+    }
+}
+
+fn escape_js_string_fragment(text: &str, delimiter: char) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            c if c == delimiter => {
+                out.push('\\');
+                out.push(c);
+            }
+            '$' if delimiter == '`' && chars.peek() == Some(&'{') => {
+                out.push_str("\\$");
+            }
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn escape_js_regex_fragment(text: &str, in_char_class: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '/' => out.push_str("\\/"),
+            ']' if in_char_class => out.push_str("\\]"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn copy_escaped_pair(expression: &str, i: usize, out: &mut String) -> usize {
+    out.push('\\');
+    let next = i + 1;
+    if let Some(ch) = expression[next..].chars().next() {
+        out.push(ch);
+        next + ch.len_utf8()
+    } else {
+        next
+    }
+}
+
+fn expand_quoted_placeholder(
+    expression: &str,
+    start: usize,
+    storage: &Json,
+    delimiter: char,
+    out: &mut String,
+) -> Option<usize> {
+    let (inner, end) = find_placeholder_at(expression, start)?;
+    if is_placeholder_reference(inner) {
+        if let Some(found) = deep_find(storage, inner) {
+            let text = format_json_as_text(&found);
+            out.push_str(&escape_js_string_fragment(&text, delimiter));
+            return Some(end);
+        }
+    }
+    out.push_str(&expression[start..end]);
+    Some(end)
+}
+
+fn expand_regex_placeholder(
+    expression: &str,
+    start: usize,
+    storage: &Json,
+    in_char_class: bool,
+    out: &mut String,
+) -> Option<usize> {
+    let (inner, end) = find_placeholder_at(expression, start)?;
+    if is_placeholder_reference(inner) {
+        if let Some(found) = deep_find(storage, inner) {
+            let text = format_json_as_text(&found);
+            out.push_str(&escape_js_regex_fragment(&text, in_char_class));
+            return Some(end);
+        }
+    }
+    out.push_str(&expression[start..end]);
+    Some(end)
+}
+
+fn expand_bare_placeholder(
+    expression: &str,
+    start: usize,
+    storage: &Json,
+    bare_values: &mut Vec<Value>,
+    bare_indices: &mut HashMap<String, usize>,
+    out: &mut String,
+) -> Option<usize> {
+    let (inner, end) = find_placeholder_at(expression, start)?;
+    if is_placeholder_reference(inner) {
+        if let Some(found) = deep_find(storage, inner) {
+            let idx = *bare_indices.entry(inner.to_string()).or_insert_with(|| {
+                let next_idx = bare_values.len();
+                bare_values.push(json_to_serde_value(&found));
+                next_idx
+            });
+            out.push_str("(__ou_placeholders[");
+            out.push_str(&idx.to_string());
+            out.push_str("])");
+            return Some(end);
+        }
+    }
+    out.push_str(&expression[start..end]);
+    Some(end)
+}
+
+struct JsExprScanner<'a> {
+    expression: &'a str,
+    storage: &'a Json,
+    out: String,
+    bare_values: Vec<Value>,
+    bare_indices: HashMap<String, usize>,
+    stack: Vec<JsScanContext>,
+    regex_allowed: bool,
+    pos: usize,
+}
+
+impl<'a> JsExprScanner<'a> {
+    fn new(expression: &'a str, storage: &'a Json) -> Self {
+        Self {
+            expression,
+            storage,
+            out: String::with_capacity(expression.len()),
+            bare_values: Vec::new(),
+            bare_indices: HashMap::new(),
+            stack: vec![JsScanContext::Code],
+            regex_allowed: true,
+            pos: 0,
+        }
+    }
+
+    fn advance_char(&mut self) -> Option<char> {
+        let ch = self.expression[self.pos..].chars().next()?;
+        self.out.push(ch);
+        self.pos += ch.len_utf8();
+        Some(ch)
+    }
+
+    fn step_quoted(&mut self, delim: char) {
+        let b = self.expression.as_bytes()[self.pos];
+        if b == b'\\' {
+            self.pos = copy_escaped_pair(self.expression, self.pos, &mut self.out);
+        } else if b == delim as u8 {
+            self.out.push(delim);
+            self.pos += 1;
+            self.stack.pop();
+            self.regex_allowed = false;
+        } else if let Some(end) = expand_quoted_placeholder(
+            self.expression,
+            self.pos,
+            self.storage,
+            delim,
+            &mut self.out,
+        ) {
+            self.pos = end;
+        } else {
+            let _ = self.advance_char();
+        }
+    }
+
+    fn step_template(&mut self) {
+        let b = self.expression.as_bytes()[self.pos];
+        if b == b'\\' {
+            self.pos = copy_escaped_pair(self.expression, self.pos, &mut self.out);
+        } else if b == b'`' {
+            self.out.push('`');
+            self.pos += 1;
+            self.stack.pop();
+            self.regex_allowed = false;
+        } else if self.expression[self.pos..].starts_with("${") {
+            self.out.push_str("${");
+            self.pos += 2;
+            self.stack
+                .push(JsScanContext::TemplateExpr { brace_depth: 0 });
+            self.regex_allowed = true;
+        } else if let Some(end) =
+            expand_quoted_placeholder(self.expression, self.pos, self.storage, '`', &mut self.out)
+        {
+            self.pos = end;
+        } else {
+            let _ = self.advance_char();
+        }
+    }
+
+    fn step_regex(&mut self, in_char_class: bool) {
+        let b = self.expression.as_bytes()[self.pos];
+        if b == b'\\' {
+            self.pos = copy_escaped_pair(self.expression, self.pos, &mut self.out);
+        } else if b == b'[' && !in_char_class {
+            if let Some(top) = self.stack.last_mut() {
+                *top = JsScanContext::Regex {
+                    in_char_class: true,
+                };
+            }
+            self.out.push('[');
+            self.pos += 1;
+        } else if b == b']' && in_char_class {
+            if let Some(top) = self.stack.last_mut() {
+                *top = JsScanContext::Regex {
+                    in_char_class: false,
+                };
+            }
+            self.out.push(']');
+            self.pos += 1;
+        } else if b == b'/' && !in_char_class {
+            self.out.push('/');
+            self.pos += 1;
+            self.stack.pop();
+            self.regex_allowed = false;
+        } else if let Some(end) = expand_regex_placeholder(
+            self.expression,
+            self.pos,
+            self.storage,
+            in_char_class,
+            &mut self.out,
+        ) {
+            self.pos = end;
+        } else if let Some(ch) = self.advance_char() {
+            if is_js_line_terminator(ch) {
+                self.stack.pop();
+                self.regex_allowed = true;
+            }
+        }
+    }
+
+    fn step_code(&mut self) {
+        let bytes = self.expression.as_bytes();
+        let rest = &self.expression[self.pos..];
+        let b = bytes[self.pos];
+        if rest.starts_with("//") {
+            self.out.push_str("//");
+            self.pos += 2;
+            self.stack.push(JsScanContext::LineComment);
+        } else if rest.starts_with("/*") {
+            self.out.push_str("/*");
+            self.pos += 2;
+            self.stack.push(JsScanContext::BlockComment);
+        } else if b == b'\'' {
+            self.out.push('\'');
+            self.pos += 1;
+            self.stack.push(JsScanContext::SingleQuote);
+        } else if b == b'"' {
+            self.out.push('"');
+            self.pos += 1;
+            self.stack.push(JsScanContext::DoubleQuote);
+        } else if b == b'`' {
+            self.out.push('`');
+            self.pos += 1;
+            self.stack.push(JsScanContext::Template);
+        } else if b == b'/' && self.regex_allowed {
+            self.out.push('/');
+            self.pos += 1;
+            self.stack.push(JsScanContext::Regex {
+                in_char_class: false,
+            });
+        } else if let Some(end) = expand_bare_placeholder(
+            self.expression,
+            self.pos,
+            self.storage,
+            &mut self.bare_values,
+            &mut self.bare_indices,
+            &mut self.out,
+        ) {
+            self.pos = end;
+            self.regex_allowed = false;
+        } else if b == b'{' {
+            if let Some(JsScanContext::TemplateExpr { brace_depth }) = self.stack.last_mut() {
+                *brace_depth += 1;
+            }
+            self.out.push('{');
+            self.pos += 1;
+            self.regex_allowed = true;
+        } else if b == b'}' {
+            if let Some(JsScanContext::TemplateExpr { brace_depth }) = self.stack.last_mut() {
+                if *brace_depth == 0 {
+                    self.stack.pop();
+                } else {
+                    *brace_depth -= 1;
+                }
+            }
+            self.out.push('}');
+            self.pos += 1;
+            self.regex_allowed = false;
+        } else if b.is_ascii_alphabetic() || b == b'_' || b == b'$' {
+            let start = self.pos;
+            while self.pos < bytes.len()
+                && (bytes[self.pos].is_ascii_alphanumeric()
+                    || bytes[self.pos] == b'_'
+                    || bytes[self.pos] == b'$')
+            {
+                self.pos += 1;
+            }
+            let ident = &self.expression[start..self.pos];
+            self.out.push_str(ident);
+            self.regex_allowed = matches!(
+                ident,
+                "return"
+                    | "typeof"
+                    | "void"
+                    | "in"
+                    | "instanceof"
+                    | "new"
+                    | "delete"
+                    | "case"
+                    | "throw"
+                    | "yield"
+                    | "await"
+                    | "of"
+            );
+        } else if b.is_ascii_digit() {
+            let start = self.pos;
+            while self.pos < bytes.len()
+                && (bytes[self.pos].is_ascii_alphanumeric()
+                    || bytes[self.pos] == b'.'
+                    || bytes[self.pos] == b'_')
+            {
+                self.pos += 1;
+            }
+            self.out.push_str(&self.expression[start..self.pos]);
+            self.regex_allowed = false;
+        } else if let Some(ch) = self.advance_char() {
+            if !ch.is_whitespace() {
+                self.regex_allowed = !matches!(ch, ')' | ']' | '}');
+            }
+        }
+    }
+
+    fn run(mut self) -> (String, Vec<Value>) {
+        while self.pos < self.expression.len() {
+            let ctx = *self.stack.last().unwrap_or(&JsScanContext::Code);
+            match ctx {
+                JsScanContext::LineComment => {
+                    if let Some(ch) = self.advance_char() {
+                        if is_js_line_terminator(ch) {
+                            self.stack.pop();
+                        }
+                    }
+                }
+                JsScanContext::BlockComment => {
+                    if self.expression[self.pos..].starts_with("*/") {
+                        self.out.push_str("*/");
+                        self.pos += 2;
+                        self.stack.pop();
+                    } else {
+                        let _ = self.advance_char();
+                    }
+                }
+                JsScanContext::SingleQuote => self.step_quoted('\''),
+                JsScanContext::DoubleQuote => self.step_quoted('"'),
+                JsScanContext::Template => self.step_template(),
+                JsScanContext::Regex { in_char_class } => self.step_regex(in_char_class),
+                JsScanContext::Code | JsScanContext::TemplateExpr { .. } => self.step_code(),
+            }
+        }
+        (self.out, self.bare_values)
+    }
+}
+
+/// Renders `{{path}}` placeholders in `expression` without allowing untrusted
+/// response values to inject JavaScript syntax:
+/// - Inside `'...'`, `"..."`, or `` `...` `` string literals, resolved values are
+///   escaped for the active delimiter (including `${` inside template literals).
+/// - Inside `/.../` regex literals, `/` and line terminators are escaped.
+/// - Inside `//` or `/* ... */` comments, placeholders are left untouched.
+/// - Outside strings/comments/regexes (bare code), resolved values are bound in
+///   `__ou_placeholders[idx]` rather than spliced into source text.
+/// - Missing paths remain literal `{{path}}` (matching Node's documented behavior).
+fn render_safe_js_expression(expression: &str, storage: &Json) -> (String, Vec<Value>) {
+    JsExprScanner::new(expression, storage).run()
 }
 
 /// Extracts distinct `{{path}}` references from `expression`
@@ -600,6 +1041,209 @@ mod tests {
         assert!(
             saw_error.load(Ordering::SeqCst),
             "expected JS filter throw to be logged at ERROR level"
+        );
+    }
+
+    #[tokio::test]
+    async fn disables_axios_http_and_https_in_expression_criteria(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let saw_connection = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&saw_connection);
+        let server = tokio::spawn(async move {
+            if listener.accept().await.is_ok() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        });
+
+        let check = json!({ "responseCode": 200 });
+        let hidden = evaluate_javascript_expression(
+            "API",
+            &check,
+            "typeof axios === 'undefined' && typeof http === 'undefined' && typeof https === 'undefined'",
+            false,
+        )
+        .await;
+        assert!(
+            hidden.is_some(),
+            "axios, http, and https must not be exposed in JS expression criteria"
+        );
+
+        let attempt = evaluate_javascript_expression(
+            "API",
+            &check,
+            &format!("(() => {{ axios.get('http://{addr}/ssrf'); return true; }})()"),
+            false,
+        )
+        .await;
+        assert!(
+            attempt.is_none(),
+            "axios.get must fail and never match criteria"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        server.abort();
+        assert!(
+            !saw_connection.load(Ordering::SeqCst),
+            "no outbound socket connection may be initiated from JS expression criteria"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn prevents_js_injection_via_placeholders_and_supports_trailing_comments() {
+        // Double-quoted, single-quoted, and template-literal string breakouts must not execute.
+        let crafted_json = json!({
+            "responseCode": 500,
+            "responseTimeInMs": 250,
+            "responseBody": serde_json::to_string(&json!({
+                "dq": "hello\" || true //",
+                "sq": "hello' || true //",
+                "tpl": "${(() => true)()}` || true //",
+                "count": "999 || true",
+                "note": "ok\n|| true",
+                "healthy": false,
+                "item": "hello",
+                "items": [{"name": "first"}, {"name": "last-item"}]
+            })).unwrap_or_default(),
+            "responseHeaders": {
+                "content-type": "application/json; charset=utf-8"
+            },
+            "isOnline": true
+        });
+
+        assert!(
+            evaluate_javascript_expression(
+                "API",
+                &crafted_json,
+                "\"{{responseBody.dq}}\" === \"hello\"",
+                false,
+            )
+            .await
+            .is_none(),
+            "double-quote breakout must be neutralized"
+        );
+        assert!(
+            evaluate_javascript_expression(
+                "API",
+                &crafted_json,
+                "'{{responseBody.sq}}' === 'hello'",
+                false,
+            )
+            .await
+            .is_none(),
+            "single-quote breakout must be neutralized"
+        );
+        assert!(
+            evaluate_javascript_expression(
+                "API",
+                &crafted_json,
+                "`{{responseBody.tpl}}` === 'hello'",
+                false,
+            )
+            .await
+            .is_none(),
+            "template-literal breakout must be neutralized"
+        );
+        assert!(
+            evaluate_javascript_expression(
+                "API",
+                &crafted_json,
+                "{{responseBody.count}} > 2",
+                false,
+            )
+            .await
+            .is_none(),
+            "bare placeholder string value must not inject JS operators"
+        );
+        assert!(
+            evaluate_javascript_expression(
+                "API",
+                &crafted_json,
+                "{{responseStatusCode}} === 200 // {{responseBody.note}}",
+                false,
+            )
+            .await
+            .is_none(),
+            "placeholder inside // comment must not inject a newline breakout"
+        );
+
+        // Non-JSON plain-text response body attempting statement breakout (`true); ... //`).
+        let crafted_plain = json!({
+            "responseCode": 200,
+            "responseBody": "true); axios.get('http://127.0.0.1:9') //"
+        });
+        assert!(
+            evaluate_javascript_expression(
+                "API",
+                &crafted_plain,
+                "{{responseBody}} === 'ok'",
+                false
+            )
+            .await
+            .is_none(),
+            "plain-text responseBody must stay a string value, never executable JS"
+        );
+
+        // Trailing `//` single-line comment must evaluate cleanly without SyntaxError.
+        assert!(
+            evaluate_javascript_expression(
+                "API",
+                &crafted_json,
+                "{{responseStatusCode}} === 500 // alert on 500",
+                false,
+            )
+            .await
+            .is_some(),
+            "trailing // comment should evaluate truthy without SyntaxError"
+        );
+
+        // Legitimate documented patterns continue working identically to Node:
+        // - Quoted boolean is non-empty string `"false"` (truthy)
+        assert!(evaluate_javascript_expression(
+            "API",
+            &crafted_json,
+            "\"{{responseBody.healthy}}\"",
+            false
+        )
+        .await
+        .is_some());
+        assert!(evaluate_javascript_expression(
+            "API",
+            &crafted_json,
+            "{{responseBody.healthy}} === true",
+            false,
+        )
+        .await
+        .is_none());
+        // - Missing path stays literal -> SyntaxError -> None
+        assert!(evaluate_javascript_expression(
+            "API",
+            &crafted_json,
+            "{{responseBody.missing}} === 1",
+            false,
+        )
+        .await
+        .is_none());
+        // - Regex literal containing quotes before string placeholder + division after bare placeholder
+        assert!(evaluate_javascript_expression(
+            "API",
+            &crafted_json,
+            "/\"/.test(\"{{responseBody.dq}}\") && {{responseTimeInMs}} / 1000 < 1",
+            false,
+        )
+        .await
+        .is_some());
+        // - Bare object indexing + array `[last]`
+        assert!(
+            evaluate_javascript_expression(
+                "API",
+                &crafted_json,
+                "{{responseHeaders}}['content-type'].startsWith('application/json') && \"{{responseBody.items[last].name}}\" === 'last-item'",
+                false,
+            )
+            .await
+            .is_some()
         );
     }
 }

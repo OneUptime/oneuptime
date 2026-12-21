@@ -22,10 +22,10 @@ pub use host::{
 };
 pub use http_bridge::{
     resolve_effective_request_url, validate_and_strip_config, AgentTlsOptions, BodyFailure,
-    DnsLookup, HttpBridge, HttpBridgeRequest, HttpBridgeResponse, HttpBudgetTracker, HttpCallSize,
-    PinnedHttpBridge, SanitizedAxiosConfig, TokioDnsLookup, MAX_HTTP_CONFIG_BYTES,
-    MAX_HTTP_REQUEST_BYTES, MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_PENDING_HTTP_REQUESTS,
-    MAX_SERIALIZED_RESPONSE_BYTES,
+    DisabledHttpBridge, DnsLookup, HttpBridge, HttpBridgeRequest, HttpBridgeResponse,
+    HttpBudgetTracker, HttpCallSize, PinnedHttpBridge, SanitizedAxiosConfig, TokioDnsLookup,
+    MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES, MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES,
+    MAX_PENDING_HTTP_REQUESTS, MAX_SERIALIZED_RESPONSE_BYTES,
 };
 pub use js::eval::{MAX_RECURSION_DEPTH, NO_TOTP_CODES_MESSAGE};
 
@@ -99,6 +99,13 @@ impl Default for SandboxOptions {
 }
 
 impl SandboxOptions {
+    /// Disables outbound HTTP (`axios`, `http`, `https`) and Tokio socket I/O for
+    /// pure-expression sandboxes (such as monitor JavaScript Expression criteria).
+    pub fn without_http(mut self) -> Self {
+        self.http_bridge = Some(Arc::new(DisabledHttpBridge));
+        self
+    }
+
     /// Validates and sets a production ADR-004 memory budget within `32 MiB..=64 MiB`.
     pub fn with_adr004_memory_limit(mut self, bytes: usize) -> Result<Self, SandboxError> {
         if !(MIN_MEMORY_LIMIT_BYTES..=MAX_MEMORY_LIMIT_BYTES).contains(&bytes) {
