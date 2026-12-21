@@ -593,7 +593,7 @@ async fn workspace_user_group_manager_full_lifecycle_and_channel_history_and_pla
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
-    let slack_client = SlackClient::new(&format!("{origin}/api/"), false);
+    let slack_client = SlackClient::new(format!("{origin}/api/"), false);
     let mut teams_client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
     teams_client.sign_in_origin_override = Some(origin.clone());
     teams_client.graph_origin_override = Some(origin.clone());

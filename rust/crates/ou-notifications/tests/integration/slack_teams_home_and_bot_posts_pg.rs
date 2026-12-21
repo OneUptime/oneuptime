@@ -993,7 +993,7 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
     .await?;
     assert_eq!(r.status, StatusCode::OK);
     for _ in 0..40 {
-        if mock_ai.requests().len() >= 1
+        if !mock_ai.requests().is_empty()
             && slack_calls.lock().iter().any(|c| c.path == "/chat.delete")
         {
             break;

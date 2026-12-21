@@ -803,4 +803,41 @@ mod tests {
         assert_eq!(bare.prefix(), "");
         assert_eq!(bare.team_to_create_in(), None);
     }
+
+    #[test]
+    fn condition_type_parses_every_supported_operator_and_rejects_unknown() {
+        for (raw, expected) in [
+            ("Equal To", Some(ConditionType::EqualTo)),
+            ("Not Equal To", Some(ConditionType::NotEqualTo)),
+            ("Greater Than", Some(ConditionType::GreaterThan)),
+            ("Less Than", Some(ConditionType::LessThan)),
+            (
+                "Greater Than Or Equal To",
+                Some(ConditionType::GreaterThanOrEqualTo),
+            ),
+            (
+                "Less Than Or Equal To",
+                Some(ConditionType::LessThanOrEqualTo),
+            ),
+            ("Contains", Some(ConditionType::Contains)),
+            ("Contains Any", Some(ConditionType::ContainsAny)),
+            ("Not Contains", Some(ConditionType::NotContains)),
+            ("Starts With", Some(ConditionType::StartsWith)),
+            ("Ends With", Some(ConditionType::EndsWith)),
+            ("Is Empty", Some(ConditionType::IsEmpty)),
+            ("Is Not Empty", Some(ConditionType::IsNotEmpty)),
+            ("True", Some(ConditionType::True)),
+            ("False", Some(ConditionType::False)),
+            ("Contains All", Some(ConditionType::ContainsAll)),
+            ("Unknown Op", None),
+        ] {
+            assert_eq!(condition_type(raw), expected, "{raw}");
+        }
+        assert_eq!(
+            stored_id(&json!({"_id": " id-1 "})).as_deref(),
+            Some("id-1")
+        );
+        assert_eq!(stored_id(&json!(123)), None);
+        assert!(filter_value(Some(&json!(true))).is_none());
+    }
 }

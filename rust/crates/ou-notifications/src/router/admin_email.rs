@@ -396,3 +396,36 @@ pub async fn send_to_every_user(
     );
     counts
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn db_error_to_session_exception_maps_all_variants() {
+        assert_eq!(
+            db_error_to_session_exception(&DbError::NotAuthenticated("a".to_owned())).0,
+            ExceptionCode::NotAuthenticatedException
+        );
+        assert_eq!(
+            db_error_to_session_exception(&DbError::NotAuthorized("b".to_owned())).0,
+            ExceptionCode::NotAuthorizedException
+        );
+        assert_eq!(
+            db_error_to_session_exception(&DbError::Forbidden("c".to_owned())).0,
+            ExceptionCode::NotAuthorizedException
+        );
+        assert_eq!(
+            db_error_to_session_exception(&DbError::BadData("d".to_owned())).0,
+            ExceptionCode::BadDataException
+        );
+        assert_eq!(
+            db_error_to_session_exception(&DbError::NotFound("e".to_owned())).0,
+            ExceptionCode::NotFoundException
+        );
+        assert_eq!(
+            db_error_to_session_exception(&DbError::Database("f".to_owned())).0,
+            ExceptionCode::ServerException
+        );
+    }
+}

@@ -433,7 +433,7 @@ fn build_posts(pool: &PgPool, origin: &str, with_teams_app: bool) -> WorkspaceBo
     teams_client.retry_base_delay = Duration::from_millis(1);
     teams_client.retry_max_delay = Duration::from_millis(5);
     let mut posts = WorkspaceBotPosts::new(pool.clone(), service)
-        .with_slack_client(SlackClient::new(&format!("{origin}/api/"), false))
+        .with_slack_client(SlackClient::new(format!("{origin}/api/"), false))
         .with_teams_client(teams_client)
         .with_ssrf_policy(ssrf);
     if with_teams_app {
@@ -1501,7 +1501,7 @@ async fn workspace_posted_messages_delete_and_teams_team_lookup_and_rule_test_pg
         PgServiceConfig::default(),
     ));
     let messaging = LiveWorkspaceMessaging::new(pool.clone(), service, "https://oneuptime.test")
-        .with_slack_client(SlackClient::new(&format!("{origin}/api/"), false))
+        .with_slack_client(SlackClient::new(format!("{origin}/api/"), false))
         .with_topic_settle_time(Duration::from_millis(10));
 
     let vc_record = WorkspaceRecord::new(

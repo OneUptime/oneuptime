@@ -1552,7 +1552,7 @@ mod ask_to_connect_unit_tests {
                     if conv.contains("badteam") {
                         return (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" })));
                     }
-                    if q.get("continuationToken").is_none() {
+                    if !q.contains_key("continuationToken") {
                         (
                             StatusCode::OK,
                             Json(json!({

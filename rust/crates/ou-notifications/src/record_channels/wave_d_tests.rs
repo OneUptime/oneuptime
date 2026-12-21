@@ -224,6 +224,15 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
                 }
             }),
         )
+        .route(
+            "/{tenant}/oauth2/v2.0/token",
+            any(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({ "access_token": "bot-tok", "expires_in": 3600 })),
+                )
+            }),
+        )
         .fallback(any(|| async {
             (
                 StatusCode::NOT_FOUND,
@@ -700,7 +709,7 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
             "Slack",
             "xoxb-test",
             "T12345678",
-            json!({ "teamId": "T12345678" }),
+            json!({ "teamId": "T12345678", "botUserId": "UBOT12345" }),
         ),
         (
             "Mattermost",
@@ -932,7 +941,7 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
     let teams_chan =
         WorkspaceRecordChannel::new(WorkspaceType::MicrosoftTeams, "19:abc", "alert-teams");
     store_channels(&pool, &alert_rec, &[slack_chan.clone(), teams_chan.clone()]).await?;
-    store_channels(&pool, &iep_rec, &[slack_chan.clone()]).await?;
+    store_channels(&pool, &iep_rec, std::slice::from_ref(&slack_chan)).await?;
 
     rc.invite_teams(&alert_rec, &[team_id]).await;
     let not_added = vec![ChannelMembersNotAdded::new(
@@ -1048,6 +1057,25 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
         json!({ "shouldCreateNewChannel": true, "newChannelTemplateName": "inc" }),
     )
     .await?;
+    // Existing channel found ("ops-alerts") but chat.postMessage fails -> hits rule_test.rs per-channel errors!
+    let r_post_fail = Uuid::new_v4();
+    insert_rule(
+        r_post_fail,
+        "Slack",
+        json!({ "shouldPostToExistingChannel": true, "existingChannelNames": "ops-alerts" }),
+    )
+    .await?;
+    slack_mode.store(1, Ordering::SeqCst);
+    let post_fail_res = test_rule(&posts, &pool, r_post_fail, u1).await;
+    assert!(
+        matches!(
+            &post_fail_res,
+            Err(RuleTestError::Refused(msg)) if msg.contains("Failed to send test message to some channels")
+        ),
+        "expected per-channel post failure, got {post_fail_res:?}"
+    );
+
+    // Create channel -> auth refused (invalid_auth)
     slack_mode.store(2, Ordering::SeqCst);
     assert!(matches!(
         test_rule(&posts, &pool, r_create, u1).await,
@@ -1090,21 +1118,7 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
         Err(RuleTestError::Refused(_))
     ));
 
-    // Existing channel found ("ops-alerts") but post fails!
-    let r_post_fail = Uuid::new_v4();
-    insert_rule(
-        r_post_fail,
-        "Slack",
-        json!({ "shouldPostToExistingChannel": true, "existingChannelNames": "ops-alerts" }),
-    )
-    .await?;
-    slack_mode.store(1, Ordering::SeqCst);
-    assert!(matches!(
-        test_rule(&posts, &pool, r_post_fail, u1).await,
-        Err(RuleTestError::Refused(msg)) if msg.contains("Cannot post message to channel")
-    ));
-
-    // Teams chat rule: no chats selected, and chat gone from DB
+    // Teams chat rule: no chats selected, chat gone from DB, and connected chat post refused!
     let r_teams_empty_chat = Uuid::new_v4();
     insert_rule(
         r_teams_empty_chat,
@@ -1127,6 +1141,51 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
         test_rule(&posts, &pool, r_teams_gone_chat, u1).await,
         Err(RuleTestError::Refused(msg)) if msg.contains("no longer connected")
     ));
+    // Seed a connected Teams chat pointing at mock serviceUrl (which returns 404 -> per-chat error!)
+    sqlx::query(
+        r#"UPDATE "WorkspaceProjectAuthToken"
+           SET "miscData" = $1
+           WHERE "projectId" = $2 AND "workspaceType" = 'MicrosoftTeams'"#,
+    )
+    .bind(json!({
+        "teamId": "team-1",
+        "serviceUrl": base,
+        "availableChats": {
+            "19:live-chat@thread.v2": {
+                "id": "19:live-chat@thread.v2",
+                "name": "Ops Chat",
+                "serviceUrl": base
+            }
+        }
+    }))
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let r_teams_chat_fail = Uuid::new_v4();
+    insert_rule(
+        r_teams_chat_fail,
+        WorkspaceType::MicrosoftTeams.as_str(),
+        json!({ "shouldPostToExistingChat": true, "existingChatIds": ["19:live-chat@thread.v2"] }),
+    )
+    .await?;
+    let mut teams_client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+    teams_client.sign_in_origin_override = Some(base.clone());
+    teams_client.graph_origin_override = Some(base.clone());
+    let teams_chat_posts = WorkspaceBotPosts::new(pool.clone(), Arc::clone(&svc))
+        .with_teams_client(teams_client)
+        .with_teams_app(TeamsAppCredentials {
+            client_id: Some("t-cid".to_owned()),
+            client_secret: Some("t-csec".to_owned()),
+            tenant_id: None,
+        });
+    let chat_fail_res = test_rule(&teams_chat_posts, &pool, r_teams_chat_fail, u1).await;
+    assert!(
+        matches!(
+            &chat_fail_res,
+            Err(RuleTestError::Refused(msg)) if msg.contains("Cannot post message to chat")
+        ),
+        "expected chat refusal, got {chat_fail_res:?}"
+    );
 
     // Project not connected to Slack (delete token) -> Refused("This project is not connected")
     sqlx::query(r#"DELETE FROM "WorkspaceProjectAuthToken" WHERE "projectId" = $1 AND "workspaceType" = 'Slack'"#)

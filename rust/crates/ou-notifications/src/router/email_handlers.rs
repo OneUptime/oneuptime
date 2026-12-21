@@ -881,8 +881,10 @@ mod sns_cert_and_dedupe_tests {
             detail: None,
             code: None,
         };
-        let mut s_get = NotificationRouterState::default();
-        s_get.cache = Some(Arc::new(FailingCache { fail_get: true }));
+        let s_get = NotificationRouterState {
+            cache: Some(Arc::new(FailingCache { fail_get: true })),
+            ..NotificationRouterState::default()
+        };
         assert!(claim_email_event_dedupe(&s_get, "sendgrid", &ev_get).await);
         assert!(!claim_email_event_dedupe(&s_get, "sendgrid", &ev_get).await);
 
@@ -893,8 +895,10 @@ mod sns_cert_and_dedupe_tests {
             detail: None,
             code: None,
         };
-        let mut s_set = NotificationRouterState::default();
-        s_set.cache = Some(Arc::new(FailingCache { fail_get: false }));
+        let s_set = NotificationRouterState {
+            cache: Some(Arc::new(FailingCache { fail_get: false })),
+            ..NotificationRouterState::default()
+        };
         assert!(claim_email_event_dedupe(&s_set, "sendgrid", &ev_set).await);
         assert!(!claim_email_event_dedupe(&s_set, "sendgrid", &ev_set).await);
 

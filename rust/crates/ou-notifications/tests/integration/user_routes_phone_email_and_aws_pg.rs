@@ -210,7 +210,7 @@ async fn user_routes_smtp_test_server_test_and_phone_numbers_end_to_end() -> Tes
 
     let owner_hdrs = auth_fix.owner_headers();
     let owner_refs: Vec<(&str, &str)> = owner_hdrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let viewer_hdrs = vec![
+    let viewer_hdrs = [
         ("authorization", format!("Bearer {}", auth_fix.viewer_token)),
         ("tenantid", auth_fix.project_id.clone()),
     ];

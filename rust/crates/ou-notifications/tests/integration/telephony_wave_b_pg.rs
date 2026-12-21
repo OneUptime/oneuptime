@@ -254,10 +254,12 @@ async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> Te
     .execute(&pool)
     .await?;
 
-    let mut state = NotificationRouterState::default();
-    state.twilio_public_base_url = PUBLIC_BASE.to_owned();
-    state.data_store = Some(Arc::clone(&data_store) as Arc<dyn NotificationDataStore>);
-    state.incoming_call_store = Some(Arc::clone(&ic_store) as Arc<dyn IncomingCallStore>);
+    let state = NotificationRouterState {
+        twilio_public_base_url: PUBLIC_BASE.to_owned(),
+        data_store: Some(Arc::clone(&data_store) as Arc<dyn NotificationDataStore>),
+        incoming_call_store: Some(Arc::clone(&ic_store) as Arc<dyn IncomingCallStore>),
+        ..NotificationRouterState::default()
+    };
     let app = router(state);
 
     // 1. Policy not found -> 404
@@ -652,13 +654,15 @@ async fn incoming_call_faulty_store_covers_every_db_error_branch() -> TestResult
         FailPoint::ListEscalationRules,
         FailPoint::CreateCallLogItem,
     ] {
-        let mut state = NotificationRouterState::default();
-        state.twilio_public_base_url = PUBLIC_BASE.to_owned();
-        state.twilio_webhook_auth_token = Some("tok-ic-test".to_owned());
-        state.incoming_call_store = Some(Arc::new(FaultyIncomingCallStore {
-            fail: fp,
-            use_default_call_sms: fp == FailPoint::FindTwilioToken,
-        }));
+        let state = NotificationRouterState {
+            twilio_public_base_url: PUBLIC_BASE.to_owned(),
+            twilio_webhook_auth_token: Some("tok-ic-test".to_owned()),
+            incoming_call_store: Some(Arc::new(FaultyIncomingCallStore {
+                fail: fp,
+                use_default_call_sms: fp == FailPoint::FindTwilioToken,
+            })),
+            ..NotificationRouterState::default()
+        };
         let app = router(state);
         let req = signed_twilio_form("/incoming-call/voice", "tok-ic-test", &voice_params)?;
         assert_eq!(
@@ -674,13 +678,15 @@ async fn incoming_call_faulty_store_covers_every_db_error_branch() -> TestResult
         FailPoint::FindPhoneConfigId,
         FailPoint::FindCallLogItemById,
     ] {
-        let mut state = NotificationRouterState::default();
-        state.twilio_public_base_url = PUBLIC_BASE.to_owned();
-        state.twilio_webhook_auth_token = Some("tok-ic-test".to_owned());
-        state.incoming_call_store = Some(Arc::new(FaultyIncomingCallStore {
-            fail: fp,
-            use_default_call_sms: true,
-        }));
+        let state = NotificationRouterState {
+            twilio_public_base_url: PUBLIC_BASE.to_owned(),
+            twilio_webhook_auth_token: Some("tok-ic-test".to_owned()),
+            incoming_call_store: Some(Arc::new(FaultyIncomingCallStore {
+                fail: fp,
+                use_default_call_sms: true,
+            })),
+            ..NotificationRouterState::default()
+        };
         let app = router(state);
         let req = signed_twilio_form(
             "/incoming-call/dial-status/log-1/item-1",
@@ -875,14 +881,16 @@ async fn alt_callbacks_handlers_live_pg_azure_sinch_vonage_and_timeline_reports(
         .await?;
     }
 
-    let mut state = NotificationRouterState::default();
-    state.twilio_public_base_url = PUBLIC_BASE.to_owned();
+    let mut state = NotificationRouterState {
+        twilio_public_base_url: PUBLIC_BASE.to_owned(),
+        data_store: Some(Arc::new(PgNotificationDataStore::new(
+            pool.clone(),
+            Arc::clone(&svc),
+        ))),
+        ..NotificationRouterState::default()
+    };
     state.alt_callback_secrets.vonage_signature_secrets = vec!["vonage-sec-1".to_owned()];
     state.alt_callback_secrets.sip_gateway_secrets = vec!["sip-sec-1".to_owned()];
-    state.data_store = Some(Arc::new(PgNotificationDataStore::new(
-        pool.clone(),
-        Arc::clone(&svc),
-    )));
     let app = router(state);
 
     // 1. Azure Event Grid SubscriptionValidationEvent -> returns validationResponse

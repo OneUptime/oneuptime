@@ -453,4 +453,26 @@ mod tests {
         };
         assert_eq!(later.shown(false), later);
     }
+
+    #[test]
+    fn card_buttons_cover_every_workspace_event_type() {
+        let fresh = CardState::default();
+        for (kind, expected_view) in [
+            (WorkspaceEventType::Alert, "🔗 View Alert"),
+            (WorkspaceEventType::IncidentEpisode, "🔗 View Episode"),
+            (WorkspaceEventType::AlertEpisode, "🔗 View Episode"),
+            (WorkspaceEventType::ScheduledMaintenance, "🔗 View Event"),
+            (
+                WorkspaceEventType::OnCallDutyPolicy,
+                "🔗 View On-Call Policy",
+            ),
+            (WorkspaceEventType::Monitor, "🔗 View Monitor"),
+        ] {
+            let btns = titles(WorkspaceType::Slack, kind, &fresh);
+            assert!(
+                btns.iter().any(|t| t.contains(expected_view)),
+                "{kind:?}: {btns:?}"
+            );
+        }
+    }
 }

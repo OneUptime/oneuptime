@@ -66,10 +66,13 @@ use crate::router_support::{
     router, send, TestResult,
 };
 
+type HeaderSet = Vec<(String, String)>;
+type ResolverWithHeaders = (Arc<InMemoryAuthResolver>, Vec<HeaderSet>);
+
 fn build_auth_resolver(
     project_id: Uuid,
     users: &[(Uuid, bool, &[&str])],
-) -> Result<(Arc<InMemoryAuthResolver>, Vec<Vec<(String, String)>>), Box<dyn std::error::Error>> {
+) -> Result<ResolverWithHeaders, Box<dyn std::error::Error>> {
     let resolver = Arc::new(InMemoryAuthResolver::new("wave-a-auth-secret"));
     let pid = project_id.to_string();
     resolver.add_project(ProjectAuthState {
@@ -257,8 +260,10 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
         .collect();
 
     // First verify NO_POSTGRES when data_store is absent.
-    let mut no_db_state = NotificationRouterState::default();
-    no_db_state.auth_resolver = Some(Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>);
+    let no_db_state = NotificationRouterState {
+        auth_resolver: Some(Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>),
+        ..NotificationRouterState::default()
+    };
     let no_db_app = router(no_db_state);
     let r_nodb = post_json_with_headers(
         &no_db_app,
@@ -270,16 +275,19 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
     assert_eq!(r_nodb.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(r_nodb.error()?.contains("PostgreSQL"));
 
-    let mut state = NotificationRouterState::default();
-    state.auth_resolver = Some(Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>);
-    state.twilio_public_base_url = PUBLIC_BASE.to_owned();
-    state.twilio_api_base_url_override = Some(mock_url.clone());
-    state.alternative_dispatcher =
-        Arc::new(AlternativeTelephonyDispatcher::new().with_ssrf_policy(localhost_ssrf_policy()));
-    state.data_store = Some(Arc::new(PgNotificationDataStore::new(
-        pool.clone(),
-        Arc::clone(&svc),
-    )));
+    let state = NotificationRouterState {
+        auth_resolver: Some(Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>),
+        twilio_public_base_url: PUBLIC_BASE.to_owned(),
+        twilio_api_base_url_override: Some(mock_url.clone()),
+        alternative_dispatcher: Arc::new(
+            AlternativeTelephonyDispatcher::new().with_ssrf_policy(localhost_ssrf_policy()),
+        ),
+        data_store: Some(Arc::new(PgNotificationDataStore::new(
+            pool.clone(),
+            Arc::clone(&svc),
+        ))),
+        ..NotificationRouterState::default()
+    };
     let app = router(state);
 
     let insert_cfg = |provider_type: String,
@@ -814,21 +822,24 @@ async fn user_routes_gateway_server_tests_push_smtp_and_aws_identity() -> TestRe
     let sessions = Arc::new(AuthResolverSessions::new(Arc::clone(&auth_dyn)));
 
     let recorded = Arc::new(Mutex::new(Vec::new()));
-    let mut state = NotificationRouterState::default();
-    state.auth_resolver = Some(Arc::clone(&auth_dyn));
-    state.request_sessions =
-        Some(Arc::clone(&sessions) as Arc<dyn ou_notifications::router::RequestSessions>);
-    state.data_store = Some(Arc::new(GatewayOnlyStore {
-        gateway_url: gw_url.clone(),
-        gateway_secret: "sec-123".to_owned(),
-        twilio: None,
-        health_recorded: Arc::clone(&recorded),
-    }));
-    state.expo_client = Some(Arc::new(ExpoPushClient::new(
-        expo_url.clone(),
-        expo_url,
-        None,
-    )));
+    let state = NotificationRouterState {
+        auth_resolver: Some(Arc::clone(&auth_dyn)),
+        request_sessions: Some(
+            Arc::clone(&sessions) as Arc<dyn ou_notifications::router::RequestSessions>
+        ),
+        data_store: Some(Arc::new(GatewayOnlyStore {
+            gateway_url: gw_url.clone(),
+            gateway_secret: "sec-123".to_owned(),
+            twilio: None,
+            health_recorded: Arc::clone(&recorded),
+        })),
+        expo_client: Some(Arc::new(ExpoPushClient::new(
+            expo_url.clone(),
+            expo_url,
+            None,
+        ))),
+        ..NotificationRouterState::default()
+    };
     let app = router(state);
 
     // Gateway accepted SMS & Call
@@ -956,10 +967,13 @@ async fn user_routes_gateway_server_tests_push_smtp_and_aws_identity() -> TestRe
     );
 
     // Server-test Call & Push "not-set-up" when neither Twilio/Gateway nor Push is configured.
-    let mut empty_state = NotificationRouterState::default();
-    empty_state.auth_resolver = Some(Arc::clone(&auth_dyn));
-    empty_state.request_sessions =
-        Some(Arc::clone(&sessions) as Arc<dyn ou_notifications::router::RequestSessions>);
+    let empty_state = NotificationRouterState {
+        auth_resolver: Some(Arc::clone(&auth_dyn)),
+        request_sessions: Some(
+            Arc::clone(&sessions) as Arc<dyn ou_notifications::router::RequestSessions>
+        ),
+        ..NotificationRouterState::default()
+    };
     let empty_app = router(empty_state);
     let r_call_unset = post_json_with_headers(
         &empty_app,
@@ -974,21 +988,24 @@ async fn user_routes_gateway_server_tests_push_smtp_and_aws_identity() -> TestRe
     assert_eq!(r_push_unset.json()?["result"], "not-set-up");
 
     // GlobalConfig server_cfg.twilio_credentials fallback (no state.twilio_client)
-    let mut tw_fb_state = NotificationRouterState::default();
-    tw_fb_state.auth_resolver = Some(Arc::clone(&auth_dyn));
-    tw_fb_state.request_sessions =
-        Some(Arc::clone(&sessions) as Arc<dyn ou_notifications::router::RequestSessions>);
-    tw_fb_state.twilio_api_base_url_override = Some(tw_url);
-    tw_fb_state.data_store = Some(Arc::new(GatewayOnlyStore {
-        gateway_url: String::new(),
-        gateway_secret: String::new(),
-        twilio: Some((
-            "AC_SRV".to_owned(),
-            "tok_srv".to_owned(),
-            "+15550000099".to_owned(),
-        )),
-        health_recorded: Arc::clone(&recorded),
-    }));
+    let tw_fb_state = NotificationRouterState {
+        auth_resolver: Some(Arc::clone(&auth_dyn)),
+        request_sessions: Some(
+            Arc::clone(&sessions) as Arc<dyn ou_notifications::router::RequestSessions>
+        ),
+        twilio_api_base_url_override: Some(tw_url),
+        data_store: Some(Arc::new(GatewayOnlyStore {
+            gateway_url: String::new(),
+            gateway_secret: String::new(),
+            twilio: Some((
+                "AC_SRV".to_owned(),
+                "tok_srv".to_owned(),
+                "+15550000099".to_owned(),
+            )),
+            health_recorded: Arc::clone(&recorded),
+        })),
+        ..NotificationRouterState::default()
+    };
     let tw_fb_app = router(tw_fb_state);
     assert_eq!(
         post_json_with_headers(
@@ -1022,15 +1039,18 @@ async fn user_routes_gateway_server_tests_push_smtp_and_aws_identity() -> TestRe
         EmailRenderSettings::default(),
         PUBLIC_BASE.to_owned(),
     ));
-    let mut pg_state = NotificationRouterState::default();
-    pg_state.auth_resolver = Some(Arc::clone(&auth_dyn));
-    pg_state.request_sessions =
-        Some(Arc::clone(&sessions) as Arc<dyn ou_notifications::router::RequestSessions>);
-    pg_state.data_store = Some(Arc::new(PgNotificationDataStore::new(
-        pool.clone(),
-        Arc::clone(&svc),
-    )));
-    pg_state.mail_service = Some(mail_service);
+    let pg_state = NotificationRouterState {
+        auth_resolver: Some(Arc::clone(&auth_dyn)),
+        request_sessions: Some(
+            Arc::clone(&sessions) as Arc<dyn ou_notifications::router::RequestSessions>
+        ),
+        data_store: Some(Arc::new(PgNotificationDataStore::new(
+            pool.clone(),
+            Arc::clone(&svc),
+        ))),
+        mail_service: Some(mail_service),
+        ..NotificationRouterState::default()
+    };
     let pg_app = router(pg_state);
 
     let missing_smtp = Uuid::new_v4();
@@ -1187,11 +1207,13 @@ async fn phone_numbers_validation_fallbacks_rollback_and_legacy_release() -> Tes
     let auth_dyn: Arc<dyn ou_base_api::AuthResolver> = resolver;
 
     let pg_store = Arc::new(PgNotificationDataStore::new(pool.clone(), Arc::clone(&svc)));
-    let mut state = NotificationRouterState::default();
-    state.auth_resolver = Some(Arc::clone(&auth_dyn));
-    state.twilio_public_base_url = PUBLIC_BASE.to_owned();
-    state.twilio_api_base_url_override = Some(tw_url.clone());
-    state.data_store = Some(pg_store);
+    let state = NotificationRouterState {
+        auth_resolver: Some(Arc::clone(&auth_dyn)),
+        twilio_public_base_url: PUBLIC_BASE.to_owned(),
+        twilio_api_base_url_override: Some(tw_url.clone()),
+        data_store: Some(pg_store),
+        ..NotificationRouterState::default()
+    };
     let app = router(state);
 
     // 1. Search & list-owned missing projectCallSMSConfigId
@@ -1499,14 +1521,16 @@ async fn phone_numbers_validation_fallbacks_rollback_and_legacy_release() -> Tes
         .contains("Twilio client not configured"));
 
     // Internal release when Twilio DELETE fails -> unexplained 500; also assign-existing without data_store
-    let mut no_store_state = NotificationRouterState::default();
-    no_store_state.auth_resolver = Some(Arc::clone(&auth_dyn));
-    no_store_state.twilio_client = Some(Arc::new(TwilioClient::new(
-        "AC_FB".to_owned(),
-        "tok_fb".to_owned(),
-        "+15550000010".to_owned(),
-        Some(tw_url.clone()),
-    )));
+    let no_store_state = NotificationRouterState {
+        auth_resolver: Some(Arc::clone(&auth_dyn)),
+        twilio_client: Some(Arc::new(TwilioClient::new(
+            "AC_FB".to_owned(),
+            "tok_fb".to_owned(),
+            "+15550000010".to_owned(),
+            Some(tw_url.clone()),
+        ))),
+        ..NotificationRouterState::default()
+    };
     let no_store_app = router(no_store_state);
     assert_eq!(
         post_json_with_headers(
@@ -1648,13 +1672,15 @@ async fn phone_numbers_validation_fallbacks_rollback_and_legacy_release() -> Tes
         }
     }
 
-    let mut rb_state = NotificationRouterState::default();
-    rb_state.auth_resolver = Some(Arc::clone(&auth_dyn));
-    rb_state.twilio_public_base_url = PUBLIC_BASE.to_owned();
-    rb_state.twilio_api_base_url_override = Some(tw_url);
-    rb_state.data_store = Some(Arc::new(FailAttachStore {
-        inner: PgNotificationDataStore::new(pool.clone(), Arc::clone(&svc)),
-    }));
+    let rb_state = NotificationRouterState {
+        auth_resolver: Some(Arc::clone(&auth_dyn)),
+        twilio_public_base_url: PUBLIC_BASE.to_owned(),
+        twilio_api_base_url_override: Some(tw_url),
+        data_store: Some(Arc::new(FailAttachStore {
+            inner: PgNotificationDataStore::new(pool.clone(), Arc::clone(&svc)),
+        })),
+        ..NotificationRouterState::default()
+    };
     let rb_app = router(rb_state);
     let r_rb = post_json_with_headers(
         &rb_app,
@@ -1888,12 +1914,14 @@ async fn subscriber_preview_and_pg_previews_and_events_full_sweep() -> TestResul
     let pg_store = Arc::new(PgNotificationDataStore::new(pool.clone(), Arc::clone(&svc)));
     // Exercise PgNotificationDataStore Debug + pool()/service() accessors!
     assert!(format!("{pg_store:?}").contains("PgNotificationDataStore"));
-    assert_eq!(pg_store.pool().is_closed(), false);
+    assert!(!pg_store.pool().is_closed());
     let _ = pg_store.service();
 
-    let mut state = NotificationRouterState::default();
-    state.auth_resolver = Some(Arc::clone(&auth_dyn));
-    state.data_store = Some(Arc::clone(&pg_store) as Arc<dyn NotificationDataStore>);
+    let state = NotificationRouterState {
+        auth_resolver: Some(Arc::clone(&auth_dyn)),
+        data_store: Some(Arc::clone(&pg_store) as Arc<dyn NotificationDataStore>),
+        ..NotificationRouterState::default()
+    };
     let app_no_mail = router(state);
 
     // 1. Validation errors on preview
@@ -2075,8 +2103,10 @@ async fn subscriber_preview_and_pg_previews_and_events_full_sweep() -> TestResul
     // Send-test when mail settings are incomplete (exception_code -> 400) AND when transport fails (unexplained -> 500)
     let email_store: Arc<dyn ou_notifications::email_store::EmailStore> =
         Arc::new(PgEmailStore::new(Arc::clone(&svc)));
-    let mut bad_settings = ServerEmailSettings::default();
-    bad_settings.email_server_type = Some("CustomSMTP".to_owned());
+    let bad_settings = ServerEmailSettings {
+        email_server_type: Some("CustomSMTP".to_owned()),
+        ..ServerEmailSettings::default()
+    };
     let bad_env = ServerEmailEnvironmentReading {
         is_set: true,
         server_type: Some(EmailServerType::CustomSmtp),
@@ -2084,16 +2114,18 @@ async fn subscriber_preview_and_pg_previews_and_events_full_sweep() -> TestResul
         problems: Vec::new(),
         ignored: Vec::new(),
     };
-    let mut bad_mail_state = NotificationRouterState::default();
-    bad_mail_state.auth_resolver = Some(Arc::clone(&auth_dyn));
-    bad_mail_state.data_store = Some(Arc::clone(&pg_store) as Arc<dyn NotificationDataStore>);
-    bad_mail_state.mail_service = Some(Arc::new(MailService::new(
-        Arc::clone(&email_store),
-        Arc::new(FailingMailTransports),
-        bad_env,
-        EmailRenderSettings::default(),
-        PUBLIC_BASE.to_owned(),
-    )));
+    let bad_mail_state = NotificationRouterState {
+        auth_resolver: Some(Arc::clone(&auth_dyn)),
+        data_store: Some(Arc::clone(&pg_store) as Arc<dyn NotificationDataStore>),
+        mail_service: Some(Arc::new(MailService::new(
+            Arc::clone(&email_store),
+            Arc::new(FailingMailTransports),
+            bad_env,
+            EmailRenderSettings::default(),
+            PUBLIC_BASE.to_owned(),
+        ))),
+        ..NotificationRouterState::default()
+    };
     let bad_mail_app = router(bad_mail_state);
     let r_bad_mail = post_json_with_headers(
         &bad_mail_app,
@@ -2104,11 +2136,13 @@ async fn subscriber_preview_and_pg_previews_and_events_full_sweep() -> TestResul
     .await?;
     assert_eq!(r_bad_mail.status, StatusCode::BAD_REQUEST);
 
-    let mut server_settings = ServerEmailSettings::default();
-    server_settings.email_server_type = Some("Sendgrid".to_owned());
-    server_settings.sendgrid_api_key = Some("SG.test-key".to_owned());
-    server_settings.sendgrid_from_email = Some("noreply@example.test".to_owned());
-    server_settings.sendgrid_from_name = Some("OneUptime".to_owned());
+    let server_settings = ServerEmailSettings {
+        email_server_type: Some("Sendgrid".to_owned()),
+        sendgrid_api_key: Some("SG.test-key".to_owned()),
+        sendgrid_from_email: Some("noreply@example.test".to_owned()),
+        sendgrid_from_name: Some("OneUptime".to_owned()),
+        ..ServerEmailSettings::default()
+    };
     let env_reading = ServerEmailEnvironmentReading {
         is_set: true,
         server_type: Some(EmailServerType::Sendgrid),
@@ -2123,10 +2157,12 @@ async fn subscriber_preview_and_pg_previews_and_events_full_sweep() -> TestResul
         EmailRenderSettings::default(),
         PUBLIC_BASE.to_owned(),
     ));
-    let mut fail_mail_state = NotificationRouterState::default();
-    fail_mail_state.auth_resolver = Some(Arc::clone(&auth_dyn));
-    fail_mail_state.data_store = Some(Arc::clone(&pg_store) as Arc<dyn NotificationDataStore>);
-    fail_mail_state.mail_service = Some(fail_mail_service);
+    let fail_mail_state = NotificationRouterState {
+        auth_resolver: Some(Arc::clone(&auth_dyn)),
+        data_store: Some(Arc::clone(&pg_store) as Arc<dyn NotificationDataStore>),
+        mail_service: Some(fail_mail_service),
+        ..NotificationRouterState::default()
+    };
     let fail_mail_app = router(fail_mail_state);
     let r_send_fail = post_json_with_headers(
         &fail_mail_app,
@@ -2444,25 +2480,29 @@ async fn sms_call_telegram_and_email_handlers_live_pg_sweep() -> TestResult {
     let auth_dyn: Arc<dyn ou_base_api::AuthResolver> = resolver;
     let sessions = Arc::new(AuthResolverSessions::new(Arc::clone(&auth_dyn)));
 
-    let mut state = NotificationRouterState::default();
-    state.auth_resolver = Some(Arc::clone(&auth_dyn));
-    state.request_sessions =
-        Some(Arc::clone(&sessions) as Arc<dyn ou_notifications::router::RequestSessions>);
-    state.twilio_public_base_url = PUBLIC_BASE.to_owned();
-    state.twilio_api_base_url_override = Some(tw_url);
-    state.telegram_client = Some(Arc::new(TelegramClient::new(tg_url.clone())));
-    state.alternative_dispatcher =
-        Arc::new(AlternativeTelephonyDispatcher::new().with_ssrf_policy(localhost_ssrf_policy()));
-    state.data_store = Some(Arc::new(PgNotificationDataStore::new(
-        pool.clone(),
-        Arc::clone(&svc),
-    )));
-    state.project_sends = Some(Arc::new(ProjectSendChecks::new(
-        pool.clone(),
-        Arc::new(PgEmailStore::new(Arc::clone(&svc))),
-        false,
-        Default::default(),
-    )));
+    let state = NotificationRouterState {
+        auth_resolver: Some(Arc::clone(&auth_dyn)),
+        request_sessions: Some(
+            Arc::clone(&sessions) as Arc<dyn ou_notifications::router::RequestSessions>
+        ),
+        twilio_public_base_url: PUBLIC_BASE.to_owned(),
+        twilio_api_base_url_override: Some(tw_url),
+        telegram_client: Some(Arc::new(TelegramClient::new(tg_url.clone()))),
+        alternative_dispatcher: Arc::new(
+            AlternativeTelephonyDispatcher::new().with_ssrf_policy(localhost_ssrf_policy()),
+        ),
+        data_store: Some(Arc::new(PgNotificationDataStore::new(
+            pool.clone(),
+            Arc::clone(&svc),
+        ))),
+        project_sends: Some(Arc::new(ProjectSendChecks::new(
+            pool.clone(),
+            Arc::new(PgEmailStore::new(Arc::clone(&svc))),
+            false,
+            Default::default(),
+        ))),
+        ..NotificationRouterState::default()
+    };
     let app = router(state);
 
     // --- SMS & Call handlers ---
@@ -2757,16 +2797,19 @@ async fn sms_call_telegram_and_email_handlers_live_pg_sweep() -> TestResult {
         .bind(gc_uuid)
         .execute(&pool)
         .await?;
-    let mut tg_fb_state = NotificationRouterState::default();
-    tg_fb_state.auth_resolver = Some(Arc::clone(&auth_dyn));
-    tg_fb_state.request_sessions =
-        Some(Arc::clone(&sessions) as Arc<dyn ou_notifications::router::RequestSessions>);
-    tg_fb_state.telegram_bot_token = Some("999999:FALLBACK_TOK".to_owned());
-    tg_fb_state.telegram_client = Some(Arc::new(TelegramClient::new(tg_url)));
-    tg_fb_state.data_store = Some(Arc::new(PgNotificationDataStore::new(
-        pool.clone(),
-        Arc::clone(&svc),
-    )));
+    let tg_fb_state = NotificationRouterState {
+        auth_resolver: Some(Arc::clone(&auth_dyn)),
+        request_sessions: Some(
+            Arc::clone(&sessions) as Arc<dyn ou_notifications::router::RequestSessions>
+        ),
+        telegram_bot_token: Some("999999:FALLBACK_TOK".to_owned()),
+        telegram_client: Some(Arc::new(TelegramClient::new(tg_url))),
+        data_store: Some(Arc::new(PgNotificationDataStore::new(
+            pool.clone(),
+            Arc::clone(&svc),
+        ))),
+        ..NotificationRouterState::default()
+    };
     let tg_fb_app = router(tg_fb_state);
     assert_eq!(
         post_json_with_headers(&tg_fb_app, "/telegram/verify-bot", &ma_refs, &json!({}))

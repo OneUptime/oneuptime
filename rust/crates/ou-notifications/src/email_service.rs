@@ -1623,11 +1623,13 @@ mod email_service_unit_tests {
         let not_set_up = send_server_test_email(&svc_empty, "u@example.test").await;
         assert_eq!(not_set_up["result"], "not-set-up");
 
-        let mut settings = ServerEmailSettings::default();
-        settings.email_server_type = Some("Sendgrid".to_owned());
-        settings.sendgrid_api_key = Some("SG.test".to_owned());
-        settings.sendgrid_from_email = Some("noreply@example.test".to_owned());
-        settings.sendgrid_from_name = Some("OneUptime".to_owned());
+        let settings = ServerEmailSettings {
+            email_server_type: Some("Sendgrid".to_owned()),
+            sendgrid_api_key: Some("SG.test".to_owned()),
+            sendgrid_from_email: Some("noreply@example.test".to_owned()),
+            sendgrid_from_name: Some("OneUptime".to_owned()),
+            ..ServerEmailSettings::default()
+        };
         let env = ServerEmailEnvironmentReading {
             is_set: true,
             server_type: Some(EmailServerType::Sendgrid),

@@ -1136,7 +1136,7 @@ mod tests {
                                 2 => (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" }))),
                                 3 => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "boom" }))),
                                 _ => {
-                                    if q.get("continuationToken").is_none() {
+                                    if !q.contains_key("continuationToken") {
                                         (
                                             StatusCode::OK,
                                             Json(json!({

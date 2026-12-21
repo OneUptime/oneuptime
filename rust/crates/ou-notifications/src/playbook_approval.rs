@@ -1611,5 +1611,109 @@ mod tests {
         assert_eq!(action_of(SUBMIT_APPROVE_SOME), "approve this playbook step");
         assert!(is_approval_action(VIEW_APPROVE_SOME));
         assert!(!is_approval_action("AcknowledgeIncident"));
+
+        // Cover every ApprovalAnswer::text variant, format_english_list, stored_list, and read_run_approval standings!
+        assert!(ApprovalAnswer::Approved.text().contains("approved"));
+        assert!(ApprovalAnswer::Rejected.text().contains("rejected"));
+        assert!(ApprovalAnswer::AlreadyApproved {
+            person: "Bob".to_owned(),
+            time: "11:00 UTC".to_owned()
+        }
+        .text()
+        .contains("Already approved by Bob"));
+        assert!(ApprovalAnswer::NoLongerWaiting
+            .text()
+            .contains("no longer waits"));
+        assert!(ApprovalAnswer::StartedTheRun
+            .text()
+            .contains("started this run"));
+        assert!(ApprovalAnswer::Changed.text().contains("changed after"));
+        assert!(ApprovalAnswer::CouldNotCheck
+            .text()
+            .contains("could not check"));
+        assert!(ApprovalAnswer::KeepAtLeastOne
+            .text()
+            .contains("Keep at least one"));
+
+        assert_eq!(format_english_list(&[]), "");
+        assert_eq!(format_english_list(&["A".to_owned()]), "A");
+        assert_eq!(
+            format_english_list(&["A".to_owned(), "B".to_owned()]),
+            "A and B"
+        );
+        assert_eq!(
+            format_english_list(&["A".to_owned(), "B".to_owned(), "C".to_owned()]),
+            "A, B, and C"
+        );
+        assert_eq!(format_english_count(1234567), "1,234,567");
+        assert!(stored_list(&json!("[{\"id\":\"s1\"}]")).is_some());
+        assert!(stored_list(&json!("not-array")).is_none());
+        assert_eq!(stored_list(&Value::Null), Some(Vec::new()));
+        assert_eq!(stored_list(&json!(42)), None);
+
+        let steps_str = json!("[{\"id\":\"s1\",\"action\":\"Block Address\"}]");
+        let case_id = Uuid::new_v4();
+        fn make_run<'a>(
+            case_id: Uuid,
+            steps: &'a Value,
+            status: &'a str,
+            step_results: &'a Value,
+        ) -> StoredRun<'a> {
+            StoredRun {
+                project_id: Uuid::new_v4(),
+                run_id: Uuid::new_v4(),
+                security_case_id: Some(case_id),
+                security_playbook_id: None,
+                automatic_response_policy_id: None,
+                trigger: "Manual",
+                status,
+                steps,
+                step_results,
+                started_by: None,
+                playbook_name: "PB",
+            }
+        }
+        let res_rej =
+            json!([{"stepId":"s1","status":"Rejected","approval":{"decision":"Rejected"}}]);
+        let r_rej = read_run_approval(&make_run(case_id, &steps_str, "Rejected", &res_rej), 0);
+        assert!(matches!(
+            r_rej.map(|a| a.standing),
+            Some(Standing::Rejected { .. })
+        ));
+        let res_fail = json!([{"stepId":"s1","status":"Failed","error":"boom","approval":{"decision":"Approved"}}]);
+        assert!(matches!(
+            read_run_approval(&make_run(case_id, &steps_str, "Failed", &res_fail), 0)
+                .map(|a| a.standing),
+            Some(Standing::Approved {
+                progress: Progress::Failed { .. },
+                ..
+            })
+        ));
+        let res_pending =
+            json!([{"stepId":"s1","status":"Running","approval":{"decision":"Approved"}}]);
+        assert!(matches!(
+            read_run_approval(&make_run(case_id, &steps_str, "Cancelled", &res_pending), 0)
+                .map(|a| a.standing),
+            Some(Standing::Approved {
+                progress: Progress::CancelledBeforeRun,
+                ..
+            })
+        ));
+        assert!(matches!(
+            read_run_approval(&make_run(case_id, &steps_str, "Completed", &res_pending), 0)
+                .map(|a| a.standing),
+            Some(Standing::Approved {
+                progress: Progress::StoppedBeforeRun,
+                ..
+            })
+        ));
+        assert!(matches!(
+            read_run_approval(&make_run(case_id, &steps_str, "Running", &res_pending), 0)
+                .map(|a| a.standing),
+            Some(Standing::Approved {
+                progress: Progress::Running,
+                ..
+            })
+        ));
     }
 }

@@ -580,13 +580,15 @@ mod auth_unit_tests {
         assert!(has_auth_resolver(&state));
 
         // Cover `require_master_admin` with `auth_resolver` present and no access token header.
-        let mut ma_state = NotificationRouterState::default();
-        ma_state.auth_resolver = Some(resolver);
-        ma_state.request_sessions = Some(Arc::new(StaticSessions(|_| {
-            Ok(RequestSession::User {
-                is_master_admin: true,
-            })
-        })));
+        let ma_state = NotificationRouterState {
+            auth_resolver: Some(resolver),
+            request_sessions: Some(Arc::new(StaticSessions(|_| {
+                Ok(RequestSession::User {
+                    is_master_admin: true,
+                })
+            }))),
+            ..NotificationRouterState::default()
+        };
         let ma = require_master_admin(&ma_state, &HeaderMap::new(), "req-ma")
             .await
             .map_err(|_| "expected master admin")?;
@@ -601,12 +603,8 @@ mod auth_unit_tests {
             permission_refusal: PROJECT_PERMISSION_REFUSAL_MESSAGE,
         };
         let not_auth_status = StatusCode::from_u16(ExceptionCode::NotAuthorizedException as u16)?;
-        let session_cases: Vec<(
-            fn(&HeaderMap) -> Result<RequestSession, (ExceptionCode, String)>,
-            StatusCode,
-            &str,
-            &str,
-        )> = vec![
+        type SessionHandler = fn(&HeaderMap) -> Result<RequestSession, (ExceptionCode, String)>;
+        let session_cases: Vec<(SessionHandler, StatusCode, &str, &str)> = vec![
             (
                 |_| {
                     Err((
@@ -649,8 +647,10 @@ mod auth_unit_tests {
         ];
 
         for (handler, expected_status, field, expected_msg) in session_cases {
-            let mut s = NotificationRouterState::default();
-            s.request_sessions = Some(Arc::new(StaticSessions(handler)));
+            let s = NotificationRouterState {
+                request_sessions: Some(Arc::new(StaticSessions(handler))),
+                ..NotificationRouterState::default()
+            };
             let Err(resp) = require_authenticated_project_member(
                 &s,
                 &HeaderMap::new(),
@@ -706,8 +706,10 @@ mod auth_unit_tests {
             },
             false,
         );
-        let mut resolved_state = NotificationRouterState::default();
-        resolved_state.auth_resolver = Some(mem);
+        let resolved_state = NotificationRouterState {
+            auth_resolver: Some(mem),
+            ..NotificationRouterState::default()
+        };
 
         // 1. Invalid token -> AuthRefusal mapped via auth_refusal_response
         let mut bad_headers = HeaderMap::new();

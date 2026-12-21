@@ -944,10 +944,12 @@ mod tests {
         let complex = r#"<div title="a > b" data='c > d' class=foo>Hello</div><!-- unclosed <a href="x>y">tail "#;
         let stripped = strip_html_markup(complex);
         assert!(stripped.contains("Hello"), "{stripped}");
-        let unclosed_with_gt =
-            r#"keep <span title="unclosed > <b attr='v'>ok</b> <x y="a" z='b' w=1>"#;
+        let unclosed_with_gt = r#"keep <span title="unclosed <b attr='v' z = 'ok'>ok</b> >"#;
         let s2 = strip_html_markup(unclosed_with_gt);
         assert!(s2.contains("keep"), "{s2}");
+        let unclosed_sq_with_gt = r#"hi <a x='unclosed <b y="dq"  z=1>end</b>"#;
+        let s3 = strip_html_markup(unclosed_sq_with_gt);
+        assert!(s3.contains("hi"), "{s3}");
 
         // build_teams_history caps at MAX_HISTORY_TURNS + strips <at> with malformed/unclosed tags
         let mut many = Vec::new();
