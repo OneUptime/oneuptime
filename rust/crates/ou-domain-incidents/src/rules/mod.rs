@@ -29,6 +29,7 @@ pub use owner_runbook::*;
 pub use sla_reminders::*;
 
 use crate::grouping::EpisodeGroupingKey;
+use crate::record_locks::{RecordLockGuard, RecordLocks};
 use crate::sla::{IncidentSlaEngine, IncidentSlaRecord, IncidentSlaRuleRecord, IncidentSlaStatus};
 use crate::state::{
     is_acknowledged_among, is_resolved_among, DomainError, StateDefinition,
@@ -40,8 +41,10 @@ use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 /// Legacy never-match regex sentinel written by Node's `RuleCriteria.ts`.
@@ -155,6 +158,133 @@ pub fn advisory_lock_key(namespace: &str, key: &str) -> i64 {
     let mut bytes = [0u8; 8];
     bytes.copy_from_slice(&digest[..8]);
     i64::from_be_bytes(bytes)
+}
+
+/// Level-0 advisory lock key serializing concurrent grouping evaluations for a single record
+/// (protects `limitIncidentsToOneEpisode` / `limitAlertsToOneEpisode`).
+pub(crate) fn record_grouping_lock_key(rec_table: &str, record_id: Uuid) -> i64 {
+    advisory_lock_key(
+        "EpisodeRecordGrouping",
+        &format!("{rec_table}:{}", record_id.to_string().to_ascii_lowercase()),
+    )
+}
+
+/// Level-1 advisory lock key shared between episode grouping (`pg_grouping.rs`) and episode
+/// auto-resolution / inactivity resolution (`domain_jobs.rs`) for `(project, rule, groupingKey)`.
+pub(crate) fn episode_grouping_lock_key(
+    project_id: Uuid,
+    rule_id: Uuid,
+    grouping_key: &str,
+) -> i64 {
+    advisory_lock_key(
+        "EpisodeGrouping",
+        &format!(
+            "{}:{}:{grouping_key}",
+            project_id.to_string().to_ascii_lowercase(),
+            rule_id.to_string().to_ascii_lowercase()
+        ),
+    )
+}
+
+/// Level-2 advisory lock key shared between episode grouping (`pg_grouping.rs`) and episode
+/// auto-resolution / inactivity resolution (`domain_jobs.rs`) for a concrete episode row.
+pub(crate) fn episode_record_lock_key(ep_table: &str, ep_id: Uuid) -> i64 {
+    advisory_lock_key(ep_table, &ep_id.to_string().to_ascii_lowercase())
+}
+
+static ADVISORY_RECORD_LOCKS: LazyLock<RecordLocks<i64>> = LazyLock::new(RecordLocks::new);
+
+/// On small pools (`3..8` max connections), bounds outer advisory-lock transactions to one at
+/// a time in-process so inner `PgService` queries and `TimelineStateLock` hooks never starve.
+static SMALL_POOL_OUTER_ADVISORY_GATE: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(1)));
+
+/// Cross-replica PostgreSQL advisory lock guard combining in-process serialization (preventing
+/// concurrent bursts on the same key from consuming multiple pool connections) with a held
+/// `pg_advisory_xact_lock` transaction (automatically rolled back on drop or `.release().await`).
+///
+/// Callers must pass keys in strict hierarchical order to prevent deadlocks across modules:
+/// - Episode grouping & auto-resolve: Level 0 (`record_grouping_lock_key`) -> Level 1
+///   (`episode_grouping_lock_key`) -> Level 2 (`episode_record_lock_key`).
+/// - Alert-to-incident rules: Level 1 (`AlertIncidentRuleGrouping`) -> Level 2 (`AlertIncidentRuleAlert`).
+#[derive(Debug)]
+pub(crate) struct AdvisoryLockGuard {
+    pg_tx: Option<Transaction<'static, Postgres>>,
+    _pool_gate: Option<OwnedSemaphorePermit>,
+    _local: Vec<RecordLockGuard<'static, i64>>,
+    keys: Vec<i64>,
+}
+
+impl AdvisoryLockGuard {
+    /// Acquires in-process and cross-replica PostgreSQL advisory locks for `keys` in order.
+    pub(crate) async fn acquire(pool: &PgPool, keys: &[i64]) -> Result<Self, sqlx::Error> {
+        let mut ordered = Vec::with_capacity(keys.len());
+        for &key in keys {
+            if !ordered.contains(&key) {
+                ordered.push(key);
+            }
+        }
+        let mut local = Vec::with_capacity(ordered.len());
+        for &key in &ordered {
+            local.push(ADVISORY_RECORD_LOCKS.lock(key).await);
+        }
+
+        let max_conns = pool.options().get_max_connections();
+        let (pool_gate, pg_tx) = if max_conns >= 3 {
+            let gate = if max_conns < 8 {
+                Some(
+                    Arc::clone(&SMALL_POOL_OUTER_ADVISORY_GATE)
+                        .acquire_owned()
+                        .await
+                        .map_err(|err| sqlx::Error::Protocol(err.to_string()))?,
+                )
+            } else {
+                None
+            };
+            let mut tx = pool.begin().await?;
+            for &key in &ordered {
+                sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                    .bind(key)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            (gate, Some(tx))
+        } else {
+            (None, None)
+        };
+
+        Ok(Self {
+            pg_tx,
+            _pool_gate: pool_gate,
+            _local: local,
+            keys: ordered,
+        })
+    }
+
+    /// Acquires an additional higher-level advisory lock on this already-held guard.
+    pub(crate) async fn acquire_more(&mut self, key: i64) -> Result<(), sqlx::Error> {
+        if self.keys.contains(&key) {
+            return Ok(());
+        }
+        self._local.push(ADVISORY_RECORD_LOCKS.lock(key).await);
+        if let Some(tx) = self.pg_tx.as_mut() {
+            sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                .bind(key)
+                .execute(&mut **tx)
+                .await?;
+        }
+        self.keys.push(key);
+        Ok(())
+    }
+
+    /// Explicitly rolls back the advisory lock transaction before dropping local guards.
+    pub(crate) async fn release(mut self) {
+        if let Some(tx) = self.pg_tx.take() {
+            if let Err(err) = tx.rollback().await {
+                tracing::warn!(error = %err, "Failed rolling back advisory lock transaction");
+            }
+        }
+    }
 }
 
 pub(super) fn pg_failed(context: &str, err: sqlx::Error) -> DomainError {

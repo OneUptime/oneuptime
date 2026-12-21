@@ -410,13 +410,13 @@ impl EscalationEngine {
         Ok((updated, outcome))
     }
 
-    /// Wakes a `Waiting` execution whose `wait_until <= now` and advances it.
+    /// Wakes a `Waiting` execution whose `wait_until <= now` and advances it atomically.
     pub async fn wake_waiting_execution(
         &self,
         execution_log_id: &str,
     ) -> Result<AdvanceOutcome, DomainError> {
         let now = self.clock.now();
-        let mut log = self
+        let log = self
             .oncall_store
             .get_execution_log(execution_log_id)
             .await?
@@ -427,10 +427,18 @@ impl EscalationEngine {
             return Ok(unclaimed(log));
         }
         let wait_until = log.wait_until;
-        log.status = OnCallDutyPolicyStatus::Executing;
-        log.wait_until = None;
-        log.status_message = "Resumed from off-hours hold.".to_string();
-        self.oncall_store.upsert_execution_log(log).await?;
+        let claimed = self
+            .oncall_store
+            .claim_waiting_execution(execution_log_id, now, "Resumed from off-hours hold.")
+            .await?;
+        if !claimed {
+            let latest = self
+                .oncall_store
+                .get_execution_log(execution_log_id)
+                .await?
+                .unwrap_or(log);
+            return Ok(unclaimed(latest));
+        }
         let page_start = timing::current_page_start().unwrap_or_else(|| PageStartMoment {
             started_at: timing::get_due_moment(wait_until, now),
             start: PageStartKind::PageStarted,

@@ -299,6 +299,14 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
     /// Ensures a run handed over to its escalation has its `"started"` entry in its record's
     /// feed before Level 1 pages (`recoverStartedFeedEntryForEscalation`, `#13627`).
     async fn recover_started_feed_entry_for_escalation(&self, _run_id: &str) {}
+    /// Atomic CAS claim transitioning a due `Waiting` execution log to `Executing` and clearing
+    /// `wait_until` (`pagingStartsAt`). Returns `true` iff this caller claimed the transition.
+    async fn claim_waiting_execution(
+        &self,
+        execution_log_id: &str,
+        now: DateTime<Utc>,
+        status_message: &str,
+    ) -> Result<bool, DomainError>;
     /// Atomic CAS claim for advancing an execution log (`claimEscalationAdvance`).
     async fn claim_escalation_advance(
         &self,
@@ -1192,6 +1200,28 @@ impl OnCallStore for InMemoryOnCallStore {
         }
         guard.insert(log.id.clone(), log);
         Ok(())
+    }
+
+    async fn claim_waiting_execution(
+        &self,
+        execution_log_id: &str,
+        now: DateTime<Utc>,
+        status_message: &str,
+    ) -> Result<bool, DomainError> {
+        let mut logs = self.execution_logs.write();
+        let Some(log) = logs.get_mut(&execution_log_id.to_lowercase()) else {
+            return Ok(false);
+        };
+        if log.status != crate::escalation::OnCallDutyPolicyStatus::Waiting
+            || log.acknowledged_at.is_some()
+            || log.wait_until.is_some_and(|until| now < until)
+        {
+            return Ok(false);
+        }
+        log.status = crate::escalation::OnCallDutyPolicyStatus::Executing;
+        log.wait_until = None;
+        log.status_message = status_message.to_string();
+        Ok(true)
     }
 
     async fn claim_escalation_advance(

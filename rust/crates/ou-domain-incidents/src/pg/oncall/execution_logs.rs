@@ -234,6 +234,46 @@ impl PgOnCallStore {
         }
     }
 
+    /// Atomically transitions a due `Waiting` execution log to `Executing`, returning `true` iff
+    /// this caller won the compare-and-set.
+    pub(super) async fn claim_waiting_execution_impl(
+        &self,
+        execution_log_id: &str,
+        now: DateTime<Utc>,
+        status_message: &str,
+    ) -> Result<bool, DomainError> {
+        let Some(id) = uuid_of(execution_log_id) else {
+            return Ok(false);
+        };
+        let done = sqlx::query(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog"
+                  SET "status" = 'Executing',
+                      "pagingStartsAt" = NULL,
+                      "statusMessage" = $2,
+                      "updatedAt" = now(),
+                      "version" = "version" + 1
+                WHERE "_id" = $1
+                  AND "status" = 'Waiting'
+                  AND "acknowledgedAt" IS NULL
+                  AND "deletedAt" IS NULL
+                  AND ("pagingStartsAt" IS NULL OR "pagingStartsAt" <= $3)"#,
+        )
+        .bind(id)
+        .bind(fit(status_message, 500))
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        if done.rows_affected() > 0 {
+            if let Some(feed) = &self.paging_feed {
+                feed.run_status_written(id, Some("Waiting"), Some("Executing"))
+                    .await;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// `claimEscalationAdvance`: one statement takes the run's next step, so of two workers
     /// only one advances it.
     pub(super) async fn claim_escalation_advance_impl(

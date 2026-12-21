@@ -180,6 +180,7 @@ pub struct TtsEngine {
     piper_binary: String,
     piper_voices_dir: String,
     espeak_binary: String,
+    command_timeout: Duration,
 }
 
 impl Default for TtsEngine {
@@ -200,6 +201,7 @@ impl TtsEngine {
             piper_binary: or(config.piper_binary, "piper"),
             piper_voices_dir: or(config.piper_voices_dir, "/voices"),
             espeak_binary: or(config.espeak_binary, "espeak-ng"),
+            command_timeout: Duration::from_secs(15),
         }
     }
 
@@ -397,11 +399,17 @@ impl TtsEngine {
             .kill_on_drop(true)
             .spawn()?;
 
+        const PIPER_STDERR_MAX_BYTES: u64 = 64 * 1024;
+        let timeout = self.command_timeout;
+
         let mut stderr_pipe = child.stderr.take();
         let stderr_reader = tokio::spawn(async move {
             let mut stderr = Vec::new();
-            if let Some(pipe) = stderr_pipe.as_mut() {
-                let _ = pipe.read_to_end(&mut stderr).await;
+            if let Some(pipe) = stderr_pipe.take() {
+                let _ = pipe
+                    .take(PIPER_STDERR_MAX_BYTES)
+                    .read_to_end(&mut stderr)
+                    .await;
             }
             String::from_utf8_lossy(&stderr).into_owned()
         });
@@ -412,7 +420,18 @@ impl TtsEngine {
             drop(stdin);
         }
 
-        let status = child.wait().await?;
+        let status = match tokio::time::timeout(timeout, child.wait()).await {
+            Ok(status) => status?,
+            Err(_) => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                stderr_reader.abort();
+                return Err(GatewayError::Message(format!(
+                    "Piper timed out after {}ms.",
+                    timeout.as_millis()
+                )));
+            }
+        };
         let stderr = stderr_reader.await.unwrap_or_default();
         if !status.success() || !tmp_file.exists() {
             let code = status
@@ -497,6 +516,8 @@ impl TtsEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn languages_espeak_is_asked_for_are_safe() {
@@ -518,5 +539,50 @@ mod tests {
             TtsPreference::Only(TtsBackendKind::EspeakNg)
         );
         assert_eq!(TtsPreference::parse_lenient("google"), TtsPreference::Auto);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn piper_times_out_and_caps_stderr_read() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let hang_script = dir.path().join("hang-piper.sh");
+        std::fs::write(&hang_script, "#!/bin/sh\nexec sleep 30\n")?;
+        std::fs::set_permissions(&hang_script, std::fs::Permissions::from_mode(0o755))?;
+
+        let mut engine = TtsEngine::new(TtsEngineConfig {
+            engine_preference: TtsPreference::Only(TtsBackendKind::Piper),
+            piper_binary: Some(hang_script.to_string_lossy().into_owned()),
+            piper_voices_dir: Some(dir.path().to_string_lossy().into_owned()),
+            espeak_binary: None,
+        });
+        engine.command_timeout = Duration::from_millis(150);
+
+        let wav = dir.path().join("out.wav");
+        let err = engine.piper_to("model.onnx", &wav, "hello").await;
+        assert!(
+            matches!(err, Err(GatewayError::Message(ref m)) if m.contains("Piper timed out after 150ms.")),
+            "expected Piper timeout error, got {err:?}"
+        );
+
+        let noisy_script = dir.path().join("noisy-piper.sh");
+        std::fs::write(
+            &noisy_script,
+            "#!/bin/sh\nhead -c 131072 /dev/zero | tr '\\0' 'E' >&2\nexit 1\n",
+        )?;
+        std::fs::set_permissions(&noisy_script, std::fs::Permissions::from_mode(0o755))?;
+        engine.piper_binary = noisy_script.to_string_lossy().into_owned();
+        engine.command_timeout = Duration::from_secs(5);
+        let noisy_err = engine.piper_to("model.onnx", &wav, "hello").await;
+        match noisy_err {
+            Err(GatewayError::Message(msg)) => {
+                assert!(
+                    msg.len() <= 64 * 1024 + 64,
+                    "stderr message should be capped at 64 KiB, got {} bytes",
+                    msg.len()
+                );
+            }
+            other => return Err(format!("expected Piper error, got {other:?}").into()),
+        }
+        Ok(())
     }
 }

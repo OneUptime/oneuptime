@@ -258,15 +258,37 @@ pub fn parse_sip_message(raw: &[u8]) -> Result<SipMessage, GatewayError> {
     )))
 }
 
+/// Maximum bytes buffered on a single SIP TCP/TLS connection before dropping the peer
+/// (protects against unbounded heap allocation from unterminated headers or huge Content-Length).
+pub(crate) const MAX_SIP_STREAM_BUFFER_BYTES: usize = 256 * 1024;
+
+/// Returns whether `value` contains SIP framing control characters (`\r`, `\n`, or `\0`).
+pub(crate) fn contains_sip_ctl(value: &str) -> bool {
+    value.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0'))
+}
+
+/// Strips SIP framing control characters (`\r`, `\n`, `\0`) from a header line component.
+fn strip_sip_ctl(value: &str) -> String {
+    if !contains_sip_ctl(value) {
+        return value.to_owned();
+    }
+    value
+        .chars()
+        .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+        .collect()
+}
+
 fn serialize(start_line: String, headers: &[(&str, &str)], body: Option<&str>) -> Vec<u8> {
     let body = body.unwrap_or_default().as_bytes();
-    let mut lines = vec![start_line];
+    let mut lines = vec![strip_sip_ctl(&start_line)];
     let mut has_content_length = false;
     for (name, value) in headers {
-        if name.to_lowercase() == "content-length" {
+        let clean_name = strip_sip_ctl(name);
+        let clean_value = strip_sip_ctl(value);
+        if clean_name.eq_ignore_ascii_case("content-length") {
             has_content_length = true;
         }
-        lines.push(format!("{name}: {value}"));
+        lines.push(format!("{clean_name}: {clean_value}"));
     }
     if !has_content_length {
         lines.push(format!("Content-Length: {}", body.len()));

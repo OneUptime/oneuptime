@@ -3953,6 +3953,16 @@ impl OnCallStore for RacedStore {
     async fn upsert_execution_log(&self, log: ExecutionLogRecord) -> Result<(), DomainError> {
         self.inner.upsert_execution_log(log).await
     }
+    async fn claim_waiting_execution(
+        &self,
+        execution_log_id: &str,
+        now: DateTime<Utc>,
+        status_message: &str,
+    ) -> Result<bool, DomainError> {
+        self.inner
+            .claim_waiting_execution(execution_log_id, now, status_message)
+            .await
+    }
     async fn claim_escalation_advance(
         &self,
         execution_log_id: &str,

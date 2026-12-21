@@ -3,7 +3,9 @@
 //! `ModelEventBatcher` (`MAX_EVENTS_PER_DELIVERY = 100`, `MAX_WAITING_EVENTS = 5000`).
 
 use crate::access::{AccessChange, AccessChangeEnvelope, ACCESS_CHANGES_CHANNEL};
-use crate::rooms::{room_scope, room_tenant_id, ModelEventType, PostmortemDocumentEvent};
+use crate::rooms::{
+    parse_room_id, room_scope, room_tenant_id, ModelEventType, ParsedRoom, PostmortemDocumentEvent,
+};
 use ou_cache::{CacheError, PubSubBackend};
 use ou_runtime::app_metrics::realtime::{count_events, EventOutcome};
 use parking_lot::Mutex;
@@ -115,6 +117,17 @@ pub enum ClusterMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         body: Option<String>,
     },
+    /// Immediate acknowledgment from the replica holding `sid` that it accepted an
+    /// [`EngineRequest`](Self::EngineRequest) and is processing or polling it.
+    #[serde(rename_all = "camelCase")]
+    EngineRelayAccepted {
+        /// The replica holding the session.
+        origin: String,
+        /// The replica that took the request ([`RealtimeBus::node_tag`]).
+        to: String,
+        /// The request accepted.
+        request_id: String,
+    },
     /// The answer to an [`EngineRequest`](Self::EngineRequest), for the replica that took it.
     #[serde(rename_all = "camelCase")]
     EngineReply {
@@ -127,6 +140,45 @@ pub enum ClusterMessage {
         /// The answer, as the replica holding the session gave it.
         answer: EngineAnswer,
     },
+    /// Announced by a replica when its cluster listener starts so siblings share their tag
+    /// and active HTTP long-polling session IDs.
+    #[serde(rename_all = "camelCase")]
+    PeerHello {
+        /// Originating replica ID.
+        origin: String,
+        /// Originating replica tag ([`RealtimeBus::node_tag`]).
+        node_tag: String,
+    },
+    /// Sent by live replicas in response to [`PeerHello`](Self::PeerHello).
+    #[serde(rename_all = "camelCase")]
+    PeerWelcome {
+        /// Responding replica ID.
+        origin: String,
+        /// Joining replica tag ([`RealtimeBus::node_tag`]).
+        to: String,
+        /// Responding replica tag ([`RealtimeBus::node_tag`]).
+        node_tag: String,
+        /// Currently open HTTP long-polling session IDs on the responding replica.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        polling_sids: Vec<String>,
+    },
+    /// Announced when a replica opens an HTTP long-polling session so sibling replicas know
+    /// `sid` is valid before relaying requests for it.
+    #[serde(rename_all = "camelCase")]
+    PollingSessionOpened {
+        /// Originating replica ID.
+        origin: String,
+        /// The opened polling session ID.
+        sid: String,
+    },
+    /// Announced when a replica closes or upgrades an HTTP long-polling session.
+    #[serde(rename_all = "camelCase")]
+    PollingSessionClosed {
+        /// Originating replica ID.
+        origin: String,
+        /// The closed or upgraded polling session ID.
+        sid: String,
+    },
 }
 
 impl ClusterMessage {
@@ -138,7 +190,12 @@ impl ClusterMessage {
             | Self::ProjectUsage { origin, .. }
             | Self::PostmortemEvent { origin, .. }
             | Self::EngineRequest { origin, .. }
-            | Self::EngineReply { origin, .. } => origin,
+            | Self::EngineRelayAccepted { origin, .. }
+            | Self::EngineReply { origin, .. }
+            | Self::PeerHello { origin, .. }
+            | Self::PeerWelcome { origin, .. }
+            | Self::PollingSessionOpened { origin, .. }
+            | Self::PollingSessionClosed { origin, .. } => origin,
         }
     }
 }
@@ -304,6 +361,38 @@ impl ActiveRoomRegistry {
             }
         }
         projects.into_iter().collect()
+    }
+
+    /// Returns all `(socket_id, room, tenant_id, incident_id)` memberships in collaborative
+    /// postmortem document rooms for `project_id` (or across all projects when `None`).
+    pub fn postmortem_rooms_in_project(
+        &self,
+        project_id: Option<&str>,
+    ) -> Vec<(String, String, String, String)> {
+        let target = project_id.map(|p| p.trim().to_ascii_lowercase());
+        let r2s = self.room_to_sockets.lock();
+        let mut matches = Vec::new();
+        for (room, sockets) in r2s.iter() {
+            let Some(ParsedRoom::PostmortemDocument {
+                tenant_id,
+                incident_id,
+            }) = parse_room_id(room)
+            else {
+                continue;
+            };
+            if target.as_deref().is_some_and(|t| t != tenant_id) {
+                continue;
+            }
+            for sid in sockets {
+                matches.push((
+                    sid.clone(),
+                    room.clone(),
+                    tenant_id.clone(),
+                    incident_id.clone(),
+                ));
+            }
+        }
+        matches
     }
 
     /// Returns the number of active rooms with at least one listener.

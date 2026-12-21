@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use ou_config::js::is_whitespace;
 
-use crate::callbacks::post_signed;
+use crate::callbacks::{post_signed, read_bounded_response_text, MAX_WEBHOOK_RESPONSE_BYTES};
 use crate::client::{
     random_branch, random_tag, BridgeStatus, SipBridgeLegInput, SipBridgeLegResult, SipClient,
 };
@@ -35,7 +35,7 @@ use crate::sdp::{
 };
 use crate::sip_message::{
     extract_sip_stream_messages, parse_sip_message, serialize_sip_request, serialize_sip_response,
-    SipMessage,
+    SipMessage, MAX_SIP_STREAM_BUFFER_BYTES,
 };
 use crate::srtp::{SipSrtpMode, SrtpContext};
 use crate::transport::{detect_local_ip, SipEndpointConfig};
@@ -378,6 +378,19 @@ struct InboundInner {
     udp_port: AtomicU16,
     tcp_port: AtomicU16,
     dialogs: Mutex<HashMap<String, Arc<ActiveInboundDialog>>>,
+    in_progress_invites: Mutex<HashSet<String>>,
+}
+
+/// Releases an in-progress INVITE reservation automatically on any exit path.
+struct InviteReservation<'a> {
+    inner: &'a InboundInner,
+    call_id: String,
+}
+
+impl Drop for InviteReservation<'_> {
+    fn drop(&mut self) {
+        lock(&self.inner.in_progress_invites).remove(&self.call_id);
+    }
 }
 
 /// The inbound SIP server (`SipInboundServer`).
@@ -434,6 +447,7 @@ impl SipInboundServer {
                 udp_port: AtomicU16::new(0),
                 tcp_port: AtomicU16::new(0),
                 dialogs: Mutex::new(HashMap::new()),
+                in_progress_invites: Mutex::new(HashSet::new()),
             }),
         }
     }
@@ -569,6 +583,10 @@ impl Drop for SipInboundServer {
 impl InboundInner {
     fn accept_tcp(self: &Arc<Self>, stream: tokio::net::TcpStream, peer: SocketAddr) {
         let peer_ip = peer_ip_of(&peer);
+        if !self.is_peer_allowed(&peer_ip) {
+            tracing::warn!("Dropping inbound SIP TCP connection from disallowed peer {peer_ip}");
+            return;
+        }
         let (mut read_half, write_half) = stream.into_split();
         let connection = Arc::new(TcpConnection {
             writer: tokio::sync::Mutex::new(write_half),
@@ -588,8 +606,17 @@ impl InboundInner {
                     Ok(0) | Err(_) => break,
                     Ok(len) => len,
                 };
+                if stream_buf.len().saturating_add(len) > MAX_SIP_STREAM_BUFFER_BYTES {
+                    tracing::warn!(
+                        "Closing inbound SIP TCP connection from {peer_ip} after exceeding {MAX_SIP_STREAM_BUFFER_BYTES} byte buffer cap"
+                    );
+                    break;
+                }
                 stream_buf.extend_from_slice(chunk.get(..len).unwrap_or_default());
                 let (messages, remainder) = extract_sip_stream_messages(&stream_buf);
+                if remainder.len() > MAX_SIP_STREAM_BUFFER_BYTES {
+                    break;
+                }
                 stream_buf = remainder;
                 let Some(inner) = weak.upgrade() else {
                     break;
@@ -711,10 +738,22 @@ impl InboundInner {
             }
         }
 
-        // A retransmitted INVITE of a call already answered.
-        if lock(&self.dialogs).contains_key(&call_id) {
-            return;
-        }
+        // Atomically reserve `call_id` before any `await` so a concurrent UDP INVITE
+        // retransmit cannot spawn a duplicate RTP session or webhook.
+        let _invite_reservation = {
+            let dialogs = lock(&self.dialogs);
+            if dialogs.contains_key(&call_id) {
+                return;
+            }
+            let mut in_progress = lock(&self.in_progress_invites);
+            if !in_progress.insert(call_id.clone()) {
+                return;
+            }
+            InviteReservation {
+                inner: self.as_ref(),
+                call_id: call_id.clone(),
+            }
+        };
 
         // 1. 100 Trying.
         sender
@@ -907,9 +946,9 @@ impl InboundInner {
         if !response.status().is_success() {
             return vec![InboundCallAction::Hangup];
         }
-        match response.text().await {
-            Ok(text) => parse_action_array(&text),
-            Err(_) => vec![InboundCallAction::Hangup],
+        match read_bounded_response_text(response, MAX_WEBHOOK_RESPONSE_BYTES).await {
+            Some(text) => parse_action_array(&text),
+            None => vec![InboundCallAction::Hangup],
         }
     }
 

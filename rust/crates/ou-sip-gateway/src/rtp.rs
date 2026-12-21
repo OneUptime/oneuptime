@@ -402,19 +402,26 @@ impl RtpSession {
         let min = port_min.unwrap_or(0.0);
         let max = port_max.unwrap_or(0.0);
         let mut bound = None;
-        if min > 0.0 && max >= min {
-            let span = ((max - min) / 2.0).floor().max(1.0);
-            let mut candidate = min + 2.0 * (rand::random::<f64>() * span).floor();
-            while candidate <= max {
-                if js::is_integer(candidate) && (0.0..=65_535.0).contains(&candidate) {
-                    // An integer in range.
-                    let port = candidate as u16;
+        if min.is_finite() && max.is_finite() && min >= 1.0 && max >= min && max <= 65_535.0 {
+            let min_u16 = min.ceil() as u16;
+            let max_u16 = max.floor() as u16;
+            // Align lower bound up to an even port (RTP uses even ports; RTCP uses port + 1).
+            let min_even = if min_u16 % 2 == 1 {
+                min_u16.saturating_add(1)
+            } else {
+                min_u16
+            };
+            if min_even <= max_u16 {
+                let count = usize::from((max_u16 - min_even) / 2) + 1;
+                let start = rand::random::<usize>() % count;
+                for offset in 0..count {
+                    let idx = (start + offset) % count;
+                    let port = min_even + (idx * 2) as u16;
                     if let Ok(socket) = UdpSocket::bind((bind_ip, port)).await {
                         bound = Some(socket);
                         break;
                     }
                 }
-                candidate += 2.0;
             }
         }
         let socket = match bound {
