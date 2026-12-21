@@ -2,6 +2,7 @@
 
 mod account_emails_pg;
 mod app_platforms_pg;
+mod audit_core_defaults_billing_pg;
 mod billing_change_plan_pg;
 mod cloud_budget_hooks_pg_ch;
 mod cloud_budget_routes_pg_ch;

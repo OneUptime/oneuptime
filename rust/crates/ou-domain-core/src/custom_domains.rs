@@ -1057,4 +1057,383 @@ mod tests {
         ];
         assert!(parse_dns_response(&malformed, 0x1234, DNS_TYPE_CNAME).is_err());
     }
+
+    #[test]
+    fn describe_dns_record_check_in_english_and_helpers_cover_all_outcomes() {
+        let make =
+            |record_type, outcome, found: Vec<&str>, addrs: Option<Vec<&str>>| DnsRecordCheck {
+                record_type,
+                name: "status.acme.io".to_string(),
+                expected_value: "target.oneuptime.com".to_string(),
+                found_values: found.into_iter().map(str::to_string).collect(),
+                outcome,
+                addresses: addrs.map(|v| v.into_iter().map(str::to_string).collect()),
+                reached_oneuptime: None,
+                http_status: None,
+                lookup_error: None,
+                checked_at: None,
+            };
+
+        assert!(describe_dns_record_check_in_english(&make(
+            DnsRecordType::CNAME,
+            DnsRecordCheckOutcome::Found,
+            vec![],
+            None,
+        ))
+        .contains("reaches OneUptime"));
+        assert!(describe_dns_record_check_in_english(&make(
+            DnsRecordType::CNAME,
+            DnsRecordCheckOutcome::Found,
+            vec!["target.oneuptime.com"],
+            None,
+        ))
+        .contains("points to target.oneuptime.com"));
+        assert!(describe_dns_record_check_in_english(&make(
+            DnsRecordType::TXT,
+            DnsRecordCheckOutcome::Found,
+            vec!["target.oneuptime.com"],
+            None,
+        ))
+        .contains("has the TXT record"));
+
+        assert!(describe_dns_record_check_in_english(&make(
+            DnsRecordType::CNAME,
+            DnsRecordCheckOutcome::WrongValue,
+            vec!["a.io", "b.io"],
+            None,
+        ))
+        .contains("a.io → b.io"));
+        assert!(describe_dns_record_check_in_english(&make(
+            DnsRecordType::TXT,
+            DnsRecordCheckOutcome::WrongValue,
+            vec!["wrong1", "wrong2"],
+            None,
+        ))
+        .contains("\"wrong1\", \"wrong2\""));
+
+        assert!(describe_dns_record_check_in_english(&make(
+            DnsRecordType::TXT,
+            DnsRecordCheckOutcome::NotFound,
+            vec![],
+            None,
+        ))
+        .contains("No TXT record"));
+        assert!(describe_dns_record_check_in_english(&make(
+            DnsRecordType::CNAME,
+            DnsRecordCheckOutcome::NotFound,
+            vec![],
+            Some(vec!["203.0.113.1"]),
+        ))
+        .contains("resolves to 203.0.113.1"));
+        assert!(describe_dns_record_check_in_english(&make(
+            DnsRecordType::CNAME,
+            DnsRecordCheckOutcome::NotFound,
+            vec![],
+            None,
+        ))
+        .contains("No CNAME record"));
+
+        assert!(describe_dns_record_check_in_english(&make(
+            DnsRecordType::CNAME,
+            DnsRecordCheckOutcome::NameNotFound,
+            vec![],
+            None,
+        ))
+        .contains("Add a CNAME record"));
+        assert!(describe_dns_record_check_in_english(&make(
+            DnsRecordType::TXT,
+            DnsRecordCheckOutcome::NameNotFound,
+            vec![],
+            None,
+        ))
+        .contains("Add a TXT record"));
+
+        assert!(describe_dns_record_check_in_english(&make(
+            DnsRecordType::CNAME,
+            DnsRecordCheckOutcome::LookupFailed,
+            vec![],
+            None,
+        ))
+        .contains("Could not look up"));
+        assert!(describe_dns_record_check_in_english(&make(
+            DnsRecordType::CNAME,
+            DnsRecordCheckOutcome::NotCheckedYet,
+            vec![],
+            None,
+        ))
+        .contains("not been checked yet"));
+
+        let not_verified = not_verified_cname_message(&make(
+            DnsRecordType::CNAME,
+            DnsRecordCheckOutcome::NotFound,
+            vec![],
+            None,
+        ));
+        assert!(not_verified.contains("15 minutes"));
+
+        // txt_check_from_outcome covers Found, WrongValue, NotFound
+        let found = txt_check_from_outcome(
+            "Verify.Acme.IO.",
+            " tok ",
+            &DnsVerificationOutcome {
+                verified: true,
+                observed_records: vec!["tok".to_string()],
+                message: String::new(),
+            },
+            1_767_225_600_000,
+        );
+        assert_eq!(found.outcome, DnsRecordCheckOutcome::Found);
+        assert_eq!(found.name, "verify.acme.io");
+        assert_eq!(found.expected_value, "tok");
+
+        let wrong = txt_check_from_outcome(
+            "verify.acme.io",
+            "tok",
+            &DnsVerificationOutcome {
+                verified: false,
+                observed_records: vec!["other".to_string()],
+                message: String::new(),
+            },
+            1_767_225_600_000,
+        );
+        assert_eq!(wrong.outcome, DnsRecordCheckOutcome::WrongValue);
+
+        let missing = txt_check_from_outcome(
+            "verify.acme.io",
+            "tok",
+            &DnsVerificationOutcome {
+                verified: false,
+                observed_records: vec![],
+                message: String::new(),
+            },
+            1_767_225_600_000,
+        );
+        assert_eq!(missing.outcome, DnsRecordCheckOutcome::NotFound);
+    }
+
+    #[test]
+    fn dns_wire_codec_handles_errors_rcodes_and_aaaa_records() -> Result<(), String> {
+        assert!(encode_dns_query(1, "bad..label", DNS_TYPE_A).is_err());
+        let long_label = format!("{}.io", "a".repeat(64));
+        assert!(encode_dns_query(1, &long_label, DNS_TYPE_A).is_err());
+
+        // Header validation errors
+        assert_eq!(
+            parse_dns_response(&[0u8; 4], 1, DNS_TYPE_A)
+                .err()
+                .as_deref(),
+            Some("DNS_SHORT_HEADER")
+        );
+        let mut wrong_tx = [0u8; 12];
+        wrong_tx[2] = 0x80;
+        assert_eq!(
+            parse_dns_response(&wrong_tx, 0x1234, DNS_TYPE_A)
+                .err()
+                .as_deref(),
+            Some("DNS_TXID_MISMATCH")
+        );
+        let query_not_resp = [0x12, 0x34, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(
+            parse_dns_response(&query_not_resp, 0x1234, DNS_TYPE_A)
+                .err()
+                .as_deref(),
+            Some("DNS_NOT_RESPONSE")
+        );
+
+        // Truncated flag (TC = 0x0200)
+        let truncated = [0x12, 0x34, 0x83, 0x80, 0, 0, 0, 0, 0, 0, 0, 0];
+        let (ans, is_tc) = parse_dns_response(&truncated, 0x1234, DNS_TYPE_A)?;
+        assert!(is_tc);
+        assert!(ans.values.is_empty());
+
+        // Non-zero rcodes: 1=FORMERR, 2=SERVFAIL, 4=NOTIMP, 5=REFUSED, 9=RCODE_ERROR
+        for (rcode, expected) in [
+            (1u8, "FORMERR"),
+            (2, "SERVFAIL"),
+            (4, "NOTIMP"),
+            (5, "REFUSED"),
+            (9, "RCODE_ERROR"),
+        ] {
+            let pkt = [0x12, 0x34, 0x81, 0x80 | rcode, 0, 0, 0, 0, 0, 0, 0, 0];
+            let (ans, tc) = parse_dns_response(&pkt, 0x1234, DNS_TYPE_A)?;
+            assert!(!tc);
+            assert_eq!(ans.failure, Some(DnsLookupFailure::NoAnswer));
+            assert_eq!(ans.error_code.as_deref(), Some(expected));
+        }
+
+        // Bad pointer (offset out of bounds), bad label bits (0x40), truncated question/answer
+        let bad_ptr = [0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0, 0xC0, 0xFF];
+        assert_eq!(
+            parse_dns_response(&bad_ptr, 0x1234, DNS_TYPE_A)
+                .err()
+                .as_deref(),
+            Some("DNS_BAD_POINTER")
+        );
+        let bad_label = [0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0, 0x40, 0x00];
+        assert_eq!(
+            parse_dns_response(&bad_label, 0x1234, DNS_TYPE_A)
+                .err()
+                .as_deref(),
+            Some("DNS_BAD_LABEL")
+        );
+        let short_q = [0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0, 0x00, 0x00];
+        assert_eq!(
+            parse_dns_response(&short_q, 0x1234, DNS_TYPE_A)
+                .err()
+                .as_deref(),
+            Some("DNS_TRUNCATED")
+        );
+
+        // Valid AAAA record parsing + duplicate suppression
+        let req = encode_dns_query(0x4321, "v6.example.io", DNS_TYPE_AAAA)?;
+        let v6_bytes = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)
+            .octets()
+            .to_vec();
+        let resp = build_dns_response(
+            &req,
+            0,
+            vec![(DNS_TYPE_AAAA, v6_bytes.clone()), (DNS_TYPE_AAAA, v6_bytes)],
+        );
+        let (parsed, tc) = parse_dns_response(&resp, 0x4321, DNS_TYPE_AAAA)?;
+        assert!(!tc);
+        assert_eq!(parsed.values, vec!["2001:db8::1"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_dns_resolver_handles_tcp_fallback_invalid_names_and_live_verifier(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Default constructors & resolv.conf reader
+        let _default_resolver = LiveDnsResolver::default();
+        let _default_verifier = LiveDomainVerifier::new();
+
+        // Bind both UDP and TCP on the same loopback port to test TC -> TCP fallback.
+        let udp = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = udp.local_addr()?;
+        let tcp = tokio::net::TcpListener::bind(addr).await?;
+
+        let udp_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            while let Ok((n, peer)) = udp.recv_from(&mut buf).await {
+                let req = &buf[..n];
+                let Ok((qname, next)) = decode_dns_name(req, 12) else {
+                    continue;
+                };
+                let qtype = read_u16_be(req, next).unwrap_or(0);
+                let clean = normalize_dns_name(&qname);
+                let resp = match (clean.as_str(), qtype) {
+                    ("tcp.example.io", DNS_TYPE_TXT) => {
+                        let tx = read_u16_be(req, 0).unwrap_or(0);
+                        let mut tc_pkt = Vec::new();
+                        tc_pkt.extend_from_slice(&tx.to_be_bytes());
+                        tc_pkt.extend_from_slice(&0x8380u16.to_be_bytes()); // QR=1, TC=1
+                        tc_pkt.extend_from_slice(&[0u8; 8]);
+                        tc_pkt
+                    }
+                    ("empty.example.io", DNS_TYPE_TXT) => build_dns_response(req, 0, vec![]),
+                    ("nx.example.io", _) => build_dns_response(req, 3, vec![]),
+                    ("servfail.example.io", _) => build_dns_response(req, 2, vec![]),
+                    ("dual.example.io", DNS_TYPE_A) => {
+                        build_dns_response(req, 0, vec![(DNS_TYPE_A, vec![203, 0, 113, 2])])
+                    }
+                    ("dual.example.io", DNS_TYPE_AAAA) => build_dns_response(
+                        req,
+                        0,
+                        vec![(
+                            DNS_TYPE_AAAA,
+                            Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2)
+                                .octets()
+                                .to_vec(),
+                        )],
+                    ),
+                    _ => build_dns_response(req, 0, vec![]),
+                };
+                let _ = udp.send_to(&resp, peer).await;
+            }
+        });
+
+        let tcp_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = tcp.accept().await {
+                let mut len_buf = [0u8; 2];
+                if stream.read_exact(&mut len_buf).await.is_err() {
+                    continue;
+                }
+                let qlen = usize::from(u16::from_be_bytes(len_buf));
+                let mut qbuf = vec![0u8; qlen];
+                if stream.read_exact(&mut qbuf).await.is_err() {
+                    continue;
+                }
+                let mut rdata = Vec::new();
+                let tok = b"tcp-verified-token";
+                rdata.push(u8::try_from(tok.len()).unwrap_or(0));
+                rdata.extend_from_slice(tok);
+                let resp = build_dns_response(&qbuf, 0, vec![(DNS_TYPE_TXT, rdata)]);
+                let rlen = u16::try_from(resp.len()).unwrap_or(0);
+                let mut framed = Vec::with_capacity(2 + resp.len());
+                framed.extend_from_slice(&rlen.to_be_bytes());
+                framed.extend_from_slice(&resp);
+                let _ = stream.write_all(&framed).await;
+            }
+        });
+
+        let resolver = LiveDnsResolver::with_nameservers(vec![addr]);
+
+        // Truncated UDP triggers TCP fallback and resolves TXT cleanly.
+        let tcp_txt = resolver
+            .check_txt("tcp.example.io", "tcp-verified-token", 1_767_225_600_000)
+            .await;
+        assert_eq!(tcp_txt.outcome, DnsRecordCheckOutcome::Found);
+        assert_eq!(tcp_txt.found_values, vec!["tcp-verified-token"]);
+
+        // Empty TXT -> NotFound, NXDOMAIN -> NameNotFound, SERVFAIL -> LookupFailed
+        assert_eq!(
+            resolver
+                .check_txt("empty.example.io", "tok", 1_767_225_600_000)
+                .await
+                .outcome,
+            DnsRecordCheckOutcome::NotFound
+        );
+        assert_eq!(
+            resolver
+                .check_txt("nx.example.io", "tok", 1_767_225_600_000)
+                .await
+                .outcome,
+            DnsRecordCheckOutcome::NameNotFound
+        );
+        let sf = resolver
+            .check_txt("servfail.example.io", "tok", 1_767_225_600_000)
+            .await;
+        assert_eq!(sf.outcome, DnsRecordCheckOutcome::LookupFailed);
+        assert_eq!(sf.lookup_error.as_deref(), Some("SERVFAIL"));
+
+        // resolve_addresses merges A + AAAA, handles both NXDOMAIN, and handles SERVFAIL.
+        let dual = resolver.resolve_addresses("dual.example.io").await;
+        assert_eq!(dual.values, vec!["203.0.113.2", "2001:db8::2"]);
+        let nx_addr = resolver.resolve_addresses("nx.example.io").await;
+        assert_eq!(nx_addr.failure, Some(DnsLookupFailure::NameNotFound));
+        let sf_addr = resolver.resolve_addresses("servfail.example.io").await;
+        assert_eq!(sf_addr.failure, Some(DnsLookupFailure::NoAnswer));
+
+        // Empty / invalid name and empty nameservers list
+        let empty_name = resolver.resolve_txt("   ").await;
+        assert_eq!(empty_name.error_code.as_deref(), Some("INVALID_NAME"));
+        let bad_label = resolver.resolve_txt("bad..host.io").await;
+        assert_eq!(bad_label.error_code.as_deref(), Some("INVALID_NAME"));
+        let no_ns = LiveDnsResolver::with_nameservers(vec![]);
+        let no_ns_res = no_ns.resolve_txt("valid.io").await;
+        assert_eq!(no_ns_res.error_code.as_deref(), Some("NO_NAMESERVER"));
+
+        // LiveDomainVerifier: test domain short-circuit + real TXT via mock nameserver
+        let verifier = LiveDomainVerifier::with_nameservers(vec![addr]);
+        let test_dom = verifier.verify_txt("status.example.com", "any-tok").await?;
+        assert!(test_dom.verified);
+        let live_dom = verifier
+            .verify_txt("tcp.example.io", "tcp-verified-token")
+            .await?;
+        assert!(live_dom.verified);
+
+        udp_task.abort();
+        tcp_task.abort();
+        Ok(())
+    }
 }
