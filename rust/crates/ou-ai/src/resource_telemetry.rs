@@ -36,6 +36,7 @@ use crate::tool_serialize::{
     arg_boolean, arg_number, arg_string, arg_time_range, iso, js_trim, parse_node_uuid,
     serialize_rows, Row, TimeRange, HIDE_ALL,
 };
+use crate::toolbox::ChSelectQuery;
 
 /// The most buckets a resource's logs are read in.
 const MAX_LOG_BUCKETS: f64 = 48.0;
@@ -1477,7 +1478,7 @@ pub async fn execute<F, Fut>(
     run_ch: F,
 ) -> Result<ToolExecutionOutcome, String>
 where
-    F: Fn(String) -> Fut,
+    F: Fn(ChSelectQuery) -> Fut,
     Fut: Future<Output = Result<Vec<Value>, String>>,
 {
     let kind = arg_string(args, "resourceType")
@@ -1517,18 +1518,13 @@ where
     let base_note = format!("{} Requested window: {window_text}.", scope.note);
 
     match signal {
-        Signal::Metrics => {
-            execute_metrics(&pid_str, &scope, args, window, limit, &base_note, &run_ch).await
-        }
-        Signal::Logs => execute_logs(&pid_str, &scope, args, window, &base_note, &run_ch).await,
-        Signal::Traces => {
-            execute_traces(&pid_str, &scope, args, window, limit, &base_note, &run_ch).await
-        }
+        Signal::Metrics => execute_metrics(&scope, args, window, limit, &base_note, &run_ch).await,
+        Signal::Logs => execute_logs(&scope, args, window, &base_note, &run_ch).await,
+        Signal::Traces => execute_traces(&scope, args, window, limit, &base_note, &run_ch).await,
     }
 }
 
 async fn execute_metrics<F, Fut>(
-    project_id: &str,
     scope: &ResolvedResourceScope,
     args: &Map<String, Value>,
     window: TimeRange,
@@ -1537,7 +1533,7 @@ async fn execute_metrics<F, Fut>(
     run_ch: &F,
 ) -> Result<ToolExecutionOutcome, String>
 where
-    F: Fn(String) -> Fut,
+    F: Fn(ChSelectQuery) -> Fut,
     Fut: Future<Output = Result<Vec<Value>, String>>,
 {
     let metric_name = arg_string(args, "metricName");
@@ -1566,7 +1562,6 @@ where
     let end_iso = iso(window.end);
 
     let mut base_where = vec![
-        format!("projectId = '{project_id}'"),
         format!("time >= parseDateTime64BestEffort('{start_iso}')"),
         format!("time <= parseDateTime64BestEffort('{end_iso}')"),
     ];
@@ -1574,11 +1569,13 @@ where
 
     // 1. Metric discovery when metricName is omitted.
     let Some(name) = metric_name else {
-        let sql = format!(
-            "SELECT name, count() AS observationCount FROM MetricItemV3 WHERE {} GROUP BY name ORDER BY name ASC LIMIT {limit}",
-            base_where.join(" AND ")
+        let query = ChSelectQuery::new(
+            "name, count() AS observationCount",
+            "MetricItemV3",
+            base_where,
+            format!("GROUP BY name ORDER BY name ASC LIMIT {limit}"),
         );
-        let ch_rows = run_ch(sql).await?;
+        let ch_rows = run_ch(query).await?;
         let rows: Vec<Row> = ch_rows
             .iter()
             .filter_map(Value::as_object)
@@ -1634,21 +1631,33 @@ where
             .map(|(i, key)| format!("attributes['{}'] AS g{i}", ch_escape(key)))
             .collect();
         let attr_groups: Vec<String> = (0..plan.group_by.len()).map(|i| format!("g{i}")).collect();
-        let sql = match interval.ch_bucket_expr() {
-            Some(bucket_expr) => format!(
-                "SELECT {bucket_expr} AS bucket, {}, {agg_sql} AS val, count() AS cnt FROM MetricItemV3 WHERE {} GROUP BY bucket, {} ORDER BY bucket ASC LIMIT {MAX_GROUPED_SQL_ROWS}",
-                attr_selects.join(", "),
-                base_where.join(" AND "),
-                attr_groups.join(", "),
+        let query = match interval.ch_bucket_expr() {
+            Some(bucket_expr) => ChSelectQuery::new(
+                format!(
+                    "{bucket_expr} AS bucket, {}, {agg_sql} AS val, count() AS cnt",
+                    attr_selects.join(", ")
+                ),
+                "MetricItemV3",
+                base_where,
+                format!(
+                    "GROUP BY bucket, {} ORDER BY bucket ASC LIMIT {MAX_GROUPED_SQL_ROWS}",
+                    attr_groups.join(", ")
+                ),
             ),
-            None => format!(
-                "SELECT {}, {agg_sql} AS val, count() AS cnt FROM MetricItemV3 WHERE {} GROUP BY {} HAVING count() > 0 LIMIT {MAX_GROUPED_SQL_ROWS}",
-                attr_selects.join(", "),
-                base_where.join(" AND "),
-                attr_groups.join(", "),
+            None => ChSelectQuery::new(
+                format!(
+                    "{}, {agg_sql} AS val, count() AS cnt",
+                    attr_selects.join(", ")
+                ),
+                "MetricItemV3",
+                base_where,
+                format!(
+                    "GROUP BY {} HAVING count() > 0 LIMIT {MAX_GROUPED_SQL_ROWS}",
+                    attr_groups.join(", ")
+                ),
             ),
         };
-        let ch_rows = run_ch(sql).await?;
+        let ch_rows = run_ch(query).await?;
         let hit_limit = ch_rows.len() >= MAX_GROUPED_SQL_ROWS;
         let (series, total) = build_grouped_series(&ch_rows, &plan.group_by, &start_iso);
         let is_cut = total > series.len() || hit_limit;
@@ -1679,17 +1688,21 @@ where
     }
 
     // 3. Ungrouped metric trend or whole-window summary.
-    let sql = match interval.ch_bucket_expr() {
-        Some(bucket_expr) => format!(
-            "SELECT {bucket_expr} AS bucket, {agg_sql} AS val, count() AS cnt FROM MetricItemV3 WHERE {} GROUP BY bucket ORDER BY bucket ASC LIMIT 50",
-            base_where.join(" AND ")
+    let query = match interval.ch_bucket_expr() {
+        Some(bucket_expr) => ChSelectQuery::new(
+            format!("{bucket_expr} AS bucket, {agg_sql} AS val, count() AS cnt"),
+            "MetricItemV3",
+            base_where,
+            "GROUP BY bucket ORDER BY bucket ASC LIMIT 50",
         ),
-        None => format!(
-            "SELECT {agg_sql} AS val, count() AS cnt FROM MetricItemV3 WHERE {} HAVING count() > 0",
-            base_where.join(" AND ")
+        None => ChSelectQuery::new(
+            format!("{agg_sql} AS val, count() AS cnt"),
+            "MetricItemV3",
+            base_where,
+            "HAVING count() > 0",
         ),
     };
-    let ch_rows = run_ch(sql).await?;
+    let ch_rows = run_ch(query).await?;
     let rows: Vec<Row> = ch_rows
         .iter()
         .filter_map(Value::as_object)
@@ -1751,7 +1764,6 @@ where
 }
 
 async fn execute_logs<F, Fut>(
-    project_id: &str,
     scope: &ResolvedResourceScope,
     args: &Map<String, Value>,
     window: TimeRange,
@@ -1759,7 +1771,7 @@ async fn execute_logs<F, Fut>(
     run_ch: &F,
 ) -> Result<ToolExecutionOutcome, String>
 where
-    F: Fn(String) -> Fut,
+    F: Fn(ChSelectQuery) -> Fut,
     Fut: Future<Output = Result<Vec<Value>, String>>,
 {
     let scope_clauses = scope.where_clauses(None)?;
@@ -1775,7 +1787,6 @@ where
     let end_iso = iso(window.end);
 
     let mut where_clauses = vec![
-        format!("projectId = '{project_id}'"),
         format!("time >= parseDateTime64BestEffort('{start_iso}')"),
         format!("time <= parseDateTime64BestEffort('{end_iso}')"),
     ];
@@ -1785,11 +1796,15 @@ where
     }
 
     // Only severity volume counts are ever selected — never raw log body/messages.
-    let sql = format!(
-        "SELECT formatDateTime(toStartOfInterval(time, INTERVAL {bucket_minutes} MINUTE), '%Y-%m-%dT%H:%i:%S.000Z', 'UTC') AS bucket, severityText AS severity, count() AS cnt FROM LogItemV3 WHERE {} GROUP BY bucket, severity ORDER BY bucket ASC, severity ASC LIMIT 10000",
-        where_clauses.join(" AND ")
+    let query = ChSelectQuery::new(
+        format!(
+            "formatDateTime(toStartOfInterval(time, INTERVAL {bucket_minutes} MINUTE), '%Y-%m-%dT%H:%i:%S.000Z', 'UTC') AS bucket, severityText AS severity, count() AS cnt"
+        ),
+        "LogItemV3",
+        where_clauses,
+        "GROUP BY bucket, severity ORDER BY bucket ASC, severity ASC LIMIT 10000",
     );
-    let ch_rows = run_ch(sql).await?;
+    let ch_rows = run_ch(query).await?;
 
     let mut by_time: BTreeMap<String, Vec<(String, u64)>> = BTreeMap::new();
     for row in &ch_rows {
@@ -1838,7 +1853,6 @@ where
 }
 
 async fn execute_traces<F, Fut>(
-    project_id: &str,
     scope: &ResolvedResourceScope,
     args: &Map<String, Value>,
     window: TimeRange,
@@ -1847,7 +1861,7 @@ async fn execute_traces<F, Fut>(
     run_ch: &F,
 ) -> Result<ToolExecutionOutcome, String>
 where
-    F: Fn(String) -> Fut,
+    F: Fn(ChSelectQuery) -> Fut,
     Fut: Future<Output = Result<Vec<Value>, String>>,
 {
     let scope_clauses = scope.where_clauses(None)?;
@@ -1855,7 +1869,6 @@ where
     let end_iso = iso(window.end);
 
     let mut where_clauses = vec![
-        format!("projectId = '{project_id}'"),
         format!("startTime >= parseDateTime64BestEffort('{start_iso}')"),
         format!("startTime <= parseDateTime64BestEffort('{end_iso}')"),
     ];
@@ -1864,11 +1877,13 @@ where
         where_clauses.push("isRootSpan = true".to_string());
     }
 
-    let sql = format!(
-        "SELECT name, count() AS cnt, countIf(statusCode = 2) AS errorCount, avg(durationUnixNano) / 1000000.0 AS avgMs, quantile(0.50)(durationUnixNano) / 1000000.0 AS p50Ms, quantile(0.95)(durationUnixNano) / 1000000.0 AS p95Ms, quantile(0.99)(durationUnixNano) / 1000000.0 AS p99Ms FROM SpanItemV3 WHERE {} GROUP BY name ORDER BY cnt DESC, name ASC LIMIT {limit}",
-        where_clauses.join(" AND ")
+    let query = ChSelectQuery::new(
+        "name, count() AS cnt, countIf(statusCode = 2) AS errorCount, avg(durationUnixNano) / 1000000.0 AS avgMs, quantile(0.50)(durationUnixNano) / 1000000.0 AS p50Ms, quantile(0.95)(durationUnixNano) / 1000000.0 AS p95Ms, quantile(0.99)(durationUnixNano) / 1000000.0 AS p99Ms",
+        "SpanItemV3",
+        where_clauses,
+        format!("GROUP BY name ORDER BY cnt DESC, name ASC LIMIT {limit}"),
     );
-    let ch_rows = run_ch(sql).await?;
+    let ch_rows = run_ch(query).await?;
     let rows: Vec<Row> = ch_rows
         .iter()
         .filter_map(Value::as_object)

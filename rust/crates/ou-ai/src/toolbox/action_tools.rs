@@ -206,7 +206,7 @@ impl PgClickHouseToolExecutor {
         .bind(alive_cutoff)
         .fetch_all(&self.pool)
         .await
-        .unwrap_or_default();
+        .map_err(|e| format!("list_command_targets kubernetes agents failed: {e}"))?;
 
         let res_rows = sqlx::query(
             r#"SELECT "_id" AS "agentId", "resourceType", "resourceId", "resourceIdentifier", "agentVersion"
@@ -219,7 +219,7 @@ impl PgClickHouseToolExecutor {
         .bind(alive_cutoff)
         .fetch_all(&self.pool)
         .await
-        .unwrap_or_default();
+        .map_err(|e| format!("list_command_targets resource agents failed: {e}"))?;
 
         let runners = sqlx::query(
             r#"SELECT "_id", "name", "connectionStatus"
@@ -229,7 +229,7 @@ impl PgClickHouseToolExecutor {
         .bind(self.caller.project_id)
         .fetch_all(&self.pool)
         .await
-        .unwrap_or_default();
+        .map_err(|e| format!("list_command_targets runners failed: {e}"))?;
 
         let k8s: Vec<Value> = k8s_rows
             .iter()

@@ -103,6 +103,54 @@ pub struct PgClickHouseToolExecutor {
     pub(super) run_feed: OnCallRunFeedRelay,
 }
 
+/// Structured ClickHouse `SELECT` query executed by [`PgClickHouseToolExecutor::run_ch_select`].
+///
+/// Carrying the target table and structured `WHERE` predicates explicitly ensures tenant
+/// (`projectId`), viewer telemetry scopes (`telemetry_scopes`), and company AI chat privacy
+/// (`without_company_ai_chats`) are applied deterministically without substring-parsing SQL
+/// literals (which broke whenever a user search string contained `" FROM "` or `projectId = '...'`).
+#[derive(Debug, Clone)]
+pub struct ChSelectQuery {
+    /// Comma-separated projection list (after `SELECT `).
+    pub select: String,
+    /// ClickHouse table queried after `FROM `.
+    pub table: &'static str,
+    /// Optional table name used to look up `telemetry_scopes` when it differs from `table`
+    /// (for example, `MetricBaselineHourly` is authorized under `MetricItemV3`, and
+    /// `ProfileSampleItemV3` is authorized under `ProfileItemV3`).
+    pub scope_table: Option<&'static str>,
+    /// Additional `WHERE` predicates (AND-ed after `projectId`, telemetry scopes, and company AI
+    /// chat exclusions). Any predicate containing `OR` is parenthesized automatically.
+    pub conditions: Vec<String>,
+    /// Optional trailing clause (`GROUP BY ... ORDER BY ... LIMIT ...`).
+    pub suffix: String,
+}
+
+impl ChSelectQuery {
+    /// Creates a structured `SELECT` query targeting `table`.
+    pub fn new(
+        select: impl Into<String>,
+        table: &'static str,
+        conditions: Vec<String>,
+        suffix: impl Into<String>,
+    ) -> Self {
+        Self {
+            select: select.into(),
+            table,
+            scope_table: None,
+            conditions,
+            suffix: suffix.into(),
+        }
+    }
+
+    /// Sets an alternate table name for `telemetry_scopes` authorization.
+    #[must_use]
+    pub fn with_scope_table(mut self, scope_table: &'static str) -> Self {
+        self.scope_table = Some(scope_table);
+        self
+    }
+}
+
 /// Why a read of spans is not run: which services' chats it must leave out could not be read,
 /// and a read that cannot leave them out reads nothing (Node's lookup fails closed).
 pub const COMPANY_AI_CHATS_NOT_LEFT_OUT_MESSAGE: &str =
@@ -159,45 +207,6 @@ impl PgClickHouseToolExecutor {
         self
     }
 
-    /// `sql`, the project's company AI tools' services left out when it reads spans and the
-    /// tools may not read those chats (`LlmConversationPrivacy`): beside the project's
-    /// condition, as a scope goes. A read of spans of any other shape is refused.
-    pub(super) async fn without_company_ai_chats(&self, sql: String) -> Result<String, String> {
-        if self.reads_company_ai_chats || !sql.contains(SPANS_TABLE) {
-            return Ok(sql);
-        }
-        let refused = || COMPANY_AI_CHATS_NOT_LEFT_OUT_MESSAGE.to_string();
-        let project = format!("projectId = '{}'", self.caller.project_id);
-        if ch_table_of(&sql).as_deref() != Some(SPANS_TABLE)
-            || sql.matches(project.as_str()).count() != 1
-        {
-            return Err(refused());
-        }
-        let restricted =
-            crate::insight_scan::restricted_service_ids(&self.pool, self.caller.project_id)
-                .await
-                .map_err(|error| {
-                    tracing::warn!(%error, "the company AI tools' services were not read");
-                    refused()
-                })?;
-        if restricted.is_empty() {
-            return Ok(sql);
-        }
-        let mut left_out: Vec<String> = restricted
-            .iter()
-            .map(|id| format!("'{}'", ch_escape(&id.to_lowercase())))
-            .collect();
-        left_out.sort();
-        Ok(sql.replacen(
-            project.as_str(),
-            &format!(
-                "{project} AND primaryEntityId NOT IN ({})",
-                left_out.join(", ")
-            ),
-            1,
-        ))
-    }
-
     /// Reads telemetry only from the resources `scopes` lets the person the tools run for read,
     /// table by table (Node's `ToolArgs.scopeServiceIds`): a query of a table `scopes` does not
     /// name is not run.
@@ -207,26 +216,72 @@ impl PgClickHouseToolExecutor {
         self
     }
 
-    /// `sql`, held to the resources whose telemetry the tools may read: its table's scope goes
-    /// beside its project's condition, the one place every telemetry query names its project.
-    /// A query whose table has no scope, or that is not of that shape, is refused.
-    pub(super) fn scoped_ch_sql(&self, sql: &str) -> Result<String, String> {
-        let Some(scopes) = &self.telemetry_scopes else {
-            return Ok(sql.to_string());
+    /// Renders a structured [`ChSelectQuery`] with mandatory `projectId`, `telemetry_scopes`,
+    /// and company AI chat (`LlmConversationPrivacy`) filters applied directly on the query
+    /// structure rather than substring-parsing rendered SQL.
+    pub(super) async fn build_ch_select_sql(
+        &self,
+        query: &ChSelectQuery,
+    ) -> Result<String, String> {
+        if query.table.is_empty()
+            || !query
+                .table
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err(TELEMETRY_NOT_HELD_MESSAGE.to_string());
+        }
+        let mut all_conds = vec![format!("projectId = '{}'", self.caller.project_id)];
+        if let Some(scopes) = &self.telemetry_scopes {
+            let auth_table = query.scope_table.unwrap_or(query.table);
+            let scope = scopes
+                .get(auth_table)
+                .ok_or_else(|| TELEMETRY_NOT_HELD_MESSAGE.to_string())?;
+            if !scope.is_project_wide() {
+                all_conds.extend(scope.conditions());
+            }
+        }
+        if !self.reads_company_ai_chats && query.table == SPANS_TABLE {
+            let restricted =
+                crate::insight_scan::restricted_service_ids(&self.pool, self.caller.project_id)
+                    .await
+                    .map_err(|error| {
+                        tracing::warn!(%error, "the company AI tools' services were not read");
+                        COMPANY_AI_CHATS_NOT_LEFT_OUT_MESSAGE.to_string()
+                    })?;
+            if !restricted.is_empty() {
+                let mut left_out: Vec<String> = restricted
+                    .iter()
+                    .map(|id| format!("'{}'", ch_escape(&id.to_lowercase())))
+                    .collect();
+                left_out.sort();
+                all_conds.push(format!("primaryEntityId NOT IN ({})", left_out.join(", ")));
+            }
+        }
+        for cond in &query.conditions {
+            let trimmed = cond.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.to_ascii_uppercase().contains(" OR ") {
+                all_conds.push(format!("({trimmed})"));
+            } else {
+                all_conds.push(trimmed.to_string());
+            }
+        }
+        let suffix = query.suffix.trim();
+        let space_suffix = if suffix.is_empty() {
+            String::new()
+        } else {
+            format!(" {suffix}")
         };
-        let not_held = || TELEMETRY_NOT_HELD_MESSAGE.to_string();
-        let table = ch_table_of(sql).ok_or_else(not_held)?;
-        let scope = scopes.get(&table).ok_or_else(not_held)?;
-        if scope.is_project_wide() {
-            return Ok(sql.to_string());
-        }
-        let project = format!("projectId = '{}'", self.caller.project_id);
-        if sql.matches(project.as_str()).count() != 1 {
-            return Err(not_held());
-        }
-        let mut held = vec![project.clone()];
-        held.extend(scope.conditions());
-        Ok(sql.replacen(project.as_str(), &held.join(" AND "), 1))
+        Ok(format!(
+            "SELECT {} FROM {} WHERE {}{}",
+            query.select.trim(),
+            query.table,
+            all_conds.join(" AND "),
+            space_suffix,
+        ))
     }
 
     /// Reads cloud accounts live through `reader` rather than the server's.
@@ -786,21 +841,6 @@ impl ObservabilityToolExecutor for PgClickHouseToolExecutor {
                 self.timeout.as_secs()
             )),
         }
-    }
-}
-
-/// The one table a telemetry query reads: what follows its only ` FROM `; none for a query that
-/// reads more than one, or none.
-pub(super) fn ch_table_of(sql: &str) -> Option<String> {
-    let mut tables = sql.match_indices(" FROM ").map(|(at, from)| {
-        sql[at + from.len()..]
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect::<String>()
-    });
-    match (tables.next(), tables.next()) {
-        (Some(table), None) if !table.is_empty() => Some(table),
-        _ => None,
     }
 }
 

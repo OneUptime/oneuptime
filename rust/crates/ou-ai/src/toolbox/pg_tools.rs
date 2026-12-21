@@ -3,6 +3,7 @@
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
 use chrono::Utc;
+use ou_db_pg::escape_like_literal;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use uuid::Uuid;
@@ -31,8 +32,8 @@ impl PgClickHouseToolExecutor {
         let id = arg_uuid(args, "incidentId").or_else(|| arg_uuid(args, "id"));
         let search = arg_str(args, "searchText")
             .or_else(|| arg_str(args, "query"))
-            .map(|s| format!("%{s}%"));
-        let state_filter = arg_str(args, "state").map(|s| format!("%{s}%"));
+            .map(|s| format!("%{}%", escape_like_literal(s)));
+        let state_filter = arg_str(args, "state").map(|s| format!("%{}%", escape_like_literal(s)));
 
         let rows = sqlx::query(
             r#"SELECT i."_id", i."title", i."description", i."rootCause", i."createdAt",
@@ -45,8 +46,8 @@ impl PgClickHouseToolExecutor {
                WHERE i."projectId" = $1
                  AND i."deletedAt" IS NULL
                  AND ($2::uuid IS NULL OR i."_id" = $2)
-                 AND ($3::text IS NULL OR i."title" ILIKE $3 OR COALESCE(i."description", '') ILIKE $3 OR COALESCE(i."rootCause", '') ILIKE $3)
-                 AND ($4::text IS NULL OR s."name" ILIKE $4)
+                 AND ($3::text IS NULL OR i."title" ILIKE $3 ESCAPE '\' OR COALESCE(i."description", '') ILIKE $3 ESCAPE '\' OR COALESCE(i."rootCause", '') ILIKE $3 ESCAPE '\')
+                 AND ($4::text IS NULL OR s."name" ILIKE $4 ESCAPE '\')
                  AND ($6::uuid IS NULL OR COALESCE(i."isPrivate", FALSE) = FALSE OR i."_id" = $6)
                ORDER BY i."createdAt" DESC
                LIMIT $5"#,
@@ -180,8 +181,8 @@ impl PgClickHouseToolExecutor {
         let id = arg_uuid(args, "alertId").or_else(|| arg_uuid(args, "id"));
         let search = arg_str(args, "searchText")
             .or_else(|| arg_str(args, "query"))
-            .map(|s| format!("%{s}%"));
-        let state_filter = arg_str(args, "state").map(|s| format!("%{s}%"));
+            .map(|s| format!("%{}%", escape_like_literal(s)));
+        let state_filter = arg_str(args, "state").map(|s| format!("%{}%", escape_like_literal(s)));
 
         let rows = sqlx::query(
             r#"SELECT a."_id", a."title", a."description", a."rootCause", a."createdAt",
@@ -194,8 +195,8 @@ impl PgClickHouseToolExecutor {
                WHERE a."projectId" = $1
                  AND a."deletedAt" IS NULL
                  AND ($2::uuid IS NULL OR a."_id" = $2)
-                 AND ($3::text IS NULL OR a."title" ILIKE $3 OR COALESCE(a."description", '') ILIKE $3 OR COALESCE(a."rootCause", '') ILIKE $3)
-                 AND ($4::text IS NULL OR s."name" ILIKE $4)
+                 AND ($3::text IS NULL OR a."title" ILIKE $3 ESCAPE '\' OR COALESCE(a."description", '') ILIKE $3 ESCAPE '\' OR COALESCE(a."rootCause", '') ILIKE $3 ESCAPE '\')
+                 AND ($4::text IS NULL OR s."name" ILIKE $4 ESCAPE '\')
                  AND ($6::uuid IS NULL OR COALESCE(a."isPrivate", FALSE) = FALSE OR a."_id" = $6)
                ORDER BY a."createdAt" DESC
                LIMIT $5"#,
@@ -304,7 +305,7 @@ impl PgClickHouseToolExecutor {
         let id = arg_uuid(args, "monitorId").or_else(|| arg_uuid(args, "id"));
         let search = arg_str(args, "nameSearch")
             .or_else(|| arg_str(args, "query"))
-            .map(|s| format!("%{s}%"));
+            .map(|s| format!("%{}%", escape_like_literal(s)));
         let problems_only = args
             .get("problemsOnly")
             .and_then(Value::as_bool)
@@ -318,7 +319,7 @@ impl PgClickHouseToolExecutor {
                WHERE m."projectId" = $1
                  AND m."deletedAt" IS NULL
                  AND ($2::uuid IS NULL OR m."_id" = $2)
-                 AND ($3::text IS NULL OR m."name" ILIKE $3)
+                 AND ($3::text IS NULL OR m."name" ILIKE $3 ESCAPE '\')
                  AND ($4 = FALSE OR COALESCE(ms."isOperationalState", TRUE) = FALSE)
                ORDER BY m."name" ASC
                LIMIT $5"#,
@@ -458,19 +459,18 @@ impl PgClickHouseToolExecutor {
             let sql = format!(
                 r#"SELECT "_id", "name" FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL ORDER BY "createdAt" DESC LIMIT $2"#
             );
-            if let Ok(rows) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(self.caller.project_id)
                 .bind(limit)
                 .fetch_all(&self.pool)
                 .await
-            {
-                for r in rows {
-                    results.push(json!({
-                        "resourceType": kind,
-                        "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                        "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
-                    }));
-                }
+                .map_err(|e| format!("query_telemetry_resources ({table}) failed: {e}"))?;
+            for r in rows {
+                results.push(json!({
+                    "resourceType": kind,
+                    "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
+                    "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
+                }));
             }
         }
         let n = results.len();
@@ -554,7 +554,7 @@ impl PgClickHouseToolExecutor {
         .bind(run_id)
         .fetch_all(&self.pool)
         .await
-        .unwrap_or_default();
+        .map_err(|e| format!("get_ai_investigation events failed: {e}"))?;
         let ev_json: Vec<Value> = events
             .iter()
             .map(|e| {
