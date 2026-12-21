@@ -1004,7 +1004,7 @@ const MonitorTemplatesView: FunctionComponent<
               hideColumnDescription: true,
               customValidation: (values: FormValues<MonitorTemplate>) => {
                 return MonitorStepsType.getValidationError(
-                  values.monitorSteps as MonitorStepsType,
+                  values.monitorSteps as MonitorStepsType | null | undefined,
                   monitorType,
                 );
               },

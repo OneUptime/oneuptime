@@ -789,6 +789,15 @@ describe("MonitorCriteriaInstance", () => {
   });
 
   describe("getValidationError", () => {
+    test("returns error instead of throwing when value is null or undefined", () => {
+      expect(
+        MonitorCriteriaInstance.getValidationError(null, MonitorType.Ping),
+      ).toBe("Monitor Step is required.");
+      expect(
+        MonitorCriteriaInstance.getValidationError(undefined, MonitorType.Ping),
+      ).toBe("Monitor Step is required.");
+    });
+
     test("returns error when data is missing", () => {
       const instance: MonitorCriteriaInstance = new MonitorCriteriaInstance();
       instance.data = undefined;
@@ -797,7 +806,7 @@ describe("MonitorCriteriaInstance", () => {
       ).toBe("Monitor Step is required.");
     });
 
-    test("returns error when there are no filters", () => {
+    test("returns error when filters are missing or empty", () => {
       const instance: MonitorCriteriaInstance = buildValidInstance();
       instance.data!.filters = [];
       const error: string | null = MonitorCriteriaInstance.getValidationError(
@@ -805,6 +814,11 @@ describe("MonitorCriteriaInstance", () => {
         MonitorType.Ping,
       );
       expect(error).toContain("Filter is required");
+
+      instance.data!.filters = undefined as unknown as Array<CriteriaFilter>;
+      expect(
+        MonitorCriteriaInstance.getValidationError(instance, MonitorType.Ping),
+      ).toContain("Filter is required");
     });
 
     test("returns error when name is empty", () => {

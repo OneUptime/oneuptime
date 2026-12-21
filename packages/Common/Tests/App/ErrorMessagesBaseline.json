@@ -89,7 +89,7 @@
   "packages/Common/Types/Monitor/MonitorCriteria.ts": 4,
   "packages/Common/Types/Monitor/MonitorCriteriaInstance.ts": 9,
   "packages/Common/Types/Monitor/MonitorStep.ts": 4,
-  "packages/Common/Types/Monitor/MonitorSteps.ts": 4,
+  "packages/Common/Types/Monitor/MonitorSteps.ts": 3,
   "packages/Common/Types/Monitor/MonitorType.ts": 3,
   "packages/Common/Types/NetFlow/NetworkTraffic.ts": 4,
   "packages/Common/Types/NetFlow/NetworkTrafficUsage.ts": 9,

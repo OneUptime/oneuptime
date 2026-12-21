@@ -98,7 +98,7 @@ export default class MonitorSteps extends DatabaseProperty {
   }
 
   public static override fromJSON(
-    json: JSONObject | MonitorSteps | undefined,
+    json: JSONObject | MonitorSteps | null | undefined,
   ): MonitorSteps {
     if (!json) {
       return new MonitorSteps();
@@ -106,10 +106,6 @@ export default class MonitorSteps extends DatabaseProperty {
 
     if (json instanceof MonitorSteps) {
       return json;
-    }
-
-    if (!json) {
-      throw new BadDataException("Invalid monitor steps");
     }
 
     if (json["_type"] !== "MonitorSteps") {
@@ -149,14 +145,17 @@ export default class MonitorSteps extends DatabaseProperty {
   }
 
   public static getValidationError(
-    value: MonitorSteps,
+    value: MonitorSteps | null | undefined,
     monitorType: MonitorType,
   ): string | null {
-    if (!value.data) {
+    if (!value || !value.data) {
       return "Monitor Steps is required";
     }
 
-    if (value.data.monitorStepsInstanceArray.length === 0) {
+    if (
+      !value.data.monitorStepsInstanceArray ||
+      value.data.monitorStepsInstanceArray.length === 0
+    ) {
       return "Monitor Steps is required";
     }
 
@@ -171,8 +170,13 @@ export default class MonitorSteps extends DatabaseProperty {
     }
 
     for (const step of value.data.monitorStepsInstanceArray) {
-      if (MonitorStep.getValidationError(step, monitorType)) {
-        return MonitorStep.getValidationError(step, monitorType);
+      const stepError: string | null = MonitorStep.getValidationError(
+        step,
+        monitorType,
+      );
+
+      if (stepError) {
+        return stepError;
       }
     }
 

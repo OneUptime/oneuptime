@@ -1042,10 +1042,10 @@ export default class MonitorStep extends DatabaseProperty {
   }
 
   public static getValidationError(
-    value: MonitorStep,
+    value: MonitorStep | null | undefined,
     monitorType: MonitorType,
   ): string | null {
-    if (!value.data) {
+    if (!value || !value.data) {
       return "Monitor Step is required.";
     }
 
@@ -1126,16 +1126,13 @@ export default class MonitorStep extends DatabaseProperty {
       return "Criteria are required";
     }
 
-    if (
-      MonitorCriteria.getValidationError(
-        value.data.monitorCriteria,
-        monitorType,
-      )
-    ) {
-      return MonitorCriteria.getValidationError(
-        value.data.monitorCriteria,
-        monitorType,
-      );
+    const criteriaError: string | null = MonitorCriteria.getValidationError(
+      value.data.monitorCriteria,
+      monitorType,
+    );
+
+    if (criteriaError) {
+      return criteriaError;
     }
 
     if (!value.data.requestType && monitorType === MonitorType.API) {
