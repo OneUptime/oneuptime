@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use fred::interfaces::KeysInterface;
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_delivery_ledger::{
     count_delivery, count_not_sent, count_policy_run_not_started, install, DeliveryChannel,
@@ -197,5 +198,69 @@ async fn what_the_senders_count_is_written_once_the_ledger_is_installed() -> Tes
         })
         .ok_or("no projects read for email")?;
     assert_eq!(email_projects.last_day, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pipelined_write_sets_ttl_and_prunes_stale_failed_projects() -> TestResult {
+    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let prefix = format!("ou-delivery-ledger-cluster-test:{}:", Uuid::new_v4());
+    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+    let now = Utc::now();
+    let stale_at = now - chrono::Duration::hours(25);
+    let stale_project = Uuid::new_v4().to_string();
+    let fresh_project = Uuid::new_v4().to_string();
+    let failed_key = LedgerKey {
+        channel: DeliveryChannel::Webhook,
+        config: DeliveryConfig::Project,
+        is_on_call_page: false,
+        outcome: DeliveryOutcome::Failed,
+        reason: "http:502".to_string(),
+    };
+
+    // Record an old failure (>24h ago), then a fresh failure which prunes the stale entry.
+    ledger
+        .write(&LedgerRecord {
+            key: failed_key.clone(),
+            project_id: Some(stale_project),
+            at: Some(stale_at),
+        })
+        .await?;
+    ledger
+        .write(&LedgerRecord {
+            key: failed_key,
+            project_id: Some(fresh_project),
+            at: Some(now),
+        })
+        .await?;
+
+    let read = ledger.read(now).await?;
+    let webhook_projects = read
+        .projects
+        .iter()
+        .find(|p| p.channel == DeliveryChannel::Webhook && p.config == DeliveryConfig::Project)
+        .ok_or("missing webhook project counts")?;
+    assert_eq!(webhook_projects.last_hour, 1);
+    assert_eq!(webhook_projects.last_day, 1);
+
+    let now_hour = now.timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
+    let client = valkey.client();
+    let min_ttl: i64 = client.ttl(ledger.minutes_key(now_hour)).await?;
+    let hr_ttl: i64 = client.ttl(ledger.hours_key(now_hour)).await?;
+    let zset_ttl: i64 = client
+        .ttl(ledger.failed_projects_key(DeliveryChannel::Webhook, DeliveryConfig::Project))
+        .await?;
+    clean(&valkey, &ledger, now).await?;
+    clean(&valkey, &ledger, stale_at).await?;
+
+    assert!(min_ttl > 0, "minutes hash should have TTL set: {min_ttl}");
+    assert!(hr_ttl > 0, "hours hash should have TTL set: {hr_ttl}");
+    assert!(
+        zset_ttl > 0,
+        "failed projects zset should have TTL set: {zset_ttl}"
+    );
     Ok(())
 }
