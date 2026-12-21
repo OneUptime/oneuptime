@@ -1671,6 +1671,10 @@ fn review_of(turn: &Turn) -> Option<&Value> {
 }
 
 #[cfg(test)]
+#[path = "present_tests.rs"]
+mod present_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

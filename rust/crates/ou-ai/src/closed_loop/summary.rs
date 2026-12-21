@@ -1276,3 +1276,7 @@ impl ClosedLoopState {
         .map_err(cache_failure)
     }
 }
+
+#[cfg(test)]
+#[path = "summary_tests.rs"]
+mod summary_tests;

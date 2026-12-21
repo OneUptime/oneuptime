@@ -1787,3 +1787,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "impact_priority_tests.rs"]
+mod impact_priority_tests;

@@ -1612,3 +1612,7 @@ pub(super) async fn code_fix_get_code_task_details(
     .await?;
     Ok(Json(brief))
 }
+
+#[cfg(test)]
+#[path = "code_fix_tasks_tests.rs"]
+mod code_fix_tasks_tests;

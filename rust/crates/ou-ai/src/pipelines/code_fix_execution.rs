@@ -1481,4 +1481,8 @@ pub(super) async fn code_fix_run_telemetry_tool(
     })))
 }
 
+#[cfg(test)]
+#[path = "code_fix_execution_tests.rs"]
+mod code_fix_execution_tests;
+
 // --- Billing, Usage & Provider / External MCP Config handlers ---

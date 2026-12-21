@@ -1662,6 +1662,10 @@ impl FindingsReads {
 }
 
 #[cfg(test)]
+#[path = "findings_tests.rs"]
+mod findings_tests;
+
+#[cfg(test)]
 mod tests {
     use std::time::Instant;
 

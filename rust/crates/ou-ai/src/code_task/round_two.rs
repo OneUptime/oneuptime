@@ -1878,4 +1878,6 @@ async fn automatic_round_two(
 }
 
 #[cfg(test)]
+mod live_tests;
+#[cfg(test)]
 mod tests;

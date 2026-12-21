@@ -1286,3 +1286,7 @@ mod tests {
         assert_eq!(learned[0].0, HashSet::from(["s".to_string()]));
     }
 }
+
+#[cfg(test)]
+#[path = "service_knowledge_tests.rs"]
+mod service_knowledge_tests;

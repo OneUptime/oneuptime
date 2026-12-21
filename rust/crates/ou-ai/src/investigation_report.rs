@@ -1608,3 +1608,7 @@ mod tests {
         assert!(report.ends_with("*Investigated automatically by OneUptime AI — read-only, 1 query run across your own telemetry using gpt-4o-mini. This is an AI-generated first pass; verify before acting.*"));
     }
 }
+
+#[cfg(test)]
+#[path = "investigation_report_tests.rs"]
+mod investigation_report_tests;

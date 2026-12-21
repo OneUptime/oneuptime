@@ -1384,6 +1384,10 @@ fn task_enforcement(value: Option<&Value>) -> Option<ProductionReviewSloFreezeCh
 }
 
 #[cfg(test)]
+#[path = "runner_tests.rs"]
+mod runner_tests;
+
+#[cfg(test)]
 mod tests {
     use chrono::TimeZone;
 

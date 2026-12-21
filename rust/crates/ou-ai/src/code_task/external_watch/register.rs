@@ -1624,6 +1624,10 @@ fn answer(answer: Answer<'_>) -> Value {
 }
 
 #[cfg(test)]
+#[path = "register_tests.rs"]
+mod register_tests;
+
+#[cfg(test)]
 mod tests {
     //! Node's `ExternalPullRequestWatch.test.ts`: the plans and the input's caps.
     use super::*;

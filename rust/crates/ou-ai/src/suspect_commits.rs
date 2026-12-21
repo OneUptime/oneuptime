@@ -2118,3 +2118,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "suspect_commits_tests.rs"]
+mod suspect_commits_tests;

@@ -774,3 +774,488 @@ impl FixProductionTelemetry {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use chrono::Duration;
+    use serde_json::json;
+
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn precise(at: DateTime<Utc>) -> String {
+        at.format("%Y-%m-%d %H:%M:%S%.9f").to_string()
+    }
+
+    fn to_second(at: DateTime<Utc>) -> String {
+        at.format("%Y-%m-%d %H:%M:%S").to_string()
+    }
+
+    #[test]
+    fn helpers_parse_numbers_counts_and_build_service_filters() {
+        assert_eq!(number(&json!({"n": 12.5}), "n"), 12.5);
+        assert_eq!(number(&json!({"n": " 42.5 "}), "n"), 42.5);
+        assert_eq!(number(&json!({"n": -9.0}), "n"), 0.0);
+        assert_eq!(number(&json!({"n": "not-a-number"}), "n"), 0.0);
+        assert_eq!(number(&json!({}), "n"), 0.0);
+        assert_eq!(count(&json!({"c": "19"}), "c"), 19);
+
+        let mut empty = Statement::from_sql("SELECT 1 WHERE 1=1");
+        push_services(&mut empty, &[]);
+        assert_eq!(empty.sql, "SELECT 1 WHERE 1=1");
+
+        let s1 = Uuid::new_v4();
+        let s2 = Uuid::new_v4();
+        let mut two = Statement::from_sql("SELECT 1 WHERE 1=1");
+        push_services(&mut two, &[s1, s2]);
+        assert!(two.sql.contains("primaryEntityId IN ("));
+        assert!(two.sql.contains(", "));
+    }
+
+    #[tokio::test]
+    async fn reads_all_fix_production_telemetry_signals_against_clickhouse() -> TestResult {
+        let Some((_ch, clickhouse)) = ou_db_ch::testing::fresh_clickhouse_tables(&[
+            "SpanItemV3",
+            "LogItemV3",
+            "MetricItemV3",
+            "ExceptionItemV3",
+        ])
+        .await?
+        else {
+            return Ok(());
+        };
+        let telemetry = FixProductionTelemetry::new(clickhouse.clone());
+        assert!(format!("{telemetry:?}").contains("FixProductionTelemetry"));
+
+        let project_id = Uuid::new_v4();
+        let service_id = Uuid::new_v4();
+        let now = Utc::now();
+        let from = now - Duration::hours(2);
+        let to = now + Duration::minutes(5);
+        let t1 = now - Duration::minutes(30);
+        let t2 = now - Duration::minutes(20);
+        let retention = to_second(now + Duration::days(30));
+
+        // 1. Insert spans (two versions, error + ok, trace IDs for silent failures, attributes).
+        let trace_logged = Uuid::new_v4().simple().to_string();
+        let trace_silent = Uuid::new_v4().simple().to_string();
+        let spans_ndjson = [
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "projectId": project_id.to_string(),
+                "primaryEntityId": service_id.to_string(),
+                "primaryEntityType": "OpenTelemetry",
+                "startTime": precise(t1),
+                "endTime": precise(t1 + Duration::milliseconds(150)),
+                "startTimeUnixNano": t1.timestamp_nanos_opt().unwrap_or_default(),
+                "endTimeUnixNano": (t1 + Duration::milliseconds(150)).timestamp_nanos_opt().unwrap_or_default(),
+                "durationUnixNano": 150_000_000_i64,
+                "traceId": trace_logged,
+                "spanId": "0000000000000001",
+                "statusCode": 2,
+                "name": "checkout.pay",
+                "kind": "SPAN_KIND_SERVER",
+                "isRootSpan": true,
+                "attributes": { "resource.service.version": "v2.0.0", "order.id": "123" },
+                "attributeKeys": ["resource.service.version", "order.id"],
+                "retentionDate": retention,
+                "createdAt": to_second(t1),
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "projectId": project_id.to_string(),
+                "primaryEntityId": service_id.to_string(),
+                "primaryEntityType": "OpenTelemetry",
+                "startTime": precise(t2),
+                "endTime": precise(t2 + Duration::milliseconds(300)),
+                "startTimeUnixNano": t2.timestamp_nanos_opt().unwrap_or_default(),
+                "endTimeUnixNano": (t2 + Duration::milliseconds(300)).timestamp_nanos_opt().unwrap_or_default(),
+                "durationUnixNano": 300_000_000_i64,
+                "traceId": trace_silent,
+                "spanId": "0000000000000002",
+                "statusCode": 2,
+                "name": "checkout.pay",
+                "kind": "SPAN_KIND_SERVER",
+                "isRootSpan": true,
+                "attributes": { "resource.service.version": "v2.0.0" },
+                "attributeKeys": ["resource.service.version"],
+                "retentionDate": retention,
+                "createdAt": to_second(t2),
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "projectId": project_id.to_string(),
+                "primaryEntityId": service_id.to_string(),
+                "primaryEntityType": "OpenTelemetry",
+                "startTime": precise(t2),
+                "endTime": precise(t2 + Duration::milliseconds(50)),
+                "startTimeUnixNano": t2.timestamp_nanos_opt().unwrap_or_default(),
+                "endTimeUnixNano": (t2 + Duration::milliseconds(50)).timestamp_nanos_opt().unwrap_or_default(),
+                "durationUnixNano": 50_000_000_i64,
+                "traceId": Uuid::new_v4().simple().to_string(),
+                "spanId": "0000000000000003",
+                "statusCode": 1,
+                "name": "checkout.pay",
+                "kind": "SPAN_KIND_SERVER",
+                "isRootSpan": true,
+                "attributes": { "resource.service.version": "v2.0.0" },
+                "attributeKeys": ["resource.service.version"],
+                "retentionDate": retention,
+                "createdAt": to_second(t2),
+            }),
+        ]
+        .iter()
+        .map(|row| format!("{row}\n"))
+        .collect::<String>();
+        clickhouse
+            .insert_json_each_row_bytes("SpanItemV3Local", spans_ndjson.as_bytes())
+            .await?;
+
+        // 2. Insert logs (Error, Fatal, Info; with/without traceId; matching search text and pattern; log-only version).
+        let logs_ndjson = [
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "projectId": project_id.to_string(),
+                "primaryEntityId": service_id.to_string(),
+                "primaryEntityType": "OpenTelemetry",
+                "time": precise(t1),
+                "timeUnixNano": t1.timestamp_nanos_opt().unwrap_or_default(),
+                "traceId": trace_logged,
+                "severityText": "Error",
+                "body": "Payment declined for order 12345",
+                "attributes": { "resource.service.version": "v2.0.0", "payment.provider": "stripe" },
+                "attributeKeys": ["resource.service.version", "payment.provider"],
+                "retentionDate": retention,
+                "createdAt": to_second(t1),
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "projectId": project_id.to_string(),
+                "primaryEntityId": service_id.to_string(),
+                "primaryEntityType": "OpenTelemetry",
+                "time": precise(t2),
+                "timeUnixNano": t2.timestamp_nanos_opt().unwrap_or_default(),
+                "traceId": "",
+                "severityText": "Fatal",
+                "body": "Fatal database crash",
+                "attributes": { "resource.service.version": "v2.0.0" },
+                "attributeKeys": ["resource.service.version"],
+                "retentionDate": retention,
+                "createdAt": to_second(t2),
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "projectId": project_id.to_string(),
+                "primaryEntityId": service_id.to_string(),
+                "primaryEntityType": "OpenTelemetry",
+                "time": precise(t2),
+                "timeUnixNano": t2.timestamp_nanos_opt().unwrap_or_default(),
+                "traceId": "",
+                "severityText": "Info",
+                "body": "heartbeat ok",
+                "attributes": { "resource.service.version": "v-log-only" },
+                "attributeKeys": ["resource.service.version"],
+                "retentionDate": retention,
+                "createdAt": to_second(t2),
+            }),
+        ]
+        .iter()
+        .map(|row| format!("{row}\n"))
+        .collect::<String>();
+        clickhouse
+            .insert_json_each_row_bytes("LogItemV3Local", logs_ndjson.as_bytes())
+            .await?;
+
+        // 3. Insert metrics (exploded name pattern + prefixes + mean).
+        let metrics_ndjson = [
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "projectId": project_id.to_string(),
+                "primaryEntityId": service_id.to_string(),
+                "primaryEntityType": "OpenTelemetry",
+                "name": "job.1001.duration",
+                "time": precise(t1),
+                "timeUnixNano": t1.timestamp_nanos_opt().unwrap_or_default(),
+                "metricPointType": "Gauge",
+                "value": 10.0,
+                "attributes": {},
+                "entityKeys": [],
+                "retentionDate": retention,
+                "createdAt": to_second(t1),
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "projectId": project_id.to_string(),
+                "primaryEntityId": service_id.to_string(),
+                "primaryEntityType": "OpenTelemetry",
+                "name": "job.2002.duration",
+                "time": precise(t2),
+                "timeUnixNano": t2.timestamp_nanos_opt().unwrap_or_default(),
+                "metricPointType": "Gauge",
+                "value": 20.0,
+                "attributes": {},
+                "entityKeys": [],
+                "retentionDate": retention,
+                "createdAt": to_second(t2),
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "projectId": project_id.to_string(),
+                "primaryEntityId": service_id.to_string(),
+                "primaryEntityType": "OpenTelemetry",
+                "name": "http.server.duration",
+                "time": precise(t1),
+                "timeUnixNano": t1.timestamp_nanos_opt().unwrap_or_default(),
+                "metricPointType": "Gauge",
+                "value": 100.0,
+                "attributes": {},
+                "entityKeys": [],
+                "retentionDate": retention,
+                "createdAt": to_second(t1),
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "projectId": project_id.to_string(),
+                "primaryEntityId": service_id.to_string(),
+                "primaryEntityType": "OpenTelemetry",
+                "name": "http.server.duration",
+                "time": precise(t2),
+                "timeUnixNano": t2.timestamp_nanos_opt().unwrap_or_default(),
+                "metricPointType": "Gauge",
+                "value": 200.0,
+                "attributes": {},
+                "entityKeys": [],
+                "retentionDate": retention,
+                "createdAt": to_second(t2),
+            }),
+        ]
+        .iter()
+        .map(|row| format!("{row}\n"))
+        .collect::<String>();
+        clickhouse
+            .insert_json_each_row_bytes("MetricItemV3Local", metrics_ndjson.as_bytes())
+            .await?;
+
+        // 4. Insert exceptions (with & without stack traces, across releases, plus a duplicate).
+        let exceptions_ndjson = [
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "projectId": project_id.to_string(),
+                "primaryEntityId": service_id.to_string(),
+                "primaryEntityType": "OpenTelemetry",
+                "time": precise(t1),
+                "timeUnixNano": t1.timestamp_nanos_opt().unwrap_or_default(),
+                "exceptionType": "TypeError",
+                "fingerprint": "fp-1",
+                "stackTrace": "at pay (src/pay.ts:10:2)",
+                "release": "v2.0.0",
+                "duplicateOf": "",
+                "retentionDate": retention,
+                "createdAt": to_second(t1),
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "projectId": project_id.to_string(),
+                "primaryEntityId": service_id.to_string(),
+                "primaryEntityType": "OpenTelemetry",
+                "time": precise(t2),
+                "timeUnixNano": t2.timestamp_nanos_opt().unwrap_or_default(),
+                "exceptionType": "TypeError",
+                "fingerprint": "fp-2",
+                "stackTrace": "",
+                "release": "v2.0.0",
+                "duplicateOf": "",
+                "retentionDate": retention,
+                "createdAt": to_second(t2),
+            }),
+            json!({
+                "_id": Uuid::new_v4().to_string(),
+                "projectId": project_id.to_string(),
+                "primaryEntityId": service_id.to_string(),
+                "primaryEntityType": "OpenTelemetry",
+                "time": precise(t2),
+                "timeUnixNano": t2.timestamp_nanos_opt().unwrap_or_default(),
+                "exceptionType": "TypeError",
+                "fingerprint": "fp-dup",
+                "stackTrace": "",
+                "release": "v2.0.0",
+                "duplicateOf": "orig-1",
+                "retentionDate": retention,
+                "createdAt": to_second(t2),
+            }),
+        ]
+        .iter()
+        .map(|row| format!("{row}\n"))
+        .collect::<String>();
+        clickhouse
+            .insert_json_each_row_bytes("ExceptionItemV3Local", exceptions_ndjson.as_bytes())
+            .await?;
+
+        let window = FixTelemetryWindow {
+            project_id,
+            service_id: Some(service_id),
+            from,
+            to,
+            version: None,
+        };
+        let versioned = FixTelemetryWindow {
+            version: Some("v2.0.0".to_string()),
+            ..window.clone()
+        };
+
+        // Error logs: all, search_text, pattern.
+        let all_err = telemetry.measure_error_logs(&window, None, None).await?;
+        assert_eq!(all_err.matched_count, 2.0);
+        let search_err = telemetry
+            .measure_error_logs(&versioned, Some("Payment declined"), None)
+            .await?;
+        assert_eq!(search_err.matched_count, 1.0);
+        let pattern_err = telemetry
+            .measure_error_logs(&window, None, Some("Fatal database crash"))
+            .await?;
+        assert_eq!(pattern_err.matched_count, 1.0);
+
+        // Noisy log: search_text, sampled pattern match, sampled with no pattern.
+        let noisy_search = telemetry
+            .measure_noisy_log(&window, service_id, Some("heartbeat"), None)
+            .await?;
+        assert_eq!(noisy_search.matched_count, 1.0);
+        assert_eq!(noisy_search.total_count, 3.0);
+        let noisy_pattern = telemetry
+            .measure_noisy_log(&window, service_id, None, Some("heartbeat ok"))
+            .await?;
+        assert_eq!(noisy_pattern.matched_count, 1.0);
+        assert_eq!(noisy_pattern.total_count, 3.0);
+        let noisy_none = telemetry
+            .measure_noisy_log(&window, service_id, None, None)
+            .await?;
+        assert_eq!(noisy_none.matched_count, 0.0);
+        assert_eq!(noisy_none.total_count, 3.0);
+
+        // Log trace context.
+        let traced = telemetry.measure_log_trace_context(&window).await?;
+        assert_eq!(traced.matched_count, 1.0);
+        assert_eq!(traced.total_count, 3.0);
+
+        // Silent failures: matching operation + empty operation.
+        let silent = telemetry
+            .measure_silent_failures(&window, service_id, "checkout.pay")
+            .await?;
+        assert_eq!(silent.matched_count, 1.0);
+        assert_eq!(silent.total_count, 2.0);
+        let empty_silent = telemetry
+            .measure_silent_failures(&window, service_id, "does.not.exist")
+            .await?;
+        assert_eq!(empty_silent.total_count, 0.0);
+
+        // Metrics: exploded names, prefixes + all, mean.
+        let exploded = telemetry
+            .measure_exploded_metric_names(&window, "job.{id}.duration")
+            .await?;
+        assert_eq!(exploded.value, 2.0);
+        assert_eq!(exploded.sample_count, 4.0);
+        let all_metrics = telemetry.measure_service_metrics(&window, &[]).await?;
+        assert_eq!(all_metrics, 4.0);
+        let prefixed = telemetry
+            .measure_service_metrics(&window, &["http.".to_string(), "job.".to_string()])
+            .await?;
+        assert_eq!(prefixed, 4.0);
+        let mean = telemetry
+            .measure_metric_mean(&window, "http.server.duration")
+            .await?;
+        assert_eq!(mean.value, 150.0);
+        assert_eq!(mean.sample_count, 2.0);
+
+        // Signal counts: spans-only, logs-only, both.
+        let spans_only = telemetry
+            .count_signals(&window, &[TelemetryFixSignal::Spans])
+            .await?;
+        assert_eq!((spans_only.spans, spans_only.logs), (3, 0));
+        let both = telemetry
+            .count_signals(
+                &window,
+                &[TelemetryFixSignal::Spans, TelemetryFixSignal::Logs],
+            )
+            .await?;
+        assert_eq!((both.spans, both.logs), (3, 3));
+
+        // find_texts: empty early return + all 4 kinds in fix order.
+        assert!(telemetry
+            .find_texts(&window, &[], &["x".to_string()])
+            .await?
+            .is_empty());
+        assert!(telemetry
+            .find_texts(&window, &[TelemetryArrivalKind::SpanName], &[])
+            .await?
+            .is_empty());
+        let arrivals = telemetry
+            .find_texts(
+                &window,
+                &[
+                    TelemetryArrivalKind::SpanName,
+                    TelemetryArrivalKind::SpanAttribute,
+                    TelemetryArrivalKind::LogAttribute,
+                    TelemetryArrivalKind::LogBody,
+                ],
+                &[
+                    "checkout.pay".to_string(),
+                    "order.id".to_string(),
+                    "payment.provider".to_string(),
+                    "heartbeat ok".to_string(),
+                    "not.there".to_string(),
+                ],
+            )
+            .await?;
+        assert_eq!(arrivals.len(), 4);
+        assert_eq!(arrivals[0].kind, TelemetryArrivalKind::SpanName);
+        assert_eq!(arrivals[1].kind, TelemetryArrivalKind::SpanAttribute);
+        assert_eq!(arrivals[2].kind, TelemetryArrivalKind::LogAttribute);
+        assert_eq!(arrivals[3].kind, TelemetryArrivalKind::LogBody);
+
+        // reports_version: found on span, found on log only, not found.
+        assert!(
+            telemetry
+                .reports_version(project_id, service_id, "v2.0.0", from, to)
+                .await?
+        );
+        assert!(
+            telemetry
+                .reports_version(project_id, service_id, "v-log-only", from, to)
+                .await?
+        );
+        assert!(
+            !telemetry
+                .reports_version(project_id, service_id, "v9.9.9", from, to)
+                .await?
+        );
+
+        // measure_latency (with & without span_name, versioned) & measure_operation_failure.
+        let lat_all = telemetry.measure_latency(&window, None).await?;
+        assert_eq!(lat_all.span_count, 3);
+        assert!(lat_all.p99_ms > 0.0);
+        let lat_op = telemetry
+            .measure_latency(&versioned, Some("checkout.pay"))
+            .await?;
+        assert_eq!(lat_op.span_count, 3);
+        let op_fail = telemetry
+            .measure_operation_failure(&versioned, "checkout.pay")
+            .await?;
+        assert_eq!(op_fail.span_count, 3);
+        assert_eq!(op_fail.failed_span_count, 2);
+
+        // measure_service_stack_traces (with & without version, excludes duplicateOf).
+        let traces_all = telemetry
+            .measure_service_stack_traces(project_id, service_id, from, to, None)
+            .await?;
+        assert_eq!(traces_all.total_count, 2);
+        assert_eq!(traces_all.with_stack_trace_count, 1);
+        let traces_v2 = telemetry
+            .measure_service_stack_traces(project_id, service_id, from, to, Some("v2.0.0"))
+            .await?;
+        assert_eq!(traces_v2.total_count, 2);
+        assert_eq!(traces_v2.with_stack_trace_count, 1);
+
+        Ok(())
+    }
+}

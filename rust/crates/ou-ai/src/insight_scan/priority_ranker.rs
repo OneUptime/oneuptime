@@ -1515,3 +1515,7 @@ async fn read_cost_delta_by_service(
 
     result
 }
+
+#[cfg(test)]
+#[path = "priority_ranker_tests.rs"]
+mod priority_ranker_tests;

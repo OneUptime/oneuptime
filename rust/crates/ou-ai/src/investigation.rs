@@ -1344,9 +1344,16 @@ async fn load_security_case(
     case_id: Uuid,
 ) -> Result<Option<String>, sqlx::Error> {
     let row = sqlx::query(
-        r#"SELECT "title", "description", "status", "severity"
-             FROM "SecurityCase"
-            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        r#"SELECT c."title",
+                  c."description",
+                  st."name" AS "status",
+                  pr."name" AS "severity"
+             FROM "SecurityCase" c
+             LEFT JOIN "SecurityCaseStatus" st
+               ON st."_id" = c."securityCaseStatusId" AND st."deletedAt" IS NULL
+             LEFT JOIN "SecurityCasePriority" pr
+               ON pr."_id" = c."securityCasePriorityId" AND pr."deletedAt" IS NULL
+            WHERE c."_id" = $1 AND c."projectId" = $2 AND c."deletedAt" IS NULL"#,
     )
     .bind(case_id)
     .bind(project_id)
@@ -1923,3 +1930,7 @@ mod attempt_load_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "investigation_tests.rs"]
+mod investigation_tests;

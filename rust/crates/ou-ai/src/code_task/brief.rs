@@ -39,6 +39,9 @@ use super::present::{
     read_github_context, read_llm_quality_fix, read_request, utf16_len, utf16_prefix, Subjects,
 };
 use super::reads::{Runs, Turn};
+use crate::code_fix::lessons::brief::{
+    build_for_code_fix_task, MemoryBriefInput, MemoryDatabase, MemoryStores,
+};
 use crate::prompt_text;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::stack_frame_enricher::{
@@ -969,9 +972,6 @@ pub(crate) async fn build(input: BriefInput<'_>) -> Result<Value, DbError> {
     // What OneUptime remembers of the repository, for the files and services the task is about,
     // as every reader of the project may see it.
     if let Some(lessons) = input.lessons {
-        use crate::code_fix::lessons::brief::{
-            build_for_code_fix_task, MemoryBriefInput, MemoryDatabase, MemoryStores,
-        };
         let candidates = candidate_paths(&request.context, &task, &earlier_turns);
         let service_ids = service_ids(&request.context, &task);
         let service_name = task
@@ -1014,6 +1014,10 @@ pub(crate) async fn build(input: BriefInput<'_>) -> Result<Value, DbError> {
     );
     Ok(Value::Object(brief))
 }
+
+#[cfg(test)]
+#[path = "brief_tests.rs"]
+mod brief_tests;
 
 #[cfg(test)]
 mod tests {
