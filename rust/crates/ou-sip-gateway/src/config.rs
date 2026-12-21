@@ -2,6 +2,7 @@
 //! chart and Docker Compose set, read with the Node.js gateway's names,
 //! defaults and leniency.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use ou_config::EnvSource;
@@ -201,6 +202,13 @@ impl GatewaySettings {
 /// the inbound SIP server when `INCOMING_CALL_WEBHOOK_URL` is set, the
 /// trunk's registration when `SIP_REGISTER_ENABLED` is, and the control API.
 pub async fn run(env: &EnvSource) -> Result<(), GatewayError> {
+    run_until(env, wait_for_shutdown_signal()).await
+}
+
+async fn run_until(
+    env: &EnvSource,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), GatewayError> {
     let settings = GatewaySettings::from_env(env)?;
 
     // The file NODE_EXTRA_CA_CERTS names is read now, as Node read it as it
@@ -268,7 +276,7 @@ pub async fn run(env: &EnvSource) -> Result<(), GatewayError> {
     let bound_port = server.start().await?;
     println!("OneUptime SIP Voice Gateway listening on port {bound_port}");
 
-    wait_for_shutdown_signal().await;
+    shutdown.await;
 
     let stop_registrar = async {
         if let Some(registrar) = registrar.as_ref() {
@@ -419,6 +427,54 @@ mod tests {
         assert_eq!(settings.contact_host.as_deref(), Some("pub.example"));
         assert!(GatewaySettings::from_env(&env(&[("PORT", "3500.5")])).is_err());
         assert!(GatewaySettings::from_env(&env(&[("PORT", "70000")])).is_err());
+        assert!(control_port(&env(&[("PORT", "70000")])).is_err());
+        assert_eq!(control_port(&env(&[("PORT", "not-a-number")]))?, 3500);
+        assert_eq!(control_port(&env(&[]))?, 3500);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_until_starts_and_cleanly_shuts_down_control_inbound_and_registrar(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Bind and drop ephemeral listeners for control API, inbound SIP, and closed PBX.
+        let closed_pbx = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let pbx_port = closed_pbx.local_addr()?.port().to_string();
+        drop(closed_pbx);
+        let control_probe = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let control_port_str = control_probe.local_addr()?.port().to_string();
+        drop(control_probe);
+        let sip_probe = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let sip_listen_port_str = sip_probe.local_addr()?.port().to_string();
+        drop(sip_probe);
+
+        let cfg = env(&[
+            ("PORT", &control_port_str),
+            ("BIND_HOST", "127.0.0.1"),
+            ("TTS_ENGINE", "synthetic"),
+            ("INCOMING_CALL_WEBHOOK_URL", "http://127.0.0.1:1/webhook"),
+            ("SIP_LISTEN_PORT", &sip_listen_port_str),
+            ("SIP_LISTEN_TRANSPORT", "both"),
+            ("SIP_PBX_HOST", "127.0.0.1"),
+            ("SIP_PBX_PORT", &pbx_port),
+            ("SIP_TRANSPORT", "tcp"),
+            ("SIP_REGISTER_ENABLED", "true"),
+            ("SIP_REGISTER_EXPIRES", "60"),
+        ]);
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let handle = tokio::spawn(async move {
+            run_until(&cfg, async {
+                let _ = rx.await;
+            })
+            .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let _ = tx.send(());
+        handle.await??;
+
+        // Out-of-range PORT returns immediately through run().
+        let bad_env = env(&[("PORT", "70000")]);
+        assert!(run(&bad_env).await.is_err());
         Ok(())
     }
 }

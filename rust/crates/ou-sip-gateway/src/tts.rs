@@ -487,15 +487,16 @@ impl TtsEngine {
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()?;
-        // execFile's timeout: the process is killed after 15 seconds.
-        let status = match tokio::time::timeout(Duration::from_secs(15), child.wait()).await {
+        let timeout = self.command_timeout;
+        let status = match tokio::time::timeout(timeout, child.wait()).await {
             Ok(status) => status?,
             Err(_) => {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
-                return Err(GatewayError::Message(
-                    "eSpeak-NG timed out after 15000ms.".to_string(),
-                ));
+                return Err(GatewayError::Message(format!(
+                    "eSpeak-NG timed out after {}ms.",
+                    timeout.as_millis()
+                )));
             }
         };
         if !status.success() {
@@ -533,12 +534,176 @@ mod tests {
     }
 
     #[test]
-    fn preferences_read_leniently() {
+    fn preferences_and_backend_kinds_cover_all_variants() {
+        assert_eq!(TtsBackendKind::Piper.as_str(), "piper");
+        assert_eq!(TtsBackendKind::EspeakNg.as_str(), "espeak-ng");
+        assert_eq!(TtsBackendKind::Synthetic.as_str(), "synthetic");
+        assert_eq!(
+            TtsPreference::parse_lenient("PIPER"),
+            TtsPreference::Only(TtsBackendKind::Piper)
+        );
         assert_eq!(
             TtsPreference::parse_lenient("ESPEAK-NG"),
             TtsPreference::Only(TtsBackendKind::EspeakNg)
         );
+        assert_eq!(
+            TtsPreference::parse_lenient("synthetic"),
+            TtsPreference::Only(TtsBackendKind::Synthetic)
+        );
         assert_eq!(TtsPreference::parse_lenient("google"), TtsPreference::Auto);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn espeak_and_piper_inspect_fallback_timeout_and_error_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let empty_dir = tempfile::tempdir()?;
+
+        // Build a minimal valid 8kHz mono PCM16 WAV fixture (100 samples of constant 1234).
+        let mut wav_bytes = Vec::new();
+        let data_len: u32 = 200;
+        wav_bytes.extend_from_slice(b"RIFF");
+        wav_bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav_bytes.extend_from_slice(b"WAVEfmt ");
+        wav_bytes.extend_from_slice(&16_u32.to_le_bytes());
+        wav_bytes.extend_from_slice(&1_u16.to_le_bytes()); // PCM
+        wav_bytes.extend_from_slice(&1_u16.to_le_bytes()); // mono
+        wav_bytes.extend_from_slice(&8000_u32.to_le_bytes());
+        wav_bytes.extend_from_slice(&16000_u32.to_le_bytes());
+        wav_bytes.extend_from_slice(&2_u16.to_le_bytes());
+        wav_bytes.extend_from_slice(&16_u16.to_le_bytes());
+        wav_bytes.extend_from_slice(b"data");
+        wav_bytes.extend_from_slice(&data_len.to_le_bytes());
+        for _ in 0..100 {
+            wav_bytes.extend_from_slice(&1234_i16.to_le_bytes());
+        }
+        let fixture_wav = dir.path().join("fixture.wav");
+        std::fs::write(&fixture_wav, &wav_bytes)?;
+
+        // Fake eSpeak binary that copies fixture_wav to the -w path.
+        let ok_espeak = dir.path().join("ok-espeak.sh");
+        std::fs::write(
+            &ok_espeak,
+            format!(
+                "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-w\" ]; then out=\"$2\"; shift 2; continue; fi\n  shift\ndone\ncp {} \"$out\"\n",
+                fixture_wav.display()
+            ),
+        )?;
+        std::fs::set_permissions(&ok_espeak, std::fs::Permissions::from_mode(0o755))?;
+
+        // Fake eSpeak that exits 0 without creating a WAV file.
+        let empty_espeak = dir.path().join("empty-espeak.sh");
+        std::fs::write(&empty_espeak, "#!/bin/sh\nexit 0\n")?;
+        std::fs::set_permissions(&empty_espeak, std::fs::Permissions::from_mode(0o755))?;
+
+        // Fake eSpeak that fails with exit code 2.
+        let fail_espeak = dir.path().join("fail-espeak.sh");
+        std::fs::write(&fail_espeak, "#!/bin/sh\nexit 2\n")?;
+        std::fs::set_permissions(&fail_espeak, std::fs::Permissions::from_mode(0o755))?;
+
+        // Fake eSpeak that hangs to test command_timeout.
+        let hang_espeak = dir.path().join("hang-espeak.sh");
+        std::fs::write(&hang_espeak, "#!/bin/sh\nexec sleep 30\n")?;
+        std::fs::set_permissions(&hang_espeak, std::fs::Permissions::from_mode(0o755))?;
+
+        // Inspect with Only(Piper) + piper binary available but NO models -> falls back to eSpeak.
+        let piper_stub = dir.path().join("piper-stub.sh");
+        std::fs::write(&piper_stub, "#!/bin/sh\nexit 1\n")?;
+        std::fs::set_permissions(&piper_stub, std::fs::Permissions::from_mode(0o755))?;
+
+        let engine_no_models = TtsEngine::new(TtsEngineConfig {
+            engine_preference: TtsPreference::Only(TtsBackendKind::Piper),
+            piper_binary: Some(piper_stub.to_string_lossy().into_owned()),
+            piper_voices_dir: Some(empty_dir.path().to_string_lossy().into_owned()),
+            espeak_binary: Some(ok_espeak.to_string_lossy().into_owned()),
+        });
+        assert_eq!(
+            engine_no_models.preference(),
+            TtsPreference::Only(TtsBackendKind::Piper)
+        );
+        assert_eq!(engine_no_models.resolve_piper_model(Some("en")), None);
+        let info = engine_no_models.inspect();
+        assert_eq!(info.active_engine, TtsBackendKind::EspeakNg);
+        assert!(
+            info.warning
+                .as_deref()
+                .is_some_and(|w| w.contains("no valid .onnx + .onnx.json")),
+            "{info:?}"
+        );
+
+        // Inspect with Only(EspeakNg) when binary is missing -> Synthetic.
+        let missing_espeak = TtsEngine::new(TtsEngineConfig {
+            engine_preference: TtsPreference::Only(TtsBackendKind::EspeakNg),
+            piper_binary: Some("/nonexistent/piper-xyz".to_string()),
+            piper_voices_dir: Some(empty_dir.path().to_string_lossy().into_owned()),
+            espeak_binary: Some("/nonexistent/espeak-xyz".to_string()),
+        });
+        assert_eq!(
+            missing_espeak.inspect().active_engine,
+            TtsBackendKind::Synthetic
+        );
+
+        // Inspect with Auto + valid eSpeak and empty piper voices -> EspeakNg.
+        let auto_espeak = TtsEngine::new(TtsEngineConfig {
+            engine_preference: TtsPreference::Auto,
+            piper_binary: Some("/nonexistent/piper-xyz".to_string()),
+            piper_voices_dir: Some(empty_dir.path().to_string_lossy().into_owned()),
+            espeak_binary: Some(ok_espeak.to_string_lossy().into_owned()),
+        });
+        assert_eq!(
+            auto_espeak.inspect().active_engine,
+            TtsBackendKind::EspeakNg
+        );
+
+        // Successful eSpeak synthesis with safe language tag ("de-DE") and empty text fallback.
+        let samples = auto_espeak
+            .synthesize_to_pcm16_mono8k("", Some("de-DE"))
+            .await;
+        assert_eq!(samples.len(), 100);
+        assert_eq!(samples[0], 1234);
+
+        // Failing eSpeak -> falls back cleanly to synthetic tone.
+        let mut failing_espeak = TtsEngine::new(TtsEngineConfig {
+            engine_preference: TtsPreference::Only(TtsBackendKind::EspeakNg),
+            piper_binary: Some("/nonexistent/piper-xyz".to_string()),
+            piper_voices_dir: Some(empty_dir.path().to_string_lossy().into_owned()),
+            espeak_binary: Some(fail_espeak.to_string_lossy().into_owned()),
+        });
+        let err = failing_espeak
+            .run_espeak("hello", Some("bad;lang"))
+            .await
+            .err()
+            .ok_or("expected fail_espeak error")?;
+        assert!(err.to_string().contains("Command failed"), "{err}");
+        let fallback_pcm = failing_espeak
+            .synthesize_to_pcm16_mono8k("hello", None)
+            .await;
+        assert!(!fallback_pcm.is_empty());
+
+        // eSpeak exiting 0 without writing WAV.
+        failing_espeak.espeak_binary = empty_espeak.to_string_lossy().into_owned();
+        let err = failing_espeak
+            .run_espeak("hello", None)
+            .await
+            .err()
+            .ok_or("expected missing WAV error")?;
+        assert!(err.to_string().contains("produced no WAV file"), "{err}");
+
+        // eSpeak timeout.
+        failing_espeak.espeak_binary = hang_espeak.to_string_lossy().into_owned();
+        failing_espeak.command_timeout = Duration::from_millis(80);
+        let err = failing_espeak
+            .run_espeak("hello", None)
+            .await
+            .err()
+            .ok_or("expected eSpeak timeout")?;
+        assert!(
+            err.to_string().contains("eSpeak-NG timed out after 80ms."),
+            "{err}"
+        );
+
+        Ok(())
     }
 
     #[cfg(unix)]
