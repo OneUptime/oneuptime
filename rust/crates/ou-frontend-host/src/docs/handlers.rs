@@ -125,19 +125,7 @@ pub(super) async fn docs_llms_full_txt(State(engine): State<Arc<DocsEngine>>) ->
 }
 
 /// Whether JavaScript's `\s` (and so `String.prototype.trim`) takes `c` for white space.
-pub(super) fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
-}
+pub(super) use ou_config::js::is_whitespace as is_js_space;
 
 /// `Number(text)` as JavaScript reads a string: white space around the number, `""` is
 /// `0`, `0x`/`0o`/`0b` integers and `Infinity` are numbers, anything else is `NaN`.

@@ -10,8 +10,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 /// Cache-Control header emitted for `/reference/search-index/:lang.json`.
-use super::*;
-
 pub const REFERENCE_SEARCH_INDEX_CACHE_CONTROL: &str =
     "public, max-age=600, stale-while-revalidate=86400";
 
@@ -123,7 +121,10 @@ pub fn pascal_case_to_dashes(word: &str) -> String {
     // A dash turned into a space at an end is one the trim takes off.
     let dashed = dashed.strip_prefix('-').unwrap_or(&dashed);
     let dashed = dashed.strip_suffix('-').unwrap_or(dashed);
-    dashed.to_lowercase().trim_matches(is_js_space).to_string()
+    dashed
+        .to_lowercase()
+        .trim_matches(ou_config::js::is_whitespace)
+        .to_string()
 }
 
 /// Returns `true` if a table name is a MasterAdmin-only API doc model.

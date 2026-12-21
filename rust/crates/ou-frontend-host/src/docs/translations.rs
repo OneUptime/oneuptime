@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
+use ou_config::js::is_whitespace as is_js_space;
 use regex_automata::meta::Regex;
 
 /// The comment a copy left to be translated later may carry.
@@ -22,21 +23,6 @@ const NOT_PROSE_PREFIXES: &[&str] = &["|", ":::", "@tab", "<!--"];
 
 /// What JavaScript's `\s` matches, as a class's contents.
 const JS_SPACE: &str = r"\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
-
-/// Whether `c` is white space to JavaScript (its `\s`, and what `trim()` takes).
-fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
-}
 
 /// `text` as JavaScript's `trim()` leaves it.
 fn js_trim(text: &str) -> &str {
