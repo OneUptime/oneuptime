@@ -237,7 +237,6 @@ struct TestHarness {
     owner_jwt: String,
     editor_jwt: String,
     scoped_remover_jwt: String,
-    no_read_jwt: String,
 }
 
 async fn seed_and_build(
@@ -420,7 +419,6 @@ async fn seed_and_build_with(
     let owner_jwt = sign(OWNER, false)?;
     let editor_jwt = sign(EDITOR, false)?;
     let scoped_remover_jwt = sign(SCOPED_REMOVER, false)?;
-    let no_read_jwt = sign(NO_READ_USER, false)?;
 
     resolver.set_user_tenant_permissions(
         OWNER,
@@ -491,7 +489,6 @@ async fn seed_and_build_with(
         owner_jwt,
         editor_jwt,
         scoped_remover_jwt,
-        no_read_jwt,
     })
 }
 
