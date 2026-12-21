@@ -2,25 +2,30 @@
 //! Node's `/forgot-password`, `/reset-password`, `/send-magic-link` and
 //! `/login-with-magic-link` do.
 
-use crate::common::{user, App, TestResult, SECRET};
+use crate::common::{user, App, TestResult, PROJECT, SECRET, TEAM};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_mail::{
-    AccountMail, AccountMailKind, AccountMailer, AccountSecurityMail, InMemoryAccountMailer,
+    AccountMail, AccountMailKind, AccountMailer, AccountSecurityEvent, AccountSecurityMail,
+    InMemoryAccountMailer,
 };
 use ou_auth::crypto_tokens::{
     generate_totp_code, generate_totp_secret, totp_otp_url, SIGN_IN_AUTHENTICATOR_APP_NAME,
 };
 use ou_auth::request_origin::RequestOriginEmailVars;
-use ou_auth::router::{GlobalAuthSettings, IdentityStore, TotpAuthenticatorRecord};
+use ou_auth::router::{
+    EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InvitationRecord,
+    TotpAuthenticatorRecord,
+};
 use ou_auth::server_sending::ServerEmailConfig;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use tokio::sync::Notify;
+use uuid::Uuid;
 
 const SERVER: &str = "https://oneuptime.example.com";
 
@@ -623,6 +628,212 @@ async fn a_server_that_cannot_send_email_says_so_to_every_address() -> TestResul
     Ok(())
 }
 
+/// `#16132`: `/reset-password` emails `PasswordChanged` only when replacing an
+/// existing password, seeds default notification settings via `on_email_verified`
+/// on `/reset-password`, magic-link sign-in, and unclaimed registration-token
+/// sign-up, and runs real scrypt timing equalization for no-password magic links.
+async fn reset_password_emails_owner_and_verify_paths_seed_notification_defaults() -> TestResult {
+    let app = App::new()?;
+    sends_email(&app);
+    app.store
+        .seed_project(PROJECT, vec![TEAM.to_string()], None);
+
+    // 1. Account WITH an existing password (unverified): /reset-password sends
+    //    `PasswordChanged` with request origin AND triggers `on_email_verified`.
+    let mut ada = user("ada@example.com", "Old-Strong-Password-1!")?;
+    ada.is_email_verified = false;
+    let reset_token_1 = Uuid::new_v4().to_string();
+    ada.reset_password_token = Some(node_hash(&reset_token_1));
+    ada.reset_password_expires_at = Some(Utc::now() + Duration::days(1));
+    app.store.upsert_user(ada.clone()).await?;
+    app.store
+        .add_user_to_project_teams(PROJECT, &ada.id, &[TEAM.to_string()])
+        .await?;
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/identity/reset-password")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(
+            header::USER_AGENT,
+            "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0",
+        )
+        .body(Body::from(
+            json!({ "data": {
+                "resetPasswordToken": reset_token_1,
+                "password": "Replaced-Strong-Password-99!",
+            } })
+            .to_string(),
+        ))?;
+    let (status, _, _) = app.send(req).await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let security = app.mailer.sent_security();
+    assert_eq!(security.len(), 1, "{security:?}");
+    assert_eq!(security[0].to, "ada@example.com");
+    assert_eq!(security[0].event, AccountSecurityEvent::PasswordChanged);
+    assert_eq!(security[0].origin.request_device, "Firefox 130 on Linux");
+    assert!(security[0].origin.requested_at.ends_with("UTC"));
+
+    if let Some(pg) = app.store.postgres() {
+        let settings_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "UserNotificationSetting" WHERE "userId" = $1::uuid AND "projectId" = $2::uuid"#,
+        )
+        .bind(&ada.id)
+        .bind(PROJECT)
+        .fetch_one(pg.pool())
+        .await?;
+        assert_eq!(settings_count, 55);
+    } else {
+        assert!(app.store.email_verified_events().contains(&ada.id));
+    }
+
+    // 2. Account WITHOUT an existing password setting its first password via
+    //    /reset-password: must NOT send PasswordChanged, and MUST trigger on_email_verified.
+    let mut first = user("first@example.com", "unused")?;
+    first.password_hash = String::new();
+    first.password_salt = None;
+    first.is_email_verified = false;
+    let first_token = Uuid::new_v4().to_string();
+    first.reset_password_token = Some(node_hash(&first_token));
+    first.reset_password_expires_at = Some(Utc::now() + Duration::days(1));
+    app.store.upsert_user(first.clone()).await?;
+    app.store
+        .add_user_to_project_teams(PROJECT, &first.id, &[TEAM.to_string()])
+        .await?;
+
+    let (status, _, _) = app
+        .post(
+            "/api/identity/reset-password",
+            json!({ "data": {
+                "resetPasswordToken": first_token,
+                "password": "First-Strong-Password-88!",
+            } }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    // Still only Ada's PasswordChanged email (first password never sends it).
+    assert_eq!(app.mailer.sent_security().len(), 1);
+    if let Some(pg) = app.store.postgres() {
+        let settings_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "UserNotificationSetting" WHERE "userId" = $1::uuid AND "projectId" = $2::uuid"#,
+        )
+        .bind(&first.id)
+        .bind(PROJECT)
+        .fetch_one(pg.pool())
+        .await?;
+        assert_eq!(settings_count, 55);
+    } else {
+        assert!(app.store.email_verified_events().contains(&first.id));
+    }
+
+    // 3. Magic-link sign-in for an unverified user marks email verified and triggers on_email_verified.
+    let mut magic_user = user("magic@example.com", "Magic-User-Pass-77!")?;
+    magic_user.is_email_verified = false;
+    let magic_token = Uuid::new_v4().to_string();
+    magic_user.magic_link_token = Some(node_hash(&magic_token));
+    magic_user.magic_link_expires_at = Some(Utc::now() + Duration::minutes(15));
+    app.store.upsert_user(magic_user.clone()).await?;
+    app.store
+        .add_user_to_project_teams(PROJECT, &magic_user.id, &[TEAM.to_string()])
+        .await?;
+
+    let (status, _, body) = app
+        .post(
+            "/api/identity/login-with-magic-link",
+            json!({ "data": { "magicLinkToken": magic_token } }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(app.account("magic@example.com").await?.is_email_verified);
+    if let Some(pg) = app.store.postgres() {
+        let settings_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "UserNotificationSetting" WHERE "userId" = $1::uuid AND "projectId" = $2::uuid"#,
+        )
+        .bind(&magic_user.id)
+        .bind(PROJECT)
+        .fetch_one(pg.pool())
+        .await?;
+        assert_eq!(settings_count, 55);
+    } else {
+        assert!(app.store.email_verified_events().contains(&magic_user.id));
+    }
+
+    // 4. Magic-link sign-in on an account with empty password_hash refuses with Node's
+    //    error message after running real scrypt timing equalization.
+    let mut no_pw = user("nopw@example.com", "unused")?;
+    no_pw.password_hash = String::new();
+    no_pw.password_salt = None;
+    let no_pw_token = Uuid::new_v4().to_string();
+    no_pw.magic_link_token = Some(node_hash(&no_pw_token));
+    no_pw.magic_link_expires_at = Some(Utc::now() + Duration::minutes(15));
+    app.store.upsert_user(no_pw).await?;
+    let (status, _, body) = app
+        .post(
+            "/api/identity/login-with-magic-link",
+            json!({ "data": { "magicLinkToken": no_pw_token } }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, message("Email or password does not match."));
+
+    // 5. Unclaimed-account sign-up with registrationToken accepts the invitation
+    //    and triggers `on_email_verified`.
+    let mut invited = user("invited@example.com", "unused")?;
+    invited.password_hash = String::new();
+    invited.password_salt = None;
+    invited.is_email_verified = false;
+    app.store.upsert_user(invited.clone()).await?;
+    let reg_token = Uuid::new_v4().to_string();
+    app.store.seed_invitation(InvitationRecord {
+        token: Uuid::new_v4().to_string(),
+        email: "invited@example.com".to_string(),
+        project_id: PROJECT.to_string(),
+        team_id: TEAM.to_string(),
+        accepted: false,
+    });
+    app.store
+        .save_email_verification_token(EmailVerificationTokenRecord {
+            token: reg_token.clone(),
+            user_id: invited.id.clone(),
+            email: "invited@example.com".to_string(),
+            expires_at: Utc::now() + Duration::days(7),
+            created_at: Utc::now(),
+        })
+        .await?;
+    let (status, _, body) = app
+        .post(
+            "/api/identity/signup",
+            json!({
+                "data": {
+                    "email": "invited@example.com",
+                    "name": "Invited Person",
+                    "password": "Invited-Strong-Password-55!",
+                },
+                "miscDataProps": {
+                    "registrationToken": reg_token,
+                    "invitationProjectId": PROJECT,
+                },
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    if let Some(pg) = app.store.postgres() {
+        let settings_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "UserNotificationSetting" WHERE "userId" = $1::uuid AND "projectId" = $2::uuid"#,
+        )
+        .bind(&invited.id)
+        .bind(PROJECT)
+        .fetch_one(pg.pool())
+        .await?;
+        assert_eq!(settings_count, 55);
+    } else {
+        assert!(app.store.email_verified_events().contains(&invited.id));
+    }
+
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     a_link_is_emailed_after_the_answer_and_says_who_asked,
     a_server_that_cannot_send_email_says_so_to_every_address,
@@ -632,4 +843,5 @@ ou_auth::twin_tests!(
     a_sign_in_link_is_spent_only_once_its_second_step_passes,
     while_sign_in_links_are_turned_off_none_is_sent_or_signs_anyone_in,
     reset_password_enforces_password_rule_and_clears_pending_magic_link,
+    reset_password_emails_owner_and_verify_paths_seed_notification_defaults,
 );

@@ -210,6 +210,10 @@ pub struct UpdateBy {
     /// against its post-write stored value afterward so realtime and workflow events follow what
     /// the database actually changed.
     pub row_write_sql: BTreeMap<String, String>,
+    /// Columns OneUptime itself writes on this update (mirrors `CreateBy::server_set_columns`),
+    /// merged into `data` after caller permissions are checked so they commit atomically in the
+    /// same `UPDATE` statement. Only server code / hooks set them.
+    pub server_set_columns: PgRow,
 }
 
 impl UpdateBy {
@@ -226,6 +230,7 @@ impl UpdateBy {
             narrowed_by: Vec::new(),
             heard_only_where_watched: false,
             row_write_sql: BTreeMap::new(),
+            server_set_columns: PgRow::new(),
         }
     }
 

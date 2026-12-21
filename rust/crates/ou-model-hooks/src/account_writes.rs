@@ -588,23 +588,15 @@ impl ModelHooks for AccountWriteHooks {
 
         // A reset or sign-in link goes with the address it was sent to: whoever reads the old
         // mailbox could otherwise take the account after it has moved. A person's own new
-        // address is not written yet, so theirs stay (`UserEmailChangeHooks`).
+        // address is not written yet, so theirs stay (`UserEmailChangeHooks`). Writing these
+        // through `server_set_columns` commits them in the same atomic `UPDATE` statement as the
+        // email change so a failed update (e.g. duplicate email) never burns active links (#16132).
         if new_email.is_some() && (props.is_root || props.is_master_admin) {
-            let moving: Vec<String> = rows
+            let any_moving = rows
                 .iter()
-                .filter(|row| changes_email(row, new_email.as_deref()))
-                .filter_map(id_of)
-                .collect();
-            if !moving.is_empty() {
-                let mut unhooked = root();
-                unhooked.ignore_hooks = true;
-                let query = Map::from_iter([(
-                    "_id".to_string(),
-                    json!({ "_type": "Includes", "value": moving }),
-                )]);
-                ctx.service
-                    .update_by(ctx.table, UpdateBy::new(query, no_links(), unhooked))
-                    .await?;
+                .any(|row| changes_email(row, new_email.as_deref()));
+            if any_moving {
+                update_by.server_set_columns.extend(no_links());
             }
         }
         if changes_password {

@@ -199,6 +199,8 @@ pub enum AccountSecurityEvent {
         /// How many.
         count: usize,
     },
+    /// `PasswordChanged`: an account's password was changed (e.g. via `/reset-password`).
+    PasswordChanged,
 }
 
 /// An email that tells an account's owner what was done with their account,

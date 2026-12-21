@@ -917,3 +917,49 @@ async fn a_private_users_invitation_reaches_the_mail_server_for_each_kind_of_res
     }
     Ok(())
 }
+
+#[test]
+fn password_changed_security_event_renders_password_changed_template() -> TestResult {
+    let store = Arc::new(StubEmailStore::default());
+    let service = MailService::new(
+        store,
+        Arc::new(ProviderMailTransports::new(
+            Arc::new(LocalCacheBackend::new(16)),
+            EgressPolicy::new(true),
+        )),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
+    let (subject, template, vars) =
+        mailer.security_rendering(&ou_auth::account_mail::AccountSecurityMail {
+            to: "ada@example.com".to_string(),
+            event: ou_auth::account_mail::AccountSecurityEvent::PasswordChanged,
+            origin: RequestOriginEmailVars {
+                requested_at: "2026-12-21 06:00:00 UTC".to_string(),
+                request_ip_address: "198.51.100.7".to_string(),
+                request_location: "London, United Kingdom".to_string(),
+                request_device: "Firefox 130 on Linux".to_string(),
+            },
+        });
+    assert_eq!(subject, "Password Changed.");
+    assert_eq!(template, "PasswordChanged.hbs");
+    assert_eq!(
+        vars.get("forgotPasswordUrl").and_then(Value::as_str),
+        Some("https://oneuptime.test/accounts/forgot-password")
+    );
+    assert_eq!(
+        vars.get("homeURL").and_then(Value::as_str),
+        Some("https://oneuptime.test")
+    );
+    assert_eq!(
+        vars.get("requestedAt").and_then(Value::as_str),
+        Some("2026-12-21 06:00:00 UTC")
+    );
+    assert_eq!(
+        vars.get("requestDevice").and_then(Value::as_str),
+        Some("Firefox 130 on Linux")
+    );
+    Ok(())
+}

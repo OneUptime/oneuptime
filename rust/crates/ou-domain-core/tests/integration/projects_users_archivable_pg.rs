@@ -227,6 +227,8 @@ impl BillingProvider for FailingMeteredTrialBilling {
 struct TestHarness {
     app: Router,
     master_jwt: String,
+    master_session_id: String,
+    reauthentication: Arc<dyn ou_domain_core::reauthentication::ReauthenticationStore>,
     owner_jwt: String,
     editor_jwt: String,
     scoped_remover_jwt: String,
@@ -388,23 +390,28 @@ async fn seed_and_build_with(
         });
     }
 
+    let master_session_id = Uuid::new_v4().to_string();
+    let sign_with_session =
+        |uid: &str, is_master: bool, sid: String| -> Result<String, Box<dyn std::error::Error>> {
+            resolver.set_user_global_permissions(
+                uid,
+                UserGlobalAccessPermission {
+                    project_ids: vec![PROJECT_A.to_string(), PROJECT_B.to_string()],
+                    global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+                },
+            );
+            Ok(resolver.sign_user_jwt(&UserSessionClaims {
+                user_id: uid.to_string(),
+                is_master_admin: is_master,
+                session_id: Some(sid),
+                exp: Some(4_102_444_800),
+            })?)
+        };
     let sign = |uid: &str, is_master: bool| -> Result<String, Box<dyn std::error::Error>> {
-        resolver.set_user_global_permissions(
-            uid,
-            UserGlobalAccessPermission {
-                project_ids: vec![PROJECT_A.to_string(), PROJECT_B.to_string()],
-                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
-            },
-        );
-        Ok(resolver.sign_user_jwt(&UserSessionClaims {
-            user_id: uid.to_string(),
-            is_master_admin: is_master,
-            session_id: Some(Uuid::new_v4().to_string()),
-            exp: Some(4_102_444_800),
-        })?)
+        sign_with_session(uid, is_master, Uuid::new_v4().to_string())
     };
 
-    let master_jwt = sign(MASTER, true)?;
+    let master_jwt = sign_with_session(MASTER, true, master_session_id.clone())?;
     let owner_jwt = sign(OWNER, false)?;
     let editor_jwt = sign(EDITOR, false)?;
     let scoped_remover_jwt = sign(SCOPED_REMOVER, false)?;
@@ -467,6 +474,7 @@ async fn seed_and_build_with(
         state.billing_provider = Some(provider);
     }
     customize(&mut state);
+    let reauthentication = Arc::clone(&state.reauthentication);
     let state = Arc::new(state);
     let app = build_router(Arc::clone(&state)).nest(
         "/api",
@@ -476,6 +484,8 @@ async fn seed_and_build_with(
     Ok(TestHarness {
         app,
         master_jwt,
+        master_session_id,
+        reauthentication,
         owner_jwt,
         editor_jwt,
         scoped_remover_jwt,
@@ -1471,5 +1481,81 @@ async fn team_member_invitation_hook_and_resend_report_truthful_delivery_result(
         .insert("email".to_string(), json!("nosmtp@acme.test"));
     let created2 = svc_no_smtp.create_with(tm_table, create_by2).await?.record;
     assert_eq!(created2.get("invitationEmailSent"), Some(&json!(false)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn admin_set_password_and_sign_in_clearing_clear_magic_link_token_on_postgres() -> TestResult
+{
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+    h.reauthentication
+        .set(
+            &format!("reauthentication:confirmed:{}", h.master_session_id),
+            json!({ "userId": MASTER, "confirmedAt": Utc::now().timestamp_millis() }).to_string(),
+            Duration::from_secs(600),
+        )
+        .await?;
+
+    // 1. Seed a live magic link token on TARGET, then run POST /api/user/:id/set-password.
+    sqlx::query(
+        r#"UPDATE "User"
+           SET "magicLinkToken" = 'hashed-magic-1',
+               "magicLinkExpires" = now() + interval '15 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(TARGET)?)
+    .execute(&pool)
+    .await?;
+
+    let (st, body) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/user/{TARGET}/set-password"),
+        Some(&h.master_jwt),
+        None,
+        Some(json!({ "password": "Brand-New-Strong-Admin-Pass-99!" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "admin set-password failed: {body}");
+
+    let (tok, exp): (Option<String>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        r#"SELECT "magicLinkToken", "magicLinkExpires" FROM "User" WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(TARGET)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((tok, exp), (None, None));
+
+    // 2. Re-seed a live magic link token on TARGET, then run POST /api/user/:id/clear-local-sign-in.
+    sqlx::query(
+        r#"UPDATE "User"
+           SET "magicLinkToken" = 'hashed-magic-2',
+               "magicLinkExpires" = now() + interval '15 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(TARGET)?)
+    .execute(&pool)
+    .await?;
+
+    let (st, body) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/user/{TARGET}/clear-local-sign-in"),
+        Some(&h.master_jwt),
+        None,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "clear-local-sign-in failed: {body}");
+
+    let (tok, exp): (Option<String>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        r#"SELECT "magicLinkToken", "magicLinkExpires" FROM "User" WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(TARGET)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((tok, exp), (None, None));
+
     Ok(())
 }

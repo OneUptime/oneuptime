@@ -417,6 +417,28 @@ async fn a_master_admins_changes_to_accounts_wait_for_theirs(world: &World) -> T
     assert!(world.heard.heard_account_changed(&person.id));
 
     world.confirms(&admin).await?;
+    // A failed email update (duplicate email) must NOT burn active reset or magic links (#16132).
+    let duplicate = world
+        .change(
+            &admin,
+            &person.id,
+            json!({ "email": format!("{}@example.com", admin.id) }),
+        )
+        .await?;
+    assert_eq!(duplicate.status, StatusCode::BAD_REQUEST, "{duplicate:?}");
+    assert_eq!(world.password_and_links(&person.id).await?, (true, 2));
+
+    // Rewriting the same email keeps active links intact too.
+    let unchanged = world
+        .change(
+            &admin,
+            &person.id,
+            json!({ "email": format!("{}@example.com", person.id) }),
+        )
+        .await?;
+    assert_eq!(unchanged.status, StatusCode::OK, "{unchanged:?}");
+    assert_eq!(world.password_and_links(&person.id).await?, (true, 2));
+
     let moved = world
         .change(
             &admin,
@@ -425,7 +447,7 @@ async fn a_master_admins_changes_to_accounts_wait_for_theirs(world: &World) -> T
         )
         .await?;
     assert_eq!(moved.status, StatusCode::OK, "{moved:?}");
-    // The links sent to the old address went with it.
+    // The links sent to the old address went with it atomically.
     assert_eq!(world.password_and_links(&person.id).await?, (true, 0));
     let promoted = world
         .change(&admin, &person.id, json!({ "isMasterAdmin": true }))

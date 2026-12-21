@@ -1152,6 +1152,8 @@ pub(super) async fn admin_set_password(
     user.has_local_sign_in = true;
     user.reset_password_token_hash = None;
     user.reset_password_expires_at_ms = None;
+    user.magic_link_token_hash = None;
+    user.magic_link_expires_at_ms = None;
     let user_email = user.email.clone();
     state.store.upsert_user(user).await?;
     state

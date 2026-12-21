@@ -115,6 +115,8 @@ pub(crate) fn clear_saved_settings(user: &mut UserRecord) {
     user.has_local_sign_in = false;
     user.reset_password_token_hash = None;
     user.reset_password_expires_at_ms = None;
+    user.magic_link_token_hash = None;
+    user.magic_link_expires_at_ms = None;
     user.enable_two_factor_auth = false;
     user.totp_authenticators.clear();
     user.backup_code_hashes.clear();

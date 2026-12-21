@@ -19,6 +19,7 @@ use crate::hooks::{build_hook_mail_service, hook_home_url};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_mail::PRODUCT_NAME;
+use ou_auth::default_notification_settings::seed_default_notification_settings_for_user_all_projects;
 use ou_config::EnvSource;
 use ou_db_pg::{
     find_table, relation_id, CarryForward, DbError, FindBy, HookContext, InteractionProps,
@@ -78,6 +79,7 @@ struct Account {
     id: String,
     email: Option<String>,
     has_password: bool,
+    was_email_verified: bool,
     language: Option<String>,
     timezone: Option<String>,
     clock_format: Option<String>,
@@ -85,10 +87,11 @@ struct Account {
 }
 
 impl Account {
-    const COLUMNS: [&'static str; 8] = [
+    const COLUMNS: [&'static str; 9] = [
         "_id",
         "email",
         "password",
+        "isEmailVerified",
         "language",
         "timezone",
         "clockFormat",
@@ -102,6 +105,10 @@ impl Account {
             id: row.get("_id").and_then(relation_id::read)?,
             email: text("email"),
             has_password: text("password").is_some(),
+            was_email_verified: row
+                .get("isEmailVerified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             language: text("language"),
             timezone: text("timezone"),
             clock_format: text("clockFormat"),
@@ -579,7 +586,7 @@ impl ModelHooks for AccountEmailHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        let told_of = ["email", "password", PENDING_EMAIL];
+        let told_of = ["email", "password", PENDING_EMAIL, "isEmailVerified"];
         let is_told = told_of
             .into_iter()
             .chain(
@@ -622,6 +629,30 @@ impl ModelHooks for AccountEmailHooks {
                 Uuid::parse_str(&account.id).is_ok_and(|id| updated_ids.contains(&id))
             })
             .collect();
+        // Seed default notification rules/settings/shift reminders when `isEmailVerified` flips
+        // `false -> true` (matching Node `UserService.onUpdateSuccess`, #16132).
+        if on_update.update_by.data.get("isEmailVerified") == Some(&Value::Bool(true)) {
+            if let Some(pool) = ctx.service.primary_pool() {
+                for account in &changed {
+                    if !account.was_email_verified {
+                        if let Ok(user_id) = Uuid::parse_str(&account.id) {
+                            if let Err(error) =
+                                seed_default_notification_settings_for_user_all_projects(
+                                    pool, user_id,
+                                )
+                                .await
+                            {
+                                tracing::warn!(
+                                    %error,
+                                    %user_id,
+                                    "Failed to seed default notification settings after email verification update"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // The change is saved: what could not be read or kept for its emails never undoes it.
         if let Err(error) = self.tell(ctx, &on_update.update_by, &changed).await {
             tracing::error!(%error, "the emails about an account's change could not be written");
