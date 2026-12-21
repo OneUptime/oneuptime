@@ -913,5 +913,18 @@ mod tests {
         );
         assert_eq!(format_usd(-1.5), "-$1.50\u{00A0}USD");
         assert_eq!(format_usd(f64::NAN), "N/A");
+        // Cover created-by owner name-only, email-only, and neither branches in balance_refilled_text
+        assert!(
+            balance_refilled_text(project, None, Some("Jane"), None, 10.0, 10.0)
+                .contains("*Project Created By:* Jane")
+        );
+        assert!(
+            balance_refilled_text(project, None, None, Some("jane@acme.test"), 10.0, 10.0)
+                .contains("*Project Created By:* jane@acme.test")
+        );
+        assert!(
+            !balance_refilled_text(project, None, None, None, 10.0, 10.0)
+                .contains("*Project Created By:*")
+        );
     }
 }

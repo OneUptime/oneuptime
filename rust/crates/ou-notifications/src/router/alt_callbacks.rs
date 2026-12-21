@@ -1043,6 +1043,7 @@ mod tests {
     use super::*;
     use aws_lc_rs::signature::KeyPair;
     use ou_delivery_ledger::DeliveryConfig;
+    use serde_json::json;
 
     /// A report that came in on the project's own account counts on it, as Node's
     /// `resolveAuthorizedAwsAccount` picked it first; else on the server's own.
@@ -1119,5 +1120,240 @@ mod tests {
                 "expected timestamp {bad_ts} to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn debug_redaction_provider_names_config_builders_and_status_mappers() {
+        let sinch_app = SinchVoiceAppSecret {
+            application_key: "app-key-1".to_owned(),
+            application_secret: "top-secret-val".to_owned(),
+            project_id: Some("proj-1".to_owned()),
+        };
+        let sinch_dbg = format!("{sinch_app:?}");
+        assert!(sinch_dbg.contains("app-key-1"));
+        assert!(sinch_dbg.contains("[REDACTED]"));
+        assert!(!sinch_dbg.contains("top-secret-val"));
+
+        let secrets_dbg = format!("{:?}", AltProviderCallbackSecrets::default());
+        assert!(secrets_dbg.contains("AltProviderCallbackSecrets"));
+        assert!(secrets_dbg.contains("sinch_apps: 0"));
+
+        // Every provider_kind_db_name and default_provider_base_url branch
+        let all_kinds = [
+            TelephonyProviderKind::Twilio,
+            TelephonyProviderKind::Gateway,
+            TelephonyProviderKind::HttpTemplate,
+            TelephonyProviderKind::Telnyx,
+            TelephonyProviderKind::Vonage,
+            TelephonyProviderKind::Plivo,
+            TelephonyProviderKind::AwsEndUserMessaging,
+            TelephonyProviderKind::AmazonSns,
+            TelephonyProviderKind::AzureAcs,
+            TelephonyProviderKind::Sinch,
+            TelephonyProviderKind::SipVoiceGateway,
+            TelephonyProviderKind::Smpp,
+            TelephonyProviderKind::Snpp,
+        ];
+        for kind in all_kinds {
+            assert!(!provider_kind_db_name(kind).is_empty());
+            let _ = default_provider_base_url(kind, Some("eu-west-1"));
+        }
+        assert!(
+            default_provider_base_url(TelephonyProviderKind::AwsEndUserMessaging, None)
+                .contains("us-east-1")
+        );
+        assert!(
+            default_provider_base_url(TelephonyProviderKind::AmazonSns, None).contains("us-east-1")
+        );
+        assert!(
+            default_provider_base_url(TelephonyProviderKind::Sinch, None)
+                .contains("us.sms.api.sinch.com")
+        );
+
+        // read_json_str wrapped {"value": "..."} and read_json_switch/number edge cases
+        let mut map = serde_json::Map::new();
+        map.insert("wrapped".to_owned(), json!({ "value": "  unwrapped  " }));
+        map.insert("blank_wrapped".to_owned(), json!({ "value": "   " }));
+        map.insert("sw_true".to_owned(), json!("TRUE"));
+        map.insert("sw_false".to_owned(), json!("false"));
+        map.insert("sw_bad".to_owned(), json!("maybe"));
+        map.insert("sw_num".to_owned(), json!(1));
+        assert_eq!(
+            read_json_str(&map, &["wrapped"]).as_deref(),
+            Some("unwrapped")
+        );
+        assert_eq!(read_json_str(&map, &["blank_wrapped"]), None);
+        assert_eq!(read_json_switch(&map, "sw_true"), Some(true));
+        assert_eq!(read_json_switch(&map, "sw_false"), Some(false));
+        assert_eq!(read_json_switch(&map, "sw_bad"), None);
+        assert_eq!(read_json_switch(&map, "sw_num"), None);
+
+        // project_call_sms_config_to_alternative_config across Vonage (SMS & Call), AWS EUM,
+        // Amazon SNS, Azure ACS, Sinch (SMS & Call), SipVoiceGateway, SMPP, SNPP (invalid port -> 0)
+        let make_rec = |ptype: &str, cfg: Value, sec: Value| ProjectCallSmsConfigRecord {
+            id: "c1".to_owned(),
+            project_id: "p1".to_owned(),
+            provider_type: Some(ptype.to_owned()),
+            twilio_account_sid: None,
+            twilio_auth_token: None,
+            twilio_primary_phone_number: None,
+            twilio_call_voice: Some("Polly.Joanna".to_owned()),
+            provider_config: Some(cfg),
+            provider_secrets: Some(sec.to_string()),
+        };
+
+        let von_call = project_call_sms_config_to_alternative_config(
+            &make_rec(
+                "Vonage",
+                json!({ "applicationId": "app-1", "fromNumber": "+15551110000" }),
+                json!({ "privateKeyPem": "PEM" }),
+            ),
+            true,
+        );
+        assert_eq!(von_call.as_ref().map(|c| c.api_key.as_str()), Some("app-1"));
+
+        let von_sms = project_call_sms_config_to_alternative_config(
+            &make_rec(
+                "Vonage",
+                json!({ "apiKey": "vk", "fromNumber": "+15551110000" }),
+                json!({ "apiSecret": "vs" }),
+            ),
+            false,
+        );
+        assert_eq!(von_sms.as_ref().map(|c| c.api_key.as_str()), Some("vk"));
+
+        let aws_eum = project_call_sms_config_to_alternative_config(
+            &make_rec(
+                "AwsEndUserMessaging",
+                json!({ "region": "us-west-2", "fromNumber": "+15551110001" }),
+                json!({ "accessKeyId": "AKIA", "secretAccessKey": "SEC" }),
+            ),
+            false,
+        );
+        assert!(aws_eum.is_some_and(|c| c.base_url.contains("us-west-2")));
+
+        let acs = project_call_sms_config_to_alternative_config(
+            &make_rec(
+                "AzureAcs",
+                json!({ "endpoint": "https://acs.example.com", "fromNumber": "+15551110002" }),
+                json!({ "accessKey": "KEY==" }),
+            ),
+            false,
+        );
+        assert_eq!(acs.as_ref().map(|c| c.api_key.as_str()), Some("KEY=="));
+
+        let sinch_call = project_call_sms_config_to_alternative_config(
+            &make_rec(
+                "Sinch",
+                json!({ "applicationKey": "sk", "fromNumber": "+15551110003" }),
+                json!({ "applicationSecret": "ss" }),
+            ),
+            true,
+        );
+        assert_eq!(sinch_call.as_ref().map(|c| c.api_key.as_str()), Some("sk"));
+
+        let sinch_sms = project_call_sms_config_to_alternative_config(
+            &make_rec(
+                "Sinch",
+                json!({ "servicePlanId": "sp-1", "fromNumber": "+15551110003" }),
+                json!({ "apiToken": "st" }),
+            ),
+            false,
+        );
+        assert_eq!(sinch_sms.as_ref().map(|c| c.api_key.as_str()), Some("st"));
+
+        let snpp_bad_port = project_call_sms_config_to_alternative_config(
+            &make_rec(
+                "Snpp",
+                json!({ "host": "pager.example.com", "port": 99999 }),
+                json!({ "password": " pw " }),
+            ),
+            false,
+        );
+        assert!(snpp_bad_port.is_some_and(|c| c.base_url.ends_with(":0")));
+
+        // Status & DTMF mappers
+        assert_eq!(map_sinch_sms_status("expired"), Some("Undelivered"));
+        assert_eq!(map_sinch_sms_status("failed"), Some("Failed"));
+        assert_eq!(map_sinch_sms_status("queued"), Some("Sent"));
+        assert_eq!(map_sinch_sms_status("other"), None);
+        assert_eq!(map_sinch_dice_outcome("FAILED", ""), Some("Error"));
+        assert_eq!(map_sinch_dice_outcome("OTHER", "OTHER"), None);
+        assert_eq!(map_azure_dtmf_tone("two"), Some("2"));
+        assert_eq!(map_azure_dtmf_tone("three"), Some("3"));
+        assert_eq!(map_azure_dtmf_tone("9"), None);
+        assert_eq!(map_azure_sms_status("expired"), Some("Undelivered"));
+        assert_eq!(map_azure_sms_status("failed"), Some("Failed"));
+        assert_eq!(map_azure_sms_status("pending"), Some("Sent"));
+        assert_eq!(map_azure_sms_status("other"), None);
+        assert_eq!(
+            map_azure_call_event_status("Microsoft.Communication.CreateCallFailed"),
+            Some("Error")
+        );
+        assert_eq!(
+            map_azure_call_event_status("Microsoft.Communication.CallConnected"),
+            Some("Calling")
+        );
+        assert_eq!(map_azure_call_event_status("Unknown"), None);
+        assert_eq!(
+            map_plivo_call_status("completed", "true"),
+            Some("Voicemail")
+        );
+        assert_eq!(map_plivo_call_status("busy", "false"), Some("Busy"));
+        assert_eq!(map_plivo_call_status("failed", "false"), Some("Error"));
+        assert_eq!(map_plivo_call_status("unknown", "false"), None);
+        assert_eq!(map_sip_voice_gateway_outcome("busy"), Some("Busy"));
+        assert_eq!(map_sip_voice_gateway_outcome("failed"), Some("Error"));
+        assert_eq!(map_sip_voice_gateway_outcome("other"), None);
+        assert_eq!(
+            timeline_outcome_for_sms_status("Undelivered").map(|x| x.0),
+            Some("Error")
+        );
+        assert_eq!(
+            timeline_outcome_for_call_status("Busy").map(|x| x.0),
+            Some("Not Answered")
+        );
+        assert_eq!(
+            timeline_outcome_for_call_status("Error").map(|x| x.0),
+            Some("Error")
+        );
+        assert!(timeline_outcome_for_call_status("Success").is_none());
+
+        // Telnyx / Vonage / Plivo SMS & Voice status mappers (every arm)
+        assert_eq!(map_telnyx_sms_status("sending_failed"), Some("Failed"));
+        assert_eq!(map_telnyx_sms_status("queued"), Some("Sent"));
+        assert_eq!(map_telnyx_sms_status("other"), None);
+        assert_eq!(map_telnyx_call_status("no_answer", ""), Some("Missed Call"));
+        assert_eq!(map_telnyx_call_status("canceled", ""), Some("Error"));
+        assert_eq!(map_telnyx_call_status("other", ""), None);
+        assert_eq!(map_vonage_sms_status("failed"), Some("Failed"));
+        assert_eq!(map_vonage_sms_status("submitted"), Some("Sent"));
+        assert_eq!(map_vonage_sms_status("other"), None);
+        assert_eq!(map_vonage_call_status("busy"), Some("Busy"));
+        assert_eq!(map_vonage_call_status("rejected"), Some("Error"));
+        assert_eq!(map_plivo_sms_status("undelivered"), Some("Undelivered"));
+        assert_eq!(map_plivo_sms_status("failed"), Some("Failed"));
+        assert_eq!(map_plivo_sms_status("sent"), Some("Sent"));
+        assert_eq!(map_plivo_sms_status("other"), None);
+
+        // Ed25519 PEM & 44-byte SPKI decoding + invalid length + SNS China domain + non-AWS cert URL
+        let raw_32 = [0x42u8; 32];
+        let mut spki = Vec::with_capacity(44);
+        spki.extend_from_slice(&ED25519_SPKI_PREFIX);
+        spki.extend_from_slice(&raw_32);
+        let spki_b64 = STANDARD.encode(&spki);
+        let pem = format!("-----BEGIN PUBLIC KEY-----\n{spki_b64}\n-----END PUBLIC KEY-----");
+        assert_eq!(decode_telnyx_ed25519_public_key(&pem), Some(raw_32));
+        assert_eq!(decode_telnyx_ed25519_public_key(&spki_b64), Some(raw_32));
+        assert_eq!(
+            decode_telnyx_ed25519_public_key(&STANDARD.encode([1u8; 10])),
+            None
+        );
+        assert!(is_valid_aws_sns_subscribe_url(
+            "https://sns.cn-north-1.amazonaws.com.cn/?Action=ConfirmSubscription"
+        ));
+        assert!(!is_valid_aws_sns_subscribe_url(
+            "https://sns.evil.example.com/cert.pem"
+        ));
     }
 }

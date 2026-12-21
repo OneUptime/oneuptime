@@ -780,3 +780,35 @@ pub fn build_incoming_webhook_message_card(title: &str, markdown: &str) -> Value
     );
     build_message_card_from_fitted_parts(explicit_title, &fitted_text)
 }
+
+#[cfg(test)]
+mod teams_cards_unit_tests {
+    use super::*;
+
+    #[test]
+    fn cards_cover_escaped_punct_tables_inline_links_and_full_width_colons() {
+        assert!(is_markdown_escapable_punct('*'));
+        assert!(is_markdown_escapable_punct('\\'));
+        assert!(!is_markdown_escapable_punct('a'));
+
+        // Markdown with escaped punctuation, non-table pipe lines, real table, inline links,
+        // full-width colon bold facts, and empty-value text labels!
+        let md = concat!(
+            "**Alert \\*Title\\* \\[1\\]**\n",
+            "| Col A | Col B |\n",
+            "| not-a-separator | nope |\n",
+            "| K | V |\n",
+            "| --- | --- |\n",
+            "| a | b |\n",
+            "See [Runbook](https://example.test/rb) and [Logs](https://example.test/logs) now.\n",
+            "**Description：** Empty value check\n",
+            "**Summary:**\n",
+            "**Severity：** High\n",
+            "**Bold** and **Owner**：Alice\n",
+        );
+        let card = build_incoming_webhook_message_card("", md);
+        assert_eq!(card["@type"], "MessageCard");
+        assert!(card["sections"].is_array());
+        assert!(card["potentialAction"].is_array());
+    }
+}

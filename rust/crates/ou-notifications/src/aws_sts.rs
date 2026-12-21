@@ -335,3 +335,169 @@ impl AwsStsClient {
         Ok(arn)
     }
 }
+
+#[cfg(test)]
+mod aws_sts_unit_tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::Router;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn aws_sts_hosts_freshness_parsing_caching_and_error_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // aws_sts_host: empty, commercial, China
+        assert_eq!(aws_sts_host(""), "sts.amazonaws.com");
+        assert_eq!(aws_sts_host("us-east-1"), "sts.us-east-1.amazonaws.com");
+        assert_eq!(
+            aws_sts_host("cn-north-1"),
+            "sts.cn-north-1.amazonaws.com.cn"
+        );
+
+        // AwsCredentials::is_fresh
+        let now = Utc::now();
+        let no_exp = AwsCredentials {
+            access_key_id: "AKIA".to_owned(),
+            secret_access_key: "SEC".to_owned(),
+            session_token: None,
+            expires_at: None,
+        };
+        assert!(no_exp.is_fresh(now));
+        let fresh = AwsCredentials {
+            expires_at: Some(now + ChronoDuration::hours(1)),
+            ..no_exp.clone()
+        };
+        assert!(fresh.is_fresh(now));
+        let stale = AwsCredentials {
+            expires_at: Some(now + ChronoDuration::seconds(10)),
+            ..no_exp.clone()
+        };
+        assert!(!stale.is_fresh(now));
+
+        // parse_sts_credentials_xml missing tags
+        assert!(parse_sts_credentials_xml("<Response/>").is_err_and(|e| e.contains("AccessKeyId")));
+        assert!(parse_sts_credentials_xml("<AccessKeyId>AK</AccessKeyId>")
+            .is_err_and(|e| e.contains("SecretAccessKey")));
+        assert!(extract_xml_tag("<Tag></Tag>", "Tag").is_none());
+
+        // sts_endpoint with override (no port) and without override
+        let default_client = AwsStsClient::default();
+        let (def_url, def_host) = default_client.sts_endpoint("eu-west-1");
+        assert_eq!(def_url, "https://sts.eu-west-1.amazonaws.com/");
+        assert_eq!(def_host, "sts.eu-west-1.amazonaws.com");
+
+        let custom_host_client =
+            AwsStsClient::with_override("https://sts.custom.test", no_exp.clone());
+        let (ov_url, ov_host) = custom_host_client.sts_endpoint("us-east-1");
+        assert_eq!(ov_url, "https://sts.custom.test/");
+        assert_eq!(ov_host, "sts.custom.test");
+
+        // Mock STS server covering AssumeRole success (and cache hit), XML error, HTTP error,
+        // and GetCallerIdentity success (and cache hit), missing Arn, and error!
+        let mode = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().fallback(any({
+            let mode = Arc::clone(&mode);
+            move || {
+                let mode = Arc::clone(&mode);
+                async move {
+                    match mode.load(Ordering::SeqCst) {
+                        0 => (
+                            StatusCode::OK,
+                            "<AssumeRoleResponse><AssumeRoleResult><Credentials>\
+                             <AccessKeyId>ASIA123</AccessKeyId>\
+                             <SecretAccessKey>SECRET123</SecretAccessKey>\
+                             <SessionToken>TOK123</SessionToken>\
+                             <Expiration>2099-01-01T00:00:00Z</Expiration>\
+                             </Credentials></AssumeRoleResult></AssumeRoleResponse>",
+                        ),
+                        1 => (
+                            StatusCode::FORBIDDEN,
+                            "<ErrorResponse><Error><Code>AccessDenied</Code><Message>Not authorized</Message></Error></ErrorResponse>",
+                        ),
+                        2 => (StatusCode::BAD_GATEWAY, "plain failure"),
+                        3 => (
+                            StatusCode::OK,
+                            "<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::123456789012:role/ou</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>",
+                        ),
+                        4 => (StatusCode::OK, "<GetCallerIdentityResponse/>"),
+                        _ => (
+                            StatusCode::UNAUTHORIZED,
+                            "<ErrorResponse><Error><Message>ExpiredToken</Message></Error></ErrorResponse>",
+                        ),
+                    }
+                }
+            }
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = AwsStsClient::with_override(base.clone(), no_exp.clone());
+        // Invalid IAM role ARN
+        assert!(client
+            .assume_role("not-an-arn", None, "us-east-1")
+            .await
+            .is_err_and(|e| e.contains("Invalid AWS IAM role ARN")));
+
+        // AssumeRole success + cached hit (blank region defaults to us-east-1)
+        mode.store(0, Ordering::SeqCst);
+        let assumed1 = client
+            .assume_role("arn:aws:iam::123456789012:role/ses", Some("ext-1"), "")
+            .await?;
+        assert_eq!(assumed1.access_key_id, "ASIA123");
+        // Second call returns cached credentials even if server would error
+        mode.store(1, Ordering::SeqCst);
+        let assumed2 = client
+            .assume_role("arn:aws:iam::123456789012:role/ses", Some("ext-1"), "")
+            .await?;
+        assert_eq!(assumed2.access_key_id, "ASIA123");
+
+        // AssumeRole XML error & plain HTTP error on uncached role
+        assert!(client
+            .assume_role("arn:aws:iam::123456789012:role/err1", None, "us-east-1")
+            .await
+            .is_err_and(|e| e.contains("Not authorized")));
+        mode.store(2, Ordering::SeqCst);
+        assert!(client
+            .assume_role("arn:aws:iam::123456789012:role/err2", None, "us-east-1")
+            .await
+            .is_err_and(|e| e.contains("HTTP 502")));
+
+        // GetCallerIdentity errors (missing Arn, HTTP 401) & success + cache hit
+        mode.store(4, Ordering::SeqCst);
+        assert!(client
+            .get_caller_identity_arn("")
+            .await
+            .is_err_and(|e| e.contains("missing Arn")));
+        mode.store(5, Ordering::SeqCst);
+        assert!(client
+            .get_caller_identity_arn("us-east-1")
+            .await
+            .is_err_and(|e| e.contains("ExpiredToken")));
+        mode.store(3, Ordering::SeqCst);
+        let arn1 = client.get_caller_identity_arn("us-east-1").await?;
+        assert_eq!(arn1, "arn:aws:iam::123456789012:role/ou");
+        mode.store(5, Ordering::SeqCst);
+        let arn2 = client.get_caller_identity_arn("us-east-1").await?;
+        assert_eq!(arn2, arn1);
+
+        // Transport errors against closed port
+        let dead_client = AwsStsClient::with_override("http://127.0.0.1:1", no_exp);
+        assert!(dead_client
+            .assume_role("arn:aws:iam::123456789012:role/r", None, "us-east-1")
+            .await
+            .is_err_and(|e| e.contains("transport error")));
+        assert!(dead_client
+            .get_caller_identity_arn("us-east-1")
+            .await
+            .is_err_and(|e| e.contains("transport error")));
+
+        srv.abort();
+        Ok(())
+    }
+}

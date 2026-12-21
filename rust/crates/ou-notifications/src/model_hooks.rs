@@ -118,7 +118,7 @@ pub async fn release_twilio_numbers_for_policy(
     // Load policy legacy fields and all active child phone number rows.
     let policy_row = sqlx::query(
         r#"
-        SELECT "projectCallSmsConfigId", "callProviderPhoneNumberId"
+        SELECT "projectCallSMSConfigId", "callProviderPhoneNumberId"
         FROM "IncomingCallPolicy"
         WHERE "_id" = $1 AND "deletedAt" IS NULL
         "#,
@@ -130,7 +130,7 @@ pub async fn release_twilio_numbers_for_policy(
 
     let child_rows = sqlx::query(
         r#"
-        SELECT "_id", "projectCallSmsConfigId", "callProviderPhoneNumberId"
+        SELECT "_id", "projectCallSMSConfigId", "callProviderPhoneNumberId"
         FROM "IncomingCallPolicyPhoneNumber"
         WHERE "incomingCallPolicyId" = $1 AND "deletedAt" IS NULL
         "#,
@@ -145,7 +145,7 @@ pub async fn release_twilio_numbers_for_policy(
 
     let mut to_release: Vec<(Option<Uuid>, String)> = Vec::new();
     for row in &child_rows {
-        let cfg_id: Option<Uuid> = row.get("projectCallSmsConfigId");
+        let cfg_id: Option<Uuid> = row.get("projectCallSMSConfigId");
         if let Some(sid) = row
             .get::<Option<String>, _>("callProviderPhoneNumberId")
             .filter(|s| !s.trim().is_empty())
@@ -154,7 +154,7 @@ pub async fn release_twilio_numbers_for_policy(
         }
     }
     if let Some(prow) = &policy_row {
-        let cfg_id: Option<Uuid> = prow.get("projectCallSmsConfigId");
+        let cfg_id: Option<Uuid> = prow.get("projectCallSMSConfigId");
         if let Some(sid) = prow
             .get::<Option<String>, _>("callProviderPhoneNumberId")
             .filter(|s| !s.trim().is_empty())
@@ -212,7 +212,7 @@ pub async fn release_twilio_numbers_for_call_sms_config(
         r#"
         SELECT "_id", "callProviderPhoneNumberId"
         FROM "IncomingCallPolicyPhoneNumber"
-        WHERE "projectCallSmsConfigId" = $1 AND "deletedAt" IS NULL
+        WHERE "projectCallSMSConfigId" = $1 AND "deletedAt" IS NULL
         "#,
     )
     .bind(config_id)
@@ -235,7 +235,7 @@ pub async fn release_twilio_numbers_for_call_sms_config(
         r#"
         UPDATE "IncomingCallPolicyPhoneNumber"
         SET "deletedAt" = NOW(), "updatedAt" = NOW()
-        WHERE "projectCallSmsConfigId" = $1 AND "deletedAt" IS NULL
+        WHERE "projectCallSMSConfigId" = $1 AND "deletedAt" IS NULL
         "#,
     )
     .bind(config_id)
@@ -1204,4 +1204,252 @@ pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookReg
         Arc::new(VideoCallCreateHooks::for_alerts()),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod model_hooks_unit_tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::{Json, Router};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn str_field_zoom_revoke_errors_and_default_hooks(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // str_field with wrapped {"value": "..."} and blank/non-string
+        let mut map = Map::new();
+        map.insert("wrapped".to_owned(), json!({ "value": "  trimmed  " }));
+        map.insert("blank".to_owned(), json!({ "value": "   " }));
+        map.insert("num".to_owned(), json!(7));
+        assert_eq!(non_empty_field_str(&map, "wrapped"), Some("trimmed"));
+        assert_eq!(non_empty_field_str(&map, "blank"), None);
+        assert_eq!(non_empty_field_str(&map, "num"), None);
+
+        // VideoCallConnectionOAuthRevocationHooks::default()
+        let _def_hooks = VideoCallConnectionOAuthRevocationHooks::default();
+
+        // Zoom OAuth revocation error paths: missing refreshToken, refresh HTTP error,
+        // refresh missing access_token, and revoke HTTP error!
+        let mode = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/oauth/token",
+                any({
+                    let mode = Arc::clone(&mode);
+                    move || {
+                        let mode = Arc::clone(&mode);
+                        async move {
+                            match mode.load(Ordering::SeqCst) {
+                                0 => (
+                                    StatusCode::BAD_REQUEST,
+                                    Json(json!({ "error": "invalid_grant" })),
+                                ),
+                                1 => (StatusCode::OK, Json(json!({ "token_type": "bearer" }))),
+                                _ => (
+                                    StatusCode::OK,
+                                    Json(json!({ "access_token": "fresh-zoom-tok" })),
+                                ),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/oauth/revoke",
+                any(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "zoom revoke failed") }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let hooks = VideoCallConnectionOAuthRevocationHooks {
+            zoom_client_id: Some("cid".to_owned()),
+            zoom_client_secret: Some("csec".to_owned()),
+            zoom_token_url: format!("{base}/oauth/token"),
+            zoom_revoke_url: format!("{base}/oauth/revoke"),
+            google_revoke_url: "http://127.0.0.1:1/revoke".to_owned(),
+        };
+
+        // 1. Expired access token + missing refreshToken
+        let row_no_ref = json!({
+            "accessToken": "old-tok",
+            "tokenExpiresAt": "2000-01-01T00:00:00Z"
+        });
+        assert!(hooks
+            .revoke_at_provider("Zoom", &row_no_ref)
+            .await
+            .is_err_and(|e| e.contains("Missing Zoom refreshToken")));
+
+        // 2. Expired access token + refresh HTTP 400
+        let row_exp = json!({
+            "accessToken": "old-tok",
+            "refreshToken": "ref-1",
+            "tokenExpiresAt": "2000-01-01T00:00:00Z"
+        });
+        mode.store(0, Ordering::SeqCst);
+        assert!(hooks
+            .revoke_at_provider("Zoom", &row_exp)
+            .await
+            .is_err_and(|e| e.contains("HTTP 400")));
+
+        // 3. Expired access token + refresh response missing access_token
+        mode.store(1, Ordering::SeqCst);
+        assert!(hooks
+            .revoke_at_provider("Zoom", &row_exp)
+            .await
+            .is_err_and(|e| e.contains("missing access_token")));
+
+        // 4. Expired access token + refresh ok + revoke HTTP 500
+        mode.store(2, Ordering::SeqCst);
+        assert!(hooks
+            .revoke_at_provider("Zoom", &row_exp)
+            .await
+            .is_err_and(|e| e.contains("Zoom revoke returned HTTP 500")));
+
+        srv.abort();
+
+        // Live-PG IncomingCallPolicy hooks: invalid repeatPolicyIfNoOneAnswersTimes, missing workspace group ID,
+        // and policy deletion releasing child + legacy Twilio phone numbers!
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        let inc_table =
+            find_table("IncomingCallPolicy").ok_or("IncomingCallPolicy table missing")?;
+        let inc_hooks = IncomingCallPolicyHooks;
+        let mut bad_repeat = Map::new();
+        bad_repeat.insert("repeatPolicyIfNoOneAnswersTimes".to_owned(), json!(99));
+        let err_rep = inc_hooks
+            .on_before_create(
+                HookContext {
+                    service: &service,
+                    table: inc_table,
+                },
+                CreateBy::new(bad_repeat, InteractionProps::root()),
+            )
+            .await;
+        assert!(err_rep.is_err_and(|e| e.to_string().contains("between 1 and 5")));
+
+        let wug_table =
+            find_table("WorkspaceUserGroup").ok_or("WorkspaceUserGroup table missing")?;
+        let wug_hooks = WorkspaceUserGroupHooks;
+        let mut empty_wug = Map::new();
+        empty_wug.insert("workspaceType".to_owned(), json!("Slack"));
+        empty_wug.insert("workspaceGroupId".to_owned(), json!("   "));
+        let err_wug = wug_hooks
+            .on_before_create(
+                HookContext {
+                    service: &service,
+                    table: wug_table,
+                },
+                CreateBy::new(empty_wug, InteractionProps::root()),
+            )
+            .await;
+        assert!(err_wug.is_err_and(|e| e.to_string().contains("Workspace Group ID is required")));
+
+        // Seed Project + ProjectCallSMSConfig + IncomingCallPolicy + IncomingCallPolicyPhoneNumber and call release_twilio_numbers_for_policy
+        let project_id = Uuid::new_v4();
+        let cfg_id = Uuid::new_v4();
+        let policy_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'MH Proj', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project_id)
+        .bind(format!("mh-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ProjectCallSMSConfig"
+               ("_id", "projectId", "name", "slug", "providerType", "usedFor",
+                "isProjectDefault", "isProjectDefaultForCalls", "isProjectDefaultForSms", "failingNoticeSentToOwners",
+                "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Cfg', $3, 'Twilio', 'Calls and SMS', FALSE, FALSE, FALSE, FALSE, NOW(), NOW(), 1)"#,
+        )
+        .bind(cfg_id)
+        .bind(project_id)
+        .bind(format!("cfg-{}", cfg_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncomingCallPolicy"
+               ("_id", "projectId", "name", "slug", "callProviderPhoneNumberId", "projectCallSMSConfigId", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Pol', $3, 'PN_LEGACY_1', $4, NOW(), NOW(), 1)"#,
+        )
+        .bind(policy_id)
+        .bind(project_id)
+        .bind(format!("pol-{}", policy_id.simple()))
+        .bind(cfg_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncomingCallPolicyPhoneNumber"
+               ("_id", "projectId", "incomingCallPolicyId", "projectCallSMSConfigId", "phoneNumber", "callProviderPhoneNumberId", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, $4, '+15550001111', 'PN_CHILD_1', NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(policy_id)
+        .bind(cfg_id)
+        .execute(&pool)
+        .await?;
+        release_twilio_numbers_for_policy(&pool, &service, policy_id).await?;
+        let remaining_children: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "IncomingCallPolicyPhoneNumber" WHERE "incomingCallPolicyId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(policy_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(remaining_children, 0);
+
+        // Non-integer repeatPolicyIfNoOneAnswersTimes rejected cleanly
+        let mut non_int_icp = Map::new();
+        non_int_icp.insert(
+            "repeatPolicyIfNoOneAnswersTimes".to_owned(),
+            json!("not-a-number"),
+        );
+        let icp_table = find_table("IncomingCallPolicy").ok_or("IncomingCallPolicy")?;
+        let non_int_err = IncomingCallPolicyHooks
+            .on_before_create(
+                HookContext {
+                    service: &service,
+                    table: icp_table,
+                },
+                CreateBy::new(non_int_icp, InteractionProps::root()),
+            )
+            .await;
+        assert!(non_int_err
+            .is_err_and(|e| e.to_string().contains("must be an integer between 1 and 5")));
+
+        // Seed another IncomingCallPolicyPhoneNumber and call release_twilio_numbers_for_call_sms_config
+        sqlx::query(
+            r#"INSERT INTO "IncomingCallPolicyPhoneNumber"
+               ("_id", "projectId", "incomingCallPolicyId", "projectCallSMSConfigId", "phoneNumber", "callProviderPhoneNumberId", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, $4, '+15550002222', 'PN_CHILD_2', NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(policy_id)
+        .bind(cfg_id)
+        .execute(&pool)
+        .await?;
+        release_twilio_numbers_for_call_sms_config(&pool, &service, cfg_id).await?;
+        let remaining_for_cfg: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "IncomingCallPolicyPhoneNumber" WHERE "projectCallSMSConfigId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(cfg_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(remaining_for_cfg, 0);
+
+        Ok(())
+    }
 }

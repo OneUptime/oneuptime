@@ -1316,4 +1316,35 @@ mod tests {
         assert_eq!(mention_name("Ada </at>*Lovelace*\n"), "Ada /atLovelace");
         assert_eq!(clean_name(&"a".repeat(200)).len(), AUTHOR_NAME_MAX_LENGTH);
     }
+
+    #[test]
+    fn reaction_notes_record_kinds_refusals_and_held_public_note_wording() {
+        // chat_kind across all RecordKind variants
+        assert_eq!(RecordKind::Incident.chat_kind(), ChatRecordKind::Incident);
+        assert_eq!(RecordKind::Alert.chat_kind(), ChatRecordKind::Alert);
+        assert_eq!(
+            RecordKind::ScheduledMaintenance.chat_kind(),
+            ChatRecordKind::ScheduledMaintenance
+        );
+        assert_eq!(
+            RecordKind::IncidentEpisode.chat_kind(),
+            ChatRecordKind::IncidentEpisode
+        );
+        assert_eq!(
+            RecordKind::AlertEpisode.chat_kind(),
+            ChatRecordKind::AlertEpisode
+        );
+
+        // is_refusal on DbError variants
+        assert!(is_refusal(&DbError::BadData("bad".to_owned())));
+        assert!(is_refusal(&DbError::NotAuthorized("no".to_owned())));
+        assert!(!is_refusal(&DbError::Database("timeout".to_owned())));
+
+        // refused() mapping Unavailable -> Err vs Said -> Ok(Saving::Refused)
+        assert!(refused(ChatRefusal::Unavailable("retry".to_owned())).is_err());
+        assert!(matches!(
+            refused(ChatRefusal::Said("nope".to_owned())),
+            Ok(Saving::Refused(_))
+        ));
+    }
 }

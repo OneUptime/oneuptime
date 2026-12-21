@@ -970,3 +970,125 @@ impl WhatsAppClient {
             .to_owned())
     }
 }
+
+#[cfg(test)]
+mod telegram_client_error_unit_tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::{Json, Router};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn telegram_client_validation_api_refusal_missing_username_and_transport_scrubbing(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dead = TelegramClient::new("http://127.0.0.1:1");
+        let secret_tok = "999999:SUPER_SECRET_BOT_TOKEN";
+
+        // Empty bot token validation
+        assert!(dead
+            .verify_bot_token("   ")
+            .await
+            .is_err_and(|e| e.to_string().contains("required")));
+
+        // Transport errors scrub bot token across all 4 admin methods + call_bot_api
+        for res in [
+            dead.verify_bot_token(secret_tok).await.map(|_| ()),
+            dead.register_webhook(secret_tok, "https://app.test/wh", "sec-1234567890")
+                .await,
+            dead.delete_webhook(secret_tok).await,
+            dead.get_webhook_info(secret_tok).await.map(|_| ()),
+            dead.call_bot_api(secret_tok, "getUpdates", &json!({}), Duration::from_secs(1))
+                .await
+                .map(|_| ()),
+        ] {
+            assert!(
+                res.is_err_and(|e| !e.to_string().contains(secret_tok)),
+                "expected scrubbed transport error"
+            );
+        }
+
+        // Mock Telegram server returning API errors and a bot without username
+        let app = Router::new()
+            .route(
+                "/bot{tok}/getMe",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "ok": true, "result": { "id": 1, "first_name": "NoUser" } })),
+                    )
+                }),
+            )
+            .route(
+                "/bot{tok}/setWebhook",
+                any(|| async {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "ok": false, "description": "bad webhook" })),
+                    )
+                }),
+            )
+            .route(
+                "/bot{tok}/deleteWebhook",
+                any(|| async {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "ok": false, "description": "delete err" })),
+                    )
+                }),
+            )
+            .route(
+                "/bot{tok}/getWebhookInfo",
+                any(|| async {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({ "ok": false, "description": "info unauthorized" })),
+                    )
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = TelegramClient::new(&base);
+        assert!(client
+            .verify_bot_token(secret_tok)
+            .await
+            .is_err_and(|e| e.to_string().contains("no username")));
+        assert!(client
+            .register_webhook(secret_tok, "https://app.test/wh", "sec-1234567890")
+            .await
+            .is_err_and(|e| e.to_string().contains("bad webhook")));
+        assert!(client
+            .delete_webhook(secret_tok)
+            .await
+            .is_err_and(|e| e.to_string().contains("delete err")));
+        assert!(client
+            .get_webhook_info(secret_tok)
+            .await
+            .is_err_and(|e| e.to_string().contains("info unauthorized")));
+
+        // Also test verify_bot_token non-200 status
+        let fail_app = Router::new().fallback(any(|| async {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "ok": false, "description": "invalid token" })),
+            )
+        }));
+        let fail_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let fail_base = format!("http://{}", fail_listener.local_addr()?);
+        let fail_srv = tokio::spawn(async move {
+            let _ = axum::serve(fail_listener, fail_app).await;
+        });
+        assert!(TelegramClient::new(&fail_base)
+            .verify_bot_token(secret_tok)
+            .await
+            .is_err_and(|e| e.to_string().contains("invalid token")));
+
+        srv.abort();
+        fail_srv.abort();
+        Ok(())
+    }
+}

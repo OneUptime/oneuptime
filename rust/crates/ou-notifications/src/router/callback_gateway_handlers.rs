@@ -1030,3 +1030,32 @@ pub(super) async fn handle_gateway_status_callback(
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
+
+#[cfg(test)]
+mod callback_gateway_unit_tests {
+    use super::*;
+
+    #[test]
+    fn status_mappers_cover_every_twilio_and_gateway_status() {
+        assert_eq!(map_twilio_sms_status("queued"), "Queued");
+        assert_eq!(map_twilio_sms_status("sending"), "Sending");
+        assert_eq!(map_twilio_sms_status("failed"), "Failed");
+        assert_eq!(map_twilio_sms_status("mystery"), "Sent");
+
+        assert_eq!(map_twilio_call_status("no-answer"), "Missed Call");
+        assert_eq!(map_twilio_call_status("failed"), "Error");
+        assert_eq!(map_twilio_call_status("ringing"), "Calling");
+        assert_eq!(map_twilio_call_status("mystery"), "Calling");
+
+        assert_eq!(map_gateway_sms_status("undelivered"), Some("Undelivered"));
+        assert_eq!(map_gateway_sms_status("sent"), Some("Sent"));
+        assert_eq!(map_gateway_sms_status("other"), None);
+
+        assert_eq!(map_gateway_call_status("completed"), Some("Success"));
+        assert_eq!(map_gateway_call_status("busy"), Some("Busy"));
+        assert_eq!(map_gateway_call_status("no-answer"), Some("Missed Call"));
+        assert_eq!(map_gateway_call_status("failed"), Some("Error"));
+        assert_eq!(map_gateway_call_status("ringing"), Some("Calling"));
+        assert_eq!(map_gateway_call_status("other"), None);
+    }
+}

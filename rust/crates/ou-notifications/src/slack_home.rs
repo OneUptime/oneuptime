@@ -617,6 +617,8 @@ pub async fn refresh_after_connect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::routing::post;
+    use axum::{Json, Router};
 
     #[test]
     fn home_view_includes_metadata_buttons_and_switcher_only_when_applicable() {
@@ -680,5 +682,78 @@ mod tests {
     fn truncate_plain_text_respects_slack_char_limit() {
         assert_eq!(truncate_plain_text("short", 10), "short");
         assert_eq!(truncate_plain_text("abcdefghijk", 5), "abcd…");
+    }
+
+    #[tokio::test]
+    async fn slack_home_refresh_after_connect_missing_token_fallback_and_multi_project(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let app = Router::new().route(
+            "/api/views.publish",
+            post(|| async { Json(json!({"ok": false, "error": "invalid_auth"})) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}/api", listener.local_addr()?);
+        let _srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let svc = Arc::new(PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let ctx = SlackHomeRefreshContext {
+            pool: pool.clone(),
+            service: Arc::clone(&svc),
+            auth_resolver: None,
+            slack: SlackClient::new(&base, false),
+        };
+
+        // Empty user / missing bot token return cleanly
+        refresh_after_connect(&ctx, Uuid::new_v4(), "   ").await;
+        refresh_after_connect(&ctx, Uuid::new_v4(), "U1").await;
+        assert!(get_chosen_project(&pool, "Slack", "   ", &[Uuid::new_v4()])
+            .await
+            .is_none());
+        assert!(get_chosen_project(&pool, "Slack", "U1", &[])
+            .await
+            .is_none());
+        remember_chosen_project(&pool, "Slack", "   ", Uuid::new_v4()).await;
+        assert!(load_project_choices(&pool, &[]).await.is_empty());
+
+        // Seed Project + WorkspaceProjectAuthToken -> refresh_after_connect hits fallback (no team_id) & views_publish error logging!
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'Home Proj', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project_id)
+        .bind(format!("hp-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceProjectAuthToken" ("_id", "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Slack', 'T_HOME', 'xoxb-home', '{"teamId":"T_HOME"}'::jsonb, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let choices = load_project_choices(&pool, &[project_id]).await;
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].name, "Home Proj");
+
+        // Fallback path -> member_in_project returns NotConnected -> views_publish fails on closed port -> logs debug
+        refresh_after_connect(&ctx, project_id, "U_NOT_CONN").await;
+        assert_eq!(
+            resolve_home_member(&pool, None, ChatWorkspace::Slack("T_HOME"), "   ", None)
+                .await
+                .err(),
+            Some(ChatRefusal::NotConnected)
+        );
+        Ok(())
     }
 }

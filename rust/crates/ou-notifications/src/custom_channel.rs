@@ -924,6 +924,18 @@ async fn mqtt_publish_on_stream<S: AsyncRead + AsyncWrite + Unpin>(
     topic: &str,
     body_bytes: &[u8],
 ) -> Result<(), (CustomChannelFailure, String)> {
+    mqtt_publish_on_stream_with_timeout(stream, client_id, cfg, topic, body_bytes, MQTT_IO_TIMEOUT)
+        .await
+}
+
+async fn mqtt_publish_on_stream_with_timeout<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    client_id: &str,
+    cfg: &MqttChannelConfig,
+    topic: &str,
+    body_bytes: &[u8],
+    io_timeout: Duration,
+) -> Result<(), (CustomChannelFailure, String)> {
     let connect_pkt = encode_mqtt_connect(
         client_id,
         cfg.username.as_deref().filter(|s| !s.is_empty()),
@@ -931,7 +943,7 @@ async fn mqtt_publish_on_stream<S: AsyncRead + AsyncWrite + Unpin>(
     )
     .map_err(|e| (CustomChannelFailure::BrokerRefused, e))?;
 
-    tokio::time::timeout(MQTT_IO_TIMEOUT, stream.write_all(&connect_pkt))
+    tokio::time::timeout(io_timeout, stream.write_all(&connect_pkt))
         .await
         .map_err(|_| {
             (
@@ -941,7 +953,7 @@ async fn mqtt_publish_on_stream<S: AsyncRead + AsyncWrite + Unpin>(
         })?
         .map_err(|e| (CustomChannelFailure::NoAnswer, e.to_string()))?;
 
-    let (pkt_type, connack_body) = tokio::time::timeout(MQTT_IO_TIMEOUT, read_mqtt_packet(stream))
+    let (pkt_type, connack_body) = tokio::time::timeout(io_timeout, read_mqtt_packet(stream))
         .await
         .map_err(|_| {
             (
@@ -975,7 +987,7 @@ async fn mqtt_publish_on_stream<S: AsyncRead + AsyncWrite + Unpin>(
     let publish_pkt = encode_mqtt_publish(topic, body_bytes, qos, cfg.retain, packet_id)
         .map_err(|e| (CustomChannelFailure::BrokerRefused, e))?;
 
-    tokio::time::timeout(MQTT_IO_TIMEOUT, stream.write_all(&publish_pkt))
+    tokio::time::timeout(io_timeout, stream.write_all(&publish_pkt))
         .await
         .map_err(|_| {
             (
@@ -986,7 +998,7 @@ async fn mqtt_publish_on_stream<S: AsyncRead + AsyncWrite + Unpin>(
         .map_err(|e| (CustomChannelFailure::NoAnswer, e.to_string()))?;
 
     if qos == 1 {
-        let (ack_type, ack_body) = tokio::time::timeout(MQTT_IO_TIMEOUT, read_mqtt_packet(stream))
+        let (ack_type, ack_body) = tokio::time::timeout(io_timeout, read_mqtt_packet(stream))
             .await
             .map_err(|_| {
                 (
@@ -1005,7 +1017,7 @@ async fn mqtt_publish_on_stream<S: AsyncRead + AsyncWrite + Unpin>(
             ));
         }
     } else if qos == 2 {
-        let (rec_type, rec_body) = tokio::time::timeout(MQTT_IO_TIMEOUT, read_mqtt_packet(stream))
+        let (rec_type, rec_body) = tokio::time::timeout(io_timeout, read_mqtt_packet(stream))
             .await
             .map_err(|_| {
                 (
@@ -1024,7 +1036,7 @@ async fn mqtt_publish_on_stream<S: AsyncRead + AsyncWrite + Unpin>(
             ));
         }
         let pubrel = encode_mqtt_pubrel(packet_id);
-        tokio::time::timeout(MQTT_IO_TIMEOUT, stream.write_all(&pubrel))
+        tokio::time::timeout(io_timeout, stream.write_all(&pubrel))
             .await
             .map_err(|_| {
                 (
@@ -1033,16 +1045,15 @@ async fn mqtt_publish_on_stream<S: AsyncRead + AsyncWrite + Unpin>(
                 )
             })?
             .map_err(|e| (CustomChannelFailure::NoAnswer, e.to_string()))?;
-        let (comp_type, comp_body) =
-            tokio::time::timeout(MQTT_IO_TIMEOUT, read_mqtt_packet(stream))
-                .await
-                .map_err(|_| {
-                    (
-                        CustomChannelFailure::Timeout,
-                        "MQTT PUBCOMP timed out.".to_string(),
-                    )
-                })?
-                .map_err(|e| (CustomChannelFailure::NoAnswer, e))?;
+        let (comp_type, comp_body) = tokio::time::timeout(io_timeout, read_mqtt_packet(stream))
+            .await
+            .map_err(|_| {
+                (
+                    CustomChannelFailure::Timeout,
+                    "MQTT PUBCOMP timed out.".to_string(),
+                )
+            })?
+            .map_err(|e| (CustomChannelFailure::NoAnswer, e))?;
         if (comp_type >> 4) != 7
             || comp_body.len() < 2
             || u16::from_be_bytes([comp_body[0], comp_body[1]]) != packet_id
@@ -1871,5 +1882,506 @@ mod tests {
         assert_eq!(parsed["version"], json!(1));
         assert_eq!(parsed["event"], json!("test"));
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn custom_channel_error_classification_dns_host_and_mqtt_eof(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Error classification branches
+        assert_eq!(
+            classify_http_error("request timed out waiting"),
+            CustomChannelFailure::Timeout
+        );
+        assert_eq!(
+            classify_http_error("tcp connection refused"),
+            CustomChannelFailure::ConnectionRefused
+        );
+        assert_eq!(
+            classify_http_error("dns lookup failed"),
+            CustomChannelFailure::HostNotFound
+        );
+        assert_eq!(
+            classify_http_error("tls certificate expired"),
+            CustomChannelFailure::Certificate
+        );
+
+        // resolve_host_ips with localhost and unresolvable host
+        let ips = resolve_host_ips("localhost", 1883)
+            .await
+            .map_err(|(_, msg)| msg)?;
+        assert!(!ips.is_empty());
+        assert!(resolve_host_ips("nonexistent.invalid.oneuptime.test", 1883)
+            .await
+            .is_err_and(|(f, _)| f == CustomChannelFailure::HostNotFound));
+
+        // MQTT URL with no host & DNS lookup failure
+        let payload = json!({
+            "version": CUSTOM_CHANNEL_PAYLOAD_VERSION,
+            "event": "test",
+            "id": "e-err",
+            "channel": { "id": "ch-1", "name": "Bad MQTT" },
+            "user": { "id": "u-1", "name": "Alice", "email": "alice@example.com" }
+        });
+        let policy = SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+            ..SsrfPolicy::default()
+        };
+        let no_host_cfg = MqttChannelConfig {
+            broker_url: "mqtt:///path-only".to_owned(),
+            topic_template: "t".to_owned(),
+            qos: 0,
+            retain: false,
+            client_id_prefix: "ou".to_owned(),
+            username: None,
+            password: None,
+            ca_cert_pem: None,
+            client_cert_pem: None,
+            client_key_pem: None,
+        };
+        let r_no_host = publish_mqtt_message(
+            &policy,
+            &no_host_cfg,
+            &payload,
+            [Duration::from_millis(1), Duration::from_millis(1)],
+        )
+        .await;
+        assert_eq!(r_no_host.failure, Some(CustomChannelFailure::UrlRefused));
+
+        let bad_dns_cfg = MqttChannelConfig {
+            broker_url: "mqtt://nonexistent.invalid.oneuptime.test:1883".to_owned(),
+            ..no_host_cfg.clone()
+        };
+        let r_bad_dns = publish_mqtt_message(
+            &policy,
+            &bad_dns_cfg,
+            &payload,
+            [Duration::from_millis(1), Duration::from_millis(1)],
+        )
+        .await;
+        assert_eq!(r_bad_dns.failure, Some(CustomChannelFailure::HostNotFound));
+
+        // Direct mqtt_publish_on_stream EOF error paths at CONNACK, PUBACK, PUBREC, PUBCOMP!
+        let (s_connack, mut c_connack) = tokio::io::duplex(256);
+        drop(s_connack);
+        let res_connack = mqtt_publish_on_stream(
+            &mut c_connack,
+            "ou-test",
+            &MqttChannelConfig {
+                qos: 1,
+                ..no_host_cfg.clone()
+            },
+            "topic/1",
+            b"{}",
+        )
+        .await;
+        assert_eq!(
+            res_connack.err().map(|(f, _)| f),
+            Some(CustomChannelFailure::NoAnswer)
+        );
+
+        // QoS 1 PUBACK EOF (broker sends CONNACK then closes)
+        let (mut s_puback, mut c_puback) = tokio::io::duplex(256);
+        let puback_task = tokio::spawn(async move {
+            let mut buf = [0u8; 256];
+            let _ = s_puback.read(&mut buf).await;
+            let _ = s_puback.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
+            let _ = s_puback.read(&mut buf).await;
+        });
+        let res_puback = mqtt_publish_on_stream(
+            &mut c_puback,
+            "ou-test",
+            &MqttChannelConfig {
+                qos: 1,
+                ..no_host_cfg.clone()
+            },
+            "topic/1",
+            b"{}",
+        )
+        .await;
+        assert_eq!(
+            res_puback.err().map(|(f, _)| f),
+            Some(CustomChannelFailure::NoAnswer)
+        );
+        let _ = puback_task.await;
+
+        // QoS 2 PUBREC EOF
+        let (mut s_pubrec, mut c_pubrec) = tokio::io::duplex(256);
+        let pubrec_task = tokio::spawn(async move {
+            let mut buf = [0u8; 256];
+            let _ = s_pubrec.read(&mut buf).await;
+            let _ = s_pubrec.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
+            let _ = s_pubrec.read(&mut buf).await;
+        });
+        let res_pubrec = mqtt_publish_on_stream(
+            &mut c_pubrec,
+            "ou-test",
+            &MqttChannelConfig {
+                qos: 2,
+                ..no_host_cfg.clone()
+            },
+            "topic/2",
+            b"{}",
+        )
+        .await;
+        assert_eq!(
+            res_pubrec.err().map(|(f, _)| f),
+            Some(CustomChannelFailure::NoAnswer)
+        );
+        let _ = pubrec_task.await;
+
+        // QoS 2 PUBCOMP EOF (broker sends CONNACK + PUBREC then closes)
+        let (mut s_pubcomp, mut c_pubcomp) = tokio::io::duplex(256);
+        let pubcomp_task = tokio::spawn(async move {
+            let mut buf = [0u8; 256];
+            let _ = s_pubcomp.read(&mut buf).await;
+            let _ = s_pubcomp.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
+            let _ = s_pubcomp.read(&mut buf).await;
+            let _ = s_pubcomp.write_all(&[0x50, 0x02, 0x00, 0x01]).await;
+            let _ = s_pubcomp.read(&mut buf).await;
+        });
+        let res_pubcomp = mqtt_publish_on_stream(
+            &mut c_pubcomp,
+            "ou-test",
+            &MqttChannelConfig {
+                qos: 2,
+                ..no_host_cfg
+            },
+            "topic/2",
+            b"{}",
+        )
+        .await;
+        assert_eq!(
+            res_pubcomp.err().map(|(f, _)| f),
+            Some(CustomChannelFailure::NoAnswer)
+        );
+        let _ = pubcomp_task.await;
+
+        // fit_texts_to_budget edge cases (empty list, tiny budget <= ELLIPSIS)
+        assert!(fit_texts_to_budget(vec![], 10).is_empty());
+        let tiny = fit_texts_to_budget(vec!["abcdef".to_owned(), "ghijkl".to_owned()], 2);
+        assert!(tiny.iter().map(|s| s.chars().count()).sum::<usize>() <= 2);
+
+        // MQTT packet encoder oversized UTF-8 & oversized packet + oversized broker reply + empty rendered topic
+        let huge_str = "x".repeat(66_000);
+        assert!(encode_mqtt_connect(&huge_str, None, None).is_err());
+        assert!(encode_mqtt_publish(&huge_str, b"a", 0, false, 1).is_err());
+        let mut big_reply = std::io::Cursor::new(vec![0x20, 0xFF, 0xFF, 0xFF, 0x7F]);
+        assert!(read_mqtt_packet(&mut big_reply)
+            .await
+            .is_err_and(|e| e.contains("too large")));
+        let mut short_len = std::io::Cursor::new(vec![0x20]);
+        assert!(read_mqtt_packet(&mut short_len)
+            .await
+            .is_err_and(|e| e.contains("length read failed")));
+        let mut short_body = std::io::Cursor::new(vec![0x20, 0x04, 0x00]);
+        assert!(read_mqtt_packet(&mut short_body)
+            .await
+            .is_err_and(|e| e.contains("body read failed")));
+
+        let empty_topic_cfg = MqttChannelConfig {
+            broker_url: "mqtt://127.0.0.1:1883".to_owned(),
+            topic_template: "a".repeat(66_000),
+            qos: 0,
+            retain: false,
+            client_id_prefix: "ou".to_owned(),
+            username: None,
+            password: None,
+            ca_cert_pem: None,
+            client_cert_pem: None,
+            client_key_pem: None,
+        };
+        let r_empty_topic = publish_mqtt_message(
+            &policy,
+            &empty_topic_cfg,
+            &payload,
+            [Duration::from_millis(1), Duration::from_millis(1)],
+        )
+        .await;
+        assert_eq!(
+            r_empty_topic.failure,
+            Some(CustomChannelFailure::UrlRefused)
+        );
+
+        // Webhook URL with no host & unresolvable DNS host -> send_custom_channel
+        let ch_no_host = CustomChannelConfig {
+            id: Some(Uuid::new_v4()),
+            name: "NoHost".to_owned(),
+            transport: "http".to_owned(),
+            webhook_url: Some("mailto:user@example.com".to_owned()),
+            secret: None,
+            delivery_health: None,
+            mqtt: None,
+        };
+        let d_no_host = send_custom_channel(
+            &policy,
+            &ch_no_host,
+            "test",
+            &payload,
+            Some([Duration::from_millis(1), Duration::from_millis(1)]),
+        )
+        .await;
+        assert_eq!(d_no_host.failure, Some(CustomChannelFailure::UrlRefused));
+        assert!(d_no_host.status_message.contains("URL has no host"));
+
+        let ch_bad_dns = CustomChannelConfig {
+            webhook_url: Some("https://nonexistent.invalid.oneuptime.test/hook".to_owned()),
+            ..ch_no_host
+        };
+        let d_bad_dns = send_custom_channel(
+            &policy,
+            &ch_bad_dns,
+            "test",
+            &payload,
+            Some([Duration::from_millis(1), Duration::from_millis(1)]),
+        )
+        .await;
+        assert_eq!(d_bad_dns.failure, Some(CustomChannelFailure::HostNotFound));
+
+        // MQTT retry exhaustion across 3 attempts against closed port
+        let dead_l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let dead_port = dead_l.local_addr()?.port();
+        drop(dead_l);
+        let dead_cfg = MqttChannelConfig {
+            broker_url: format!("mqtt://127.0.0.1:{dead_port}"),
+            topic_template: "alerts/test".to_owned(),
+            ..empty_topic_cfg
+        };
+        let exhausted = publish_mqtt_message(
+            &policy,
+            &dead_cfg,
+            &payload,
+            [Duration::from_millis(1), Duration::from_millis(1)],
+        )
+        .await;
+        assert!(!exhausted.delivered);
+        assert_eq!(exhausted.attempts, 3);
+
+        // Invalid client TLS credentials in build_mqtt_tls_config
+        let bad_tls_cfg = MqttChannelConfig {
+            broker_url: "mqtts://127.0.0.1:8883".to_owned(),
+            client_cert_pem: Some(
+                "-----BEGIN CERTIFICATE-----\nINVALID\n-----END CERTIFICATE-----".to_owned(),
+            ),
+            client_key_pem: Some(
+                "-----BEGIN PRIVATE KEY-----\nINVALID\n-----END PRIVATE KEY-----".to_owned(),
+            ),
+            ..dead_cfg
+        };
+        assert!(build_mqtt_tls_config(&bad_tls_cfg).is_err());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mqtt_publish_on_stream_timeouts_cover_all_qos_phases() {
+        let fast = Duration::from_millis(15);
+        let base_cfg = MqttChannelConfig {
+            broker_url: "mqtt://127.0.0.1:1883".to_owned(),
+            topic_template: "t".to_owned(),
+            qos: 0,
+            retain: false,
+            client_id_prefix: "ou".to_owned(),
+            username: None,
+            password: None,
+            ca_cert_pem: None,
+            client_cert_pem: None,
+            client_key_pem: None,
+        };
+
+        // 1. CONNACK timeout (server reads nothing / stays silent)
+        let (_s1, mut c1) = tokio::io::duplex(256);
+        let r1 =
+            mqtt_publish_on_stream_with_timeout(&mut c1, "ou-1", &base_cfg, "t", b"{}", fast).await;
+        assert_eq!(
+            r1.err(),
+            Some((
+                CustomChannelFailure::Timeout,
+                "MQTT CONNACK timed out.".to_owned()
+            ))
+        );
+
+        // 2. QoS 1 PUBACK timeout (server sends CONNACK, then goes silent)
+        let (mut s2, mut c2) = tokio::io::duplex(256);
+        let t2 = tokio::spawn(async move {
+            let mut buf = [0u8; 256];
+            let _ = s2.read(&mut buf).await;
+            let _ = s2.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
+            let _ = s2.read(&mut buf).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let r2 = mqtt_publish_on_stream_with_timeout(
+            &mut c2,
+            "ou-2",
+            &MqttChannelConfig {
+                qos: 1,
+                ..base_cfg.clone()
+            },
+            "t",
+            b"{}",
+            fast,
+        )
+        .await;
+        assert_eq!(
+            r2.err(),
+            Some((
+                CustomChannelFailure::Timeout,
+                "MQTT PUBACK timed out.".to_owned()
+            ))
+        );
+        t2.abort();
+
+        // 3. QoS 2 PUBREC timeout
+        let (mut s3, mut c3) = tokio::io::duplex(256);
+        let t3 = tokio::spawn(async move {
+            let mut buf = [0u8; 256];
+            let _ = s3.read(&mut buf).await;
+            let _ = s3.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
+            let _ = s3.read(&mut buf).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let r3 = mqtt_publish_on_stream_with_timeout(
+            &mut c3,
+            "ou-3",
+            &MqttChannelConfig {
+                qos: 2,
+                ..base_cfg.clone()
+            },
+            "t",
+            b"{}",
+            fast,
+        )
+        .await;
+        assert_eq!(
+            r3.err(),
+            Some((
+                CustomChannelFailure::Timeout,
+                "MQTT PUBREC timed out.".to_owned()
+            ))
+        );
+        t3.abort();
+
+        // 4. QoS 2 PUBCOMP timeout
+        let (mut s4, mut c4) = tokio::io::duplex(256);
+        let t4 = tokio::spawn(async move {
+            let mut buf = [0u8; 256];
+            let _ = s4.read(&mut buf).await;
+            let _ = s4.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
+            let _ = s4.read(&mut buf).await;
+            let _ = s4.write_all(&[0x50, 0x02, 0x00, 0x01]).await;
+            let _ = s4.read(&mut buf).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let r4 = mqtt_publish_on_stream_with_timeout(
+            &mut c4,
+            "ou-4",
+            &MqttChannelConfig {
+                qos: 2,
+                ..base_cfg.clone()
+            },
+            "t",
+            b"{}",
+            fast,
+        )
+        .await;
+        assert_eq!(
+            r4.err(),
+            Some((
+                CustomChannelFailure::Timeout,
+                "MQTT PUBCOMP timed out.".to_owned()
+            ))
+        );
+        t4.abort();
+
+        // 5. CONNECT write timeout (tiny duplex buffer filled up so write blocks!)
+        let (_s5, mut c5) = tokio::io::duplex(4);
+        let r5 = mqtt_publish_on_stream_with_timeout(
+            &mut c5,
+            "ou-5-long-client",
+            &base_cfg,
+            "t",
+            b"{}",
+            fast,
+        )
+        .await;
+        assert_eq!(
+            r5.err(),
+            Some((
+                CustomChannelFailure::Timeout,
+                "MQTT CONNECT timed out.".to_owned()
+            ))
+        );
+
+        // 6. PUBLISH write timeout (tiny buffer after CONNACK)
+        let (mut s6, mut c6) = tokio::io::duplex(64);
+        let t6 = tokio::spawn(async move {
+            let mut buf = [0u8; 64];
+            let _ = s6.read(&mut buf).await;
+            let _ = s6.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let big_body = vec![b'a'; 1024];
+        let r6 =
+            mqtt_publish_on_stream_with_timeout(&mut c6, "ou-6", &base_cfg, "t", &big_body, fast)
+                .await;
+        assert_eq!(
+            r6.err(),
+            Some((
+                CustomChannelFailure::Timeout,
+                "MQTT PUBLISH timed out.".to_owned()
+            ))
+        );
+        t6.abort();
+
+        // 7. QoS 2 PUBREL write timeout (fill the tiny 1-byte duplex channel right after broker sends PUBREC)
+        let (mut s7, mut c7) = tokio::io::duplex(2);
+        let t7 = tokio::spawn(async move {
+            // Drain CONNECT
+            let mut tmp = [0u8; 64];
+            let mut got = 0usize;
+            while got < 14 {
+                if let Ok(n) = s7.read(&mut tmp).await {
+                    if n == 0 {
+                        break;
+                    }
+                    got += n;
+                } else {
+                    break;
+                }
+            }
+            let _ = s7.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
+            // Drain PUBLISH QoS 2 (fixed header + topic "t" + pkt id + "{}" = 9 bytes)
+            got = 0;
+            while got < 9 {
+                if let Ok(n) = s7.read(&mut tmp).await {
+                    if n == 0 {
+                        break;
+                    }
+                    got += n;
+                } else {
+                    break;
+                }
+            }
+            // Send PUBREC (4 bytes) and stop reading so 4-byte PUBREL blocks on 2-byte duplex!
+            let _ = s7.write_all(&[0x50, 0x02, 0x00, 0x01]).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let r7 = mqtt_publish_on_stream_with_timeout(
+            &mut c7,
+            "ou",
+            &MqttChannelConfig { qos: 2, ..base_cfg },
+            "t",
+            b"{}",
+            fast,
+        )
+        .await;
+        assert_eq!(
+            r7.err(),
+            Some((
+                CustomChannelFailure::Timeout,
+                "MQTT PUBREL timed out.".to_owned()
+            ))
+        );
+        t7.abort();
     }
 }

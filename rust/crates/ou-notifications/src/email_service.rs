@@ -1518,3 +1518,144 @@ pub async fn send_mail_of_request_body(
     };
     service.deliver(&email, &options).await
 }
+
+#[cfg(test)]
+mod email_service_unit_tests {
+    use super::*;
+    use crate::credentials_checks::CredentialsCheckResult;
+    use crate::email::{EmailError, EmailMessage, MailTransport};
+    use crate::email_log::EmailLogRow;
+    use crate::email_settings::{
+        EmailServerType, SendGridConfig, ServerEmailEnvironmentReading, ServerEmailSettings,
+    };
+    use crate::email_store::EmailStore;
+    use crate::notification_records::NotificationRecords;
+    use ou_db_pg::{DbError, PgRow};
+
+    #[derive(Debug)]
+    struct StubEmailStore;
+
+    #[async_trait]
+    impl NotificationRecords for StubEmailStore {
+        async fn is_project_blocked(&self, _: &str) -> Result<bool, DbError> {
+            Ok(false)
+        }
+        async fn record_send_result(&self, _: &str, _: bool, _: &str) -> Result<bool, DbError> {
+            Ok(true)
+        }
+    }
+
+    #[async_trait]
+    impl EmailStore for StubEmailStore {
+        async fn saved_server_email_settings(
+            &self,
+        ) -> Result<Option<ServerEmailSettings>, DbError> {
+            Ok(None)
+        }
+        async fn create_email_log(&self, _: &EmailLogRow) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn create_server_email_log(&self, _: PgRow) -> Result<(), DbError> {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct CheckingTransport {
+        fail_send: bool,
+    }
+
+    #[async_trait]
+    impl MailTransport for CheckingTransport {
+        fn provider_name(&self) -> &'static str {
+            "CheckingTest"
+        }
+        async fn send_mail(&self, _: &EmailMessage) -> Result<Option<String>, EmailError> {
+            if self.fail_send {
+                Err(EmailError::Transport("refused".to_owned()))
+            } else {
+                Ok(Some("id-1".to_owned()))
+            }
+        }
+        async fn check_credentials(&self) -> Option<CredentialsCheckOutcome> {
+            Some(CredentialsCheckOutcome::accepted())
+        }
+    }
+
+    #[derive(Debug)]
+    struct CheckingTransports {
+        fail_send: bool,
+    }
+
+    #[async_trait]
+    impl MailTransports for CheckingTransports {
+        async fn transport(
+            &self,
+            _: &EmailServer,
+            _: Option<Duration>,
+        ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+            Ok(Box::new(CheckingTransport {
+                fail_send: self.fail_send,
+            }))
+        }
+        fn server_sendgrid(&self, _: &SendGridConfig) -> Box<dyn MailTransport> {
+            Box::new(CheckingTransport {
+                fail_send: self.fail_send,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn read_settings_check_server_credentials_and_server_test_send_answers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store_empty = Arc::new(StubEmailStore);
+        assert!(store_empty.project_smtp_config("any").await?.is_none());
+        let svc_empty = MailService::new(
+            store_empty,
+            Arc::new(CheckingTransports { fail_send: false }),
+            ServerEmailEnvironmentReading::default(),
+            EmailRenderSettings::default(),
+            "https://app.test".to_owned(),
+        );
+        let read_empty = svc_empty.read_server_email_settings().await?;
+        let checked_empty = svc_empty.check_server_credentials(&read_empty).await;
+        assert!(checked_empty.is_some());
+        let not_set_up = send_server_test_email(&svc_empty, "u@example.test").await;
+        assert_eq!(not_set_up["result"], "not-set-up");
+
+        let settings = ServerEmailSettings {
+            email_server_type: Some("Sendgrid".to_owned()),
+            sendgrid_api_key: Some("SG.test".to_owned()),
+            sendgrid_from_email: Some("noreply@example.test".to_owned()),
+            sendgrid_from_name: Some("OneUptime".to_owned()),
+            ..ServerEmailSettings::default()
+        };
+        let env = ServerEmailEnvironmentReading {
+            is_set: true,
+            server_type: Some(EmailServerType::Sendgrid),
+            settings: Some(settings),
+            problems: Vec::new(),
+            ignored: Vec::new(),
+        };
+        let svc_refuse = MailService::new(
+            Arc::new(StubEmailStore),
+            Arc::new(CheckingTransports { fail_send: true }),
+            env,
+            EmailRenderSettings::default(),
+            "https://app.test".to_owned(),
+        );
+        let read_sg = svc_refuse.read_server_email_settings().await?;
+        let checked_sg = svc_refuse.check_server_credentials(&read_sg).await;
+        assert_eq!(
+            checked_sg.map(|c| c.result),
+            Some(CredentialsCheckResult::Accepted)
+        );
+        let refused = send_server_test_email(&svc_refuse, "u@example.test").await;
+        assert_eq!(refused["result"], "refused");
+        assert!(svc_refuse
+            .project_smtp_config_server("missing")
+            .await?
+            .is_none());
+        Ok(())
+    }
+}

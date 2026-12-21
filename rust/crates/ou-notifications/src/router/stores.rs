@@ -831,3 +831,50 @@ pub(super) fn parse_opt_uuid(raw: Option<&String>) -> Option<Uuid> {
 
 mod pg_previews_and_events;
 mod pg_store;
+
+#[cfg(test)]
+mod stores_unit_tests {
+    use super::*;
+    use ou_db_pg::PgRow;
+    use serde_json::json;
+
+    #[test]
+    fn store_helpers_and_whatsapp_debug_redaction_behave_safely() {
+        let wa_cfg = GlobalWhatsAppConfig {
+            access_token: Some("secret-access-token".to_owned()),
+            phone_number_id: Some("100200300".to_owned()),
+            business_account_id: Some("999888777".to_owned()),
+            app_secret: Some("super-secret".to_owned()),
+            webhook_verify_token: Some("verify-secret".to_owned()),
+        };
+        let rendered = format!("{wa_cfg:?}");
+        assert!(rendered.contains("has_access_token: true"));
+        assert!(rendered.contains("has_app_secret: true"));
+        assert!(rendered.contains("has_webhook_verify_token: true"));
+        assert!(rendered.contains("100200300"));
+        assert!(!rendered.contains("secret-access-token"));
+        assert!(!rendered.contains("super-secret"));
+        assert!(!rendered.contains("verify-secret"));
+
+        let missing_err = no_call_sms_config_table();
+        assert!(missing_err.to_string().contains("ProjectCallSMSConfig"));
+
+        let mut row = PgRow::new();
+        row.insert("null_col".to_owned(), Value::Null);
+        row.insert("str_col".to_owned(), json!("  hello  "));
+        row.insert("wrapped_col".to_owned(), json!({ "value": "  nested  " }));
+        row.insert("empty_wrapped".to_owned(), json!({ "value": "   " }));
+        row.insert("num_col".to_owned(), json!(42));
+        row.insert("empty_str".to_owned(), json!("   "));
+        assert_eq!(pg_string_field(&row, "missing"), None);
+        assert_eq!(pg_string_field(&row, "null_col"), None);
+        assert_eq!(pg_string_field(&row, "str_col").as_deref(), Some("hello"));
+        assert_eq!(
+            pg_string_field(&row, "wrapped_col").as_deref(),
+            Some("nested")
+        );
+        assert_eq!(pg_string_field(&row, "empty_wrapped"), None);
+        assert_eq!(pg_string_field(&row, "num_col").as_deref(), Some("42"));
+        assert_eq!(pg_string_field(&row, "empty_str"), None);
+    }
+}

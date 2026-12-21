@@ -898,4 +898,38 @@ fn a_token_answer_that_is_no_json_is_read_as_msal_reads_it() {
     assert!(refused.is_refusal);
     assert_eq!(refused.problem, Some(WorkspaceAppProblem::SecretInvalid));
     assert!(!entra_not_answered("connect ECONNREFUSED").is_refusal);
+
+    assert_eq!(
+        WorkspaceAppProblem::of_entra_code("AADSTS7000222"),
+        Some(WorkspaceAppProblem::SecretExpired)
+    );
+    assert_eq!(
+        WorkspaceAppProblem::of_entra_code("AADSTS7000215"),
+        Some(WorkspaceAppProblem::SecretInvalid)
+    );
+    assert_eq!(
+        WorkspaceAppProblem::of_entra_code("AADSTS700016"),
+        Some(WorkspaceAppProblem::AppNotFound)
+    );
+    assert_eq!(
+        WorkspaceAppProblem::of_entra_code("AADSTS90002"),
+        Some(WorkspaceAppProblem::TenantNotFound)
+    );
+    assert_eq!(
+        WorkspaceAppProblem::of_entra_code("AADSTS900023"),
+        Some(WorkspaceAppProblem::TenantNotFound)
+    );
+    assert_eq!(
+        WorkspaceAppProblem::of_entra_code("AADSTS7000112"),
+        Some(WorkspaceAppProblem::AppDisabled)
+    );
+    assert_eq!(WorkspaceAppProblem::of_entra_code("AADSTS999999"), None);
+    assert_eq!(WorkspaceApp::Slack.title(), "Slack");
+    assert_eq!(WorkspaceApp::MicrosoftTeams.title(), "Microsoft Teams");
+    assert_eq!(WorkspaceApp::Slack.as_str(), "slack");
+    assert_eq!(WorkspaceApp::MicrosoftTeams.as_str(), "microsoft-teams");
+    assert_eq!(WorkspaceAppState::NotSetUp.as_str(), "not-set-up");
+    assert_eq!(WorkspaceAppState::Untested.as_str(), "untested");
+    assert_eq!(WorkspaceAppState::Working.as_str(), "working");
+    assert_eq!(WorkspaceAppState::Failing.as_str(), "failing");
 }

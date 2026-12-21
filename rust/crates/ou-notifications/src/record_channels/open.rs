@@ -609,4 +609,26 @@ mod tests {
         channel.workspace_type = WorkspaceType::Mattermost;
         assert!(!has(&channel), "in another workspace");
     }
+
+    #[test]
+    fn record_word_names_every_workspace_event_type() {
+        for (kind, expected) in [
+            (WorkspaceEventType::Incident, "incident"),
+            (WorkspaceEventType::Alert, "alert"),
+            (WorkspaceEventType::IncidentEpisode, "incident episode"),
+            (WorkspaceEventType::AlertEpisode, "alert episode"),
+            (
+                WorkspaceEventType::ScheduledMaintenance,
+                "maintenance event",
+            ),
+            (WorkspaceEventType::Monitor, "monitor"),
+            (WorkspaceEventType::OnCallDutyPolicy, "on-call policy"),
+            (WorkspaceEventType::SecurityCase, "security case"),
+            (WorkspaceEventType::SecurityHunt, "hunt"),
+            (WorkspaceEventType::ServiceLevelObjective, "SLO"),
+        ] {
+            let rec = WorkspaceRecord::new("p", kind, "r");
+            assert_eq!(record_word(&rec), expected);
+        }
+    }
 }

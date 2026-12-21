@@ -414,4 +414,16 @@ mod tests {
         assert!(!is_worth_fetching_again(&old, now));
         assert!(!is_worth_fetching_again(&json!({}), now));
     }
+
+    #[tokio::test]
+    async fn confirm_and_remove_webhook_handle_closed_port_transport_errors() {
+        log_repeated_failure("unit-test-kind", "first message");
+        log_repeated_failure("unit-test-kind", "suppressed second message");
+        let busy_client = TelegramClient::new("http://127.0.0.1:1");
+        confirm_updates(&busy_client, "123:ABC", 55).await;
+        assert_eq!(
+            remove_webhook(&busy_client, "123:ABC").await.outcome,
+            TelegramPollOutcome::Failed
+        );
+    }
 }

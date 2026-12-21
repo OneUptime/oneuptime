@@ -1099,7 +1099,7 @@ impl MicrosoftTeamsClient {
         display_name: &str,
         description: Option<&str>,
     ) -> Result<(String, String), TeamsError> {
-        let graph = self.cloud.hosts().graph_origin.trim_end_matches('/');
+        let graph = self.graph_origin();
         let url = format!(
             "{graph}/v1.0/teams/{}/channels",
             encode_uri_segment(team_id)
@@ -1149,7 +1149,7 @@ impl MicrosoftTeamsClient {
         graph_token: &str,
         team_id: &str,
     ) -> Result<Vec<(String, String)>, TeamsError> {
-        let graph = self.cloud.hosts().graph_origin.trim_end_matches('/');
+        let graph = self.graph_origin();
         let url = format!(
             "{graph}/v1.0/teams/{}/channels",
             encode_uri_segment(team_id)
@@ -1203,7 +1203,7 @@ impl MicrosoftTeamsClient {
     ) -> Result<Vec<ChannelMessage>, TeamsError> {
         let mut url = format!(
             "{}/v1.0/teams/{}/channels/{}/messages?$top={}",
-            self.cloud.hosts().graph_origin.trim_end_matches('/'),
+            self.graph_origin(),
             encode_uri_segment(team_id),
             encode_uri_segment(channel_id),
             limit.clamp(1, 50)
@@ -1317,7 +1317,7 @@ impl MicrosoftTeamsClient {
         team_id: &str,
         channel_id: &str,
     ) -> Result<(), TeamsError> {
-        let graph = self.cloud.hosts().graph_origin.trim_end_matches('/');
+        let graph = self.graph_origin();
         let url = format!(
             "{graph}/v1.0/teams/{}/channels/{}/archive",
             encode_uri_segment(team_id),
@@ -1545,6 +1545,131 @@ mod cache_and_encoding_tests {
                 ),
             ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn teams_client_mentions_delete_not_found_and_graph_error_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // ProactiveCard::card with mentions (matching, duplicate, absent)
+        let mentions = [
+            WorkspaceMention {
+                text: "<at>Alice</at>".to_owned(),
+                workspace_user_id: "aad-1".to_owned(),
+                name: "Alice".to_owned(),
+            },
+            WorkspaceMention {
+                text: "<at>Alice</at>".to_owned(),
+                workspace_user_id: "aad-1".to_owned(),
+                name: "Alice".to_owned(),
+            },
+            WorkspaceMention {
+                text: "<at>Bob</at>".to_owned(),
+                workspace_user_id: "aad-2".to_owned(),
+                name: "Bob".to_owned(),
+            },
+        ];
+        let proactive = ProactiveCard {
+            service_url: "https://smba.trafficmanager.net/teams".to_owned(),
+            conversation_id: "c1",
+            bot_token: "bot-tok",
+            title: "Alert",
+            markdown: "Hello <at>Alice</at>",
+            buttons: &[],
+            mentions: &mentions,
+        };
+        let card = proactive.card(10_000, true);
+        assert_eq!(
+            card.pointer("/msteams/entities")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(1)
+        );
+
+        let app = Router::new()
+            .route(
+                "/v3/teams/{team}",
+                any(|| async {
+                    (
+                        axum::http::StatusCode::FORBIDDEN,
+                        axum::Json(
+                            json!({ "error": { "code": "Forbidden", "message": "denied" } }),
+                        ),
+                    )
+                }),
+            )
+            .route(
+                "/v1.0/teams/{team}/channels",
+                any(|| async {
+                    (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        axum::Json(json!({ "error": { "code": "InternalError" } })),
+                    )
+                }),
+            )
+            .route(
+                "/v3/conversations/{conv}/activities/{act}",
+                any(|req: Request| async move {
+                    if req.uri().path().contains("gone") {
+                        (
+                            axum::http::StatusCode::NOT_FOUND,
+                            axum::Json(
+                                json!({ "error": { "code": "ActivityNotFoundInConversation" } }),
+                            ),
+                        )
+                    } else {
+                        (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            axum::Json(json!({ "code": "ServerErr" })),
+                        )
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+        client.graph_origin_override = Some(base.clone());
+
+        // Empty team_id returns default TeamsTeamDetails; non-empty hits 403 error
+        assert_eq!(
+            client
+                .fetch_team_details(Some(&base), "   ", "bot-tok")
+                .await?
+                .name,
+            None
+        );
+        assert!(client
+            .fetch_team_details(Some(&base), "team-1", "bot-tok")
+            .await
+            .is_err());
+        assert!(client.list_team_channels("tok", "team-1").await.is_err());
+
+        // delete_activity: ActivityNotFoundInConversation -> Ok(()), 500 -> Err
+        client
+            .delete_activity(&base, "c1", "act-gone", "bot-tok")
+            .await?;
+        assert!(client
+            .delete_activity(&base, "c1", "act-fail", "bot-tok")
+            .await
+            .is_err());
+
+        // Transport errors against closed port
+        client.graph_origin_override = Some("http://127.0.0.1:1".to_owned());
+        assert!(client
+            .fetch_team_details(Some("http://127.0.0.1:1"), "team-1", "bot-tok")
+            .await
+            .is_err());
+        assert!(client.list_team_channels("tok", "team-1").await.is_err());
+        assert!(client
+            .delete_activity("http://127.0.0.1:1", "c1", "a1", "bot-tok")
+            .await
+            .is_err());
+
+        srv.abort();
         Ok(())
     }
 }

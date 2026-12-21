@@ -919,4 +919,32 @@ mod tests {
         );
         assert_eq!(settings(None, Some("https")), None);
     }
+
+    #[tokio::test]
+    async fn matrix_settings_path_and_default_server_mail_service_construct_cleanly(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let since = Utc
+            .with_ymd_and_hms(2026, 12, 19, 17, 25, 0)
+            .single()
+            .ok_or("date")?;
+        let (_, html) = broken_email(
+            Some("https://ou.test/dashboard"),
+            id(9),
+            "Acme",
+            WorkspaceType::Matrix,
+            since,
+            "M_UNKNOWN_TOKEN",
+        );
+        assert!(html.contains("/settings/matrix-integration"), "{html}");
+
+        if let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
+            let svc = Arc::new(ou_db_pg::PgService::new(
+                Arc::new(ou_db_pg::SqlxPgExecutor::new(pool, None)),
+                ou_db_pg::PgServiceConfig::default(),
+            ));
+            let mail = server_mail_service(svc);
+            let _ = mail.is_server_email_configured().await?;
+        }
+        Ok(())
+    }
 }

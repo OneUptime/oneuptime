@@ -905,4 +905,63 @@ mod tests {
         assert_eq!(turns[1].role, ChatAiRole::Assistant);
         assert_eq!(turns[1].content, "Two monitors are down.");
     }
+
+    #[test]
+    fn help_pointer_empty_answer_stop_note_html_tag_ends_and_history_caps() {
+        let ptr = slack_with_help_pointer("Access denied *here*", "/oneuptime help");
+        assert!(ptr.contains("/oneuptime help"));
+
+        // format_slack_answer with empty content + stop_note
+        let only_stop = ChatAiAnswer {
+            content_in_markdown: "   ".to_owned(),
+            citations: Vec::new(),
+            stop_note_in_markdown: Some("_Limit reached._".to_owned()),
+        };
+        assert_eq!(format_slack_answer(&only_stop), "_Limit reached._");
+
+        // format_teams_answer with empty content + stop_note, non-empty + stop_note + chosen_project + blank product_name
+        let t1 = format_teams_answer(&only_stop, "   ", Some("Payments"), true);
+        assert!(t1.contains("_Limit reached._"));
+        assert!(t1.contains("Payments"));
+        let t2 = format_teams_answer(
+            &ChatAiAnswer {
+                content_in_markdown: "All good.".to_owned(),
+                citations: Vec::new(),
+                stop_note_in_markdown: Some("_Stopped early._".to_owned()),
+            },
+            "Acme",
+            None,
+            false,
+        );
+        assert!(t2.contains("All good."));
+        assert!(t2.contains("_Stopped early._"));
+        assert!(teams_ai_notice("   ").contains(DEFAULT_PRODUCT_NAME));
+
+        // strip_html_markup edge cases: no `>`, unclosed `<`, quoted attributes with `>` inside double & single quotes
+        // (triggers compute_html_tag_ends with `"`, `'`, whitespace, `>`), unclosed comment, trailing space!
+        assert_eq!(strip_html_markup("a < b < c"), "a  b  c");
+        assert_eq!(strip_html_markup("a > b < c"), "a > b  c");
+        let complex = r#"<div title="a > b" data='c > d' class=foo>Hello</div><!-- unclosed <a href="x>y">tail "#;
+        let stripped = strip_html_markup(complex);
+        assert!(stripped.contains("Hello"), "{stripped}");
+        let unclosed_with_gt = r#"keep <span title="unclosed <b attr='v' z = 'ok'>ok</b> >"#;
+        let s2 = strip_html_markup(unclosed_with_gt);
+        assert!(s2.contains("keep"), "{s2}");
+        let unclosed_sq_with_gt = r#"hi <a x='unclosed <b y="dq"  z=1>end</b>"#;
+        let s3 = strip_html_markup(unclosed_sq_with_gt);
+        assert!(s3.contains("hi"), "{s3}");
+
+        // build_teams_history caps at MAX_HISTORY_TURNS + strips <at> with malformed/unclosed tags
+        let mut many = Vec::new();
+        for i in 0..(MAX_HISTORY_TURNS + 4) {
+            many.push(json!({
+                "id": format!("m-{i}"),
+                "createdDateTime": format!("2026-01-01T00:{:02}:00Z", i),
+                "from": { "user": { "id": "u1" } },
+                "body": { "content": format!("<at>Bot</at> <at>unclosed msg {i}   ") }
+            }));
+        }
+        let capped = build_teams_history(&many, "bot-app", "none");
+        assert_eq!(capped.len(), MAX_HISTORY_TURNS);
+    }
 }

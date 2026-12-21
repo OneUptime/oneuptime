@@ -2182,5 +2182,25 @@ mod tests {
             "maintenance event"
         );
         assert_eq!(noun_of(WorkspaceEventType::AlertEpisode), "episode");
+
+        // Record::feed lookup across every supported WorkspaceEventType + database/unavailable error helpers
+        for et in [
+            WorkspaceEventType::Incident,
+            WorkspaceEventType::Alert,
+            WorkspaceEventType::IncidentEpisode,
+            WorkspaceEventType::AlertEpisode,
+            WorkspaceEventType::ScheduledMaintenance,
+            WorkspaceEventType::Monitor,
+        ] {
+            let rec = ChannelRecord {
+                kind: et,
+                id: Uuid::new_v4(),
+                project_id: Uuid::new_v4(),
+            };
+            let _ = rec.feed();
+        }
+        let db_err = sqlx::Error::PoolClosed;
+        assert!(database(&db_err).contains("could not be read"));
+        assert!(matches!(unavailable(&db_err), AddError::Unavailable(_)));
     }
 }

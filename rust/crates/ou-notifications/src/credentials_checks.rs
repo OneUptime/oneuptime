@@ -723,3 +723,134 @@ pub(crate) fn read_smtp_failure(
         ))
     })
 }
+
+#[cfg(test)]
+mod credentials_checks_unit_tests {
+    use super::*;
+    use crate::email_store::GLOBAL_CONFIG_ID;
+    use crate::sending_health::ServerSendingChannel;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::Router;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn credentials_check_states_urls_whatsapp_smtp_and_live_pg_record(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(CredentialsCheckResult::Accepted.as_str(), "accepted");
+        assert_eq!(CredentialsCheckResult::Refused.as_str(), "refused");
+        assert_eq!(CredentialsCheckResult::Unchecked.as_str(), "unchecked");
+
+        let urls = CredentialsCheckTargets::default();
+        assert_eq!(urls.twilio, TWILIO_API_URL);
+        assert_eq!(urls.telegram, TELEGRAM_API_URL);
+        assert_eq!(urls.whatsapp, WHATSAPP_API_URL);
+
+        // read_smtp_failure empty message fallback
+        let empty_smtp = read_smtp_failure(None, "   ");
+        assert_eq!(empty_smtp.result, CredentialsCheckResult::Unchecked);
+        assert!(empty_smtp
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("did not say why"));
+
+        // WhatsApp error body with code 190 & empty error message (no code) + Twilio unreachable
+        let app = Router::new()
+            .route(
+                "/v23.0/12345",
+                any(|| async {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        r#"{"error":{"message":"   ","code":190}}"#,
+                    )
+                }),
+            )
+            .fallback(any(|| async {
+                (StatusCode::UNAUTHORIZED, r#"{"error":{"message":"   "}}"#)
+            }));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let targets = CredentialsCheckTargets {
+            twilio: "http://127.0.0.1:1".to_owned(),
+            telegram: base.clone(),
+            whatsapp: base,
+        };
+        let wa_out = check_whatsapp(&targets, "tok", "12345").await;
+        assert_eq!(wa_out.result, CredentialsCheckResult::Refused);
+        assert!(wa_out.reason.as_deref().is_some_and(|r| !r.is_empty()));
+
+        let wa_no_code = check_whatsapp(&targets, "tok", "99999").await;
+        assert_eq!(wa_no_code.result, CredentialsCheckResult::Refused);
+        assert_eq!(wa_no_code.reason.as_deref(), Some("Meta did not say why."));
+
+        let tw_unreachable = check_twilio(&targets, "AC1", "tok1").await;
+        assert_eq!(tw_unreachable.result, CredentialsCheckResult::Unchecked);
+
+        srv.abort();
+
+        // record_credentials_check in live PG: missing GlobalConfig -> false, changed settings -> false,
+        // empty channels -> false, valid channels -> true and persisted in serverSendingHealth!
+        if let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
+            let now = Utc::now();
+            let outcome = CredentialsCheckOutcome::accepted();
+            sqlx::query(r#"DELETE FROM "GlobalConfig" WHERE "_id" = $1"#)
+                .bind(Uuid::nil())
+                .execute(&pool)
+                .await?;
+            assert!(
+                !record_credentials_check(
+                    &pool,
+                    &[ServerSendingChannel::Sms],
+                    &outcome,
+                    now,
+                    async { true }
+                )
+                .await?
+            );
+
+            let gc_uuid = Uuid::try_parse(GLOBAL_CONFIG_ID)?;
+            sqlx::query(
+                r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version")
+                   VALUES ($1, NOW(), NOW(), 1)"#,
+            )
+            .bind(gc_uuid)
+            .execute(&pool)
+            .await?;
+
+            assert!(!record_credentials_check(&pool, &[], &outcome, now, async { true }).await?);
+            assert!(
+                !record_credentials_check(
+                    &pool,
+                    &[ServerSendingChannel::Sms],
+                    &outcome,
+                    now,
+                    async { false }
+                )
+                .await?
+            );
+            assert!(
+                record_credentials_check(
+                    &pool,
+                    &[ServerSendingChannel::Sms, ServerSendingChannel::Call],
+                    &outcome,
+                    now,
+                    async { true }
+                )
+                .await?
+            );
+            let health: Option<Value> = sqlx::query_scalar(
+                r#"SELECT "serverSendingHealth" FROM "GlobalConfig" WHERE "_id" = $1"#,
+            )
+            .bind(gc_uuid)
+            .fetch_one(&pool)
+            .await?;
+            assert!(health.is_some_and(|v| v.get("sms").is_some() && v.get("call").is_some()));
+        }
+        Ok(())
+    }
+}

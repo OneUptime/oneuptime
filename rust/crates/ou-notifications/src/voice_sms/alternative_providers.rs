@@ -1620,3 +1620,251 @@ pub fn verify_plivo_v3_signature(
         .map(str::trim)
         .any(|candidate| bool::from(candidate.as_bytes().ct_eq(expected.as_bytes())))
 }
+
+#[cfg(test)]
+mod alternative_providers_unit_tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::{Json, Router};
+    use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+    use serde_json::json;
+    use tokio::net::TcpListener;
+
+    fn local_dispatcher() -> AlternativeTelephonyDispatcher {
+        AlternativeTelephonyDispatcher::new().with_ssrf_policy(SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+            ..SsrfPolicy::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn provider_delivery_mapping_validation_errors_and_sip_failures(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Every TelephonyProviderKind::delivery_provider arm
+        for kind in [
+            TelephonyProviderKind::Twilio,
+            TelephonyProviderKind::Gateway,
+            TelephonyProviderKind::HttpTemplate,
+            TelephonyProviderKind::AwsEndUserMessaging,
+            TelephonyProviderKind::AmazonSns,
+            TelephonyProviderKind::Telnyx,
+            TelephonyProviderKind::Vonage,
+            TelephonyProviderKind::Plivo,
+            TelephonyProviderKind::AzureAcs,
+            TelephonyProviderKind::Sinch,
+            TelephonyProviderKind::SipVoiceGateway,
+            TelephonyProviderKind::Smpp,
+            TelephonyProviderKind::Snpp,
+        ] {
+            let _ = kind.delivery_provider();
+        }
+
+        // Vonage JWT validation errors (missing app id, non-PEM, bad base64, PKCS#1 bad DER)
+        assert!(sign_vonage_jwt("", "pem", 1_700_000_000, 300).is_err());
+        assert!(sign_vonage_jwt("app-1", "not-a-pem", 1_700_000_000, 300).is_err());
+        assert!(sign_vonage_jwt(
+            "app-1",
+            "-----BEGIN PRIVATE KEY-----\n!!!bad!!!\n-----END PRIVATE KEY-----",
+            1_700_000_000,
+            300,
+        )
+        .is_err());
+        assert!(sign_vonage_jwt(
+            "app-1",
+            "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----",
+            1_700_000_000,
+            300,
+        )
+        .is_err());
+
+        // Sinch voice auth validation errors + empty body MD5 branch
+        assert!(sign_sinch_voice_request(
+            "POST",
+            "/v1",
+            "",
+            "application/json",
+            "",
+            "sec",
+            "2025-01-01T00:00:00Z"
+        )
+        .is_err());
+        assert!(sign_sinch_voice_request(
+            "POST",
+            "/v1",
+            "",
+            "application/json",
+            "key",
+            "!!!bad!!!",
+            "2025-01-01T00:00:00Z"
+        )
+        .is_err());
+        let (auth_hdr, ts_hdr) = sign_sinch_voice_request(
+            "POST",
+            "/v1/callouts",
+            "",
+            "application/json",
+            "app-k",
+            &STANDARD.encode(b"super-secret-key"),
+            "2025-01-01T00:00:00Z",
+        )?;
+        assert!(auth_hdr.starts_with("Application app-k:"));
+        assert_eq!(ts_hdr, "2025-01-01T00:00:00Z");
+
+        // aws_signing_error conversion
+        let aws_err = aws_signing_error(EmailError::Validation("sig failed".to_owned()));
+        assert!(aws_err.to_string().contains("sig failed"));
+
+        // Azure ACS HMAC bad URL and bad base64 key via AlternativeTelephonyDispatcher::azure_acs_request
+        let http_client = reqwest::Client::new();
+        assert!(AlternativeTelephonyDispatcher::azure_acs_request(
+            &http_client,
+            "not-a-url",
+            "{}".to_owned(),
+            "AAAA"
+        )
+        .is_err());
+        assert!(AlternativeTelephonyDispatcher::azure_acs_request(
+            &http_client,
+            "https://acs.test/sms",
+            "{}".to_owned(),
+            "!!!bad!!!"
+        )
+        .is_err());
+
+        let dispatcher = local_dispatcher();
+
+        // SMPP & SNPP refuse voice calls
+        let smpp_cfg = AlternativeProviderConfig {
+            kind: TelephonyProviderKind::Smpp,
+            base_url: "smpp://127.0.0.1:2775".to_owned(),
+            ..AlternativeProviderConfig::default()
+        };
+        assert!(dispatcher
+            .dispatch(&smpp_cfg, "+15551234567", "hi", true)
+            .await
+            .is_err_and(|e| e.to_string().contains("SMS delivery only")));
+
+        let snpp_cfg = AlternativeProviderConfig {
+            kind: TelephonyProviderKind::Snpp,
+            base_url: "snpp://127.0.0.1:444".to_owned(),
+            ..AlternativeProviderConfig::default()
+        };
+        assert!(dispatcher
+            .dispatch(&snpp_cfg, "+15551234567", "hi", true)
+            .await
+            .is_err_and(|e| e.to_string().contains("paging/SMS")));
+
+        // Plivo call without answer_url & Azure ACS call without status_callback_url
+        let plivo_cfg = AlternativeProviderConfig {
+            kind: TelephonyProviderKind::Plivo,
+            base_url: "http://127.0.0.1:9".to_owned(),
+            api_key: "MA123".to_owned(),
+            api_secret: Some("tok".to_owned()),
+            from: "+15550000001".to_owned(),
+            ..AlternativeProviderConfig::default()
+        };
+        assert!(dispatcher
+            .dispatch(&plivo_cfg, "+15551234567", "hi", true)
+            .await
+            .is_err_and(|e| e.to_string().contains("answer_url")));
+
+        let acs_cfg = AlternativeProviderConfig {
+            kind: TelephonyProviderKind::AzureAcs,
+            base_url: "http://127.0.0.1:9".to_owned(),
+            api_key: STANDARD.encode(b"0123456789abcdef0123456789abcdef"),
+            from: "+15550000001".to_owned(),
+            ..AlternativeProviderConfig::default()
+        };
+        assert!(dispatcher
+            .dispatch(&acs_cfg, "+15551234567", "hi", true)
+            .await
+            .is_err_and(|e| e.to_string().contains("status_callback_url")));
+
+        // Missing host/endpoint URL validation
+        let empty_url_cfg = AlternativeProviderConfig {
+            kind: TelephonyProviderKind::Telnyx,
+            base_url: "   ".to_owned(),
+            api_key: "k".to_owned(),
+            ..AlternativeProviderConfig::default()
+        };
+        assert!(dispatcher
+            .dispatch(&empty_url_cfg, "+15551234567", "hi", false)
+            .await
+            .is_err());
+
+        // Custom CA PEM & non-existent CA bundle path + SipVoiceGateway 200 outcome="failed" & 502 error
+        let sip_app = Router::new()
+            .route(
+                "/failed-200/{*rest}",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(
+                            json!({ "outcome": "failed", "statusMessage": "SIP 503 Unavailable" }),
+                        ),
+                    )
+                }),
+            )
+            .route(
+                "/http-502/{*rest}",
+                any(|| async { (StatusCode::BAD_GATEWAY, "gateway overloaded") }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, sip_app).await;
+        });
+
+        let sip_200_fail = AlternativeProviderConfig {
+            kind: TelephonyProviderKind::SipVoiceGateway,
+            base_url: format!("{base}/failed-200"),
+            api_key: "sec".to_owned(),
+            from: "+15550000001".to_owned(),
+            ..AlternativeProviderConfig::default()
+        };
+        assert!(dispatcher
+            .dispatch(&sip_200_fail, "+15551234567", "alert", true)
+            .await
+            .is_err_and(|e| e.to_string().contains("SIP 503")));
+
+        let sip_502 = AlternativeProviderConfig {
+            base_url: format!("{base}/http-502"),
+            ..sip_200_fail.clone()
+        };
+        assert!(dispatcher
+            .dispatch(&sip_502, "+15551234567", "alert", true)
+            .await
+            .is_err_and(|e| e.to_string().contains("gateway overloaded")));
+
+        let bad_ca = build_pinned_telephony_client(
+            &SsrfPolicy {
+                allow_private_networks: true,
+                allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+                ..SsrfPolicy::default()
+            },
+            &format!("{base}/failed-200"),
+            Duration::from_secs(2),
+            Some(std::ffi::OsStr::new(
+                "/nonexistent/ca-bundle-does-not-exist.pem",
+            )),
+        )
+        .await;
+        assert!(bad_ca.is_err());
+
+        let custom_ca_pem = AlternativeProviderConfig {
+            custom_ca_pem: Some(
+                "-----BEGIN CERTIFICATE-----\nINVALID\n-----END CERTIFICATE-----".to_owned(),
+            ),
+            ..sip_200_fail
+        };
+        assert!(dispatcher
+            .dispatch(&custom_ca_pem, "+15551234567", "alert", true)
+            .await
+            .is_err());
+
+        srv.abort();
+        Ok(())
+    }
+}

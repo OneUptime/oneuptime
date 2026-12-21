@@ -389,5 +389,14 @@ mod tests {
             card["actions"][0]["data"]["actionValue"],
             json!(dialog.value)
         );
+
+        // split_slack_mrkdwn multi-paragraph, oversized single paragraph, and truncate_chars boundaries
+        let multi =
+            split_slack_mrkdwn("para one\n\npara two\n\npara three\n\nabcdefghijklmnop", 12);
+        assert!(multi.len() >= 4);
+        assert!(multi.iter().all(|c| c.chars().count() <= 12));
+        assert_eq!(truncate_chars("abcdef", 4), "abc…");
+        assert_eq!(truncate_chars("abcdef", 1), "a");
+        assert_eq!(truncate_chars("ab", 4), "ab");
     }
 }

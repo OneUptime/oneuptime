@@ -1439,3 +1439,303 @@ fn member_name(name: Option<&str>, email: Option<&str>) -> String {
         local.to_owned()
     }
 }
+
+#[cfg(test)]
+mod workspace_messaging_unit_tests {
+    use super::*;
+    use crate::playbook_approval::ApprovalRound;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::{Json, Router};
+    use ou_db_pg::workspace_messaging::WorkspaceMessaging;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use serde_json::json;
+    use tokio::net::TcpListener;
+
+    #[derive(Debug)]
+    struct StubEvidenceReader;
+
+    #[async_trait]
+    impl PlaybookApprovalEvidenceReader for StubEvidenceReader {
+        async fn threat_intel_values(
+            &self,
+            _project_id: Uuid,
+            entity_values: &[String],
+            _limit: usize,
+        ) -> Vec<String> {
+            entity_values.to_vec()
+        }
+
+        async fn not_own_addresses(
+            &self,
+            _project_id: Uuid,
+            proposed_values: &[String],
+            _limit: usize,
+        ) -> Vec<String> {
+            proposed_values.to_vec()
+        }
+    }
+
+    #[tokio::test]
+    async fn member_name_approval_headlines_targets_source_evidence_and_teams_tokens(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // member_name across all branches: name, email with quotes, email with @ in local, no @, empty
+        assert_eq!(member_name(Some("Alice"), Some("a@b.com")), "Alice");
+        assert_eq!(
+            member_name(Some("a@b.com"), Some("\"bob\"@example.com")),
+            "bob"
+        );
+        assert_eq!(member_name(None, Some("a@b@example.com")), "");
+        assert_eq!(member_name(None, Some("not-an-email")), "");
+        assert_eq!(
+            member_name(Some("   "), Some("  carol@example.com  ")),
+            "carol"
+        );
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let app = Router::new().fallback(any(|| async {
+            (
+                StatusCode::OK,
+                Json(json!({ "access_token": "tok-123", "expires_in": 3600 })),
+            )
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let svc = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let mut teams =
+            MicrosoftTeamsClient::new(crate::teams::MicrosoftTeamsCloud::Commercial, false);
+        teams.sign_in_origin_override = Some(base.clone());
+        teams.graph_origin_override = Some(base.clone());
+        let posts = WorkspaceBotPosts::new(pool.clone(), Arc::clone(&svc))
+            .with_teams_client(teams)
+            .with_teams_app(TeamsAppCredentials {
+                client_id: Some("cid".to_owned()),
+                client_secret: Some("csec".to_owned()),
+                tenant_id: Some("tenant-1".to_owned()),
+            });
+        let live = LiveWorkspaceMessaging {
+            records: RecordChannels::new(pool.clone(), svc, posts, "https://app.test"),
+            approval_signing_key: ApprovalSigningKey::default(),
+            approval_evidence: Some(Arc::new(StubEvidenceReader)),
+            on_call_refresh_state: Arc::default(),
+        };
+
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let case_id = Uuid::new_v4();
+        let run_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'WM Test', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project_id)
+        .bind(format!("wm-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "name", "email", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'Dana', 'dana@wm.test', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(user_id)
+        .bind(format!("u-{}", user_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Seed SecurityCaseStatus, SecurityCasePriority, SecurityCase, SecurityDetection with u64/i64/f64 outcomes
+        let status_id = Uuid::new_v4();
+        let prio_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "SecurityCaseStatus" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Open', 'open', '#f00', 1, NOW(), NOW(), 1)"#,
+        )
+        .bind(status_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "SecurityCasePriority" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'High', 'high', '#f00', 1, NOW(), NOW(), 1)"#,
+        )
+        .bind(prio_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "SecurityCase" ("_id", "projectId", "title", "securityCaseStatusId", "securityCasePriorityId", "detectionCount", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Suspicious IP', $3, $4, 1, NOW(), NOW(), 1)"#,
+        )
+        .bind(case_id)
+        .bind(project_id)
+        .bind(status_id)
+        .bind(prio_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "SecurityDetection" ("_id", "projectId", "securityCaseId", "title", "fingerprint", "severity", "source", "eventCount", "fireCount", "matchedEvents", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, 'SQLi', 'fp-1', 'High', 'WAF', 10, 1, $4, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(case_id)
+        .bind(json!({
+            "outcomes": {
+                SecurityEventRequestOutcome::Rejected.as_str(): 4,
+                SecurityEventRequestOutcome::ReachedApp.as_str(): 2.5,
+                SecurityEventRequestOutcome::Errored.as_str(): -1,
+                SecurityEventRequestOutcome::ReachedDatabase.as_str(): 1.0
+            }
+        }))
+        .execute(&pool)
+        .await?;
+
+        let make_approval = |standing: Standing, started_by: Option<Uuid>| RunApproval {
+            round: ApprovalRound {
+                project_id,
+                run_id,
+                security_case_id: case_id,
+                step_index: 0,
+                step_id: "s1".to_owned(),
+                targets_digest: "d1".to_owned(),
+            },
+            action: "BlockIp".to_owned(),
+            connection_id: None,
+            targets: vec![
+                json!({
+                    "value": "1.2.3.4",
+                    "reason": "Threat Intel",
+                    "state": "Undone",
+                    "undoneByUserId": user_id.to_string(),
+                    "undoneAt": "2026-01-01T00:00:00Z"
+                }),
+                json!({
+                    "value": "5.6.7.8",
+                    "reason": "Rule",
+                    "state": "Undone"
+                }),
+            ],
+            standing,
+            started_by,
+            playbook_name: "Block Attackers".to_owned(),
+            trigger: "Manual".to_owned(),
+            is_one_step_run: false,
+            automatic_response_policy_id: None,
+        };
+
+        // approval_headline: Failed, CancelledBeforeRun, Rejected
+        let h_fail = live
+            .approval_headline(
+                &make_approval(
+                    Standing::Approved {
+                        decided_by: Some(user_id),
+                        decided_at: Some(Utc::now()),
+                        progress: Progress::Failed {
+                            completed_at: Some(Utc::now()),
+                            error: "WAF timeout".to_owned(),
+                        },
+                    },
+                    None,
+                ),
+                "SC-1",
+                "Suspicious IP",
+                "https://app.test/case/1",
+            )
+            .await;
+        assert!(h_fail.contains("Failed at"));
+        assert!(h_fail.contains("WAF timeout"));
+
+        let h_cancel = live
+            .approval_headline(
+                &make_approval(
+                    Standing::Approved {
+                        decided_by: None,
+                        decided_at: None,
+                        progress: Progress::CancelledBeforeRun,
+                    },
+                    None,
+                ),
+                "SC-1",
+                "Suspicious IP",
+                "https://app.test/case/1",
+            )
+            .await;
+        assert!(h_cancel.contains("cancelled before this step ran"));
+
+        let h_rej = live
+            .approval_headline(
+                &make_approval(
+                    Standing::Rejected {
+                        decided_by: Some(user_id),
+                        decided_at: Some(Utc::now()),
+                    },
+                    None,
+                ),
+                "SC-1",
+                "Suspicious IP",
+                "https://app.test/case/1",
+            )
+            .await;
+        assert!(h_rej.contains("Rejected by Dana"));
+
+        // approval_targets with undoneByUserId (found + None)
+        let app_obj = make_approval(Standing::Waiting, Some(Uuid::new_v4()));
+        let (md_lines, _, _) = live.approval_targets(&app_obj.targets).await;
+        assert_eq!(md_lines.len(), 2);
+
+        // approval_source: started_by user missing from DB -> falls back to Manual Playbook
+        let src = live.approval_source(project_id, &app_obj).await;
+        assert!(matches!(src, ApprovalSource::Playbook { trigger, .. } if trigger == "Manual"));
+
+        // approval_evidence: SecurityDetection outcomes (u64/f64/negative) + StubEvidenceReader with case_entities
+        let case_entities = json!([
+            { "value": "1.2.3.4" },
+            { "value": "9.9.9.9" },
+            { "value": "  " }
+        ]);
+        let ev = live
+            .approval_evidence(project_id, &app_obj, Some(&case_entities), true)
+            .await;
+        assert!(ev.iter().any(|e| matches!(
+            e,
+            ApprovalEvidence::Requests {
+                rejected: 4,
+                reached_app: 2,
+                ..
+            }
+        )));
+
+        // Graph & Bot token acquisition helpers + invite_teams trait method
+        let teams_auth = DecryptedWorkspaceAuth {
+            workspace_type: WorkspaceType::MicrosoftTeams,
+            workspace_project_id: "tenant-1".to_owned(),
+            auth_token: "fallback-tok".to_owned(),
+            misc_data: json!({ "tenantId": "tenant-1" }),
+        };
+        assert_eq!(live.teams_graph_token(&teams_auth).await, "fallback-tok");
+        assert_eq!(
+            live.teams_bot_token(&teams_auth).await.as_deref(),
+            Some("fallback-tok")
+        );
+        WorkspaceMessaging::invite_teams(
+            &live,
+            &WorkspaceRecord::new(
+                project_id.to_string(),
+                WorkspaceEventType::Incident,
+                Uuid::new_v4().to_string(),
+            ),
+            &[Uuid::new_v4().to_string()],
+        )
+        .await;
+
+        srv.abort();
+        Ok(())
+    }
+}

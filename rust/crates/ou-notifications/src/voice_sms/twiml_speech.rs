@@ -1411,3 +1411,107 @@ pub fn build_twiml_for_call(
 
     fitted_twiml
 }
+
+#[cfg(test)]
+mod twiml_speech_unit_tests {
+    use super::*;
+
+    #[test]
+    fn speech_voices_options_dial_pause_templates_and_twiml_budget_fitting() {
+        // zh-CN, zh-TW, no, en language voice resolution
+        let en_voice = get_call_voice(Some("Polly.Joanna-Neural"));
+        assert!(en_voice.is_some());
+        assert_eq!(
+            get_call_voice_for_language(en_voice, Some("zh-Hans")).map(|v| v.reader_language),
+            Some("zh-CN")
+        );
+        assert_eq!(
+            get_call_voice_for_language(en_voice, Some("zh-TW")).map(|v| v.reader_language),
+            Some("zh-TW")
+        );
+        assert_eq!(
+            get_call_voice_for_language(en_voice, Some("nb")).map(|v| v.reader_language),
+            Some("no")
+        );
+        assert!(get_call_voice_for_language(en_voice, Some("en")).is_some());
+        let with_pref = resolve_spoken_voice("en", Some("Polly.Matthew"));
+        assert!(!with_pref.voice.is_empty());
+
+        let def_opts = CallSpeechOptions::default();
+        assert!(def_opts.is_ssml_allowed);
+        assert!(def_opts.voice.is_none());
+
+        // get_record_number_speech with {{number}} template + empty/no-prefix cases
+        let parts = get_record_number_speech("INC-1234", Some("number {{number}}"));
+        assert!(!parts.is_empty());
+        assert!(get_record_number_speech("", None).is_empty());
+        assert_eq!(get_record_number_speech("INC-42", None).len(), 2);
+
+        let speech = CallSpeechOptions {
+            voice: Some("Polly.Joanna".to_owned()),
+            record_number_prefixes: vec!["INC".to_owned()],
+            is_ssml_allowed: false,
+            say_number_template: Some("number {{number}}".to_owned()),
+        };
+
+        // TwimlStep::Say, Pause (clamped), Dial (with & without caller_id)
+        let steps = vec![
+            TwimlStep::Say {
+                message: "Hello INC-42".to_owned(),
+            },
+            TwimlStep::Pause { seconds: 99 },
+            TwimlStep::Dial {
+                phone_number: "+15551234567".to_owned(),
+                caller_id: Some("+15550000001".to_owned()),
+            },
+            TwimlStep::Dial {
+                phone_number: "+15559876543".to_owned(),
+                caller_id: None,
+            },
+        ];
+        let xml = build_twiml_for_call(&steps, "en", None);
+        assert!(xml.contains("Hello INC-42</Say>"));
+        assert!(xml.contains(r#"<Pause length="60"/>"#));
+        assert!(
+            xml.contains(r#"<Dial callerId="+15550000001"><Number>+15551234567</Number></Dial>"#)
+        );
+        assert!(xml.contains("<Dial><Number>+15559876543</Number></Dial>"));
+        let xml_speech_steps = build_twiml_for_call_with_speech(&steps, &def_opts);
+        assert!(xml_speech_steps.contains("<Say>Hello INC-42</Say>"));
+
+        // Exercise MAX_CALL_TWIML_LENGTH fitting loop in BOTH build_twiml_for_call_with_speech
+        // and build_twiml_for_call!
+        let huge = "Outage alert on checkout service. ".repeat(300);
+        let long_steps = vec![
+            TwimlStep::SaySpoken {
+                message: huge.clone(),
+                record_number: Some("INC-1234".to_owned()),
+                code: None,
+            },
+            TwimlStep::SaySpoken {
+                message: huge,
+                record_number: None,
+                code: Some("482913".to_owned()),
+            },
+        ];
+        let fitted_speech = build_twiml_for_call_with_speech(&long_steps, &speech);
+        assert!(utf16_len(&fitted_speech) <= MAX_CALL_TWIML_LENGTH);
+        let fitted_plain = build_twiml_for_call(&long_steps, "en", None);
+        assert!(utf16_len(&fitted_plain) <= MAX_CALL_TWIML_LENGTH);
+
+        // Exercise build_first_spoken_twiml fallback (both fitting and oversized non-trimmable Dial list)
+        let (twiml_fb, _opts_fb) =
+            build_first_spoken_twiml(&long_steps, "en", None, &["INC".to_owned()]);
+        assert!(!twiml_fb.is_empty());
+        let oversized_dials: Vec<TwimlStep> = (0..80)
+            .map(|_| TwimlStep::Dial {
+                phone_number: "+15551234567".to_owned(),
+                caller_id: Some("+15559999999".to_owned()),
+            })
+            .collect();
+        let (over_twiml, over_opts) =
+            build_first_spoken_twiml(&oversized_dials, "fr", Some("Polly.Lea-Neural"), &[]);
+        assert!(utf16_len(&over_twiml) > MAX_CALL_TWIML_LENGTH);
+        assert!(over_opts.voice.is_none());
+    }
+}
