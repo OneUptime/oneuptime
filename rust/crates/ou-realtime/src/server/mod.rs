@@ -46,6 +46,7 @@ pub(super) use futures::StreamExt as _;
 pub(super) use ou_admin::realtime_connections::{
     RealtimeConnectionCounts, RealtimeConnectionErrorKind, RealtimeTransport,
 };
+pub(super) use ou_cache::CacheBackend;
 pub(super) use ou_runtime::app_metrics::realtime::{
     self as live_updates, count_events, observe_live_updates, EventOutcome, LiveUpdatesNow,
 };
@@ -272,20 +273,46 @@ fn answer_join(sock: &ConnectedSocket, ack_id: Option<u64>, outcome: JoinOutcome
     sock.send_ack(ack_id, json!(JoinAnswer { outcome }));
 }
 
+/// Waiter state for a relayed Engine.IO polling request: `accepted` fires once the target
+/// replica confirms it holds `sid`, and `answered` carries its final HTTP response.
+#[derive(Debug)]
+pub(super) struct RelayWaiter {
+    pub(super) accepted: Option<oneshot::Sender<()>>,
+    pub(super) answered: oneshot::Sender<EngineAnswer>,
+}
+
+/// Wrapper providing `Debug` for an optional `CacheBackend` backing cross-replica polling
+/// session existence checks.
+#[derive(Clone)]
+pub(super) struct SessionCache(pub(super) Arc<dyn CacheBackend>);
+
+impl std::fmt::Debug for SessionCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SessionCache(..)")
+    }
+}
+
 /// A relayed request's wait for its answer, given up however the request ends: answered,
 /// timed out, or left by its client.
 struct PendingRelay<'a> {
-    relays: &'a Mutex<HashMap<String, oneshot::Sender<EngineAnswer>>>,
+    relays: &'a Mutex<HashMap<String, RelayWaiter>>,
     request_id: String,
 }
 
 impl<'a> PendingRelay<'a> {
     fn new(
-        relays: &'a Mutex<HashMap<String, oneshot::Sender<EngineAnswer>>>,
+        relays: &'a Mutex<HashMap<String, RelayWaiter>>,
         request_id: String,
+        accepted: oneshot::Sender<()>,
         answered: oneshot::Sender<EngineAnswer>,
     ) -> Self {
-        relays.lock().insert(request_id.clone(), answered);
+        relays.lock().insert(
+            request_id.clone(),
+            RelayWaiter {
+                accepted: Some(accepted),
+                answered,
+            },
+        );
         Self { relays, request_id }
     }
 }
@@ -335,7 +362,19 @@ pub struct RealtimeServer {
     sockets: Mutex<HashMap<String, Arc<ConnectedSocket>>>,
     timings: EngineTimings,
     postmortem_timings: PostmortemWriteBackTimings,
-    relays: Mutex<HashMap<String, oneshot::Sender<EngineAnswer>>>,
+    relays: Mutex<HashMap<String, RelayWaiter>>,
+    /// Whether `start_cluster_listeners` has subscribed to the cluster bus.
+    cluster_listening: AtomicBool,
+    /// Replica tags (`RealtimeBus::node_tag`) seen alive on this cluster.
+    known_peers: Mutex<HashSet<String>>,
+    /// Woken when a peer announces itself or welcomes this replica.
+    peers_notify: Notify,
+    /// Active HTTP long-polling session IDs held by sibling replicas.
+    remote_polling_sessions: Mutex<HashMap<String, Instant>>,
+    /// Woken when a sibling replica announces an opened polling session.
+    polling_sessions_notify: Notify,
+    /// Optional shared cache (e.g., Valkey) used to verify polling `sid` existence prior to relay.
+    session_cache: Option<SessionCache>,
     /// Who among its pages could read the records of a write before it was made, by the
     /// question's id ([`ClusterMessage::ReadersBefore`]), until the write's events are told.
     readers_before: Mutex<HashMap<String, ReadersBefore>>,
@@ -374,6 +413,7 @@ pub struct RealtimeServerBuilder {
     postmortem_timings: PostmortemWriteBackTimings,
     session_tick: Duration,
     connection_counts: Option<Arc<RealtimeConnectionCounts>>,
+    session_cache: Option<SessionCache>,
 }
 
 impl RealtimeServerBuilder {
@@ -392,7 +432,16 @@ impl RealtimeServerBuilder {
             postmortem_timings: PostmortemWriteBackTimings::default(),
             session_tick: Duration::from_secs(1),
             connection_counts: None,
+            session_cache: None,
         }
+    }
+
+    /// Attaches a shared cache (such as Valkey) for fast active polling-session checks before
+    /// relaying long-polling requests across replicas.
+    #[must_use]
+    pub fn session_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.session_cache = Some(SessionCache(cache));
+        self
     }
 
     /// Counts the connections it refuses, by why, and those it takes, by
@@ -436,6 +485,7 @@ impl RealtimeServerBuilder {
             self.postmortem_store,
             self.timings,
             self.postmortem_timings,
+            self.session_cache,
         );
         *server.connection_counts.lock() = self.connection_counts;
         server
@@ -491,6 +541,7 @@ impl RealtimeServer {
             postmortem_store,
             EngineTimings::default(),
             PostmortemWriteBackTimings::default(),
+            None,
         )
     }
 
@@ -501,6 +552,7 @@ impl RealtimeServer {
         postmortem_store: Arc<dyn PostmortemDocumentStore>,
         timings: EngineTimings,
         postmortem_timings: PostmortemWriteBackTimings,
+        session_cache: Option<SessionCache>,
     ) -> Arc<Self> {
         let join_access = Arc::new(RealtimeJoinAccess::new(provider.clone(), sessions.clone()));
         let server = Arc::new(Self {
@@ -517,6 +569,12 @@ impl RealtimeServer {
             timings,
             postmortem_timings,
             relays: Mutex::new(HashMap::new()),
+            cluster_listening: AtomicBool::new(false),
+            known_peers: Mutex::new(HashSet::new()),
+            peers_notify: Notify::new(),
+            remote_polling_sessions: Mutex::new(HashMap::new()),
+            polling_sessions_notify: Notify::new(),
+            session_cache,
             readers_before: Mutex::new(HashMap::new()),
             postmortem_known: Mutex::new(HashMap::new()),
             write_back_timers: Mutex::new(HashMap::new()),
@@ -574,6 +632,7 @@ impl RealtimeServer {
     ) -> Result<(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>), ou_cache::CacheError>
     {
         let mut cluster_rx = self.bus.subscribe_cluster().await?;
+        self.cluster_listening.store(true, Ordering::Release);
         let srv_c = self.clone();
         let cluster_handle = tokio::spawn(async move {
             while let Some(msg) = cluster_rx.recv().await {
@@ -588,6 +647,21 @@ impl RealtimeServer {
                 srv_a.apply_access_change(change).await;
             }
         });
+
+        let welcome_wait = self.peers_notify.notified();
+        tokio::pin!(welcome_wait);
+        welcome_wait.as_mut().enable();
+        let hello = ClusterMessage::PeerHello {
+            origin: self.bus.node_id().to_string(),
+            node_tag: self.bus.node_tag(),
+        };
+        match self.bus.publish_cluster_counted(&hello).await {
+            Ok(Some(reached)) if reached <= 1 => {}
+            Ok(_) => {
+                let _ = tokio::time::timeout(Duration::from_millis(50), welcome_wait).await;
+            }
+            Err(_) => {}
+        }
 
         Ok((cluster_handle, access_handle))
     }

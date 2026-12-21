@@ -1,5 +1,33 @@
 use super::*;
 
+/// Maximum remote polling session IDs tracked per replica to bound memory.
+const MAX_REMOTE_POLLING_SESSIONS: usize = 100_000;
+
+/// Maximum time to wait for an in-flight `PollingSessionOpened` announcement from a known peer
+/// before rejecting an unknown polling session ID without touching cluster pub/sub.
+const REMOTE_SESSION_INFLIGHT_WAIT: Duration = Duration::from_millis(50);
+
+/// Maximum time to wait for a peer replica to acknowledge holding a relayed session before
+/// failing fast instead of holding a long-poll request open for the full ping window.
+const RELAY_ACK_TIMEOUT_CAP: Duration = Duration::from_millis(500);
+
+fn is_hex_32(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Returns `true` iff `sid` has the exact 64-lowercase-hex format emitted by `open_socket`
+/// (32-char session UUID + 32-char owning replica tag).
+pub(super) fn is_valid_session_id(sid: &str) -> bool {
+    sid.len() == 64 && is_hex_32(&sid[..32]) && is_hex_32(&sid[32..])
+}
+
+fn polling_sid_cache_key(sid: &str) -> String {
+    format!("oneuptime:realtime:polling-sid:{sid}")
+}
+
 impl RealtimeServer {
     /// Whether the person of `socket_id`'s session may read the incident's postmortem now.
     pub(super) async fn may_read_postmortem(
@@ -42,12 +70,17 @@ impl RealtimeServer {
             } => {
                 if let Some(uid) = user_id {
                     self.readers.forget_user(&uid, project_id.as_deref());
+                    self.evict_revoked_postmortem_rooms(Some(&uid), project_id.as_deref())
+                        .await;
                 } else if let Some(pid) = project_id {
                     self.readers.forget_project(&pid);
+                    self.evict_revoked_postmortem_rooms(None, Some(&pid)).await;
                 }
             }
             AccessChange::AccountChanged { user_id } => {
                 self.readers.forget_user(&user_id, None);
+                self.evict_revoked_postmortem_rooms(Some(&user_id), None)
+                    .await;
             }
             AccessChange::SessionsEnded {
                 user_id,
@@ -84,6 +117,34 @@ impl RealtimeServer {
             AccessChange::MasterApiKeyChanged => {
                 self.master_api_key_invalidations
                     .fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Re-checks collaborative postmortem room memberships affected by a permissions or account
+    /// change and immediately evicts sockets that can no longer read the incident's postmortem.
+    pub(super) async fn evict_revoked_postmortem_rooms(
+        &self,
+        user_id: Option<&str>,
+        project_id: Option<&str>,
+    ) {
+        let user_lower = user_id.map(|u| u.trim().to_ascii_lowercase());
+        for (sid, room, tenant_id, incident_id) in
+            self.rooms.postmortem_rooms_in_project(project_id)
+        {
+            if let Some(ref target_user) = user_lower {
+                if let Some(session) = self.sessions.get_active_session(&sid) {
+                    if session.user_id.trim().to_ascii_lowercase() != *target_user {
+                        continue;
+                    }
+                }
+            }
+            if !self
+                .may_read_postmortem(&sid, &tenant_id, &incident_id)
+                .await
+            {
+                self.rooms.leave(&sid, &room);
+                self.postmortem_known.lock().remove(&(sid, room));
             }
         }
     }
@@ -143,7 +204,98 @@ impl RealtimeServer {
         }
     }
 
+    pub(super) fn record_known_peer(&self, node_tag: &str) {
+        if is_hex_32(node_tag) && node_tag != self.bus.node_tag() {
+            let inserted = self.known_peers.lock().insert(node_tag.to_string());
+            if inserted {
+                self.peers_notify.notify_waiters();
+            }
+        }
+    }
+
+    pub(super) fn record_remote_polling_session(&self, sid: String) {
+        if !is_valid_session_id(&sid) {
+            return;
+        }
+        let owner = &sid[32..64];
+        if owner == self.bus.node_tag() {
+            return;
+        }
+        self.record_known_peer(owner);
+        {
+            let mut sessions = self.remote_polling_sessions.lock();
+            if sessions.len() >= MAX_REMOTE_POLLING_SESSIONS && !sessions.contains_key(&sid) {
+                if let Some(oldest) = sessions
+                    .iter()
+                    .min_by_key(|(_, seen_at)| *seen_at)
+                    .map(|(key, _)| key.clone())
+                {
+                    sessions.remove(&oldest);
+                }
+            }
+            sessions.insert(sid, Instant::now());
+        }
+        self.polling_sessions_notify.notify_waiters();
+    }
+
+    pub(super) fn forget_remote_polling_session(&self, sid: &str) {
+        self.remote_polling_sessions.lock().remove(sid);
+    }
+
+    fn polling_sid_cache_ttl(&self) -> Duration {
+        self.timings.ping_interval + self.timings.ping_timeout + Duration::from_secs(60)
+    }
+
+    fn local_polling_session_ids(&self) -> Vec<String> {
+        self.sockets
+            .lock()
+            .iter()
+            .filter(|(_, sock)| sock.is_polling() && !sock.is_closed())
+            .map(|(sid, _)| sid.clone())
+            .collect()
+    }
+
+    pub(super) async fn announce_polling_session_opened(&self, sid: &str) {
+        if let Some(cache) = &self.session_cache {
+            let _ = cache
+                .0
+                .set(
+                    &polling_sid_cache_key(sid),
+                    "1".to_string(),
+                    self.polling_sid_cache_ttl(),
+                )
+                .await;
+        }
+        let _ = self
+            .bus
+            .publish_cluster(&ClusterMessage::PollingSessionOpened {
+                origin: self.bus.node_id().to_string(),
+                sid: sid.to_string(),
+            })
+            .await;
+    }
+
+    pub(super) fn announce_polling_session_closed(&self, sid: &str) {
+        let bus = self.bus.clone();
+        let cache = self.session_cache.clone();
+        let sid = sid.to_string();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if let Some(cache) = cache {
+                    let _ = cache.0.delete(&polling_sid_cache_key(&sid)).await;
+                }
+                let _ = bus
+                    .publish_cluster(&ClusterMessage::PollingSessionClosed {
+                        origin: bus.node_id().to_string(),
+                        sid,
+                    })
+                    .await;
+            });
+        }
+    }
+
     pub(super) async fn handle_remote_cluster_message(self: &Arc<Self>, msg: ClusterMessage) {
+        self.record_known_peer(&tag_of(msg.origin()));
         match msg {
             ClusterMessage::ModelEvents {
                 tenant_id,
@@ -202,6 +354,34 @@ impl RealtimeServer {
                 )
                 .await;
             }
+            ClusterMessage::PeerHello { node_tag, .. } => {
+                self.record_known_peer(&node_tag);
+                let welcome = ClusterMessage::PeerWelcome {
+                    origin: self.bus.node_id().to_string(),
+                    to: node_tag,
+                    node_tag: self.bus.node_tag(),
+                    polling_sids: self.local_polling_session_ids(),
+                };
+                let _ = self.bus.publish_cluster(&welcome).await;
+            }
+            ClusterMessage::PeerWelcome {
+                to,
+                node_tag,
+                polling_sids,
+                ..
+            } if to == self.bus.node_tag() => {
+                self.record_known_peer(&node_tag);
+                for sid in polling_sids {
+                    self.record_remote_polling_session(sid);
+                }
+                self.peers_notify.notify_waiters();
+            }
+            ClusterMessage::PollingSessionOpened { sid, .. } => {
+                self.record_remote_polling_session(sid);
+            }
+            ClusterMessage::PollingSessionClosed { sid, .. } => {
+                self.forget_remote_polling_session(&sid);
+            }
             ClusterMessage::EngineRequest {
                 origin,
                 to,
@@ -212,18 +392,36 @@ impl RealtimeServer {
                 // Answered as the request would be here; a poll waits as long as it would.
                 let server = self.clone();
                 tokio::spawn(async move {
+                    let reply_to = tag_of(&origin);
                     let answer = match server.get_socket(&sid) {
-                        Some(sock) => server.answer_locally(&sock, body).await,
+                        Some(sock) => {
+                            let accepted = ClusterMessage::EngineRelayAccepted {
+                                origin: server.bus.node_id().to_string(),
+                                to: reply_to.clone(),
+                                request_id: request_id.clone(),
+                            };
+                            let _ = server.bus.publish_cluster(&accepted).await;
+                            server.answer_locally(&sock, body).await
+                        }
                         None => unknown_session(),
                     };
                     let reply = ClusterMessage::EngineReply {
                         origin: server.bus.node_id().to_string(),
-                        to: tag_of(&origin),
+                        to: reply_to,
                         request_id,
                         answer,
                     };
                     let _ = server.bus.publish_cluster(&reply).await;
                 });
+            }
+            ClusterMessage::EngineRelayAccepted { to, request_id, .. }
+                if to == self.bus.node_tag() =>
+            {
+                if let Some(waiter) = self.relays.lock().get_mut(&request_id) {
+                    if let Some(accepted) = waiter.accepted.take() {
+                        let _ = accepted.send(());
+                    }
+                }
             }
             ClusterMessage::EngineReply {
                 to,
@@ -234,11 +432,14 @@ impl RealtimeServer {
                 // A request given up meanwhile is answered no more.
                 let waiting = self.relays.lock().remove(&request_id);
                 if let Some(waiting) = waiting {
-                    let _ = waiting.send(answer);
+                    let _ = waiting.answered.send(answer);
                 }
             }
             // For another replica.
-            ClusterMessage::EngineRequest { .. } | ClusterMessage::EngineReply { .. } => {}
+            ClusterMessage::EngineRequest { .. }
+            | ClusterMessage::EngineRelayAccepted { .. }
+            | ClusterMessage::EngineReply { .. }
+            | ClusterMessage::PeerWelcome { .. } => {}
         }
     }
 
@@ -320,7 +521,11 @@ impl RealtimeServer {
     pub(super) fn disconnect_socket(&self, socket_id: &str) {
         let removed = self.sockets.lock().remove(socket_id);
         if let Some(sock) = removed {
+            let was_polling = sock.is_polling();
             sock.close();
+            if was_polling {
+                self.announce_polling_session_closed(socket_id);
+            }
         }
         self.rooms.leave_all(socket_id);
         self.forget_postmortem_known_for_socket(socket_id);
@@ -718,6 +923,16 @@ impl RealtimeServer {
         if !self.rooms.is_in_room(&sock.socket_id, &room) {
             return;
         }
+        if !self
+            .may_read_postmortem(&sock.socket_id, &tenant_id, &incident_id)
+            .await
+        {
+            self.rooms.leave(&sock.socket_id, &room);
+            self.postmortem_known
+                .lock()
+                .remove(&(sock.socket_id.clone(), room));
+            return;
+        }
         let evt = PostmortemDocumentEvent {
             kind: PostmortemDocumentEventKind::Awareness,
             update: req.update,
@@ -822,6 +1037,9 @@ pub(super) async fn handle_get(
             None => {
                 let creds = HandshakeCredentials::from_headers(&headers);
                 let sock = server.open_socket(creds, SocketSink::Polling(VecDeque::new()));
+                server
+                    .announce_polling_session_opened(&sock.socket_id)
+                    .await;
                 let open = server.open_packet(&sock.socket_id, vec!["websocket".to_string()]);
                 polling_answer(&[open]).into_response()
             }
@@ -901,6 +1119,18 @@ impl RealtimeServer {
         sock: &Arc<ConnectedSocket>,
         body: Option<String>,
     ) -> EngineAnswer {
+        if sock.is_polling() {
+            if let Some(cache) = &self.session_cache {
+                let _ = cache
+                    .0
+                    .set(
+                        &polling_sid_cache_key(&sock.socket_id),
+                        "1".to_string(),
+                        self.polling_sid_cache_ttl(),
+                    )
+                    .await;
+            }
+        }
         match body {
             None => poll(sock).await,
             Some(body) => self.take_posted(sock, &body).await,
@@ -936,16 +1166,59 @@ impl RealtimeServer {
         }
     }
 
+    /// Verifies that `sid` belongs to a live polling session on peer replica `owner` before
+    /// publishing any cluster relay message.
+    async fn has_known_remote_session(&self, sid: &str, owner: &str) -> bool {
+        if let Some(cache) = &self.session_cache {
+            return cache
+                .0
+                .get(&polling_sid_cache_key(sid))
+                .await
+                .ok()
+                .flatten()
+                .is_some();
+        }
+        if !self.known_peers.lock().contains(owner) {
+            return false;
+        }
+        if self.remote_polling_sessions.lock().contains_key(sid) {
+            return true;
+        }
+        // Handle the brief race where a sibling replica just opened `sid` and its
+        // `PollingSessionOpened` announcement is still in flight on the cluster bus.
+        let deadline = tokio::time::Instant::now() + REMOTE_SESSION_INFLIGHT_WAIT;
+        loop {
+            let notified = self.polling_sessions_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.remote_polling_sessions.lock().contains_key(sid) {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return self.remote_polling_sessions.lock().contains_key(sid);
+            }
+        }
+    }
+
     /// Asks the replica whose tag ends `sid` for the answer, waiting as long as a poll waits
     /// there, and a while more; a session no replica answers for is unknown.
     pub(super) async fn relay(&self, sid: &str, body: Option<String>) -> EngineAnswer {
-        let own = self.bus.node_tag();
-        let Some(owner) = sid.get(32..).filter(|owner| *owner != own) else {
+        if !is_valid_session_id(sid) || !self.cluster_listening.load(Ordering::Acquire) {
             return unknown_session();
-        };
+        }
+        let own = self.bus.node_tag();
+        let owner = &sid[32..64];
+        if owner == own {
+            return unknown_session();
+        }
+        if !self.has_known_remote_session(sid, owner).await {
+            return unknown_session();
+        }
         let request_id = Uuid::new_v4().to_string();
-        let (answered, answer) = oneshot::channel();
-        let _pending = PendingRelay::new(&self.relays, request_id.clone(), answered);
+        let (accepted_tx, accepted_rx) = oneshot::channel();
+        let (answered_tx, mut answer_rx) = oneshot::channel();
+        let _pending =
+            PendingRelay::new(&self.relays, request_id.clone(), accepted_tx, answered_tx);
         let mut waits = self.timings.relay_timeout;
         if body.is_none() {
             waits += self.timings.ping_interval + self.timings.ping_timeout;
@@ -957,14 +1230,44 @@ impl RealtimeServer {
             sid: sid.to_string(),
             body,
         };
-        if self.bus.publish_cluster(&request).await.is_err() {
+        match self.bus.publish_cluster_counted(&request).await {
+            Ok(Some(reached)) if reached <= 1 => {
+                self.forget_remote_polling_session(sid);
+                return unknown_session();
+            }
+            Err(_) => return unknown_session(),
+            Ok(_) => {}
+        }
+
+        // Phase 1: wait briefly for the target replica to confirm it holds `sid` (or answer
+        // directly), so crashed peers never hold an HTTP request open for the full ping window.
+        let ack_wait = self.timings.relay_timeout.min(RELAY_ACK_TIMEOUT_CAP);
+        let confirmed = tokio::select! {
+            res = &mut answer_rx => {
+                let ans = res.unwrap_or_else(|_| unknown_session());
+                if is_unknown_session(&ans) {
+                    self.forget_remote_polling_session(sid);
+                }
+                return ans;
+            }
+            ack = accepted_rx => ack.is_ok(),
+            () = tokio::time::sleep(ack_wait) => false,
+        };
+        if !confirmed {
+            self.forget_remote_polling_session(sid);
             return unknown_session();
         }
-        let answer = tokio::time::timeout(waits, answer).await;
-        answer
+
+        // Phase 2: target replica confirmed ownership of `sid`; wait up to the poll/POST limit.
+        let answer = tokio::time::timeout(waits, answer_rx)
+            .await
             .ok()
             .and_then(Result::ok)
-            .unwrap_or_else(unknown_session)
+            .unwrap_or_else(unknown_session);
+        if is_unknown_session(&answer) {
+            self.forget_remote_polling_session(sid);
+        }
+        answer
     }
 }
 
@@ -1091,6 +1394,7 @@ pub(super) async fn run_websocket_session(
                 }
                 "5" => {
                     sock.move_to_websocket(out_tx.clone());
+                    server.announce_polling_session_closed(&sock.socket_id);
                     probing = false;
                     if sock.connected_on_polling.load(Ordering::SeqCst) {
                         server.count_connection(RealtimeTransport::Upgraded);

@@ -9,4 +9,5 @@ mod postmortem;
 mod postmortem_realtime_flow;
 mod provider;
 mod realtime_suite;
+mod security_hardening;
 mod transport;

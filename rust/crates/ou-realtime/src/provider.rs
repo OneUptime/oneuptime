@@ -347,9 +347,14 @@ impl RealtimeAuthProvider for PgRealtimeAuthProvider {
         let Some(project) = project else {
             return Ok(HandshakeAuthResult::NotAuthorized);
         };
-        // A blocked project refuses its members before its sign-in rules are asked; someone
-        // who is not a member is answered as they always are.
-        if project.is_blocked && !session.is_master_admin && tenant_permission.is_some() {
+        // A server admin's requests pass a project's checks, member or not; anyone else must
+        // be a member before project-specific policy (blocked status or SSO requirement) is
+        // inspected, avoiding cross-tenant project-existence and SSO-requirement disclosure.
+        if !session.is_master_admin && tenant_permission.is_none() {
+            return Ok(HandshakeAuthResult::NotAuthorized);
+        }
+        // A blocked project refuses its members before its sign-in rules are asked.
+        if project.is_blocked && !session.is_master_admin {
             return Ok(HandshakeAuthResult::NotAuthorized);
         }
         if project.requires_sso
@@ -360,11 +365,6 @@ impl RealtimeAuthProvider for PgRealtimeAuthProvider {
                 == SsoCheckStatus::Awaited
         {
             return Ok(HandshakeAuthResult::SsoRequired);
-        }
-        // A server admin's requests pass a project's checks, member or not; anyone else needs
-        // to be a member.
-        if !session.is_master_admin && tenant_permission.is_none() {
-            return Ok(HandshakeAuthResult::NotAuthorized);
         }
 
         let can_read_model = match model_name {
