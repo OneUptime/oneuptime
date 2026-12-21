@@ -226,7 +226,10 @@ impl TestPgDatabase {
     pub async fn connect(&self) -> Result<PgPool, TestkitError> {
         Ok(PgPoolOptions::new()
             .max_connections(8)
-            .acquire_timeout(Duration::from_secs(30))
+            // Under parallel CI runs, concurrent 75 MB template clones can trigger
+            // ~60 s PostgreSQL checkpoint stalls; give pool acquisition enough
+            // headroom to wait them out instead of failing with `PoolTimedOut`.
+            .acquire_timeout(Duration::from_secs(90))
             .connect(&self.url)
             .await?)
     }
@@ -595,7 +598,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn template_clones_with_wal_log_support_concurrent_clones(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let template = or_skip!(TestPgDatabase::create_empty().await?);
@@ -622,13 +625,18 @@ mod tests {
                     .fetch_one(&pool)
                     .await?;
                 pool.close().await;
-                drop(db);
-                Ok::<i32, TestkitError>(val)
+                // Return `db` instead of running synchronous `Drop` (`DROP DATABASE`)
+                // inside an async task while sibling clone tasks are still connecting.
+                Ok::<(i32, TestPgDatabase), TestkitError>((val, db))
             }));
         }
+        let mut clones = Vec::with_capacity(tasks.len());
         for task in tasks {
-            assert_eq!(task.await??, 42);
+            let (val, db) = task.await??;
+            assert_eq!(val, 42);
+            clones.push(db);
         }
+        drop(clones);
         drop(template);
         Ok(())
     }

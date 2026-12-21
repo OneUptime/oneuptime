@@ -26,7 +26,7 @@ use ou_cli::prompt::{ScriptedPrompter, SharedPrompter};
 use ou_cli::{run_cli, CliOutput, CliRuntime};
 use ou_config::{AppConfig, EnvSource};
 use ou_db_ch::ClickHouseClient;
-use ou_runtime::RuntimeState;
+use ou_runtime::{RuntimeState, StartupGate};
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use serde_json::value::RawValue;
 use serde_json::Value;
@@ -408,11 +408,19 @@ pub struct RealServer {
     pub home: TempDir,
     clickhouse: Option<ClickHouseClient>,
     recorded: Recorded,
+    gate: StartupGate,
     _clickhouse_db: Option<TestClickHouseDatabase>,
     _files: TempDir,
     _wal: TempDir,
     _db: TestPgDatabase,
     _server: JoinHandle<()>,
+}
+
+impl Drop for RealServer {
+    fn drop(&mut self) {
+        self.gate.begin_shutdown();
+        self._server.abort();
+    }
 }
 
 impl RealServer {
@@ -453,6 +461,9 @@ impl RealServer {
                 // A test's requests come one at a time: a few connections serve them, and
                 // the tests running at once stay within the database's connections.
                 ("DATABASE_MAX_OPEN_CONNECTIONS", "5"),
+                // Give CI runners room for brief PostgreSQL checkpoint pauses while other
+                // nextest workers clone template databases in parallel.
+                ("DATABASE_CONNECTION_TIMEOUT_MS", "30000"),
                 // The update check asks GitHub; no test does.
                 ("DISABLE_UPDATE_CHECK", "true"),
             ]
@@ -463,7 +474,8 @@ impl RealServer {
         let config = AppConfig::from_env(&env, None, None)?;
         // The binary opens the runtime's gate once it listens.
         let runtime = RuntimeState::new("api", "OneUptime", SERVER_VERSION, "test");
-        runtime.gate().open();
+        let gate = runtime.gate().clone();
+        gate.open();
         let app = ou_app::compose(ServerInputs {
             config: &config,
             env: &env,
@@ -505,6 +517,7 @@ impl RealServer {
             home: tempfile::tempdir()?,
             clickhouse,
             recorded,
+            gate,
             _clickhouse_db: clickhouse_db,
             _files: files,
             _wal: wal,
