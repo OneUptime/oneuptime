@@ -630,6 +630,8 @@ async fn leave_time_of_monitors_paused_for_maintenance_out_of_uptime(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_domain_platform::security_automatic_response::rules::library_rule_templates;
 
     #[test]
@@ -703,5 +705,163 @@ mod tests {
             &all_others,
             &[SENSITIVE_FILE_SERVED_RULE_ID]
         ));
+    }
+
+    #[tokio::test]
+    async fn upgrade_rule_library_copies_rewrites_matching_rows_and_handles_dead_pool(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        crate::test_logged();
+        let dead_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(25))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        assert!(upgrade_library_rule_copies(&dead_pool, "TestUpgrade")
+            .await
+            .is_err());
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'RuleUpg', 'rule-upg')"#,
+        )
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        // Seed a DetectionRule row whose sigmaRuleYaml & description match DETECTION_RULE_LIBRARY_UPGRADES[0]
+        if let Some(first_upg) = DETECTION_RULE_LIBRARY_UPGRADES.first() {
+            if let Some(entry) = library_rule_by_id(first_upg.id) {
+                let rule_id = Uuid::new_v4();
+                sqlx::query(
+                    r#"INSERT INTO "DetectionRule" ("_id", "version", "projectId", "name", "description", "sigmaRuleYaml", "groupByField", "isEnabled")
+                       VALUES ($1, 1, $2, $3, $4, $5, $6, true)"#,
+                )
+                .bind(rule_id)
+                .bind(project_id)
+                .bind(&entry.title)
+                .bind(first_upg.previous_description)
+                .bind(first_upg.previous_sigma_rule_yaml)
+                .bind(first_upg.previous_group_by_field)
+                .execute(&pool)
+                .await?;
+                upgrade_library_rule_copies(&pool, "TestUpgrade").await?;
+                let updated_yaml: String = sqlx::query_scalar(
+                    r#"SELECT "sigmaRuleYaml" FROM "DetectionRule" WHERE "_id" = $1"#,
+                )
+                .bind(rule_id)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(updated_yaml, entry.sigma_rule_yaml);
+            }
+        }
+
+        // Seed 3 projects for AddSensitiveFileServedToRecommendedRules:
+        // p_add: has all recommended rules EXCEPT sensitive-file-served -> adds it!
+        // p_has: already has ALL recommended rules -> already_has!
+        // p_own: has only 1 sibling rule -> chose_own_set!
+        let p_add = Uuid::new_v4();
+        let p_has = Uuid::new_v4();
+        let p_own = Uuid::new_v4();
+        for (pid, name, slug) in [
+            (p_add, "ProjAdd", "proj-add"),
+            (p_has, "ProjHas", "proj-has"),
+            (p_own, "ProjOwn", "proj-own"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, $2, $3)"#,
+            )
+            .bind(pid)
+            .bind(name)
+            .bind(slug)
+            .execute(&pool)
+            .await?;
+        }
+        let recommended = recommended_library_rules();
+        for entry in &recommended {
+            if entry.id != SENSITIVE_FILE_SERVED_RULE_ID {
+                sqlx::query(
+                    r#"INSERT INTO "DetectionRule" ("_id", "version", "projectId", "name", "sigmaRuleYaml", "isEnabled")
+                       VALUES ($1, 1, $2, $3, $4, true)"#,
+                )
+                .bind(Uuid::new_v4())
+                .bind(p_add)
+                .bind(&entry.title)
+                .bind(&entry.sigma_rule_yaml)
+                .execute(&pool)
+                .await?;
+            }
+            sqlx::query(
+                r#"INSERT INTO "DetectionRule" ("_id", "version", "projectId", "name", "sigmaRuleYaml", "isEnabled")
+                   VALUES ($1, 1, $2, $3, $4, true)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(p_has)
+            .bind(&entry.title)
+            .bind(&entry.sigma_rule_yaml)
+            .execute(&pool)
+            .await?;
+        }
+        if let Some(sibling) = recommended
+            .iter()
+            .find(|e| e.id != SENSITIVE_FILE_SERVED_RULE_ID)
+        {
+            sqlx::query(
+                r#"INSERT INTO "DetectionRule" ("_id", "version", "projectId", "name", "sigmaRuleYaml", "isEnabled")
+                   VALUES ($1, 1, $2, $3, $4, true)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(p_own)
+            .bind(&sibling.title)
+            .bind(&sibling.sigma_rule_yaml)
+            .execute(&pool)
+            .await?;
+        }
+
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let cache = Arc::new(LocalCacheBackend::new(32));
+        let locks: Arc<dyn DistributedLock> = Arc::clone(&cache) as Arc<dyn DistributedLock>;
+        let deps = ExecutorDeps::new(pool.clone(), service, cache);
+        add_sensitive_file_served_to_recommended_rules(&deps, &locks).await?;
+
+        let add_count: i64 =
+            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "DetectionRule" WHERE "projectId" = $1"#)
+                .bind(p_add)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(add_count as usize, recommended.len());
+
+        // Exercise dead-pool error paths cleanly
+        let dead_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(dead_pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let dead_deps = ExecutorDeps::new(
+            dead_pool.clone(),
+            dead_service,
+            Arc::new(LocalCacheBackend::new(8)),
+        );
+        assert!(
+            add_sensitive_file_rule_to_scanners_policies(&dead_deps, &locks)
+                .await
+                .is_err()
+        );
+        assert!(
+            add_sensitive_file_served_to_recommended_rules(&dead_deps, &locks)
+                .await
+                .is_err()
+        );
+        assert!(work_out_monitors_paused_by_incidents(&dead_deps)
+            .await
+            .is_err());
+        assert!(
+            leave_time_of_monitors_paused_for_maintenance_out_of_uptime(&dead_deps)
+                .await
+                .is_err()
+        );
+        Ok(())
     }
 }

@@ -809,6 +809,16 @@ impl ApprovalSource for PublicNoteApprovals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Utc;
+    use ou_db_pg::{InteractionProps, PgServiceConfig, SqlxPgExecutor};
+    use sqlx::postgres::PgPoolOptions;
+    use std::time::Duration;
+
+    fn lazy_pool() -> Result<PgPool, sqlx::Error> {
+        PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgres://127.0.0.1:1/unused")
+    }
 
     #[test]
     fn text_digest_matches_node_sha256_base64url_22_chars() {
@@ -840,5 +850,220 @@ mod tests {
             parse_public_note_source_record_id("Incident:not-uuid"),
             None
         );
+    }
+
+    #[test]
+    fn public_note_helpers_cover_rounds_positions_labels_refusals_normalization_and_errors() {
+        let project_id = Uuid::new_v4().to_string();
+        let parent_id = Uuid::new_v4().to_string();
+        let note_id = Uuid::new_v4().to_string();
+        let sender = Uuid::new_v4().to_string();
+        let approver1 = Uuid::new_v4().to_string();
+        let approver2 = Uuid::new_v4().to_string();
+        let team_id = Uuid::new_v4().to_string();
+
+        for kind in PublicNoteHostKind::ALL {
+            assert!(kind.deep_link_path(&project_id, Some(&parent_id)).is_some());
+            assert!(kind.deep_link_path(&project_id, None).is_none());
+            let _ = (
+                kind.table_name(),
+                kind.event_type(),
+                kind.note_kind(),
+                kind.product(),
+                kind.kind_label(),
+                kind.subject_type(),
+            );
+        }
+
+        // Empty round & 0 steps
+        assert_eq!(parse_round(None).approvals.len(), 0);
+        let empty_pos = compute_position(&ParsedRound::default(), &[]);
+        assert_eq!(empty_pos.count, 0);
+        assert!(empty_pos.is_final);
+        assert_eq!(step_label(&empty_pos), "the approval step");
+        assert!(decision_refusal_for_approve(
+            &empty_pos,
+            &ParsedRound::default(),
+            None,
+            &approver1,
+            &[]
+        )
+        .is_some());
+
+        // Single named step
+        let one_step = vec![ApprovalStepRule {
+            id: "s1".into(),
+            name: "Comms".into(),
+            user_ids: vec![approver1.clone()],
+            team_ids: Vec::new(),
+        }];
+        let p1 = compute_position(&ParsedRound::default(), &one_step);
+        assert_eq!(step_label(&p1), "the approval step \"Comms\"");
+
+        // Multi-step: unnamed step 1 -> named step 2 with team approver
+        let two_steps = vec![
+            ApprovalStepRule {
+                id: "s1".into(),
+                name: String::new(),
+                user_ids: vec![approver1.clone()],
+                team_ids: Vec::new(),
+            },
+            ApprovalStepRule {
+                id: "s2".into(),
+                name: "Legal".into(),
+                user_ids: Vec::new(),
+                team_ids: vec![team_id.clone()],
+            },
+        ];
+        let p2_first = compute_position(&ParsedRound::default(), &two_steps);
+        assert_eq!(step_label(&p2_first), "step 1");
+        let round_val = json!({
+            "submittedByUserId": sender,
+            "submittedAt": "2026-01-01T00:00:00Z",
+            "approvals": [{ "stepId": "s1", "userId": approver1 }]
+        });
+        let parsed = parse_round(Some(&round_val));
+        let p2_second = compute_position(&parsed, &two_steps);
+        assert_eq!(p2_second.number, 2);
+        assert!(p2_second.is_final);
+        assert_eq!(step_label(&p2_second), "step 2 (\"Legal\")");
+
+        // Refusal reasons: not approver, sender SoD, earlier step approver, team approver OK
+        assert!(decision_refusal_for_approve(&p2_second, &parsed, None, &approver2, &[]).is_some());
+        assert!(decision_refusal_for_approve(
+            &p2_second,
+            &parsed,
+            None,
+            &sender,
+            std::slice::from_ref(&team_id)
+        )
+        .is_some());
+        assert!(decision_refusal_for_approve(
+            &p2_second,
+            &parsed,
+            None,
+            &approver1,
+            std::slice::from_ref(&team_id)
+        )
+        .is_some());
+        assert_eq!(
+            decision_refusal_for_approve(
+                &p2_second,
+                &parsed,
+                None,
+                &approver2,
+                std::slice::from_ref(&team_id)
+            ),
+            None
+        );
+
+        // normalize_note: non-waiting -> None, published edit with empty pendingNote + 2 steps
+        let ctx = ApprovalContext::new(
+            &project_id,
+            &approver2,
+            &InteractionProps::root(),
+            Utc::now(),
+        );
+        let non_waiting = json!({ "_id": note_id, "approvalStatus": "Approved" });
+        assert!(normalize_note(
+            PublicNoteHostKind::Incident,
+            non_waiting.as_object().unwrap_or(&Map::new()),
+            &two_steps,
+            &[],
+            &ctx,
+        )
+        .is_none());
+
+        let waiting_edit = json!({
+            "_id": note_id,
+            "projectId": project_id,
+            "incidentEpisodeId": parent_id,
+            "isPublished": true,
+            "pendingNote": "",
+            "approvalStatus": WAITING_FOR_APPROVAL,
+            "approval": round_val,
+            "createdByUserId": sender
+        });
+        let item = normalize_note(
+            PublicNoteHostKind::IncidentEpisode,
+            waiting_edit.as_object().unwrap_or(&Map::new()),
+            &two_steps,
+            &[team_id],
+            &ctx,
+        );
+        assert!(item.is_some());
+        if let Some(it) = item {
+            assert_eq!(it.status, UnifiedApprovalStatus::AwaitingSecondApproval);
+            assert!(it.title.contains("Edit to Incident Episode public note"));
+            assert!(it.title.contains("Step 2 of 2: Legal"));
+            assert!(it.can_current_user_approve);
+        }
+
+        // map_domain_error all variants
+        let _ = map_domain_error(DomainError::BadData("b".into()));
+        let _ = map_domain_error(DomainError::NotFound("n".into()));
+        let _ = map_domain_error(DomainError::Forbidden("f".into()));
+        let _ = map_domain_error(DomainError::NotAuthorized("a".into()));
+        let _ = map_domain_error(DomainError::Internal("i".into()));
+    }
+
+    #[tokio::test]
+    async fn public_note_approvals_handles_debug_unreadable_invalid_id_and_product_off(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pool = lazy_pool()?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let off_products = ServerProducts::new(Arc::clone(&service), "none", false);
+        let adapter = PublicNoteApprovals::new(pool, service).with_server_products(off_products);
+        assert!(format!("{adapter:?}").contains("PublicNoteApprovals"));
+        assert_eq!(adapter.engine(), UnifiedApprovalEngine::PublicNote);
+
+        let project_id = Uuid::new_v4().to_string();
+        let user_id = Uuid::new_v4().to_string();
+        let no_perm_ctx = ApprovalContext::new(
+            &project_id,
+            &user_id,
+            &InteractionProps::for_user(&user_id, Some(&project_id)),
+            Utc::now(),
+        );
+        assert!(adapter.list_pending(&no_perm_ctx, 10).await?.is_empty());
+        assert!(adapter.find(&no_perm_ctx, "bad-id").await?.is_none());
+        assert!(adapter
+            .find(&no_perm_ctx, &format!("Incident:{}", Uuid::new_v4()))
+            .await?
+            .is_none());
+
+        let dummy_item = UnifiedApprovalItem::new(
+            UnifiedApprovalEngine::PublicNote,
+            "bad-id",
+            &project_id,
+            "Title".into(),
+            Utc::now(),
+        );
+        let req = UnifiedApprovalDecisionRequest {
+            action: UnifiedApprovalDecisionAction::Approve,
+            plan_fingerprint: None,
+            reason: None,
+            expected_approval_step: None,
+            targets: None,
+            tool_decisions: None,
+            from: None,
+        };
+        assert!(adapter
+            .decide(&no_perm_ctx, "bad-id", &req, &dummy_item)
+            .await
+            .is_err());
+        assert!(adapter
+            .decide(
+                &no_perm_ctx,
+                &format!("Incident:{}", Uuid::new_v4()),
+                &req,
+                &dummy_item
+            )
+            .await
+            .is_err());
+        Ok(())
     }
 }

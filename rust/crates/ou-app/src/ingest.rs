@@ -1506,6 +1506,8 @@ pub fn monitor_ingest_router(context: &Context<'_>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1706,5 +1708,334 @@ mod tests {
         *cold_clock.lock() = ts(FIXTURE_NOW + 11);
         assert!(cold_verifier.verify_for_stream(VALID_K1).await.is_ok());
         assert_eq!(cold_fetcher.calls(), 2);
+
+        // 5. Non-200 status, malformed JSON, missing "keys", and empty/non-RSA keys fail closed
+        for resp in [
+            GoogleJwksFetchResponse {
+                status: 502,
+                body: b"{}".to_vec(),
+                cache_control: None,
+            },
+            GoogleJwksFetchResponse {
+                status: 200,
+                body: b"not-json".to_vec(),
+                cache_control: None,
+            },
+            GoogleJwksFetchResponse {
+                status: 200,
+                body: b"{}".to_vec(),
+                cache_control: None,
+            },
+            GoogleJwksFetchResponse {
+                status: 200,
+                body: serde_json::to_vec(&json!({
+                    "keys": [
+                        { "kty": "EC", "kid": "ec-1", "alg": "ES256" },
+                        { "kty": "RSA", "kid": "", "alg": "RS256" }
+                    ]
+                }))
+                .unwrap_or_default(),
+                cache_control: None,
+            },
+        ] {
+            let f = Arc::new(MockJwksFetcher {
+                calls: AtomicUsize::new(0),
+                next: Mutex::new(Ok(resp)),
+            });
+            let v =
+                GoogleJwksOidcVerifier::with_fetcher_and_clock(f, Arc::new(|| ts(FIXTURE_NOW)), 1);
+            assert!(format!("{v:?}").contains("GoogleJwksOidcVerifier"));
+            assert!(v.verify(VALID_K1).await.is_err());
+        }
+
+        // 6. VerifiedOidcTokenCache eviction when max_entries = 1
+        let evict_fetcher = MockJwksFetcher::ok_keys(vec![jwk1(), jwk2()], Some("max-age=600"));
+        let evict_verifier = GoogleJwksOidcVerifier::with_fetcher_and_clock(
+            evict_fetcher,
+            Arc::new(|| ts(FIXTURE_NOW)),
+            1,
+        );
+        assert!(evict_verifier.verify_for_stream(VALID_K1).await.is_ok());
+        assert!(evict_verifier.verify_for_stream(VALID_K2).await.is_ok());
+        // Cache expired entry cleanup
+        assert!(evict_verifier
+            .verify_at(VALID_K2, ts(FIXTURE_NOW + 10_000))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn cache_replay_valkey_and_handoff_cover_single_node_and_retry_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        crate::test_logged();
+        let local = Arc::new(AppCache::Local(Arc::new(ou_cache::LocalCacheBackend::new(
+            64,
+        ))));
+        let rv = CacheReplayValkey {
+            cache: local,
+            charging: tokio::sync::Mutex::new(()),
+        };
+        assert_eq!(rv.get("k1").await?, None);
+        assert!(rv.set_if_absent("k1", "v1", 60).await?);
+        assert!(!rv.set_if_absent("k1", "v2", 60).await?);
+        assert_eq!(rv.get("k1").await?.as_deref(), Some("v1"));
+        assert_eq!(rv.delete("k1").await?, 1);
+        assert_eq!(rv.delete("k1").await?, 0);
+        assert!(!rv.is_member("erased", "s1").await?);
+        assert_eq!(rv.increment("cnt", 5, 60).await?, 5);
+        assert_eq!(rv.increment("cnt", 3, 60).await?, 8);
+        assert!(rv.increment("cnt", -1, 60).await.is_err());
+        let added = rv
+            .add_members("set1", &["a".into(), "b".into(), "a".into()], 60)
+            .await?;
+        assert_eq!(added, vec![true, true, false]);
+        let charged = rv
+            .charge(&[
+                ReplayCounter {
+                    key: "quota-1".into(),
+                    amount: 10,
+                    most: 100,
+                    seconds: 60,
+                    is_budget: true,
+                },
+                ReplayCounter {
+                    key: "rate-1".into(),
+                    amount: 1,
+                    most: 5,
+                    seconds: 60,
+                    is_budget: false,
+                },
+            ])
+            .await?;
+        assert_eq!(charged, None);
+        // Exceeding the second counter rolls back the budget charged on the first counter.
+        let refused = rv
+            .charge(&[
+                ReplayCounter {
+                    key: "quota-1".into(),
+                    amount: 20,
+                    most: 100,
+                    seconds: 60,
+                    is_budget: true,
+                },
+                ReplayCounter {
+                    key: "rate-1".into(),
+                    amount: 10,
+                    most: 5,
+                    seconds: 60,
+                    is_budget: false,
+                },
+            ])
+            .await?;
+        assert_eq!(refused, Some(1));
+
+        // HandOffToReplicas against a loopback server that accepts on attempt 2
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_srv = Arc::clone(&attempts);
+        let app = axum::Router::new().route(
+            "/telemetry-writer/handoff",
+            axum::routing::post(move || {
+                let c = Arc::clone(&attempts_srv);
+                async move {
+                    if c.fetch_add(1, Ordering::SeqCst) == 0 {
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE
+                    } else {
+                        axum::http::StatusCode::OK
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let mut h_warnings = Vec::new();
+        let handoff_url = format!("http://{addr}");
+        let settings = TelemetryWriterSettings::handoff_from_env(
+            &EnvSource::from_pairs([("TELEMETRY_WAL_HANDOFF_URL", handoff_url.as_str())]),
+            &mut h_warnings,
+        )
+        .ok_or("expected handoff settings")?;
+        let handoff = HandOffToReplicas(TelemetryWriterClient::new(settings, "cluster-key")?);
+        let record = WalRecord {
+            table: "LogItemV3".into(),
+            payload: b"{}".to_vec(),
+        };
+        handoff.hand_off(&record, "pod-a").await?;
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+
+        // HandOffToReplicas failing all 3 attempts surfaces ClickHouseError cleanly
+        let bad_settings = TelemetryWriterSettings::handoff_from_env(
+            &EnvSource::from_pairs([("TELEMETRY_WAL_HANDOFF_URL", "http://127.0.0.1:1")]),
+            &mut h_warnings,
+        )
+        .ok_or("expected unreachable handoff settings")?;
+        let failing_handoff =
+            HandOffToReplicas(TelemetryWriterClient::new(bad_settings, "cluster-key")?);
+        assert!(failing_handoff.hand_off(&record, "pod-a").await.is_err());
+
+        // TelemetryWriterLimits from_env with invalid override logs warning & falls back
+        let mut warnings = Vec::new();
+        let limits = TelemetryWriterLimits::from_env(
+            &EnvSource::from_pairs([("TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS", "0")]),
+            &mut warnings,
+        );
+        assert!(!warnings.is_empty());
+        assert!(limits.max_inflight_requests >= 1);
+        log_setting_warnings(&warnings);
+
+        // LostToTheLedger & RealtimeWalFlushObserver
+        let dead_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let loss = LostToTheLedger(IngestLossLedger::new(dead_pool));
+        loss.record_storage_refused(Utc::now(), 2);
+
+        let local_pubsub: Arc<dyn ou_cache::PubSubBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(16));
+        let bus = ou_realtime::RealtimeBus::with_pubsub(local_pubsub);
+        let emitter = Arc::new(RealtimeModelEventEmitter::new(&bus));
+        let observer = RealtimeWalFlushObserver(emitter);
+        observer.on_flushed(
+            "ExceptionItemV3",
+            br#"{"_id":"e1","projectId":"00000000-0000-0000-0000-000000000001"}"#,
+        );
+
+        // GoogleJwksOidcVerifier::record_fetch_failure extends expiry when keys are already warm
+        let now = Utc::now();
+        let fetcher = MockJwksFetcher::ok_keys(Vec::new(), None);
+        fetcher.set_failure("network down");
+        let fail_verifier = GoogleJwksOidcVerifier::with_fetcher_and_clock(
+            fetcher as Arc<dyn GoogleJwksFetcher>,
+            Arc::new(move || now),
+            16,
+        );
+        // Empty keys -> returns false
+        assert!(!fail_verifier.record_fetch_failure(now, "down".into()));
+        // Populate keys -> returns true and extends keys_expire_at
+        fail_verifier.jwks_state.lock().keys.insert(
+            "k1".into(),
+            Jwk {
+                kid: Some("k1".into()),
+                kty: "RSA".into(),
+                alg: Some("RS256".into()),
+                key_use: Some("sig".into()),
+                n: Some("AA".into()),
+                e: Some("AQAB".into()),
+                crv: None,
+                x: None,
+                y: None,
+            },
+        );
+        assert!(fail_verifier.record_fetch_failure(now, "still down".into()));
+        assert!(fail_verifier.jwks_state.lock().keys_expire_at.is_some());
+
+        // VerifiedOidcTokenCache update-existing + eviction when full
+        let mut tok_cache = VerifiedOidcTokenCache::new(1);
+        let c1 = OidcClaims {
+            audience: "aud1".into(),
+            email: "a@example.com".into(),
+        };
+        tok_cache.insert("h1".into(), c1.clone(), 2000.0);
+        tok_cache.insert("h1".into(), c1.clone(), 2500.0);
+        assert!(tok_cache.get_valid("h1", 2100.0).is_some());
+        tok_cache.insert("h2".into(), c1, 2600.0);
+        assert!(tok_cache.get_valid("h1", 2100.0).is_none());
+        assert!(tok_cache.get_valid("h2", 2100.0).is_some());
+
+        // GoogleJwksOidcVerifier: empty audience rejected even with known kid
+        let empty_aud_tok = "eyJhbGciOiJSUzI1NiIsImtpZCI6Imdvb2dsZS1raWQtMSJ9.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiIiLCJlbWFpbCI6ImFAZXhhbXBsZS5jb20iLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwiaWF0IjoxNzgwMzE1MTcwLCJleHAiOjE3ODAzMTg3NzB9.abc";
+        let ok_fetcher = MockJwksFetcher::ok_keys(
+            vec![
+                json!({ "kid": "google-kid-1", "kty": "RSA", "alg": "RS256", "use": "sig", "n": FIXTURE_JWK1_N, "e": "AQAB" }),
+            ],
+            Some("public, max-age=600"),
+        );
+        let v_ok = GoogleJwksOidcVerifier::with_fetcher_and_clock(
+            ok_fetcher as Arc<dyn GoogleJwksFetcher>,
+            Arc::new(move || DateTime::from_timestamp(FIXTURE_NOW, 0).unwrap_or_else(Utc::now)),
+            16,
+        );
+        assert!(matches!(
+            v_ok.verify_at(
+                empty_aud_tok,
+                DateTime::from_timestamp(FIXTURE_NOW, 0).unwrap_or_else(Utc::now)
+            )
+            .await,
+            Err(OidcVerifyError::Invalid(_))
+        ));
+
+        // DataPipelineOwnerRules::first_seen + ConnectionPushedAlerts (unavailable on dead pool + real PG refused)
+        let dead_pool_2 = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(25))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let dead_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(dead_pool_2.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let owner_rules = DataPipelineOwnerRules::new(Arc::clone(&dead_service));
+        owner_rules
+            .first_seen(&Uuid::new_v4().to_string(), &Uuid::new_v4().to_string())
+            .await;
+
+        let dead_deps = ExecutorDeps::new(
+            dead_pool_2,
+            dead_service,
+            Arc::new(LocalCacheBackend::new(8)),
+        );
+        let pushed_dead = ConnectionPushedAlerts::new(SecurityConnections::new(dead_deps));
+        let pid = Uuid::new_v4();
+        assert!(matches!(
+            pushed_dead
+                .find_connection(pid, &Uuid::new_v4().to_string())
+                .await,
+            Err(PushedConnectionRefusal::Unavailable(_))
+        ));
+        assert!(pushed_dead
+            .receive(
+                pid,
+                &PushedConnection {
+                    id: Uuid::new_v4(),
+                    format: Some(SecurityEventFormat::Ocsf),
+                },
+                &[json!({ "title": "Alert", "severity": "High" })],
+                Some(SecurityEventFormat::Ocsf),
+            )
+            .await
+            .is_err());
+
+        if let Some((_db, live_pool)) = ou_db_pg::testing::fresh_pool().await? {
+            let live_service = Arc::new(PgService::new(
+                Arc::new(SqlxPgExecutor::new(live_pool.clone(), None)),
+                PgServiceConfig::default(),
+            ));
+            let live_deps = ExecutorDeps::new(
+                live_pool.clone(),
+                live_service,
+                Arc::new(LocalCacheBackend::new(8)),
+            );
+            let pushed_live = ConnectionPushedAlerts::new(SecurityConnections::new(live_deps));
+            // Missing connection returns Refused (not Unavailable)
+            assert!(matches!(
+                pushed_live
+                    .find_connection(Uuid::new_v4(), &Uuid::new_v4().to_string())
+                    .await,
+                Err(PushedConnectionRefusal::Refused(_))
+            ));
+            // Empty event slice against live PG exercises receive path
+            let _ = pushed_live
+                .receive(
+                    Uuid::new_v4(),
+                    &PushedConnection {
+                        id: Uuid::new_v4(),
+                        format: Some(SecurityEventFormat::Ocsf),
+                    },
+                    &[],
+                    Some(SecurityEventFormat::Ocsf),
+                )
+                .await;
+        }
+        Ok(())
     }
 }

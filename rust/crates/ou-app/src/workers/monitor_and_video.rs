@@ -747,3 +747,367 @@ impl DomainJobExecutor for VideoCallJobExecutor {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core_domain;
+    use crate::database::AppDatabase;
+    use crate::datastores::Datastores;
+    use crate::edition::decide;
+    use ou_ai::billing::{AiBilling, RechargeGuard};
+    use ou_ai::daily_usage::AiDailyUsageCounter;
+    use ou_ai::llm::LLMClient;
+    use ou_ai::store::pg::PgAiStore;
+    use ou_ai::usage::AiUsage;
+    use ou_ai::{AiService, LlmCompletionBackend};
+    use ou_base_api::InMemoryAuthResolver;
+    use ou_cache::LocalCacheBackend;
+    use ou_config::AppConfig;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_monitor::evaluator::CoreStatusWriter;
+    use ou_monitor::records::MonitorRecords;
+    use ou_workers::catalog::{JobDomain, JobKind};
+    use ou_workers::execution::{DeadlineReason, JobDeadline};
+
+    fn spec(name: &'static str) -> &'static JobSpec {
+        Box::leak(Box::new(JobSpec {
+            name,
+            domain: JobDomain::Monitor,
+            kind: JobKind::OneOff,
+            queue: QueueName::Worker,
+            timeout_ms: 60_000,
+            allow_overlap: false,
+            is_enterprise: false,
+        }))
+    }
+
+    #[tokio::test]
+    async fn monitor_consumers_stale_poll_and_video_call_executors_run_against_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        crate::test_logged();
+        let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let url = url::Url::parse(db.url())?;
+        let env = EnvSource::from_pairs([
+            ("DATABASE_HOST", url.host_str().unwrap_or("127.0.0.1")),
+            ("DATABASE_PORT", &url.port().unwrap_or(5432).to_string()),
+            ("DATABASE_USERNAME", url.username()),
+            ("DATABASE_PASSWORD", url.password().unwrap_or_default()),
+            ("DATABASE_NAME", url.path().trim_start_matches('/')),
+            ("CLICKHOUSE_HOST", "127.0.0.1"),
+            ("CLICKHOUSE_PORT", "58123"),
+            ("CLICKHOUSE_USER", "default"),
+            ("CLICKHOUSE_PASSWORD", "password"),
+            ("BLOB_STORE_BACKEND", "memory"),
+        ]);
+        let ds = Datastores::connect(&env, Duration::from_secs(5)).await?;
+        let app_db = AppDatabase::new(&env, &ds)?;
+        let cfg = AppConfig::from_env(&env, None, None)?;
+        let edition = decide(&env, None)?;
+        let core = core_domain::state(
+            &cfg,
+            &env,
+            &ds,
+            &app_db,
+            &edition,
+            Arc::new(InMemoryAuthResolver::new("s")),
+            ds.app_cache(),
+        );
+        let key_secrets = KeySecrets::new("test-secret", None);
+        let monitor_keys = MonitorKeys::new(pool.clone(), key_secrets.clone());
+        let evaluator = PgMonitorEvaluator::new(
+            pool.clone(),
+            Arc::new(CoreStatusWriter::new(core)),
+            MonitorRecords::new(pool.clone(), app_db.service(), &env),
+            ds.distributed_lock(),
+        );
+
+        let expired_deadline = JobDeadline::with_timeout(Duration::from_secs(1));
+        expired_deadline.end(DeadlineReason::Timeout("test".to_string()));
+        let expired_ctx =
+            WorkerJobContext::new("test", QueueName::Worker, json!({}), expired_deadline);
+        let live_ctx = WorkerJobContext::new(
+            "test",
+            QueueName::Worker,
+            json!({}),
+            JobDeadline::with_timeout(Duration::from_secs(30)),
+        );
+
+        // 1. NetworkDeviceStalePollsExecutor (deadline passed + live sweep)
+        let stale_exec = NetworkDeviceStalePollsExecutor {
+            pool: pool.clone(),
+            evaluator: evaluator.clone(),
+            receiving_coverage: ReceivingCoverage::new(pool.clone()),
+            cache: Some(ds.cache_backend()),
+        };
+        assert!(format!("{stale_exec:?}").contains("NetworkDeviceStalePollsExecutor"));
+        let r_exp = stale_exec
+            .execute(spec("NetworkDeviceMonitor:CheckStalePolls"), &expired_ctx)
+            .await?;
+        assert!(r_exp.summary.contains("deadline passed"));
+        let r_live = stale_exec
+            .execute(spec("NetworkDeviceMonitor:CheckStalePolls"), &live_ctx)
+            .await?;
+        assert_eq!(r_live.records_processed, 0);
+
+        // 2. RawServerMonitorIngestConsumer (dropped bad payload -> Ok)
+        let srv_consumer = RawServerMonitorIngestConsumer {
+            inner: Arc::new(ServerMonitorIngestJob::new(
+                evaluator.clone(),
+                monitor_keys.clone(),
+            )),
+        };
+        srv_consumer.run(live_ctx.clone()).await?;
+
+        // 3. RawIncomingEmailConsumer: empty localPart, secretKey fallback, monitor-<key> ignored when custom set, custom localPart match
+        let project_id = Uuid::new_v4();
+        let ms_id = Uuid::new_v4();
+        let mon_id = Uuid::new_v4();
+        let probe_id = Uuid::new_v4();
+        let test_id = Uuid::new_v4();
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Mon Cons', 'mon-cons')"#)
+            .bind(project_id).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState") VALUES ($1, 1, $2, 'Up', 'mc-up', '#22c55e', 1, true)"#)
+            .bind(ms_id).bind(project_id).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "incomingEmailSecretKey", "incomingEmailCustomLocalPart")
+               VALUES ($1, 1, $2, 'Email Mon', 'email-mon', 'Incoming Email', $3, 'sec-email-1', 'alerts-inbox')"#,
+        )
+        .bind(mon_id).bind(project_id).bind(ms_id).execute(&pool).await?;
+
+        let email_consumer = RawIncomingEmailConsumer {
+            pool: pool.clone(),
+            evaluator: evaluator.clone(),
+            monitor_keys: monitor_keys.clone(),
+            key_secrets,
+            fallback_job: Arc::new(IncomingEmailIngestJob::new(evaluator.clone(), monitor_keys)),
+        };
+        assert!(format!("{email_consumer:?}").contains("RawIncomingEmailConsumer"));
+        // Empty localPart -> Ok
+        email_consumer.run(live_ctx.clone()).await?;
+        // secretKey fallback (unknown key -> Dropped -> Ok)
+        email_consumer
+            .run(WorkerJobContext::new(
+                "incoming-email",
+                QueueName::MonitorIngest,
+                json!({ "secretKey": "unknown-key" }),
+                JobDeadline::with_timeout(Duration::from_secs(10)),
+            ))
+            .await?;
+        // Unknown non-monitor localPart -> Ok
+        email_consumer
+            .run(WorkerJobContext::new(
+                "incoming-email",
+                QueueName::MonitorIngest,
+                json!({ "localPart": "unknown-box" }),
+                JobDeadline::with_timeout(Duration::from_secs(10)),
+            ))
+            .await?;
+        // monitor-<key> ignored when custom localPart is configured!
+        email_consumer
+            .run(WorkerJobContext::new(
+                "incoming-email",
+                QueueName::MonitorIngest,
+                json!({ "localPart": "monitor-sec-email-1" }),
+                JobDeadline::with_timeout(Duration::from_secs(10)),
+            ))
+            .await?;
+        // Custom localPart matches monitor and evaluates!
+        email_consumer
+            .run(WorkerJobContext::new(
+                "incoming-email",
+                QueueName::MonitorIngest,
+                json!({
+                    "localPart": "ALERTS-INBOX",
+                    "emailFrom": "bot@example.com",
+                    "emailTo": "alerts-inbox@in.example.com",
+                    "emailSubject": "Ping",
+                    "emailBody": "ok",
+                    "emailHeaders": { "x-test": "1" },
+                    "receivedAt": Utc::now().to_rfc3339()
+                }),
+                JobDeadline::with_timeout(Duration::from_secs(10)),
+            ))
+            .await?;
+
+        // Second incoming email monitor WITHOUT custom localPart matches `monitor-<secretKey>` via PresentedKey!
+        let mon_key_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "incomingEmailSecretKey")
+               VALUES ($1, 1, $2, 'Key Email Mon', 'key-email-mon', 'Incoming Email', $3, 'sec-email-2')"#,
+        )
+        .bind(mon_key_id)
+        .bind(project_id)
+        .bind(ms_id)
+        .execute(&pool)
+        .await?;
+        email_consumer
+            .run(WorkerJobContext::new(
+                "incoming-email",
+                QueueName::MonitorIngest,
+                json!({
+                    "localPart": "monitor-sec-email-2",
+                    "emailFrom": "bot@example.com",
+                    "emailTo": "monitor-sec-email-2@in.example.com",
+                    "emailSubject": "Key Ping",
+                    "emailBody": "ok",
+                    "receivedAt": Utc::now().to_rfc3339()
+                }),
+                JobDeadline::with_timeout(Duration::from_secs(10)),
+            ))
+            .await?;
+
+        // 4. ProbeMonitorTestConsumer: missing IDs + real MonitorTest row update
+        sqlx::query(r#"INSERT INTO "Probe" ("_id", "version", "projectId", "name", "slug", "key", "probeVersion") VALUES ($1, 1, $2, 'P1', 'p1', 'pk-1', '1.0.0')"#)
+            .bind(probe_id).bind(project_id).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorTest" ("_id", "version", "projectId", "probeId", "monitorId", "monitorType", "monitorSteps", "isInQueue")
+               VALUES ($1, 1, $2, $3, $4, 'Website', '{}'::jsonb, true)"#,
+        )
+        .bind(test_id).bind(project_id).bind(probe_id).bind(mon_id).execute(&pool).await?;
+
+        let test_consumer = ProbeMonitorTestConsumer {
+            pool: pool.clone(),
+            evaluator: evaluator.clone(),
+        };
+        assert!(format!("{test_consumer:?}").contains("ProbeMonitorTestConsumer"));
+        test_consumer.run(live_ctx.clone()).await?;
+        test_consumer
+            .run(WorkerJobContext::new(
+                "probe-monitor-test",
+                QueueName::MonitorIngest,
+                json!({
+                    "probeId": probe_id.to_string(),
+                    "testId": test_id.to_string(),
+                    "payload": {
+                        "probeMonitorResponse": {
+                            "monitorStepId": "step-1",
+                            "probeKey": "should-be-stripped",
+                            "isOnline": true
+                        }
+                    }
+                }),
+                JobDeadline::with_timeout(Duration::from_secs(10)),
+            ))
+            .await?;
+        let in_queue: bool =
+            sqlx::query_scalar(r#"SELECT "isInQueue" FROM "MonitorTest" WHERE "_id" = $1"#)
+                .bind(test_id)
+                .fetch_one(&pool)
+                .await?;
+        assert!(!in_queue);
+
+        // 5. ProbeSnmpTrapConsumer & ProbeNetworkDevicePollConsumer (single & batch)
+        let snmp_consumer = ProbeSnmpTrapConsumer {
+            pool: pool.clone(),
+            clickhouse: ds.clickhouse.clone(),
+            evaluator: evaluator.clone(),
+        };
+        assert!(format!("{snmp_consumer:?}").contains("ProbeSnmpTrapConsumer"));
+        snmp_consumer.run(live_ctx.clone()).await?;
+        snmp_consumer
+            .run(WorkerJobContext::new(
+                "probe-snmp-trap",
+                QueueName::MonitorIngest,
+                json!({ "probeId": probe_id.to_string(), "snmpTrap": { "sourceIp": "10.0.0.1", "oid": "1.3.6.1.6.3.1.1.5.3" } }),
+                JobDeadline::with_timeout(Duration::from_secs(10)),
+            ))
+            .await?;
+
+        let poll_single = ProbeNetworkDevicePollConsumer {
+            pool: pool.clone(),
+            clickhouse: ds.clickhouse.clone(),
+            evaluator: evaluator.clone(),
+            is_batch: false,
+        };
+        assert!(format!("{poll_single:?}").contains("is_batch: false"));
+        poll_single.run(live_ctx.clone()).await?;
+        let _ = poll_single
+            .run(WorkerJobContext::new(
+                "probe-network-device-poll",
+                QueueName::MonitorIngest,
+                json!({ "probeId": probe_id.to_string(), "payload": {} }),
+                JobDeadline::with_timeout(Duration::from_secs(10)),
+            ))
+            .await;
+
+        let poll_batch = ProbeNetworkDevicePollConsumer {
+            pool: pool.clone(),
+            clickhouse: ds.clickhouse.clone(),
+            evaluator,
+            is_batch: true,
+        };
+        poll_batch
+            .run(WorkerJobContext::new(
+                "probe-network-device-poll-batch",
+                QueueName::MonitorIngest,
+                json!({ "probeId": probe_id.to_string(), "responses": [] }),
+                JobDeadline::with_timeout(Duration::from_secs(10)),
+            ))
+            .await?;
+
+        // 6. VideoCallJobExecutor: deadline passed + all 3 jobs + unexpected job
+        let dummy_svc = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let local = Arc::new(LocalCacheBackend::new(32));
+        let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&dummy_svc)));
+        let usage = AiUsage::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            AiDailyUsageCounter::without_valkey(),
+            false,
+        );
+        let billing = AiBilling::new(
+            store.clone(),
+            RechargeGuard::new(local.clone(), local),
+            false,
+            None,
+        );
+        let llm: Arc<dyn LlmCompletionBackend> = Arc::new(LLMClient::new());
+        let ai_service = Arc::new(AiService::new(
+            store.clone(),
+            store.clone(),
+            store,
+            usage,
+            billing,
+            llm,
+        ));
+        let transcripts = crate::call_transcripts::call_transcripts(
+            &pool,
+            &dummy_svc,
+            &env,
+            ai_service,
+            Arc::new(ou_db_pg::NotPortedWorkspaceMessaging),
+        );
+        let vc_exec = VideoCallJobExecutor {
+            pool: pool.clone(),
+            env,
+            transcripts,
+        };
+        assert!(vc_exec
+            .execute(spec("VideoCall:KeepVideoCallSignInsAlive"), &expired_ctx)
+            .await?
+            .summary
+            .contains("deadline exceeded"));
+        for job_name in [
+            "VideoCall:KeepVideoCallSignInsAlive",
+            "VideoCall:GetIncidentCallTranscripts",
+            "VideoCall:DeleteTranscriptsOfRemovedSignIns",
+        ] {
+            let res = vc_exec.execute(spec(job_name), &live_ctx).await?;
+            assert_eq!(res.records_processed, 0);
+        }
+        assert!(vc_exec
+            .execute(spec("VideoCall:Bogus"), &live_ctx)
+            .await
+            .is_err());
+        ds.postgres.close().await;
+        pool.close().await;
+        Ok(())
+    }
+}

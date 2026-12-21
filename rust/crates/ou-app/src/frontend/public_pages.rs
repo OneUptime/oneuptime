@@ -535,3 +535,23 @@ fn redirect_to_form_domain_page(query: Option<&str>) -> Response {
     headers.insert(LOCATION, location);
     response
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inject_tailwind_runtime_tags_handles_head_missing_head_and_idempotency() {
+        let with_head = "<html><head><title>Status</title></head><body>ok</body></html>";
+        let injected = inject_tailwind_runtime_tags(with_head.to_string());
+        assert!(injected.contains("/status-page/assets/js/tailwind-3.4.5.js"));
+        assert!(injected.contains("</head><body>ok</body>"));
+        // Idempotent when already present
+        assert_eq!(inject_tailwind_runtime_tags(injected.clone()), injected);
+        // Appends when </head> is missing
+        let no_head = "<div>ok</div>";
+        let appended = inject_tailwind_runtime_tags(no_head.to_string());
+        assert!(appended.starts_with(no_head));
+        assert!(appended.contains("tailwind-reading-direction.js"));
+    }
+}

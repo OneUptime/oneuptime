@@ -959,6 +959,8 @@ pub fn approval_inbox_router(ai: Arc<ou_ai::AiState>, parts: ApprovalInboxParts)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration as ChronoDuration;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor, UserPermission};
 
     #[test]
     fn a_step_is_named_by_its_run_and_its_id() {
@@ -980,6 +982,10 @@ mod tests {
             UnifiedApprovalRiskLevel::High
         );
         assert_eq!(
+            step_risk("HttpRequest", RunbookStepWait::Manual),
+            UnifiedApprovalRiskLevel::Medium
+        );
+        assert_eq!(
             step_risk("Manual", RunbookStepWait::Manual),
             UnifiedApprovalRiskLevel::Low
         );
@@ -987,5 +993,244 @@ mod tests {
             step_risk("Wait", RunbookStepWait::ApprovalToRun),
             UnifiedApprovalRiskLevel::Medium
         );
+    }
+
+    #[test]
+    fn approval_inbox_helpers_cover_truthiness_refusals_statuses_and_normalization() {
+        assert!(!is_truthy(&Value::Null));
+        assert!(!is_truthy(&Value::Bool(false)));
+        assert!(is_truthy(&Value::Bool(true)));
+        assert!(!is_truthy(&json!(0)));
+        assert!(is_truthy(&json!(1)));
+        assert!(!is_truthy(&json!("")));
+        assert!(is_truthy(&json!("x")));
+        assert!(is_truthy(&json!([])));
+        assert!(is_truthy(&json!({})));
+
+        assert_eq!(wait_name(RunbookStepWait::Manual), "Manual");
+        assert_eq!(wait_name(RunbookStepWait::ApprovalToRun), "ApprovalToRun");
+        assert_eq!(
+            wait_name(RunbookStepWait::ApprovalToContinue),
+            "ApprovalToContinue"
+        );
+
+        let _ = engine_refusal(EngineError::ExecutionNotFound);
+        let _ = engine_refusal(EngineError::StepNotFound);
+        let _ = engine_refusal(EngineError::ProjectMismatch);
+        let _ = engine_refusal(EngineError::Conflict("v".into()));
+        let _ = engine_refusal(EngineError::QueueDispatchFailed("q".into()));
+        let _ = engine_refusal(EngineError::NoSteps);
+
+        let _ = workflow_refusal(WorkflowError::BadData("b".into()));
+        let _ = workflow_refusal(WorkflowError::NotAuthorized("a".into()));
+        let _ = workflow_refusal(WorkflowError::PrivateRecordRefused("p".into()));
+        let _ = workflow_refusal(WorkflowError::NotFound("n".into()));
+        let _ = workflow_refusal(WorkflowError::Timeout("t".into()));
+
+        assert_eq!(
+            unified_status(ApprovalStatus::Pending),
+            UnifiedApprovalStatus::Pending
+        );
+        assert_eq!(
+            unified_status(ApprovalStatus::AwaitingSecondApproval),
+            UnifiedApprovalStatus::AwaitingSecondApproval
+        );
+        assert_eq!(
+            unified_status(ApprovalStatus::Approved),
+            UnifiedApprovalStatus::Approved
+        );
+        assert_eq!(
+            unified_status(ApprovalStatus::Dismissed),
+            UnifiedApprovalStatus::Dismissed
+        );
+        assert_eq!(
+            unified_status(ApprovalStatus::Expired),
+            UnifiedApprovalStatus::Expired
+        );
+
+        let project_id = Uuid::new_v4().to_string();
+        let user_id = Uuid::new_v4().to_string();
+        let mut props = InteractionProps::for_user(&user_id, Some(&project_id));
+        props.user_tenant_access_permission.insert(
+            project_id.clone(),
+            UserTenantAccessPermission {
+                permissions: vec![
+                    UserPermission {
+                        permission: "RunbookAdmin".into(),
+                        label_ids: Vec::new(),
+                        is_block_permission: false,
+                        scope: None,
+                        team_id: None,
+                        team_name: None,
+                    },
+                    UserPermission {
+                        permission: "Unrelated".into(),
+                        label_ids: Vec::new(),
+                        is_block_permission: false,
+                        scope: None,
+                        team_id: None,
+                        team_name: None,
+                    },
+                    UserPermission {
+                        permission: "BlockAll".into(),
+                        label_ids: Vec::new(),
+                        is_block_permission: true,
+                        scope: None,
+                        team_id: None,
+                        team_name: None,
+                    },
+                ],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let held = props_holding_only(&props, &project_id, &RUNBOOK_RUN_ROLE_PERMISSIONS);
+        assert_eq!(
+            held.tenant_access(&project_id).map(|a| a.permissions.len()),
+            Some(2)
+        );
+
+        let now = Utc::now();
+        let ctx = ApprovalContext::new(&project_id, &user_id, &InteractionProps::root(), now);
+        for (extra_key, wait, expected_subject) in [
+            (
+                "alertId",
+                RunbookStepWait::ApprovalToContinue,
+                subject_type::ALERT,
+            ),
+            (
+                "scheduledMaintenanceId",
+                RunbookStepWait::Manual,
+                subject_type::SCHEDULED_MAINTENANCE,
+            ),
+            (
+                "runbookId",
+                RunbookStepWait::ApprovalToRun,
+                subject_type::RUNBOOK,
+            ),
+        ] {
+            let mut run = Map::new();
+            run.insert("_id".into(), json!(Uuid::new_v4().to_string()));
+            run.insert("projectId".into(), json!(project_id));
+            run.insert(extra_key.into(), json!(Uuid::new_v4().to_string()));
+            let step_exec = json!({
+                "step": { "id": "st-1", "type": "Bash", "title": "Restart", "config": { "cmd": "ls" } }
+            });
+            let item = normalize_step(
+                &run,
+                step_exec.as_object().unwrap_or(&Map::new()),
+                wait,
+                &ctx,
+            );
+            assert!(item.is_some());
+            if let Some(it) = item {
+                assert_eq!(it.subject_type.as_deref(), Some(expected_subject));
+            }
+        }
+
+        // Expired workflow record maps to UnifiedApprovalStatus::Expired
+        let expired_rec = ApprovalRecord {
+            approval_id: "log:node".into(),
+            project_id: project_id.clone(),
+            workflow_id: Uuid::new_v4().to_string(),
+            workflow_name: Some("Deploy".into()),
+            workflow_log_id: Uuid::new_v4().to_string(),
+            node_id: "node-1".into(),
+            title: "Approve Deploy".into(),
+            summary: "Deploy v2".into(),
+            risk_level: "High".into(),
+            status: ApprovalStatus::Pending,
+            required_approvals: 1,
+            received_approvals: 0,
+            approver_user_ids: Vec::new(),
+            requested_by_user_id: Some(user_id),
+            enforce_separation_of_duties: true,
+            plan_fingerprint: "abc".into(),
+            action_preview: Some("deploy".into()),
+            deep_link_path: Some("/workflows".into()),
+            created_at: now - ChronoDuration::hours(2),
+            expires_at: now - ChronoDuration::hours(1),
+            decided_at: None,
+            decided_by_user_id: None,
+            decision_reason: None,
+            notified_channels: None,
+            revision: 1,
+            other_fields: Map::new(),
+        };
+        let norm = normalize_record(&expired_rec, &ctx);
+        assert_eq!(norm.status, UnifiedApprovalStatus::Expired);
+    }
+
+    #[tokio::test]
+    async fn runbook_step_approvals_reaches_runbook_checks_role_and_granular_permissions(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let runbook_store = Arc::new(PgRunbookStore::new(pool.clone()));
+        let (engine, _queue) = RunbookExecutionEngine::in_memory();
+        let runbook_engine = Arc::new(engine.with_pg_store(Arc::clone(&runbook_store)));
+        let approvals =
+            RunbookStepApprovals::new(Arc::clone(&service), runbook_store, runbook_engine);
+
+        let project_id = Uuid::new_v4();
+        let runbook_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'ApprProj', 'appr-proj')"#,
+        )
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, 'Restart', 'restart')"#,
+        )
+        .bind(runbook_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        // 1. Root / master admin always reaches any runbook
+        let root_ctx = ApprovalContext {
+            project_id: project_id.to_string(),
+            user_id: Uuid::new_v4().to_string(),
+            props: InteractionProps::root(),
+            now: Utc::now(),
+        };
+        assert!(approvals.reaches_runbook(&root_ctx, runbook_id).await?);
+
+        // 2. Non-root with Runbook role permission (ProjectOwner) reaches existing runbook, not missing one
+        let member_user_id = Uuid::new_v4().to_string();
+        let mut role_props = InteractionProps {
+            user_id: Some(member_user_id.clone()),
+            tenant_id: Some(project_id.to_string()),
+            ..Default::default()
+        };
+        role_props.user_tenant_access_permission.insert(
+            project_id.to_string(),
+            ou_db_pg::UserTenantAccessPermission {
+                permissions: vec![UserPermission {
+                    permission: "ProjectOwner".into(),
+                    label_ids: Vec::new(),
+                    is_block_permission: false,
+                    scope: None,
+                    team_id: None,
+                    team_name: None,
+                }],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let role_ctx = ApprovalContext {
+            project_id: project_id.to_string(),
+            user_id: member_user_id,
+            props: role_props,
+            now: Utc::now(),
+        };
+        assert!(approvals.reaches_runbook(&role_ctx, runbook_id).await?);
+        // Missing runbook falls through to granular check (false)
+        assert!(!approvals.reaches_runbook(&role_ctx, Uuid::new_v4()).await?);
+        Ok(())
     }
 }

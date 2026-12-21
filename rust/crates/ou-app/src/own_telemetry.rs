@@ -1850,4 +1850,301 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn own_telemetry_covers_endpoint_parsing_self_monitoring_edge_cases_and_dynamic_loop(
+    ) -> TestResult {
+        crate::test_logged();
+        // 1. self_monitoring_app_endpoint variants
+        assert_eq!(
+            self_monitoring_app_endpoint(&env(&[]), 3002),
+            "http://127.0.0.1:3002/otlp"
+        );
+        assert_eq!(
+            self_monitoring_app_endpoint(
+                &env(&[("SERVER_APP_HOSTNAME", "localhost"), ("APP_PORT", "4000")]),
+                3002
+            ),
+            "http://127.0.0.1:4000/otlp"
+        );
+        assert_eq!(
+            self_monitoring_app_endpoint(
+                &env(&[("SERVER_APP_HOSTNAME", "http://app.internal:8080/")]),
+                3002
+            ),
+            "http://app.internal:8080/otlp"
+        );
+        assert_eq!(
+            self_monitoring_app_endpoint(
+                &env(&[
+                    ("SERVER_APP_HOSTNAME", "https://app.internal"),
+                    ("APP_PORT", "3005")
+                ]),
+                3002
+            ),
+            "http://app.internal:3005/otlp"
+        );
+
+        // 2. Partial signal headers warning + empty send_once when metrics_url is None
+        let partial = read(&[
+            (
+                "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
+                "http://collector:4318",
+            ),
+            ("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "x-key=1"),
+        ]);
+        assert!(partial.metrics_url.is_some());
+        assert!(partial.traces_url.is_none());
+        assert!(!partial.problems.is_empty());
+
+        let no_url = read(&[]);
+        let client = app_client()?;
+        no_url
+            .send_once(&client, &mut DeltaTemporality::default())
+            .await?;
+
+        // 3. SelfMonitoringDbSource error path (unreachable PG) + apply_self_monitoring_poll failure
+        let bad_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let bad_src = SelfMonitoringDbSource::from_env(bad_pool, &env(&[]), 3002);
+        assert_eq!(bad_src.endpoint(), "http://127.0.0.1:3002/otlp");
+        assert!(format!("{bad_src:?}").contains("SelfMonitoringDbSource"));
+        assert!(bad_src.load_target().await.is_err());
+
+        let collector = OwnTelemetryCollector::new();
+        let mut active = None;
+        let mut read_failing = false;
+        assert!(
+            !apply_self_monitoring_poll(
+                &bad_src,
+                &mut active,
+                &mut read_failing,
+                &collector,
+                1.0,
+                0.1
+            )
+            .await
+        );
+        assert!(read_failing);
+        // Second consecutive error stays quiet
+        assert!(
+            !apply_self_monitoring_poll(
+                &bad_src,
+                &mut active,
+                &mut read_failing,
+                &collector,
+                1.0,
+                0.1
+            )
+            .await
+        );
+
+        // 4. serve_prometheus bind failure returns None cleanly
+        let busy = TcpListener::bind("127.0.0.1:0").await?;
+        let busy_port = busy.local_addr()?.port();
+        let rt = RuntimeState::new("api", "OneUptime", "1.0.0", "dev");
+        let (_tx, rx) = watch::channel(None);
+        let sc = ShutdownController::new();
+        assert!(serve_prometheus(
+            "127.0.0.1",
+            busy_port,
+            rt.clone(),
+            rx.clone(),
+            sc.subscribe()
+        )
+        .await
+        .is_none());
+        drop(busy);
+
+        // 5. Disabled telemetry with env endpoint exits run_with_collector immediately
+        let off = read(&[
+            ("DISABLE_TELEMETRY", "true"),
+            ("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1"),
+        ]);
+        off.run_with_collector(
+            rt.clone(),
+            rx,
+            sc.subscribe(),
+            OwnTelemetryCollector::new(),
+            Duration::from_millis(50),
+            Duration::from_millis(10),
+        )
+        .await;
+
+        // 6. Dynamic run_with_collector loop with live PG + self-monitoring key rotation + flush_all_pending + error reporting
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let mock = Collector::default();
+        let endpoint = mock.serve().await?;
+        let ep_trimmed = endpoint.trim_end_matches('/').to_string();
+        let project_id = Uuid::new_v4();
+        let key_1 = Uuid::new_v4();
+        let key_2 = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" (_id, version, name, slug)
+               VALUES ($1, 1, 'Self Mon 2', 'self-mon-2')"#,
+        )
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        // Disabled key & expired key & active keys
+        sqlx::query(
+            r#"INSERT INTO "TelemetryIngestionKey" (_id, version, "projectId", name, "secretKey", "isEnabled", "expiresAt")
+               VALUES
+                 ($1, 1, $3, 'Key 1', 'sec-key-1', true, NULL),
+                 ($2, 1, $3, 'Key 2', 'sec-key-2', true, NULL)"#,
+        )
+        .bind(key_1)
+        .bind(key_2)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"UPDATE "GlobalConfig" SET "selfMonitoring" = $1"#)
+            .bind(json!({
+                "enabled": true,
+                "projectId": project_id.to_string(),
+                "telemetryIngestionKeyId": key_1.to_string(),
+            }))
+            .execute(&pool)
+            .await?;
+
+        let routes_obj = Routes::default();
+        let (routes_tx, routes_rx) = watch::channel(None);
+        let dyn_collector = OwnTelemetryCollector::new();
+        let dyn_shutdown = ShutdownController::new();
+        let dyn_tel = read(&[
+            ("OTEL_METRIC_EXPORT_INTERVAL", "1000"),
+            ("OTEL_BLRP_SCHEDULE_DELAY", "50"),
+        ]);
+        let handle = tokio::spawn(dyn_tel.run_with_collector(
+            rt.clone(),
+            routes_rx,
+            dyn_shutdown.subscribe(),
+            dyn_collector.clone(),
+            Duration::from_millis(80),
+            Duration::from_millis(20),
+        ));
+
+        // Publish Routes AFTER loop enters select! -> hits wait_routes, then publish DB source ->
+        // hits wait_db & initial_metrics_sleep, then push log batch -> hits collector_notify!
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let _ = routes_tx.send(Some(routes_obj.clone()));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let db_src = SelfMonitoringDbSource::new(
+            pool.clone(),
+            KeySecrets::new("test-secret", None),
+            &ep_trimmed,
+        );
+        routes_obj.set_self_monitoring_db(db_src.clone());
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        for i in 0..100 {
+            dyn_collector.push_log(OtlpLogRecord {
+                time_unix_nano: format!("1700000002000000{i:03}"),
+                severity_number: 9,
+                severity_text: "INFO",
+                body: format!("batch log {i}"),
+                attributes: Vec::new(),
+                trace_id: None,
+                span_id: None,
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        // Rotate key and notify change_notify -> hits Some(_) -> Some(target) branch!
+        sqlx::query(r#"UPDATE "GlobalConfig" SET "selfMonitoring" = $1"#)
+            .bind(json!({
+                "enabled": true,
+                "projectId": project_id.to_string(),
+                "telemetryIngestionKeyId": key_2.to_string(),
+            }))
+            .execute(&pool)
+            .await?;
+        self_monitoring_change_notify().notify_waiters();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Push pending log + span and trigger shutdown to hit flush_all_pending!
+        dyn_collector.push_log(OtlpLogRecord {
+            time_unix_nano: "1700000003000000000".into(),
+            severity_number: 9,
+            severity_text: "INFO",
+            body: "final log".into(),
+            attributes: Vec::new(),
+            trace_id: None,
+            span_id: None,
+        });
+        dyn_collector.push_span(OtlpSpanRecord {
+            trace_id: "33333333333333333333333333333333".into(),
+            span_id: "4444444444444444".into(),
+            parent_span_id: None,
+            name: "shutdown span".into(),
+            kind: 2,
+            start_time_unix_nano: "1700000003000000000".into(),
+            end_time_unix_nano: "1700000003001000000".into(),
+            attributes: Vec::new(),
+            status: OtlpSpanStatus::Unset,
+        });
+        dyn_shutdown.trigger(rt.gate());
+        tokio::time::timeout(Duration::from_secs(5), handle).await??;
+        assert!(!mock.requests().is_empty());
+
+        // Also test load_target returning None for disabled key and expired key
+        sqlx::query(r#"UPDATE "TelemetryIngestionKey" SET "isEnabled" = false WHERE "_id" = $1"#)
+            .bind(key_2)
+            .execute(&pool)
+            .await?;
+        assert_eq!(db_src.load_target().await?, None);
+        sqlx::query(
+            r#"UPDATE "TelemetryIngestionKey" SET "isEnabled" = true, "expiresAt" = now() - interval '1 hour' WHERE "_id" = $1"#,
+        )
+        .bind(key_2)
+        .execute(&pool)
+        .await?;
+        assert_eq!(db_src.load_target().await?, None);
+
+        // Test export_metrics & flush_traces_once error reporting on unreachable endpoint
+        let fail_tel = read(&[
+            ("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1"),
+            ("OPENTELEMETRY_EXPORTER_OTLP_HEADERS", "none"),
+        ]);
+        let reporter = SelfMonitoringFailureReporter::default();
+        assert!(fail_tel
+            .send_once(&client, &mut DeltaTemporality::default())
+            .await
+            .is_err());
+        let sm_bad = SelfMonitoringTarget {
+            endpoint: "http://127.0.0.1:1/otlp".into(),
+            ingestion_key: "k".into(),
+        };
+        fail_tel
+            .export_metrics(
+                &client,
+                &mut DeltaTemporality::default(),
+                Some(&sm_bad),
+                &reporter,
+            )
+            .await;
+        fail_tel
+            .export_metrics(&client, &mut DeltaTemporality::default(), None, &reporter)
+            .await;
+        let c2 = OwnTelemetryCollector::new();
+        c2.configure(true, true, false, 1.0);
+        c2.push_span(OtlpSpanRecord {
+            trace_id: "55555555555555555555555555555555".into(),
+            span_id: "6666666666666666".into(),
+            parent_span_id: None,
+            name: "err span".into(),
+            kind: 2,
+            start_time_unix_nano: "1700000004000000000".into(),
+            end_time_unix_nano: "1700000004001000000".into(),
+            attributes: Vec::new(),
+            status: OtlpSpanStatus::Unset,
+        });
+        assert!(fail_tel
+            .flush_traces_once(&client, &c2, Some(&sm_bad), &reporter)
+            .await
+            .is_err());
+        Ok(())
+    }
 }

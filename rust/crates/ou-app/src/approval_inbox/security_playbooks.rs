@@ -417,3 +417,96 @@ impl ApprovalSource for SecurityPlaybookApprovals {
         Ok(result)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use ou_db_pg::{
+        InteractionProps, NotPortedWorkspaceMessaging, PgServiceConfig, SqlxPgExecutor,
+    };
+    use sqlx::postgres::PgPoolOptions;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn security_playbook_approvals_covers_debug_errors_normalization_and_guards(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pool = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let adapter = SecurityPlaybookApprovals::new(
+            pool,
+            Arc::clone(&service),
+            Arc::new(NotPortedWorkspaceMessaging),
+        );
+        assert!(format!("{adapter:?}").contains("SecurityPlaybookApprovals"));
+        assert_eq!(adapter.engine(), UnifiedApprovalEngine::SecurityPlaybook);
+
+        // Error mappings
+        let _ = map_platform_error(PlatformError::BadData("b".into()));
+        let _ = map_platform_error(PlatformError::NotFound("n".into()));
+        let _ = map_platform_error(PlatformError::NotAuthorized("a".into()));
+        let _ = map_platform_error(PlatformError::Forbidden("f".into()));
+        let _ = map_platform_error(PlatformError::Internal("i".into()));
+
+        // normalize_run: non-waiting -> None, empty targets vs proposed targets
+        let project_id = Uuid::new_v4().to_string();
+        let user_id = Uuid::new_v4().to_string();
+        let ctx =
+            ApprovalContext::new(&project_id, &user_id, &InteractionProps::root(), Utc::now());
+        let non_waiting = json!({ "_id": Uuid::new_v4().to_string(), "status": "Running" });
+        assert!(normalize_run(non_waiting.as_object().unwrap_or(&Map::new()), &ctx).is_none());
+
+        let waiting_empty = json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": project_id,
+            "status": WAITING_FOR_APPROVAL,
+            "currentStepIndex": 0,
+            "steps": [{ "id": "st-1", "action": "notify" }],
+            "stepResults": [{ "stepId": "st-1", "targets": [] }]
+        });
+        let item_empty = normalize_run(waiting_empty.as_object().unwrap_or(&Map::new()), &ctx)
+            .ok_or("expected normalized waiting playbook")?;
+        assert_eq!(item_empty.risk_level, UnifiedApprovalRiskLevel::High);
+        assert!(item_empty.summary.contains("is waiting for approval"));
+
+        // Guards without permission & invalid IDs
+        let no_perm_ctx = ApprovalContext::new(
+            &project_id,
+            &user_id,
+            &InteractionProps::for_user(&user_id, Some(&project_id)),
+            Utc::now(),
+        );
+        assert!(adapter.list_pending(&no_perm_ctx, 10).await?.is_empty());
+        assert!(adapter.find(&no_perm_ctx, "not-uuid").await?.is_none());
+        let req = UnifiedApprovalDecisionRequest {
+            action: UnifiedApprovalDecisionAction::Approve,
+            plan_fingerprint: None,
+            reason: None,
+            expected_approval_step: None,
+            targets: None,
+            tool_decisions: None,
+            from: None,
+        };
+        assert!(adapter
+            .decide(&no_perm_ctx, "not-uuid", &req, &item_empty)
+            .await
+            .is_err());
+        assert!(adapter
+            .decide(&no_perm_ctx, &Uuid::new_v4().to_string(), &req, &item_empty)
+            .await
+            .is_err());
+
+        // Product switched off guard
+        let off_adapter = adapter.with_server_products(ServerProducts::new(service, "none", false));
+        assert!(off_adapter
+            .decide(&ctx, &Uuid::new_v4().to_string(), &req, &item_empty)
+            .await
+            .is_err());
+        Ok(())
+    }
+}

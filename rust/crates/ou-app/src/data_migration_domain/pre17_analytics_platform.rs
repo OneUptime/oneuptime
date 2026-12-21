@@ -1264,6 +1264,12 @@ async fn backfill_product_analytics_from_kept_sessions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::routing::any;
+    use axum::Router;
+    use ou_cache::{CacheBackend, LocalCacheBackend};
+    use ou_db_ch::ClickHouseConfig;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn merge_test_pages_acknowledged_prepends_earlier_and_keeps_newest_500() {
@@ -1302,5 +1308,178 @@ mod tests {
                 "rumApplicationId NOT IN ('{long_app}', '{short_app}')"
             ))
         );
+        // Same retention bucket groups apps + None uses default floor
+        let short_app_2 = Uuid::new_v4();
+        let pred_grouped = build_pa_keep_predicate(
+            now,
+            &[
+                (short_app, Some(3)),
+                (short_app_2, Some(3)),
+                (long_app, None),
+            ],
+        );
+        assert!(pred_grouped.contains(&short_app.to_string()));
+        assert!(pred_grouped.contains(&short_app_2.to_string()));
+    }
+
+    #[tokio::test]
+    async fn backfill_data_observability_attention_columns_errors_after_retries_on_dead_pool(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        crate::test_logged();
+        let dead_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(25))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let res = backfill_data_observability_attention_columns(&dead_pool).await;
+        assert!(res.err().is_some_and(|e| e.contains("failed after")));
+        assert!(set_workspace_summary_timezones(&dead_pool).await.is_err());
+        assert!(backfill_label_name_sort_keys(&dead_pool).await.is_err());
+        assert!(
+            settle_on_call_notifications_stuck_before_upgrade(&dead_pool)
+                .await
+                .is_err()
+        );
+        assert!(note_test_pages_acknowledged_before_first_steps(&dead_pool)
+            .await
+            .is_err());
+        // ScheduleRemindersMissedByReminderRuleLookup logs and continues per target
+        schedule_reminders_missed_by_reminder_rule_lookup(&dead_pool).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn backfill_product_analytics_executes_partition_backfill_and_handles_bad_parts(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        crate::test_logged();
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'PaProj', 'pa-proj')"#,
+        )
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "RumApplication" ("_id", "version", "projectId", "name", "slug", "appIdentifier", "productAnalyticsRetentionInMonths")
+               VALUES ($1, 1, $3, 'AppShort', 'app-short', 'app-short-id', 3), ($2, 1, $3, 'AppLong', 'app-long', 'app-long-id', 25)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let inserts = Arc::new(AtomicUsize::new(0));
+        let mode = Arc::new(std::sync::Mutex::new("ok"));
+        let inserts_srv = Arc::clone(&inserts);
+        let mode_srv = Arc::clone(&mode);
+        let app = Router::new().fallback(any(move |body: String| {
+            let inserts_srv = Arc::clone(&inserts_srv);
+            let mode_srv = Arc::clone(&mode_srv);
+            async move {
+                let q = body.trim();
+                let current_mode = mode_srv.lock().map(|g| *g).unwrap_or("ok");
+                if q.starts_with("EXISTS TABLE") {
+                    if current_mode == "missing_table" {
+                        return "0\n".to_string();
+                    }
+                    return "1\n".to_string();
+                }
+                if q.contains("system.parts") {
+                    return match current_mode {
+                        "missing_field" => "{\"other\":1}\n".to_string(),
+                        "bad_part" => "{\"paPartition\":\"bad\"}\n".to_string(),
+                        _ => "{\"paPartition\":\"20260115\"}\n{\"paPartition\":\"20260114\"}\n"
+                            .to_string(),
+                    };
+                }
+                if q.contains("system.mutations") {
+                    return "{\"paPending\":0,\"paMutation\":\"\",\"paFailure\":\"\"}\n"
+                        .to_string();
+                }
+                if q.starts_with("INSERT INTO") {
+                    inserts_srv.fetch_add(1, Ordering::Relaxed);
+                }
+                String::new()
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let ch = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr}")))?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let cache = Arc::new(LocalCacheBackend::new(64));
+        let locks: Arc<dyn DistributedLock> = Arc::clone(&cache) as Arc<dyn DistributedLock>;
+        let cache_backend: Arc<dyn CacheBackend> = Arc::clone(&cache) as Arc<dyn CacheBackend>;
+        cache
+            .set(
+                PA_BACKFILL_DONE_THROUGH_KEY,
+                "20260115".to_string(),
+                Duration::from_secs(60),
+            )
+            .await?;
+
+        let mut deps = ExecutorDeps::new(pool.clone(), service, cache_backend);
+        deps.clickhouse = Some(ch);
+
+        // 0. Before ou_cron_leases schema exists, cron lease store reports Unavailable
+        assert!(backfill_product_analytics_from_kept_sessions(&deps, &locks)
+            .await
+            .err()
+            .is_some_and(|e| e.contains("cron lease store unavailable")));
+
+        // Install job queue & cron lease schema so partition backfill acquires lease cleanly!
+        ou_jobs::PgJobQueue::new(pool.clone())
+            .ensure_schema()
+            .await?;
+
+        // 1. Happy path: skips 20260115 (already done_through), backfills 20260114 (2 INSERTs)
+        backfill_product_analytics_from_kept_sessions(&deps, &locks).await?;
+        assert_eq!(inserts.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            cache.get(PA_BACKFILL_DONE_THROUGH_KEY).await?.as_deref(),
+            Some("20260114")
+        );
+
+        // 2. Missing table skips cleanly
+        if let Ok(mut g) = mode.lock() {
+            *g = "missing_table";
+        }
+        backfill_product_analytics_from_kept_sessions(&deps, &locks).await?;
+
+        // 3. Missing paPartition field errors
+        if let Ok(mut g) = mode.lock() {
+            *g = "missing_field";
+        }
+        assert!(backfill_product_analytics_from_kept_sessions(&deps, &locks)
+            .await
+            .err()
+            .is_some_and(|e| e.contains("missing paPartition")));
+
+        // 4. Non-8-digit partition name errors
+        if let Ok(mut g) = mode.lock() {
+            *g = "bad_part";
+        }
+        assert!(backfill_product_analytics_from_kept_sessions(&deps, &locks)
+            .await
+            .err()
+            .is_some_and(|e| e.contains("unexpected partition name")));
+
+        // 5. No ClickHouse configured errors
+        deps.clickhouse = None;
+        assert!(backfill_product_analytics_from_kept_sessions(&deps, &locks)
+            .await
+            .err()
+            .is_some_and(|e| e.contains("requires ClickHouse")));
+
+        srv.abort();
+        Ok(())
     }
 }

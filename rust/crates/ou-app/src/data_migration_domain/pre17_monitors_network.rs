@@ -198,6 +198,13 @@ async fn refresh_stamped_monitor_status(
 // ============================================================================
 
 async fn backfill_monitor_backed_device_status(pool: &PgPool) -> Result<(), String> {
+    backfill_monitor_backed_device_status_with_page_size(pool, DEVICE_PAGE_SIZE).await
+}
+
+async fn backfill_monitor_backed_device_status_with_page_size(
+    pool: &PgPool,
+    page_size: i64,
+) -> Result<(), String> {
     let mut after_id: Option<Uuid> = None;
     let mut refreshed: usize = 0;
 
@@ -212,7 +219,7 @@ async fn backfill_monitor_backed_device_status(pool: &PgPool) -> Result<(), Stri
                    ORDER BY "_id" ASC
                    LIMIT $1"#,
             )
-            .bind(DEVICE_PAGE_SIZE)
+            .bind(page_size)
             .bind(cursor)
             .fetch_all(pool)
             .await
@@ -225,7 +232,7 @@ async fn backfill_monitor_backed_device_status(pool: &PgPool) -> Result<(), Stri
                    ORDER BY "_id" ASC
                    LIMIT $1"#,
             )
-            .bind(DEVICE_PAGE_SIZE)
+            .bind(page_size)
             .fetch_all(pool)
             .await
             .map_err(|err| err.to_string())?,
@@ -252,7 +259,7 @@ async fn backfill_monitor_backed_device_status(pool: &PgPool) -> Result<(), Stri
                 }
             }
         }
-        if (len as i64) < DEVICE_PAGE_SIZE {
+        if (len as i64) < page_size {
             break;
         }
         after_id = last;
@@ -267,6 +274,13 @@ async fn backfill_monitor_backed_device_status(pool: &PgPool) -> Result<(), Stri
 // ============================================================================
 
 async fn backfill_monitor_backed_device_reachability(pool: &PgPool) -> Result<(), String> {
+    backfill_monitor_backed_device_reachability_with_page_size(pool, DEVICE_PAGE_SIZE).await
+}
+
+async fn backfill_monitor_backed_device_reachability_with_page_size(
+    pool: &PgPool,
+    page_size: i64,
+) -> Result<(), String> {
     let mut after_id: Option<Uuid> = None;
     let mut cleaned: usize = 0;
 
@@ -285,7 +299,7 @@ async fn backfill_monitor_backed_device_reachability(pool: &PgPool) -> Result<()
                    ORDER BY "_id" ASC
                    LIMIT $1"#,
             )
-            .bind(DEVICE_PAGE_SIZE)
+            .bind(page_size)
             .bind(cursor)
             .fetch_all(pool)
             .await
@@ -303,7 +317,7 @@ async fn backfill_monitor_backed_device_reachability(pool: &PgPool) -> Result<()
                    ORDER BY "_id" ASC
                    LIMIT $1"#,
             )
-            .bind(DEVICE_PAGE_SIZE)
+            .bind(page_size)
             .fetch_all(pool)
             .await
             .map_err(|err| err.to_string())?,
@@ -359,7 +373,7 @@ async fn backfill_monitor_backed_device_reachability(pool: &PgPool) -> Result<()
                 }
             }
         }
-        if (len as i64) < DEVICE_PAGE_SIZE {
+        if (len as i64) < page_size {
             break;
         }
         after_id = last;
@@ -374,6 +388,13 @@ async fn backfill_monitor_backed_device_reachability(pool: &PgPool) -> Result<()
 // ============================================================================
 
 async fn normalize_monitoring_interval(pool: &PgPool) -> Result<(), String> {
+    normalize_monitoring_interval_with_page_size(pool, INTERVAL_PAGE_SIZE).await
+}
+
+async fn normalize_monitoring_interval_with_page_size(
+    pool: &PgPool,
+    page_size: i64,
+) -> Result<(), String> {
     let mut normalized_count: usize = 0;
     let mut unrecognized_count: usize = 0;
     let mut samples: Vec<String> = Vec::new();
@@ -405,13 +426,13 @@ async fn normalize_monitoring_interval(pool: &PgPool) -> Result<(), String> {
         loop {
             let rows = match after_id {
                 Some(cursor) => sqlx::query(sqlx::AssertSqlSafe(select_cursor.as_str()))
-                    .bind(INTERVAL_PAGE_SIZE)
+                    .bind(page_size)
                     .bind(cursor)
                     .fetch_all(pool)
                     .await
                     .map_err(|err| err.to_string())?,
                 None => sqlx::query(sqlx::AssertSqlSafe(select_first.as_str()))
-                    .bind(INTERVAL_PAGE_SIZE)
+                    .bind(page_size)
                     .fetch_all(pool)
                     .await
                     .map_err(|err| err.to_string())?,
@@ -456,7 +477,7 @@ async fn normalize_monitoring_interval(pool: &PgPool) -> Result<(), String> {
                     }
                 }
             }
-            if (len as i64) < INTERVAL_PAGE_SIZE {
+            if (len as i64) < page_size {
                 break;
             }
             after_id = last;
@@ -479,6 +500,13 @@ async fn normalize_monitoring_interval(pool: &PgPool) -> Result<(), String> {
 // ============================================================================
 
 async fn record_monitoring_off_on_status_timelines(deps: &ExecutorDeps) -> Result<(), String> {
+    record_monitoring_off_on_status_timelines_with_page_size(deps, DEVICE_PAGE_SIZE).await
+}
+
+async fn record_monitoring_off_on_status_timelines_with_page_size(
+    deps: &ExecutorDeps,
+    page_size: i64,
+) -> Result<(), String> {
     let dashboard_url = DashboardUrl::from_env(&deps.env);
     let mut after_id: Option<Uuid> = None;
     let mut recorded: usize = 0;
@@ -493,7 +521,7 @@ async fn record_monitoring_off_on_status_timelines(deps: &ExecutorDeps) -> Resul
                    ORDER BY "_id" ASC
                    LIMIT $1"#,
             )
-            .bind(DEVICE_PAGE_SIZE)
+            .bind(page_size)
             .bind(cursor)
             .fetch_all(&deps.pool)
             .await
@@ -505,7 +533,7 @@ async fn record_monitoring_off_on_status_timelines(deps: &ExecutorDeps) -> Resul
                    ORDER BY "_id" ASC
                    LIMIT $1"#,
             )
-            .bind(DEVICE_PAGE_SIZE)
+            .bind(page_size)
             .fetch_all(&deps.pool)
             .await
             .map_err(|err| err.to_string())?,
@@ -530,7 +558,7 @@ async fn record_monitoring_off_on_status_timelines(deps: &ExecutorDeps) -> Resul
                 }
             }
         }
-        if (len as i64) < DEVICE_PAGE_SIZE {
+        if (len as i64) < page_size {
             break;
         }
         after_id = last;
@@ -547,6 +575,13 @@ async fn record_monitoring_off_on_status_timelines(deps: &ExecutorDeps) -> Resul
 // ============================================================================
 
 async fn restamp_devices_of_monitors_not_checked(pool: &PgPool) -> Result<(), String> {
+    restamp_devices_of_monitors_not_checked_with_page_size(pool, DEVICE_PAGE_SIZE).await
+}
+
+async fn restamp_devices_of_monitors_not_checked_with_page_size(
+    pool: &PgPool,
+    page_size: i64,
+) -> Result<(), String> {
     let mut after_id: Option<Uuid> = None;
     let mut restamped: usize = 0;
 
@@ -562,7 +597,7 @@ async fn restamp_devices_of_monitors_not_checked(pool: &PgPool) -> Result<(), St
                    ORDER BY "_id" ASC
                    LIMIT $1"#,
             )
-            .bind(DEVICE_PAGE_SIZE)
+            .bind(page_size)
             .bind(cursor)
             .fetch_all(pool)
             .await
@@ -576,7 +611,7 @@ async fn restamp_devices_of_monitors_not_checked(pool: &PgPool) -> Result<(), St
                    ORDER BY "_id" ASC
                    LIMIT $1"#,
             )
-            .bind(DEVICE_PAGE_SIZE)
+            .bind(page_size)
             .fetch_all(pool)
             .await
             .map_err(|err| err.to_string())?,
@@ -644,7 +679,7 @@ async fn restamp_devices_of_monitors_not_checked(pool: &PgPool) -> Result<(), St
             }
         }
 
-        if (len as i64) < DEVICE_PAGE_SIZE {
+        if (len as i64) < page_size {
             break;
         }
         after_id = last;
@@ -813,6 +848,14 @@ fn escape_md_inline(text: &str) -> String {
 async fn resolve_what_monitors_turned_off_would_have_resolved(
     deps: &ExecutorDeps,
 ) -> Result<(), String> {
+    resolve_what_monitors_turned_off_would_have_resolved_with_page_size(deps, DEVICE_PAGE_SIZE)
+        .await
+}
+
+async fn resolve_what_monitors_turned_off_would_have_resolved_with_page_size(
+    deps: &ExecutorDeps,
+    page_size: i64,
+) -> Result<(), String> {
     let Some(inc_timeline_table) = find_table("IncidentStateTimeline") else {
         return Err("IncidentStateTimeline table metadata missing".to_string());
     };
@@ -836,7 +879,7 @@ async fn resolve_what_monitors_turned_off_would_have_resolved(
                    ORDER BY "_id" ASC
                    LIMIT $1"#,
             )
-            .bind(DEVICE_PAGE_SIZE)
+            .bind(page_size)
             .bind(cursor)
             .fetch_all(&deps.pool)
             .await
@@ -849,7 +892,7 @@ async fn resolve_what_monitors_turned_off_would_have_resolved(
                    ORDER BY "_id" ASC
                    LIMIT $1"#,
             )
-            .bind(DEVICE_PAGE_SIZE)
+            .bind(page_size)
             .fetch_all(&deps.pool)
             .await
             .map_err(|err| err.to_string())?,
@@ -1059,7 +1102,7 @@ async fn resolve_what_monitors_turned_off_would_have_resolved(
             }
         }
 
-        if (len as i64) < DEVICE_PAGE_SIZE {
+        if (len as i64) < page_size {
             break;
         }
         after_id = last;
@@ -1076,6 +1119,13 @@ async fn resolve_what_monitors_turned_off_would_have_resolved(
 // ============================================================================
 
 async fn backfill_network_device_manufacturer(pool: &PgPool) -> Result<(), String> {
+    backfill_network_device_manufacturer_with_page_size(pool, MANUFACTURER_PAGE_SIZE).await
+}
+
+async fn backfill_network_device_manufacturer_with_page_size(
+    pool: &PgPool,
+    page_size: i64,
+) -> Result<(), String> {
     let mut after_id: Option<Uuid> = None;
     let mut updated_total: u64 = 0;
 
@@ -1087,7 +1137,7 @@ async fn backfill_network_device_manufacturer(pool: &PgPool) -> Result<(), Strin
                    ORDER BY "_id" ASC
                    LIMIT $1"#,
             )
-            .bind(MANUFACTURER_PAGE_SIZE)
+            .bind(page_size)
             .bind(cursor)
             .fetch_all(pool)
             .await
@@ -1098,7 +1148,7 @@ async fn backfill_network_device_manufacturer(pool: &PgPool) -> Result<(), Strin
                    ORDER BY "_id" ASC
                    LIMIT $1"#,
             )
-            .bind(MANUFACTURER_PAGE_SIZE)
+            .bind(page_size)
             .fetch_all(pool)
             .await
             .map_err(|err| err.to_string())?,
@@ -1133,7 +1183,7 @@ async fn backfill_network_device_manufacturer(pool: &PgPool) -> Result<(), Strin
             }
         }
 
-        if (len as i64) < MANUFACTURER_PAGE_SIZE {
+        if (len as i64) < page_size {
             break;
         }
         after_id = last;
@@ -1143,4 +1193,145 @@ async fn backfill_network_device_manufacturer(pool: &PgPool) -> Result<(), Strin
         "BackfillNetworkDeviceManufacturer: refreshed manufacturer on {updated_total} device(s)."
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn pre17_monitors_network_cursor_pagination_and_edge_cases(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        crate::test_logged();
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let deps = ExecutorDeps::new(pool.clone(), service, Arc::new(LocalCacheBackend::new(32)));
+
+        let project_id = Uuid::new_v4();
+        let ms_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'NetPag', 'net-pag')"#,
+        )
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState")
+               VALUES ($1, 1, $2, 'Up', 'np-up', '#22c55e', 1, true)"#,
+        )
+        .bind(ms_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let m1 = Uuid::new_v4();
+        let m2 = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "disableActiveMonitoring", "monitoringInterval")
+               VALUES
+                 ($1, 1, $3, 'M1', 'm1', 'Website', $4, true, 'bogus-unrecognized-interval'),
+                 ($2, 1, $3, 'M2', 'm2', 'Website', $4, true, '*/5 * * * *')"#,
+        )
+        .bind(m1)
+        .bind(m2)
+        .bind(project_id)
+        .bind(ms_id)
+        .execute(&pool)
+        .await?;
+
+        let t1 = Uuid::new_v4();
+        let t2 = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MonitorTemplate" ("_id", "version", "projectId", "templateName", "slug", "monitorType", "monitoringInterval")
+               VALUES
+                 ($1, 1, $3, 'T1', 't1', 'Website', 'bogus-tpl'),
+                 ($2, 1, $3, 'T2', 't2', 'Website', '*/10 * * * *')"#,
+        )
+        .bind(t1)
+        .bind(t2)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let d1 = Uuid::new_v4();
+        let d2 = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname", "monitorId", "monitoringMethod", "currentMonitorStatusId", "isReachable", "lastSeenAt", "sysObjectId")
+               VALUES
+                 ($1, 1, $3, 'D1', 'd1', '10.0.0.1', $4, 'Monitor', $6, true, now(), '1.3.6.1.4.1.9.1.1'),
+                 ($2, 1, $3, 'D2', 'd2', '10.0.0.2', $5, 'Monitor', $6, true, now(), '1.3.6.1.4.1.2636.1.1')"#,
+        )
+        .bind(d1)
+        .bind(d2)
+        .bind(project_id)
+        .bind(m1)
+        .bind(m2)
+        .bind(ms_id)
+        .execute(&pool)
+        .await?;
+
+        backfill_monitor_backed_device_status_with_page_size(&pool, 1).await?;
+        backfill_monitor_backed_device_reachability_with_page_size(&pool, 1).await?;
+        normalize_monitoring_interval_with_page_size(&pool, 1).await?;
+        record_monitoring_off_on_status_timelines_with_page_size(&deps, 1).await?;
+        restamp_devices_of_monitors_not_checked_with_page_size(&pool, 1).await?;
+        resolve_what_monitors_turned_off_would_have_resolved_with_page_size(&deps, 1).await?;
+        backfill_network_device_manufacturer_with_page_size(&pool, 1).await?;
+
+        let mfrs: Vec<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "manufacturer" FROM "NetworkDevice" WHERE "_id" IN ($1, $2) ORDER BY "name" ASC"#,
+        )
+        .bind(d1)
+        .bind(d2)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(mfrs.len(), 2);
+
+        // Dead-pool error paths across all pre17_monitors_network migrations
+        let dead_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(25))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let dead_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(dead_pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let dead_deps = ExecutorDeps::new(
+            dead_pool.clone(),
+            dead_service,
+            Arc::new(LocalCacheBackend::new(8)),
+        );
+        assert!(close_orphaned_monitor_status_timeline_rows(&dead_pool)
+            .await
+            .is_err());
+        assert!(backfill_monitor_backed_device_status(&dead_pool)
+            .await
+            .is_err());
+        assert!(backfill_monitor_backed_device_reachability(&dead_pool)
+            .await
+            .is_err());
+        assert!(normalize_monitoring_interval(&dead_pool).await.is_err());
+        assert!(record_monitoring_off_on_status_timelines(&dead_deps)
+            .await
+            .is_err());
+        assert!(restamp_devices_of_monitors_not_checked(&dead_pool)
+            .await
+            .is_err());
+        assert!(
+            resolve_what_monitors_turned_off_would_have_resolved(&dead_deps)
+                .await
+                .is_err()
+        );
+        assert!(backfill_network_device_manufacturer(&dead_pool)
+            .await
+            .is_err());
+        Ok(())
+    }
 }

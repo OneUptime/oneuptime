@@ -1152,3 +1152,114 @@ pub(super) fn workflow(context: &Context<'_>, builder: &mut Builder) {
     builder.mount(feature_set, WORKFLOW_ROUTER, router);
     builder.wired(WORKFLOW_ROUTER, wiring);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_crypto::encrypt;
+    use serde_json::json;
+    use sqlx::postgres::PgPoolOptions;
+    use std::time::Duration;
+
+    #[test]
+    fn parse_global_telephony_clients_and_secrets_extracts_gateway_and_all_alt_providers() {
+        let env = EnvSource::from_pairs([
+            ("GLOBAL_SMS_PROVIDER", "gateway"),
+            (
+                "GLOBAL_SMS_PROVIDER_CONFIG_JSON",
+                &json!({
+                    "url": "https://gw.example.com/send",
+                    "telnyxPublicKey": "telnyx-pk",
+                    "sinchApplicationKey": "sinch-app-key"
+                })
+                .to_string(),
+            ),
+            (
+                "GLOBAL_SMS_PROVIDER_SECRETS_JSON",
+                &json!({
+                    "secret": "gw-secret",
+                    "awsWebhookVerifyToken": "aws-tok",
+                    "vonageSignatureSecret": "vonage-sec",
+                    "plivoAuthToken": "plivo-tok",
+                    "azureWebhookSecret": "azure-sec",
+                    "sinchApplicationSecret": "sinch-sec",
+                    "sipGatewaySecret": "sip-sec"
+                })
+                .to_string(),
+            ),
+            ("GLOBAL_CALL_PROVIDER", "other"),
+            (
+                "GLOBAL_CALL_PROVIDER_SECRETS_JSON",
+                &json!({ "publicKey": "telnyx-call-pk" }).to_string(),
+            ),
+        ]);
+        let (gw, token, alt) = parse_global_telephony_clients_and_secrets(&env);
+        assert!(gw.is_some());
+        assert_eq!(token.as_deref(), Some("gw-secret"));
+        assert_eq!(alt.aws_webhook_verify_tokens, vec!["aws-tok"]);
+        assert_eq!(alt.telnyx_public_keys, vec!["telnyx-pk", "telnyx-call-pk"]);
+        assert_eq!(alt.vonage_signature_secrets, vec!["vonage-sec"]);
+        assert_eq!(alt.plivo_auth_tokens, vec!["plivo-tok"]);
+        assert_eq!(alt.azure_webhook_secrets, vec!["azure-sec"]);
+        assert_eq!(alt.sinch_voice_apps.len(), 1);
+        assert_eq!(alt.sip_gateway_secrets, vec!["sip-sec"]);
+
+        // google_tag_manager honors billing_enabled & override switch
+        assert!(!google_tag_manager(&EnvSource::default()));
+        assert!(google_tag_manager(&EnvSource::from_pairs([(
+            "BILLING_ENABLED",
+            "true",
+        )])));
+        assert!(!google_tag_manager(&EnvSource::from_pairs([
+            ("BILLING_ENABLED", "true"),
+            ("GOOGLE_TAG_MANAGER_ENABLED", "false"),
+        ])));
+    }
+
+    #[tokio::test]
+    async fn load_email_event_secrets_reads_plaintext_encrypted_and_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dead_pool = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        assert!(load_email_event_secrets(&dead_pool, &EnvSource::default())
+            .await
+            .is_err());
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let secret = "email-webhook-test-secret";
+        let env = EnvSource::from_pairs([("ENCRYPTION_SECRET", secret)]);
+        sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "sendgridEventWebhookVerificationKey" = $1,
+                   "mailgunWebhookSigningKey" = $2,
+                   "postmarkWebhookUsername" = '  pm-user  ',
+                   "postmarkWebhookPassword" = '   ',
+                   "resendWebhookSigningSecret" = 'plain-resend',
+                   "amazonSesEventTopicArns" = E'arn:aws:sns:us-east-1:1:a, \n arn:aws:sns:us-east-1:1:b'
+               WHERE "_id" = $3"#,
+        )
+        .bind(encrypt("sg-key", secret))
+        .bind(encrypt("mg-key", secret))
+        .bind(uuid::Uuid::nil())
+        .execute(&pool)
+        .await?;
+
+        let loaded = load_email_event_secrets(&pool, &env).await?;
+        assert_eq!(loaded.sendgrid_verification_key.as_deref(), Some("sg-key"));
+        assert_eq!(loaded.mailgun_signing_key.as_deref(), Some("mg-key"));
+        assert_eq!(loaded.postmark_basic_username.as_deref(), Some("pm-user"));
+        assert_eq!(loaded.postmark_basic_password, None);
+        assert_eq!(
+            loaded.resend_webhook_secret.as_deref(),
+            Some("plain-resend")
+        );
+        assert_eq!(
+            loaded.sns_allowed_topic_arns,
+            vec!["arn:aws:sns:us-east-1:1:a", "arn:aws:sns:us-east-1:1:b"]
+        );
+        Ok(())
+    }
+}

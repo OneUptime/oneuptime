@@ -1092,8 +1092,8 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
             WorkflowError::BadData(format!("Invalid runbookId: {}", request.runbook_id))
         })?;
 
-        let row: Option<(bool,)> = sqlx::query_as(
-            "SELECT COALESCE(\"isEnabled\", true) FROM \"Runbook\" \
+        let row: Option<(bool, String)> = sqlx::query_as(
+            "SELECT COALESCE(\"isEnabled\", true), COALESCE(\"name\", '') FROM \"Runbook\" \
              WHERE \"_id\" = $1 AND \"projectId\" = $2 AND \"deletedAt\" IS NULL LIMIT 1",
         )
         .bind(runbook_uuid)
@@ -1102,7 +1102,7 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
         .await
         .map_err(|e| WorkflowError::Internal(format!("Runbook lookup failed: {e}")))?;
 
-        let Some((is_enabled,)) = row else {
+        let Some((is_enabled, runbook_name)) = row else {
             return Ok(RunbookStartResult {
                 started: false,
                 execution_id: String::new(),
@@ -1122,6 +1122,11 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
         let exec_table = find_table("RunbookExecution").ok_or_else(|| {
             WorkflowError::Internal("RunbookExecution table missing from schema".to_string())
         })?;
+        let name_snapshot: String = if runbook_name.trim().is_empty() {
+            "Runbook".to_string()
+        } else {
+            runbook_name.chars().take(100).collect()
+        };
         let mut data = Map::new();
         data.insert(
             "projectId".to_string(),
@@ -1130,6 +1135,10 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
         data.insert(
             "runbookId".to_string(),
             Value::String(runbook_uuid.to_string()),
+        );
+        data.insert(
+            "runbookNameSnapshot".to_string(),
+            Value::String(name_snapshot),
         );
         data.insert("status".to_string(), Value::String("Scheduled".to_string()));
         data.insert(
@@ -1338,11 +1347,11 @@ impl PgClickHouseHealthReader {
                 "SELECT count() AS total_spans, \
                  countIf(statusCode = 2) AS error_spans, \
                  quantileExactIf(0.99)(durationUnixNano, durationUnixNano > 0) AS p99_ns \
-                 FROM SpanItem \
+                 FROM SpanItemV3 \
                  WHERE projectId = ",
             )
             .push_param(ChParamType::String, project_id)
-            .push_sql(" AND serviceId = ")
+            .push_sql(" AND primaryEntityId = ")
             .push_param(ChParamType::String, service_id)
             .push_sql(" AND startTime >= ")
             .push_param(ChParamType::DateTime, since_str);
@@ -1365,11 +1374,11 @@ impl PgClickHouseHealthReader {
         let mut exc_stmt = Statement::new();
         exc_stmt
             .push_sql(
-                "SELECT count() AS exception_count FROM ExceptionInstance \
+                "SELECT count() AS exception_count FROM ExceptionItemV3 \
                  WHERE projectId = ",
             )
             .push_param(ChParamType::String, project_id)
-            .push_sql(" AND serviceId = ")
+            .push_sql(" AND primaryEntityId = ")
             .push_param(ChParamType::String, service_id)
             .push_sql(" AND time >= ")
             .push_param(ChParamType::DateTime, since_str);
@@ -1479,8 +1488,9 @@ impl ProductionHealthReader for PgClickHouseHealthReader {
                  FROM \"Monitor\" m \
                  LEFT JOIN \"MonitorStatus\" ms ON ms.\"_id\" = m.\"currentMonitorStatusId\" \
                  WHERE m.\"projectId\" = $1 AND m.\"deletedAt\" IS NULL \
+                 AND COALESCE(m.\"isArchived\", false) = false \
                  AND COALESCE(m.\"disableActiveMonitoring\", false) = false \
-                 AND EXISTS (SELECT 1 FROM \"ServiceMonitor\" sm \
+                 AND EXISTS (SELECT 1 FROM \"MonitorService\" sm \
                              WHERE sm.\"monitorId\" = m.\"_id\" AND sm.\"serviceId\" = $2) \
                  LIMIT 100",
             )
@@ -1488,7 +1498,7 @@ impl ProductionHealthReader for PgClickHouseHealthReader {
             .bind(service_uuid)
             .fetch_all(&self.pool)
             .await
-            .unwrap_or_default();
+            .map_err(|e| WorkflowError::Internal(format!("Service monitors lookup failed: {e}")))?;
             for (name, status_name, is_operational) in rows {
                 monitors.push(MonitorObservation {
                     name,
@@ -1500,22 +1510,27 @@ impl ProductionHealthReader for PgClickHouseHealthReader {
 
         let mut slos = Vec::new();
         if query.check_slos {
-            let rows: Vec<(String, Option<f64>, Option<bool>)> = sqlx::query_as(
-                "SELECT \"name\", \"currentBurnRate\", \"isDeploymentFrozen\" \
-                 FROM \"ServiceLevelObjective\" \
-                 WHERE \"projectId\" = $1 AND \"serviceId\" = $2 AND \"deletedAt\" IS NULL \
+            let rows: Vec<(String, Option<f64>, bool)> = sqlx::query_as(
+                "SELECT s.\"name\", s.\"currentBurnRate\"::double precision, \
+                        NOT COALESCE(s.\"deploymentsAllowed\", true) \
+                 FROM \"ServiceLevelObjective\" s \
+                 WHERE s.\"projectId\" = $1 AND s.\"deletedAt\" IS NULL \
+                 AND COALESCE(s.\"isEnabled\", true) = true \
+                 AND COALESCE(s.\"isArchived\", false) = false \
+                 AND EXISTS (SELECT 1 FROM \"ServiceLevelObjectiveService\" slos \
+                             WHERE slos.\"serviceLevelObjectiveId\" = s.\"_id\" AND slos.\"serviceId\" = $2) \
                  LIMIT 100",
             )
             .bind(project_uuid)
             .bind(service_uuid)
             .fetch_all(&self.pool)
             .await
-            .unwrap_or_default();
-            for (name, burn_rate, frozen) in rows {
+            .map_err(|e| WorkflowError::Internal(format!("Service SLO lookup failed: {e}")))?;
+            for (name, burn_rate, deployment_frozen) in rows {
                 slos.push(SloObservation {
                     name,
                     burn_rate: burn_rate.unwrap_or(0.0),
-                    deployment_frozen: frozen.unwrap_or(false),
+                    deployment_frozen,
                 });
             }
         }
@@ -1533,8 +1548,14 @@ impl ProductionHealthReader for PgClickHouseHealthReader {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_irc_tls_connector, build_webhook_ssrf_policy, PgWorkflowOnCallPageBackend};
+    use super::{
+        build_irc_tls_connector, build_smtp_ssrf_policy, build_webhook_ssrf_policy,
+        PgClickHouseHealthReader, PgWorkflowAiBackend, PgWorkflowOnCallPageBackend,
+        PgWorkflowRunbookBackend,
+    };
+    use crate::datastores::Datastores;
     use ou_config::EnvSource;
+    use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_domain_incidents::escalation::EscalationEngine;
     use ou_domain_incidents::pg::PgOnCallStore;
@@ -1542,11 +1563,14 @@ mod tests {
         DispatchedNotification, OnCallStore, RecordingNotificationDispatcher, SystemClock,
     };
     use ou_workflow::{
-        OnCallPageAbout, OnCallPageAs, OnCallPageBackend, OnCallPageRequest, PageTargetKind,
-        WorkflowError,
+        AiGenerateTextRequest, AiTextBackend, OnCallPageAbout, OnCallPageAs, OnCallPageBackend,
+        OnCallPageRequest, PageTargetKind, ProductionHealthQuery, ProductionHealthReader,
+        RunbookStartBackend, RunbookStartRequest, WorkflowError,
     };
+    use serde_json::{json, Map};
     use sqlx::PgPool;
     use std::sync::Arc;
+    use std::time::Duration;
     use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1795,5 +1819,571 @@ mod tests {
         assert!(build_irc_tls_connector(&EnvSource::new()).is_some());
         let env = EnvSource::from_pairs([("NODE_EXTRA_CA_CERTS", "/nonexistent/ca.pem")]);
         assert!(build_irc_tls_connector(&env).is_some());
+    }
+
+    #[test]
+    fn smtp_and_webhook_ssrf_policies_honor_env_and_allowlists() {
+        // Self-hosted defaults to allowing RFC1918 relays; explicit block or Cloud billing closes it.
+        assert!(build_smtp_ssrf_policy(&EnvSource::new()).allow_private_networks);
+        assert!(
+            !build_smtp_ssrf_policy(&EnvSource::from_pairs([(
+                "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+                "true"
+            )]))
+            .allow_private_networks
+        );
+        assert!(
+            !build_smtp_ssrf_policy(&EnvSource::from_pairs([("BILLING_ENABLED", "true")]))
+                .allow_private_networks
+        );
+        let policy = build_webhook_ssrf_policy(&EnvSource::from_pairs([(
+            "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST",
+            "10.0.0.0/8,hooks.internal",
+        )]));
+        assert_eq!(policy.allowlist.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn page_backend_handles_new_alert_incidents_policies_schedules_and_errors() -> TestResult
+    {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        seed(&pool).await?;
+        let (backend, _) = backend(&pool);
+        assert!(format!("{backend:?}").contains("PgWorkflowOnCallPageBackend"));
+
+        // Invalid project_id
+        let bad_proj = backend
+            .page(OnCallPageRequest {
+                project_id: "not-a-uuid".into(),
+                ..page_about_the_alert(PageTargetKind::Users, &[], &[])
+            })
+            .await;
+        assert!(matches!(bad_proj, Err(WorkflowError::BadData(_))));
+
+        // Invalid & missing Alert / Incident
+        let bad_alert = backend
+            .page(OnCallPageRequest {
+                about: OnCallPageAbout::Alert {
+                    alert_id: "bad-uuid".into(),
+                },
+                ..page_about_the_alert(PageTargetKind::Users, &[], &[])
+            })
+            .await;
+        assert!(matches!(bad_alert, Err(WorkflowError::BadData(_))));
+        let missing_alert = backend
+            .page(OnCallPageRequest {
+                about: OnCallPageAbout::Alert {
+                    alert_id: Uuid::new_v4().to_string(),
+                },
+                ..page_about_the_alert(PageTargetKind::Users, &[], &[])
+            })
+            .await?;
+        assert!(!missing_alert.succeeded);
+        assert!(missing_alert
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("was not found")));
+
+        let bad_inc = backend
+            .page(OnCallPageRequest {
+                about: OnCallPageAbout::Incident {
+                    incident_id: "bad-uuid".into(),
+                },
+                ..page_about_the_alert(PageTargetKind::Users, &[], &[])
+            })
+            .await;
+        assert!(matches!(bad_inc, Err(WorkflowError::BadData(_))));
+        let missing_inc = backend
+            .page(OnCallPageRequest {
+                about: OnCallPageAbout::Incident {
+                    incident_id: Uuid::new_v4().to_string(),
+                },
+                ..page_about_the_alert(PageTargetKind::Users, &[], &[])
+            })
+            .await?;
+        assert!(!missing_inc.succeeded);
+
+        // Seed Incident, 2 OnCallDutyPolicies, and an OnCallDutyPolicySchedule
+        let inc_state = Uuid::new_v4();
+        let inc_sev = Uuid::new_v4();
+        let inc_id = Uuid::new_v4();
+        let pol_1 = Uuid::new_v4();
+        let pol_2 = Uuid::new_v4();
+        let sched_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ($1, 1, $2::uuid, 'Open', 'wf-open', '#dc2626', 1)"#,
+        )
+        .bind(inc_state)
+        .bind(PROJECT)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ($1, 1, $2::uuid, 'Sev1', 'wf-sev1', '#dc2626', 1)"#,
+        )
+        .bind(inc_sev)
+        .bind(PROJECT)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId")
+               VALUES ($1, 1, $2::uuid, 'API Down', 'api-down', $3, $4)"#,
+        )
+        .bind(inc_id)
+        .bind(PROJECT)
+        .bind(inc_state)
+        .bind(inc_sev)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2::uuid, 'Primary', 'wf-prim'), ($3, 1, $2::uuid, 'Secondary', 'wf-sec')"#,
+        )
+        .bind(pol_1)
+        .bind(PROJECT)
+        .bind(pol_2)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2::uuid, 'SRE Rota', 'wf-sre-rota')"#,
+        )
+        .bind(sched_id)
+        .bind(PROJECT)
+        .execute(&pool)
+        .await?;
+
+        // 1. Page 0 matching policies -> failed result
+        let none_pol = backend
+            .page(OnCallPageRequest {
+                target_kind: PageTargetKind::OnCallPolicies,
+                target_ids: vec![Uuid::new_v4().to_string()],
+                about: OnCallPageAbout::Incident {
+                    incident_id: inc_id.to_string(),
+                },
+                ..page_about_the_alert(PageTargetKind::OnCallPolicies, &[], &[])
+            })
+            .await?;
+        assert!(!none_pol.succeeded);
+
+        // 2. Page 1 policy as Responders about Incident
+        let one_pol = backend
+            .page(OnCallPageRequest {
+                target_kind: PageTargetKind::OnCallPolicies,
+                target_ids: vec![pol_1.to_string()],
+                about: OnCallPageAbout::Incident {
+                    incident_id: inc_id.to_string(),
+                },
+                ..page_about_the_alert(PageTargetKind::OnCallPolicies, &[], &[])
+            })
+            .await?;
+        assert!(one_pol.succeeded, "{one_pol:?}");
+        assert!(one_pol.summary.contains("Started on-call policy Primary"));
+        assert_eq!(
+            one_pol.incident_id.as_deref(),
+            Some(inc_id.to_string().as_str())
+        );
+
+        // 3. Page 2 policies as Observers about NewAlert (resolving severity by name)
+        let new_alert_by_name = backend
+            .page(OnCallPageRequest {
+                target_kind: PageTargetKind::OnCallPolicies,
+                target_ids: vec![pol_1.to_string(), pol_2.to_string()],
+                about: OnCallPageAbout::NewAlert {
+                    title: "CPU spike".into(),
+                    message: Some("CPU at 99%".into()),
+                    alert_severity: Some("Critical".into()),
+                },
+                page_as: OnCallPageAs::Observers,
+                ..page_about_the_alert(PageTargetKind::OnCallPolicies, &[], &[])
+            })
+            .await?;
+        assert!(new_alert_by_name.succeeded, "{new_alert_by_name:?}");
+        assert!(new_alert_by_name.summary.contains("policies"));
+        assert!(new_alert_by_name.summary.contains("as observers"));
+        assert!(new_alert_by_name.alert_id.is_some());
+
+        // 4. NewAlert with explicit severity UUID & default severity fallback + OnCallSchedules target
+        let new_alert_sched = backend
+            .page(OnCallPageRequest {
+                target_kind: PageTargetKind::OnCallSchedules,
+                target_ids: vec![sched_id.to_string()],
+                about: OnCallPageAbout::NewAlert {
+                    title: "Memory spike".into(),
+                    message: None,
+                    alert_severity: Some("77777777-7777-4777-8777-777777777777".into()),
+                },
+                ..page_about_the_alert(PageTargetKind::OnCallSchedules, &[], &[])
+            })
+            .await?;
+        assert!(!new_alert_sched.succeeded);
+        assert!(new_alert_sched.alert_id.is_some());
+
+        let new_alert_default_sev = backend
+            .page(OnCallPageRequest {
+                target_kind: PageTargetKind::Users,
+                target_ids: vec![ADA.to_string()],
+                target_emails: Vec::new(),
+                about: OnCallPageAbout::NewAlert {
+                    title: "Default sev alert".into(),
+                    message: None,
+                    alert_severity: None,
+                },
+                ..page_about_the_alert(PageTargetKind::Users, &[], &[])
+            })
+            .await?;
+        assert!(new_alert_default_sev.succeeded, "{new_alert_default_sev:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn runbook_health_and_ai_backends_execute_against_pg_and_clickhouse() -> TestResult {
+        crate::test_logged();
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        seed(&pool).await?;
+        crate::workers::ensure_queue(&pool).await?;
+
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+
+        // 1. PgWorkflowRunbookBackend
+        let rb_backend = PgWorkflowRunbookBackend::new(pool.clone(), Arc::clone(&service));
+        assert!(format!("{rb_backend:?}").contains("PgWorkflowRunbookBackend"));
+        assert!(matches!(
+            rb_backend
+                .start_runbook(RunbookStartRequest {
+                    project_id: "bad".into(),
+                    runbook_id: Uuid::new_v4().to_string(),
+                    workflow_id: WORKFLOW.into(),
+                    inputs: None,
+                    incident_id: None,
+                    alert_id: None,
+                })
+                .await,
+            Err(WorkflowError::BadData(_))
+        ));
+        assert!(matches!(
+            rb_backend
+                .start_runbook(RunbookStartRequest {
+                    project_id: PROJECT.into(),
+                    runbook_id: "bad".into(),
+                    workflow_id: WORKFLOW.into(),
+                    inputs: None,
+                    incident_id: None,
+                    alert_id: None,
+                })
+                .await,
+            Err(WorkflowError::BadData(_))
+        ));
+        let missing_rb = rb_backend
+            .start_runbook(RunbookStartRequest {
+                project_id: PROJECT.into(),
+                runbook_id: Uuid::new_v4().to_string(),
+                workflow_id: WORKFLOW.into(),
+                inputs: None,
+                incident_id: None,
+                alert_id: None,
+            })
+            .await?;
+        assert!(!missing_rb.started);
+
+        let rb_disabled = Uuid::new_v4();
+        let rb_enabled = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug", "isEnabled")
+               VALUES
+                 ($1, 1, $2::uuid, 'Disabled RB', 'dis-rb', false),
+                 ($3, 1, $2::uuid, 'Enabled RB', 'en-rb', true)"#,
+        )
+        .bind(rb_disabled)
+        .bind(PROJECT)
+        .bind(rb_enabled)
+        .execute(&pool)
+        .await?;
+
+        let dis_res = rb_backend
+            .start_runbook(RunbookStartRequest {
+                project_id: PROJECT.into(),
+                runbook_id: rb_disabled.to_string(),
+                workflow_id: WORKFLOW.into(),
+                inputs: None,
+                incident_id: None,
+                alert_id: None,
+            })
+            .await?;
+        assert!(!dis_res.started);
+        assert!(dis_res
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("disabled")));
+
+        let mut inputs = Map::new();
+        inputs.insert("env".into(), json!("prod"));
+        let ok_rb = rb_backend
+            .start_runbook(RunbookStartRequest {
+                project_id: PROJECT.into(),
+                runbook_id: rb_enabled.to_string(),
+                workflow_id: WORKFLOW.into(),
+                inputs: Some(inputs),
+                incident_id: None,
+                alert_id: Some(ALERT.into()),
+            })
+            .await?;
+        assert!(ok_rb.started, "{ok_rb:?}");
+        assert_eq!(ok_rb.status, "Scheduled");
+        let queued_jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ou_jobs")
+            .fetch_one(&pool)
+            .await?;
+        assert!(queued_jobs >= 1);
+
+        // 2. PgClickHouseHealthReader
+        let ch_url = std::env::var("OU_TEST_CLICKHOUSE_URL")
+            .unwrap_or_else(|_| "http://default:password@127.0.0.1:58123".to_string());
+        let parsed = url::Url::parse(&ch_url)?;
+        let mut ch_cfg = ClickHouseConfig::new(format!(
+            "{}://{}:{}",
+            parsed.scheme(),
+            parsed.host_str().unwrap_or("127.0.0.1"),
+            parsed.port_or_known_default().unwrap_or(8123)
+        ));
+        ch_cfg.username = parsed.username().to_string();
+        ch_cfg.password = parsed.password().unwrap_or_default().to_string();
+        let ch = ClickHouseClient::new(ch_cfg)?;
+        let reader = PgClickHouseHealthReader::new(pool.clone(), ch);
+        assert!(format!("{reader:?}").contains("PgClickHouseHealthReader"));
+
+        let make_hq = |project_id: &str,
+                       service_id: &str,
+                       baseline: Option<&str>,
+                       canary: Option<&str>,
+                       slos: bool,
+                       monitors: bool| ProductionHealthQuery {
+            project_id: project_id.into(),
+            service_id: service_id.into(),
+            window_minutes: 15,
+            baseline_version: baseline.map(str::to_string),
+            canary_version: canary.map(str::to_string),
+            max_error_rate_percent: 5.0,
+            max_p99_latency_ms: None,
+            max_exception_rate_percent: None,
+            check_slos: slos,
+            max_slo_burn_rate: 2.0,
+            check_monitors: monitors,
+            allow_insufficient_data: false,
+        };
+
+        assert!(matches!(
+            reader
+                .read_health(&make_hq(
+                    "bad",
+                    &Uuid::new_v4().to_string(),
+                    None,
+                    None,
+                    false,
+                    false
+                ))
+                .await,
+            Err(WorkflowError::BadData(_))
+        ));
+        assert!(matches!(
+            reader
+                .read_health(&make_hq(PROJECT, "bad", None, None, false, false))
+                .await,
+            Err(WorkflowError::BadData(_))
+        ));
+        assert!(matches!(
+            reader
+                .read_health(&make_hq(
+                    PROJECT,
+                    &Uuid::new_v4().to_string(),
+                    None,
+                    None,
+                    false,
+                    false
+                ))
+                .await,
+            Err(WorkflowError::NotFound(_))
+        ));
+
+        let svc_id = Uuid::new_v4();
+        let ms_id = Uuid::new_v4();
+        let mon_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2::uuid, 'Checkout API', 'checkout-api')"#,
+        )
+        .bind(svc_id)
+        .bind(PROJECT)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState")
+               VALUES ($1, 1, $2::uuid, 'Operational', 'ch-op', '#22c55e', 1, true)"#,
+        )
+        .bind(ms_id)
+        .bind(PROJECT)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "disableActiveMonitoring")
+               VALUES ($1, 1, $2::uuid, 'Checkout Health', 'chk-health', 'API', $3, false)"#,
+        )
+        .bind(mon_id)
+        .bind(PROJECT)
+        .bind(ms_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "MonitorService" ("monitorId", "serviceId") VALUES ($1, $2)"#)
+            .bind(mon_id)
+            .bind(svc_id)
+            .execute(&pool)
+            .await?;
+        let slo_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjective" ("_id", "version", "projectId", "name", "slug", "targetPercentage", "currentBurnRate", "deploymentsAllowed")
+               VALUES ($1, 1, $2::uuid, '99.9% Availability', 'avail-slo', 99.9, 1.5, false)"#,
+        )
+        .bind(slo_id)
+        .bind(PROJECT)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ServiceLevelObjectiveService" ("serviceLevelObjectiveId", "serviceId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(slo_id)
+        .bind(svc_id)
+        .execute(&pool)
+        .await?;
+
+        let single = reader
+            .read_health(&make_hq(
+                PROJECT,
+                &svc_id.to_string(),
+                None,
+                None,
+                true,
+                true,
+            ))
+            .await?;
+        assert_eq!(single.service_name.as_deref(), Some("Checkout API"));
+        assert!(single.service.is_some());
+        assert_eq!(single.monitors.len(), 1);
+        assert!(single.monitors[0].is_operational);
+        assert_eq!(single.slos.len(), 1);
+        assert!(single.slos[0].deployment_frozen);
+        assert!((single.slos[0].burn_rate - 1.5).abs() < 1e-6);
+
+        let canary = reader
+            .read_health(&make_hq(
+                PROJECT,
+                &svc_id.to_string(),
+                Some("1.0.0"),
+                Some("1.1.0"),
+                false,
+                false,
+            ))
+            .await?;
+        assert!(canary.baseline.is_some());
+        assert!(canary.canary.is_some());
+
+        // 3. PgWorkflowAiBackend
+        let env = EnvSource::from_pairs([
+            ("DATABASE_HOST", "127.0.0.1"),
+            ("DATABASE_PORT", "55433"),
+            ("DATABASE_USERNAME", "postgres"),
+            ("DATABASE_PASSWORD", "postgres"),
+            ("DATABASE_NAME", "postgres"),
+            ("CLICKHOUSE_HOST", "127.0.0.1"),
+            ("CLICKHOUSE_PORT", "58123"),
+            ("CLICKHOUSE_USER", "default"),
+            ("CLICKHOUSE_PASSWORD", "password"),
+            ("BLOB_STORE_BACKEND", "memory"),
+        ]);
+        let ds = Datastores::connect(&env, Duration::from_secs(5)).await?;
+        let ai_backend = PgWorkflowAiBackend::new(pool.clone(), service, &ds, &env);
+        assert!(format!("{ai_backend:?}").contains("PgWorkflowAiBackend"));
+        assert!(matches!(
+            ai_backend
+                .generate(AiGenerateTextRequest {
+                    project_id: "bad-uuid".into(),
+                    system_prompt: "sys".into(),
+                    user_prompt: "hi".into(),
+                    temperature: 0.2,
+                    max_output_tokens: 100,
+                    enable_observability_toolbox: false,
+                    max_steps: 1,
+                    output_schema: None,
+                    timeout_ms: 1000,
+                })
+                .await,
+            Err(WorkflowError::BadData(_))
+        ));
+        // Valid project with no configured LLM provider returns BadData cleanly
+        assert!(matches!(
+            ai_backend
+                .generate(AiGenerateTextRequest {
+                    project_id: PROJECT.into(),
+                    system_prompt: "sys".into(),
+                    user_prompt: "hi".into(),
+                    temperature: 0.2,
+                    max_output_tokens: 100,
+                    enable_observability_toolbox: false,
+                    max_steps: 1,
+                    output_schema: None,
+                    timeout_ms: 1000,
+                })
+                .await,
+            Err(WorkflowError::BadData(_))
+        ));
+
+        // 4. ProjectTable::noun + PgWorkflowRunbookBackend invalid/missing errors
+        assert_eq!(super::ProjectTable::Team.noun(), "Team");
+        assert_eq!(
+            super::ProjectTable::OnCallSchedule.noun(),
+            "On-call schedule"
+        );
+        assert!(rb_backend
+            .start_runbook(RunbookStartRequest {
+                project_id: "not-a-uuid".into(),
+                runbook_id: rb_enabled.to_string(),
+                workflow_id: WORKFLOW.into(),
+                inputs: None,
+                incident_id: None,
+                alert_id: None,
+            })
+            .await
+            .is_err());
+        assert!(rb_backend
+            .start_runbook(RunbookStartRequest {
+                project_id: PROJECT.into(),
+                runbook_id: "not-a-uuid".into(),
+                workflow_id: WORKFLOW.into(),
+                inputs: None,
+                incident_id: None,
+                alert_id: None,
+            })
+            .await
+            .is_err());
+        let missing_rb = rb_backend
+            .start_runbook(RunbookStartRequest {
+                project_id: PROJECT.into(),
+                runbook_id: Uuid::new_v4().to_string(),
+                workflow_id: WORKFLOW.into(),
+                inputs: None,
+                incident_id: None,
+                alert_id: None,
+            })
+            .await?;
+        assert!(!missing_rb.started);
+        ds.postgres.close().await;
+        Ok(())
     }
 }

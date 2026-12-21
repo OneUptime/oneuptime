@@ -425,3 +425,69 @@ async fn swappable_router_trims_trailing_slash_for_sentry_while_preserving_docs_
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn drain_handles_and_routes_handle_worker_and_otlp_success_errors_and_timeouts() {
+    crate::test_logged();
+    let routes = Routes::default();
+    assert!(routes.otlp_service().is_none());
+    assert!(routes.mqtt_broker().is_none());
+    assert!(routes.mounts().is_none());
+    assert!(routes
+        .mounted_within(Duration::from_millis(15))
+        .await
+        .is_none());
+
+    // 1. Worker succeeds + OTLP task completes cleanly
+    let bg_ok = Arc::new(Mutex::new(BackgroundHandles::default()));
+    {
+        let (tx, mut rx) = watch::channel(false);
+        let mut guard = bg_ok.lock().await;
+        guard.worker_driver = Some(tokio::spawn(async {
+            Ok(ou_workers::WorkerRunReport {
+                jobs_taken: 3,
+                runs_queued: 1,
+                unfinished: Vec::new(),
+                queues: Vec::new(),
+            })
+        }));
+        guard.otlp_shutdown = Some(tx);
+        guard.otlp_tasks.push(tokio::spawn(async move {
+            let _ = rx.changed().await;
+        }));
+    }
+    let rep_ok = drain_handles(&bg_ok, Duration::from_secs(2)).await;
+    assert!(rep_ok.workers_awaited && rep_ok.workers_finished);
+    assert!(rep_ok.otlp_awaited && rep_ok.otlp_finished);
+
+    // 2. Worker returns Err
+    let bg_err = Arc::new(Mutex::new(BackgroundHandles::default()));
+    bg_err.lock().await.worker_driver = Some(tokio::spawn(async {
+        Err(ou_workers::WorkerError::Queue("boom".into()))
+    }));
+    let rep_err = drain_handles(&bg_err, Duration::from_secs(2)).await;
+    assert!(rep_err.workers_awaited && rep_err.workers_finished);
+
+    // 3. Worker and OTLP exceed short drain budget -> aborted cleanly
+    let bg_timeout = Arc::new(Mutex::new(BackgroundHandles::default()));
+    {
+        let (tx, _rx) = watch::channel(false);
+        let mut guard = bg_timeout.lock().await;
+        guard.worker_driver = Some(tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Ok(ou_workers::WorkerRunReport {
+                jobs_taken: 0,
+                runs_queued: 0,
+                unfinished: Vec::new(),
+                queues: Vec::new(),
+            })
+        }));
+        guard.otlp_shutdown = Some(tx);
+        guard.otlp_tasks.push(tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }));
+    }
+    let rep_to = drain_handles(&bg_timeout, Duration::from_millis(40)).await;
+    assert!(rep_to.workers_awaited && !rep_to.workers_finished);
+    assert!(rep_to.otlp_awaited && !rep_to.otlp_finished);
+}
