@@ -86,7 +86,7 @@ use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use tower::ServiceExt;
@@ -2287,7 +2287,20 @@ async fn monitor_takeover_and_ai_writers_tell_the_records_feed() -> TestResult {
         "recover_waiting_run must write the waiting entry exactly once: {inc_feed:?}"
     );
 
-    // 3. OneUptime AI toolbox `page_on_call_policy`: writes the start entry via the relay.
+    // 3. OneUptime AI toolbox `page_on_call_policy`: writes through `PgService` so the
+    //    `OnCallDutyPolicyExecutionLog` create hook records the start entry exactly once.
+    let ada_props = InteractionProps {
+        tenant_id: Some(PROJ.to_string()),
+        user_id: Some(ADA.to_string()),
+        user_tenant_access_permission: HashMap::from([(
+            PROJ.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectMember")],
+                is_sso_sign_in_awaited: false,
+            },
+        )]),
+        ..InteractionProps::default()
+    };
     let tools = PgClickHouseToolExecutor::new(
         w.pool.clone(),
         None,
@@ -2300,6 +2313,7 @@ async fn monitor_takeover_and_ai_writers_tell_the_records_feed() -> TestResult {
             shared_report_of: None,
         },
     )
+    .with_record_writer(Arc::clone(&w.service), ada_props)
     .with_run_feed(relay.clone());
     let mut tool_args = Map::new();
     tool_args.insert("onCallDutyPolicyId".to_string(), json!(POLICY));
