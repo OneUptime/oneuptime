@@ -853,5 +853,118 @@ mod tests {
             Some(DatabaseAgentEngine::Mysql)
         );
         assert_eq!(database_agent_engine_of_kind(Some("SQL Server")), None);
+        let non_db = AuthenticatedDatabaseAgent {
+            id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            resource_id: Some(Uuid::nil()),
+            resource_type: "KubernetesCluster".to_string(),
+            posture: Some(on),
+        };
+        assert!(agent_data_observability(&non_db).is_none());
+    }
+
+    #[test]
+    fn reads_lineage_edges_check_restarts_and_columns_not_read() -> Result<(), &'static str> {
+        let now = DateTime::from_timestamp(1_767_225_600, 0).unwrap_or_default();
+        let valid_time = (now - Duration::minutes(5)).to_rfc3339();
+        let snapshot = read_table_health_snapshot(
+            &json!({
+                "engine": "mysql",
+                "collectedAt": valid_time,
+                "isComplete": true,
+                "isViewLineageComplete": true,
+                "tables": [
+                    {
+                        "schema": "shop",
+                        "name": "orders",
+                        "kind": "Table",
+                        "columns": null,
+                        "columnsNotRead": true,
+                        "entitySetName": "orders_set"
+                    }
+                ],
+                "lineage": [
+                    {
+                        "source": "Query History",
+                        "upstreamDatabase": "raw",
+                        "upstreamSchema": "public",
+                        "upstreamTable": "events",
+                        "downstreamSchema": "shop",
+                        "downstreamTable": "orders",
+                        "secondsSinceSeen": 45,
+                        "seenBy": "etl_bot",
+                        "columnMappings": [{"upstreamColumn": "id", "downstreamColumn": "order_id"}]
+                    },
+                    {
+                        "source": "View Definition",
+                        "upstreamSchema": "public",
+                        "upstreamTable": "customers",
+                        "downstreamSchema": "shop",
+                        "downstreamTable": "v_orders",
+                        "secondsSinceSeen": 99,
+                        "seenBy": "ignored"
+                    },
+                    {
+                        "source": "Unknown",
+                        "upstreamSchema": "a",
+                        "upstreamTable": "b",
+                        "downstreamSchema": "c",
+                        "downstreamTable": "d"
+                    }
+                ],
+                "checkResults": [
+                    {
+                        "checkId": "0b6b4fd3-4d3f-4f2e-9f43-6a1e2f3b4c5d",
+                        "values": [
+                            { "segment": "us", "value": 10 },
+                            { "segment": 42, "value": "3.5" },
+                            { "segment": "bad", "value": true }
+                        ],
+                        "restartedAfter": "  transient timeout  "
+                    },
+                    {
+                        "checkId": "1b6b4fd3-4d3f-4f2e-9f43-6a1e2f3b4c5d",
+                        "values": [],
+                        "error": "permission denied",
+                        "restartedAfter": "ignored when error is present"
+                    }
+                ]
+            }),
+            now,
+        )
+        .ok_or("snapshot should parse")?;
+        assert_eq!(snapshot.collected_at, now - Duration::minutes(5));
+        assert!(snapshot.is_view_lineage_complete);
+        assert!(snapshot.tables[0].columns_not_read);
+        assert_eq!(
+            snapshot.tables[0].entity_set_name.as_deref(),
+            Some("orders_set")
+        );
+        let edges = snapshot.lineage.unwrap_or_default();
+        assert_eq!(edges.len(), 2);
+        assert_eq!(edges[0].upstream_database.as_deref(), Some("raw"));
+        assert_eq!(edges[0].seconds_since_seen, Some(45));
+        assert_eq!(edges[0].seen_by.as_deref(), Some("etl_bot"));
+        assert_eq!(edges[0].column_mappings.len(), 1);
+        assert_eq!(edges[1].seconds_since_seen, None);
+        assert_eq!(edges[1].seen_by, None);
+
+        let results = snapshot.check_results.unwrap_or_default();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].values.len(), 2);
+        assert_eq!(results[0].values[0].segment.as_deref(), Some("us"));
+        assert_eq!(results[0].values[1].segment.as_deref(), Some("42"));
+        assert_eq!(
+            results[0].restarted_after.as_deref(),
+            Some("transient timeout")
+        );
+        assert_eq!(results[1].error.as_deref(), Some("permission denied"));
+        assert_eq!(results[1].restarted_after, None);
+        assert!(read_check_results(None).is_empty());
+        assert_eq!(engine_words(DatabaseAgentEngine::Postgresql), "PostgreSQL");
+        assert!(is_view_lineage_due(None, now));
+        assert!(!is_view_lineage_due(Some(now - Duration::minutes(30)), now));
+        assert!(is_view_lineage_due(Some(now - Duration::hours(2)), now));
+        Ok(())
     }
 }

@@ -452,3 +452,146 @@ pub async fn keep_readable_writes(
         .filter(|row| row.data_pipeline_id.is_some())
         .collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_observability::lineage::memory::{ColumnRow, MemoryGraph};
+    use serde_json::json;
+
+    struct StaticReadable {
+        tables: HashSet<Uuid>,
+        pipelines: HashSet<Uuid>,
+    }
+
+    #[async_trait]
+    impl Readable for StaticReadable {
+        async fn readable_table_ids(&self, ids: &[Uuid]) -> Result<HashSet<Uuid>, DbError> {
+            Ok(ids
+                .iter()
+                .copied()
+                .filter(|id| self.tables.contains(id))
+                .collect())
+        }
+
+        async fn readable_pipeline_ids(&self, ids: &[Uuid]) -> Result<HashSet<Uuid>, DbError> {
+            Ok(ids
+                .iter()
+                .copied()
+                .filter(|id| self.pipelines.contains(id))
+                .collect())
+        }
+    }
+
+    #[tokio::test]
+    async fn named_readable_cache_and_scoped_reader_filter_tables_pipelines_and_columns(
+    ) -> Result<(), DbError> {
+        let allowed_t = Uuid::new_v4();
+        let named_t = Uuid::new_v4();
+        let secret_t = Uuid::new_v4();
+        let allowed_p = Uuid::new_v4();
+        let named_p = Uuid::new_v4();
+        let secret_p = Uuid::new_v4();
+
+        let base_readable = StaticReadable {
+            tables: HashSet::from([allowed_t]),
+            pipelines: HashSet::from([allowed_p]),
+        };
+        let named = NamedReadable::new(
+            base_readable,
+            &Named {
+                data_asset_ids: vec![named_t],
+                data_pipeline_ids: vec![named_p],
+            },
+        );
+        assert!(format!("{named:?}").contains("NamedReadable"));
+
+        // Named ids bypass underlying readable lookup when they are the only ones asked.
+        assert_eq!(
+            named.readable_table_ids(&[named_t]).await?,
+            HashSet::from([named_t])
+        );
+        assert_eq!(
+            named
+                .readable_table_ids(&[allowed_t, named_t, secret_t])
+                .await?,
+            HashSet::from([allowed_t, named_t])
+        );
+        assert_eq!(
+            named.readable_pipeline_ids(&[named_p]).await?,
+            HashSet::from([named_p])
+        );
+        assert_eq!(
+            named
+                .readable_pipeline_ids(&[allowed_p, named_p, secret_p])
+                .await?,
+            HashSet::from([allowed_p, named_p])
+        );
+
+        // Cache debug + keep_readable_writes empty fast path.
+        let cache = ReadableCache::new(&named);
+        assert!(format!("{cache:?}").contains("ReadableCache"));
+        assert!(keep_readable_writes(Vec::new(), Some(&named))
+            .await?
+            .is_empty());
+
+        // ScopedReader column mappings, column order, dashboards, and empty-id short-circuits.
+        let mut memory = MemoryGraph::default();
+        memory
+            .column_orders
+            .insert(allowed_t, vec!["id".to_string()]);
+        memory
+            .column_orders
+            .insert(secret_t, vec!["ssn".to_string()]);
+        let pair_ok = TablePair {
+            upstream: allowed_t,
+            downstream: named_t,
+        };
+        let pair_secret = TablePair {
+            upstream: allowed_t,
+            downstream: secret_t,
+        };
+        memory.column_rows.push(ColumnRow {
+            pair: pair_ok,
+            mappings: json!([{"upstreamColumn": "id", "downstreamColumn": "order_id"}]),
+            data_pipeline_id: Some(named_p),
+        });
+        memory.column_rows.push(ColumnRow {
+            pair: pair_secret,
+            mappings: json!([{"upstreamColumn": "id", "downstreamColumn": "secret_id"}]),
+            data_pipeline_id: Some(named_p),
+        });
+
+        let scoped = ScopedReader::new(&memory, &named);
+        assert!(format!("{scoped:?}").contains("ScopedReader"));
+        assert!(scoped.reads_column_order());
+        assert_eq!(scoped.read_column_order(allowed_t).await?, vec!["id"]);
+        assert!(scoped.read_column_order(secret_t).await?.is_empty());
+
+        // Unreadable pipeline filter returns empty column mappings.
+        assert!(scoped
+            .read_column_mappings(&[pair_ok], Some(secret_p))
+            .await?
+            .is_empty());
+        // Readable pipeline filters out secret pairs and keeps readable ones.
+        let kept_maps = scoped
+            .read_column_mappings(&[pair_ok, pair_secret], Some(named_p))
+            .await?;
+        assert!(kept_maps.contains_key(&pair_ok));
+        assert!(!kept_maps.contains_key(&pair_secret));
+        assert!(scoped
+            .read_column_mappings(&[pair_secret], None)
+            .await?
+            .is_empty());
+        assert!(scoped.read_tables(&[secret_t]).await?.is_empty());
+        assert!(scoped.read_pipelines(&[secret_p]).await?.is_empty());
+        assert!(scoped.read_open_alert_counts(&[secret_t]).await?.is_empty());
+        assert_eq!(
+            scoped
+                .read_dashboards(&[secret_t], 10, Some(&[secret_t]))
+                .await?,
+            (Vec::new(), 0)
+        );
+        Ok(())
+    }
+}

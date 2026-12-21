@@ -1038,3 +1038,181 @@ pub fn write_power_bi_read_state(state: &PowerBiReadState, max_items: usize) -> 
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    fn sample_ws(id: &str, scanned_at: Option<&str>, incomplete: bool) -> PowerBiWorkspaceRead {
+        PowerBiWorkspaceRead {
+            id: id.to_string(),
+            name: Some(format!("WS {id}")),
+            on_capacity: true,
+            items: vec![PowerBiItem {
+                external_id: format!("rep-{id}"),
+                name: format!("Report {id}"),
+                url: format!("https://app.powerbi.com/reports/{id}"),
+                folder: None,
+                owner: None,
+                changed_at: None,
+                dataset_ids: vec![format!("ds-{id}")],
+            }],
+            datasets: vec![PowerBiDatasetRead {
+                dataset_id: format!("ds-{id}"),
+                name: format!("Dataset {id}"),
+                tables: vec![BiTableRef {
+                    database: Some("db".to_string()),
+                    schema: Some("public".to_string()),
+                    table: "orders".to_string(),
+                    engine: Some("postgresql".to_string()),
+                    host: Some("pg.example.com".to_string()),
+                    is_database_exact: true,
+                    is_entity_set: true,
+                }],
+                sources: vec![],
+                has_tables: !incomplete,
+                has_queries: !incomplete,
+                schema_error: None,
+                upstream_dataset_ids: vec![],
+                dataflow_ids: vec![],
+                dataflow_entities: vec![],
+            }],
+            dataflows: vec![],
+            scanned_at: scanned_at.map(str::to_string),
+            trimmed: None,
+        }
+    }
+
+    #[test]
+    fn plan_pickups_to_scan_merge_and_roundtrip_cover_edge_branches() {
+        let now = Utc::now();
+        let old = (now - Duration::days(35)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        let recent = (now - Duration::hours(2)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        let aged = (now - Duration::days(10)).to_rfc3339_opts(SecondsFormat::Millis, true);
+
+        let state = PowerBiReadState {
+            version: POWER_BI_READ_STATE_VERSION,
+            scanned_from: old.clone(),
+            full_scan_at: old.clone(),
+            pending_workspace_ids: vec!["w-over".to_string()],
+            pending_scans: vec![
+                PowerBiPendingScan {
+                    scan_id: "s-fresh".to_string(),
+                    workspace_ids: vec!["w-pick".to_string()],
+                    started_at: recent.clone(),
+                },
+                PowerBiPendingScan {
+                    scan_id: "s-expired".to_string(),
+                    workspace_ids: vec!["w-exp".to_string(), "w-exp".to_string()],
+                    started_at: old.clone(),
+                },
+            ],
+            workspaces: vec![
+                sample_ws("w-pick", Some(&recent), false),
+                sample_ws("w-inc", Some(&recent), true),
+                sample_ws("w-aged", Some(&aged), false),
+                sample_ws("w-fresh", Some(&recent), false),
+            ],
+            has_every_workspace: true,
+            dataflows: vec![],
+            dataflow_exports: vec![recent.clone()],
+        };
+
+        // >29d scanned_from => modified_since None & is_full + is_daily.
+        let plan = plan_power_bi_scan(Some(&state), now, true);
+        assert!(plan.is_full && plan.is_daily && plan.modified_since.is_none());
+
+        // Pick-ups split fresh vs expired deduplicated.
+        let pick_ups = get_power_bi_pick_ups(Some(&state), now);
+        assert_eq!(pick_ups.pick_up.len(), 1);
+        assert_eq!(pick_ups.expired_workspace_ids, vec!["w-exp".to_string()]);
+
+        // Incremental plan merges overdue + listed with dedup.
+        let inc_plan = PowerBiScanPlan {
+            is_full: false,
+            is_daily: false,
+            modified_since: Some(now - Duration::hours(1)),
+        };
+        let inc_scan = get_power_bi_workspaces_to_scan(&WorkspacesToScanInput {
+            state: Some(&state),
+            plan: &inc_plan,
+            listed_ids: &["w-over".to_string(), "w-new".to_string()],
+            changed_ids: None,
+            pick_up: &pick_ups.pick_up,
+            expired_workspace_ids: &pick_ups.expired_workspace_ids,
+            now,
+        });
+        assert_eq!(inc_scan, vec!["w-over", "w-exp", "w-new"]);
+
+        // Full daily plan covers overdue, changed, picked_up skip, unknown workspace, incomplete, and aged.
+        let listed = vec![
+            "w-over".to_string(),
+            "w-over".to_string(),
+            "w-changed".to_string(),
+            "w-pick".to_string(),
+            "w-unseen".to_string(),
+            "w-inc".to_string(),
+            "w-aged".to_string(),
+            "w-fresh".to_string(),
+        ];
+        let changed = vec!["w-changed".to_string()];
+        let full_scan = get_power_bi_workspaces_to_scan(&WorkspacesToScanInput {
+            state: Some(&state),
+            plan: &plan,
+            listed_ids: &listed,
+            changed_ids: Some(&changed),
+            pick_up: &pick_ups.pick_up,
+            expired_workspace_ids: &pick_ups.expired_workspace_ids,
+            now,
+        });
+        assert!(full_scan.contains(&"w-over".to_string()));
+        assert!(full_scan.contains(&"w-changed".to_string()));
+        assert!(!full_scan.contains(&"w-pick".to_string()));
+        assert!(full_scan.contains(&"w-unseen".to_string()));
+        assert!(full_scan.contains(&"w-inc".to_string()));
+        assert!(full_scan.contains(&"w-aged".to_string()));
+
+        // Merge with completed, pending, and failed scans.
+        let merged = merge_power_bi_workspaces(
+            &state.workspaces,
+            true,
+            &[
+                "w-pick".to_string(),
+                "w-new".to_string(),
+                "w-fail".to_string(),
+            ],
+            &[
+                PowerBiScanMerge {
+                    workspace_ids: vec!["w-new".to_string()],
+                    read: Some(vec![sample_ws("w-new", Some(&recent), false)]),
+                    pending: None,
+                },
+                PowerBiScanMerge {
+                    workspace_ids: vec!["w-pick".to_string()],
+                    read: None,
+                    pending: Some(PowerBiPendingScan {
+                        scan_id: "s-run".to_string(),
+                        workspace_ids: vec!["w-pick".to_string()],
+                        started_at: recent.clone(),
+                    }),
+                },
+                PowerBiScanMerge {
+                    workspace_ids: vec!["w-fail".to_string()],
+                    read: None,
+                    pending: None,
+                },
+            ],
+        );
+        assert_eq!(merged.pending_scans.len(), 1);
+        assert_eq!(merged.pending_workspace_ids, vec!["w-fail".to_string()]);
+        assert_eq!(merged.workspaces.len(), 2);
+
+        // Round-trip write_power_bi_read_state -> read_power_bi_read_state.
+        let written = write_power_bi_read_state(&state, 50);
+        assert!(written.is_some());
+        let parsed = read_power_bi_read_state(written.as_ref());
+        assert!(parsed.is_some());
+        assert!(read_power_bi_read_state(Some(&json!({"version": 99}))).is_none());
+    }
+}

@@ -308,6 +308,21 @@ fn the_other_components_words_do_not_depend_on_it() {
         );
     }
     assert_eq!(get_one_uptime_agent_words(None, None), None);
+    for component in [
+        OneUptimeAgentComponent::NodeCollector,
+        OneUptimeAgentComponent::Ebpf,
+        OneUptimeAgentComponent::Profiler,
+        OneUptimeAgentComponent::NodeBenchmark,
+        OneUptimeAgentComponent::Other,
+    ] {
+        assert_eq!(
+            OneUptimeAgentComponent::parse(component.as_str()),
+            Some(component)
+        );
+    }
+    assert_eq!(OneUptimeAgentComponent::parse("unknown"), None);
+    assert_eq!(OneUptimeAgentNodeRead::PodLogs.as_str(), "pod-logs");
+    assert_eq!(OneUptimeAgentNodeRead::HostMetrics.as_str(), "host-metrics");
 }
 
 // --- a finding on the agent's own workload says whose it is ---

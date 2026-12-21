@@ -444,4 +444,168 @@ mod tests {
             assert!(md.contains("`trace-abc`"), "{md}");
         }
     }
+
+    #[test]
+    fn lifecycle_steps_fault_sources_duration_and_api_certificate_findings_cover_all_paths() {
+        for (step, expected) in [
+            ("token", "Keystone issues a token"),
+            ("credential_check", "Check the credential"),
+            ("prepare", "Find the flavor, image and network"),
+            ("janitor", "Delete what earlier runs left"),
+            ("security_group_create", "Create a security group"),
+            ("server_create", "Create the server"),
+            ("server_active", "Wait for ACTIVE"),
+            ("floating_ip_create", "Attach a floating IP"),
+            ("ping", "Ping the floating IP"),
+            ("volume_create", "Create a volume"),
+            ("volume_attach", "Attach the volume"),
+            ("volume_detach", "Detach the volume"),
+            ("volume_delete", "Delete the volume"),
+            ("floating_ip_delete", "Delete the floating IP"),
+            ("server_delete", "Delete the server"),
+            ("security_group_delete", "Delete the security group"),
+            ("custom_step", "custom_step"),
+        ] {
+            assert_eq!(lifecycle_step_title(step), expected);
+        }
+        for (src, expected) in [
+            ("keystone", "Keystone"),
+            ("nova", "Nova"),
+            ("cinder", "Cinder"),
+            ("neutron", "Neutron"),
+            ("glance", "Glance"),
+            ("probe", "The probe"),
+            ("octavia", "octavia"),
+        ] {
+            assert_eq!(fault_source_title(src), expected);
+        }
+
+        let mut labels = Map::new();
+        labels.insert("openstack.region.name".to_string(), json!("RegionOne"));
+
+        // Lifecycle duration fallback + non-object step ignored + markdown without region/fault/code.
+        let duration_records = json!({
+            "RegionOne": {
+                "lastVerdict": {
+                    "steps": [
+                        "ignored",
+                        { "step": "server_active", "status": "Ok", "durationInMs": 45600 }
+                    ]
+                }
+            }
+        });
+        let dur = check_findings(
+            Some(&labels),
+            &[CHECK_LIFECYCLE_STEP_DURATION.to_string()],
+            None,
+            Some(&duration_records),
+        );
+        assert!(dur.is_some());
+        if let Some(mut f) = dur {
+            assert_eq!(f.lines[0].title, "Wait for ACTIVE took 46 seconds");
+            f.region_name = None;
+            let md = check_findings_to_markdown(&f).into_string();
+            assert!(md.contains("**What the check met:**"));
+            assert!(md.contains("Wait for ACTIVE took 46 seconds."));
+        }
+
+        // Token check failure (fault with code: None).
+        let token_res = json!({ "token": { "message": "401 Unauthorized" } });
+        let tok = check_findings(
+            Some(&labels),
+            &[CHECK_TOKEN_SUCCESS.to_string()],
+            Some(&token_res),
+            None,
+        );
+        assert!(tok.is_some());
+        if let Some(f) = tok {
+            let md = check_findings_to_markdown(&f).into_string();
+            assert!(
+                md.contains("Keystone issues a token: Keystone said: 401 Unauthorized"),
+                "{md}"
+            );
+        }
+
+        // API check failure (with serviceName and status code).
+        let mut api_labels = labels.clone();
+        api_labels.insert("service_type".to_string(), json!("compute"));
+        let api_res = json!({
+            "services": [{
+                "regionName": "RegionOne",
+                "serviceType": "compute",
+                "serviceName": "nova",
+                "read": "GET /servers",
+                "status": 503,
+                "message": "Service Unavailable"
+            }]
+        });
+        let api = check_findings(
+            Some(&api_labels),
+            &[CHECK_API_SUCCESS.to_string()],
+            Some(&api_res),
+            None,
+        );
+        assert!(api.is_some());
+        if let Some(f) = api {
+            assert_eq!(f.lines[0].title, "GET /servers on nova");
+            assert_eq!(f.lines[0].fault.as_ref().and_then(|x| x.code), Some(503));
+        }
+
+        // Certificate expiry (numeric port + named subject/issuer/services, AND string port + defaults).
+        let mut cert_labels = labels.clone();
+        cert_labels.insert("host".to_string(), json!("api.example.com"));
+        cert_labels.insert("port".to_string(), json!("5000"));
+        let cert_res = json!({
+            "certificates": [
+                {
+                    "host": "api.example.com",
+                    "port": 5000,
+                    "validTo": "2026-12-31T23:59:59Z",
+                    "subject": "CN=api.example.com",
+                    "issuer": "CN=Corp CA",
+                    "serviceTypes": ["identity", "compute"]
+                },
+                {
+                    "host": "alt.example.com",
+                    "port": "8443",
+                    "validTo": "2026-11-01T00:00:00Z",
+                    "subject": "",
+                    "issuer": "",
+                    "serviceTypes": []
+                }
+            ]
+        });
+        let c1 = check_findings(
+            Some(&cert_labels),
+            &[CHECK_CERTIFICATE_EXPIRY.to_string()],
+            Some(&cert_res),
+            None,
+        );
+        assert!(c1
+            .as_ref()
+            .is_some_and(|f| f.lines[0].title.contains("2026-12-31")
+                && f.lines[0].title.contains("identity, compute")));
+
+        cert_labels.insert("host".to_string(), json!("alt.example.com"));
+        cert_labels.insert("port".to_string(), json!("8443"));
+        let c2 = check_findings(
+            Some(&cert_labels),
+            &[CHECK_CERTIFICATE_EXPIRY.to_string()],
+            Some(&cert_res),
+            None,
+        );
+        assert!(c2
+            .as_ref()
+            .is_some_and(|f| f.lines[0].title.contains("an unnamed subject")
+                && f.lines[0].title.contains("the catalog's endpoints")));
+
+        // Unknown metric returns None.
+        assert!(check_findings(
+            Some(&labels),
+            &["openstack_unrelated".to_string()],
+            Some(&cert_res),
+            None,
+        )
+        .is_none());
+    }
 }

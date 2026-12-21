@@ -978,6 +978,13 @@ impl std::fmt::Debug for BigQueryCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_lc_rs::encoding::AsDer as _;
+    use aws_lc_rs::rsa::KeySize;
+    use aws_lc_rs::signature::RsaKeyPair;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine as _;
+    use ou_security_connectors::testing::{answer, timed_out, FakeApi};
+    use std::collections::BTreeMap;
 
     #[test]
     fn extracts_bigquery_view_lineage_preserving_cross_project_refs() {
@@ -1014,5 +1021,172 @@ mod tests {
         let rendered = format!("{conn:?}");
         assert!(rendered.contains("acme-prod"));
         assert!(!rendered.contains("SUPER_SECRET_SA_PRIVATE_KEY_SENTINEL"));
+    }
+
+    #[tokio::test]
+    async fn covers_bigquery_connection_auth_polling_pagination_errors_and_helpers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pair = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
+        let der = pair.as_der().map_err(|_| "der")?;
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            B64.encode(der.as_ref())
+        );
+        let sa_obj = json!({
+            "client_email": "bq@acme-prod.iam.gserviceaccount.com",
+            "private_key": pem,
+            "token_uri": "https://oauth2.googleapis.com/token"
+        });
+
+        // Object serviceAccountJson + error branches.
+        let conn = read_bigquery_connection(
+            &json!({
+                "projectId": "acme-prod",
+                "dataset": "analytics",
+                "location": "US",
+                "serviceAccountJson": sa_obj
+            })
+            .to_string(),
+        )?;
+        assert_eq!(conn.project_id, "acme-prod");
+        assert!(read_bigquery_connection(
+            r#"{"projectId":"BAD!","dataset":"a","serviceAccountJson":"private_key"}"#
+        )
+        .is_err());
+        assert!(read_bigquery_connection(
+            r#"{"projectId":"acme-prod","dataset":"bad-ds!","serviceAccountJson":"private_key"}"#
+        )
+        .is_err());
+        assert!(read_bigquery_connection(
+            r#"{"projectId":"acme-prod","dataset":"analytics","serviceAccountJson":"{}"}"#
+        )
+        .is_err());
+
+        // Error classification & helper edge cases.
+        let rl_403 = answer(
+            403,
+            &json!({"error":{"errors":[{"reason":"rateLimitExceeded","message":"slow down"}]}}),
+        );
+        assert!(classify_bigquery_answer(&rl_403).is_some());
+        assert!(classify_bigquery_answer(&answer(429, &json!({}))).is_some());
+        assert!(classify_bigquery_answer(&answer(503, &json!({}))).is_some());
+        assert!(classify_bigquery_answer(&answer(400, &json!({}))).is_none());
+        assert_eq!(read_bigquery_kind(Some(&json!("99"))), None);
+        assert!(read_bigquery_rows(&Map::new(), None).is_empty());
+        let bad_loc = BigQueryConnection {
+            location: Some("BAD LOC!".to_string()),
+            ..conn.clone()
+        };
+        assert!(build_bigquery_spend_query(&bad_loc).is_none());
+        assert!(build_bigquery_lineage_query(&bad_loc, 3600).is_none());
+        assert!(build_bigquery_lineage_query(&conn, 0).is_none());
+
+        // BigQueryApi: OAuth caching, jobComplete=false -> GET poll -> pageToken -> page 2,
+        // maximumBytesBilled error rewrite, non-JSON error, OAuth failure, transport failure!
+        let bq_mock: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _before| {
+            if req.url.contains("oauth2.googleapis.com") {
+                return Ok(answer(
+                    200,
+                    &json!({"access_token": "bq-tok", "expires_in": 3600}),
+                ));
+            }
+            if req.url.contains("pageToken=p2") {
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "jobComplete": true,
+                        "rows": [{"f": [{"v": "2"}]}]
+                    }),
+                ));
+            }
+            if req.url.contains("/queries/job-1?") {
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "jobComplete": true,
+                        "schema": {"fields": [{"name": "val"}]},
+                        "rows": [{"f": [{"v": "1"}]}],
+                        "pageToken": "p2"
+                    }),
+                ));
+            }
+            let body = match &req.body {
+                Some(ou_security_connectors::transport::HttpBody::Text(s)) => s.as_str(),
+                _ => "",
+            };
+            if body.contains("POLL_AND_PAGE") {
+                Ok(answer(
+                    200,
+                    &json!({
+                        "jobComplete": false,
+                        "jobReference": {"jobId": "job-1", "location": "US"}
+                    }),
+                ))
+            } else if body.contains("BYTES_LIMIT") {
+                Ok(answer(
+                    400,
+                    &json!({"error": {"status": "INVALID_ARGUMENT", "message": "Query exceeded limit for bytes billed: 1000"}}),
+                ))
+            } else if body.contains("BUSY_JOB") {
+                Ok(answer(
+                    500,
+                    &json!({"error": {"errors": [{"reason": "backendError", "message": "try again"}]}}),
+                ))
+            } else if body.contains("BAD_JSON") {
+                Ok(HttpResponse::new(200, "not-json", BTreeMap::new()))
+            } else if body.contains("TIMEOUT") {
+                Err(timed_out())
+            } else {
+                Ok(HttpResponse::new(500, "plain-error", BTreeMap::new()))
+            }
+        });
+        let mut api = BigQueryApi::new(conn.clone(), Arc::clone(&bq_mock))
+            .map_err(EngineError::into_message)?;
+        api.retry = api.retry.without_sleep();
+        assert!(format!("{api:?}").contains("acme-prod"));
+        let rows = api
+            .query("SELECT POLL_AND_PAGE", &["p1".into()], Some(1024), "q")
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(rows.len(), 2);
+        assert!(api
+            .query("SELECT BUSY_JOB", &[], None, "q")
+            .await
+            .is_err_and(|e| e.busy.is_some()));
+        assert!(api.query("SELECT BAD_JSON", &[], None, "q").await.is_err());
+        assert!(api.query("SELECT TIMEOUT", &[], None, "q").await.is_err());
+        assert!(api.query("SELECT PLAIN_500", &[], None, "q").await.is_err());
+
+        // BigQueryCatalog::read_aggregate rewrites bytes-billed error using describe_scan_limit.
+        let mut cat = BigQueryCatalog::open(&build_bigquery_connection_string(&conn), bq_mock)
+            .await
+            .map_err(EngineError::into_message)?;
+        cat.api.retry = cat.api.retry.without_sleep();
+        assert!(format!("{cat:?}").contains("BigQueryCatalog"));
+        let limit_err = cat
+            .read_aggregate(
+                "SELECT BYTES_LIMIT",
+                &[],
+                Some(&CheckLimits {
+                    max_bytes_scanned: Some(2 * 1024 * 1024 * 1024),
+                }),
+            )
+            .await;
+        assert!(limit_err.is_err_and(|e| e.message.contains("2 GB")));
+        Box::new(cat).close().await;
+
+        // OAuth sign-in error paths (HTTP 401, non-JSON, missing access_token, transport timeout).
+        for resp in [
+            Ok(answer(401, &json!({"error": "invalid_grant"}))),
+            Ok(HttpResponse::new(200, "not-json", BTreeMap::new())),
+            Ok(answer(200, &json!({}))),
+            Err(timed_out()),
+        ] {
+            let mock = FakeApi::new(move |_, _| resp.clone());
+            let mut a = BigQueryApi::new(conn.clone(), mock).map_err(EngineError::into_message)?;
+            a.retry = a.retry.without_sleep();
+            assert!(a.query("SELECT 1", &[], None, "q").await.is_err());
+        }
+        Ok(())
     }
 }

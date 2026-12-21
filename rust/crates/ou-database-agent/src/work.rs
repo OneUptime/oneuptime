@@ -787,5 +787,85 @@ mod tests {
             Some(DatabaseAgentEngine::Postgresql)
         );
         assert_eq!(database_agent_engine_of_system(Some("oracle")), None);
+        assert_eq!(DatabaseAgentEngine::Postgresql.as_str(), "postgresql");
+        assert_eq!(DatabaseAgentEngine::Mysql.as_str(), "mysql");
+        assert_eq!(DatabaseAgentEngine::Postgresql.display_name(), "PostgreSQL");
+        assert_eq!(DatabaseAgentEngine::Mysql.display_name(), "MySQL");
+        assert_eq!(DatabaseAgentEngine::parse("unknown"), None);
+    }
+
+    #[test]
+    fn check_and_freshness_parsers_reject_invalid_shapes_and_bounds() {
+        let base_check = |extra: serde_json::Value| {
+            let mut obj = json!({
+                "checkId": CHECK_ID,
+                "type": "Invalid Percent",
+                "schemaName": "public",
+                "tableName": "orders",
+                "columnName": "status",
+            });
+            if let (Some(dst), Some(src)) = (obj.as_object_mut(), extra.as_object()) {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            read_database_agent_check(&obj)
+        };
+        assert!(base_check(json!({ "schemaName": 123 })).is_none());
+        assert!(base_check(json!({ "acceptedValues": "not-array" })).is_none());
+        assert!(base_check(json!({ "acceptedValues": [123] })).is_none());
+        assert!(base_check(
+            json!({ "acceptedValues": ["x".repeat(DATABASE_AGENT_MAX_VALUE_LENGTH + 1)] })
+        )
+        .is_none());
+        let too_many: Vec<String> = (0..=MAX_ACCEPTED_VALUES).map(|i| i.to_string()).collect();
+        assert!(base_check(json!({ "acceptedValues": too_many })).is_none());
+        let accepted = base_check(json!({
+            "acceptedValues": ["open", "closed"],
+            "pattern": "^[a-z]+$",
+            "customSql": "SELECT 1",
+            "referenceSchemaName": "public",
+            "referenceTableName": "customers",
+            "referenceColumnName": "id",
+            "samplePercent": 25.5
+        }));
+        assert!(accepted.is_some());
+        if let Some(c) = accepted {
+            assert_eq!(
+                c.accepted_values,
+                Some(vec!["open".to_string(), "closed".to_string()])
+            );
+            assert_eq!(c.pattern.as_deref(), Some("^[a-z]+$"));
+            assert_eq!(c.custom_sql.as_deref(), Some("SELECT 1"));
+            assert_eq!(c.reference_schema_name.as_deref(), Some("public"));
+            assert_eq!(c.sample_percent, Some(25.5));
+        }
+        assert!(base_check(json!({ "pattern": 42 })).is_none());
+        assert!(base_check(
+            json!({ "pattern": "a".repeat(DATABASE_AGENT_MAX_PATTERN_LENGTH + 1) })
+        )
+        .is_none());
+        assert!(base_check(json!({ "customSql": 42 })).is_none());
+        assert!(base_check(
+            json!({ "customSql": "a".repeat(DATABASE_AGENT_MAX_CUSTOM_SQL_LENGTH + 1) })
+        )
+        .is_none());
+
+        assert!(read_database_agent_freshness_read(&json!({
+            "tableKey": "",
+            "schemaName": "public",
+            "tableName": "orders",
+            "columnName": "updated_at"
+        }))
+        .is_none());
+        assert!(read_database_agent_freshness_read(&json!({
+            "tableKey": "public.orders",
+            "schemaName": "public",
+            "tableName": "orders",
+            "columnName": "updated_at"
+        }))
+        .is_some());
+        assert!(read_database_agent_work_list(&json!({})).is_empty());
+        assert!(read_database_agent_posture(&json!("not-an-object")).is_none());
     }
 }

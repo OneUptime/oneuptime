@@ -77,3 +77,17 @@ pub fn read_maintenance_parts(value: Option<&Value>) -> Vec<MaintenancePart> {
     }
     parts
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maintenance_part_kind_as_str_matches_stored_names() {
+        assert_eq!(MaintenancePartKind::Hypervisor.as_str(), "Hypervisor");
+        assert_eq!(
+            MaintenancePartKind::AvailabilityZone.as_str(),
+            "AvailabilityZone"
+        );
+    }
+}

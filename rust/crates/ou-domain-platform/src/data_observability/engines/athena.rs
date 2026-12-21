@@ -1095,4 +1095,196 @@ mod tests {
             assert_eq!(api_mock.requests().len(), 3);
         }
     }
+
+    #[tokio::test]
+    async fn covers_athena_connection_pagination_failures_retryable_errors_and_views() {
+        // Connection validation & Debug redaction.
+        assert!(read_athena_connection("not-json").is_err());
+        assert!(read_athena_connection(r#"{"region":"us-east-1","database":"db"}"#).is_err());
+        assert!(read_athena_connection(
+            r#"{"region":"us-east-1","accessKeyId":"a","secretAccessKey":"s","database":"bad db!"}"#
+        )
+        .is_err());
+        assert!(read_athena_connection(r#"{"region":"us-east-1","accessKeyId":"a","secretAccessKey":"s","database":"db","outputLocation":"http://not-s3"}"#).is_err());
+        let conn = read_athena_connection(
+            r#"{"region":"us-east-1","accessKeyId":"AKIA","secretAccessKey":"SUPER_SECRET","sessionToken":"SESS_TOK","database":"db","catalog":"MyCat","workgroup":"wg1","outputLocation":"s3://out/prefix"}"#,
+        );
+        assert!(conn.is_ok());
+        let Ok(conn) = conn else { return };
+        let dbg = format!("{conn:?}");
+        assert!(dbg.contains("us-east-1"));
+        assert!(!dbg.contains("SUPER_SECRET"));
+        assert!(!dbg.contains("SESS_TOK"));
+
+        // read_athena_rows edge cases & Glue view fallbacks.
+        assert!(read_athena_rows(&json!({}), true).is_empty());
+        let parsed_rows = read_athena_rows(
+            &json!({
+                "ResultSetMetadata": {"ColumnInfo": [{"Name": "A"}, {"Name": "B"}]},
+                "Rows": [
+                    {"Data": [{"VarCharValue": "A"}, {"VarCharValue": "B"}]},
+                    {"Data": [{"VarCharValue": null}, {"VarCharValue": 42}]}
+                ]
+            }),
+            true,
+        );
+        assert_eq!(parsed_rows.len(), 1);
+        assert!(matches!(parsed_rows[0].get("a"), Cell::Null));
+        assert_eq!(parsed_rows[0].get("b").as_text().as_deref(), Some("42"));
+
+        // Non-Presto Glue view (expanded text fallback, empty sql, self-reference skipped).
+        assert!(
+            read_glue_view_sources(&json!({"Name": "v", "TableType": "VIRTUAL_VIEW"}), "db")
+                .is_empty()
+        );
+        let plain_view = read_glue_view_sources(
+            &json!({
+                "Name": "v",
+                "TableType": "VIRTUAL_VIEW",
+                "ViewExpandedText": "SELECT * FROM raw.src JOIN db.v ON 1=1"
+            }),
+            "db",
+        );
+        assert_eq!(plain_view, vec![("raw".to_string(), "src".to_string())]);
+        assert!(read_glue_table(&json!({"Name": ""}), Utc::now()).is_none());
+
+        // AthenaApi: multi-page list_tables (with max_tables cap), query with `?` interpolation +
+        // multi-page results, retryable FAILED (ErrorType 100 -> busy), timed-out FAILED (ErrorType 206 -> plain),
+        // CANCELLED, HTTP 400 with x-amzn-requestid, and transport timeout!
+        let mock = FakeApi::new(|req, before| {
+            let target = req
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("x-amz-target"))
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("");
+            let body = match &req.body {
+                Some(ou_security_connectors::transport::HttpBody::Text(s)) => s.as_str(),
+                _ => "",
+            };
+            match target {
+                "AWSGlue.GetTables" => {
+                    if !body.contains("NextToken") {
+                        Ok(answer(
+                            200,
+                            &json!({"TableList": [{"Name": "t1"}, "ignored"], "NextToken": "p2"}),
+                        ))
+                    } else {
+                        Ok(answer(
+                            200,
+                            &json!({"TableList": [{"Name": "t2"}, {"Name": "t3"}]}),
+                        ))
+                    }
+                }
+                "AWSGlue.GetDatabase" => Ok(ou_security_connectors::testing::with_header(
+                    answer(
+                        400,
+                        &json!({"__type": "EntityNotFoundException", "Message": "missing db"}),
+                    ),
+                    "x-amzn-requestid",
+                    "req-athena-1",
+                )),
+                "AmazonAthena.StartQueryExecution" => {
+                    if body.contains("TIMEOUT") {
+                        return Err(ou_security_connectors::testing::timed_out());
+                    }
+                    let id = if body.contains("BUSY") {
+                        "q-busy"
+                    } else if body.contains("TIMEDOUT") {
+                        "q-206"
+                    } else if body.contains("CANCEL") {
+                        "q-cancel"
+                    } else {
+                        "q-ok"
+                    };
+                    Ok(answer(200, &json!({"QueryExecutionId": id})))
+                }
+                "AmazonAthena.GetQueryExecution" => {
+                    if body.contains("q-busy") {
+                        Ok(answer(
+                            200,
+                            &json!({"QueryExecution": {"Status": {
+                                "State": "FAILED",
+                                "StateChangeReason": "internal glitch",
+                                "AthenaError": {"Retryable": true, "ErrorType": 100}
+                            }}}),
+                        ))
+                    } else if body.contains("q-206") {
+                        Ok(answer(
+                            200,
+                            &json!({"QueryExecution": {"Status": {
+                                "State": "FAILED",
+                                "StateChangeReason": "query timeout",
+                                "AthenaError": {"Retryable": true, "ErrorType": "206"}
+                            }}}),
+                        ))
+                    } else if body.contains("q-cancel") {
+                        Ok(answer(
+                            200,
+                            &json!({"QueryExecution": {"Status": {"State": "CANCELLED"}}}),
+                        ))
+                    } else if before == 0 {
+                        Ok(answer(
+                            200,
+                            &json!({"QueryExecution": {"Status": {"State": "QUEUED"}}}),
+                        ))
+                    } else {
+                        Ok(answer(
+                            200,
+                            &json!({"QueryExecution": {"Status": {"State": "SUCCEEDED"}}}),
+                        ))
+                    }
+                }
+                "AmazonAthena.GetQueryResults" => {
+                    if !body.contains("NextToken") {
+                        Ok(answer(
+                            200,
+                            &json!({
+                                "ResultSet": {
+                                    "ResultSetMetadata": {"ColumnInfo": [{"Name": "c"}]},
+                                    "Rows": [{"Data": [{"VarCharValue": "c"}]}, {"Data": [{"VarCharValue": "1"}]}]
+                                },
+                                "NextToken": "r2"
+                            }),
+                        ))
+                    } else {
+                        Ok(answer(
+                            200,
+                            &json!({
+                                "ResultSet": {
+                                    "ResultSetMetadata": {"ColumnInfo": [{"Name": "c"}]},
+                                    "Rows": [{"Data": [{"VarCharValue": "2"}]}]
+                                }
+                            }),
+                        ))
+                    }
+                }
+                _ => Ok(answer(500, &json!({}))),
+            }
+        });
+
+        let mut api = AthenaApi::new(conn, mock).without_sleep();
+        assert!(api.get_database().await.is_err());
+        assert_eq!(api.list_tables(2).await.ok().map(|t| t.len()), Some(2));
+        let ok_rows = api
+            .query("SELECT ? AS a, ? AS b", &["o'ne".into()], None, "check")
+            .await;
+        assert_eq!(ok_rows.ok().map(|r| r.len()), Some(2));
+        assert!(api
+            .query("SELECT BUSY", &[], None, "check")
+            .await
+            .is_err_and(|e| e.busy.is_some()));
+        assert!(api
+            .query("SELECT TIMEDOUT", &[], None, "check")
+            .await
+            .is_err_and(|e| e.busy.is_none()));
+        assert!(api
+            .query("SELECT CANCEL", &[], None, "check")
+            .await
+            .is_err());
+        assert!(api
+            .query("SELECT TIMEOUT", &[], None, "check")
+            .await
+            .is_err());
+    }
 }

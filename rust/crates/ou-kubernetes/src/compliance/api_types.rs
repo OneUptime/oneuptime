@@ -236,3 +236,26 @@ pub struct KubernetesComplianceResponse {
     /// `frameworks`.
     pub frameworks: Vec<KubernetesComplianceFrameworkResponse>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_and_requirement_status_strings_match_node() {
+        assert_eq!(
+            get_kubernetes_compliance_route("cluster-123"),
+            "/kubernetes-resource/compliance/cluster-123"
+        );
+        assert_eq!(ComplianceRequirementStatus::Passing.as_str(), "Passing");
+        assert_eq!(ComplianceRequirementStatus::Failing.as_str(), "Failing");
+        assert_eq!(
+            ComplianceRequirementStatus::NotEvaluated.as_str(),
+            "Not evaluated"
+        );
+        assert_eq!(
+            ComplianceRequirementStatus::TurnedOff.as_str(),
+            "Turned off"
+        );
+    }
+}

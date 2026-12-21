@@ -824,5 +824,206 @@ mod tests {
             .as_deref(),
             Some("(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(PROTOCOL=TCPS)(HOST =198.51.100.1)(PORT=2484))(ADDRESS=(PROTOCOL=TCPS)(HOST=198.51.100.2)(PORT=2484)))(CONNECT_DATA=(SERVICE_NAME=PROD))(SECURITY=(SSL_SERVER_DN_MATCH=yes)(SSL_SERVER_CERT_DN=CN=ora1)))")
         );
+        // Empty host, unclosed IPv6, and Debug redaction.
+        assert!(apply_approved_connect_string("", &approved).is_err());
+        assert!(apply_approved_connect_string("[2001:db8::1/ORCL", &approved).is_err());
+        assert!(read_oracle_hosts("").is_empty());
+        assert_eq!(read_oracle_hosts("[::1]:1521/ORCL"), vec!["::1"]);
+        let json_num = read_oracle_connection(
+            r#"{"user":"ro","password":12345,"connectionString":"db1.example.com:1521/ORCL"}"#,
+        );
+        assert!(json_num.is_ok());
+        if let Ok(a) = json_num {
+            let dbg = format!("{a:?}");
+            assert!(dbg.contains("ro"));
+            assert!(!dbg.contains("12345"));
+        }
+    }
+
+    #[tokio::test]
+    async fn oracle_catalog_exercises_read_fallbacks_lineage_aggregate_and_close() {
+        // Open fails cleanly on invalid / unapproved connect strings.
+        assert!(OracleCatalog::open("bad", &ApprovedHosts::default())
+            .await
+            .is_err());
+        assert!(OracleCatalog::open(
+            "oracle://u:p@unapproved.example.com:1521/ORCL",
+            &ApprovedHosts::default()
+        )
+        .await
+        .is_err());
+
+        // Scenario A: Happy path with ALL_MVIEWS, DBA_SEGMENTS, ALL_TABLES, ALL_VIEWS, ALL_TAB_COLUMNS,
+        // read_lineage, read_aggregate, Debug, and close.
+        let (tx, mut rx) = mpsc::channel::<OracleCommand>(16);
+        let worker = tokio::spawn(async move {
+            while let Some(cmd) = rx.recv().await {
+                match cmd {
+                    OracleCommand::Query { sql, binds, reply } => {
+                        let rows = if sql.contains("all_mviews") {
+                            vec![Row {
+                                cells: vec![
+                                    ("table_schema".into(), Cell::Text("APP".into())),
+                                    ("table_name".into(), Cell::Text("MV_SALES".into())),
+                                ],
+                            }]
+                        } else if sql.contains("dba_segments") {
+                            vec![Row {
+                                cells: vec![
+                                    ("table_schema".into(), Cell::Text("APP".into())),
+                                    ("table_name".into(), Cell::Text("ORDERS".into())),
+                                    ("size_bytes".into(), Cell::Int(8192)),
+                                ],
+                            }]
+                        } else if sql.contains("all_tables") {
+                            vec![
+                                Row {
+                                    cells: vec![
+                                        ("table_schema".into(), Cell::Text("APP".into())),
+                                        ("table_name".into(), Cell::Text("ORDERS".into())),
+                                        ("num_rows".into(), Cell::Int(50)),
+                                        ("write_count".into(), Cell::Int(12)),
+                                        ("seconds_since_change".into(), Cell::Int(30)),
+                                    ],
+                                },
+                                Row {
+                                    cells: vec![
+                                        ("table_schema".into(), Cell::Text("APP".into())),
+                                        ("table_name".into(), Cell::Text("MV_SALES".into())),
+                                        ("num_rows".into(), Cell::Int(5)),
+                                    ],
+                                },
+                                Row {
+                                    cells: vec![
+                                        ("table_schema".into(), Cell::Text("".into())),
+                                        ("table_name".into(), Cell::Text("IGNORED".into())),
+                                    ],
+                                },
+                            ]
+                        } else if sql.contains("all_views") {
+                            vec![Row {
+                                cells: vec![
+                                    ("table_schema".into(), Cell::Text("APP".into())),
+                                    ("table_name".into(), Cell::Text("V_ORDERS".into())),
+                                ],
+                            }]
+                        } else if sql.contains("all_tab_columns") {
+                            vec![Row {
+                                cells: vec![
+                                    ("table_schema".into(), Cell::Text("APP".into())),
+                                    ("table_name".into(), Cell::Text("ORDERS".into())),
+                                    ("column_name".into(), Cell::Text("ID".into())),
+                                    ("data_type".into(), Cell::Text("NUMBER".into())),
+                                    ("is_nullable".into(), Cell::Text("N".into())),
+                                    ("ordinal_position".into(), Cell::Int(1)),
+                                ],
+                            }]
+                        } else if sql.contains("all_dependencies") {
+                            vec![Row {
+                                cells: vec![
+                                    ("upstream_schema".into(), Cell::Text("APP".into())),
+                                    ("upstream_table".into(), Cell::Text("ORDERS".into())),
+                                    ("downstream_schema".into(), Cell::Text("APP".into())),
+                                    ("downstream_table".into(), Cell::Text("V_ORDERS".into())),
+                                ],
+                            }]
+                        } else {
+                            let param_count = binds.len() as i64;
+                            vec![Row {
+                                cells: vec![("value".into(), Cell::Int(param_count))],
+                            }]
+                        };
+                        let _ = reply.send(Ok(rows));
+                    }
+                    OracleCommand::Close { reply } => {
+                        let _ = reply.send(());
+                        break;
+                    }
+                }
+            }
+        });
+
+        let mut cat = OracleCatalog { tx };
+        assert!(format!("{cat:?}").contains("OracleCatalog"));
+        let opts = TableHealthCollectOptions::new();
+        let read = cat.read(&opts).await;
+        assert!(read.is_ok(), "{read:?}");
+        if let Ok(r) = read {
+            assert!(r.warnings.is_empty());
+            assert_eq!(r.tables.len(), 3);
+            assert!(r
+                .tables
+                .iter()
+                .any(|t| t.name == "ORDERS" && t.size_in_bytes == Some(8192)));
+            assert!(r
+                .tables
+                .iter()
+                .any(|t| t.name == "MV_SALES" && t.kind == asset_kind::MATERIALIZED_VIEW));
+            assert!(r
+                .tables
+                .iter()
+                .any(|t| t.name == "V_ORDERS" && t.kind == asset_kind::VIEW));
+            assert_eq!(r.columns.len(), 1);
+        }
+        let lin = cat.read_lineage(&opts).await;
+        assert_eq!(lin.ok().map(|l| l.edges.len()), Some(1));
+        let agg = cat
+            .read_aggregate("SELECT :1 FROM DUAL", &["ok".into()], None)
+            .await;
+        assert_eq!(
+            agg.ok()
+                .and_then(|r| r.first().map(|row| row.get("value").clone())),
+            Some(Cell::Int(1))
+        );
+        Box::new(cat).close().await;
+        let _ = worker.await;
+
+        // Scenario B: Fallbacks & warnings (ALL_MVIEWS err, DBA_SEGMENTS err -> USER_SEGMENTS ok,
+        // ALL_VIEWS err, ALL_TAB_COLUMNS err, worker drops reply, closed channel).
+        let (tx_b, mut rx_b) = mpsc::channel::<OracleCommand>(16);
+        let worker_b = tokio::spawn(async move {
+            while let Some(cmd) = rx_b.recv().await {
+                if let OracleCommand::Query { sql, reply, .. } = cmd {
+                    if sql.contains("drop_reply") {
+                        drop(reply);
+                        break;
+                    } else if sql.contains("all_mviews")
+                        || sql.contains("dba_segments")
+                        || sql.contains("all_views")
+                        || sql.contains("all_tab_columns")
+                    {
+                        let _ = reply.send(Err("ORA-00942: table or view does not exist".into()));
+                    } else if sql.contains("user_segments") {
+                        let _ = reply.send(Ok(vec![Row {
+                            cells: vec![
+                                ("table_schema".into(), Cell::Text("APP".into())),
+                                ("table_name".into(), Cell::Text("T1".into())),
+                                ("size_bytes".into(), Cell::Int(1024)),
+                            ],
+                        }]));
+                    } else {
+                        let _ = reply.send(Ok(vec![Row {
+                            cells: vec![
+                                ("table_schema".into(), Cell::Text("APP".into())),
+                                ("table_name".into(), Cell::Text("T1".into())),
+                            ],
+                        }]));
+                    }
+                }
+            }
+        });
+        let mut cat_b = OracleCatalog { tx: tx_b };
+        let read_b = cat_b.read(&opts).await;
+        assert!(read_b.is_ok());
+        if let Ok(r) = read_b {
+            assert_eq!(r.warnings.len(), 3);
+            assert_eq!(r.tables[0].size_in_bytes, Some(1024));
+        }
+        assert!(cat_b
+            .read_aggregate("SELECT drop_reply", &[], None)
+            .await
+            .is_err());
+        let _ = worker_b.await;
+        assert!(cat_b.read_aggregate("SELECT 1", &[], None).await.is_err());
     }
 }

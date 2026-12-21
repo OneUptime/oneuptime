@@ -697,4 +697,195 @@ mod tests {
         assert!(assembled.is_complete);
         assert_eq!(assembled.warnings.len(), 1);
     }
+
+    #[test]
+    fn cell_conversions_dates_mysql_rows_and_lineage_filtering_cover_all_variants() {
+        let ts = DateTime::parse_from_rfc3339("2026-06-15T12:30:00.000Z")
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+        assert_eq!(Cell::Null.as_text(), None);
+        assert_eq!(Cell::Bool(true).as_text().as_deref(), Some("true"));
+        assert_eq!(Cell::Int(-7).as_text().as_deref(), Some("-7"));
+        assert_eq!(Cell::UInt(u64::MAX).as_text(), Some(u64::MAX.to_string()));
+        assert_eq!(Cell::Float(2.5).as_text().as_deref(), Some("2.5"));
+        assert_eq!(
+            Cell::Time(ts).as_text().as_deref(),
+            Some("2026-06-15T12:30:00.000Z")
+        );
+        assert_eq!(
+            Cell::Bytes(vec![b'o', b'k']).as_text().as_deref(),
+            Some("ok")
+        );
+        assert_eq!(read_number(&Cell::UInt(42)), Some(42.0));
+        assert_eq!(read_count(&Cell::Int(-1)), None);
+        assert_eq!(read_count(&Cell::Float(1e30)), Some(u64::MAX));
+
+        assert_eq!(
+            js_date_parse("2026-06-15T12:30:00Z"),
+            Some(ts.timestamp_millis())
+        );
+        assert!(js_date_parse("2026-06-15 12:30:00+0200").is_some());
+        assert!(js_date_parse("2026-06-15 12:30:00").is_some());
+        assert!(js_date_parse("2026-06-15").is_some());
+        assert_eq!(js_date_parse("not-a-date"), None);
+
+        assert_eq!(
+            read_postgres_relation_kind(&Cell::Text("r".to_string())),
+            Some(asset_kind::TABLE)
+        );
+        assert_eq!(
+            read_postgres_relation_kind(&Cell::Text("p".to_string())),
+            Some(asset_kind::PARTITIONED_TABLE)
+        );
+        assert_eq!(
+            read_postgres_relation_kind(&Cell::Text("v".to_string())),
+            Some(asset_kind::VIEW)
+        );
+        assert_eq!(
+            read_postgres_relation_kind(&Cell::Text("m".to_string())),
+            Some(asset_kind::MATERIALIZED_VIEW)
+        );
+        assert_eq!(
+            read_postgres_relation_kind(&Cell::Text("f".to_string())),
+            Some(asset_kind::FOREIGN_TABLE)
+        );
+        assert_eq!(
+            read_postgres_relation_kind(&Cell::Text("x".to_string())),
+            None
+        );
+
+        assert_eq!(
+            read_mysql_table_kind(&Cell::Text("BASE TABLE".to_string())),
+            Some(asset_kind::TABLE)
+        );
+        assert_eq!(
+            read_mysql_table_kind(&Cell::Text("VIEW".to_string())),
+            Some(asset_kind::VIEW)
+        );
+        assert_eq!(
+            read_mysql_table_kind(&Cell::Text("SYSTEM VIEW".to_string())),
+            None
+        );
+
+        let missing_col = row(&[("table_name", Cell::Text("orders".to_string()))]);
+        assert!(read_column_row(&missing_col).is_none());
+        let valid_col = row(&[
+            ("table_schema", Cell::Text("app".to_string())),
+            ("table_name", Cell::Text("orders".to_string())),
+            ("column_name", Cell::Text("id".to_string())),
+            ("data_type", Cell::Text(" INT ".to_string())),
+            ("is_nullable", Cell::Text("YES".to_string())),
+            ("ordinal_position", Cell::Int(1)),
+        ]);
+        let col = read_column_row(&valid_col);
+        assert!(col.as_ref().is_some_and(|c| c.column.is_nullable));
+        let bool_col = row(&[
+            ("table_schema", Cell::Text("app".to_string())),
+            ("table_name", Cell::Text("orders".to_string())),
+            ("column_name", Cell::Text("flag".to_string())),
+            ("data_type", Cell::Text("bool".to_string())),
+            ("is_nullable", Cell::Bool(false)),
+            ("ordinal_position", Cell::Int(2)),
+        ]);
+        assert!(read_column_row(&bool_col).is_some_and(|c| !c.column.is_nullable));
+
+        let pg_rows = vec![
+            row(&[
+                ("relkind", Cell::Text("r".to_string())),
+                ("table_schema", Cell::Text("public".to_string())),
+                ("table_name", Cell::Text("orders".to_string())),
+                ("estimated_rows", Cell::Int(10)),
+                ("size_bytes", Cell::Int(4096)),
+                ("write_count", Cell::Int(5)),
+                ("read_count", Cell::Int(20)),
+            ]),
+            row(&[
+                ("relkind", Cell::Text("r".to_string())),
+                ("table_schema", Cell::Text("public".to_string())),
+                ("table_name", Cell::Text(String::new())),
+            ]),
+        ];
+        let replica = read_postgres_table_rows(&pg_rows, true);
+        assert_eq!(replica.len(), 1);
+        assert_eq!(replica[0].write_count, None);
+        assert_eq!(replica[0].read_count, None);
+        let primary = read_postgres_table_rows(&pg_rows, false);
+        assert_eq!(primary[0].write_count, Some(5));
+        assert_eq!(primary[0].read_count, Some(20));
+
+        let counters = read_mysql_counter_rows(&[row(&[
+            ("table_schema", Cell::Text("app".to_string())),
+            ("table_name", Cell::Text("orders".to_string())),
+            ("write_count", Cell::Int(12)),
+            ("read_count", Cell::Int(34)),
+        ])]);
+        let mysql_tables = read_mysql_table_rows(
+            &[
+                row(&[
+                    ("table_type", Cell::Text("BASE TABLE".to_string())),
+                    ("table_schema", Cell::Text("app".to_string())),
+                    ("table_name", Cell::Text("orders".to_string())),
+                    ("estimated_rows", Cell::Int(99)),
+                    ("size_bytes", Cell::Int(8192)),
+                    ("seconds_since_change", Cell::Int(60)),
+                ]),
+                row(&[
+                    ("table_type", Cell::Text("VIEW".to_string())),
+                    ("table_schema", Cell::Text("app".to_string())),
+                    ("table_name", Cell::Text("orders_v".to_string())),
+                    ("estimated_rows", Cell::Int(99)),
+                    ("size_bytes", Cell::Int(8192)),
+                    ("seconds_since_change", Cell::Int(60)),
+                ]),
+                row(&[
+                    ("table_type", Cell::Text("BASE TABLE".to_string())),
+                    ("table_schema", Cell::Text("app".to_string())),
+                    ("table_name", Cell::Text(String::new())),
+                ]),
+            ],
+            &counters,
+        );
+        assert_eq!(mysql_tables.len(), 2);
+        assert_eq!(mysql_tables[0].write_count, Some(12));
+        assert_eq!(mysql_tables[0].read_count, Some(34));
+        assert_eq!(mysql_tables[0].seconds_since_change, Some(60));
+        assert_eq!(mysql_tables[1].estimated_rows, None);
+        assert_eq!(mysql_tables[1].size_in_bytes, None);
+        assert_eq!(mysql_tables[1].seconds_since_change, None);
+
+        let edges = read_view_lineage(&[
+            row(&[
+                ("upstream_schema", Cell::Text("app".to_string())),
+                ("upstream_table", Cell::Text("orders".to_string())),
+                ("downstream_schema", Cell::Text("app".to_string())),
+                ("downstream_table", Cell::Text("orders_v".to_string())),
+            ]),
+            // Self-reference is dropped.
+            row(&[
+                ("upstream_schema", Cell::Text("app".to_string())),
+                ("upstream_table", Cell::Text("orders_v".to_string())),
+                ("downstream_schema", Cell::Text("app".to_string())),
+                ("downstream_table", Cell::Text("orders_v".to_string())),
+            ]),
+            row(&[
+                ("upstream_schema", Cell::Text("audit".to_string())),
+                ("upstream_table", Cell::Text("log".to_string())),
+                ("downstream_schema", Cell::Text("app".to_string())),
+                ("downstream_table", Cell::Text("audit_v".to_string())),
+            ]),
+        ]);
+        assert_eq!(edges.len(), 2);
+        let filtered = filter_lineage(edges, &["audit".to_string()]);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].downstream_table, "orders_v");
+
+        // Table cap warning and unknown columns path.
+        let mut unknown = HashSet::new();
+        unknown.insert(catalog_key("app", "orders"));
+        let cut_tables = assemble_tables(mysql_tables, Vec::new(), 2, 100, &[], &unknown);
+        assert!(!cut_tables.is_complete);
+        assert_eq!(cut_tables.tables[0].columns, None);
+        assert_eq!(cut_tables.tables[1].columns, Some(Vec::new()));
+        assert_eq!(cut_tables.warnings.len(), 1);
+    }
 }

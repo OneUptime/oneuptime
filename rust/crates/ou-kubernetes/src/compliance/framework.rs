@@ -153,3 +153,20 @@ pub fn is_kubernetes_acceptance_text_in_force(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_rfc1123_namespace_names() {
+        assert!(is_kubernetes_namespace_name("default"));
+        assert!(is_kubernetes_namespace_name("kube-system"));
+        assert!(is_kubernetes_namespace_name("a"));
+        assert!(!is_kubernetes_namespace_name(""));
+        assert!(!is_kubernetes_namespace_name("-bad"));
+        assert!(!is_kubernetes_namespace_name("bad-"));
+        assert!(!is_kubernetes_namespace_name("Upper"));
+        assert!(!is_kubernetes_namespace_name(&"a".repeat(64)));
+    }
+}

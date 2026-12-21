@@ -219,5 +219,45 @@ mod tests {
             json!({"name": "data", "hostPath": {"path": "/var"}, "count": 3, "ratio": 0.25,
                    "on": true, "list": ["a", 2]})
         );
+        assert!(plain.has("name"));
+        assert!(!plain.has("missing"));
+        assert!(!Plain::Null.has("x"));
+        assert_eq!(Plain::Null.get("x"), &Plain::Null);
+        assert!(Plain::Null.entries().is_empty());
+        assert!(Plain::Bool(true).is_truthy());
+        assert!(!Plain::Bool(false).is_truthy());
+        assert!(Plain::Number(1.0).is_truthy());
+        assert!(!Plain::Number(0.0).is_truthy());
+        assert!(Plain::Text("a".to_string()).is_truthy());
+        assert!(!Plain::Text(String::new()).is_truthy());
+        assert!(Plain::List(vec![]).is_truthy());
+        assert_eq!(Plain::Null.to_json(), Value::Null);
+        assert_eq!(
+            convert_otlp_value(&json!({"stringValue": 5})),
+            Plain::Number(5.0)
+        );
+        assert_eq!(
+            convert_otlp_value(&json!({"intValue": ""})),
+            Plain::Number(0.0)
+        );
+        assert_eq!(
+            convert_otlp_value(&json!({"intValue": true})),
+            Plain::Number(1.0)
+        );
+        assert_eq!(
+            convert_otlp_value(&json!({"intValue": null})),
+            Plain::Number(0.0)
+        );
+        assert!(
+            matches!(convert_otlp_value(&json!({"intValue": {}})), Plain::Number(n) if n.is_nan())
+        );
+        assert_eq!(convert_otlp_value(&json!({})), Plain::Null);
+        let dup = kv_list_to_plain(Some(&json!({"values": [
+            {"key": "a"},
+            {"key": "", "value": {"stringValue": "skip"}},
+            {"key": "k", "value": {"stringValue": "1"}},
+            {"key": "k", "value": {"stringValue": "2"}}
+        ]})));
+        assert_eq!(dup.get("k").as_text(), Some("2"));
     }
 }

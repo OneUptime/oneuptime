@@ -849,6 +849,14 @@ mod the_one_uptime_agents_own_binding {
             ("app.kubernetes.io/part-of", "oneuptime"),
         ]);
         assert!(is_one_uptime_agent_object(meta("acme-agent", Some(&acme))));
+        for eval in [
+            CisEvaluation::Pods,
+            CisEvaluation::PolicyObjects,
+            CisEvaluation::Namespaces,
+        ] {
+            assert_eq!(CisEvaluation::parse(eval.as_str()), Some(eval));
+        }
+        assert_eq!(CisEvaluation::parse("Unknown"), None);
         // The OneUptime server's own chart, another chart named like it, no labels.
         let server = labels(&[
             ("helm.sh/chart", "oneuptime-16.2.0"),

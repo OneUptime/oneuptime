@@ -756,3 +756,251 @@ pub async fn run_power_bi_scans(
     }
     run
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+
+    struct FakeTiming {
+        now_ms: AtomicI64,
+    }
+
+    #[async_trait]
+    impl PowerBiScanTiming for FakeTiming {
+        async fn wait(&self, ms: u64) {
+            self.now_ms.fetch_add(ms as i64, Ordering::SeqCst);
+        }
+
+        fn clock_ms(&self) -> i64 {
+            self.now_ms.load(Ordering::SeqCst)
+        }
+    }
+
+    struct FakeScannerApi {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl PowerBiScannerApi for FakeScannerApi {
+        async fn get(&self, path: &str) -> Result<Value, BiRequestError> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if path.contains("workspaces/modified") {
+                if n == 0 {
+                    return Err(BiRequestError::answered("429", 429, Some(1_000)));
+                }
+                return Ok(json!([
+                    {"id": "WS-1"},
+                    {"id": "ws-1"},
+                    {"id": "ws-2"},
+                    {"id": 123}
+                ]));
+            }
+            if path.contains("scanStatus/gone-scan") {
+                return Err(BiRequestError::answered("404 gone", 404, None));
+            }
+            if path.contains("scanStatus/still-running") {
+                return Ok(json!({"status": "Running"}));
+            }
+            if path.contains("scanStatus/failed-scan") {
+                return Ok(json!({"status": "Failed", "error": {"message": "corrupt workspace"}}));
+            }
+            if path.contains("scanStatus/result-gone") {
+                return Ok(json!({"status": "Succeeded"}));
+            }
+            if path.contains("scanResult/result-gone") {
+                return Err(BiRequestError::answered("404 expired", 404, None));
+            }
+            if path.contains("scanStatus/limit-scan") {
+                return Err(BiRequestError::answered("429 limit", 429, Some(120_000)));
+            }
+            if path.contains("scanStatus/") {
+                return Ok(json!({"status": "Succeeded"}));
+            }
+            if path.contains("scanResult/") {
+                return Ok(json!({"workspaces": []}));
+            }
+            Ok(json!({}))
+        }
+
+        async fn post(&self, _path: &str, body: &Value) -> Result<Value, BiRequestError> {
+            let ws = body
+                .get("workspaces")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            match ws {
+                "ws-empty-id" => Ok(json!({})),
+                "ws-fail" => Ok(json!({"id": "failed-scan"})),
+                "ws-limit" => Err(BiRequestError::answered("429", 429, Some(300_000))),
+                _ => Ok(json!({"id": format!("scan-{ws}")})),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn covers_scanner_errors_warnings_retries_and_scan_lifecycle() {
+        // Error helpers & Display.
+        let lim = PowerBiScanError::Limit(limit_error_message(Some(60_000)));
+        assert!(lim.message().contains("1 minute"));
+        assert!(!lim.is_scan_gone());
+        assert!(format!("{lim}").contains("1 minute"));
+        assert!(limit_error_message(Some(180_000)).contains("3 minutes"));
+        assert!(limit_error_message(None).contains("500 scans"));
+
+        let sf = PowerBiScanError::ScanFailed(scan_failed_message(""));
+        assert!(sf.is_scan_gone());
+        assert_eq!(sf.message(), "Power BI's workspace scan failed.");
+        assert!(scan_failed_message("boom").contains("boom"));
+        assert!(
+            PowerBiScanError::Request(BiRequestError::answered("404", 404, None)).is_scan_gone()
+        );
+        assert!(
+            !PowerBiScanError::Request(BiRequestError::answered("429", 429, None)).is_scan_gone()
+        );
+        assert!(
+            !PowerBiScanError::Request(BiRequestError::answered("500", 500, None)).is_scan_gone()
+        );
+
+        // Warning formatters (0, 1, many; first read vs repeat).
+        assert_eq!(describe_unscanned_workspaces(&[]), None);
+        assert!(describe_unscanned_workspaces(&[PowerBiUnscanned {
+            workspace_ids: vec!["w1".into()],
+            reason: "denied".into(),
+        }])
+        .as_deref()
+        .is_some_and(|w| w.contains("1 workspace")));
+        assert!(describe_unscanned_workspaces(&[PowerBiUnscanned {
+            workspace_ids: vec!["w1".into(), "w2".into()],
+            reason: "denied".into(),
+        }])
+        .as_deref()
+        .is_some_and(|w| w.contains("2 workspaces")));
+
+        assert_eq!(describe_running_scans(&[], 60_000, true), None);
+        let one = [PowerBiPendingScan {
+            scan_id: "s1".into(),
+            workspace_ids: vec!["w1".into()],
+            started_at: "2026-01-01T00:00:00Z".into(),
+        }];
+        let two = [PowerBiPendingScan {
+            scan_id: "s1".into(),
+            workspace_ids: vec!["w1".into(), "w2".into()],
+            started_at: "2026-01-01T00:00:00Z".into(),
+        }];
+        assert!(describe_running_scans(&one, 60_000, true)
+            .as_deref()
+            .is_some_and(|s| s.contains("that scan")));
+        assert!(describe_running_scans(&two, 120_000, true)
+            .as_deref()
+            .is_some_and(|s| s.contains("those scans")));
+        assert!(describe_running_scans(&one, 60_000, false)
+            .as_deref()
+            .is_some_and(|s| s.contains("the workspace shows")));
+        assert!(describe_running_scans(&two, 120_000, false)
+            .as_deref()
+            .is_some_and(|s| s.contains("the workspaces show")));
+
+        // RealScanTiming quick call.
+        let rt = RealScanTiming;
+        rt.wait(0).await;
+        assert!(rt.clock_ms() > 0);
+
+        let api = FakeScannerApi {
+            calls: AtomicUsize::new(0),
+        };
+        let timing = FakeTiming {
+            now_ms: AtomicI64::new(1_700_000_000_000),
+        };
+
+        // list_power_bi_workspaces retries 429 once and deduplicates IDs.
+        let since = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+            .ok()
+            .map(|d| d.with_timezone(&Utc));
+        let listed = list_power_bi_workspaces(&api, since, &timing).await;
+        assert_eq!(
+            listed.ok(),
+            Some(vec!["ws-1".into(), "ws-2".into(), "123".into()])
+        );
+
+        // ask_power_bi non-429 error and exceeding max retries.
+        let err500: Result<(), PowerBiScanError> = ask_power_bi(
+            || async { Err(BiRequestError::answered("500", 500, None)) },
+            &timing,
+        )
+        .await;
+        assert!(matches!(err500, Err(PowerBiScanError::Request(_))));
+        let err_retries: Result<(), PowerBiScanError> = ask_power_bi(
+            || async { Err(BiRequestError::answered("429", 429, Some(100))) },
+            &timing,
+        )
+        .await;
+        assert!(matches!(err_retries, Err(PowerBiScanError::Limit(_))));
+
+        // run_power_bi_scans covering pick_up gone (re-queued as Start), pick_up result gone,
+        // Start empty id, Start failed scan!
+        let run1 = run_power_bi_scans(
+            &api,
+            &["ws-empty-id".into(), "ws-fail".into()],
+            &[
+                PowerBiPendingScan {
+                    scan_id: "gone-scan".into(),
+                    workspace_ids: vec!["ws-requeued".into()],
+                    started_at: "2026-01-01T00:00:00Z".into(),
+                },
+                PowerBiPendingScan {
+                    scan_id: "result-gone".into(),
+                    workspace_ids: vec!["ws-res-requeued".into()],
+                    started_at: "2026-01-01T00:01:00Z".into(),
+                },
+            ],
+            &timing,
+            120_000,
+        )
+        .await;
+        assert!(run1
+            .scanned
+            .iter()
+            .any(|c| c.workspace_ids == vec!["ws-requeued"]));
+        assert!(run1
+            .scanned
+            .iter()
+            .any(|c| c.workspace_ids == vec!["ws-res-requeued"]));
+        assert!(!run1.unscanned.is_empty());
+
+        // Separate pick_up still-running check (hits deadline -> stays Running).
+        let run_slow = run_power_bi_scans(
+            &api,
+            &[],
+            &[PowerBiPendingScan {
+                scan_id: "still-running".into(),
+                workspace_ids: vec!["ws-slow".into()],
+                started_at: "2026-01-01T00:02:00Z".into(),
+            }],
+            &timing,
+            35_000,
+        )
+        .await;
+        assert!(run_slow
+            .running
+            .iter()
+            .any(|r| r.scan_id == "still-running"));
+
+        // Hit limit state in pick_up + subsequent Start sees existing_limit!
+        let run2 = run_power_bi_scans(
+            &api,
+            &["ws-limit".into(), "ws-after".into()],
+            &[PowerBiPendingScan {
+                scan_id: "limit-scan".into(),
+                workspace_ids: vec!["ws-lim-pick".into()],
+                started_at: "2026-01-01T00:00:00Z".into(),
+            }],
+            &timing,
+            60_000,
+        )
+        .await;
+        assert!(!run2.running.is_empty());
+        assert!(!run2.unscanned.is_empty());
+    }
+}

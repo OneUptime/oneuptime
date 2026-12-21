@@ -299,4 +299,101 @@ mod tests {
         assert!(describe_probable_cause(&causes[0]).starts_with("RabbitMQ is down in RegionOne."));
         assert!(describe_probable_cause(&causes[1]).starts_with("libvirt is down on compute-1."));
     }
+
+    #[test]
+    fn covers_all_dependencies_mariadb_non_primary_api_and_network_causes() {
+        let now = Utc::now();
+        for (fact, title) in [
+            ("rabbitmq", "RabbitMQ"),
+            ("mariadb", "MariaDB and Galera"),
+            ("memcached", "Memcached"),
+            ("haproxy", "HAProxy"),
+            ("network", "OVN and Open vSwitch"),
+            ("libvirt", "libvirt"),
+        ] {
+            let dep = OpenStackDependency::from_fact(fact);
+            assert!(dep.is_some());
+            if let Some(d) = dep {
+                assert_eq!(d.title(), title);
+                assert!(!d.takes_down().is_empty());
+            }
+        }
+        assert_eq!(OpenStackDependency::from_fact("unknown"), None);
+
+        // Missing last_seen_at is not current.
+        let stale = ControlPlaneRow {
+            name: Some("db-1".to_string()),
+            region_name: Some("RegionOne".to_string()),
+            status: Some("down".to_string()),
+            facts: Some(json!({ "dependency": "mariadb" })),
+            last_seen_at: None,
+        };
+        assert!(!is_control_plane_row_current(&stale, now));
+
+        // Galera non-primary answering row counts MariaDB as down; HAProxy down; network down on host.
+        let rows = vec![
+            ControlPlaneRow {
+                name: Some("db-1".to_string()),
+                region_name: Some("RegionOne".to_string()),
+                status: Some("up".to_string()),
+                facts: Some(
+                    json!({ "dependency": "mariadb", "galeraOn": true, "clusterPrimary": false }),
+                ),
+                last_seen_at: Some(now - Duration::minutes(1)),
+            },
+            ControlPlaneRow {
+                name: Some("lb-1".to_string()),
+                region_name: Some("RegionOne".to_string()),
+                status: Some("down".to_string()),
+                facts: Some(json!({ "dependency": "haproxy" })),
+                last_seen_at: Some(now - Duration::minutes(1)),
+            },
+            ControlPlaneRow {
+                name: Some("net-1.internal".to_string()),
+                region_name: Some("RegionOne".to_string()),
+                status: Some("down".to_string()),
+                facts: Some(json!({ "dependency": "network" })),
+                last_seen_at: Some(now - Duration::minutes(1)),
+            },
+        ];
+        let api_causes =
+            probable_causes("Api", Some("compute"), None, Some("RegionOne"), &rows, now);
+        assert_eq!(api_causes.len(), 2);
+        assert!(
+            probable_causes("Hypervisor", None, None, Some("RegionOne"), &rows, now).is_empty()
+        );
+
+        let net_causes = probable_causes(
+            "Service",
+            Some("neutron-ovn-agent"),
+            Some("net-1"),
+            Some("RegionOne"),
+            &rows,
+            now,
+        );
+        assert!(net_causes
+            .iter()
+            .any(|c| c.dependency == OpenStackDependency::Network
+                && c.host.as_deref() == Some("net-1")));
+        // Missing host does not add per-host cause.
+        let no_host = probable_causes(
+            "Service",
+            Some("neutron-ovn-agent"),
+            None,
+            Some("RegionOne"),
+            &rows,
+            now,
+        );
+        assert!(!no_host
+            .iter()
+            .any(|c| c.dependency == OpenStackDependency::Network));
+
+        // Describe without region or host.
+        let bare = ProbableCause {
+            dependency: OpenStackDependency::Memcached,
+            region_name: None,
+            host: None,
+        };
+        assert!(describe_probable_cause(&bare).starts_with("Memcached is down."));
+    }
 }

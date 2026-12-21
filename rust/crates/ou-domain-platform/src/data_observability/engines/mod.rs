@@ -480,3 +480,107 @@ pub fn seconds_since(past: DateTime<Utc>, now: DateTime<Utc>) -> u64 {
         0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_security_connectors::testing::{answer, FakeApi};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn shared_engine_cell_row_lineage_and_open_helpers_cover_edge_cases() {
+        // read_count_cell & read_count_json & read_f64_json across every Cell/JSON variant.
+        assert_eq!(read_count_cell(&Cell::Null), None);
+        assert_eq!(read_count_cell(&Cell::Bool(true)), None);
+        assert_eq!(read_count_cell(&Cell::Int(-5)), None);
+        assert_eq!(read_count_cell(&Cell::Int(7)), Some(7));
+        assert_eq!(read_count_cell(&Cell::UInt(9)), Some(9));
+        assert_eq!(read_count_cell(&Cell::Float(3.9)), Some(3));
+        assert_eq!(read_count_cell(&Cell::Float(f64::NAN)), None);
+        assert_eq!(read_count_cell(&Cell::Text("  ".to_string())), None);
+        assert_eq!(read_count_cell(&Cell::Text("42".to_string())), Some(42));
+        assert_eq!(
+            read_count_cell(&Cell::Decimal("12.8".to_string())),
+            Some(12)
+        );
+
+        assert_eq!(
+            read_count_json(Some(&json!(18_000_000_000_000_000_000u64))),
+            Some(18_000_000_000_000_000_000)
+        );
+        assert_eq!(read_f64_json(Some(&json!(1.25))), Some(1.25));
+        assert_eq!(read_f64_json(Some(&json!(" 2.5 "))), Some(2.5));
+        assert_eq!(read_f64_json(Some(&json!(-1.0))), None);
+        assert_eq!(read_f64_json(Some(&json!(true))), None);
+
+        // read_text_cell, read_text_json, stringify_json, json_value_to_cell, read_nullable_cell.
+        let now = Utc::now();
+        assert_eq!(read_text_cell(&Cell::Null, 10), "");
+        assert_eq!(read_text_cell(&Cell::Int(5), 10), "5");
+        assert_eq!(read_text_cell(&Cell::UInt(6), 10), "6");
+        assert_eq!(read_text_cell(&Cell::Float(1.5), 10), "1.5");
+        assert_eq!(read_text_cell(&Cell::Bool(false), 10), "false");
+        assert!(!read_text_cell(&Cell::Time(now), 40).is_empty());
+        assert_eq!(read_text_cell(&Cell::Bytes(b"hi".to_vec()), 10), "hi");
+        assert_eq!(read_text_json(Some(&json!(123)), 10), "");
+        assert_eq!(stringify_json(Some(&json!(true)), 10), "true");
+        assert_eq!(stringify_json(Some(&json!([1, 2])), 10), "[1,2]");
+        assert!(matches!(json_value_to_cell(&json!(true)), Cell::Bool(true)));
+        assert!(matches!(json_value_to_cell(&json!(1.5)), Cell::Float(_)));
+        assert!(matches!(json_value_to_cell(&json!({"a":1})), Cell::Text(_)));
+        assert!(!read_nullable_cell(&Cell::Bool(false)));
+        assert!(read_nullable_cell(&Cell::Int(1)));
+        assert!(!read_nullable_cell(&Cell::UInt(0)));
+        assert!(!read_nullable_cell(&Cell::Text("NO".to_string())));
+
+        // read_column_row missing required fields -> None; read_lineage_row self-edge / missing -> None.
+        assert!(read_column_row(&Row { cells: Vec::new() }).is_none());
+        let self_edge = Row {
+            cells: vec![
+                ("upstream_schema".to_string(), Cell::Text("pub".to_string())),
+                ("upstream_table".to_string(), Cell::Text("t".to_string())),
+                (
+                    "downstream_schema".to_string(),
+                    Cell::Text("pub".to_string()),
+                ),
+                ("downstream_table".to_string(), Cell::Text("t".to_string())),
+            ],
+        };
+        assert!(read_lineage_row(&self_edge, "View Definition").is_none());
+        assert!(read_lineage_row(&Row { cells: Vec::new() }, "View Definition").is_none());
+
+        // read_view_lineage error path returns warning + incomplete flag.
+        let failed_lineage =
+            read_view_lineage(|| async { Err(EngineError::plain("permission denied")) }).await;
+        assert!(!failed_lineage.is_view_lineage_complete);
+        assert_eq!(failed_lineage.warnings.len(), 1);
+
+        // seconds_since clamps future timestamps to 0.
+        assert_eq!(seconds_since(now + chrono::Duration::seconds(10), now), 0);
+
+        // open_engine_catalog dispatches unsupported engine & fails closed for sqlserver/oracle/mongodb.
+        let transport: Arc<dyn ConnectorTransport> =
+            FakeApi::new(|_, _| Ok(answer(200, &json!({}))));
+        let empty = ApprovedHosts::default();
+        assert!(
+            open_engine_catalog("unknown_db", "", &empty, Arc::clone(&transport))
+                .await
+                .is_err()
+        );
+        assert!(
+            open_engine_catalog("sqlserver", "not-valid", &empty, Arc::clone(&transport))
+                .await
+                .is_err()
+        );
+        assert!(
+            open_engine_catalog("oracle", "not-valid", &empty, Arc::clone(&transport))
+                .await
+                .is_err()
+        );
+        assert!(
+            open_engine_catalog("mongodb", "not-valid", &empty, Arc::clone(&transport))
+                .await
+                .is_err()
+        );
+    }
+}

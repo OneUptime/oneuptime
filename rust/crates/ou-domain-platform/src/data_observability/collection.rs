@@ -1178,6 +1178,7 @@ pub async fn collect_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr;
 
     #[test]
     fn every_host_a_connection_string_reaches_is_read_as_its_driver_reads_it() {
@@ -1543,5 +1544,134 @@ mod tests {
                 "must refuse: {payload}"
             );
         }
+
+        // EgressDatabaseHostGuard edge cases (empty, private allowed vs blocked, localhost, unresolvable).
+        assert!(guard.approved_addresses("").await.is_err());
+        assert!(guard.refusal("127.0.0.1").await.is_some());
+        assert!(guard.approved_addresses("localhost").await.is_err());
+        assert!(guard
+            .approved_addresses("nonexistent.invalid.oneuptime.test")
+            .await
+            .is_err());
+        let open_guard = EgressDatabaseHostGuard {
+            block_private_addresses: false,
+        };
+        assert_eq!(
+            open_guard.approved_addresses("10.0.0.1").await.ok(),
+            Some(vec![IpAddr::from([10, 0, 0, 1])])
+        );
+        assert!(open_guard.approved_addresses("127.0.0.1").await.is_err());
+        assert!(open_guard.approved_addresses("localhost").await.is_err());
+        assert!(open_guard
+            .approved_addresses("nonexistent.invalid.oneuptime.test")
+            .await
+            .is_err());
+
+        // database_connection_hosts across every remaining engine.
+        assert_eq!(
+            database_connection_hosts("mysql", "mariadb://u:p@m.example.com:3306/app").ok(),
+            Some(vec!["m.example.com".to_string()])
+        );
+        assert_eq!(
+            database_connection_hosts("sqlserver", "Server=sql.example.com,1433;Database=app").ok(),
+            Some(vec!["sql.example.com".to_string()])
+        );
+        assert_eq!(
+            database_connection_hosts("oracle", "oracle://u:p@ora.example.com:1521/ORCL").ok(),
+            Some(vec!["ora.example.com".to_string()])
+        );
+        assert_eq!(
+            database_connection_hosts("mongodb", "mongodb://u:p@m1.example.com:27017/app").ok(),
+            Some(vec!["m1.example.com".to_string()])
+        );
+        assert_eq!(
+            database_connection_hosts("redshift", "redshift://u:p@rs.example.com:5439/dev").ok(),
+            Some(vec!["rs.example.com".to_string()])
+        );
+        assert_eq!(
+            database_connection_hosts("clickhouse", "http://default:@ch.example.com:8123/default")
+                .ok(),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            database_connection_hosts("snowflake", "{}").ok(),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            database_connection_hosts("databricks", "{}").ok(),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            database_connection_hosts("dataverse", r#"{"environmentUrl":"https://org.crm.dynamics.com","clientId":"11111111-2222-3333-4444-555555555555","clientSecret":"s"}"#).ok(),
+            Some(vec!["org.crm.dynamics.com".to_string()])
+        );
+        assert_eq!(
+            database_connection_hosts(
+                "mongodb",
+                "mongodb://u:p@m1.example.com:27017/app?tlsCAFile=/etc/passwd"
+            ),
+            Err(MONGO_FILE_REFUSAL.to_string())
+        );
+        assert!(database_connection_hosts("mongodb", "not-mongo").is_err());
+        assert_eq!(
+            database_connection_hosts("bigquery", "{}").ok(),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            database_connection_hosts("athena", "{}").ok(),
+            Some(Vec::new())
+        );
+
+        // parse_libpq_pairs malformed escape / missing '=' / empty key edge cases.
+        assert!(parse_libpq_pairs("").is_ok());
+        assert!(parse_libpq_pairs("=val").is_err());
+        assert!(parse_libpq_pairs("host").is_err());
+        assert!(parse_libpq_pairs("host='abc\\").is_err());
+        assert!(parse_libpq_pairs("host=abc\\").is_err());
+        assert!(parse_libpq_pairs("host='unterminated").is_err());
+        assert_eq!(
+            parse_libpq_pairs("host=a\\ b").ok(),
+            Some(vec![("host".to_string(), "a b".to_string())])
+        );
+
+        // last_postgres_hostaddr & resolve_postgres_approved_addresses.
+        assert_eq!(
+            last_postgres_hostaddr("postgres://u:p@h/d?hostaddr=198.51.100.1,198.51.100.2").ok(),
+            Some(Some("198.51.100.2".to_string()))
+        );
+        assert_eq!(
+            last_postgres_hostaddr("host=h hostaddr=198.51.100.1,198.51.100.3").ok(),
+            Some(Some("198.51.100.3".to_string()))
+        );
+        let mut ap = ApprovedHosts::default();
+        ap.approve("h", vec![IpAddr::from([198, 51, 100, 1])]);
+        ap.approve("198.51.100.3", vec![IpAddr::from([198, 51, 100, 3])]);
+        if let Ok(opts) = sqlx::postgres::PgConnectOptions::from_str("host=h hostaddr=198.51.100.3")
+        {
+            assert_eq!(
+                resolve_postgres_approved_addresses(
+                    "postgresql",
+                    "host=h hostaddr=198.51.100.3",
+                    &opts,
+                    &ap
+                )
+                .ok(),
+                Some([IpAddr::from([198, 51, 100, 3])].as_slice())
+            );
+        }
+        if let Ok(opts) = sqlx::postgres::PgConnectOptions::from_str("host=unapproved") {
+            assert!(
+                resolve_postgres_approved_addresses("postgresql", "host=h", &opts, &ap).is_err()
+            );
+        }
+
+        // database_connection_approval on mongodb+srv exercises SRV resolver error path cleanly.
+        assert!(database_connection_approval(
+            &open_guard,
+            "mongodb",
+            "mongodb+srv://u:p@nonexistent.invalid/app"
+        )
+        .await
+        .is_err());
     }
 }

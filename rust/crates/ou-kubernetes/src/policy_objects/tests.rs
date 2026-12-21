@@ -391,6 +391,21 @@ fn a_namespaced_object_keeps_its_namespace() -> Result<(), String> {
 
 #[test]
 fn an_object_with_no_metadata_is_not_kept() {
+    assert_eq!(policy_resource_types().count(), 6);
+    let rule = KubernetesPolicyRule::read(&json!({
+        "apiGroups": [""],
+        "resources": ["pods"],
+        "verbs": ["get"]
+    }));
+    assert_eq!(rule.verbs, vec!["get"]);
+    assert!(KubernetesSubject::read(&json!({"kind": "User", "name": "alice"})).is_some());
+    assert!(KubernetesSubject::read(&json!({"kind": ""})).is_none());
+    assert_eq!(
+        KubernetesServiceAccountSpec::read(&json!({ "automountServiceAccountToken": "false" })),
+        KubernetesServiceAccountSpec {
+            automount_service_account_token: Some(false)
+        }
+    );
     assert!(extract_inventory_resource(
         "roles",
         &json!({

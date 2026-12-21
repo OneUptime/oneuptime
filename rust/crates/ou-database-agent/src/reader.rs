@@ -456,6 +456,38 @@ async fn collect_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::check_types::{CUSTOM_SQL, NULL_PERCENT, ROW_COUNT};
+    use crate::session::fake_mysql::{spawn, FakeCol, FakeReply, FakeVal};
+    use crate::work::DatabaseAgentFreshnessRead;
+    use sqlx::postgres::PgConnection;
+    use sqlx::{AssertSqlSafe, Connection, Executor};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn login(user: &str, pass: &str) -> DatabaseLogin {
+        DatabaseLogin {
+            username: user.to_string(),
+            password: pass.to_string(),
+            source: "TEST_ENV".to_string(),
+        }
+    }
+
+    fn base_work(engine: DatabaseAgentEngine, db: Option<&str>) -> DatabaseAgentWork {
+        DatabaseAgentWork {
+            data_store_id: "0b6b4fd3-4d3f-4f2e-9f43-6a1e2f3b4c5d".to_string(),
+            engine,
+            database_name: db.map(str::to_string),
+            max_tables: 500,
+            max_columns: 5000,
+            exclusions: Vec::new(),
+            checks: Vec::new(),
+            freshness_reads: Vec::new(),
+            wait_when_busy: false,
+            reads_view_lineage: false,
+        }
+    }
 
     #[test]
     fn passwords_are_masked_in_what_is_reported() {
@@ -468,5 +500,411 @@ mod tests {
             "password authentication failed: [redacted]"
         );
         assert_eq!(mask_secrets("abcdef", &[], 3), "abc");
+        let debug_login = format!("{:?}", login("reader", "top-secret-password"));
+        assert!(debug_login.contains("reader"));
+        assert!(!debug_login.contains("top-secret-password"));
+    }
+
+    #[tokio::test]
+    async fn collect_database_refuses_off_mismatch_missing_pg_db_and_masks_connect_errors() {
+        let work = base_work(DatabaseAgentEngine::Postgresql, Some("postgres"));
+        let off = collect_database(&work, None, None, None).await;
+        assert_eq!(off.error.as_deref(), Some(OFF_REFUSAL));
+
+        let mysql_settings = ReaderSettings {
+            engine: DatabaseAgentEngine::Mysql,
+            host: "127.0.0.1".to_string(),
+            port: 1,
+            tls: DatabaseTlsMode::Off,
+            ca_pem: None,
+            catalog_login: login("u", "super-secret-pass"),
+            checks_login: login("u", "super-secret-pass"),
+            runs_checks: true,
+            runs_custom_sql: false,
+        };
+        let mismatch = collect_database(&work, Some(&mysql_settings), None, None).await;
+        assert!(mismatch
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("MySQL") && e.contains("PostgreSQL")));
+
+        let pg_settings = ReaderSettings {
+            engine: DatabaseAgentEngine::Postgresql,
+            host: "127.0.0.1".to_string(),
+            port: 1,
+            tls: DatabaseTlsMode::NoVerify,
+            ca_pem: None,
+            catalog_login: login("u", "super-secret-pass"),
+            checks_login: login("u", "super-secret-pass"),
+            runs_checks: true,
+            runs_custom_sql: false,
+        };
+        let no_db = collect_database(
+            &base_work(DatabaseAgentEngine::Postgresql, None),
+            Some(&pg_settings),
+            None,
+            None,
+        )
+        .await;
+        assert!(no_db
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Name the database")));
+
+        let unreachable = collect_database(&work, Some(&pg_settings), None, None).await;
+        assert!(unreachable.error.is_some());
+        assert!(!unreachable
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("super-secret-pass"));
+
+        // Verify TLS option builders for PG Verify+CA and MySQL Verify+CA / NoVerify.
+        let mut pg_verify = pg_settings.clone();
+        pg_verify.tls = DatabaseTlsMode::Verify;
+        pg_verify.ca_pem = Some(b"-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----".to_vec());
+        assert!(
+            open_session(&pg_verify, &pg_verify.catalog_login, Some("app"))
+                .await
+                .is_err()
+        );
+
+        let mut my_verify = mysql_settings.clone();
+        my_verify.tls = DatabaseTlsMode::Verify;
+        my_verify.ca_pem = Some(b"-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----".to_vec());
+        assert!(
+            open_session(&my_verify, &my_verify.catalog_login, Some("app"))
+                .await
+                .is_err()
+        );
+
+        my_verify.tls = DatabaseTlsMode::NoVerify;
+        my_verify.ca_pem = None;
+        assert!(open_session(&my_verify, &my_verify.catalog_login, None)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn collect_database_runs_end_to_end_on_live_postgres() -> TestResult {
+        let Ok(pg_url) = std::env::var("OU_TEST_PG_URL") else {
+            if std::env::var("OU_TEST_REQUIRE_SERVICES").as_deref() == Ok("1") {
+                return Err("OU_TEST_PG_URL is required when OU_TEST_REQUIRE_SERVICES=1".into());
+            }
+            return Ok(());
+        };
+        let parsed = pg_url
+            .strip_prefix("postgres://")
+            .or_else(|| pg_url.strip_prefix("postgresql://"))
+            .ok_or("invalid OU_TEST_PG_URL")?;
+        let (creds, host_and_db) = parsed.split_once('@').ok_or("missing @")?;
+        let (user, pass) = creds.split_once(':').ok_or("missing :")?;
+        let (host_port, db) = host_and_db.split_once('/').ok_or("missing /db")?;
+        let (host, port_str) = host_port.split_once(':').ok_or("missing :port")?;
+        let port: u16 = port_str.parse()?;
+
+        let schema = format!(
+            "ou_da_reader_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        );
+        let mut admin = PgConnection::connect(&pg_url).await?;
+        admin
+            .execute(sqlx::raw_sql(AssertSqlSafe(format!(
+                "CREATE SCHEMA \"{schema}\";
+                 CREATE TABLE \"{schema}\".\"orders\" (
+                     id integer NOT NULL,
+                     status text,
+                     updated_at timestamptz NOT NULL
+                 );
+                 CREATE VIEW \"{schema}\".\"orders_v\" AS SELECT id, status FROM \"{schema}\".\"orders\";
+                 INSERT INTO \"{schema}\".\"orders\" VALUES
+                     (1, 'open', NOW() - INTERVAL '30 seconds'),
+                     (2, NULL, NOW() - INTERVAL '10 seconds');"
+            ))))
+            .await?;
+
+        let mut work = base_work(DatabaseAgentEngine::Postgresql, Some(db));
+        work.reads_view_lineage = true;
+        work.wait_when_busy = true;
+        work.checks = vec![
+            DatabaseAgentCheck {
+                check_id: "11111111-1111-4111-8111-111111111111".to_string(),
+                check_type: ROW_COUNT.to_string(),
+                schema_name: schema.clone(),
+                table_name: "orders".to_string(),
+                column_name: None,
+                segment_column: None,
+                accepted_values: None,
+                pattern: None,
+                reference_schema_name: None,
+                reference_table_name: None,
+                reference_column_name: None,
+                custom_sql: None,
+                sample_percent: None,
+            },
+            DatabaseAgentCheck {
+                check_id: "22222222-2222-4222-8222-222222222222".to_string(),
+                check_type: NULL_PERCENT.to_string(),
+                schema_name: schema.clone(),
+                table_name: "orders".to_string(),
+                column_name: Some("status".to_string()),
+                segment_column: None,
+                accepted_values: None,
+                pattern: None,
+                reference_schema_name: None,
+                reference_table_name: None,
+                reference_column_name: None,
+                custom_sql: None,
+                sample_percent: None,
+            },
+            DatabaseAgentCheck {
+                check_id: "33333333-3333-4333-8333-333333333333".to_string(),
+                check_type: CUSTOM_SQL.to_string(),
+                schema_name: schema.clone(),
+                table_name: "orders".to_string(),
+                column_name: None,
+                segment_column: None,
+                accepted_values: None,
+                pattern: None,
+                reference_schema_name: None,
+                reference_table_name: None,
+                reference_column_name: None,
+                custom_sql: Some(format!("SELECT COUNT(*) FROM \"{schema}\".\"orders\"")),
+                sample_percent: None,
+            },
+            DatabaseAgentCheck {
+                check_id: "44444444-4444-4444-8444-444444444444".to_string(),
+                check_type: NULL_PERCENT.to_string(),
+                schema_name: schema.clone(),
+                table_name: "missing_tbl".to_string(),
+                column_name: Some("status".to_string()),
+                segment_column: None,
+                accepted_values: None,
+                pattern: None,
+                reference_schema_name: None,
+                reference_table_name: None,
+                reference_column_name: None,
+                custom_sql: None,
+                sample_percent: None,
+            },
+        ];
+        work.freshness_reads = vec![
+            DatabaseAgentFreshnessRead {
+                table_key: format!("{schema}.orders"),
+                schema_name: schema.clone(),
+                table_name: "orders".to_string(),
+                column_name: "updated_at".to_string(),
+            },
+            DatabaseAgentFreshnessRead {
+                table_key: format!("{schema}.missing_tbl"),
+                schema_name: schema.clone(),
+                table_name: "missing_tbl".to_string(),
+                column_name: "updated_at".to_string(),
+            },
+        ];
+
+        // Use distinct checks_login.source so the separate checks_session open/close path runs too.
+        let mut checks_login = login(user, pass);
+        checks_login.source = "CHECKS_ENV".to_string();
+        let settings = ReaderSettings {
+            engine: DatabaseAgentEngine::Postgresql,
+            host: host.to_string(),
+            port,
+            tls: DatabaseTlsMode::Off,
+            ca_pem: None,
+            catalog_login: login(user, pass),
+            checks_login,
+            runs_checks: true,
+            runs_custom_sql: true,
+        };
+
+        let report =
+            collect_database(&work, Some(&settings), Some(host.to_string()), Some(port)).await;
+
+        // Also test runs_checks = false refusal path.
+        let mut no_checks_settings = settings.clone();
+        no_checks_settings.runs_checks = false;
+        let checks_off = collect_database(&work, Some(&no_checks_settings), None, None).await;
+
+        let _ = admin
+            .execute(sqlx::raw_sql(AssertSqlSafe(format!(
+                "DROP SCHEMA IF EXISTS \"{schema}\" CASCADE"
+            ))))
+            .await;
+        let _ = admin.close().await;
+
+        assert!(report.error.is_none(), "error: {:?}", report.error);
+        let snap = report.snapshot.ok_or("expected snapshot")?;
+        let orders = snap
+            .tables
+            .iter()
+            .find(|t| t.schema == schema && t.name == "orders")
+            .ok_or("expected orders table")?;
+        assert_eq!(orders.is_change_time_from_data, Some(true));
+        assert!(orders.seconds_since_change.is_some());
+        let results = snap.check_results.ok_or("expected check_results")?;
+        assert_eq!(results.len(), 4);
+        assert_eq!(results[0].values[0].value, 2.0);
+        assert_eq!(results[1].values[0].value, 50.0);
+        assert_eq!(results[2].values[0].value, 2.0);
+        assert!(results[3].error.is_some());
+        assert!(snap
+            .lineage
+            .as_ref()
+            .is_some_and(|edges| edges.iter().any(|e| e.downstream_table == "orders_v")));
+        assert!(snap.warnings.iter().any(|w| w.contains("missing_tbl")));
+
+        let off_snap = checks_off.snapshot.ok_or("expected checks_off snapshot")?;
+        let off_results = off_snap.check_results.ok_or("expected off check_results")?;
+        assert!(off_results
+            .iter()
+            .all(|r| r.error.as_deref() == Some(CHECKS_OFF_REFUSAL)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn collect_database_mysql_handles_busy_and_query_errors() -> TestResult {
+        let busy = Arc::new(AtomicBool::new(true));
+        let busy_bg = Arc::clone(&busy);
+        let port = spawn(move |sql| {
+            if sql.contains("information_schema.TABLES") {
+                return FakeReply::Rows {
+                    cols: vec![
+                        FakeCol::text("table_schema"),
+                        FakeCol::text("table_name"),
+                        FakeCol::text("table_type"),
+                        FakeCol::text("estimated_rows"),
+                        FakeCol::text("size_bytes"),
+                        FakeCol::text("seconds_since_change"),
+                    ],
+                    rows: vec![vec![
+                        FakeVal::Text(b"app".to_vec()),
+                        FakeVal::Text(b"orders".to_vec()),
+                        FakeVal::Text(b"BASE TABLE".to_vec()),
+                        FakeVal::Text(b"10".to_vec()),
+                        FakeVal::Text(b"1024".to_vec()),
+                        FakeVal::Text(b"5".to_vec()),
+                    ]],
+                };
+            }
+            if sql.contains("performance_schema.table_io_waits_summary_by_table") {
+                return FakeReply::Rows {
+                    cols: vec![
+                        FakeCol::text("table_schema"),
+                        FakeCol::text("table_name"),
+                        FakeCol::text("write_count"),
+                        FakeCol::text("read_count"),
+                    ],
+                    rows: vec![],
+                };
+            }
+            if sql.contains("performance_schema.global_status") {
+                return FakeReply::Rows {
+                    cols: vec![FakeCol::text("seconds")],
+                    rows: vec![vec![FakeVal::Text(b"100".to_vec())]],
+                };
+            }
+            if sql.contains("information_schema.COLUMNS") {
+                return FakeReply::Rows {
+                    cols: vec![
+                        FakeCol::text("table_schema"),
+                        FakeCol::text("table_name"),
+                        FakeCol::text("column_name"),
+                        FakeCol::text("data_type"),
+                        FakeCol::text("is_nullable"),
+                        FakeCol::text("ordinal_position"),
+                    ],
+                    rows: vec![vec![
+                        FakeVal::Text(b"app".to_vec()),
+                        FakeVal::Text(b"orders".to_vec()),
+                        FakeVal::Text(b"updated_at".to_vec()),
+                        FakeVal::Text(b"datetime".to_vec()),
+                        FakeVal::Text(b"NO".to_vec()),
+                        FakeVal::Text(b"1".to_vec()),
+                    ]],
+                };
+            }
+            if sql.contains("Threads_running") {
+                let n = if busy_bg.load(Ordering::SeqCst) {
+                    b"80".to_vec()
+                } else {
+                    b"1".to_vec()
+                };
+                return FakeReply::Rows {
+                    cols: vec![FakeCol::text("Value")],
+                    rows: vec![vec![FakeVal::Text(n)]],
+                };
+            }
+            if sql.contains("@@max_connections") {
+                return FakeReply::Rows {
+                    cols: vec![FakeCol::text("max_connections")],
+                    rows: vec![vec![FakeVal::Text(b"100".to_vec())]],
+                };
+            }
+            if sql.contains("MAX(`updated_at`)") || sql.contains("COUNT(*)") {
+                return FakeReply::Err(1142, "denied with secret-mysql-pw".to_string());
+            }
+            FakeReply::Ok
+        })
+        .await?;
+
+        let settings = ReaderSettings {
+            engine: DatabaseAgentEngine::Mysql,
+            host: "127.0.0.1".to_string(),
+            port,
+            tls: DatabaseTlsMode::Off,
+            ca_pem: None,
+            catalog_login: login("root", "secret-mysql-pw"),
+            checks_login: login("root", "secret-mysql-pw"),
+            runs_checks: true,
+            runs_custom_sql: false,
+        };
+        let mut work = base_work(DatabaseAgentEngine::Mysql, Some("app"));
+        work.wait_when_busy = true;
+        work.checks.push(DatabaseAgentCheck {
+            check_id: "55555555-5555-4555-8555-555555555555".to_string(),
+            check_type: ROW_COUNT.to_string(),
+            schema_name: "app".to_string(),
+            table_name: "orders".to_string(),
+            column_name: None,
+            segment_column: None,
+            accepted_values: None,
+            pattern: None,
+            reference_schema_name: None,
+            reference_table_name: None,
+            reference_column_name: None,
+            custom_sql: None,
+            sample_percent: None,
+        });
+        work.freshness_reads.push(DatabaseAgentFreshnessRead {
+            table_key: "app.orders".to_string(),
+            schema_name: "app".to_string(),
+            table_name: "orders".to_string(),
+            column_name: "updated_at".to_string(),
+        });
+
+        // When busy: checks wait, busy warning emitted, check_results is None.
+        let busy_report = collect_database(&work, Some(&settings), None, None).await;
+        let busy_snap = busy_report.snapshot.ok_or("expected busy snapshot")?;
+        assert!(busy_snap
+            .warnings
+            .iter()
+            .any(|w| w == BUSY_DATABASE_WARNING));
+        assert!(busy_snap.check_results.is_none());
+
+        // When not busy: check & freshness errors mask password cleanly.
+        busy.store(false, Ordering::SeqCst);
+        let err_report = collect_database(&work, Some(&settings), None, None).await;
+        let err_snap = err_report.snapshot.ok_or("expected err snapshot")?;
+        let res = err_snap.check_results.ok_or("expected check_results")?;
+        assert!(res[0]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("[redacted]") && !e.contains("secret-mysql-pw")));
+        assert!(err_snap
+            .warnings
+            .iter()
+            .any(|w| w.contains("[redacted]") && !w.contains("secret-mysql-pw")));
+        Ok(())
     }
 }

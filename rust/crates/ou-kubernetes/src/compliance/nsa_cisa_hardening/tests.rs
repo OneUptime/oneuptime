@@ -1029,4 +1029,41 @@ mod the_guide_on_the_projects_page_with_no_special_case {
         );
         Ok(())
     }
+
+    #[test]
+    fn nsa_cisa_enums_round_trip_and_const_not_scored_helper_works() {
+        for section in NsaCisaSection::ALL {
+            assert_eq!(NsaCisaSection::parse(section.as_str()), Some(section));
+            assert!(!nsa_cisa_section_words(section).is_empty());
+        }
+        assert_eq!(NsaCisaSection::parse("Unknown"), None);
+
+        for source in [
+            NsaCisaSource::Pods,
+            NsaCisaSource::PolicyObjects,
+            NsaCisaSource::Namespaces,
+            NsaCisaSource::Nodes,
+        ] {
+            assert_eq!(NsaCisaSource::parse(source.as_str()), Some(source));
+        }
+        assert_eq!(NsaCisaSource::parse("Unknown"), None);
+
+        for reason in [
+            NsaCisaNotScoredReason::OutsideKubernetes,
+            NsaCisaNotScoredReason::ControlPlane,
+            NsaCisaNotScoredReason::NotReadYet,
+            NsaCisaNotScoredReason::Manual,
+        ] {
+            assert_eq!(NsaCisaNotScoredReason::parse(reason.as_str()), Some(reason));
+            assert!(!nsa_cisa_not_scored_reason_words(reason).is_empty());
+        }
+        assert_eq!(NsaCisaNotScoredReason::parse("Unknown"), None);
+
+        let entry = not_scored(
+            "Sample",
+            NsaCisaSection::Upgrades,
+            NsaCisaNotScoredReason::Manual,
+        );
+        assert_eq!(entry.title, "Sample");
+    }
 }

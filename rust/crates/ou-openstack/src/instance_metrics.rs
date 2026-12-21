@@ -138,12 +138,25 @@ mod tests {
         let cpu = HashMap::from([("a".to_string(), 1.2), ("b".to_string(), 3.8)]);
         let pct = HashMap::new();
         let steal = HashMap::from([("b".to_string(), 24.6)]);
-        let mem = HashMap::from([("c".to_string(), 1024.0)]);
+        let mem = HashMap::from([
+            ("c".to_string(), 1024.0),
+            ("d".to_string(), 2048.0),
+            ("e".to_string(), 2048.0),
+        ]);
         let merged = merge_instance_usage(&cpu, &pct, &steal, &mem);
         let ranked = rank_instances_by_cpu(&merged, 5);
-        assert_eq!(ranked.len(), 3);
+        assert_eq!(ranked.len(), 5);
         assert_eq!(ranked[0].instance_id, "b");
         assert_eq!(ranked[1].instance_id, "a");
-        assert_eq!(ranked[2].instance_id, "c");
+        assert_eq!(ranked[2].instance_id, "d");
+        assert_eq!(ranked[3].instance_id, "e");
+        assert_eq!(ranked[4].instance_id, "c");
+
+        assert!(is_hypervisor_usage_monitor(&[
+            "openstack.hypervisor.instances.cpu.usage".to_string()
+        ]));
+        assert!(!is_hypervisor_usage_monitor(&[
+            "openstack_nova_up".to_string()
+        ]));
     }
 }

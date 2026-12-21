@@ -339,7 +339,7 @@ impl DataverseCatalog {
         }
     }
 
-    fn compute_fingerprint(&self, definitions: &[Value], named: &[String]) -> String {
+    pub(super) fn compute_fingerprint(&self, definitions: &[Value], named: &[String]) -> String {
         let mut parts = vec![
             self.api.host().to_string(),
             self.api.client_id().to_string(),

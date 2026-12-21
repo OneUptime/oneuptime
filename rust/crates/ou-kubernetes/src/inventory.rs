@@ -503,4 +503,88 @@ mod tests {
             Some(json!({"revision": "3"}))
         );
     }
+
+    #[test]
+    fn covers_memory_units_time_formats_containers_node_flags_and_all_resource_types() {
+        assert_eq!(parse_memory_to_bytes(Some("1Ti")), Some(1_099_511_627_776));
+        assert_eq!(parse_memory_to_bytes(Some("1G")), Some(1_000_000_000));
+        assert_eq!(parse_memory_to_bytes(Some("1T")), Some(1_000_000_000_000));
+
+        assert!(parse_kubernetes_time("2026-06-15T12:00:00Z").is_some());
+        assert!(parse_kubernetes_time("2026-06-15T12:00:00").is_some());
+        assert!(parse_kubernetes_time("2026-06-15").is_some());
+        assert!(parse_kubernetes_time("").is_none());
+
+        let now = Utc::now();
+        let empty_pod = ParsedObject {
+            metadata: crate::object_parser::Metadata::default(),
+            spec: None,
+            status: None,
+        };
+        assert!(extract_containers_from_pod(&empty_pod, now).is_empty());
+
+        let pod = ParsedObject {
+            metadata: crate::object_parser::Metadata {
+                name: "p1".to_string(),
+                namespace: "ns".to_string(),
+                ..Default::default()
+            },
+            spec: Some(json!({
+                "containers": [
+                    {"name": ""},
+                    {"name": "app", "resources": {"limits": {"memory": "64Mi"}}}
+                ]
+            })),
+            status: Some(json!({
+                "containerStatuses": [
+                    {"name": "app", "image": "app:2", "state": "running", "ready": true, "restartCount": 1}
+                ]
+            })),
+        };
+        let containers = extract_containers_from_pod(&pod, now);
+        assert_eq!(containers.len(), 1);
+        assert_eq!(containers[0].image.as_deref(), Some("app:2"));
+
+        assert_eq!(node_condition_flags(None), [None; 4]);
+        let node_status = json!({
+            "conditions": [
+                {"type": "Ready", "status": "True"},
+                {"type": "MemoryPressure", "status": "True"},
+                {"type": "DiskPressure", "status": "False"},
+                {"type": "PIDPressure", "status": "True"},
+                {"type": "Other", "status": "True"}
+            ]
+        });
+        assert_eq!(
+            node_condition_flags(Some(&node_status)),
+            [Some(true), Some(true), Some(false), Some(true)]
+        );
+
+        let obj = json!({
+            "values": [
+                {"key": "metadata", "value": {"kvlistValue": {"values": [
+                    {"key": "name", "value": {"stringValue": "item-1"}},
+                    {"key": "namespace", "value": {"stringValue": "default"}}
+                ]}}}
+            ]
+        });
+        for rt in [
+            "statefulsets",
+            "daemonsets",
+            "replicasets",
+            "jobs",
+            "cronjobs",
+            "persistentvolumeclaims",
+            "persistentvolumes",
+            "horizontalpodautoscalers",
+            "verticalpodautoscalers",
+            "services",
+            "routes",
+        ] {
+            assert!(
+                parse_by_resource_type(rt, &obj).is_some(),
+                "expected parsed object for {rt}"
+            );
+        }
+    }
 }

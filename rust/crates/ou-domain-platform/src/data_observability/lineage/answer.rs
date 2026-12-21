@@ -1298,4 +1298,232 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn covers_pipeline_focus_legacy_hidden_counts_loader_states_and_formatting() {
+        let now_ts = now();
+        let started = now_ts - chrono::Duration::hours(2);
+
+        // describe_loader_run across every state branch.
+        let mk_loader = |state: Option<&str>, started_at: Option<DateTime<Utc>>| AnswerLoader {
+            data_pipeline_id: p(1).to_string(),
+            name: "etl".into(),
+            last_run_state: state.map(str::to_string),
+            last_run_started_at: started_at,
+            last_error_message: None,
+            tables: vec!["a".into()],
+            untold_table_count: 0,
+        };
+        assert_eq!(
+            describe_loader_run(&mk_loader(None, None), now_ts),
+            "no run seen yet"
+        );
+        assert_eq!(
+            describe_loader_run(&mk_loader(Some("RUNNING"), None), now_ts),
+            "running"
+        );
+        assert!(
+            describe_loader_run(&mk_loader(Some("RUNNING"), Some(started)), now_ts)
+                .contains("running, started")
+        );
+        assert!(
+            describe_loader_run(&mk_loader(Some("FAIL"), Some(started)), now_ts).contains("failed")
+        );
+        assert!(
+            describe_loader_run(&mk_loader(Some("ABORT"), Some(started)), now_ts)
+                .contains("aborted")
+        );
+        assert!(
+            describe_loader_run(&mk_loader(Some("COMPLETE"), Some(started)), now_ts)
+                .contains("complete")
+        );
+        assert_eq!(
+            list_named_tables(&["a".into(), "b".into()], 2),
+            "a, b and 2 more tables"
+        );
+        assert_eq!(list_named_tables(&["a".into()], 1), "a and 1 more table");
+
+        // Legacy TableLineage with hidden_upstream_total = None & hidden_downstream_total = None,
+        // pipeline focus, multiple loaders (failed sorts before complete), and untold_failure_count.
+        let focus_id = format!("pipeline:{}", p(1));
+        let lineage = TableLineage {
+            focus_node_id: focus_id.clone(),
+            depth: 2,
+            is_truncated: false,
+            nodes: vec![
+                LineageNode {
+                    id: focus_id.clone(),
+                    kind: NodeKind::Pipeline,
+                    side: Side::Focus,
+                    depth: 0,
+                    name: "billing_sync".into(),
+                    detail: NodeDetail::Pipeline {
+                        data_pipeline_id: p(1).to_string(),
+                        job_namespace: Some("prod".into()),
+                        last_run_state: Some("FAIL".into()),
+                        last_run_started_at: Some(started),
+                        last_error_message: Some("timeout".into()),
+                        hidden: Some((2, 3)),
+                    },
+                },
+                LineageNode {
+                    id: format!("table:{}", t(1)),
+                    kind: NodeKind::Table,
+                    side: Side::Upstream,
+                    depth: -1,
+                    name: "raw.invoices".into(),
+                    detail: NodeDetail::Table {
+                        data_asset_id: t(1).to_string(),
+                        database: Some("OtherDB".into()),
+                        asset_kind: Some("Table".into()),
+                        freshness: "Fresh",
+                        late_by_seconds: 0,
+                        is_dropped: false,
+                        open_alert_count: 0,
+                        hidden_upstream_count: 1,
+                        hidden_downstream_count: 0,
+                    },
+                },
+                LineageNode {
+                    id: format!("table:{}", t(2)),
+                    kind: NodeKind::Table,
+                    side: Side::Downstream,
+                    depth: 1,
+                    name: "pub.invoices".into(),
+                    detail: NodeDetail::Table {
+                        data_asset_id: t(2).to_string(),
+                        database: Some("Warehouse".into()),
+                        asset_kind: Some("Table".into()),
+                        freshness: "Fresh",
+                        late_by_seconds: 0,
+                        is_dropped: false,
+                        open_alert_count: 0,
+                        hidden_upstream_count: 0,
+                        hidden_downstream_count: 4,
+                    },
+                },
+                LineageNode {
+                    id: format!("pipeline:{}", p(2)),
+                    kind: NodeKind::Pipeline,
+                    side: Side::Upstream,
+                    depth: -2,
+                    name: "a_ok_loader".into(),
+                    detail: NodeDetail::Pipeline {
+                        data_pipeline_id: p(2).to_string(),
+                        job_namespace: None,
+                        last_run_state: Some("COMPLETE".into()),
+                        last_run_started_at: Some(started),
+                        last_error_message: None,
+                        hidden: None,
+                    },
+                },
+                LineageNode {
+                    id: format!("pipeline:{}", p(3)),
+                    kind: NodeKind::Pipeline,
+                    side: Side::Upstream,
+                    depth: -2,
+                    name: "z_fail_loader".into(),
+                    detail: NodeDetail::Pipeline {
+                        data_pipeline_id: p(3).to_string(),
+                        job_namespace: None,
+                        last_run_state: Some("FAIL".into()),
+                        last_run_started_at: Some(started),
+                        last_error_message: Some("boom".into()),
+                        hidden: None,
+                    },
+                },
+            ],
+            edges: vec![
+                crate::data_observability::lineage::types::LineageEdge {
+                    id: "e1".into(),
+                    source: format!("pipeline:{}", p(2)),
+                    target: format!("table:{}", t(1)),
+                    kind: EdgeKind::Writes,
+                    seen_in: vec![
+                        crate::data_observability::lineage::types::LineageSource::Pipeline,
+                    ],
+                    pipelines: Vec::new(),
+                    last_seen_at: None,
+                    column_mappings: None,
+                },
+                crate::data_observability::lineage::types::LineageEdge {
+                    id: "e2".into(),
+                    source: format!("pipeline:{}", p(3)),
+                    target: format!("table:{}", t(1)),
+                    kind: EdgeKind::Writes,
+                    seen_in: vec![
+                        crate::data_observability::lineage::types::LineageSource::Pipeline,
+                    ],
+                    pipelines: Vec::new(),
+                    last_seen_at: None,
+                    column_mappings: None,
+                },
+                crate::data_observability::lineage::types::LineageEdge {
+                    id: "e3".into(),
+                    source: format!("table:{}", t(1)),
+                    target: focus_id.clone(),
+                    kind: EdgeKind::Reads,
+                    seen_in: vec![
+                        crate::data_observability::lineage::types::LineageSource::Pipeline,
+                    ],
+                    pipelines: Vec::new(),
+                    last_seen_at: None,
+                    column_mappings: None,
+                },
+                crate::data_observability::lineage::types::LineageEdge {
+                    id: "e4".into(),
+                    source: focus_id,
+                    target: format!("table:{}", t(2)),
+                    kind: EdgeKind::Writes,
+                    seen_in: vec![
+                        crate::data_observability::lineage::types::LineageSource::Pipeline,
+                    ],
+                    pipelines: Vec::new(),
+                    last_seen_at: None,
+                    column_mappings: None,
+                },
+            ],
+            hidden_dashboard_count: 0,
+            hidden_upstream_total: None,
+            hidden_downstream_total: None,
+            column_order: None,
+            highlight: None,
+        };
+        let mut ans = build_lineage_answer(&lineage, DATA_LINEAGE_ANSWER_LIMITS);
+        assert_eq!(ans.upstream.hidden_count, 3);
+        assert!(ans.upstream.is_hidden_count_at_most);
+        assert_eq!(ans.downstream.hidden_count, 7);
+        assert_eq!(ans.loaders[0].name, "z_fail_loader");
+        // Exercise untold_failure_count (1 and 2) in format_lineage_answer.
+        if let Some(first_prob) = ans.upstream.problems.first_mut() {
+            first_prob.untold_failure_count = 1;
+        }
+        let words1 = format_lineage_answer(&ans, now_ts);
+        assert!(words1.contains("Upstream, what it reads"));
+        assert!(words1.contains("Downstream, what it writes"));
+        assert!(words1.contains("1 more pipeline into it failed"));
+        if let Some(first_prob) = ans.upstream.problems.first_mut() {
+            first_prob.untold_failure_count = 2;
+        }
+        let words2 = format_lineage_answer(&ans, now_ts);
+        assert!(words2.contains("2 more pipelines into it failed"));
+
+        // Empty upstream/downstream for pipeline focus.
+        let mut empty_pipe = ans;
+        let empty_side = || AnswerSide {
+            table_count: 0,
+            problem_count: 0,
+            untold_problem_count: 0,
+            untold_other_count: 0,
+            problems: Vec::new(),
+            others: Vec::new(),
+            hidden_count: 0,
+            is_hidden_count_at_most: false,
+        };
+        empty_pipe.upstream = empty_side();
+        empty_pipe.downstream = empty_side();
+        let words_empty = format_lineage_answer(&empty_pipe, now_ts);
+        assert!(words_empty.contains("read by it"));
+        assert!(words_empty.contains("written by it"));
+    }
 }

@@ -968,4 +968,130 @@ mod tests {
             vec!["openstack_nova_up".to_string()]
         );
     }
+
+    #[test]
+    fn alert_context_markdown_covers_more_instances_projects_owners_findings_and_description() {
+        assert!(is_check_monitor(&[
+            "openstack_check_api_success".to_string()
+        ]));
+        assert!(!is_check_monitor(&["openstack_nova_up".to_string()]));
+        assert_eq!(
+            append_alert_context_to_description(Some("Base"), ""),
+            Some("Base".to_string())
+        );
+        assert_eq!(
+            append_alert_context_to_description(None, "**Project:** p1"),
+            Some(format!("{OPENSTACK_REACH_HEADING}\n\n**Project:** p1"))
+        );
+        assert_eq!(
+            append_alert_context_to_description(Some("Base"), "**Project:** p1"),
+            Some(format!(
+                "Base\n\n{OPENSTACK_REACH_HEADING}\n\n**Project:** p1"
+            ))
+        );
+        assert_eq!(
+            alert_context_to_markdown(&AlertContextMarkdown::default()),
+            ""
+        );
+
+        let mut radius = sample_radius();
+        radius.project_count = 30.0;
+        radius.belongs_to = Some(vec![
+            BlastRadiusOwner {
+                kind: "ContainerCluster".to_string(),
+                external_id: "k8s-ext".to_string(),
+                name: Some("prod-k8s".to_string()),
+                status: None,
+            },
+            BlastRadiusOwner {
+                kind: "Stack".to_string(),
+                external_id: "stack-ext".to_string(),
+                name: Some("app-stack".to_string()),
+                status: None,
+            },
+        ]);
+        radius.across_products = Some(ReachAcrossProducts {
+            instances: Some(vec![LinkedInstance {
+                id: "inst-1".to_string(),
+                name: Some("web-1".to_string()),
+            }]),
+            instance_count: Some(5),
+            hosts: vec![LinkedHost {
+                id: "h-1".to_string(),
+                name: "vm-host-1".to_string(),
+                is_hypervisor: false,
+            }],
+            host_count: 1,
+            kubernetes_clusters: vec![LinkedKubernetesCluster {
+                id: "c-1".to_string(),
+                name: "k8s-one".to_string(),
+                node_count: 2,
+            }],
+            kubernetes_nodes: vec![LinkedKubernetesNode {
+                cluster_id: "c-1".to_string(),
+                cluster_name: "k8s-one".to_string(),
+                node_name: "node-a".to_string(),
+                instance_id: "inst-1".to_string(),
+            }],
+            kubernetes_node_count: 2,
+            services: vec![LinkedService {
+                id: "s-1".to_string(),
+                name: "billing".to_string(),
+            }],
+            service_count: 1,
+        });
+
+        let findings = CheckFindings {
+            lines: vec![crate::check_findings::CheckFaultFinding {
+                title: "Keystone issues a token".to_string(),
+                fault: None,
+            }],
+            finished_at: None,
+            trace_id: None,
+            region_name: Some("RegionOne".to_string()),
+        };
+        let busiest = vec![BusyInstance {
+            name: None,
+            reading: InstanceUsageReading {
+                instance_id: "inst-2".to_string(),
+                cpu_cores: None,
+                cpu_percent: None,
+                contention_percent: None,
+                memory_resident_bytes: None,
+            },
+        }];
+
+        let md = alert_context_to_markdown(&AlertContextMarkdown {
+            radius: Some(&radius),
+            project_id: Some("proj-9"),
+            project_name: None,
+            domain_id: None,
+            part_kind: Some("ContainerCluster"),
+            region_wide: None,
+            busiest_instances: &busiest,
+            check_findings: Some(&findings),
+            probable_causes: &[],
+        });
+        assert!(md.contains("**What the check met in RegionOne:**"), "{md}");
+        assert!(
+            md.contains("**Project:** proj-9 (OpenStack project `proj-9`)."),
+            "{md}"
+        );
+        assert!(md.contains("and 28 more, past the 50 named here"), "{md}");
+        assert!(
+            md.contains("**Part of Kubernetes cluster:** prod-k8s."),
+            "{md}"
+        );
+        assert!(md.contains("**Built with Heat stack:** app-stack."), "{md}");
+        assert!(md.contains("**Instances:** web-1, and 4 more."), "{md}");
+        assert!(md.contains("Host vm-host-1"), "{md}");
+        assert!(md.contains("2 nodes"), "{md}");
+        assert!(md.contains("no CPU reading"), "{md}");
+
+        let maint_md = maintenance_reach_feed_markdown(&radius);
+        assert!(
+            maint_md.contains("**Part of Heat stack:** app-stack."),
+            "{maint_md}"
+        );
+    }
 }

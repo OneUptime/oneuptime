@@ -11,6 +11,7 @@ mod metric_rows;
 mod pipeline;
 mod product;
 mod reconciliation;
+mod staging_agents_and_jobs;
 mod support;
 mod table_usage;
 mod watched_tables;

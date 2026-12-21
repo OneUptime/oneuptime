@@ -1009,6 +1009,9 @@ pub fn sign_aws_json_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_security_connectors::testing::{answer, timed_out, with_header, FakeApi};
+    use serde_json::json;
+    use std::collections::BTreeMap;
 
     #[test]
     fn redact_answer_strips_bearer_jwt_and_secrets() {
@@ -1089,5 +1092,235 @@ mod tests {
                 Some("TEMPORARILY_UNAVAILABLE.")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn http_retry_handles_throttling_outage_breaker_and_check_restart_failures() {
+        // Error constructors, Display, debug, text helpers, Retry-After RFC2822 & seconds.
+        let throttled_err = EngineError::throttled(Some(5));
+        assert!(throttled_err.is_throttled());
+        assert!(format!("{throttled_err}").contains("5"));
+        let throttled_none = EngineError::throttled(None);
+        assert!(throttled_none.is_throttled());
+        let net_err = EngineError::network("socket closed");
+        assert!(net_err.is_network);
+        let unreached_empty = unreached_error("BigQuery", "listing", "", &[]);
+        assert_eq!(
+            unreached_empty.message,
+            "BigQuery could not be reached while listing."
+        );
+        let unreached_secret = unreached_error(
+            "BigQuery",
+            "listing",
+            "failed with secret123",
+            &["secret123".to_string()],
+        );
+        assert!(!unreached_secret.message.contains("secret123"));
+
+        let future_date = (Utc::now() + chrono::Duration::seconds(15)).to_rfc2822();
+        let resp_date = with_header(
+            HttpResponse::new(429, "", BTreeMap::new()),
+            "Retry-After",
+            &future_date,
+        );
+        assert!(retry_after_seconds(&resp_date, Utc::now().timestamp_millis()).is_some());
+        let resp_sec = with_header(
+            HttpResponse::new(429, "", BTreeMap::new()),
+            "Retry-After",
+            "3",
+        );
+        assert_eq!(
+            retry_after_seconds(&resp_sec, Utc::now().timestamp_millis()),
+            Some(3)
+        );
+        assert_eq!(
+            read_body_text("<html><body>   <p>Hello &lt;world&gt;</p></body></html>"),
+            "Hello <world>"
+        );
+        assert!(read_body_text("<html><script>var x=1;</script><body></body></html>").is_empty());
+
+        // AWS error codes & classification (JSON + XML + x-amz-retry-after + cn- host).
+        assert_eq!(
+            aws_error_code_of(r#"{"__type":"com.amazonaws.glue#ThrottlingException"}"#),
+            "ThrottlingException"
+        );
+        assert_eq!(
+            aws_error_code_of("<Error><Code>SlowDown</Code></Error>"),
+            "SlowDown"
+        );
+        assert_eq!(aws_error_code_of("not json or xml"), "");
+        let aws_throt = with_header(
+            HttpResponse::new(400, r#"{"code":"ThrottlingException"}"#, BTreeMap::new()),
+            "x-amz-retry-after",
+            "1500",
+        );
+        assert_eq!(
+            classify_aws_answer(&aws_throt).and_then(|v| v.wait_in_ms),
+            Some(1500)
+        );
+        let aws_503 = HttpResponse::new(
+            503,
+            "<Error><Code>ServiceUnavailable</Code></Error>",
+            BTreeMap::new(),
+        );
+        assert!(classify_aws_answer(&aws_503).is_some());
+        assert!(classify_aws_answer(&HttpResponse::new(200, "", BTreeMap::new())).is_none());
+        assert!(classify_aws_answer(&HttpResponse::new(
+            400,
+            r#"{"code":"ValidationException"}"#,
+            BTreeMap::new()
+        ))
+        .is_none());
+        assert_eq!(
+            aws_host("s3", "cn-north-1"),
+            "s3.cn-north-1.amazonaws.com.cn"
+        );
+
+        // describe_failed_answer refusal + advice + empty message + Debug.
+        let refusal = FailedAnswer {
+            provider: "Dataverse",
+            status_code: 403,
+            error_code: None,
+            operation: "listing",
+            message: "",
+            attempts: 1,
+            request_id: None,
+            request_id_label: None,
+            refused_who: Some("the app"),
+            refused_advice: Some("Grant permissions."),
+            is_refusal: true,
+            secrets: &[],
+            busy: None,
+        };
+        assert!(format!("{refusal:?}").contains("Dataverse"));
+        let (msg, _) = describe_failed_answer(&refusal);
+        assert!(msg.contains("Grant permissions."));
+        let plain_empty = FailedAnswer {
+            provider: "ClickHouse",
+            status_code: 500,
+            error_code: None,
+            operation: "querying",
+            message: "",
+            attempts: 1,
+            request_id: None,
+            request_id_label: None,
+            refused_who: None,
+            refused_advice: None,
+            is_refusal: false,
+            secrets: &[],
+            busy: None,
+        };
+        let (msg2, _) = describe_failed_answer(&plain_empty);
+        assert!(msg2.contains("with no error message."));
+
+        // DataSourceHttpRetry: 429 shared throttle retry -> success, non-repeatable 503 skipped,
+        // repeated transient failures trip outage breaker, transport error propagates.
+        let mock = FakeApi::new(|req, before| {
+            if req.url.contains("/throttled") {
+                if before == 0 {
+                    Ok(with_header(answer(429, &json!({})), "Retry-After", "1"))
+                } else {
+                    Ok(answer(200, &json!({"ok": true})))
+                }
+            } else if req.url.contains("/outage") {
+                Ok(answer(503, &json!({"err": "down"})))
+            } else {
+                Err(timed_out())
+            }
+        });
+        let classify = |r: &HttpResponse| -> Option<HttpRetryVerdict> {
+            match r.status {
+                429 => Some(HttpRetryVerdict::throttled()),
+                503 => Some(HttpRetryVerdict::unavailable()),
+                _ => None,
+            }
+        };
+        let mut retry = DataSourceHttpRetry::new(mock, classify, "TestProv").without_sleep();
+        assert!(format!("{retry:?}").contains("TestProv"));
+        let ex = retry
+            .exchange(true, true, |_| async {
+                Ok(HttpRequest::new(
+                    http::Method::GET,
+                    "https://api.example.com/throttled".to_string(),
+                    Duration::from_secs(5),
+                ))
+            })
+            .await;
+        assert!(ex.is_ok());
+        if let Ok(ex) = ex {
+            assert_eq!(ex.attempts, 2);
+            assert_eq!(ex.response.status, 200);
+        }
+
+        // Non-repeatable 503 does not retry; 3 failed requests trip outage breaker.
+        for _ in 0..HTTP_RETRY_OUTAGE_AFTER_FAILED_REQUESTS {
+            let res = retry
+                .exchange(false, false, |_| async {
+                    Ok(HttpRequest::new(
+                        http::Method::POST,
+                        "https://api.example.com/outage".to_string(),
+                        Duration::from_secs(5),
+                    ))
+                })
+                .await;
+            assert!(res.is_ok());
+            if let Ok(ex) = res {
+                assert_eq!(ex.attempts, 1);
+                assert!(busy_of_exchange(
+                    &ex,
+                    Some("503".to_string()),
+                    Utc::now().timestamp_millis()
+                )
+                .is_some());
+            }
+        }
+        assert!(retry.is_in_outage());
+        // Transport error maps to network EngineError.
+        let net = retry
+            .exchange(true, false, |_| async {
+                Ok(HttpRequest::new(
+                    http::Method::GET,
+                    "https://api.example.com/timeout".to_string(),
+                    Duration::from_secs(5),
+                ))
+            })
+            .await;
+        assert!(net.is_err());
+
+        // DataCheckRestarts: non-busy error does not restart; busy error failing twice marks
+        // warehouse down so subsequent checks don't restart; CheckRunError::describe formats note.
+        let mut restarts = DataCheckRestarts::new().without_sleep();
+        let non_busy = restarts
+            .run(|| async { Err::<u64, EngineError>(EngineError::plain("syntax error")) })
+            .await;
+        if let Err(err) = non_busy {
+            assert_eq!(err.describe(&|s| s.to_string(), 100), "syntax error");
+        }
+        let both_busy = restarts
+            .run(|| async {
+                Err::<u64, EngineError>(EngineError::busy(
+                    "busy now",
+                    DataSourceBusy {
+                        code: Some("BUSY".to_string()),
+                        wait_in_ms: Some(1_000),
+                    },
+                ))
+            })
+            .await;
+        if let Err(err) = both_busy {
+            let desc = err.describe(&|s| s.to_string(), 300);
+            assert!(desc.contains("started again"));
+        }
+        // Now warehouse is marked down: reserve_wait returns None.
+        assert!(restarts
+            .begin_restart(&EngineError::busy(
+                "still busy",
+                DataSourceBusy {
+                    code: None,
+                    wait_in_ms: None
+                }
+            ))
+            .await
+            .is_none());
     }
 }

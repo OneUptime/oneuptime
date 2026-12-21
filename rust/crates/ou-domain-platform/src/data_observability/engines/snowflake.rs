@@ -1397,6 +1397,8 @@ impl std::fmt::Debug for SnowflakeCatalog {
 mod tests {
     use super::*;
     use aws_lc_rs::rsa::KeySize;
+    use ou_security_connectors::testing::{answer, timed_out, FakeApi};
+    use std::collections::BTreeMap;
 
     fn test_pem() -> Result<String, &'static str> {
         let key_pair = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa gen")?;
@@ -1466,5 +1468,136 @@ mod tests {
         let rendered = format!("{conn:?}");
         assert!(rendered.contains("xy12345.us-east-1"));
         assert!(!rendered.contains("SUPER_SECRET_PEM_KEY_SENTINEL"));
+    }
+
+    #[tokio::test]
+    async fn covers_snowflake_url_parsing_polling_partitions_errors_and_helpers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pem = test_pem()?;
+        let pem_b64 = STANDARD.encode(pem.as_bytes());
+        let url_str = format!(
+            "snowflake://reader@myorg-acct/ANALYTICS?warehouse=WH1&role=RO&private_key={}",
+            url::form_urlencoded::byte_serialize(pem_b64.as_bytes()).collect::<String>()
+        );
+        let from_u = read_snowflake_connection(&url_str)?;
+        assert_eq!(from_u.account, "myorg-acct");
+        assert_eq!(from_u.warehouse.as_deref(), Some("WH1"));
+        assert_eq!(from_u.role.as_deref(), Some("RO"));
+
+        // Validation & PEM normalization edge cases.
+        assert_eq!(normalize_pem("not a pem"), "not a pem");
+        assert_eq!(normalize_pem("-----BEGIN bad-----"), "-----BEGIN bad-----");
+        assert_eq!(
+            normalize_pem("-----BEGIN PRIVATE KEY-----no-end"),
+            "-----BEGIN PRIVATE KEY-----no-end"
+        );
+        assert!(read_snowflake_connection("plain").is_err());
+        assert!(read_snowflake_connection(r#"{"account":"https://a.snowflakecomputing.com","user":"","database":"D","privateKey":"PRIVATE KEY"}"#).is_err());
+        assert!(read_snowflake_connection(
+            r#"{"account":"http://acct","user":"u","database":"D","privateKey":"none"}"#
+        )
+        .is_err());
+        assert!(parse_rsa_key("invalid pem").is_err());
+
+        // Classify, describe, table kind, column types, object parts, spend query without attribution.
+        assert!(classify_snowflake_answer(&HttpResponse::new(429, "", BTreeMap::new())).is_some());
+        assert!(classify_snowflake_answer(&HttpResponse::new(503, "", BTreeMap::new())).is_some());
+        assert!(classify_snowflake_answer(&HttpResponse::new(502, "", BTreeMap::new())).is_some());
+        assert!(classify_snowflake_answer(&HttpResponse::new(200, "", BTreeMap::new())).is_none());
+        assert_eq!(
+            describe_snowflake_statement("SHOW TABLES IN DB"),
+            "running SHOW TABLES"
+        );
+        assert_eq!(describe_snowflake_statement("SELECT 1"), "running a query");
+        assert_eq!(
+            read_snowflake_table_kind(&serde_json::from_value(json!({"kind":"TEMPORARY"}))?),
+            None
+        );
+        assert_eq!(
+            read_snowflake_column_type(Some(&json!(r#"{"type":"REAL"}"#))),
+            ("FLOAT".to_string(), true)
+        );
+        assert_eq!(
+            read_snowflake_column_type(Some(&json!(r#"{"type":"TEXT"}"#))),
+            ("VARCHAR".to_string(), true)
+        );
+        assert_eq!(
+            read_snowflake_column_type(Some(&json!("{}"))),
+            ("UNKNOWN".to_string(), true)
+        );
+        assert_eq!(
+            read_snowflake_object_name(Some(&json!("OTHER.S.T")), "DB"),
+            None
+        );
+        assert_eq!(
+            read_snowflake_object_parts(Some(&json!("OTHER.S.T")), "DB"),
+            Some(("OTHER".to_string(), "S".to_string(), "T".to_string()))
+        );
+        assert_eq!(read_snowflake_object_parts(Some(&json!("bad")), "DB"), None);
+        assert!(build_snowflake_spend_query(false).contains("NULL AS credits"));
+        assert!(read_spend_row(&Map::new(), Vec::new()).is_none());
+
+        // SnowflakeSqlApi: 202 polling -> 200 with 2 partitions, 400 error with Query ID,
+        // missing warehouse refusal, and transport error!
+        let sf_mock: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            if req.url.contains("partition=1") {
+                return Ok(answer(200, &json!({"data": [["row2"]]})));
+            }
+            if req.url.contains("/api/v2/statements/h-poll") {
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "statementHandle": "h-poll",
+                        "resultSetMetaData": {
+                            "rowType": [{"name": "c"}],
+                            "partitionInfo": [{}, {}]
+                        },
+                        "data": [["row1"]]
+                    }),
+                ));
+            }
+            let body = match &req.body {
+                Some(ou_security_connectors::transport::HttpBody::Text(s)) => s.as_str(),
+                _ => "",
+            };
+            if body.contains("ASYNC_POLL") {
+                Ok(answer(202, &json!({"statementHandle": "h-poll"})))
+            } else if body.contains("NO_HANDLE") {
+                Ok(answer(202, &json!({})))
+            } else if body.contains("ERR_SQL") {
+                Ok(answer(
+                    422,
+                    &json!({"code": "001003", "message": "syntax err", "statementHandle": "01ab-cd"}),
+                ))
+            } else {
+                Err(timed_out())
+            }
+        });
+        let mut api = SnowflakeSqlApi::new(from_u.clone(), sf_mock);
+        api.skip_poll_sleep = true;
+        api.retry = api.retry.without_sleep();
+        assert!(format!("{api:?}").contains("myorg-acct"));
+        let rows = api
+            .query("SELECT ASYNC_POLL", &["p".into()], true, None)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(rows.len(), 2);
+        assert!(api
+            .query("SELECT NO_HANDLE", &[], false, None)
+            .await
+            .is_err());
+        assert!(api.query("SELECT ERR_SQL", &[], false, None).await.is_err());
+        assert!(api.query("SELECT TIMEOUT", &[], false, None).await.is_err());
+
+        // No warehouse errors when use_warehouse = true.
+        let mut no_wh = SnowflakeConnection {
+            warehouse: None,
+            ..from_u
+        };
+        no_wh.role = None;
+        let mut api_no_wh =
+            SnowflakeSqlApi::new(no_wh, FakeApi::new(|_, _| Ok(answer(200, &json!({})))));
+        assert!(api_no_wh.query("SELECT 1", &[], true, None).await.is_err());
+        Ok(())
     }
 }

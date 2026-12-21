@@ -686,3 +686,66 @@ fn words_fill_in_values_and_counts_as_the_dashboard_does() {
     );
     assert_eq!(ago(90), "2026-11-01T10:30:00.000Z");
 }
+
+#[test]
+fn enum_strings_and_replication_controller_and_replicaset_name_helpers_cover_all_variants() {
+    assert_eq!(Severity::parse("critical"), Some(Severity::Critical));
+    assert_eq!(Severity::parse("warning"), Some(Severity::Warning));
+    assert_eq!(Severity::parse("info"), None);
+
+    assert_eq!(Tone::Positive.as_str(), "positive");
+    assert_eq!(Tone::Warning.as_str(), "warning");
+    assert_eq!(Tone::Danger.as_str(), "danger");
+    assert_eq!(Tone::Neutral.as_str(), "neutral");
+
+    assert_eq!(PodStatusBucket::Running.as_str(), "running");
+    assert_eq!(PodStatusBucket::Pending.as_str(), "pending");
+    assert_eq!(PodStatusBucket::CannotRun.as_str(), "cannotRun");
+    assert_eq!(PodStatusBucket::Failed.as_str(), "failed");
+    assert_eq!(PodStatusBucket::Succeeded.as_str(), "succeeded");
+    assert_eq!(PodStatusBucket::Unknown.as_str(), "unknown");
+    assert_eq!(PodStatusBucket::NoData.as_str(), "noData");
+
+    assert_eq!(ClusterHealth::Healthy.as_str(), "Healthy");
+    assert_eq!(ClusterHealth::Degraded.as_str(), "Degraded");
+    assert_eq!(ClusterHealth::Unhealthy.as_str(), "Unhealthy");
+
+    assert_eq!(
+        deployment_name_from_replica_set("web-7d9f8b", Some("7d9f8b")),
+        "web"
+    );
+    assert_eq!(deployment_name_from_replica_set("web-7d9f8b", None), "web");
+    assert_eq!(deployment_name_from_replica_set("plain", None), "plain");
+
+    assert_eq!(
+        deployment_config_name_from_replication_controller(
+            "api-12",
+            Some(&json!({"openshift.io/deployment-config.name": "api-custom"}))
+        ),
+        "api-custom"
+    );
+    assert_eq!(
+        deployment_config_name_from_replication_controller("api-12", None),
+        "api"
+    );
+    assert_eq!(
+        deployment_config_name_from_replication_controller("api-nonnum", None),
+        "api-nonnum"
+    );
+
+    let rc_pod = HealthRow {
+        kind: Some("Pod".to_string()),
+        name: Some("api-12-abc".to_string()),
+        namespace_key: Some("apps".to_string()),
+        owner_references: Some(json!([{"kind": "ReplicationController", "name": "api-12"}])),
+        ..HealthRow::default()
+    };
+    assert_eq!(
+        pod_workload(&rc_pod),
+        Some(ObjectRef {
+            kind: "DeploymentConfig".to_string(),
+            namespace: "apps".to_string(),
+            name: "api".to_string(),
+        })
+    );
+}
