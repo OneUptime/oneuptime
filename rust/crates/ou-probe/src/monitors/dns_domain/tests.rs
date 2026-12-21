@@ -2137,3 +2137,73 @@ async fn whois_referrals_enforce_port_43_and_ssrf_policy() -> TestResult {
     sentinel_task.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn domain_lookup_retries_non_retryable_registry_errors_like_node_and_whois_falls_back_across_addresses(
+) -> TestResult {
+    // 1. First attempt returns RDAP 404 (is_retryable: false), second attempt returns 200 OK.
+    // Matching Node `DomainMonitor.ts:158-173`, `lookup_domain` retries within `retries` budget.
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_bg = Arc::clone(&attempts);
+    let flaky_app = Router::new().route(
+        "/domain/flaky.com",
+        get(move || {
+            let n = attempts_bg.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if n == 0 {
+                    http::StatusCode::NOT_FOUND.into_response()
+                } else {
+                    Json(json!({
+                        "ldhName": "FLAKY.COM",
+                        "events": [{"eventAction": "expiration", "eventDate": "2031-01-01T00:00:00Z"}]
+                    }))
+                    .into_response()
+                }
+            }
+        }),
+    );
+    let flaky_addr = start_http(flaky_app).await?;
+    let cas = TrustedCas::default();
+    let proxy = ProbeProxy::default();
+    let policy = loopback_ssrf_policy();
+    let egress = RdapEgress::new(&cas, &proxy, &policy, None, None, None);
+
+    let res = lookup_domain(
+        "flaky.com",
+        Some(&format!("http://{flaky_addr}/domain/flaky.com")),
+        Duration::from_secs(5),
+        1,
+        DomainLookupMethod::Rdap,
+        None,
+        egress,
+    )
+    .await
+    .ok_or("expected domain response")?;
+    assert!(res.is_online, "{}", res.failure_cause);
+    assert_eq!(res.total_attempts, Some(2));
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+
+    // 2. Multi-address WHOIS fallback: first resolved address refuses (::1), second (127.0.0.1)
+    // answers on the live mock WHOIS TCP listener.
+    let whois_body = b"Domain Name: FALLBACK.COM\r\nRegistrar: Multi-Addr Registrar\r\nRegistry Expiry Date: 2032-03-01T00:00:00Z\r\n";
+    let (live_addr, whois_srv) = start_whois(whois_body, false).await?;
+    let resolver = crate::test_support::FakeResolver::answering(&[
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+    ]);
+    let spec = format!("whois.multi.example:{}", live_addr.port());
+    let whois_res = query_whois_with_referrals_with_resolver(
+        "fallback.com",
+        &spec,
+        Duration::from_secs(5),
+        &policy,
+        None,
+        WhoisPortPolicy::AllowEphemeralInitial,
+        &resolver,
+    )
+    .await?;
+    joined(whois_srv).await??;
+    assert!(whois_res.is_online);
+    assert_eq!(whois_res.registrar.as_deref(), Some("Multi-Addr Registrar"));
+    Ok(())
+}

@@ -922,6 +922,16 @@ pub(super) async fn query_rdap_url_with_policy(
     ))
 }
 
+/// Whether `message` is a deterministic SSRF / WHOIS-port / redirect / size-limit policy refusal
+/// that must never be retried.
+fn is_domain_policy_refusal(message: &str) -> bool {
+    message.starts_with("RDAP request refused:")
+        || message.starts_with("WHOIS request refused:")
+        || message.contains("only port 43 is permitted")
+        || message.starts_with("RDAP exceeded maximum redirects")
+        || message.starts_with("RDAP response exceeded")
+}
+
 /// Looks `domain_name` up according to `lookup_method` (`Auto`: IANA RDAP bootstrap ->
 /// registry RDAP with WHOIS fallback when TLD has no RDAP or RDAP fails transiently;
 /// `Rdap`: RDAP only; `Whois`: WHOIS only), matching `DomainMonitorUtil.query` in
@@ -975,7 +985,11 @@ pub(crate) async fn lookup_domain(
             is_online: false,
             failure_cause: Some(failure.message.clone()),
         });
-        if failure.is_retryable && can_retry(attempt_number, retries) {
+        // Match Node `DomainMonitor.ts:158-173`: retry registry/lookup failures within the
+        // configured `retries` budget (even non-retryable registry responses like 404 or
+        // unsupported-TLD), using `failure.is_retryable` only to gate `OnlineCheck` below.
+        // Deterministic policy refusals (SSRF, non-43 WHOIS port, size/redirect cap) never retry.
+        if !is_domain_policy_refusal(&failure.message) && can_retry(attempt_number, retries) {
             tokio::time::sleep(RETRY_PAUSE).await;
             continue;
         }
@@ -1505,29 +1519,52 @@ pub async fn query_whois_server(
     ))
 }
 
-/// Sends a single raw WHOIS TCP query and returns the UTF-8 response text.
+/// Sends a single raw WHOIS TCP query across one or more pinned addresses (falling back across
+/// addresses on connect failure, e.g. IPv6 -> IPv4) and returns the UTF-8 response text.
 pub(super) async fn query_whois_raw(
     domain_name: &str,
-    server: SocketAddr,
+    servers: &[SocketAddr],
     timeout: Duration,
 ) -> Result<String, DomainLookupFailure> {
-    let mut stream = tokio::time::timeout(timeout, TcpStream::connect(server))
+    let deadline = tokio::time::Instant::now() + timeout;
+    let attempt_timeout = CONNECT_ATTEMPT_TIMEOUT.min(timeout);
+    let mut stream = tokio::time::timeout_at(deadline, connect_in_order(servers, attempt_timeout))
         .await
-        .map_err(|_| DomainLookupFailure {
-            message: format!("WHOIS connect to {server} timed out"),
-            is_timeout: true,
-            is_retryable: true,
+        .map_err(|_| {
+            let label = match servers {
+                [only] => only.to_string(),
+                _ => servers
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            };
+            DomainLookupFailure {
+                message: format!("WHOIS connect to {label} timed out"),
+                is_timeout: true,
+                is_retryable: true,
+            }
         })?
-        .map_err(|e| DomainLookupFailure {
-            message: whois_io_error("connect")(e),
-            is_timeout: false,
-            is_retryable: true,
+        .map_err(|errors| {
+            let message = match errors.as_slice() {
+                [only] => format!("WHOIS connect failed: {}", only.error),
+                _ => format!("WHOIS connect failed: {}", describe_attempts(&errors)),
+            };
+            DomainLookupFailure {
+                message,
+                is_timeout: false,
+                is_retryable: true,
+            }
         })?;
 
     let query = format!("{}\r\n", normalize_domain(domain_name));
-    stream
-        .write_all(query.as_bytes())
+    tokio::time::timeout_at(deadline, stream.write_all(query.as_bytes()))
         .await
+        .map_err(|_| DomainLookupFailure {
+            message: "WHOIS write timed out".to_string(),
+            is_timeout: true,
+            is_retryable: true,
+        })?
         .map_err(|e| DomainLookupFailure {
             message: whois_io_error("write")(e),
             is_timeout: false,
@@ -1536,7 +1573,6 @@ pub(super) async fn query_whois_raw(
 
     let mut raw = Vec::new();
     let mut chunk = [0u8; 4096];
-    let deadline = tokio::time::Instant::now() + timeout;
     loop {
         match tokio::time::timeout_at(deadline, stream.read(&mut chunk)).await {
             Ok(Ok(0)) => break,
@@ -1617,14 +1653,15 @@ fn parse_whois_server_spec(spec: &str) -> Result<(String, u16), DomainLookupFail
 
 /// Resolves a WHOIS server specifier (`"host:port"`, `"[::1]:43"`, or bare `"whois.iana.org"`),
 /// enforcing TCP port 43 (unless allowed for local tests), validating the host and ALL resolved
-/// IPs against `ssrf_policy`, and returning a pinned `SocketAddr`.
-pub(super) async fn resolve_whois_server(
+/// IPs against `ssrf_policy`, and returning all pinned `SocketAddr`s in interleaved family order.
+pub(super) async fn resolve_whois_server_with_resolver(
     spec: &str,
     timeout: Duration,
     ssrf_policy: &SsrfPolicy,
     private_network_hint: Option<&str>,
     allow_non_standard_port: bool,
-) -> Result<SocketAddr, DomainLookupFailure> {
+    resolver: &dyn HostResolver,
+) -> Result<Vec<SocketAddr>, DomainLookupFailure> {
     let trimmed = spec.trim();
     let (bare_host, port) = parse_whois_server_spec(trimmed)?;
     if port != WHOIS_PORT && !allow_non_standard_port {
@@ -1642,18 +1679,25 @@ pub(super) async fn resolve_whois_server(
         ssrf_policy,
         private_network_hint,
         WHOIS_TARGET_LABEL,
-        &SystemResolver,
+        resolver,
         timeout,
     )
     .await
     {
         TargetHostCheck::Allowed(ips) => {
-            let ip = ips.into_iter().next().ok_or_else(|| DomainLookupFailure {
-                message: format!("WHOIS DNS lookup for {trimmed} returned no addresses"),
-                is_timeout: false,
-                is_retryable: true,
-            })?;
-            Ok(SocketAddr::new(ip, port))
+            let addrs: Vec<SocketAddr> = ips
+                .into_iter()
+                .map(|ip| SocketAddr::new(ip, port))
+                .collect();
+            let ordered = connection_order(&addrs);
+            if ordered.is_empty() {
+                return Err(DomainLookupFailure {
+                    message: format!("WHOIS DNS lookup for {trimmed} returned no addresses"),
+                    is_timeout: false,
+                    is_retryable: true,
+                });
+            }
+            Ok(ordered)
         }
         TargetHostCheck::Refused(reason) => Err(DomainLookupFailure {
             message: format!("WHOIS request refused: {reason}"),
@@ -1761,6 +1805,27 @@ pub(super) async fn query_whois_with_referrals_with_policy(
     private_network_hint: Option<&str>,
     port_policy: WhoisPortPolicy,
 ) -> Result<DomainMonitorResponse, DomainLookupFailure> {
+    query_whois_with_referrals_with_resolver(
+        domain_name,
+        initial_server,
+        timeout,
+        ssrf_policy,
+        private_network_hint,
+        port_policy,
+        &SystemResolver,
+    )
+    .await
+}
+
+pub(super) async fn query_whois_with_referrals_with_resolver(
+    domain_name: &str,
+    initial_server: &str,
+    timeout: Duration,
+    ssrf_policy: &SsrfPolicy,
+    private_network_hint: Option<&str>,
+    port_policy: WhoisPortPolicy,
+    resolver: &dyn HostResolver,
+) -> Result<DomainMonitorResponse, DomainLookupFailure> {
     let started = Instant::now();
     let deadline = Instant::now() + timeout;
     let mut visited = BTreeSet::new();
@@ -1780,12 +1845,13 @@ pub(super) async fn query_whois_with_referrals_with_policy(
         if !visited.insert(key) {
             break;
         }
-        let addr = resolve_whois_server(
+        let addrs = resolve_whois_server_with_resolver(
             &current_spec,
             remaining,
             ssrf_policy,
             private_network_hint,
             port_policy.allows_non_standard_port(hop),
+            resolver,
         )
         .await?;
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -1796,7 +1862,7 @@ pub(super) async fn query_whois_with_referrals_with_policy(
                 is_retryable: true,
             });
         }
-        let text = query_whois_raw(domain_name, addr, remaining).await?;
+        let text = query_whois_raw(domain_name, &addrs, remaining).await?;
         let referral = extract_whois_referral(&text);
         hop_texts.push(text);
         if hop < MAX_WHOIS_REFERRALS {
