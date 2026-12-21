@@ -828,3 +828,302 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_ai::billing::{AiBilling, RechargeGuard};
+    use ou_ai::daily_usage::AiDailyUsageCounter;
+    use ou_ai::llm::LLMClient;
+    use ou_ai::store::pg::PgAiStore;
+    use ou_ai::usage::AiUsage;
+    use ou_ai::{AiService, LlmCompletionBackend};
+    use ou_cache::LocalCacheBackend;
+    use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_workers::catalog::{JobDomain, JobKind};
+    use ou_workers::execution::JobDeadline;
+    use serde_json::json;
+
+    fn spec(name: &'static str) -> &'static JobSpec {
+        Box::leak(Box::new(JobSpec {
+            name,
+            domain: JobDomain::Ai,
+            kind: JobKind::OneOff,
+            queue: QueueName::Worker,
+            timeout_ms: 60_000,
+            allow_overlap: false,
+            is_enterprise: false,
+        }))
+    }
+
+    #[tokio::test]
+    async fn ai_executors_and_live_consumer_execute_against_postgres(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        crate::test_logged();
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let local = Arc::new(LocalCacheBackend::new(64));
+        let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
+        let usage = AiUsage::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            AiDailyUsageCounter::without_valkey(),
+            false,
+        );
+        let billing = AiBilling::new(
+            store.clone(),
+            RechargeGuard::new(local.clone(), local.clone()),
+            false,
+            None,
+        );
+        let llm: Arc<dyn LlmCompletionBackend> = Arc::new(LLMClient::new());
+        let ai_service = Arc::new(AiService::new(
+            store.clone(),
+            store.clone(),
+            store,
+            usage,
+            billing,
+            llm,
+        ));
+        let server_products = ServerProducts::new(Arc::clone(&service), "", false);
+
+        // 1. AiRunQueueExecutor: all 4 valid jobs + unknown job
+        let drafter = Arc::new(PostmortemDrafter::new(
+            pool.clone(),
+            Arc::clone(&service),
+            Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+            "test-secret",
+        ));
+        let rq = AiRunQueueExecutor {
+            pool: pool.clone(),
+            project_llm: Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+            server_products: server_products.clone(),
+            drafter,
+            is_drafting: Arc::default(),
+        };
+        let ctx = WorkerJobContext::new(
+            "test",
+            QueueName::Worker,
+            json!({}),
+            JobDeadline::with_timeout(std::time::Duration::from_secs(30)),
+        );
+        for name in AI_RUN_QUEUE_JOBS {
+            let res = rq.execute(spec(name), &ctx).await?;
+            assert!(res.summary.contains(name));
+        }
+        assert!(rq.execute(spec("AIChat:UnknownJob"), &ctx).await.is_err());
+
+        // 2. GitHubRunOutcomesExecutor & RevokeMintedTokensExecutor
+        let code_hosts = CodeHosts::guarded(Arc::clone(&service), true);
+        let gh_exec = GitHubRunOutcomesExecutor {
+            sweep: GitHubRunOutcomeSweep::new(
+                pool.clone(),
+                Arc::clone(&service),
+                None,
+                "http://localhost/dashboard",
+            ),
+            code_hosts: CodeHostRunOutcomeSweep::new(
+                pool.clone(),
+                code_hosts.clone(),
+                "http://localhost/dashboard",
+            ),
+        };
+        let gh_res = gh_exec
+            .execute(spec("AIAgent:ReportGitHubRunOutcomes"), &ctx)
+            .await?;
+        assert_eq!(gh_res.records_processed, 0);
+
+        let revoke_exec = RevokeMintedTokensExecutor { code_hosts };
+        let rev_res = revoke_exec
+            .execute(spec("AIAgent:RevokeMintedRepositoryTokens"), &ctx)
+            .await?;
+        assert_eq!(rev_res.records_processed, 0);
+
+        // 3. AiInsightScanExecutor
+        let scanner = ou_ai::insight_scan::InsightScanner::new(
+            pool.clone(),
+            None,
+            server_products.clone(),
+            Some(local),
+        );
+        let insight_exec = AiInsightScanExecutor { scanner };
+        let ins_res = insight_exec
+            .execute(spec(AI_INSIGHT_SCAN_JOB_NAME), &ctx)
+            .await?;
+        assert!(ins_res.summary.contains(AI_INSIGHT_SCAN_JOB_NAME));
+
+        // 4. LlmConnectionReadsExecutor: PullDueConnections + PullConnection missing ID + PullConnection missing row
+        let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:58123"))?;
+        let llm_exec = LlmConnectionReadsExecutor {
+            pool: pool.clone(),
+            service: Arc::clone(&service),
+            clickhouse: ch,
+            valkey: None,
+            transport: ou_ai::llm_connections::guarded_transport(true, "1.0.0"),
+            chat_importer: None,
+            telemetry_ingestion_disabled: false,
+        };
+        assert!(format!("{llm_exec:?}").contains("LlmConnectionReadsExecutor"));
+        let due_res = llm_exec
+            .execute(spec(LLM_CONNECTION_PULL_DUE_JOB), &ctx)
+            .await?;
+        assert_eq!(due_res.records_processed, 0);
+        assert!(llm_exec
+            .execute(spec("LlmObservability:PullConnection"), &ctx)
+            .await
+            .is_err());
+        let pull_ctx = WorkerJobContext::new(
+            "LlmObservability:PullConnection",
+            QueueName::Worker,
+            json!({ "data": { "connectionId": Uuid::new_v4().to_string() } }),
+            JobDeadline::with_timeout(std::time::Duration::from_secs(30)),
+        );
+        let pull_res = llm_exec
+            .execute(spec("LlmObservability:PullConnection"), &pull_ctx)
+            .await?;
+        assert_eq!(pull_res.records_processed, 0);
+
+        // 5. LiveAiInvestigationConsumer: missing IDs, shutdown active, missing AIRun, subject-lane exclusion, holdUntilShutdown hand-back
+        let (tx, rx) = watch::channel(false);
+        let consumer = LiveAiInvestigationConsumer {
+            pool: pool.clone(),
+            services: QueuedRunServices {
+                pool: pool.clone(),
+                clickhouse: None,
+                project_llm: Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+                run_limits: Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
+                external_mcp: None,
+                model_service: Some(Arc::clone(&service)),
+                remediation: None,
+                recording_sample_percent: 0,
+            },
+            server_products: Some(server_products),
+            shutdown_begun: rx,
+        };
+        assert!(format!("{consumer:?}").contains("LiveAiInvestigationConsumer"));
+        // Missing both runId and securityCaseId drops cleanly
+        consumer.run(ctx.clone()).await?;
+        // Wrapped payload with non-existent runId returns Ok
+        let missing_ctx = WorkerJobContext::new(
+            "RunAIInvestigation",
+            QueueName::AIInvestigation,
+            json!({ "jobName": "RunAIInvestigation", "data": { "runId": Uuid::new_v4().to_string() } }),
+            JobDeadline::with_timeout(std::time::Duration::from_secs(10)),
+        );
+        consumer.run(missing_ctx).await?;
+
+        // Active subject lane exclusion on incident
+        let project_id = Uuid::new_v4();
+        let inc_state = Uuid::new_v4();
+        let inc_sev = Uuid::new_v4();
+        let inc_id = Uuid::new_v4();
+        sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'AI Exec', 'ai-exec')"#)
+            .bind(project_id).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1, 1, $2, 'Open', 'ai-open', '#ef4444', 1)"#)
+            .bind(inc_state).bind(project_id).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1, 1, $2, 'Sev1', 'ai-sev1', '#ef4444', 1)"#)
+            .bind(inc_sev).bind(project_id).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId") VALUES ($1, 1, $2, 'Inc', 'ai-inc', $3, $4)"#)
+            .bind(inc_id).bind(project_id).bind(inc_state).bind(inc_sev).execute(&pool).await?;
+        let run_active = Uuid::new_v4();
+        let run_queued = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "triggeredByIncidentId")
+               VALUES ($1, 1, $3, 'IncidentInvestigation', 'Running', $4),
+                      ($2, 1, $3, 'IncidentInvestigation', 'Queued', $4)"#,
+        )
+        .bind(run_active).bind(run_queued).bind(project_id).bind(inc_id)
+        .execute(&pool).await?;
+        let lane_ctx = WorkerJobContext::new(
+            "RunAIInvestigation",
+            QueueName::AIInvestigation,
+            json!({ "runId": run_queued.to_string() }),
+            JobDeadline::with_timeout(std::time::Duration::from_secs(10)),
+        );
+        consumer.run(lane_ctx).await?;
+        // Still Queued because run_active is Running on the same incident!
+        let status: String = sqlx::query_scalar(r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(run_queued)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(status, "Queued");
+
+        // Complete the active run, then run with holdUntilShutdown and trigger shutdown -> hand-back!
+        sqlx::query(r#"UPDATE "AIRun" SET "status" = 'Completed' WHERE "_id" = $1"#)
+            .bind(run_active)
+            .execute(&pool)
+            .await?;
+        let tx_clone = tx.clone();
+        let hold_ctx = WorkerJobContext::new(
+            "RunAIInvestigation",
+            QueueName::AIInvestigation,
+            json!({ "runId": run_queued.to_string(), "holdUntilShutdown": true }),
+            JobDeadline::with_timeout(std::time::Duration::from_secs(10)),
+        );
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            let _ = tx_clone.send(true);
+        });
+        consumer.run(hold_ctx).await?;
+        // Shutdown active skips claiming immediately
+        let shut_ctx = WorkerJobContext::new(
+            "RunAIInvestigation",
+            QueueName::AIInvestigation,
+            json!({ "runId": run_queued.to_string() }),
+            JobDeadline::with_timeout(std::time::Duration::from_secs(10)),
+        );
+        consumer.run(shut_ctx).await?;
+
+        // 6. SecurityCaseResponse path (shutdown false) + dead-pool error paths for executors
+        let _ = tx.send(false);
+        let sc_id = Uuid::new_v4();
+        let sc_ctx = WorkerJobContext::new(
+            "RunAIInvestigation",
+            QueueName::AIInvestigation,
+            json!({ "securityCaseId": sc_id.to_string(), "projectId": project_id.to_string() }),
+            JobDeadline::with_timeout(std::time::Duration::from_secs(10)),
+        );
+        consumer.run(sc_ctx).await?;
+
+        let dead_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let dead_svc = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(dead_pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let dead_hosts = CodeHosts::guarded(Arc::clone(&dead_svc), true);
+        let dead_gh = GitHubRunOutcomesExecutor {
+            sweep: GitHubRunOutcomeSweep::new(
+                dead_pool.clone(),
+                Arc::clone(&dead_svc),
+                None,
+                "http://localhost/dashboard",
+            ),
+            code_hosts: CodeHostRunOutcomeSweep::new(
+                dead_pool.clone(),
+                dead_hosts.clone(),
+                "http://localhost/dashboard",
+            ),
+        };
+        assert!(dead_gh
+            .execute(spec("AIAgent:ReportGitHubRunOutcomes"), &ctx)
+            .await
+            .is_err());
+        let dead_rev = RevokeMintedTokensExecutor {
+            code_hosts: dead_hosts,
+        };
+        assert!(dead_rev
+            .execute(spec("AIAgent:RevokeMintedRepositoryTokens"), &ctx)
+            .await
+            .is_err());
+        Ok(())
+    }
+}

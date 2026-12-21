@@ -381,3 +381,38 @@ impl McpAiOutcomes for DomainAiOutcomes {
             .map_err(ai_outcomes_read_error)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_config::EnvSource;
+    use sqlx::postgres::PgPoolOptions;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn test_page_observer_and_ai_outcomes_error_cover_valid_and_invalid_inputs(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pool = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let observer = SaasTestPageEventsObserver {
+            pool,
+            analytics: Arc::new(SaasAnalytics::from_env(&EnvSource::default(), false)),
+        };
+        // Invalid UUIDs return early without touching PG/analytics
+        observer.on_test_page_sent("bad", "exec-1", "bad-u", "SMS", "Incident");
+        observer.on_test_page_acknowledged("bad", "exec-1", "bad-u", "SMS");
+        // Valid UUIDs forward to disabled SaasAnalytics
+        let pid = Uuid::new_v4().to_string();
+        let uid = Uuid::new_v4().to_string();
+        observer.on_test_page_sent(&pid, "exec-1", &uid, "SMS", "Incident");
+        observer.on_test_page_acknowledged(&pid, "exec-1", &uid, "SMS");
+
+        let bad = ai_outcomes_read_error(DomainError::BadData("bad input".into()));
+        assert_eq!(bad.status, 400);
+        assert!(bad.message.contains("bad input"));
+        let denied = ai_outcomes_read_error(DomainError::Forbidden("no".into()));
+        assert_eq!(denied.status, 403);
+        Ok(())
+    }
+}

@@ -1172,27 +1172,32 @@ async fn routes_not_mounted_yet_answer_503() -> TestResult {
         (early_info.status.as_u16(), early_info.header("retry-after")),
         (503, "5")
     );
-    // Then a master admin is told that nothing is mounted yet, and only a master admin.
+    // When PostgreSQL is unreachable, a master-admin JWT fails closed (#16093 / #16256)
+    // instead of trusting the unverified JWT claim; non-master returns 422 and unsigned 401.
     let people = Arc::new(InMemoryAuthResolver::new("runtime-info-secret"));
+    let admin_user_id = "8a3c1e2f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
     routes.answer_master_admins(MasterAdmins::new(people.clone(), unreachable_pool()?));
     let token = |is_master_admin: bool| {
         people.sign_user_jwt(&ou_base_api::UserSessionClaims {
-            user_id: "8a3c1e2f-4a5b-4c6d-8e7f-9a0b1c2d3e4f".into(),
+            user_id: admin_user_id.into(),
             session_id: None,
             is_master_admin,
             exp: None,
         })
     };
     let admin = format!("Bearer {}", token(true)?);
-    let info = get(
+    let fail_closed = get(
         &info_router,
         "/api/runtime-info",
         &[("authorization", admin.as_str())],
     )
-    .await?
-    .json()?;
-    assert_eq!(info["routesMounted"], false);
-    assert_eq!(info["mounted"], json!([]));
+    .await?;
+    assert_eq!(
+        fail_closed.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        fail_closed.body
+    );
     let member = format!("Bearer {}", token(false)?);
     let refused = get(
         &info_router,
@@ -1213,6 +1218,48 @@ async fn routes_not_mounted_yet_answer_503() -> TestResult {
         "{}",
         unsigned.body
     );
+
+    // With a live PostgreSQL confirming `isMasterAdmin = true`, the master admin is told
+    // that nothing is mounted yet, and revoking `isMasterAdmin` immediately refuses access.
+    if let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
+        let user_uuid = uuid::Uuid::parse_str(admin_user_id)?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "slug", "isMasterAdmin")
+               VALUES ($1, 1, 'runtime-info-admin@example.com', 'runtime-info-admin', TRUE)"#,
+        )
+        .bind(user_uuid)
+        .execute(&pool)
+        .await?;
+        routes.answer_master_admins(MasterAdmins::new(people.clone(), pool.clone()));
+
+        let ok_resp = get(
+            &info_router,
+            "/api/runtime-info",
+            &[("authorization", admin.as_str())],
+        )
+        .await?;
+        assert_eq!(ok_resp.status, StatusCode::OK, "{}", ok_resp.body);
+        let info = ok_resp.json()?;
+        assert_eq!(info["routesMounted"], false);
+        assert_eq!(info["mounted"], json!([]));
+
+        sqlx::query(r#"UPDATE "User" SET "isMasterAdmin" = FALSE WHERE "_id" = $1"#)
+            .bind(user_uuid)
+            .execute(&pool)
+            .await?;
+        let revoked = get(
+            &info_router,
+            "/api/runtime-info",
+            &[("authorization", admin.as_str())],
+        )
+        .await?;
+        assert_eq!(
+            revoked.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{}",
+            revoked.body
+        );
+    }
     Ok(())
 }
 

@@ -752,6 +752,14 @@ impl Routes {
         self.self_monitoring_db.subscribe()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_self_monitoring_db(
+        &self,
+        source: crate::own_telemetry::SelfMonitoringDbSource,
+    ) {
+        self.self_monitoring_db.send_replace(Some(source));
+    }
+
     /// Subscribes to the shared production [`ingest::MqttBroker`] as it mounts (`#14435`).
     pub fn subscribe_mqtt_broker(&self) -> watch::Receiver<Option<Arc<ingest::MqttBroker>>> {
         self.mqtt_broker.subscribe()

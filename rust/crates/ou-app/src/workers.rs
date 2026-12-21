@@ -1292,3 +1292,55 @@ fn register_data_observability_executors(
         executors.register_job(job, Arc::clone(&executor));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_workers::cron::WorkerJobHandler;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct CountingHandler(Arc<AtomicUsize>);
+
+    #[async_trait]
+    impl WorkerJobHandler for CountingHandler {
+        async fn run(&self, _ctx: WorkerJobContext) -> Result<(), HandlerError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn standby_server_alerts_and_not_started_cover_missing_busy_and_live_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        crate::test_logged();
+        let err_msg = not_started(WorkerError::Queue("down".into()));
+        assert!(err_msg.contains("the background jobs cannot start"));
+
+        let dict = JobDictionary::new();
+        let lock = LocalCacheBackend::new(16);
+        // Missing handler returns Err
+        let missing = run_standby_server_alerts(&dict, &lock).await;
+        assert!(missing.is_err());
+
+        // Registered handler skips when lease is already held, then runs once lease is released
+        let ran = Arc::new(AtomicUsize::new(0));
+        dict.register_handler(
+            SERVER_ALERTS_TELL_MASTER_ADMINS,
+            Some(5_000),
+            Arc::new(CountingHandler(Arc::clone(&ran))),
+        );
+        let held = lock
+            .acquire(SERVER_ALERTS_LEASE_KEY, SERVER_ALERTS_LEASE_TTL)
+            .await?
+            .ok_or("expected lease")?;
+        run_standby_server_alerts(&dict, &lock).await?;
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
+        lock.release(&held).await?;
+
+        run_standby_server_alerts(&dict, &lock).await?;
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+}

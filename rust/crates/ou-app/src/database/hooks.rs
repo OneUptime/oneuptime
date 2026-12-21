@@ -1019,3 +1019,46 @@ pub fn register_telemetry_validation_hooks(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn hook_helpers_cover_error_mapping_uuid_parsing_and_value_coercion() {
+        assert!(matches!(
+            ingestion_key_error_to_db_error(IngestionKeyError::PaymentRequired("pay".into())),
+            DbError::PaymentRequired(_)
+        ));
+        assert!(matches!(
+            ingestion_key_error_to_db_error(IngestionKeyError::ProjectBlocked("blk".into())),
+            DbError::Forbidden(_)
+        ));
+        assert!(matches!(
+            ingestion_key_error_to_db_error(IngestionKeyError::Unavailable("down".into())),
+            DbError::ServiceUnavailable(_)
+        ));
+        assert!(matches!(
+            MonitorPaygHooks::parse_project_uuid("not-a-uuid"),
+            Err(DbError::BadData(_))
+        ));
+        assert!(MonitorPaygHooks::parse_project_uuid(&Uuid::new_v4().to_string()).is_ok());
+
+        let mut row = Map::new();
+        row.insert("wrapped".into(), json!({ "value": "env" }));
+        row.insert("num_str".into(), json!(" 42.5 "));
+        row.insert("int_float".into(), json!(12.0));
+        row.insert("frac_float".into(), json!(12.5));
+        row.insert("int_str".into(), json!("99"));
+        row.insert("bool_val".into(), json!(true));
+        assert_eq!(row_opt_str(&row, "wrapped"), Some("env"));
+        assert_eq!(row_opt_str(&row, "bool_val"), None);
+        assert_eq!(row_opt_f64(&row, "num_str"), Some(42.5));
+        assert_eq!(row_opt_f64(&row, "bool_val"), None);
+        assert_eq!(row_opt_i64(&row, "int_float"), Some(12));
+        assert_eq!(row_opt_i64(&row, "frac_float"), None);
+        assert_eq!(row_opt_i64(&row, "int_str"), Some(99));
+        assert_eq!(row_opt_i64(&row, "bool_val"), None);
+    }
+}

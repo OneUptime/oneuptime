@@ -349,3 +349,12 @@ async fn metrics_with_telemetry_wal(
     }
     next.run(request).await
 }
+
+#[cfg(test)]
+pub(crate) fn test_logged() {
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(std::io::sink)
+        .finish();
+    let _ = tracing::subscriber::set_global_default(subscriber);
+}

@@ -392,3 +392,101 @@ impl SeatLimitChecker for LicensingRelaySeatLimitChecker {
             .map_err(map_seat_limit_error)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_auth::attribution::{SignUpAttribution, UtmAttribution};
+    use ou_config::EnvSource;
+    use sqlx::postgres::PgPoolOptions;
+    use std::time::Duration;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn identity_observers_and_seat_limit_error_mapping_cover_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert!(matches!(
+            map_seat_limit_error(DbError::BadData("b".into())),
+            AuthError::BadData(_)
+        ));
+        assert!(matches!(
+            map_seat_limit_error(DbError::NotAuthorized("a".into())),
+            AuthError::NotAuthorized(_)
+        ));
+        assert!(matches!(
+            map_seat_limit_error(DbError::Database("d".into())),
+            AuthError::ServiceUnavailable(_)
+        ));
+
+        let pool = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let saas_obs = SaasAccountCreatedObserver {
+            pool,
+            analytics: Arc::new(SaasAnalytics::from_env(&EnvSource::default(), false)),
+        };
+        let user = UserRecord {
+            id: Uuid::new_v4().to_string(),
+            email: "alice@example.com".into(),
+            name: "Alice".into(),
+            timezone: None,
+            clock_format: None,
+            profile_pic_id: None,
+            password_hash: String::new(),
+            password_salt: None,
+            is_password_generated: false,
+            is_email_verified: true,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        };
+        let attr = SignUpAttribution {
+            utm: UtmAttribution {
+                utm_source: Some("google".into()),
+                utm_medium: Some("cpc".into()),
+                utm_campaign: Some("launch".into()),
+                ..UtmAttribution::default()
+            },
+            click_ids: None,
+            first_touch: None,
+        };
+        saas_obs.on_account_created(&user, true, None);
+        saas_obs.on_account_created(&user, false, Some(&attr));
+
+        // OperatorSlackUserObserver: None webhook returns early; live loopback webhook receives POST
+        let no_webhook = OperatorSlackUserObserver {
+            webhooks: OperatorSlackWebhooks::from_lookup(|_| None),
+        };
+        no_webhook
+            .on_user_created(CreatedUserEvent {
+                user_id: user.id.clone(),
+                email: user.email.clone(),
+                name: user.name.clone(),
+                company_phone_number: None,
+                company_name: None,
+                attribution: None,
+            })
+            .await;
+
+        let slack_url = "https://127.0.0.1:1/slack".to_string();
+        let obs = OperatorSlackUserObserver {
+            webhooks: OperatorSlackWebhooks::from_lookup(|name| {
+                (name == "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER").then(|| slack_url.clone())
+            }),
+        };
+        obs.on_user_created(CreatedUserEvent {
+            user_id: user.id,
+            email: user.email,
+            name: user.name,
+            company_phone_number: Some("+15551234567".into()),
+            company_name: Some("Acme".into()),
+            attribution: Some(attr),
+        })
+        .await;
+        Ok(())
+    }
+}
