@@ -374,8 +374,111 @@ fn parse_app(value: &Value) -> Option<ProviderApp> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device_management::device::{clean, date};
+    use crate::device_management::api::{Api, Budget};
+    use crate::device_management::device::{clean, date, Provider};
+    use crate::device_management::settings::{Credentials, Settings};
+    use crate::device_management::transport::{Answer, Request, Transport, Unsent};
+    use async_trait::async_trait;
+    use parking_lot::Mutex;
     use serde_json::json;
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[derive(Debug)]
+    struct StubTransport(Mutex<VecDeque<Result<Answer, Unsent>>>);
+
+    #[async_trait]
+    impl Transport for StubTransport {
+        async fn check_allowed(&self, _request: &Request) -> Result<(), Unsent> {
+            Ok(())
+        }
+        async fn send(&self, _request: Request) -> Result<Answer, Unsent> {
+            self.0
+                .lock()
+                .pop_front()
+                .unwrap_or_else(|| Ok(Answer::new(200, "{}".to_string())))
+        }
+    }
+
+    fn ws1_api(answers: Vec<Answer>) -> Result<Api, String> {
+        let transport = Arc::new(StubTransport(Mutex::new(
+            answers.into_iter().map(Ok).collect(),
+        )));
+        Api::new(
+            Settings {
+                provider: Provider::WorkspaceOne,
+                tenant: "as123.awmdm.com".to_string(),
+                credentials: Credentials::WorkspaceOneBasic {
+                    username: "svc".to_string(),
+                    password: "secret-password".to_string(),
+                    api_key: "tenant-api-key".to_string(),
+                },
+            },
+            transport,
+            Budget {
+                max_requests: 20,
+                max_duration: Duration::from_secs(10),
+                longest_pause: Duration::from_millis(1),
+            },
+        )
+        .map_err(|e| format!("{e:?}"))
+    }
+
+    #[tokio::test]
+    async fn ws1_probe_read_fleet_and_read_apps_cover_pagination_and_errors() -> Result<(), String>
+    {
+        let mut api = ws1_api(vec![
+            Answer::new(
+                200,
+                json!({
+                    "Devices": [
+                        {"Id": {"Value": 42}, "EnrollmentStatus": "Enrolled", "Platform": "Android", "DeviceFriendlyName": "POS 1", "LastSeen": "2026-11-16T10:00:00Z", "LocationGroupId": {"Id": {"Value": 7}, "Name": "Retail"}}
+                    ],
+                    "Total": 1
+                })
+                .to_string(),
+            ),
+            Answer::new(
+                200,
+                json!({
+                    "Devices": [
+                        {"Id": {"Value": 42}, "EnrollmentStatus": "Enrolled", "Platform": "AppleOsX", "DeviceFriendlyName": "Mac 1", "TotalPhysicalMemoryInfo": {"MemorySize": 16, "MemoryUnit": "GB"}}
+                    ],
+                    "Total": 1
+                })
+                .to_string(),
+            ),
+            Answer::new(
+                200,
+                json!({
+                    "DeviceApps": [
+                        {"ApplicationIdentifier": "com.acme.pos", "ApplicationName": "Acme POS", "InstalledVersion": "2.1", "Status": "Installed", "IsManaged": true},
+                        {"ApplicationIdentifier": "com.acme.pos", "ApplicationName": "Acme POS", "InstalledVersion": "2.1", "Status": "Installed"}
+                    ],
+                    "Total": 2
+                })
+                .to_string(),
+            ),
+            Answer::new(501, r#"{"message":"not supported"}"#.to_string()),
+        ])?;
+        assert_eq!(probe_connection(&mut api).await.ok(), Some(Some(1)));
+        let fleet = read_fleet(&mut api).await.ok().unwrap_or_default();
+        assert_eq!(fleet.devices.len(), 1);
+        assert_eq!(fleet.enterprise_id, "as123.awmdm.com");
+        let apps = read_apps(&mut api, "42").await.ok().unwrap_or_default();
+        assert_eq!(apps.len(), 1);
+        assert!(apps[0].is_managed_by_service);
+        let no_apps = read_apps(&mut api, "43").await.ok().unwrap_or_default();
+        assert!(no_apps.is_empty());
+
+        let mut bad_api = ws1_api(vec![Answer::new(
+            200,
+            json!({"Message": "oops"}).to_string(),
+        )])?;
+        assert!(probe_connection(&mut bad_api).await.is_err());
+        Ok(())
+    }
 
     #[test]
     fn an_enrolled_device_is_read_with_its_group_and_when_it_was_seen() {

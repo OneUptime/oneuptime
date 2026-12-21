@@ -1510,4 +1510,53 @@ mod tests {
         assert!(is_valid_uuid("550e8400-E29B-41d4-a716-446655440000"));
         assert!(!is_valid_uuid("550e8400e29b41d4a716446655440000"));
     }
+
+    #[test]
+    fn naming_rule_filters_cover_ip_sites_and_text_edge_cases() {
+        let with_filter = |filter: Value| {
+            rule(json!({
+                "namePattern": "SW-{nn}",
+                "criteria": { "schemaVersion": 1, "filterCondition": "All", "filters": [filter] }
+            }))
+        };
+        assert!(validate_naming_rule(&with_filter(json!({
+            "field": "ipMatchTarget",
+            "operator": "MatchesPattern",
+            "value": ["bad-array"]
+        })))
+        .is_err());
+        assert!(validate_naming_rule(&with_filter(json!({
+            "field": "sites",
+            "operator": "Equals",
+            "value": "not-array"
+        })))
+        .is_err());
+        assert!(validate_naming_rule(&with_filter(json!({
+            "field": "sites",
+            "operator": "HasAnyOf",
+            "value": ["550e8400-e29b-41d4-a716-446655440000"]
+        })))
+        .is_ok());
+        assert!(validate_naming_rule(&with_filter(json!({
+            "field": "vendorPattern",
+            "operator": "MatchesPattern",
+            "value": "cisco("
+        })))
+        .is_err());
+        assert!(validate_naming_rule(&with_filter(json!({
+            "field": "vendorPattern",
+            "operator": "MatchesPattern",
+            "value": "cisco*"
+        })))
+        .is_ok());
+        assert!(validate_naming_rule(&rule(json!({
+            "namePattern": "SW-{nn}",
+            "criteria": "not-an-object"
+        })))
+        .is_err());
+        assert_eq!(column_text(None), "");
+        assert_eq!(column_text(Some(&Value::Null)), "");
+        assert_eq!(column_text(Some(&json!("  cisco  "))), "cisco");
+        assert_eq!(column_text(Some(&json!(42))), "42");
+    }
 }

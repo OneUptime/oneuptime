@@ -989,3 +989,123 @@ impl NetworkInventoryStore for InMemoryCoreStore {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn in_memory_infra_and_cloud_store_methods_and_defaults_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store = InMemoryCoreStore::new();
+        let pid = "proj-infra-1";
+        let root = InteractionProps::root();
+
+        // Series open records matching + non-matching
+        store.set_series_open_records(
+            "mon-1",
+            "Incident",
+            vec![SeriesOpenRecord {
+                id: "inc-1".into(),
+                number: 42,
+                fingerprints: vec!["fp-a".into(), "fp-b".into()],
+            }],
+        );
+        let matched = store
+            .find_series_open_records(pid, "mon-1", "Incident", &["fp-b".into()], &root)
+            .await?;
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].fingerprints, vec!["fp-b".to_string()]);
+        assert!(store
+            .find_series_open_records(pid, "mon-1", "Incident", &["fp-none".into()], &root)
+            .await?
+            .is_empty());
+
+        // Monitor probe telemetry (found + fallback default)
+        store.set_monitor_probe_telemetry(MonitorProbeTelemetry {
+            monitor_id: "mon-1".into(),
+            last_checked_at_ms: Some(12_345),
+            response_time_in_ms: Some(18.5),
+        });
+        let tel = store
+            .list_monitor_probe_telemetry(pid, &["mon-1".into(), "mon-missing".into()])
+            .await?;
+        assert_eq!(tel.len(), 2);
+        assert_eq!(tel[0].last_checked_at_ms, Some(12_345));
+        assert_eq!(tel[1].last_checked_at_ms, None);
+
+        // Suggest cloud resources (monitor fallback + explicit suggestions)
+        store.insert_monitor(MonitorRecord {
+            id: "mon-1".into(),
+            project_id: pid.into(),
+            name: "Web".into(),
+            monitor_type: "Website".into(),
+            suggested_cloud_resources: vec!["cr-1".into()],
+            ..MonitorRecord::default()
+        });
+        let fallback_sug = store
+            .suggest_cloud_resources_for_monitor(pid, "mon-1", &[], &root)
+            .await?;
+        assert_eq!(fallback_sug.len(), 1);
+        assert_eq!(fallback_sug[0].cloud_resource_id, "cr-1");
+
+        // Template blocking refs + auto import rule
+        store.set_template_blocking_alert_policies("tpl-1", vec!["Policy A".into()]);
+        store.insert_auto_import_rule(AutoImportRuleRecord {
+            id: "rule-1".into(),
+            project_id: pid.into(),
+            name: "Switch Import".into(),
+            monitor_template_id: Some("tpl-1".into()),
+            ..AutoImportRuleRecord::default()
+        });
+        let (pols, rules) = store
+            .list_template_blocking_references(pid, "tpl-1")
+            .await?;
+        assert_eq!(pols, vec!["Policy A".to_string()]);
+        assert_eq!(rules, vec!["Switch Import".to_string()]);
+        assert!(store.get_auto_import_rule(pid, "rule-1").await?.is_some());
+
+        // Cloud resource metrics context (both legacy names fallback and full added metrics)
+        store
+            .set_cloud_resource_metrics(pid, "res-1", vec!["DiskReadOps".into()])
+            .await?;
+        let ctx1 = store
+            .get_cloud_resource_metrics_context_as_caller(pid, "res-1", &root)
+            .await?
+            .ok_or("ctx1")?;
+        assert_eq!(ctx1.added_metrics.len(), 1);
+        assert_eq!(ctx1.added_metrics[0].name, "DiskReadOps");
+
+        // Default trait helpers on CloudStore
+        assert!(store
+            .get_cloud_resource_collection_target(pid, "res-1")
+            .await?
+            .is_none());
+        let _ = store
+            .get_cloud_resource_unreported_target(pid, "res-1")
+            .await?;
+        assert!(store
+            .find_cloud_added_metric_readers_as_caller(pid, "res-1", "k", &root, None, false)
+            .await
+            .is_err());
+        assert!(store.pg_pool().is_none());
+
+        // Resource AI agent upsert + get
+        store
+            .upsert_resource_ai_agent(ResourceAiAgentRecord {
+                project_id: pid.into(),
+                resource_type: "host".into(),
+                resource_id: "h-1".into(),
+                connected: true,
+                agent_key_hash: Some("hash-1".into()),
+                agent_key_hint: Some("ou_...".into()),
+                reset_count: 1,
+            })
+            .await?;
+        assert!(store
+            .get_resource_ai_agent(pid, "host", "h-1")
+            .await?
+            .is_some());
+        Ok(())
+    }
+}

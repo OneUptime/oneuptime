@@ -1603,6 +1603,665 @@ pub async fn undo(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use crate::cloud_savings::target::Target;
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+    use axum::extract::State;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::any;
+    use axum::Router;
+    use base64::Engine as _;
+    use parking_lot::Mutex;
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
+
+    type AnyResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    type MockResponse = (StatusCode, Vec<(&'static str, &'static str)>, String);
+
+    #[derive(Default)]
+    struct GcpMock {
+        responses: Mutex<VecDeque<MockResponse>>,
+    }
+
+    impl GcpMock {
+        fn push(&self, status: StatusCode, hdrs: Vec<(&'static str, &'static str)>, body: &str) {
+            self.responses
+                .lock()
+                .push_back((status, hdrs, body.to_string()));
+        }
+    }
+
+    async fn start_gcp_mock(
+        mock: Arc<GcpMock>,
+    ) -> AnyResult<(String, tokio::task::JoinHandle<()>)> {
+        let app = Router::new()
+            .fallback(any(|State(m): State<Arc<GcpMock>>| async move {
+                let (status, hdrs, body) = m.responses.lock().pop_front().unwrap_or((
+                    StatusCode::OK,
+                    Vec::new(),
+                    "{}".to_string(),
+                ));
+                let mut hmap = HeaderMap::new();
+                for (k, v) in hdrs {
+                    if let (Ok(hn), Ok(hv)) = (
+                        axum::http::header::HeaderName::from_bytes(k.as_bytes()),
+                        axum::http::HeaderValue::from_str(v),
+                    ) {
+                        hmap.insert(hn, hv);
+                    }
+                }
+                (status, hmap, body).into_response()
+            }))
+            .with_state(mock);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok((format!("http://{addr}"), handle))
+    }
+
+    fn make_sa_json() -> AnyResult<String> {
+        let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+        let der: Pkcs8V1Der<'static> = key.as_der()?;
+        let body = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            body.as_bytes()
+                .chunks(64)
+                .map(|c| String::from_utf8_lossy(c).to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        Ok(json!({
+            "type": "service_account",
+            "project_id": "gcp-proj-1",
+            "client_email": "sa@gcp-proj-1.iam.gserviceaccount.com",
+            "private_key": pem,
+            "token_uri": "https://oauth2.googleapis.com/token"
+        })
+        .to_string())
+    }
+
+    fn gcp_settings(sa_json: String) -> ConnectionSettings {
+        ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "gcp".to_string(),
+            config: serde_json::Map::from_iter([("projectIds".to_string(), json!("gcp-proj-1"))]),
+            secrets: serde_json::Map::from_iter([(
+                "serviceAccountJson".to_string(),
+                json!(sa_json),
+            )]),
+        }
+    }
+
+    fn gcp_target(target_type: &str, id: &str, location: &str, scope: &str) -> Target {
+        Target {
+            provider: "gcp".to_string(),
+            target_type: target_type.to_string(),
+            id: id.to_string(),
+            location: location.to_string(),
+            account: "gcp-proj-1".to_string(),
+            resource_group: None,
+            arm_id: None,
+            gcp_scope: Some(scope.to_string()),
+        }
+    }
+
+    #[tokio::test]
+    async fn gcp_key_auth_http_projects_and_savings_actions_cover_full_lifecycle() -> AnyResult {
+        // 1. read_key validation errors & service_account_email
+        let empty_settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "gcp".to_string(),
+            config: serde_json::Map::new(),
+            secrets: serde_json::Map::new(),
+        };
+        assert!(read_key(&empty_settings).is_err());
+        let mut bad_json = empty_settings.clone();
+        bad_json
+            .secrets
+            .insert("serviceAccountKey".to_string(), json!("{not-json"));
+        assert!(read_key(&bad_json).is_err());
+        let mut bad_uri = empty_settings.clone();
+        bad_uri.secrets.insert(
+            "serviceAccountJson".to_string(),
+            json!(
+                r#"{"client_email":"a@b","private_key":"k","token_uri":"https://evil.example/tok"}"#
+            ),
+        );
+        assert!(read_key(&bad_uri).is_err());
+
+        let sa_json = make_sa_json()?;
+        let settings = gcp_settings(sa_json);
+        assert_eq!(
+            service_account_email(&settings).map_err(|e| e.message)?,
+            "sa@gcp-proj-1.iam.gserviceaccount.com"
+        );
+
+        let mock = Arc::new(GcpMock::default());
+        let (base, srv) = start_gcp_mock(mock.clone()).await?;
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "AKIA".to_string(),
+                secret_access_key: "sec".to_string(),
+                session_token: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+
+        // 2. sign_in_with_scope + classify_gcp_error + send_gcp_http (streaming + 429 retry + disabled API hint) + search_gcp_projects (2 pages)
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"access_token":"gcp-tok-1","expires_in":3600}"#,
+        );
+        let key = read_key(&settings).map_err(|e| e.message)?;
+        let tok = sign_in_with_scope(&clouds, &settings, &key, COMPUTE_SCOPE)
+            .await
+            .map_err(|e| e.message)?;
+        assert_eq!(tok, "gcp-tok-1");
+        // Cached
+        assert_eq!(
+            sign_in_with_scope(&clouds, &settings, &key, COMPUTE_SCOPE)
+                .await
+                .map_err(|e| e.message)?,
+            "gcp-tok-1"
+        );
+
+        mock.push(
+            StatusCode::TOO_MANY_REQUESTS,
+            vec![("retry-after", "0")],
+            r#"{"error":{"message":"quota exceeded"}}"#,
+        );
+        mock.push(StatusCode::OK, vec![], "abcdef123456");
+        let capped = send_gcp_http(
+            &clouds,
+            &tok,
+            Method::GET,
+            &format!("{base}/gcp/obj"),
+            &[("x-test", "1")],
+            None,
+            "read obj",
+            "storage.googleapis.com",
+            Some(6),
+            true,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert_eq!(capped, b"abcdef");
+
+        mock.push(
+            StatusCode::FORBIDDEN,
+            vec![],
+            r#"{"error":{"message":"Compute Engine API has not been used in project gcp-proj-1 or it is disabled."}}"#,
+        );
+        let disabled_err = send_gcp_json(
+            &clouds,
+            &tok,
+            Method::GET,
+            &format!("{base}/gcp/disabled"),
+            None,
+            "check api",
+            "compute.googleapis.com",
+            true,
+        )
+        .await;
+        assert!(matches!(
+            disabled_err,
+            Err(CloudError {
+                kind: FailureKind::Settings,
+                ref message,
+                ..
+            }) if message.contains("gcloud services enable compute.googleapis.com")
+        ));
+
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"projects":[{"projectId":"p1","displayName":"One"}],"nextPageToken":"pg2"}"#,
+        );
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"projects":[{"projectId":"p2","displayName":"Two"}]}"#,
+        );
+        let projs = search_gcp_projects(&clouds, &tok)
+            .await
+            .map_err(|e| e.message)?;
+        assert_eq!(projs.len(), 2);
+
+        // 3. apply + undo across StopInstance, ResizeInstance, DeleteVolume (zonal + regional), ReleaseAddress (regional + global), DeleteImage
+        let empty = serde_json::Map::new();
+        let t_inst = gcp_target(TYPE_INSTANCE, "web-1", "us-central1-a", "zone");
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"status":"RUNNING","machineType":"zones/us-central1-a/machineTypes/e2-standard-4"}"#,
+        );
+        mock.push(StatusCode::OK, vec![], r#"{"status":"RUNNING"}"#);
+        let run_stop = Run {
+            action_id: "gcp-act-1",
+            kind: STOP_INSTANCE,
+            target: &t_inst,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        let stopped = apply(&clouds, &settings, &run_stop)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(stopped.done && stopped.changed);
+
+        // Undo StopInstance -> instances.start
+        mock.push(StatusCode::OK, vec![], r#"{"status":"TERMINATED"}"#);
+        mock.push(StatusCode::OK, vec![], r#"{"status":"RUNNING"}"#);
+        let started = undo(&clouds, &settings, &run_stop)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(started.done && started.changed);
+
+        // ResizeInstance on a TERMINATED instance -> setMachineType directly -> done!
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"status":"TERMINATED","machineType":"zones/us-central1-a/machineTypes/e2-standard-4"}"#,
+        );
+        mock.push(StatusCode::OK, vec![], r#"{"status":"DONE"}"#);
+        let run_resize = Run {
+            action_id: "gcp-act-2",
+            kind: RESIZE_INSTANCE,
+            target: &t_inst,
+            to: Some("e2-medium"),
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        let resized = apply(&clouds, &settings, &run_resize)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(resized.done && resized.changed);
+
+        // DeleteVolume (unattached zonal disk without snapshot)
+        let t_disk = gcp_target(TYPE_VOLUME, "data-old", "us-central1-a", "zone");
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"name":"data-old","sizeGb":"100","type":"zones/us-central1-a/diskTypes/pd-standard","status":"READY"}"#,
+        );
+        mock.push(StatusCode::OK, vec![], r#"{"status":"DONE"}"#);
+        let run_disk = Run {
+            action_id: "gcp-act-3",
+            kind: DELETE_VOLUME,
+            target: &t_disk,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        assert!(apply(&clouds, &settings, &run_disk).await.is_ok());
+
+        // ReleaseAddress (global address) + DeleteImage + CANNOT_BE_UNDONE
+        let t_gaddr = gcp_target(TYPE_ADDRESS, "global-ip-1", "global", "global");
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"name":"global-ip-1","status":"RESERVED","address":"34.10.20.30"}"#,
+        );
+        mock.push(StatusCode::OK, vec![], r#"{"status":"DONE"}"#);
+        let run_gaddr = Run {
+            action_id: "gcp-act-4",
+            kind: RELEASE_ADDRESS,
+            target: &t_gaddr,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        assert!(apply(&clouds, &settings, &run_gaddr).await.is_ok());
+        assert!(undo(&clouds, &settings, &run_gaddr).await.is_err());
+
+        let t_img = gcp_target(TYPE_IMAGE, "old-image-1", "global", "global");
+        mock.push(StatusCode::OK, vec![], r#"{"name":"old-image-1"}"#);
+        mock.push(StatusCode::OK, vec![], r#"{"status":"DONE"}"#);
+        let run_img = Run {
+            action_id: "gcp-act-5",
+            kind: DELETE_IMAGE,
+            target: &t_img,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        assert!(apply(&clouds, &settings, &run_img).await.is_ok());
+        assert!(undo(&clouds, &settings, &run_img).await.is_err());
+
+        // Unsupported kind -> not_made
+        let run_bad = Run {
+            action_id: "gcp-act-6",
+            kind: "UnsupportedGcp",
+            target: &t_inst,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        assert!(apply(&clouds, &settings, &run_bad).await.is_err());
+        assert!(undo(&clouds, &settings, &run_bad).await.is_err());
+
+        // 7. request_json (GET + 429 retry + POST + 403 error)
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"access_token":"tok-platform","expires_in":3600}"#,
+        );
+        mock.push(
+            StatusCode::TOO_MANY_REQUESTS,
+            vec![],
+            r#"{"error":{"message":"slow"}}"#,
+        );
+        mock.push(StatusCode::OK, vec![], r#"{"ok":true}"#);
+        let rj = request_json(
+            &clouds,
+            &settings,
+            Method::GET,
+            &format!("{base}/gcp/test-json"),
+            None,
+            "test json",
+            "GCP",
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert_eq!(rj["ok"], true);
+        mock.push(
+            StatusCode::FORBIDDEN,
+            vec![],
+            r#"{"error":{"message":"forbidden"}}"#,
+        );
+        assert!(request_json(
+            &clouds,
+            &settings,
+            Method::POST,
+            &format!("{base}/gcp/test-json"),
+            Some(&json!({"a":1})),
+            "test post",
+            "GCP",
+        )
+        .await
+        .is_err());
+
+        // 8. open() validation refusals: wrong project, wrong provider
+        let other_proj_t = Target {
+            account: "other-proj".to_string(),
+            ..t_inst.clone()
+        };
+        let run_other_proj = Run {
+            action_id: "gcp-err-1",
+            kind: STOP_INSTANCE,
+            target: &other_proj_t,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        assert!(apply(&clouds, &settings, &run_other_proj).await.is_err());
+
+        // 9. StopInstance / StartInstance edge states (already stopped, non-running, STOPPING wait, 404 gone)
+        mock.push(StatusCode::OK, vec![], r#"{"status":"TERMINATED","machineType":"zones/us-central1-a/machineTypes/e2-standard-4"}"#);
+        let run_stop = Run {
+            action_id: "gcp-stop-2",
+            kind: STOP_INSTANCE,
+            target: &t_inst,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        let already_stopped = apply(&clouds, &settings, &run_stop)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(already_stopped.done && !already_stopped.changed);
+        mock.push(
+            StatusCode::NOT_FOUND,
+            vec![],
+            r#"{"error":{"message":"not found"}}"#,
+        );
+        assert!(apply(&clouds, &settings, &run_stop).await.is_err());
+        mock.push(StatusCode::OK, vec![], r#"{"status":"REPAIRING"}"#);
+        assert!(apply(&clouds, &settings, &run_stop).await.is_err());
+
+        // StartInstance (via undo of StopInstance): RUNNING -> done(false), STOPPING -> waiting, REPAIRING -> err
+        mock.push(StatusCode::OK, vec![], r#"{"status":"RUNNING"}"#);
+        let already_up = undo(&clouds, &settings, &run_stop)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(already_up.done && !already_up.changed);
+        mock.push(StatusCode::OK, vec![], r#"{"status":"STOPPING"}"#);
+        let wait_stop = undo(&clouds, &settings, &run_stop)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(!wait_stop.done);
+        mock.push(StatusCode::OK, vec![], r#"{"status":"REPAIRING"}"#);
+        assert!(undo(&clouds, &settings, &run_stop).await.is_err());
+
+        // 10. Multi-step ResizeInstance: running -> stop (waiting) -> wait-stopped (still stopping) -> modify -> start-again (waiting) -> start (done) + 400 rollback!
+        mock.push(StatusCode::OK, vec![], r#"{"status":"RUNNING","machineType":"zones/us-central1-a/machineTypes/e2-standard-4"}"#);
+        mock.push(StatusCode::OK, vec![], r#"{"name":"op-stop"}"#);
+        let run_res = Run {
+            action_id: "gcp-res-1",
+            kind: RESIZE_INSTANCE,
+            target: &t_inst,
+            to: Some("e2-medium"),
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        let rs1 = apply(&clouds, &settings, &run_res)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(!rs1.done);
+        // wait-stopped: still STOPPING -> waiting
+        mock.push(StatusCode::OK, vec![], r#"{"status":"STOPPING"}"#);
+        let rs2 = apply(
+            &clouds,
+            &settings,
+            &Run {
+                progress: &rs1.progress,
+                ..run_res
+            },
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(!rs2.done);
+        // wait-stopped: TERMINATED -> modify -> start-again (old type -> waiting)
+        mock.push(StatusCode::OK, vec![], r#"{"status":"TERMINATED"}"#);
+        mock.push(StatusCode::OK, vec![], r#"{"name":"op-set"}"#);
+        mock.push(StatusCode::OK, vec![], r#"{"status":"TERMINATED","machineType":"zones/us-central1-a/machineTypes/e2-standard-4"}"#);
+        let rs3 = apply(
+            &clouds,
+            &settings,
+            &Run {
+                progress: &rs2.progress,
+                ..run_res
+            },
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(!rs3.done);
+        // start-again: new type -> start -> done!
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"status":"TERMINATED","machineType":"zones/us-central1-a/machineTypes/e2-medium"}"#,
+        );
+        mock.push(StatusCode::OK, vec![], r#"{"name":"op-start"}"#);
+        let rs4 = apply(
+            &clouds,
+            &settings,
+            &Run {
+                progress: &rs3.progress,
+                ..run_res
+            },
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(rs4.done && rs4.changed);
+
+        // ResizeInstance 400 error on modify rolls back by restarting the stopped VM
+        mock.push(StatusCode::OK, vec![], r#"{"status":"TERMINATED"}"#);
+        mock.push(
+            StatusCode::BAD_REQUEST,
+            vec![],
+            r#"{"error":{"message":"invalid machine type"}}"#,
+        );
+        mock.push(StatusCode::OK, vec![], r#"{"name":"op-rollback-start"}"#);
+        assert!(apply(
+            &clouds,
+            &settings,
+            &Run {
+                progress: &rs2.progress,
+                ..run_res
+            }
+        )
+        .await
+        .is_err());
+
+        // 11. DeleteVolume with final_snapshot=true: attached err, snapshot -> wait-snapshot 404 -> READY -> delete -> undo restore_disk (+ already exists + idempotency + no-snapshot refusal)
+        let t_disk = gcp_target(TYPE_VOLUME, "old-disk", "us-central1-a", "zone");
+        let run_disk_snap = Run {
+            action_id: "gcp-disk-1",
+            kind: DELETE_VOLUME,
+            target: &t_disk,
+            to: None,
+            final_snapshot: true,
+            progress: &empty,
+            applied: &empty,
+        };
+        // Attached disk -> error
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"status":"READY","users":["projects/p/zones/z/instances/i"]}"#,
+        );
+        assert!(apply(&clouds, &settings, &run_disk_snap).await.is_err());
+        // Already 404 -> done(false)
+        mock.push(StatusCode::NOT_FOUND, vec![], r#"{}"#);
+        let d_gone = apply(&clouds, &settings, &run_disk_snap)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(d_gone.done && !d_gone.changed);
+        // Full snapshot -> wait (404/CREATING) -> READY -> DELETE -> restore_disk
+        mock.push(StatusCode::OK, vec![], r#"{"status":"READY","sizeGb":"50","type":"zones/us-central1-a/diskTypes/pd-ssd","labels":{"env":"prod"}}"#);
+        mock.push(StatusCode::OK, vec![], r#"{"name":"op-snap"}"#);
+        let ds1 = apply(&clouds, &settings, &run_disk_snap)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(!ds1.done);
+        mock.push(StatusCode::NOT_FOUND, vec![], r#"{}"#);
+        let ds2 = apply(
+            &clouds,
+            &settings,
+            &Run {
+                progress: &ds1.progress,
+                ..run_disk_snap
+            },
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(!ds2.done);
+        mock.push(StatusCode::OK, vec![], r#"{"status":"READY"}"#);
+        mock.push(StatusCode::OK, vec![], r#"{"name":"op-del"}"#);
+        let ds3 = apply(
+            &clouds,
+            &settings,
+            &Run {
+                progress: &ds2.progress,
+                ..run_disk_snap
+            },
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(ds3.done && ds3.changed);
+
+        // Undo restore_disk: success, alreadyExists (409), already restoredId, and no-snapshot refusal
+        mock.push(StatusCode::OK, vec![], r#"{"name":"op-restore"}"#);
+        let restored = undo(
+            &clouds,
+            &settings,
+            &Run {
+                applied: &ds3.progress,
+                ..run_disk_snap
+            },
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(restored.done && restored.changed);
+        let idemp = undo(
+            &clouds,
+            &settings,
+            &Run {
+                progress: &restored.progress,
+                applied: &ds3.progress,
+                ..run_disk_snap
+            },
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(idemp.done && !idemp.changed);
+        mock.push(
+            StatusCode::CONFLICT,
+            vec![],
+            r#"{"error":{"message":"already exists","errors":[{"reason":"alreadyExists"}]}}"#,
+        );
+        let already_exists = undo(
+            &clouds,
+            &settings,
+            &Run {
+                applied: &ds3.progress,
+                ..run_disk_snap
+            },
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(already_exists.done && !already_exists.changed);
+        assert!(undo(&clouds, &settings, &run_disk_snap).await.is_err());
+
+        // 12. ReleaseAddress IN_USE + 404 + DeleteImage 404
+        let t_addr = gcp_target(TYPE_ADDRESS, "static-ip", "us-central1", "region");
+        let run_addr = Run {
+            action_id: "gcp-addr-2",
+            kind: RELEASE_ADDRESS,
+            target: &t_addr,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        mock.push(StatusCode::OK, vec![], r#"{"status":"IN_USE","address":"34.1.2.3","users":["projects/p/zones/z/instances/vm1"]}"#);
+        assert!(apply(&clouds, &settings, &run_addr).await.is_err());
+        mock.push(StatusCode::NOT_FOUND, vec![], r#"{}"#);
+        let addr_gone = apply(&clouds, &settings, &run_addr)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(addr_gone.done && !addr_gone.changed);
+        mock.push(StatusCode::NOT_FOUND, vec![], r#"{}"#);
+        let img_gone = apply(&clouds, &settings, &run_img)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(img_gone.done && !img_gone.changed);
+
+        srv.abort();
+        Ok(())
+    }
 
     #[test]
     fn a_refusal_names_the_permission_google_names() {

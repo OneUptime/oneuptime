@@ -364,3 +364,90 @@ impl ModelHooks for VMwareHealthRuleOverrideHooks {
         Ok(OnUpdate::new(update_by))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rules_refusal_and_clean_rules_validate_every_scope_and_threshold() {
+        assert_eq!(rules_refusal("VCenter", None), None);
+        assert_eq!(rules_refusal("VCenter", Some(&Value::Null)), None);
+        assert_eq!(
+            rules_refusal("VCenter", Some(&json!([]))),
+            Some(RULES_SHAPE_ERROR.to_string())
+        );
+        assert_eq!(
+            rules_refusal("VCenter", Some(&json!({ "unknownRule": 10 }))),
+            Some("\"unknownRule\" is not a VMware health rule.".to_string())
+        );
+        // Datastore rules are only allowed on VCenter, not Cluster/Host/VirtualMachine
+        assert_eq!(
+            rules_refusal("Cluster", Some(&json!({ "datastoreWarningPercent": 80 }))),
+            Some(RULE_SCOPE_ERROR.to_string())
+        );
+        assert_eq!(
+            rules_refusal(
+                "VirtualMachine",
+                Some(&json!({ "hostCpuWarningPercent": 80 }))
+            ),
+            Some(RULE_SCOPE_ERROR.to_string())
+        );
+        // Period rule refuses null, negative, >30, fractional
+        assert_eq!(
+            rules_refusal("VCenter", Some(&json!({ "hostEvaluationMinutes": null }))),
+            Some(WAIT_ERROR.to_string())
+        );
+        assert_eq!(
+            rules_refusal("VCenter", Some(&json!({ "hostEvaluationMinutes": 31 }))),
+            Some(WAIT_ERROR.to_string())
+        );
+        assert_eq!(
+            rules_refusal("VCenter", Some(&json!({ "hostEvaluationMinutes": 2.5 }))),
+            Some(WAIT_ERROR.to_string())
+        );
+        // Percent & Amount rules accept null (Off) and whole numbers in bounds, refuse out-of-bounds
+        assert_eq!(
+            rules_refusal("VCenter", Some(&json!({ "hostCpuWarningPercent": 101 }))),
+            Some(THRESHOLD_ERROR.to_string())
+        );
+        assert_eq!(
+            rules_refusal(
+                "VirtualMachine",
+                Some(&json!({ "vmSwapOutCriticalKibPerSecond": -1 }))
+            ),
+            Some(THRESHOLD_ERROR.to_string())
+        );
+        let valid = json!({
+            "hostCpuWarningPercent": 85,
+            "datastoreWarningPercent": null,
+            "hostEvaluationMinutes": 10,
+            "vmSwapOutCriticalKibPerSecond": 512,
+            "resourcePoolEvaluationMinutes": 5
+        });
+        assert_eq!(rules_refusal("VCenter", Some(&valid)), None);
+
+        // clean_rules strips invalid/out-of-scope rules and preserves nulls for non-Period thresholds
+        assert_eq!(clean_rules("VCenter", None), json!({}));
+        let dirty = json!({
+            "hostCpuWarningPercent": 90,
+            "datastoreWarningPercent": null,
+            "hostEvaluationMinutes": null,
+            "vmBalloonedWarningMebibytes": 256,
+            "vmCpuReadyWarningPercent": 200
+        });
+        let cleaned_vc = clean_rules("VCenter", Some(&dirty));
+        assert_eq!(
+            cleaned_vc,
+            json!({
+                "hostCpuWarningPercent": 90,
+                "datastoreWarningPercent": null,
+                "vmBalloonedWarningMebibytes": 256
+            })
+        );
+        let cleaned_vm = clean_rules("VirtualMachine", Some(&dirty));
+        assert_eq!(cleaned_vm, json!({ "vmBalloonedWarningMebibytes": 256 }));
+        assert_eq!(clean_rules("UnknownScope", Some(&dirty)), json!({}));
+    }
+}

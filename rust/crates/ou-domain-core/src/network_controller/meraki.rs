@@ -990,7 +990,12 @@ pub fn read_meraki_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::Path;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::get;
+    use axum::Router;
     use serde_json::json;
+    use tokio::net::TcpListener;
 
     #[test]
     fn text_and_macs_are_read_as_node_reads_them() {
@@ -1110,5 +1115,184 @@ mod tests {
         assert_eq!(query(&[]), "");
         assert_eq!(with_commas(50_000), "50,000");
         assert_eq!(with_commas(999), "999");
+    }
+
+    #[tokio::test]
+    async fn meraki_client_handles_pagination_redirects_retries_errors_and_budget(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route(
+                "/api/v1/organizations/1/devices",
+                get(|| async {
+                    let mut h = HeaderMap::new();
+                    if let Ok(v) = "<devices_p2>; rel=next".parse() {
+                        h.insert("link", v);
+                    }
+                    (
+                        StatusCode::OK,
+                        h,
+                        json!([{"serial": "Q1", "name": "SW-1"}]).to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/api/v1/organizations/1/devices_p2",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        json!([{"serial": "Q2", "name": "SW-2"}]).to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/api/v1/redirect",
+                get(|| async {
+                    let mut h = HeaderMap::new();
+                    if let Ok(v) = "/api/v1/organizations/1/devices_p2".parse() {
+                        h.insert("location", v);
+                    }
+                    (StatusCode::TEMPORARY_REDIRECT, h, String::new())
+                }),
+            )
+            .route(
+                "/api/v1/redirect-off-host",
+                get(|| async {
+                    let mut h = HeaderMap::new();
+                    if let Ok(v) = "https://evil.example/api/v1/steal".parse() {
+                        h.insert("location", v);
+                    }
+                    (StatusCode::TEMPORARY_REDIRECT, h, String::new())
+                }),
+            )
+            .route(
+                "/api/v1/bad-link",
+                get(|| async {
+                    let mut h = HeaderMap::new();
+                    if let Ok(v) = "<https://evil.example/api/v1/next>; rel=next".parse() {
+                        h.insert("link", v);
+                    }
+                    (StatusCode::OK, h, "[]".to_string())
+                }),
+            )
+            .route(
+                "/api/v1/not-array",
+                get(|| async { (StatusCode::OK, json!({"ok": true}).to_string()) }),
+            )
+            .route(
+                "/api/v1/rate-limit-long",
+                get(|| async {
+                    let mut h = HeaderMap::new();
+                    if let Ok(v) = "999".parse() {
+                        h.insert("retry-after", v);
+                    }
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        h,
+                        json!({"errors": ["rate limit hit"]}).to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/api/v1/status/{code}",
+                get(|Path(code): Path<u16>| async move {
+                    let st = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST);
+                    (
+                        st,
+                        json!({"errors": ["denied with key secret-api-key"]}).to_string(),
+                    )
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let endpoint = MerakiEndpoint::fixed(&format!("http://{addr}"));
+        assert!(endpoint.is_allowed(&format!("http://{addr}/api/v1/organizations/1/devices")));
+        assert!(!endpoint.is_allowed("https://evil.example/api/v1/x"));
+        let prod_ep = MerakiEndpoint::of_region("global");
+        assert!(prod_ep.is_allowed("https://api.meraki.com/api/v1/organizations"));
+        assert!(prod_ep.is_allowed("https://n123.meraki.com/api/v1/organizations"));
+        assert!(!prod_ep.is_allowed("http://api.meraki.com/api/v1/organizations"));
+
+        let mut client = MerakiClient::new(
+            endpoint.clone(),
+            "secret-api-key",
+            MerakiBudget {
+                max_requests: 20,
+                max_duration: StdDuration::from_secs(10),
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+
+        // Multi-page get_all + truncation
+        let list = client
+            .get_all("/organizations/1/devices", "devices", 5)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(list.items.len(), 2);
+        assert!(!list.is_truncated);
+        let trunc = client
+            .get_all("/organizations/1/devices", "devices", 1)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(trunc.items.len(), 1);
+        assert!(trunc.is_truncated);
+
+        // Safe same-origin redirect works; off-host redirect & off-host Link next refused
+        let redir = client
+            .get("/redirect", "redir")
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(redir.status, 200);
+        assert!(client.get("/redirect-off-host", "off").await.is_err());
+        assert!(client.get("/bad-link", "bad-link").await.is_err());
+        assert!(client.get_all("/not-array", "not-arr", 2).await.is_err());
+
+        // 429 with long Retry-After immediately fails RateLimited + sets was_rate_limited
+        let rl = client.get("/rate-limit-long", "rl").await;
+        assert!(
+            matches!(rl, Err(ListError::Provider(ref f)) if f.kind == FailureKind::RateLimited)
+        );
+        assert!(client.was_rate_limited());
+
+        // 403 redacts api_key
+        let err403 = client.get("/status/403", "perm").await;
+        assert!(
+            matches!(err403, Err(ListError::Provider(ref f)) if f.kind == FailureKind::Permission && !f.message.contains("secret-api-key"))
+        );
+        assert!(client.request_count() >= 6);
+
+        // Budget exhausted
+        let mut tiny = MerakiClient::new(
+            endpoint,
+            "secret-api-key",
+            MerakiBudget {
+                max_requests: 0,
+                max_duration: StdDuration::from_secs(10),
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(matches!(
+            tiny.get("/organizations/1/devices", "b").await,
+            Err(ListError::BudgetSpent)
+        ));
+
+        // read_meraki_settings helper
+        let mut env = EnvSource::new();
+        env.set("ENCRYPTION_SECRET", "enc-key");
+        let meraki_key = "0123456789abcdef0123456789abcdef01234567";
+        let enc = ou_crypto::encrypt(&format!(r#"{{"apiKey":"{meraki_key}"}}"#), "enc-key");
+        let parsed = read_meraki_settings(
+            Some(&json!({"region": "eu", "organizationId": "99", "organizationName": "Acme"})),
+            Some(&enc),
+            &env,
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(parsed.api_key, meraki_key);
+        assert_eq!(parsed.organization_id, "99");
+        Ok(())
     }
 }

@@ -1598,3 +1598,160 @@ fn format_thousands(count: usize) -> String {
     }
     grouped
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use axum::extract::Path;
+    use axum::http::StatusCode;
+    use axum::routing::post as axum_post;
+    use axum::Router;
+    use serde_json::json;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn azure_read_helpers_paging_expiry_warning_and_error_paths_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(format_thousands(1234567), "1,234,567");
+        assert_eq!(format_thousands(99), "99");
+        assert!(is_budget_spent(&budget_spent()));
+        assert!(!is_budget_spent(&CloudError::settings("other")));
+
+        let now = DateTime::parse_from_rfc3339("2026-12-18T10:00:00Z")?.with_timezone(&Utc);
+        let expiring = ConnectionSettings {
+            project_id: Uuid::nil(),
+            connection_id: Uuid::nil(),
+            provider: "azure".to_string(),
+            config: Map::from_iter([
+                ("tenantId".into(), json!("contoso.onmicrosoft.com")),
+                (
+                    "clientId".into(),
+                    json!("22222222-3333-4444-5555-666666666666"),
+                ),
+                (
+                    AZURE_SECRET_EXPIRES_AT_KEY.into(),
+                    json!("2026-12-25T10:00:00Z"),
+                ),
+            ]),
+            secrets: Map::from_iter([("clientSecret".into(), json!("az-secret-xyz"))]),
+        };
+        assert!(secret_expiry_warning(&expiring, now).is_some());
+        let far_future = ConnectionSettings {
+            config: Map::from_iter([(
+                AZURE_SECRET_EXPIRES_AT_KEY.into(),
+                json!("2029-12-25T10:00:00Z"),
+            )]),
+            ..expiring.clone()
+        };
+        assert!(secret_expiry_warning(&far_future, now).is_none());
+
+        // Local Axum stub for Azure token + subscriptions + resources (including off-host nextLink guard + 403 error)
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let base = format!("http://{addr}");
+        let p2_url = format!("{base}/subscriptions_p2");
+        let app = Router::new()
+            .route(
+                "/{*rest}",
+                axum_post(|| async {
+                    (StatusCode::OK, json!({"access_token": "az-tok", "expires_in": 3600}).to_string())
+                })
+                .get(move |Path(rest): Path<String>| {
+                    let p2 = p2_url.clone();
+                    async move {
+                        if rest == "subscriptions" {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "value": [
+                                        { "subscriptionId": "sub-1", "state": "Enabled" },
+                                        { "subscriptionId": "sub-off", "state": "Disabled" }
+                                    ],
+                                    "nextLink": p2
+                                })
+                                .to_string(),
+                            );
+                        }
+                        if rest == "subscriptions_p2" {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "value": [{ "subscriptionId": "sub-2", "state": "Enabled" }],
+                                    "nextLink": "https://evil.example/steal"
+                                })
+                                .to_string(),
+                            );
+                        }
+                        if rest.contains("subscriptions/sub-1/resources") {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "value": [{
+                                        "id": "/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1",
+                                        "name": "vm1",
+                                        "type": "Microsoft.Compute/virtualMachines",
+                                        "location": "eastus"
+                                    }]
+                                })
+                                .to_string(),
+                            );
+                        }
+                        if rest.contains("subscriptions/sub-2/resources") {
+                            return (
+                                StatusCode::FORBIDDEN,
+                                json!({"error": {"message": "denied for az-secret-xyz"}}).to_string(),
+                            );
+                        }
+                        (StatusCode::OK, json!({"value": []}).to_string())
+                    }
+                }),
+            );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "k".to_string(),
+                secret_access_key: "s".to_string(),
+                session_token: None,
+            },
+        )?;
+        let budget = ReadBudget::new(20, std::time::Duration::from_secs(10));
+
+        let subs = subscriptions(&clouds, &expiring, &base, "az-tok", &budget)
+            .await
+            .map_err(|e| e.message)?;
+        assert_eq!(subs, vec!["sub-1".to_string(), "sub-2".to_string()]);
+
+        let res = list_resources(&clouds, &base, "az-tok", "az-secret-xyz", "sub-1", &budget)
+            .await
+            .map_err(|e| e.message)?;
+        assert_eq!(res.len(), 1);
+
+        let err = list_resources(&clouds, &base, "az-tok", "az-secret-xyz", "sub-2", &budget).await;
+        assert!(err.is_err());
+        assert!(!err
+            .err()
+            .map(|e| e.message)
+            .unwrap_or_default()
+            .contains("az-secret-xyz"));
+
+        // Budget spent path in get()
+        let empty_budget = ReadBudget::new(0, std::time::Duration::from_secs(10));
+        let spent_err = get(
+            &clouds,
+            "az-tok",
+            "az-secret-xyz",
+            &format!("{base}/subscriptions"),
+            "sub",
+            &empty_budget,
+        )
+        .await;
+        assert!(spent_err.err().is_some_and(|e| is_budget_spent(&e)));
+        Ok(())
+    }
+}

@@ -963,4 +963,289 @@ mod tests {
         // Kept and read back.
         assert_eq!(read_readings(Some(&readings_json(&kept))), kept);
     }
+
+    #[test]
+    fn evaluate_covers_every_rule_kind_and_reading_parser_edge() {
+        assert!(readings_stale_ms() > 0);
+        assert_eq!(Severity::Critical.as_str(), "critical");
+        assert_eq!(Severity::Warning.as_str(), "warning");
+        assert_eq!(Severity::parse("critical"), Some(Severity::Critical));
+        assert_eq!(Severity::parse("warning"), Some(Severity::Warning));
+        assert_eq!(Severity::parse("ok"), None);
+
+        // read_readings with numeric, string, bool, metric, and malformed entries
+        let parsed = read_readings(Some(&json!({
+            "Num": { "value": 42.5, "time": T, "metric": "  aws/ec2/cpu  " },
+            "Str": { "value": "12.5", "time": T },
+            "FlagTrue": { "value": true, "time": T },
+            "FlagFalse": { "value": false, "time": T },
+            "EmptyStr": { "value": "  ", "time": T },
+            "BadTime": { "value": 1, "time": "not-a-time" },
+            "NotObj": 123
+        })));
+        assert_eq!(parsed.get("num").map(|r| r.value), Some(42.5));
+        assert_eq!(
+            parsed.get("num").and_then(|r| r.metric.as_deref()),
+            Some("aws/ec2/cpu")
+        );
+        assert_eq!(parsed.get("str").map(|r| r.value), Some(12.5));
+        assert_eq!(parsed.get("flagtrue").map(|r| r.value), Some(1.0));
+        assert_eq!(parsed.get("flagfalse").map(|r| r.value), Some(0.0));
+        assert!(!parsed.contains_key("emptystr"));
+        assert!(!parsed.contains_key("badtime"));
+        assert!(read_readings(None).is_empty());
+        let serialized = readings_json(&parsed);
+        assert_eq!(serialized["num"]["metric"], "aws/ec2/cpu");
+        assert_eq!(serialized["flagtrue"]["value"], 1);
+
+        // with_held_readings preserves newer previous over older current
+        if let Some(_hold) = hold_ms("azure", "Microsoft.Web/sites", "healthcheckstatus") {
+            let prev = readings(&[("healthcheckstatus", 80.0, "2026-12-18T10:15:00.000Z")]);
+            let curr = readings(&[("healthcheckstatus", 50.0, "2026-12-18T10:00:00.000Z")]);
+            let merged = with_held_readings(
+                "azure",
+                "Microsoft.Web/sites",
+                &prev,
+                &curr,
+                at("2026-12-18T10:20:00Z"),
+            );
+            assert_eq!(merged.get("healthcheckstatus").map(|r| r.value), Some(80.0));
+        }
+
+        // used_percent edge cases
+        assert_eq!(used_percent(0.0, 0.0), None);
+        assert_eq!(used_percent(f64::NAN, 10.0), None);
+        assert_eq!(used_percent(100.0, -5.0), Some(100.0));
+        assert_eq!(used_percent(100.0, 200.0), Some(0.0));
+
+        // Direct evaluate() over all rule kinds
+        let r = readings(&[
+            ("k_zero", 0.0, T),
+            ("k_one", 1.0, T),
+            ("k_three", 3.0, T),
+            ("k_pct", 0.96, T),
+            ("k_avail", 80.0, T),
+            ("k_age_hrs", 7200.0, T),
+            ("k_age_days", 200_000.0, T),
+            ("k_small_age", 60.0, T),
+            ("k_free", 2.0 * GIB, T),
+        ]);
+        let props = json!({ "AllocatedStorage": "100", "FlagProp": true, "BadProp": "" });
+        let declared = vec![
+            "AllocatedStorage".to_string(),
+            "FlagProp".to_string(),
+            "BadProp".to_string(),
+        ];
+        let reader = Reader {
+            readings: &r,
+            properties: Some(&props),
+            declared: &declared,
+        };
+        assert_eq!(reader.property("FlagProp"), Some(1.0));
+        assert_eq!(reader.property("BadProp"), None);
+        assert_eq!(reader.property("Undeclared"), None);
+
+        let eval = |kind: &str, args: Vec<Value>| {
+            let rule = Rule {
+                kind: kind.to_string(),
+                args,
+                readings: Vec::new(),
+                properties: declared.clone(),
+            };
+            evaluate(&rule, "aws", "AWS::EC2::Instance", &reader)
+        };
+
+        assert_eq!(
+            eval("failsWhenZero", vec![json!("k_zero"), json!("Tunnel down")]).map(|f| f.severity),
+            Some(Severity::Critical)
+        );
+        assert!(eval("failsWhenZero", vec![json!("k_one"), json!("Tunnel down")]).is_none());
+
+        assert_eq!(
+            eval("warnsWhenAboveZero", vec![json!("k_one"), json!("Errors")]).map(|f| f.severity),
+            Some(Severity::Warning)
+        );
+        assert!(eval("warnsWhenAboveZero", vec![json!("k_zero"), json!("Errors")]).is_none());
+
+        let counted = eval(
+            "warnsOnCount",
+            vec![
+                json!("k_three"),
+                json!({"one": "{{count}} drop", "other": "{{count}} drops"}),
+            ],
+        );
+        assert_eq!(
+            counted.as_ref().map(|f| f.severity),
+            Some(Severity::Warning)
+        );
+        assert_eq!(
+            counted
+                .as_ref()
+                .and_then(|f| f.reason.values.get("count"))
+                .map(String::as_str),
+            Some("3")
+        );
+        assert!(eval(
+            "warnsOnCount",
+            vec![json!("k_zero"), json!({"one": "1", "other": "n"})],
+        )
+        .is_none());
+
+        assert_eq!(
+            eval(
+                "warnsWhenAnyAboveZero",
+                vec![json!(["k_zero", "k_one"]), json!("Throttled")]
+            )
+            .map(|f| f.severity),
+            Some(Severity::Warning)
+        );
+        assert!(eval(
+            "warnsWhenAnyAboveZero",
+            vec![json!(["k_zero"]), json!("Throttled")]
+        )
+        .is_none());
+
+        assert_eq!(
+            eval(
+                "percentAtOrAbove",
+                vec![json!({"key": "k_pct", "scale": 100, "criticalAt": 95, "warnAt": 85, "reason": "{{percent}} used"})]
+            )
+            .map(|f| f.severity),
+            Some(Severity::Critical)
+        );
+        assert_eq!(
+            eval(
+                "percentAtOrAbove",
+                vec![json!({"key": "k_pct", "scale": 100, "warnAt": 90, "reason": "{{percent}} used"})]
+            )
+            .map(|f| f.severity),
+            Some(Severity::Warning)
+        );
+        assert!(eval(
+            "percentAtOrAbove",
+            vec![json!({"key": "k_pct", "scale": 1, "warnAt": 90, "reason": "{{percent}} used"})]
+        )
+        .is_none());
+
+        assert_eq!(
+            eval(
+                "percentBelow",
+                vec![json!({"key": "k_avail", "criticalBelow": 90, "reason": "{{percent}} up"})]
+            )
+            .map(|f| f.severity),
+            Some(Severity::Critical)
+        );
+        assert_eq!(
+            eval(
+                "percentBelow",
+                vec![json!({"key": "k_avail", "warnBelow": 95, "reason": "{{percent}} up"})]
+            )
+            .map(|f| f.severity),
+            Some(Severity::Warning)
+        );
+        assert!(eval(
+            "percentBelow",
+            vec![json!({"key": "k_avail", "warnBelow": 50, "reason": "{{percent}} up"})]
+        )
+        .is_none());
+
+        let backlog_reason = json!({
+            "hours": { "one": "{{count}} hour", "other": "{{count}} hours" },
+            "days": { "one": "{{count}} day", "other": "{{count}} days" }
+        });
+        let b_hrs = eval(
+            "backlogAge",
+            vec![json!({"key": "k_age_hrs", "secondsPerUnit": 1, "reason": backlog_reason})],
+        );
+        assert_eq!(
+            b_hrs
+                .as_ref()
+                .and_then(|f| f.reason.values.get("count"))
+                .map(String::as_str),
+            Some("2")
+        );
+        let b_days = eval(
+            "backlogAge",
+            vec![json!({"key": "k_age_days", "secondsPerUnit": 1, "reason": backlog_reason})],
+        );
+        assert_eq!(
+            b_days
+                .as_ref()
+                .and_then(|f| f.reason.values.get("count"))
+                .map(String::as_str),
+            Some("2")
+        );
+        assert!(eval(
+            "backlogAge",
+            vec![json!({"key": "k_small_age", "secondsPerUnit": 1, "reason": backlog_reason})],
+        )
+        .is_none());
+
+        assert_eq!(
+            eval("storageFromFreeBytes", vec![json!("k_free")]).map(|f| f.severity),
+            Some(Severity::Critical)
+        );
+        assert!(eval("unknownKind", vec![]).is_none());
+
+        // evaluate_inline extra branches: non-AWS, healthy/degraded Beanstalk, healthy Firehose, WAF below min/ratio, unknown inline
+        let inline_rule = Rule {
+            kind: "inline".to_string(),
+            args: Vec::new(),
+            readings: vec!["x".to_string()],
+            properties: Vec::new(),
+        };
+        assert!(evaluate(&inline_rule, "gcp", "gce_instance", &reader).is_none());
+        assert!(evaluate(&inline_rule, "aws", "AWS::Unknown::Type", &reader).is_none());
+        assert_eq!(
+            severity(
+                "aws",
+                "AWS::ElasticBeanstalk::Environment",
+                &readings(&[("aws/elasticbeanstalk/environmenthealth", 20.0, T)]),
+                None
+            ),
+            Some(Severity::Warning)
+        );
+        assert_eq!(
+            severity(
+                "aws",
+                "AWS::ElasticBeanstalk::Environment",
+                &readings(&[("aws/elasticbeanstalk/environmenthealth", 5.0, T)]),
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            severity(
+                "aws",
+                "AWS::KinesisFirehose::DeliveryStream",
+                &readings(&[("aws/firehose/deliverytos3.success", 1.0, T)]),
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            severity(
+                "aws",
+                "AWS::WAFv2::WebACL",
+                &readings(&[
+                    ("aws/wafv2/blockedrequests", 5.0, T),
+                    ("aws/wafv2/allowedrequests", 1.0, T)
+                ]),
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            severity(
+                "aws",
+                "AWS::WAFv2::WebACL",
+                &readings(&[
+                    ("aws/wafv2/blockedrequests", 25.0, T),
+                    ("aws/wafv2/allowedrequests", 100.0, T)
+                ]),
+                None
+            ),
+            None
+        );
+    }
 }

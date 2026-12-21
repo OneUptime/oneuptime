@@ -1107,6 +1107,11 @@ async fn add_resource_costs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::any;
+    use axum::Router;
+    use chrono::NaiveDate;
+    use tokio::net::TcpListener;
     use uuid::Uuid;
 
     fn settings(config: Value) -> ConnectionSettings {
@@ -1204,5 +1209,182 @@ mod tests {
             .contains("UnrecognizedClientException: bad"));
         assert_eq!(read_cost_region("NoRegion"), "");
         assert_eq!(read_cost_region(" eu-west-1 "), "eu-west-1");
+    }
+
+    #[tokio::test]
+    async fn aws_cost_http_helpers_and_read_costs_cover_rest_json_retries_and_grouping(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new().route(
+            "/{*rest}",
+            any(|headers: HeaderMap, body: String| async move {
+                let target = headers
+                    .get("x-amz-target")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if target == COST_TARGET {
+                    if body.contains("LINKED_ACCOUNT") {
+                        return (
+                            StatusCode::OK,
+                            HeaderMap::new(),
+                            json!({
+                                "ResultsByTime": [{
+                                    "TimePeriod": { "Start": "2026-11-01", "End": "2026-11-02" },
+                                    "Groups": [{
+                                        "Keys": ["123456789012", "Amazon EC2"],
+                                        "Metrics": {
+                                            "UnblendedCost": { "Amount": "12.50", "Unit": "USD" },
+                                            "AmortizedCost": { "Amount": "10.00", "Unit": "USD" },
+                                            "NetAmortizedCost": { "Amount": "9.00", "Unit": "USD" }
+                                        }
+                                    }]
+                                }]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    return (
+                        StatusCode::OK,
+                        HeaderMap::new(),
+                        json!({
+                            "ResultsByTime": [{
+                                "TimePeriod": { "Start": "2026-11-01", "End": "2026-11-02" },
+                                "Groups": [{
+                                    "Keys": ["Amazon S3", "NoRegion"],
+                                    "Metrics": {
+                                        "UnblendedCost": { "Amount": "3.25", "Unit": "USD" },
+                                        "AmortizedCost": { "Amount": "3.25", "Unit": "USD" },
+                                        "NetAmortizedCost": { "Amount": "3.00", "Unit": "USD" }
+                                    }
+                                }]
+                            }]
+                        })
+                        .to_string(),
+                    );
+                }
+                if body.contains("deny-me") {
+                    let mut h = HeaderMap::new();
+                    if let Ok(v) = "AccessDeniedException:extra".parse() {
+                        h.insert("x-amzn-errortype", v);
+                    }
+                    return (StatusCode::FORBIDDEN, h, "forbidden".to_string());
+                }
+                (
+                    StatusCode::OK,
+                    HeaderMap::new(),
+                    json!({"ok": true}).to_string(),
+                )
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let base = format!("http://{addr}");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let keys = AwsKeys {
+            access_key_id: "AKIAEXAMPLE".to_string(),
+            secret_access_key: "SECRETEXAMPLE".to_string(),
+            session_token: Some("TOK".to_string()),
+        };
+        let clouds = Clouds::local(&base, keys.clone())?;
+        let budget = ReadBudget::new(30, std::time::Duration::from_secs(10));
+
+        // read_rest + post_rest_to success & 403 x-amzn-errortype classification
+        let r = read_rest(
+            &clouds,
+            &keys,
+            "eks",
+            "us-east-1",
+            "/v1/items",
+            &[("limit", "10".to_string())],
+            "get items",
+            "AWS",
+            &budget,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(r["ok"], true);
+
+        let p = post_rest_to(
+            &clouds,
+            &keys,
+            &base,
+            "bcm-pricing-calculator",
+            "us-east-1",
+            "/v1/post",
+            &json!({"k": "v"}),
+            "post items",
+            "AWS",
+            &budget,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(p["ok"], true);
+
+        let denied = post_rest_to(
+            &clouds,
+            &keys,
+            &base,
+            "bcm-pricing-calculator",
+            "us-east-1",
+            "/v1/post",
+            &json!({"deny-me": true}),
+            "post denied",
+            "AWS",
+            &budget,
+        )
+        .await;
+        assert!(matches!(
+            denied,
+            Err(ReadError::Cloud(CloudError {
+                kind: FailureKind::Permission,
+                ..
+            }))
+        ));
+
+        // read_cost_metrics for both group_by_account=true & false (filtered + unfiltered)
+        let window = Window {
+            start: NaiveDate::from_ymd_opt(2026, 11, 1).ok_or("date")?,
+            end: NaiveDate::from_ymd_opt(2026, 11, 2).ok_or("date")?,
+        };
+        let mut g_org = Groups::default();
+        assert!(read_cost_metrics(
+            &clouds,
+            &keys,
+            &CostAsk {
+                region: "us-east-1",
+                account_id: "123456789012",
+                group_by_account: true,
+                window,
+            },
+            &["UnblendedCost", "AmortizedCost", "NetAmortizedCost"],
+            true,
+            &budget,
+            &mut g_org,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?);
+        assert_eq!(g_org.groups.len(), 1);
+
+        let mut g_acct = Groups::default();
+        assert!(read_cost_metrics(
+            &clouds,
+            &keys,
+            &CostAsk {
+                region: "us-east-1",
+                account_id: "123456789012",
+                group_by_account: false,
+                window,
+            },
+            &["UnblendedCost"],
+            false,
+            &budget,
+            &mut g_acct,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?);
+        assert_eq!(g_acct.groups.len(), 1);
+        Ok(())
     }
 }

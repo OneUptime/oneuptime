@@ -947,3 +947,200 @@ pub(super) async fn load_project_state_ids(
     }
     Some((res_id, unresolved))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::MonitorRecord;
+    use serde_json::json;
+
+    #[test]
+    fn template_sync_change_settings_serialization_and_host_extraction_cover_all_branches() {
+        // build_monitor_steps_for_template_sync: missing steps, non-array steps, excluded fields, Network Device rebind, target monitor address preservation
+        assert!(build_monitor_steps_for_template_sync("Website", None, None, None).is_err());
+        assert_eq!(
+            build_monitor_steps_for_template_sync("Website", Some(&json!({"raw": 1})), None, None)
+                .ok(),
+            Some(json!({"raw": 1}))
+        );
+
+        let template_steps = json!({
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "value": {
+                        "id": "step-1",
+                        "monitorDestination": {"_type": "URL", "value": "https://template.example.com/health"},
+                        "doNotSyncFields": ["monitorDestination"]
+                    }
+                }]
+            }
+        });
+        let current_steps = json!({
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "value": {
+                        "id": "step-1",
+                        "monitorDestination": {"_type": "URL", "value": "https://device-01.internal/health"}
+                    }
+                }]
+            }
+        });
+        assert!(build_monitor_steps_for_template_sync(
+            "",
+            Some(&template_steps),
+            Some(&current_steps),
+            None
+        )
+        .is_err());
+        let synced_web = build_monitor_steps_for_template_sync(
+            "Website",
+            Some(&template_steps),
+            Some(&current_steps),
+            Some("dev-1"),
+        );
+        assert!(synced_web.is_ok());
+
+        let net_steps = json!({
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "value": {
+                        "id": "step-net",
+                        "networkDeviceMonitor": {"networkDeviceId": "old-dev"}
+                    }
+                }]
+            }
+        });
+        assert!(build_monitor_steps_for_template_sync(
+            "Network Device",
+            Some(&net_steps),
+            Some(&net_steps),
+            Some("dev-99"),
+        )
+        .is_ok());
+
+        // apply_template_fields_to_monitor
+        let tpl = MonitorTemplateRecord {
+            id: "tpl-1".to_string(),
+            project_id: "proj-1".to_string(),
+            name: "Web Tpl".to_string(),
+            monitor_type: "Website".to_string(),
+            monitor_steps: Some(template_steps.clone()),
+            monitoring_interval: Some("*/5 * * * *".to_string()),
+            minimum_probe_agreement: Some(2),
+            label_ids: vec!["lbl-1".to_string()],
+            custom_fields: Some(json!({"env": "prod"})),
+            last_synced_at_ms: None,
+            linked_monitor_ids: Vec::new(),
+        };
+        let mut mon = MonitorRecord {
+            id: "mon-1".to_string(),
+            project_id: "proj-1".to_string(),
+            name: "Mon 1".to_string(),
+            monitor_type: "Website".to_string(),
+            monitor_steps: Some(current_steps),
+            network_device_id: Some("dev-1".to_string()),
+            ..MonitorRecord::default()
+        };
+        let res = apply_template_fields_to_monitor(
+            &tpl,
+            &mut mon,
+            &[
+                "monitorSteps".to_string(),
+                "monitoringInterval".to_string(),
+                "minimumProbeAgreement".to_string(),
+                "labels".to_string(),
+                "customFields".to_string(),
+            ],
+        );
+        assert!(res.is_ok());
+        assert_eq!(mon.monitoring_interval.as_deref(), Some("*/5 * * * *"));
+        assert_eq!(mon.minimum_probe_agreement, Some(2));
+        assert_eq!(mon.label_ids, vec!["lbl-1"]);
+
+        // parse_template_change_settings: link, unlink + delete, errors
+        let link_ok = parse_template_change_settings(
+            json!({"settings": {"kind": "link", "applyTemplateSettings": true}})
+                .as_object()
+                .unwrap_or(&Map::new()),
+            true,
+        );
+        assert!(link_ok.is_ok());
+        assert!(parse_template_change_settings(
+            json!({"settings": {"kind": "link"}})
+                .as_object()
+                .unwrap_or(&Map::new()),
+            false,
+        )
+        .is_err());
+        assert!(parse_template_change_settings(
+            json!({"settings": {"kind": "link", "deleteTemplateWhenDone": true}})
+                .as_object()
+                .unwrap_or(&Map::new()),
+            true,
+        )
+        .is_err());
+        assert!(parse_template_change_settings(
+            json!({"settings": {"kind": "bogus"}})
+                .as_object()
+                .unwrap_or(&Map::new()),
+            true,
+        )
+        .is_err());
+        let unlink_del = parse_template_change_settings(
+            json!({"settings": {"kind": "unlink", "clearTemplateSettings": true, "deleteTemplateWhenDone": true}})
+                .as_object()
+                .unwrap_or(&Map::new()),
+            true,
+        );
+        assert!(unlink_del.is_ok());
+
+        // serialize_template_change_view
+        let change = MonitorTemplateChangeRecord {
+            id: "chg-1".to_string(),
+            project_id: "proj-1".to_string(),
+            monitor_template_id: "tpl-1".to_string(),
+            monitor_template_name: Some("Web Tpl".to_string()),
+            status: "completed".to_string(),
+            settings: MonitorTemplateChangeSettings {
+                kind: "link".to_string(),
+                apply_template_settings: true,
+                clear_template_settings: false,
+                delete_template_when_done: false,
+            },
+            target_monitor_ids: vec!["m1".to_string(), "m2".to_string(), "m3".to_string()],
+            results: vec![
+                json!({"outcome": "changed"}),
+                json!({"outcome": "unchanged"}),
+                json!({"outcome": "skipped"}),
+                json!({"outcome": "failed"}),
+                json!({"outcome": "notReached"}),
+            ],
+            progress: None,
+            error: Some("partial".to_string()),
+            stop_requested_at_ms: Some(1_700_000_000_000),
+            is_template_deleted: false,
+            auto_import_rule_id: Some("air-1".to_string()),
+            auto_import_rule_name: Some("Rule 1".to_string()),
+            created_at_ms: Some(1_700_000_000_000),
+            started_at_ms: Some(1_700_000_001_000),
+            completed_at_ms: Some(1_700_000_002_000),
+            retry_count: 0,
+            retry_of_change_id: None,
+        };
+        let view = serialize_template_change_view(&change, false);
+        assert_eq!(view["retryableCount"], 2);
+        assert_eq!(view["isStopRequested"], true);
+        assert_eq!(view["progress"]["changed"], 1);
+
+        // extract_hosts_from_monitor_steps
+        let hosts = extract_hosts_from_monitor_steps(Some(&json!({
+            "monitorStepsInstanceArray": [
+                {"monitorDestination": "https://api.acme.example:8443/v1"},
+                {"hostname": "db.internal.example"},
+                {"url": "http://192.0.2.10/ping"}
+            ]
+        })));
+        assert!(hosts.iter().any(|h| h == "api.acme.example"));
+        assert!(hosts.iter().any(|h| h == "db.internal.example"));
+    }
+}

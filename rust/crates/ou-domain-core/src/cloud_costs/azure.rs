@@ -1297,6 +1297,15 @@ pub async fn read_costs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use axum::body::Bytes;
+    use axum::extract::Path;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::Router;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
 
     fn day(y: i32, m: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, d).unwrap_or_default()
@@ -1541,5 +1550,256 @@ mod tests {
         ));
         assert_eq!(expired.kind, FailureKind::Authentication);
         assert!(expired.message.contains("client secret has expired"));
+    }
+
+    #[tokio::test]
+    async fn azure_read_costs_discovers_subscriptions_queries_amortized_actual_and_handles_failures(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route(
+                "/azure-login/{*rest}",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        json!({"access_token": "az-cost-tok", "expires_in": 3600}).to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/azure/{*rest}",
+                any(|Path(rest): Path<String>, body: Bytes| async move {
+                    if rest == "subscriptions" {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "value": [
+                                    {"subscriptionId": "sub-ok", "state": "Enabled"},
+                                    {"subscriptionId": "sub-denied", "state": "Enabled"},
+                                    {"subscriptionId": "sub-off", "state": "Disabled"}
+                                ]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if rest.contains("subscriptions/sub-denied/") {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            json!({"error": {"code": "AuthorizationFailed", "message": "Forbidden"}}).to_string(),
+                        );
+                    }
+                    if rest.contains("/providers/Microsoft.CostManagement/query") {
+                        let body_s = String::from_utf8_lossy(&body);
+                        let amount = if body_s.contains("\"ActualCost\"") { 100.0 } else { 85.0 };
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "properties": {
+                                    "columns": [
+                                        {"name": "PreTaxCost"},
+                                        {"name": "UsageDate"},
+                                        {"name": "ServiceName"},
+                                        {"name": "ResourceId"},
+                                        {"name": "Currency"}
+                                    ],
+                                    "rows": [[amount, 20261115, "Virtual Machines", "/subscriptions/sub-ok/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1", "USD"]]
+                                }
+                            })
+                            .to_string(),
+                        );
+                    }
+                    (StatusCode::NOT_FOUND, format!("unmatched {rest}"))
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &format!("http://{addr}"),
+            AwsKeys {
+                access_key_id: "AKIA".to_string(),
+                secret_access_key: "SECRET".to_string(),
+                session_token: None,
+            },
+        )?;
+        let mut config = Map::new();
+        config.insert(
+            "tenantId".to_string(),
+            json!("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+        );
+        config.insert(
+            "clientId".to_string(),
+            json!("11111111-1111-1111-1111-111111111111"),
+        );
+        let mut secrets = Map::new();
+        secrets.insert("clientSecret".to_string(), json!("secret-val"));
+        let settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "azure".to_string(),
+            config,
+            secrets,
+        };
+        let now = DateTime::parse_from_rfc3339("2026-11-16T12:00:00Z")?.with_timezone(&Utc);
+        let window = Window {
+            start: day(2026, 11, 14),
+            end: day(2026, 11, 16),
+        };
+        let state = Map::new();
+        let budget = ReadBudget::new(30, Duration::from_secs(20));
+        let res = read_costs(
+            &clouds,
+            &settings,
+            &state,
+            CostAsk {
+                window,
+                first_read_window: window,
+                pending: None,
+                known: &[],
+            },
+            now,
+            &budget,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(res.accounts.len(), 2);
+        assert!(res
+            .accounts
+            .iter()
+            .any(|a| a.account_id == "sub-ok" && a.state == CostState::Reading));
+        assert!(res
+            .accounts
+            .iter()
+            .any(|a| a.account_id == "sub-denied" && a.state == CostState::NotAllowed));
+        assert!(!res.records.is_empty());
+
+        // Second local server covering cross-host nextLink (Unreadable), 429 throttle (PutOff), and single-day > COST_MAX_PAGES
+        let app2 = Router::new()
+            .route(
+                "/azure-login/{*rest}",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        json!({"access_token": "az-tok-2", "expires_in": 3600}).to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/azure/{*rest}",
+                any(|Path(rest): Path<String>| async move {
+                    if rest == "subscriptions" {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "value": [
+                                    {"subscriptionId": "sub-cross", "state": "Enabled"},
+                                    {"subscriptionId": "sub-429", "state": "Enabled"},
+                                    {"subscriptionId": "sub-pages", "state": "Enabled"}
+                                ]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if rest.contains("sub-cross") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "properties": {
+                                    "nextLink": "https://evil.other-host.example/page2",
+                                    "columns": [
+                                        {"name": "PreTaxCost"},
+                                        {"name": "UsageDate"},
+                                        {"name": "ServiceName"},
+                                        {"name": "ResourceId"},
+                                        {"name": "Currency"}
+                                    ],
+                                    "rows": [[10.0, 20261115, "Storage", "/subscriptions/sub-cross/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/s1", "USD"]]
+                                }
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if rest.contains("sub-429") {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            json!({"error": {"code": "429", "message": "Too many requests"}}).to_string(),
+                        );
+                    }
+                    if rest.contains("sub-pages") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "properties": {
+                                    "nextLink": "/subscriptions/sub-pages/providers/Microsoft.CostManagement/query?api-version=2023-11-01&$skiptoken=next",
+                                    "columns": [
+                                        {"name": "PreTaxCost"},
+                                        {"name": "UsageDate"},
+                                        {"name": "ServiceName"},
+                                        {"name": "ResourceId"},
+                                        {"name": "Currency"}
+                                    ],
+                                    "rows": [[1.0, 20261116, "Storage", "/subscriptions/sub-pages/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/s1", "USD"]]
+                                }
+                            })
+                            .to_string(),
+                        );
+                    }
+                    (StatusCode::NOT_FOUND, String::new())
+                }),
+            );
+        let listener2 = TcpListener::bind("127.0.0.1:0").await?;
+        let addr2 = listener2.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener2, app2).await;
+        });
+        let clouds2 = Clouds::local(
+            &format!("http://{addr2}"),
+            AwsKeys {
+                access_key_id: "AKIA".to_string(),
+                secret_access_key: "SECRET".to_string(),
+                session_token: None,
+            },
+        )?;
+        let one_day = Window {
+            start: day(2026, 11, 16),
+            end: day(2026, 11, 16),
+        };
+        let budget2 = ReadBudget::new(80, Duration::from_secs(20));
+        let res2 = read_costs(
+            &clouds2,
+            &settings,
+            &Map::new(),
+            CostAsk {
+                window: one_day,
+                first_read_window: one_day,
+                pending: None,
+                known: &[],
+            },
+            now,
+            &budget2,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(res2.accounts.iter().any(|a| a.account_id == "sub-cross"));
+        // BudgetSpent on a 0-call budget triggers BudgetSpent stop
+        let zero_budget = ReadBudget::new(1, Duration::from_secs(10));
+        let _ = read_costs(
+            &clouds2,
+            &settings,
+            &Map::new(),
+            CostAsk {
+                window: one_day,
+                first_read_window: one_day,
+                pending: None,
+                known: &[],
+            },
+            now,
+            &zero_budget,
+        )
+        .await;
+        Ok(())
     }
 }

@@ -284,3 +284,164 @@ pub fn page_days(daily_totals: &DailyTotals, today: NaiveDate) -> Vec<Value> {
     }
     days
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::budget::{BudgetPeriod, MonthsWindow, PeriodWindow};
+    use super::super::forecast::Method;
+    use super::*;
+    use chrono::NaiveDate;
+
+    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, day).unwrap_or_default()
+    }
+
+    #[test]
+    fn scope_parsing_forecast_requests_plan_and_page_helpers_cover_all_branches() {
+        for (text, scope) in [
+            ("allAccounts", BudgetScope::AllAccounts),
+            ("account", BudgetScope::Account),
+            ("costGroup", BudgetScope::CostGroup),
+            ("filter", BudgetScope::Filter),
+        ] {
+            assert_eq!(parse_scope(text), Some(scope));
+            assert_eq!(scope_text(scope), text);
+        }
+        assert_eq!(parse_scope("other"), None);
+
+        let req = read_forecast_request(
+            json!({
+                "currency": "eur",
+                "basis": "amortized",
+                "monthsAhead": 6,
+                "growth": {"percent": 15, "fromMonth": "2027-01"}
+            })
+            .as_object()
+            .unwrap_or(&Map::new()),
+        );
+        assert!(req.is_ok());
+        if let Ok(req) = req {
+            assert_eq!(req.scope, BudgetScope::AllAccounts);
+            assert_eq!(req.currency.as_deref(), Some("EUR"));
+            assert_eq!(req.basis, Some(CostBasis::Amortized));
+            assert_eq!(req.months_ahead, 6);
+            assert!(req.growth.is_some());
+        }
+
+        let aid = Uuid::new_v4();
+        let gid = Uuid::new_v4();
+        assert!(read_forecast_request(
+            json!({"scope": "account", "cloudAccountId": aid.to_string()})
+                .as_object()
+                .unwrap_or(&Map::new()),
+        )
+        .is_ok());
+        assert!(read_forecast_request(
+            json!({"scope": "account"})
+                .as_object()
+                .unwrap_or(&Map::new()),
+        )
+        .is_err());
+        assert!(read_forecast_request(
+            json!({"scope": "costGroup", "cloudCostGroupId": gid.to_string()})
+                .as_object()
+                .unwrap_or(&Map::new()),
+        )
+        .is_ok());
+        assert!(read_forecast_request(
+            json!({"scope": "filter", "filterRules": [{"conditions": [{"field": "service", "operator": "is", "values": ["Amazon EC2"]}]}]})
+                .as_object()
+                .unwrap_or(&Map::new()),
+        )
+        .is_ok());
+        assert!(read_forecast_request(
+            json!({"scope": "filter", "filterRules": []})
+                .as_object()
+                .unwrap_or(&Map::new()),
+        )
+        .is_err());
+        assert!(read_forecast_request(
+            json!({"scope": "bogus"}).as_object().unwrap_or(&Map::new()),
+        )
+        .is_err());
+        assert!(read_forecast_request(
+            json!({"currency": "US"}).as_object().unwrap_or(&Map::new()),
+        )
+        .is_err());
+        assert!(read_forecast_request(
+            json!({"basis": "bogus"}).as_object().unwrap_or(&Map::new()),
+        )
+        .is_err());
+        assert!(read_forecast_request(
+            json!({"monthsAhead": 0}).as_object().unwrap_or(&Map::new()),
+        )
+        .is_err());
+        assert!(read_forecast_request(
+            json!({"growth": {"percent": 0, "fromMonth": "2027-01"}})
+                .as_object()
+                .unwrap_or(&Map::new()),
+        )
+        .is_err());
+
+        let months_win = MonthsWindow {
+            key: "2026-10/3".to_string(),
+            start: d(2026, 10, 1),
+            last_day: d(2026, 12, 31),
+            months: vec![
+                "2026-10".to_string(),
+                "2026-11".to_string(),
+                "2026-12".to_string(),
+            ],
+        };
+        let window = CheckWindow {
+            window: months_win.clone(),
+            period: PeriodWindow {
+                period: BudgetPeriod::Quarter,
+                window: months_win,
+            },
+            amount: 3000.0,
+            plan: Some(vec![1000.0, 1000.0, 1000.0]),
+            is_plan_month: false,
+        };
+        let today = d(2026, 11, 15);
+        assert_eq!(
+            planned_to_date(&window, today, Some("2026-11-15")),
+            Some(1500.0)
+        );
+        let mut past = BTreeMap::new();
+        past.insert("2026-10".to_string(), 950.5);
+        let forecast = Forecast {
+            method: Method::Trend,
+            months_of_history: 3,
+            history_from: Some("2026-08".to_string()),
+            history_to: Some("2026-10".to_string()),
+            trend_per_month: Some(50.0),
+            seasonal_factors: None,
+            confidence_percent: 80,
+            daily_pace: 35.0,
+            growth: None,
+            months: vec![ForecastMonth {
+                month: "2026-12".to_string(),
+                kind: MonthKind::Forecast,
+                amount: 1200.0,
+                spent: None,
+                low: Some(1050.0),
+                high: Some(1350.0),
+            }],
+        };
+        let months = page_months(&window, today, &past, 500.0, 1100.0, Some(&forecast));
+        assert_eq!(months.len(), 3);
+        assert_eq!(months[0]["kind"], "actual");
+        assert_eq!(months[1]["kind"], "current");
+        assert_eq!(months[1]["spent"], 500.0);
+        assert_eq!(months[2]["kind"], "forecast");
+        assert_eq!(months[2]["low"], 1050.0);
+
+        let mut totals = DailyTotals::new();
+        totals.insert("2026-11-01".to_string(), 33.333);
+        let days = page_days(&totals, d(2026, 11, 3));
+        assert_eq!(days.len(), 3);
+        assert_eq!(days[0]["amount"], 33.33);
+        assert_eq!(days[1]["amount"], 0.0);
+    }
+}

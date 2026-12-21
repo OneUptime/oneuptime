@@ -1260,6 +1260,11 @@ pub async fn list_nat_gateway_public_ips(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::Path;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::any;
+    use axum::Router;
+    use tokio::net::TcpListener;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1360,6 +1365,224 @@ mod tests {
                 expected[2]
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn all_nine_service_listers_target_groups_interfaces_and_nat_ips_work_against_local_axum(
+    ) -> TestResult {
+        let app = Router::new().route(
+            "/{*rest}",
+            any(
+                |Path(rest): Path<String>, headers: HeaderMap, body: String| async move {
+                    let target = headers
+                        .get("x-amz-target")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if target == "AWSWAF_20190729.ListWebACLs" {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "WebACLs": [{
+                                    "Name": "edge-acl",
+                                    "Id": "acl-1",
+                                    "ARN": "arn:aws:wafv2:us-east-1:123456789012:regional/webacl/edge-acl/acl-1",
+                                    "Description": "main"
+                                }]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if target == "AWSWAF_20190729.GetWebACL" {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "WebACL": {
+                                    "VisibilityConfig": { "MetricName": "edgeMetric" },
+                                    "Capacity": 50,
+                                    "ManagedByFirewallManager": false
+                                }
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if target == "NetworkFirewall_20201112.ListFirewalls" {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "Firewalls": [{
+                                    "FirewallName": "fw-1",
+                                    "FirewallArn": "arn:aws:network-firewall:us-east-1:123456789012:firewall/fw-1"
+                                }]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if target == "GlobalAccelerator_V20180706.ListAccelerators" {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "Accelerators": [{
+                                    "AcceleratorArn": "arn:aws:globalaccelerator::123456789012:accelerator/acc-1",
+                                    "Name": "acc-1",
+                                    "Status": "DEPLOYED",
+                                    "Enabled": true
+                                }]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if target == "AWSCognitoIdentityProviderService.ListUserPools" {
+                        return (
+                            StatusCode::OK,
+                            json!({ "UserPools": [{ "Id": "us-east-1_abc", "Name": "users" }] })
+                                .to_string(),
+                        );
+                    }
+                    if target == "SageMaker.ListEndpoints" {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "Endpoints": [{
+                                    "EndpointArn": "arn:aws:sagemaker:us-east-1:123456789012:endpoint/ep-1",
+                                    "EndpointName": "ep-1",
+                                    "EndpointStatus": "InService"
+                                }]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if rest.contains("v1/apis") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "graphqlApis": [{
+                                    "arn": "arn:aws:appsync:us-east-1:123456789012:apis/api-1",
+                                    "apiId": "api-1",
+                                    "name": "gql",
+                                    "uris": { "GRAPHQL": "https://gql.example/graphql" }
+                                }]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if rest.ends_with("/clusters") || rest == "clusters" {
+                        return (StatusCode::OK, json!({ "clusters": ["prod-eks"] }).to_string());
+                    }
+                    if rest.contains("clusters/prod-eks") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "cluster": {
+                                    "name": "prod-eks",
+                                    "arn": "arn:aws:eks:us-east-1:123456789012:cluster/prod-eks",
+                                    "status": "ACTIVE"
+                                }
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if body.contains("Action=DescribeLoadBalancers") {
+                        return (
+                            StatusCode::OK,
+                            "<DescribeLoadBalancersResponse><DescribeLoadBalancersResult><LoadBalancerDescriptions><member><LoadBalancerName>classic-1</LoadBalancerName><DNSName>c1.elb.amazonaws.com</DNSName></member></LoadBalancerDescriptions></DescribeLoadBalancersResult></DescribeLoadBalancersResponse>".to_string(),
+                        );
+                    }
+                    if body.contains("Action=DescribeEnvironments") {
+                        return (
+                            StatusCode::OK,
+                            "<DescribeEnvironmentsResponse><DescribeEnvironmentsResult><Environments><member><EnvironmentArn>arn:aws:elasticbeanstalk:us-east-1:123456789012:environment/app/env1</EnvironmentArn><EnvironmentName>env1</EnvironmentName><Tier><Name>WebServer</Name></Tier></member></Environments></DescribeEnvironmentsResult></DescribeEnvironmentsResponse>".to_string(),
+                        );
+                    }
+                    if body.contains("Action=DescribeTargetGroupAttributes") {
+                        return (
+                            StatusCode::OK,
+                            "<DescribeTargetGroupAttributesResponse><DescribeTargetGroupAttributesResult><Attributes><member><Key>preserve_client_ip.enabled</Key><Value>true</Value></member></Attributes></DescribeTargetGroupAttributesResult></DescribeTargetGroupAttributesResponse>".to_string(),
+                        );
+                    }
+                    if body.contains("Action=DescribeNetworkInterfaces") {
+                        return (
+                            StatusCode::OK,
+                            "<DescribeNetworkInterfacesResponse><networkInterfaceSet><item><description>ELB app/my-alb/1234</description><requesterManaged>true</requesterManaged><subnetId>subnet-1</subnetId><privateIpAddress>10.0.1.5</privateIpAddress></item></networkInterfaceSet></DescribeNetworkInterfacesResponse>".to_string(),
+                        );
+                    }
+                    if body.contains("Action=DescribeNatGateways") {
+                        return (
+                            StatusCode::OK,
+                            "<DescribeNatGatewaysResponse><natGatewaySet><item><natGatewayId>nat-1</natGatewayId><natGatewayAddressSet><item><status>succeeded</status><publicIp>198.51.100.9</publicIp></item><item><status>failed</status><publicIp>198.51.100.10</publicIp></item></natGatewayAddressSet></item></natGatewaySet></DescribeNatGatewaysResponse>".to_string(),
+                        );
+                    }
+                    (StatusCode::OK, "{}".to_string())
+                },
+            ),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let base = format!("http://{addr}");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let keys = AwsKeys {
+            access_key_id: "AKIAEXAMPLE".to_string(),
+            secret_access_key: "SECRETEXAMPLE".to_string(),
+            session_token: None,
+        };
+        let clouds = Clouds::local(&base, keys.clone())?;
+        let budget = ReadBudget::new(100, std::time::Duration::from_secs(10));
+
+        for lister in [
+            Lister::ClassicLoadBalancers,
+            Lister::EksClusters,
+            Lister::WafWebAcls,
+            Lister::NetworkFirewalls,
+            Lister::GlobalAccelerators,
+            Lister::CognitoUserPools,
+            Lister::AppSyncApis,
+            Lister::SageMakerEndpoints,
+            Lister::BeanstalkEnvironments,
+        ] {
+            let res = list_with(lister, &clouds, &keys, "us-east-1", &budget)
+                .await
+                .map_err(|e| format!("{lister:?}: {e:?}"))?;
+            assert!(res.complete, "{lister:?}");
+            assert!(!res.resources.is_empty(), "{lister:?}");
+        }
+
+        // add_target_group_attributes
+        let mut groups = vec![ListedResource {
+            identifier: "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/tg1/123"
+                .to_string(),
+            properties: json!({
+                "Protocol": "TCP",
+                "TargetType": "ip",
+                "LoadBalancerArns": ["arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/net/nlb/123"]
+            }),
+        }];
+        let spent = add_target_group_attributes(&clouds, &keys, "us-east-1", &mut groups, &budget)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(!spent);
+        assert!(groups[0].properties.get("TargetGroupAttributes").is_some());
+
+        // list_load_balancer_interfaces + list_nat_gateway_public_ips + elb_v2_interface_key
+        assert_eq!(
+            elb_v2_interface_key(
+                "arn:aws:elasticloadbalancing:us-east-1:123:loadbalancer/app/my-alb/1234"
+            ),
+            "app/my-alb/1234"
+        );
+        let ifaces = list_load_balancer_interfaces(&clouds, &keys, "us-east-1", &budget)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(ifaces.is_read);
+        assert_eq!(ifaces.interfaces.len(), 1);
+        assert_eq!(ifaces.interfaces[0].addresses, vec!["10.0.1.5".to_string()]);
+
+        let nats = list_nat_gateway_public_ips(&clouds, &keys, "us-east-1", &budget)
+            .await
+            .map_err(|e| e.message)?;
+        assert_eq!(nats.get("nat-1"), Some(&vec!["198.51.100.9".to_string()]));
         Ok(())
     }
 }

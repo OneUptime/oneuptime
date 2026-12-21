@@ -163,7 +163,7 @@ pub(super) fn mint_calendar_feed_token() -> (String, String, String) {
 
 pub(super) async fn open_incident_state_ids(pool: &PgPool, project_id: Uuid) -> Vec<Uuid> {
     let rows = match sqlx::query(
-        r#"SELECT "_id", "order", "isResolvedState" FROM "IncidentState"
+        r#"SELECT "_id", "order"::int4 AS "order", "isResolvedState" FROM "IncidentState"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
@@ -211,7 +211,7 @@ pub(super) async fn open_incident_state_ids(pool: &PgPool, project_id: Uuid) -> 
 
 pub(super) async fn open_alert_state_ids(pool: &PgPool, project_id: Uuid) -> Vec<Uuid> {
     let rows = match sqlx::query(
-        r#"SELECT "_id", "order", "isResolvedState" FROM "AlertState"
+        r#"SELECT "_id", "order"::int4 AS "order", "isResolvedState" FROM "AlertState"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
@@ -262,7 +262,7 @@ pub(super) async fn open_scheduled_maintenance_state_ids(
     project_id: Uuid,
 ) -> Vec<Uuid> {
     let rows = match sqlx::query(
-        r#"SELECT "_id", "order", "isEndedState", "isResolvedState" FROM "ScheduledMaintenanceState"
+        r#"SELECT "_id", "order"::int4 AS "order", "isEndedState", "isResolvedState" FROM "ScheduledMaintenanceState"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)

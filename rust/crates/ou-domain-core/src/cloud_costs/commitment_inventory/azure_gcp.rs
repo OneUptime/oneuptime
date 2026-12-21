@@ -678,3 +678,272 @@ pub(crate) async fn read_gcp_commitment_inventory_live(
     })
     .await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use axum::extract::Path;
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use axum::Router;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn azure_and_gcp_commitment_inventory_cover_parsing_and_error_states(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // GCP helpers
+        let gcp_map = json!({
+            "name": "cud-1",
+            "region": "https://compute.googleapis.com/compute/v1/projects/p1/regions/us-central1",
+            "status": "ACTIVE",
+            "type": "GENERAL_PURPOSE_N2",
+            "plan": "TWELVE_MONTH",
+            "startTimestamp": "2026-01-01T00:00:00Z",
+            "endTimestamp": "2027-01-01T00:00:00Z",
+            "resources": [
+                { "type": "VCPU", "amount": "16" },
+                { "type": "MEMORY", "amount": "65536" },
+                { "type": "LOCAL_SSD", "amount": "375" },
+                { "type": "ACCELERATOR", "amount": "2", "acceleratorType": "zones/us-central1-a/acceleratorTypes/nvidia-l4" },
+                { "type": "VCPU", "amount": "0" }
+            ],
+            "licenseResource": {
+                "license": "https://www.googleapis.com/compute/v1/projects/suse/global/licenses/sles-15",
+                "amount": ""
+            }
+        })
+        .as_object()
+        .cloned()
+        .ok_or("obj")?;
+        let desc = describe_gcp_commitment_resources(&gcp_map);
+        assert!(
+            desc.contains("vCPU")
+                && desc.contains("GB memory")
+                && desc.contains("local SSD")
+                && desc.contains("nvidia-l4")
+                && desc.contains("sles-15")
+        );
+        assert_eq!(read_gcp_vcpus(&gcp_map), Some(16.0));
+        assert_eq!(read_gcp_commitment_state("ACTIVE"), CommitmentState::Active);
+        assert_eq!(
+            read_gcp_commitment_state("NOT_YET_ACTIVE"),
+            CommitmentState::Queued
+        );
+        assert_eq!(
+            read_gcp_commitment_state("EXPIRED"),
+            CommitmentState::Expired
+        );
+        assert_eq!(
+            read_gcp_commitment_state("RETIRED"),
+            CommitmentState::Retired
+        );
+        let rec = read_gcp_commitment(&gcp_map, "p1").ok_or("rec")?;
+        assert_eq!(rec.name, "cud-1");
+        assert_eq!(rec.region, "us-central1");
+        assert!(read_gcp_commitment(&Map::new(), "p1").is_none());
+
+        // read_gcp_commitment_inventory across success, partial permission, all permission, budget spent, failure, auth error
+        let projects = vec!["p1".to_string(), "p2".to_string()];
+        let partial = read_gcp_commitment_inventory(&projects, |p| {
+            let p = p.to_string();
+            let gcp_map = gcp_map.clone();
+            async move {
+                if p == "p1" {
+                    Ok((vec![gcp_map], true))
+                } else {
+                    Err(ReadError::Cloud(CloudError {
+                        kind: FailureKind::Permission,
+                        ..CloudError::settings("denied")
+                    }))
+                }
+            }
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(partial.state, CostState::Reading);
+        assert_eq!(partial.records.len(), 1);
+        assert!(partial.message.is_some());
+
+        let all_refused = read_gcp_commitment_inventory(&["p1".to_string()], |_| async {
+            Err(ReadError::Cloud(CloudError {
+                kind: FailureKind::Permission,
+                ..CloudError::settings("denied")
+            }))
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(all_refused.state, CostState::NotAllowed);
+
+        let budget_out = read_gcp_commitment_inventory(&["p1".to_string()], |_| async {
+            Err(ReadError::BudgetSpent)
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(budget_out.state, CostState::Failed);
+
+        let other_err = read_gcp_commitment_inventory(&["p1".to_string()], |_| async {
+            Err(ReadError::Cloud(CloudError::settings("boom")))
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(other_err.state, CostState::Failed);
+
+        let auth_err = read_gcp_commitment_inventory(&["p1".to_string()], |_| async {
+            Err(ReadError::Cloud(CloudError {
+                kind: FailureKind::Authentication,
+                ..CloudError::settings("bad auth")
+            }))
+        })
+        .await;
+        assert!(auth_err.is_err());
+
+        // Azure commitment inventory against local Axum (success, partial 403, all 403, 500 failure)
+        let mode = Arc::new(AtomicUsize::new(0));
+        let m = mode.clone();
+        let app = Router::new().route(
+            "/{*rest}",
+            get(move |Path(rest): Path<String>| {
+                let m = m.clone();
+                async move {
+                    let cur = m.load(Ordering::SeqCst);
+                    if cur == 1 && rest.contains("savingsPlans") {
+                        return (StatusCode::FORBIDDEN, r#"{"error":{"message":"denied"}}"#.to_string());
+                    }
+                    if cur == 2 {
+                        return (StatusCode::FORBIDDEN, r#"{"error":{"message":"denied"}}"#.to_string());
+                    }
+                    if cur == 3 {
+                        return (StatusCode::INTERNAL_SERVER_ERROR, "boom".to_string());
+                    }
+                    if rest.contains("reservations") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "value": [{
+                                    "id": "/providers/Microsoft.Capacity/reservationOrders/o1/reservations/r1",
+                                    "name": "r1",
+                                    "location": "eastus",
+                                    "sku": { "name": "Standard_D2s_v3" },
+                                    "properties": {
+                                        "displayName": "VM RI",
+                                        "reservedResourceType": "VirtualMachines",
+                                        "appliedScopeType": "Single",
+                                        "appliedScopes": ["/subscriptions/sub-1"],
+                                        "provisioningState": "Succeeded",
+                                        "term": "P1Y",
+                                        "billingPlan": "Upfront",
+                                        "quantity": 2,
+                                        "effectiveDateTime": "2026-01-01T00:00:00Z",
+                                        "expiryDateTime": "2027-01-01T00:00:00Z",
+                                        "renew": true,
+                                        "utilization": {
+                                            "aggregates": [
+                                                { "grain": 30, "grainUnit": "days", "value": 85.0 },
+                                                { "grain": 7, "grainUnit": "days", "value": 90.0 }
+                                            ]
+                                        }
+                                    }
+                                }]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        json!({
+                            "value": [{
+                                "id": "/providers/Microsoft.BillingBenefits/savingsPlanOrders/o2/savingsPlans/sp1",
+                                "name": "sp1",
+                                "properties": {
+                                    "displayName": "Compute SP",
+                                    "appliedScopeType": "Shared",
+                                    "provisioningState": "Succeeded",
+                                    "term": "P3Y",
+                                    "billingPlan": "P1M",
+                                    "effectiveDateTime": "2026-01-01T00:00:00Z",
+                                    "expiryDateTime": "2029-01-01T00:00:00Z",
+                                    "commitment": { "amount": 5.0, "currencyCode": "USD", "grain": "Hourly" },
+                                    "utilization": {
+                                        "aggregates": [
+                                            { "grain": 30, "grainUnit": "days", "value": 75.0 }
+                                        ]
+                                    }
+                                }
+                            }]
+                        })
+                        .to_string(),
+                    )
+                }
+            })
+            .post(|| async {
+                (
+                    StatusCode::OK,
+                    json!({"access_token": "az-tok", "expires_in": 3600}).to_string(),
+                )
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                session_token: None,
+            },
+        )?;
+        let budget = ReadBudget::new(100, std::time::Duration::from_secs(10));
+        let az_settings = ConnectionSettings {
+            project_id: Uuid::nil(),
+            connection_id: Uuid::nil(),
+            provider: "azure".into(),
+            config: Map::from_iter([
+                ("tenantId".into(), json!("contoso.onmicrosoft.com")),
+                (
+                    "clientId".into(),
+                    json!("22222222-3333-4444-5555-666666666666"),
+                ),
+            ]),
+            secrets: Map::from_iter([("clientSecret".into(), json!("az-secret"))]),
+        };
+        let arm = Arm::signed_in(&clouds, &az_settings, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        let subs = vec!["sub-1".to_string()];
+        let now = Utc::now();
+
+        let az_ok = read_azure_commitment_inventory(&arm, &subs, now)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(az_ok.state, CostState::Reading);
+        assert_eq!(az_ok.records.len(), 2);
+
+        mode.store(1, Ordering::SeqCst);
+        let az_partial = read_azure_commitment_inventory(&arm, &subs, now)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(az_partial.state, CostState::Reading);
+        assert!(az_partial.message.is_some());
+
+        mode.store(2, Ordering::SeqCst);
+        let az_refused = read_azure_commitment_inventory(&arm, &subs, now)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(az_refused.state, CostState::NotAllowed);
+
+        mode.store(3, Ordering::SeqCst);
+        let az_fail = read_azure_commitment_inventory(&arm, &subs, now)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(az_fail.state, CostState::Failed);
+        Ok(())
+    }
+}

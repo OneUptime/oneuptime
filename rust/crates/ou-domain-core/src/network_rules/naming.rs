@@ -1014,4 +1014,107 @@ mod tests {
             assert!(!is_valid_address_range(range), "{range}");
         }
     }
+
+    #[test]
+    fn lookup_validation_normalization_and_lookup_table_cover_all_key_kinds_and_errors() {
+        // Non-array, empty array, too many entries, non-object row, control char, key/value too long, empty value
+        let ip_kind = Value::String("ipAddress".into());
+        let mac_kind = Value::String("macAddress".into());
+        let name_kind = Value::String("discoveredName".into());
+        let octet_kind = Value::String("lastIpOctet".into());
+
+        assert!(validate_lookup_entries(Some(&ip_kind), Some(&json!("not-list"))).is_err());
+        assert_eq!(
+            validate_lookup_entries(Some(&ip_kind), Some(&json!([]))),
+            Ok(vec![])
+        );
+        let too_many: Vec<Value> = (0..=MAX_NAMING_LOOKUP_ENTRIES)
+            .map(|i| json!({"key": format!("k{i}"), "value": "v"}))
+            .collect();
+        assert!(validate_lookup_entries(Some(&name_kind), Some(&Value::Array(too_many))).is_err());
+        assert!(validate_lookup_entries(Some(&name_kind), Some(&json!(["bad-row"]))).is_err());
+        assert!(validate_lookup_entries(
+            Some(&name_kind),
+            Some(&json!([{"key": "a\x07b", "value": "v"}]))
+        )
+        .is_err());
+        let long_key = "k".repeat(MAX_NAMING_LOOKUP_KEY_LENGTH + 1);
+        assert!(validate_lookup_entries(
+            Some(&name_kind),
+            Some(&json!([{"key": long_key, "value": "v"}]))
+        )
+        .is_err());
+        let long_val = "v".repeat(MAX_NAMING_LOOKUP_VALUE_LENGTH + 1);
+        assert!(validate_lookup_entries(
+            Some(&name_kind),
+            Some(&json!([{"key": "ok", "value": long_val}]))
+        )
+        .is_err());
+        assert!(validate_lookup_entries(
+            Some(&name_kind),
+            Some(&json!([{"key": "ok", "value": "   "}]))
+        )
+        .is_err());
+
+        // IPv4 + IPv6 + MAC + discoveredName normalization & LookupTable::read/look_up
+        let ip_rows = rows_json(&[("10.0.1.5", "CORE1"), ("2001:DB8::1", "V6HOST")]);
+        assert!(validate_lookup_entries(Some(&ip_kind), Some(&ip_rows)).is_ok());
+        assert!(
+            validate_lookup_entries(Some(&ip_kind), Some(&rows_json(&[("not-ip", "X")]))).is_err()
+        );
+        let ip_tbl = LookupTable::read(Some(&ip_kind), Some(&ip_rows));
+        assert_eq!(
+            ip_tbl.as_ref().and_then(|t| t.look_up(&NameValues {
+                ip_address: Some("10.0.1.5"),
+                ..NameValues::default()
+            })),
+            Some("CORE1")
+        );
+        assert_eq!(
+            ip_tbl.as_ref().and_then(|t| t.look_up(&NameValues {
+                ip_address: Some("2001:db8::1"),
+                ..NameValues::default()
+            })),
+            Some("V6HOST")
+        );
+
+        let octet_tbl = LookupTable::read(
+            Some(&octet_kind),
+            Some(&json!([{"key": 51, "value": "SW51"}])),
+        );
+        assert_eq!(
+            octet_tbl.as_ref().and_then(|t| t.look_up(&NameValues {
+                ip_address: Some("10.0.0.51"),
+                ..NameValues::default()
+            })),
+            Some("SW51")
+        );
+
+        let mac_tbl = LookupTable::read(
+            Some(&mac_kind),
+            Some(&rows_json(&[("AA-BB-CC-DD-EE-FF", "AP1")])),
+        );
+        assert_eq!(
+            mac_tbl.as_ref().and_then(|t| t.look_up(&NameValues {
+                mac_address: Some("aabb.ccdd.eeff"),
+                ..NameValues::default()
+            })),
+            Some("AP1")
+        );
+
+        let name_tbl = LookupTable::read(
+            Some(&name_kind),
+            Some(&rows_json(&[("Switch-A", "FLOOR1")])),
+        );
+        assert_eq!(
+            name_tbl.as_ref().and_then(|t| t.look_up(&NameValues {
+                discovered_name: Some("switch-a"),
+                ..NameValues::default()
+            })),
+            Some("FLOOR1")
+        );
+        assert!(LookupTable::read(Some(&json!("unknownKind")), Some(&ip_rows)).is_none());
+        assert!(mac_address_spellings(None).is_empty());
+        assert!(mac_address_spellings(Some("invalid")).is_empty());
+    }
 }

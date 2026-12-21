@@ -1290,3 +1290,394 @@ pub fn criteria_replaced_root_cause(
         ),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn do_not_sync_fields_and_path_expansion_cover_all_types_and_refusals() {
+        assert_eq!(parse_do_not_sync_fields(None, None).ok(), Some(None));
+        assert!(parse_do_not_sync_fields(Some(&json!("not-array")), None).is_err());
+        assert!(parse_do_not_sync_fields(Some(&json!([123])), None).is_err());
+        assert!(parse_do_not_sync_fields(Some(&json!(["noSuchField"])), Some("API")).is_err());
+
+        let parsed = parse_do_not_sync_fields(
+            Some(&json!([
+                "requestBody",
+                "requestBody",
+                "tlsClientAuthentication"
+            ])),
+            Some("API"),
+        )
+        .ok()
+        .flatten();
+        assert_eq!(
+            parsed,
+            Some(vec![
+                "requestBody".to_string(),
+                "tlsClientAuthentication".to_string()
+            ])
+        );
+
+        assert_eq!(
+            get_sync_field_paths("requestBody").ok(),
+            Some(vec![
+                "requestBody".to_string(),
+                "requestBodyFormat".to_string()
+            ])
+        );
+        assert_eq!(
+            get_sync_field_paths("tlsClientAuthentication")
+                .ok()
+                .map(|v| v.len()),
+            Some(3)
+        );
+        assert_eq!(
+            get_sync_field_paths("dnsMonitor.resolver").ok(),
+            Some(vec![
+                "dnsMonitor.hostname".to_string(),
+                "dnsMonitor.port".to_string()
+            ])
+        );
+        assert_eq!(
+            get_sync_field_paths("sqlMonitor.connection")
+                .ok()
+                .map(|v| v.len()),
+            Some(9)
+        );
+        assert_eq!(
+            get_sync_field_paths("databaseMonitor.connection")
+                .ok()
+                .map(|v| v.len()),
+            Some(9)
+        );
+        assert_eq!(
+            get_sync_field_paths("externalStatusPageMonitor.components")
+                .ok()
+                .map(|v| v.len()),
+            Some(3)
+        );
+        assert_eq!(
+            get_sync_field_paths("kubernetesMonitor.resources")
+                .ok()
+                .map(|v| v.len()),
+            Some(2)
+        );
+        assert_eq!(
+            get_sync_field_paths("storageArrayMonitor.arrayIdentifier")
+                .ok()
+                .map(|v| v.len()),
+            Some(2)
+        );
+        assert_eq!(
+            get_sync_field_paths("monitorDestination").ok(),
+            Some(vec!["monitorDestination".to_string()])
+        );
+        assert!(get_sync_field_paths("totallyUnknownField").is_err());
+
+        let steps_with_excluded = json!({
+            "monitorStepsInstanceArray": [
+                { "id": "s1", "doNotSyncFields": ["requestBody"] }
+            ]
+        });
+        assert_eq!(has_excluded_sync_fields(None).ok(), Some(false));
+        assert_eq!(has_excluded_sync_fields(Some(&json!({}))).ok(), Some(false));
+        assert_eq!(
+            has_excluded_sync_fields(Some(&steps_with_excluded)).ok(),
+            Some(true)
+        );
+        assert!(validate_monitor_steps_sync_fields(Some(&steps_with_excluded), None).is_err());
+        assert!(
+            validate_monitor_steps_sync_fields(Some(&steps_with_excluded), Some("API")).is_ok()
+        );
+    }
+
+    #[test]
+    fn build_synced_monitor_steps_and_network_device_steps_handle_all_branches() {
+        assert!(build_synced_monitor_steps(None, None, "API").is_err());
+        assert!(build_synced_monitor_steps(Some(&json!({})), None, "API").is_err());
+
+        // Single step matching + nested path preservation (dnsMonitor.resolver for DNS, requestBody for API)
+        let tpl = json!({
+            "monitorStepsInstanceArray": [{
+                "id": "step-1",
+                "doNotSyncFields": ["dnsMonitor.resolver"],
+                "dnsMonitor": { "hostname": "tpl-dns", "port": 53, "query": "example.com" }
+            }]
+        });
+        let cur = json!({
+            "monitorStepsInstanceArray": [{
+                "id": "step-1",
+                "dnsMonitor": { "hostname": "1.1.1.1", "port": 5353 }
+            }]
+        });
+        let synced = build_synced_monitor_steps(Some(&tpl), Some(&cur), "DNS").ok();
+        let synced_val = synced.unwrap_or_default();
+        let s0 = &synced_val["monitorStepsInstanceArray"][0];
+        assert!(s0.get("doNotSyncFields").is_none());
+        assert_eq!(s0["dnsMonitor"]["hostname"], json!("1.1.1.1"));
+        assert_eq!(s0["dnsMonitor"]["port"], json!(5353));
+        assert_eq!(s0["dnsMonitor"]["query"], json!("example.com"));
+
+        let api_tpl = json!({
+            "monitorStepsInstanceArray": [{
+                "id": "step-api",
+                "doNotSyncFields": ["requestBody"],
+                "requestBody": "tpl-body",
+                "requestBodyFormat": "JSON"
+            }]
+        });
+        let api_cur = json!({
+            "monitorStepsInstanceArray": [{
+                "id": "step-api",
+                "requestBody": "custom-body"
+            }]
+        });
+        let api_synced = build_synced_monitor_steps(Some(&api_tpl), Some(&api_cur), "API")
+            .ok()
+            .unwrap_or_default();
+        let as0 = &api_synced["monitorStepsInstanceArray"][0];
+        assert_eq!(as0["requestBody"], json!("custom-body"));
+        assert!(as0.get("requestBodyFormat").is_none());
+
+        // Duplicate template step ID -> STEP_MATCH_FAILED_REFUSAL
+        let dup_tpl = json!({
+            "monitorStepsInstanceArray": [
+                { "id": "dup", "doNotSyncFields": ["requestBody"] },
+                { "id": "dup", "doNotSyncFields": ["requestBody"] }
+            ]
+        });
+        assert!(build_synced_monitor_steps(Some(&dup_tpl), Some(&cur), "API").is_err());
+
+        // Current missing step ID -> STEP_MATCH_FAILED_REFUSAL
+        let cur_no_id = json!({
+            "monitorStepsInstanceArray": [{ "requestBody": "x" }]
+        });
+        assert!(build_synced_monitor_steps(Some(&tpl), Some(&cur_no_id), "DNS").is_err());
+
+        // Network Device rebind & sync errors and success
+        assert!(rebind_network_device_monitor_steps(None, "dev-1").is_err());
+        assert!(rebind_network_device_monitor_steps(Some(&json!({})), "   ").is_err());
+        assert!(rebind_network_device_monitor_steps(
+            Some(&json!({ "monitorStepsInstanceArray": [] })),
+            "dev-1"
+        )
+        .is_err());
+        assert!(rebind_network_device_monitor_steps(
+            Some(&json!({ "monitorStepsInstanceArray": [{}] })),
+            "dev-1"
+        )
+        .is_err());
+
+        let nd_tpl = json!({
+            "monitorStepsInstanceArray": [{
+                "doNotSyncFields": ["monitorDestination"],
+                "networkDeviceMonitor": { "networkDeviceId": "old" }
+            }]
+        });
+        let rebound = rebind_network_device_monitor_steps(Some(&nd_tpl), "dev-42").ok();
+        assert_eq!(
+            rebound.as_ref().map(
+                |v| &v["monitorStepsInstanceArray"][0]["networkDeviceMonitor"]["networkDeviceId"]
+            ),
+            Some(&json!("dev-42"))
+        );
+
+        let cur_two_devs = json!({
+            "monitorStepsInstanceArray": [
+                { "networkDeviceMonitor": { "networkDeviceId": "d1" } },
+                { "networkDeviceMonitor": { "networkDeviceId": { "value": "d2" } } }
+            ]
+        });
+        assert!(build_synced_network_device_monitor_steps(
+            Some(&nd_tpl),
+            Some(&cur_two_devs),
+            None
+        )
+        .is_err());
+        assert!(build_synced_network_device_monitor_steps(Some(&nd_tpl), None, None).is_err());
+        let with_fallback =
+            build_synced_network_device_monitor_steps(Some(&nd_tpl), None, Some("fallback-dev"))
+                .ok();
+        assert_eq!(
+            with_fallback.as_ref().map(
+                |v| &v["monitorStepsInstanceArray"][0]["networkDeviceMonitor"]["networkDeviceId"]
+            ),
+            Some(&json!("fallback-dev"))
+        );
+    }
+
+    #[test]
+    fn device_urls_retarget_custom_fields_and_auto_resolve_cover_edge_cases() {
+        assert!(read_device_url_parts("1invalid://host").is_none());
+        assert!(assert_device_template_url("").is_err());
+        assert!(assert_device_template_url("ftp://host/x").is_err());
+        assert!(assert_device_template_url("https://{{var}}/x").is_err());
+        assert!(assert_device_template_url("https://[]/x").is_err());
+        assert!(assert_device_template_url("https://host:abc/x").is_err());
+        assert!(assert_device_template_url("https://user:pass@[::1]:8443/p?k={{v}}#f").is_ok());
+
+        assert_eq!(
+            build_device_url("https://u:p@tpl.local:8443/api?x={{s}}#h", "2001:db8::1").ok(),
+            Some("https://u:p@[2001:db8::1]:8443/api?x={{s}}#h".to_string())
+        );
+        assert_eq!(
+            build_device_url("http://tpl.local/health", "[2001:db8::2]:8080").ok(),
+            Some("http://[2001:db8::2]/health".to_string())
+        );
+        assert_eq!(
+            build_device_url("http://tpl.local/health", "router-1.corp:9090").ok(),
+            Some("http://router-1.corp/health".to_string())
+        );
+        assert!(build_device_url("http://tpl.local/health", "   ").is_err());
+        assert!(build_device_url("http://tpl.local/health", ".bad..host").is_err());
+        assert_eq!(
+            read_device_url_host("https://[::1]:443/a"),
+            Some("::1".to_string())
+        );
+        assert_eq!(read_device_url_host("https://{{host}}/a"), None);
+
+        // assert_device_template_steps across Network Device, Port, Website
+        assert!(assert_device_template_steps("Network Device", None).is_err());
+        assert!(assert_device_template_steps(
+            "Network Device",
+            Some(&json!({ "monitorStepsInstanceArray": [{}] }))
+        )
+        .is_err());
+        assert!(assert_device_template_steps("Ping", None).is_err());
+        assert!(assert_device_template_steps(
+            "Port",
+            Some(&json!({ "monitorStepsInstanceArray": [{}] }))
+        )
+        .is_err());
+        assert!(assert_device_template_steps(
+            "Port",
+            Some(&json!({ "monitorStepsInstanceArray": [{ "monitorDestinationPort": { "value": 443 } }] }))
+        ).is_ok());
+        assert!(assert_device_template_steps(
+            "Website",
+            Some(&json!({ "monitorStepsInstanceArray": [{ "monitorDestination": "https://example.com/ok" }] }))
+        ).is_ok());
+
+        // keep_device_target_address (URL and non-URL) + retarget_device_monitor_steps
+        let url_tpl = json!({
+            "monitorStepsInstanceArray": [{
+                "monitorDestination": { "_type": "URL", "value": "https://tpl.local:8443/status" }
+            }]
+        });
+        let url_cur = json!({
+            "monitorStepsInstanceArray": [{
+                "monitorDestination": "https://10.0.0.9:8443/status"
+            }]
+        });
+        let kept_url =
+            keep_device_target_address(Some(&url_tpl), Some(&url_cur), Some("Website")).ok();
+        assert_eq!(
+            kept_url
+                .as_ref()
+                .map(|v| &v["monitorStepsInstanceArray"][0]["monitorDestination"]["value"]),
+            Some(&json!("https://10.0.0.9:8443/status"))
+        );
+        assert!(keep_device_target_address(Some(&url_tpl), None, Some("Website")).is_err());
+        assert!(keep_device_target_address(None, Some(&url_cur), Some("Website")).is_err());
+
+        let ip_tpl = json!({ "monitorStepsInstanceArray": [{ "monitorDestination": "1.2.3.4" }] });
+        let ip_cur = json!({ "monitorStepsInstanceArray": [{ "monitorDestination": { "hostname": "sw-1.lan" } }] });
+        assert!(keep_device_target_address(Some(&ip_tpl), Some(&ip_cur), Some("Ping")).is_ok());
+        assert!(keep_device_target_address(Some(&ip_tpl), None, Some("Ping")).is_err());
+
+        assert!(retarget_device_monitor_steps(None, "Ping", "10.0.0.1").is_err());
+        assert!(retarget_device_monitor_steps(Some(&ip_tpl), "Ping", "   ").is_err());
+        assert!(retarget_device_monitor_steps(Some(&ip_tpl), "IP", "router.example.com").is_err());
+        assert!(retarget_device_monitor_steps(Some(&ip_tpl), "Ping", "not a valid host!").is_err());
+        let retargeted = retarget_device_monitor_steps(Some(&ip_tpl), "IP", "10.0.0.5").ok();
+        assert_eq!(
+            retargeted
+                .as_ref()
+                .map(|v| &v["monitorStepsInstanceArray"][0]["monitorDestination"]["_type"]),
+            Some(&json!("IP"))
+        );
+        assert!(retarget_device_monitor_steps(Some(&url_tpl), "API", "10.0.0.6").is_ok());
+
+        // Custom fields & criteria clearing
+        assert!(is_blank_custom_field_value(&Value::Null));
+        assert!(is_blank_custom_field_value(&json!("   ")));
+        assert!(is_blank_custom_field_value(&json!([])));
+        assert!(!is_blank_custom_field_value(&json!(false)));
+        assert!(!is_blank_custom_field_value(&json!(0)));
+        let tpl_cf = json!({ "blank": " ", "keep": "yes", "zero": 0 });
+        assert!(has_template_custom_field_defaults(Some(&tpl_cf)));
+        let overlaid =
+            overlay_template_custom_fields(Some(&json!({ "existing": 1 })), Some(&tpl_cf));
+        assert_eq!(
+            overlaid,
+            Some(json!({ "existing": 1, "keep": "yes", "zero": 0 }))
+        );
+        assert_eq!(
+            overlay_template_custom_fields(Some(&json!({ "a": 1 })), Some(&json!({ "b": "" }))),
+            Some(json!({ "a": 1 }))
+        );
+
+        let before = json!({
+            "monitorStepsInstanceArray": [{
+                "monitorCriteria": {
+                    "monitorCriteriaInstanceArray": [
+                        {
+                            "id": "crit-gone",
+                            "incidents": [{ "id": "inc-1", "autoResolveIncident": true }],
+                            "alerts": [{ "id": "al-1", "autoResolveAlert": true }]
+                        },
+                        {
+                            "id": "crit-kept",
+                            "incidents": [
+                                { "id": "inc-removed", "autoResolveIncident": true },
+                                { "id": "", "autoResolveIncident": true }
+                            ],
+                            "alerts": [{ "id": "al-removed", "autoResolveAlert": true }]
+                        }
+                    ]
+                }
+            }]
+        });
+        let after = json!({
+            "monitorStepsInstanceArray": [{
+                "monitorCriteria": {
+                    "monitorCriteriaInstanceArray": [
+                        { "id": "crit-kept", "incidents": [], "alerts": [] }
+                    ]
+                }
+            }]
+        });
+        assert!(has_monitor_criteria(Some(&before)));
+        let cleared = clear_monitor_criteria(&before);
+        assert!(!has_monitor_criteria(Some(&cleared)));
+
+        let rem_c = auto_resolve_templates_of_criteria_removed(Some(&before), Some(&after));
+        assert!(rem_c.matches_incident(Some("crit-gone"), Some("inc-1")));
+        assert!(rem_c.matches_incident(Some("crit-gone"), None));
+        assert!(!rem_c.matches_incident(None, Some("inc-1")));
+        assert!(rem_c.matches_alert(Some("crit-gone")));
+        assert!(!rem_c.matches_alert(None));
+
+        let rem_t = auto_resolve_templates_of_templates_removed(Some(&before), Some(&after));
+        assert!(rem_t.matches_incident(Some("crit-kept"), Some("inc-removed")));
+        assert!(rem_t.matches_incident(Some("crit-kept"), None));
+        assert!(rem_t.matches_alert(Some("crit-kept")));
+
+        for because in [
+            CriteriaReplacedBecause::LinkedToTemplate,
+            CriteriaReplacedBecause::ClearedOnUnlink,
+            CriteriaReplacedBecause::SyncedFromTemplate,
+            CriteriaReplacedBecause::CriteriaChanged,
+        ] {
+            for kept in [false, true] {
+                for is_inc in [true, false] {
+                    let msg = criteria_replaced_root_cause(is_inc, because, "Mon", "Tpl", kept);
+                    assert!(msg.contains("Mon"));
+                }
+            }
+        }
+    }
+}

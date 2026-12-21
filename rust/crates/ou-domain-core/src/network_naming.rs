@@ -1124,4 +1124,49 @@ mod tests {
         assert!(!is_named_by_person("AP-01", "10.0.0.9", "dmb-5", "AP-01"));
         assert!(!is_named_by_person("", "10.0.0.9", "", ""));
     }
+
+    #[test]
+    fn read_mac_fallbacks_and_on_behalf_of_preserve_actor_and_tenant() {
+        assert_eq!(read_mac(None), None);
+        assert_eq!(
+            read_mac(Some(&json!({"macAddress": {"value": "aa:bb:cc:dd:ee:01"}}))),
+            Some("aa:bb:cc:dd:ee:01".into())
+        );
+        assert_eq!(
+            read_mac(Some(
+                &json!({"controller": {"values": {"macAddress": "aa:bb:cc:dd:ee:02"}}})
+            )),
+            Some("aa:bb:cc:dd:ee:02".into())
+        );
+        assert_eq!(
+            read_mac(Some(
+                &json!({"ownMacAddress": {"value": "aa:bb:cc:dd:ee:03"}})
+            )),
+            Some("aa:bb:cc:dd:ee:03".into())
+        );
+        assert_eq!(
+            read_mac(Some(
+                &json!({"scannedMacAddress": {"value": "aa:bb:cc:dd:ee:04"}})
+            )),
+            Some("aa:bb:cc:dd:ee:04".into())
+        );
+        assert_eq!(read_mac(Some(&json!({"macAddress": {"value": ""}}))), None);
+
+        let pid = Uuid::new_v4();
+        let caller = InteractionProps {
+            user_id: Some("u-1".into()),
+            session_id: Some("s-1".into()),
+            api_key_id: Some("k-1".into()),
+            api_key_name: Some("Key".into()),
+            mcp_oauth_grant_id: Some("g-1".into()),
+            mcp_client_name: Some("Mcp".into()),
+            request_id: Some("r-1".into()),
+            ..InteractionProps::default()
+        };
+        let proxied = on_behalf_of(&caller, pid);
+        assert!(proxied.is_root);
+        assert_eq!(proxied.user_id.as_deref(), Some("u-1"));
+        assert_eq!(proxied.tenant_id.as_deref(), Some(pid.to_string().as_str()));
+        assert_eq!(proxied.request_id.as_deref(), Some("r-1"));
+    }
 }

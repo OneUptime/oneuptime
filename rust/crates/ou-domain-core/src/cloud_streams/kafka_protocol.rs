@@ -839,6 +839,9 @@ fn decode_message_v0_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::Write;
 
     type TestResult = Result<(), KafkaProtocolError>;
 
@@ -1051,6 +1054,198 @@ mod tests {
             oauth_bearer_initial_response("t0k3n"),
             b"n,,\x01auth=Bearer t0k3n\x01\x01".to_vec()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn kafka_encoders_decoders_gzip_control_v0_v1_and_error_paths_work() -> TestResult {
+        assert_eq!(request_version(API_KEY_FETCH), 4);
+        assert_eq!(request_version(API_KEY_LIST_OFFSETS), 1);
+        assert_eq!(request_version(API_KEY_API_VERSIONS), 0);
+        assert_eq!(error("oops").to_string(), "oops");
+
+        // Encoders
+        let hs = encode_sasl_handshake("OAUTHBEARER")?;
+        assert_eq!(
+            KafkaReader::new(&hs, 0).string()?,
+            Some("OAUTHBEARER".to_string())
+        );
+        let auth = encode_sasl_authenticate(b"token-bytes")?;
+        assert_eq!(
+            KafkaReader::new(&auth, 0).bytes()?,
+            Some(&b"token-bytes"[..])
+        );
+        let lo = encode_list_offsets("events", &[0, 1], EARLIEST_OFFSET)?;
+        assert!(!lo.is_empty());
+        let fe = encode_fetch(
+            "events",
+            &[FetchPartitionRequest {
+                partition: 0,
+                offset: 10,
+                max_bytes: 1024,
+            }],
+            500,
+            1,
+            4096,
+        )?;
+        assert!(!fe.is_empty());
+
+        // KafkaWriter None string/bytes & KafkaReader error cases
+        let mut w = KafkaWriter::new();
+        w.string(None)?.bytes(None)?.int32(-1);
+        let buf = w.into_bytes();
+        let mut r = KafkaReader::new(&buf, 0);
+        assert_eq!(r.string()?, None);
+        assert_eq!(r.bytes()?, None);
+        assert_eq!(r.array_count(10)?, None);
+
+        assert!(KafkaReader::new(&[0xff, 0xfe], 0).string().is_err());
+        assert!(KafkaReader::new(&[0xff, 0xff, 0xff, 0xfe], 0)
+            .bytes()
+            .is_err());
+        assert!(KafkaReader::new(&[0, 0, 0, 50], 0).array_count(10).is_err());
+        assert!(KafkaReader::new(&[0], 0).int32().is_err());
+
+        // decode_api_versions, decode_sasl_handshake, decode_sasl_authenticate
+        let mut av = KafkaWriter::new();
+        av.int16(0)
+            .array_count(1)?
+            .int16(API_KEY_FETCH)
+            .int16(0)
+            .int16(4);
+        let (ec, ranges) = decode_api_versions(&av.into_bytes())?;
+        assert_eq!(ec, 0);
+        assert_eq!(ranges[0].max_version, 4);
+
+        let mut sh = KafkaWriter::new();
+        sh.int16(0)
+            .array_count(2)?
+            .string(Some("OAUTHBEARER"))?
+            .string(Some(""))?;
+        let (ec, mechs) = decode_sasl_handshake(&sh.into_bytes())?;
+        assert_eq!(ec, 0);
+        assert_eq!(mechs, vec!["OAUTHBEARER".to_string()]);
+
+        let mut sa = KafkaWriter::new();
+        sa.int16(KAFKA_ERROR_SASL_AUTHENTICATION_FAILED)
+            .string(Some("bad token"))?;
+        let (ec, msg) = decode_sasl_authenticate(&sa.into_bytes())?;
+        assert_eq!(ec, KAFKA_ERROR_SASL_AUTHENTICATION_FAILED);
+        assert_eq!(msg, "bad token");
+
+        // Build v2 batch helper with custom attributes & body (gzip, bad gzip, control, snappy, key+null value)
+        let build_v2 = |base_offset: i64, attrs: i16, count: i32, payload: &[u8]| -> Vec<u8> {
+            let mut checked = KafkaWriter::new();
+            checked
+                .int16(attrs)
+                .int32(0)
+                .int64(1_700_000_000_000)
+                .int64(1_700_000_000_000)
+                .int64(-1)
+                .int16(-1)
+                .int32(-1)
+                .int32(count)
+                .raw(payload);
+            let checked = checked.into_bytes();
+            let crc = crc32c(&checked);
+            let mut batch = KafkaWriter::new();
+            batch.int32(0).int8(2).raw(&crc.to_be_bytes()).raw(&checked);
+            let batch = batch.into_bytes();
+            let mut framed = KafkaWriter::new();
+            framed
+                .int64(base_offset)
+                .int32(i32::try_from(batch.len()).unwrap_or(0))
+                .raw(&batch);
+            framed.into_bytes()
+        };
+
+        // Gzip-compressed v2 record with key + null value
+        let mut rec = vec![0u8];
+        rec.extend(varint(5)); // ts delta
+        rec.extend(varint(0)); // offset delta
+        rec.extend(varint(3)); // key len
+        rec.extend(b"key");
+        rec.extend(varint(-1)); // null value
+        rec.extend(varint(0)); // headers
+        let mut raw_recs = varint(i64::try_from(rec.len()).unwrap_or(0));
+        raw_recs.extend(rec);
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&raw_recs).map_err(|e| error(e.to_string()))?;
+        let compressed = gz.finish().map_err(|e| error(e.to_string()))?;
+        let gz_set = decode_record_set(&build_v2(10, COMPRESSION_GZIP, 1, &compressed))?;
+        assert_eq!(gz_set.records.len(), 1);
+        assert_eq!(gz_set.records[0].value, None);
+        assert_eq!(gz_set.records[0].timestamp_ms, 1_700_000_000_005);
+
+        // Corrupt gzip -> skipped
+        let bad_gz = decode_record_set(&build_v2(11, COMPRESSION_GZIP, 1, b"not-gzip"))?;
+        assert_eq!(bad_gz.skipped_batches, 1);
+        // Unsupported compression (2 = snappy) -> skipped
+        let snappy = decode_record_set(&build_v2(12, 2, 1, b"x"))?;
+        assert_eq!(snappy.skipped_batches, 1);
+        // Control batch -> 0 records, 0 skipped
+        let ctrl = decode_record_set(&build_v2(13, CONTROL_BATCH, 0, b""))?;
+        assert_eq!(ctrl.skipped_batches, 0);
+        assert_eq!(ctrl.next_offset, Some(14));
+
+        // v0 & v1 message sets (uncompressed & compressed)
+        let mut msg_v0 = KafkaWriter::new();
+        msg_v0
+            .int32(0)
+            .int8(0)
+            .int8(0)
+            .bytes(None)?
+            .bytes(Some(b"v0"))?;
+        let msg_v0 = msg_v0.into_bytes();
+        let mut frame_v0 = KafkaWriter::new();
+        frame_v0
+            .int64(20)
+            .int32(i32::try_from(msg_v0.len()).unwrap_or(0))
+            .raw(&msg_v0);
+        let s0 = decode_record_set(&frame_v0.into_bytes())?;
+        assert_eq!(s0.records.len(), 1);
+        assert_eq!(s0.records[0].value.as_deref(), Some(&b"v0"[..]));
+
+        let mut msg_v1_comp = KafkaWriter::new();
+        msg_v1_comp
+            .int32(0)
+            .int8(1)
+            .int8(1) // compressed -> skipped
+            .int64(999)
+            .bytes(None)?
+            .bytes(Some(b"gz"))?;
+        let msg_v1_comp = msg_v1_comp.into_bytes();
+        let mut frame_v1 = KafkaWriter::new();
+        frame_v1
+            .int64(21)
+            .int32(i32::try_from(msg_v1_comp.len()).unwrap_or(0))
+            .raw(&msg_v1_comp);
+        let s1 = decode_record_set(&frame_v1.into_bytes())?;
+        assert_eq!(s1.skipped_batches, 1);
+        assert_eq!(s1.next_offset, Some(22));
+
+        // Bad magic -> error
+        let mut bad_magic = KafkaWriter::new();
+        bad_magic.int64(0).int32(6).int32(0).int8(9).int8(0);
+        assert!(decode_record_set(&bad_magic.into_bytes()).is_err());
+
+        // Fetch with aborted transaction & null record bytes
+        let mut fb = KafkaWriter::new();
+        fb.int32(5)
+            .array_count(1)?
+            .string(Some("logs"))?
+            .array_count(1)?
+            .int32(2)
+            .int16(0)
+            .int64(10)
+            .int64(10)
+            .array_count(1)?
+            .int64(1)
+            .int64(2)
+            .bytes(None)?;
+        let (throttle, parts) = decode_fetch(&fb.into_bytes())?;
+        assert_eq!(throttle, 5);
+        assert_eq!(parts[0].records.len(), 0);
         Ok(())
     }
 }

@@ -691,16 +691,164 @@ mod tests {
             real.aws("rds", "cn-north-1"),
             "https://rds.cn-north-1.amazonaws.com.cn/"
         );
+        assert_eq!(real.aws_iam("us-east-1"), "https://iam.amazonaws.com/");
+        assert_eq!(
+            real.aws_iam("us-gov-west-1"),
+            "https://iam.us-gov.amazonaws.com/"
+        );
+        assert_eq!(
+            real.aws_iam("cn-north-1"),
+            "https://iam.cn-north-1.amazonaws.com.cn/"
+        );
+        assert!(real
+            .aws_s3_control("123", "us-east-1")
+            .contains("amazonaws.com"));
+        assert!(real
+            .aws_s3_control("123", "cn-north-1")
+            .contains("amazonaws.com.cn"));
+        assert_eq!(real.aws_savings_plans("eu-west-1").1, "us-east-1");
+        assert_eq!(real.aws_savings_plans("cn-northwest-1").1, "cn-northwest-1");
+        assert_eq!(real.azure_login(false), "https://login.microsoftonline.com");
+        assert_eq!(real.azure_login(true), "https://login.microsoftonline.us");
+        assert_eq!(real.azure_management(false), "https://management.azure.com");
         assert_eq!(
             real.azure_management(true),
             "https://management.usgovcloudapi.net"
         );
+        assert!(real
+            .azure_metrics_batch("eastus")
+            .contains("metrics.monitor.azure.com"));
+        assert!(Endpoints::azure_scope(false).contains("management.azure.com"));
+        assert!(Endpoints::azure_scope(true).contains("usgovcloudapi.net"));
+        assert!(real.azure_blob("acct", false).contains("core.windows.net"));
+        assert!(real.azure_blob("acct", true).contains("usgovcloudapi.net"));
+        assert_eq!(
+            Endpoints::azure_storage_scope(),
+            "https://storage.azure.com/.default"
+        );
+        assert_eq!(
+            real.azure_log_analytics(false),
+            "https://api.loganalytics.io"
+        );
+        assert_eq!(
+            real.azure_log_analytics(true),
+            "https://api.loganalytics.us"
+        );
+        assert_eq!(
+            real.gcp_token("https://oauth2.googleapis.com/token"),
+            "https://oauth2.googleapis.com/token"
+        );
+        assert!(real.gcp_compute().contains("compute.googleapis.com"));
+        assert!(real.gcp_bigquery().contains("bigquery.googleapis.com"));
+        assert!(real.gcp_monitoring().contains("monitoring.googleapis.com"));
+        assert!(real.gcp_asset().contains("cloudasset.googleapis.com"));
+        assert!(real.gcp_logging().contains("logging.googleapis.com"));
+        assert!(real
+            .gcp_service_health()
+            .contains("servicehealth.googleapis.com"));
+        assert!(real.gcp_prometheus().contains("monitoring.googleapis.com"));
+        assert!(real
+            .gcp_recommender()
+            .contains("recommender.googleapis.com"));
+        assert!(real
+            .gcp_resource_manager()
+            .contains("cloudresourcemanager.googleapis.com/v3"));
+        assert!(real
+            .gcp_resource_manager_v1()
+            .contains("cloudresourcemanager.googleapis.com/v1"));
+        assert!(real.gcp_storage().contains("storage.googleapis.com"));
+        assert!(real
+            .gcp_network_security()
+            .contains("networksecurity.googleapis.com"));
+
         let local = Endpoints::local("http://127.0.0.1:9/");
         assert_eq!(
             local.aws("sts", "us-east-1"),
             "http://127.0.0.1:9/aws/sts/us-east-1/"
         );
+        assert_eq!(
+            local.aws_iam("us-east-1"),
+            "http://127.0.0.1:9/aws/iam/us-east-1/"
+        );
+        assert_eq!(
+            local.aws_s3_control("123", "us-east-1"),
+            "http://127.0.0.1:9/aws/s3-control/123/us-east-1/"
+        );
+        assert_eq!(
+            local.aws_savings_plans("us-east-1").0,
+            "http://127.0.0.1:9/aws/savingsplans/us-east-1/"
+        );
+        assert_eq!(
+            local.azure_metrics_batch("eastus"),
+            "http://127.0.0.1:9/azure-metrics/eastus"
+        );
+        assert_eq!(
+            local.azure_blob("acct", false),
+            "http://127.0.0.1:9/azure-blob/acct"
+        );
+        assert_eq!(
+            local.azure_log_analytics(false),
+            "http://127.0.0.1:9/azure-logs"
+        );
         assert_eq!(local.gcp_compute(), "http://127.0.0.1:9/gcp");
+        assert_eq!(local.gcp_bigquery(), "http://127.0.0.1:9/gcp-bigquery");
+        assert_eq!(local.gcp_monitoring(), "http://127.0.0.1:9/gcp-monitoring");
+        assert_eq!(local.gcp_asset(), "http://127.0.0.1:9/gcp-asset");
+        assert_eq!(local.gcp_logging(), "http://127.0.0.1:9/gcp-logging");
+        assert_eq!(
+            local.gcp_service_health(),
+            "http://127.0.0.1:9/gcp-service-health"
+        );
+        assert_eq!(local.gcp_prometheus(), "http://127.0.0.1:9/gcp-prometheus");
+        assert_eq!(
+            local.gcp_recommender(),
+            "http://127.0.0.1:9/gcp-recommender"
+        );
+        assert_eq!(
+            local.gcp_resource_manager(),
+            "http://127.0.0.1:9/gcp-resource-manager"
+        );
+        assert_eq!(
+            local.gcp_resource_manager_v1(),
+            "http://127.0.0.1:9/gcp-resource-manager-v1"
+        );
+        assert_eq!(local.gcp_storage(), "http://127.0.0.1:9/gcp-storage");
+        assert_eq!(
+            local.gcp_network_security(),
+            "http://127.0.0.1:9/gcp-network-security"
+        );
+
+        // Value helpers & scrubbing
+        assert_eq!(js_string(&json!(42.0)), "42");
+        assert_eq!(js_string(&json!(42.5)), "42.5");
+        assert_eq!(js_string(&json!(true)), "true");
+        assert_eq!(js_number(Some(&json!(" 3.5 "))), 3.5);
+        assert_eq!(js_number(Some(&json!(""))), 0.0);
+        assert_eq!(js_number(Some(&json!(true))), 1.0);
+        assert_eq!(number_json(10.0), json!(10));
+        assert_eq!(number_json(10.5), json!(10.5));
+        assert!(truthy(Some(&json!("hi"))).is_some());
+        assert!(truthy(Some(&json!(""))).is_none());
+        assert!(truthy(Some(&json!(0))).is_none());
+        assert!(truthy(Some(&json!(false))).is_none());
+        assert_eq!(
+            scrub("leak secret-xyz here", &["secret-xyz"]),
+            "leak [REDACTED] here"
+        );
+        let err = CloudError::from_status("denied", 403, String::new());
+        assert_eq!(err.kind, FailureKind::Permission);
+        assert_eq!(
+            CloudError::from_status("auth", 401, String::new()).kind,
+            FailureKind::Authentication
+        );
+        assert_eq!(
+            CloudError::from_status("rate", 429, String::new()).kind,
+            FailureKind::RateLimited
+        );
+        assert_eq!(
+            CloudError::from_status("srv", 503, String::new()).kind,
+            FailureKind::Unavailable
+        );
     }
 
     #[test]

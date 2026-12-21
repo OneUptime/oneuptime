@@ -1376,6 +1376,18 @@ pub async fn read_projects(ask: GcpReadAsk<'_>) -> Result<CloudReadResult, Cloud
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloud_parity::CloudAddedMetric;
+    use crate::cloud_savings::aws::AwsKeys;
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+    use axum::extract::{Path, Query};
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::Router;
+    use base64::Engine as _;
+    use std::collections::HashMap;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
 
     fn metric(stored_name: &str) -> GcpReadMetric {
         gcp_catalog::read_metrics()
@@ -1488,5 +1500,182 @@ mod tests {
         assert!(is_project_id("shop-prod"));
         assert!(!is_project_id("Shop"));
         assert!(!is_project_id("shop-"));
+    }
+
+    #[tokio::test]
+    async fn gcp_read_projects_reads_time_series_ops_agent_and_split_learnings_against_local_axum(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+        let der: Pkcs8V1Der<'_> = key.as_der()?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+        let pem = format!("-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n");
+        let sa = json!({
+            "type": "service_account",
+            "project_id": "shop-prod",
+            "private_key_id": "kid-gcp-read-1",
+            "private_key": pem,
+            "client_email": "reader@shop-prod.iam.gserviceaccount.com",
+            "token_uri": "https://oauth2.googleapis.com/token"
+        })
+        .to_string();
+
+        let app = Router::new().route(
+            "/{*rest}",
+            post(|Path(rest): Path<String>| async move {
+                if rest.contains("token") {
+                    return (
+                        StatusCode::OK,
+                        json!({"access_token": "gcp-read-tok", "expires_in": 3600}).to_string(),
+                    );
+                }
+                (StatusCode::OK, json!({"data": {"result": []}}).to_string())
+            })
+            .get(
+                |Path(rest): Path<String>, Query(q): Query<HashMap<String, String>>| async move {
+                    if rest.contains("timeSeries") {
+                        let filter = q.get("filter").map(String::as_str).unwrap_or("");
+                        if filter.contains("compute.googleapis.com/instance/cpu/utilization") {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "timeSeries": [{
+                                        "metric": { "type": "compute.googleapis.com/instance/cpu/utilization" },
+                                        "resource": {
+                                            "type": "gce_instance",
+                                            "labels": {
+                                                "project_id": "shop-prod",
+                                                "instance_id": "1001",
+                                                "zone": "us-central1-a"
+                                            }
+                                        },
+                                        "metadata": { "systemLabels": { "name": "api-vm-1" } },
+                                        "points": [{
+                                            "interval": { "endTime": "2026-12-18T10:00:00Z" },
+                                            "value": { "doubleValue": 0.42 }
+                                        }]
+                                    }]
+                                })
+                                .to_string(),
+                            );
+                        }
+                        if filter.contains("agent.googleapis.com/memory/percent_used") {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "timeSeries": [{
+                                        "metric": {
+                                            "type": "agent.googleapis.com/memory/percent_used",
+                                            "labels": { "state": "used" }
+                                        },
+                                        "resource": {
+                                            "type": "gce_instance",
+                                            "labels": {
+                                                "project_id": "shop-prod",
+                                                "instance_id": "1001",
+                                                "zone": "us-central1-a"
+                                            }
+                                        },
+                                        "points": [{
+                                            "interval": { "endTime": "2026-12-18T10:00:00Z" },
+                                            "value": { "doubleValue": 65.0 }
+                                        }]
+                                    }]
+                                })
+                                .to_string(),
+                            );
+                        }
+                        if filter.contains("custom.googleapis.com/http/requests") {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "timeSeries": [{
+                                        "metric": {
+                                            "type": "custom.googleapis.com/http/requests",
+                                            "labels": { "route": "/health" }
+                                        },
+                                        "resource": {
+                                            "type": "gce_instance",
+                                            "labels": {
+                                                "project_id": "shop-prod",
+                                                "instance_id": "1001",
+                                                "zone": "us-central1-a"
+                                            }
+                                        },
+                                        "points": [{
+                                            "interval": { "endTime": "2026-12-18T10:00:00Z" },
+                                            "value": { "int64Value": "12" }
+                                        }]
+                                    }]
+                                })
+                                .to_string(),
+                            );
+                        }
+                        return (StatusCode::OK, json!({ "timeSeries": [] }).to_string());
+                    }
+                    (StatusCode::OK, json!({}).to_string())
+                },
+            ),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                session_token: None,
+            },
+        )?;
+        let settings = ConnectionSettings {
+            project_id: Uuid::nil(),
+            connection_id: Uuid::nil(),
+            provider: "gcp".into(),
+            config: Map::from_iter([("projectId".into(), json!("shop-prod"))]),
+            secrets: Map::from_iter([("serviceAccountJson".into(), json!(sa))]),
+        };
+        let added = vec![CloudAddedMetric {
+            key: "k-gcp-split".into(),
+            provider: "gcp".into(),
+            scope: "resourceType".into(),
+            resource_type: "gce_instance".into(),
+            cloud_resource_id: None,
+            azure_resource_id: None,
+            account_id: Some("shop-prod".into()),
+            region: None,
+            dimensions: None,
+            resource_labels: None,
+            namespace: None,
+            name: "custom.googleapis.com/http/requests".into(),
+            aggregation: "ALIGN_MEAN".into(),
+            grain: None,
+            unit: "1".into(),
+            split_by: Some("route".into()),
+            resource_label_keys: None,
+            added_at: "2026-12-01T00:00:00Z".into(),
+            added_by_user_id: None,
+        }];
+        let now = DateTime::parse_from_rfc3339("2026-12-18T10:05:00Z")?.with_timezone(&Utc);
+        let budget = ReadBudget::new(400, std::time::Duration::from_secs(10));
+        let res = read_projects(GcpReadAsk {
+            clouds: &clouds,
+            settings: &settings,
+            state: &Map::new(),
+            service_name: "gcp-prod",
+            connection_id: "conn-1",
+            now,
+            budget: &budget,
+            added_metrics: &added,
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(!res.reported.is_empty());
+        assert!(res.points_written >= 2);
+        assert!(res.next_state.contains_key("gcpOpsAgentSeen"));
+        assert!(res.next_state.contains_key("gcpSplitValues"));
+        Ok(())
     }
 }

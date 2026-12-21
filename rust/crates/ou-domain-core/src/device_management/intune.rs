@@ -285,7 +285,107 @@ fn parse_battery(body: Option<&Value>) -> Option<i32> {
 mod tests {
     use super::super::device::iso;
     use super::*;
+    use crate::device_management::api::{Api, Budget};
+    use crate::device_management::device::Provider;
+    use crate::device_management::settings::{Credentials, IntuneHosts, Settings};
+    use crate::device_management::transport::{Answer, Request, Transport, Unsent};
+    use async_trait::async_trait;
+    use parking_lot::Mutex;
     use serde_json::json;
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[derive(Debug)]
+    struct StubTransport(Mutex<VecDeque<Result<Answer, Unsent>>>);
+
+    #[async_trait]
+    impl Transport for StubTransport {
+        async fn check_allowed(&self, _request: &Request) -> Result<(), Unsent> {
+            Ok(())
+        }
+        async fn send(&self, _request: Request) -> Result<Answer, Unsent> {
+            self.0
+                .lock()
+                .pop_front()
+                .unwrap_or_else(|| Ok(Answer::new(200, "{}".to_string())))
+        }
+    }
+
+    fn intune_api(answers: Vec<Answer>) -> Result<Api, String> {
+        let mut list = vec![Answer::new(
+            200,
+            json!({"access_token": "graph-tok", "expires_in": 3600}).to_string(),
+        )];
+        list.extend(answers);
+        let transport = Arc::new(StubTransport(Mutex::new(
+            list.into_iter().map(Ok).collect(),
+        )));
+        Api::new(
+            Settings {
+                provider: Provider::Intune,
+                tenant: "contoso.onmicrosoft.com".to_string(),
+                credentials: Credentials::Intune {
+                    client_id: "11111111-1111-1111-1111-111111111111".to_string(),
+                    client_secret: "secret".to_string(),
+                    hosts: IntuneHosts {
+                        login: "https://login.microsoftonline.com",
+                        graph: "https://graph.microsoft.com",
+                    },
+                },
+            },
+            transport,
+            Budget {
+                max_requests: 20,
+                max_duration: Duration::from_secs(10),
+                longest_pause: Duration::from_millis(1),
+            },
+        )
+        .map_err(|e| format!("{e:?}"))
+    }
+
+    #[tokio::test]
+    async fn intune_probe_read_fleet_apps_and_battery_cover_odata_paging_and_errors(
+    ) -> Result<(), String> {
+        let mut api = intune_api(vec![
+            Answer::new(200, json!({"value": [{"id": "d1"}]}).to_string()),
+            Answer::new(200, json!({"enrolledDeviceCount": 14}).to_string()),
+            Answer::new(
+                200,
+                json!({
+                    "value": [{"id": "d1", "operatingSystem": "iOS", "deviceName": "iPhone 15", "deviceCategoryDisplayName": "Exec"}],
+                    "@odata.nextLink": "https://graph.microsoft.com/v1.0/deviceManagement/managedDevices?$skiptoken=p2"
+                })
+                .to_string(),
+            ),
+            Answer::new(
+                200,
+                json!({"value": [{"id": "d2", "operatingSystem": "Android", "deviceName": "Pixel"}]}).to_string(),
+            ),
+            Answer::new(
+                200,
+                json!({"detectedApps": [{"displayName": "Slack", "version": "4.0"}]}).to_string(),
+            ),
+            Answer::new(
+                200,
+                json!({"hardwareInformation": {"batteryLevelPercentage": 88}}).to_string(),
+            ),
+        ])?;
+        assert_eq!(probe_connection(&mut api).await.ok(), Some(Some(14)));
+        let fleet = read_fleet(&mut api).await.ok().unwrap_or_default();
+        assert_eq!(fleet.devices.len(), 2);
+        assert_eq!(fleet.enterprise_id, "contoso.onmicrosoft.com");
+        let apps = read_apps(&mut api, "d1").await.ok().unwrap_or_default();
+        assert_eq!(apps.len(), 1);
+        assert_eq!(read_battery(&mut api, "d1").await.ok(), Some(Some(88)));
+
+        let mut bad_api = intune_api(vec![Answer::new(
+            200,
+            json!({"error": "not-list"}).to_string(),
+        )])?;
+        assert!(read_fleet(&mut bad_api).await.is_err());
+        Ok(())
+    }
 
     #[test]
     fn intune_s_devices_are_read_with_their_categories_and_syncs() {

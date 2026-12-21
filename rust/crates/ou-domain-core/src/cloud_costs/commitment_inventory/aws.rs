@@ -974,3 +974,217 @@ pub async fn read_aws_commitment_inventory(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::any;
+    use axum::Router;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn aws_commitment_inventory_reads_plans_reservations_and_classifies_failures(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Failure classifiers
+        assert_eq!(
+            describe_aws_commitment_inventory_failure(&ReadError::BudgetSpent).0,
+            CostState::Failed
+        );
+        assert_eq!(
+            describe_aws_commitment_inventory_failure(&ReadError::Cloud(CloudError {
+                kind: FailureKind::Permission,
+                ..CloudError::settings("denied")
+            }))
+            .0,
+            CostState::NotAllowed
+        );
+        assert_eq!(
+            describe_aws_commitment_inventory_failure(&ReadError::Cloud(CloudError::settings(
+                "other"
+            )))
+            .0,
+            CostState::Failed
+        );
+
+        let desc_mode = Arc::new(AtomicUsize::new(0));
+        let dm = desc_mode.clone();
+        let app = Router::new().route(
+            "/{*rest}",
+            any(move |headers: HeaderMap, body: String| {
+                let dm = dm.clone();
+                async move {
+                    let target = headers
+                        .get("x-amz-target")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if target.ends_with(".GetSavingsPlansUtilizationDetails") {
+                        return (
+                            StatusCode::OK,
+                            HeaderMap::new(),
+                            json!({
+                                "SavingsPlansUtilizationDetails": [{
+                                    "SavingsPlanArn": "arn:aws:savingsplans::123456789012:savingsplan/sp-1",
+                                    "Attributes": {
+                                        "Region": "us-east-1",
+                                        "InstanceFamily": "m6i",
+                                        "SavingsPlansType": "ComputeSavingsPlans",
+                                        "PaymentOption": "No Upfront",
+                                        "PurchaseTerm": "1yr",
+                                        "StartDateTime": "2026-01-01T00:00:00Z",
+                                        "EndDateTime": "2027-01-01T00:00:00Z"
+                                    },
+                                    "Utilization": {
+                                        "TotalCommitment": "720.0",
+                                        "UsedCommitment": "600.0",
+                                        "UnusedCommitment": "120.0",
+                                        "UtilizationPercentage": "83.33"
+                                    },
+                                    "Savings": {
+                                        "NetSavings": "180.0",
+                                        "OnDemandCostEquivalent": "900.0"
+                                    }
+                                }]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if target.ends_with(".GetReservationUtilization") {
+                        if body.contains("Amazon Elastic Compute Cloud") {
+                            return (
+                                StatusCode::OK,
+                                HeaderMap::new(),
+                                json!({
+                                    "UtilizationsByTime": [{
+                                        "Groups": [{
+                                            "Key": "sub-ec2-1",
+                                            "Attributes": {
+                                                "subscriptionId": "sub-ec2-1",
+                                                "instanceType": "m5.large",
+                                                "region": "us-east-1",
+                                                "platform": "Linux",
+                                                "startDateTime": "2026-01-01T00:00:00Z",
+                                                "endDateTime": "2027-01-01T00:00:00Z",
+                                                "leaseContractLength": "1yr",
+                                                "paymentOption": "All Upfront"
+                                            },
+                                            "Utilization": {
+                                                "UtilizationPercentage": "90.0",
+                                                "PurchasedHours": "720",
+                                                "TotalActualHours": "648",
+                                                "UnusedHours": "72",
+                                                "AmortizedUpfrontFee": "100.0",
+                                                "AmortizedRecurringFee": "50.0",
+                                                "TotalAmortizedFee": "150.0",
+                                                "NetRISavings": "80.0",
+                                                "OnDemandCostOfRIHoursUsed": "230.0"
+                                            }
+                                        }]
+                                    }]
+                                })
+                                .to_string(),
+                            );
+                        }
+                        return (
+                            StatusCode::OK,
+                            HeaderMap::new(),
+                            json!({ "UtilizationsByTime": [] }).to_string(),
+                        );
+                    }
+                    // DescribeSavingsPlans REST endpoint
+                    match dm.fetch_add(1, Ordering::SeqCst) {
+                        0 => (
+                            StatusCode::OK,
+                            HeaderMap::new(),
+                            json!({
+                                "savingsPlans": [
+                                    {
+                                        "savingsPlanArn": "arn:aws:savingsplans::123456789012:savingsplan/sp-1",
+                                        "savingsPlanId": "sp-1",
+                                        "state": "active",
+                                        "start": "2026-01-01T00:00:00Z",
+                                        "end": "2027-01-01T00:00:00Z",
+                                        "commitment": "1.0",
+                                        "paymentOption": "No Upfront",
+                                        "termDurationInSeconds": 31536000,
+                                        "savingsPlanType": "Compute",
+                                        "region": "us-east-1",
+                                        "ec2InstanceFamily": "m6i",
+                                        "currency": "USD"
+                                    },
+                                    {
+                                        "savingsPlanArn": "arn:aws:savingsplans::123456789012:savingsplan/sp-queued",
+                                        "savingsPlanId": "sp-queued",
+                                        "state": "queued",
+                                        "start": "2027-01-01T00:00:00Z",
+                                        "end": "2028-01-01T00:00:00Z",
+                                        "commitment": "2.0",
+                                        "paymentOption": "All Upfront",
+                                        "termDurationInSeconds": 31536000,
+                                        "savingsPlanType": "EC2Instance",
+                                        "region": "us-east-1",
+                                        "ec2InstanceFamily": "c6i",
+                                        "currency": "USD"
+                                    }
+                                ]
+                            })
+                            .to_string(),
+                        ),
+                        1 => {
+                            let mut h = HeaderMap::new();
+                            if let Ok(v) = "AccessDeniedException".parse() {
+                                h.insert("x-amzn-errortype", v);
+                            }
+                            (StatusCode::FORBIDDEN, h, "denied".to_string())
+                        }
+                        _ => (StatusCode::INTERNAL_SERVER_ERROR, HeaderMap::new(), "err".to_string()),
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let keys = AwsKeys {
+            access_key_id: "AKIAEXAMPLE".into(),
+            secret_access_key: "SECRETEXAMPLE".into(),
+            session_token: None,
+        };
+        let clouds = Clouds::local(&base, keys.clone())?;
+        let budget = ReadBudget::new(200, std::time::Duration::from_secs(10));
+        let call = AwsCommitmentCall {
+            clouds: &clouds,
+            keys: &keys,
+            region: "us-east-1",
+            budget: &budget,
+        };
+        let now = DateTime::parse_from_rfc3339("2026-11-20T00:00:00Z")?.with_timezone(&Utc);
+
+        let inv1 = read_aws_commitment_inventory(call, now, "123456789012", true)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(inv1.state, CostState::Reading);
+        assert!(inv1.message.is_none());
+        assert_eq!(inv1.records.len(), 3); // sp-1 + queued sp-queued + EC2 RI
+
+        let inv2 = read_aws_commitment_inventory(call, now, "123456789012", false)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(inv2
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("DescribeSavingsPlans")));
+
+        let inv3 = read_aws_commitment_inventory(call, now, "123456789012", false)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(inv3.message.is_some());
+        Ok(())
+    }
+}

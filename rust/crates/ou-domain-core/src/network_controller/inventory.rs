@@ -185,3 +185,163 @@ pub async fn record_inventory<'a>(
         candidates,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network_controller::matching::MatchRule;
+    use serde_json::json;
+
+    #[test]
+    fn plan_inventory_writes_new_skips_unchanged_refreshes_on_request_and_unsets_removed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let project_id = Uuid::new_v4();
+        let conn_id = Uuid::new_v4();
+        let now = Utc::now();
+        let read_by = ReadBy {
+            project_id,
+            connection_id: conn_id,
+            name: "HQ Meraki",
+            read_at: now,
+        };
+
+        let dev_fresh_id = Uuid::new_v4();
+        let dev_same_id = Uuid::new_v4();
+        let dev_refresh_id = Uuid::new_v4();
+        let dev_removed_id = Uuid::new_v4();
+
+        let ctrl_fresh = ControllerDevice {
+            serial: "Q2HP-0001".to_string(),
+            name: "SW-1".to_string(),
+            model: "MS225".to_string(),
+            mac: "aa:bb:cc:dd:ee:01".to_string(),
+            lan_ip: "10.0.0.1".to_string(),
+            controller_network_id: "N_1".to_string(),
+            network_name: "HQ".to_string(),
+            firmware: "15.21".to_string(),
+            product_type: "switch".to_string(),
+            ..ControllerDevice::default()
+        };
+        let ctrl_same = ControllerDevice {
+            serial: "Q2HP-0002".to_string(),
+            name: "SW-2".to_string(),
+            model: "MS225".to_string(),
+            mac: "aa:bb:cc:dd:ee:02".to_string(),
+            controller_network_id: "N_1".to_string(),
+            network_name: "HQ".to_string(),
+            product_type: "switch".to_string(),
+            ..ControllerDevice::default()
+        };
+        let ctrl_refresh = ControllerDevice {
+            serial: "Q2HP-0003".to_string(),
+            name: "SW-3".to_string(),
+            model: "MS225".to_string(),
+            mac: "aa:bb:cc:dd:ee:03".to_string(),
+            controller_network_id: "N_1".to_string(),
+            network_name: "HQ".to_string(),
+            product_type: "switch".to_string(),
+            ..ControllerDevice::default()
+        };
+
+        let prev_same = controller_reading(
+            &ctrl_same,
+            conn_id,
+            "HQ Meraki",
+            now - Duration::minutes(10),
+        )
+        .ok_or("reading same")?;
+        let prev_refresh = controller_reading(
+            &ctrl_refresh,
+            conn_id,
+            "HQ Meraki",
+            now - Duration::minutes(10),
+        )
+        .ok_or("reading refresh")?;
+        let prev_removed = controller_reading(
+            &ctrl_fresh,
+            conn_id,
+            "HQ Meraki",
+            now - Duration::minutes(30),
+        )
+        .ok_or("reading removed")?;
+
+        // stored_reading rejects wrong provider/type
+        assert!(stored_reading(
+            Some(&json!({"controller": {"provider": "other"}})),
+            CONTROLLER_KEY
+        )
+        .is_none());
+        let stored_val = json!({"controller": prev_same});
+        let (rd, _) = stored_reading(Some(&stored_val), CONTROLLER_KEY).ok_or("stored")?;
+        assert_eq!(reader_id(rd), conn_id.to_string());
+        assert_eq!(reader_name(rd), "HQ Meraki");
+
+        let candidates = vec![
+            InventoryCandidate {
+                id: dev_fresh_id.to_string(),
+                ..InventoryCandidate::default()
+            },
+            InventoryCandidate {
+                id: dev_same_id.to_string(),
+                discovered_details: Some(json!({ CONTROLLER_KEY: prev_same })),
+                ..InventoryCandidate::default()
+            },
+            InventoryCandidate {
+                id: dev_refresh_id.to_string(),
+                discovered_details: Some(json!({ CONTROLLER_KEY: prev_refresh })),
+                refresh_requested_at: Some(now - Duration::minutes(1)),
+                ..InventoryCandidate::default()
+            },
+            InventoryCandidate {
+                id: dev_removed_id.to_string(),
+                discovered_details: Some(json!({ CONTROLLER_KEY: prev_removed })),
+                ..InventoryCandidate::default()
+            },
+            InventoryCandidate {
+                id: "not-a-uuid".to_string(),
+                ..InventoryCandidate::default()
+            },
+        ];
+        let mut matches = HashMap::new();
+        matches.insert(
+            dev_fresh_id.to_string(),
+            DeviceMatch {
+                device: &ctrl_fresh,
+                rule: MatchRule::SerialNumber,
+            },
+        );
+        matches.insert(
+            dev_same_id.to_string(),
+            DeviceMatch {
+                device: &ctrl_same,
+                rule: MatchRule::SerialNumber,
+            },
+        );
+        matches.insert(
+            dev_refresh_id.to_string(),
+            DeviceMatch {
+                device: &ctrl_refresh,
+                rule: MatchRule::SerialNumber,
+            },
+        );
+
+        let plan = plan_inventory(read_by, true, &matches, &candidates);
+        assert_eq!(plan.described, 3);
+        // fresh written, same skipped, refresh written, removed unset -> 3 patches
+        assert_eq!(plan.patches.len(), 3);
+        assert!(plan
+            .patches
+            .iter()
+            .any(|p| p.device_id == dev_fresh_id && p.set.contains_key(CONTROLLER_KEY)));
+        assert!(!plan.patches.iter().any(|p| p.device_id == dev_same_id));
+        assert!(plan
+            .patches
+            .iter()
+            .any(|p| p.device_id == dev_refresh_id && p.set.contains_key(CONTROLLER_KEY)));
+        assert!(plan
+            .patches
+            .iter()
+            .any(|p| p.device_id == dev_removed_id && p.unset == vec![CONTROLLER_KEY.to_string()]));
+        Ok(())
+    }
+}

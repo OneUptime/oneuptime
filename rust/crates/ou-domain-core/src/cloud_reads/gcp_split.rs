@@ -912,3 +912,243 @@ pub fn top_values_of(vector: &[(Labels, f64)], split: &SplitRead) -> Vec<SplitVa
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::gcp_catalog::GcpReadMetric;
+    use super::super::payload::CloudMetricPoint;
+    use super::*;
+    use crate::cloud_savings::cloud::FailureKind;
+
+    fn labels(pairs: &[(&str, &str)]) -> Labels {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn gcp_split_learning_planning_merging_unseen_and_promql_cover_full_lifecycle() {
+        let now = DateTime::parse_from_rfc3339("2026-11-16T12:00:00Z")
+            .ok()
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_default();
+
+        let added = CloudAddedMetric {
+            key: "k1".to_string(),
+            provider: "gcp".to_string(),
+            scope: "type".to_string(),
+            resource_type: "cloud_run_revision".to_string(),
+            cloud_resource_id: None,
+            azure_resource_id: None,
+            account_id: Some("proj-1".to_string()),
+            region: None,
+            dimensions: None,
+            resource_labels: None,
+            namespace: None,
+            name: "run.googleapis.com/request_count".to_string(),
+            aggregation: "ALIGN_RATE".to_string(),
+            grain: None,
+            unit: "1".to_string(),
+            split_by: Some("response_code_class".to_string()),
+            resource_label_keys: Some(vec!["service_name".to_string(), "location".to_string()]),
+            added_at: iso(now),
+            added_by_user_id: None,
+        };
+        let split = split_read(&added);
+        assert!(split.is_some());
+        let split = split.unwrap_or(SplitRead {
+            label: "response_code_class".to_string(),
+            reducer: "REDUCE_SUM".to_string(),
+            resource_label_keys: vec!["service_name".to_string(), "location".to_string()],
+        });
+        assert_eq!(split.reducer, "REDUCE_SUM");
+        let params = split_parameters(&split);
+        assert!(params
+            .iter()
+            .any(|(k, v)| *k == "aggregation.crossSeriesReducer" && v == "REDUCE_SUM"));
+        assert!(params
+            .iter()
+            .any(|(k, v)| *k == "aggregation.groupByFields"
+                && v == "metric.label.response_code_class"));
+
+        // Unranked + PromQL rank refusal checks
+        let rk = rank_key(
+            "proj-1",
+            "run.googleapis.com/request_count",
+            "ALIGN_RATE",
+            "response_code_class",
+        );
+        assert_eq!(rk.len(), 32);
+        let unranked = Unranked {
+            at: iso(now - chrono::Duration::hours(2)),
+            values_per_resource: Some(15),
+            metric_type: "run.googleapis.com/request_count".to_string(),
+            aligner: "ALIGN_RATE".to_string(),
+            label: "response_code_class".to_string(),
+            project_id: "proj-1".to_string(),
+        };
+        assert_eq!(Unranked::read(&unranked.to_json()), Some(unranked.clone()));
+        assert!(is_rank_skipped(Some(&unranked), now));
+        assert!(!is_rank_skipped(
+            Some(&unranked),
+            now + chrono::Duration::days(2)
+        ));
+        assert!(is_promql_rank_refusal(&CloudError::from_status(
+            "bad",
+            400,
+            String::new()
+        )));
+        assert!(is_promql_rank_refusal(&CloudError::from_status(
+            "bad",
+            422,
+            String::new()
+        )));
+        assert!(!is_promql_rank_refusal(&CloudError::from_status(
+            "busy",
+            503,
+            String::new()
+        )));
+
+        // Construct enough split values for res_a to exceed CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES (capped)
+        // and res_b to remain uncapped (others)
+        let res_a = labels(&[("service_name", "api"), ("location", "us-central1")]);
+        let res_b = labels(&[("service_name", "worker"), ("location", "us-central1")]);
+        let res_c = labels(&[("service_name", "cron"), ("location", "us-central1")]);
+        let mut split_vals = Vec::new();
+        for i in 0..(CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES + 3) {
+            split_vals.push(SplitValue {
+                resource_labels: res_a.clone(),
+                value: format!("code_{i:02}"),
+                score: (100 - i) as f64,
+            });
+        }
+        split_vals.push(SplitValue {
+            resource_labels: res_b.clone(),
+            value: "2xx".to_string(),
+            score: 50.0,
+        });
+        assert!(values_per_resource(&split_vals).is_some());
+        assert_eq!(values_per_resource(&[]), None);
+
+        let learned = to_learned(&split_vals, &split.label, now, "promql");
+        assert_eq!(learned.capped.len(), 1);
+        assert_eq!(learned.others.len(), 1);
+
+        // JSON round-trip of Learned + due checks
+        let learned_json = learned.to_json();
+        let reread = Learned::read(&learned_json);
+        assert!(reread.is_some());
+        assert!(!is_learn_due(
+            Some(&learned),
+            now + chrono::Duration::minutes(10)
+        ));
+        assert!(is_learn_due(
+            Some(&learned),
+            now + chrono::Duration::hours(2)
+        ));
+
+        // Plan split reads splits capped resources (with metric_label_in) from uncapped rest
+        let ask = AddedAsk {
+            metric: GcpReadMetric {
+                metric_type: "run.googleapis.com/request_count".to_string(),
+                aligner: "ALIGN_RATE".to_string(),
+                unit: "1".to_string(),
+                group: "traffic".to_string(),
+                read_as: None,
+                metric_labels: BTreeMap::new(),
+                reported_by: None,
+                stored_name: "run.googleapis.com/request_count".to_string(),
+                resource_types: vec!["cloud_run_revision".to_string()],
+                is_retired: false,
+            },
+            resource_type: "cloud_run_revision".to_string(),
+            resource_labels: labels(&[("location", "us-central1")]),
+            resource_label_in: Some(LabelValues {
+                label: "service_name".to_string(),
+                values: vec!["api".to_string(), "worker".to_string()],
+            }),
+            resources: Some(vec![res_a.clone(), res_b.clone()]),
+            split: Some(split.clone()),
+            metric_label_in: None,
+            split_learn_key: Some("sk-1".to_string()),
+        };
+        let planned = plan_split_reads(&ask, &learned);
+        assert!(planned.len() >= 2);
+        assert!(planned.iter().any(|p| p.metric_label_in.is_some()));
+        assert!(planned.iter().any(|p| p.metric_label_in.is_none()));
+
+        // cap_split_series + values_of_series + learn_from_read
+        let mut series_list = Vec::new();
+        for i in 0..(CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES + 2) {
+            series_list.push(TimeSeries {
+                metric_type: "run.googleapis.com/request_count".to_string(),
+                resource_type: "cloud_run_revision".to_string(),
+                resource_labels: res_c.clone(),
+                metric_labels: labels(&[("response_code_class", &format!("v{i}"))]),
+                metadata_name: "cron".to_string(),
+                points: vec![CloudMetricPoint {
+                    time_ms: now.timestamp_millis(),
+                    value: (i + 1) as f64,
+                }],
+            });
+        }
+        assert_eq!(
+            cap_split_series(series_list.clone()).len(),
+            CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES
+        );
+        let updated = learn_from_read(&learned, &series_list, &split);
+        assert!(updated.is_some());
+        let updated = updated.unwrap_or_default();
+        assert_eq!(updated.capped.len(), 2);
+
+        // resources_checked, resources_unseen, resources_to_learn, add_resources_learned
+        let res_d = labels(&[("service_name", "billing"), ("location", "us-central1")]);
+        let checked = resources_checked(&learned, &split, &[res_a.clone(), res_c.clone()]);
+        assert_eq!(checked, vec![res_c.clone()]);
+        let unseen = resources_unseen(&learned, &split, &[res_a.clone(), res_d.clone()]);
+        assert_eq!(unseen, vec![res_d.clone()]);
+        let mut with_pending = learned.clone();
+        with_pending.pending.push(res_d.clone());
+        assert_eq!(resources_to_learn(Some(&with_pending)), vec![res_d.clone()]);
+        assert!(resources_to_learn(None).is_empty());
+        let added_empty = to_learned(&[], &split.label, now, "promql");
+        let merged =
+            add_resources_learned(&with_pending, std::slice::from_ref(&res_d), &added_empty);
+        assert!(merged.pending.is_empty());
+        assert_eq!(merged.checked, vec![res_d]);
+
+        // PromQL query building & vector parsing
+        let q = top_split_values_query("proj-1", &ask, &split, 10, 3600);
+        assert!(q.contains("topk by (location, service_name) (10, sum by"));
+        assert!(q.contains("service_name=~\"api|worker\""));
+        assert_eq!(
+            promql_metric_label("location", &["location".to_string()]),
+            "metric_location"
+        );
+        let ok_resp = json!({
+            "status": "success",
+            "data": {
+                "result": [{
+                    "metric": {"service_name": "api", "location": "us-central1", "response_code_class": "2xx"},
+                    "value": [1700000000, "42.5"]
+                }]
+            }
+        });
+        let vec = read_promql_vector(&ok_resp, "rank")
+            .ok()
+            .unwrap_or_default();
+        assert_eq!(vec.len(), 1);
+        let top_vals = top_values_of(&vec, &split);
+        assert_eq!(top_vals.len(), 1);
+        assert_eq!(top_vals[0].value, "2xx");
+
+        let err_resp = json!({"status": "error", "error": "invalid query"});
+        let err = read_promql_vector(&err_resp, "rank");
+        assert!(err.is_err());
+        if let Err(e) = err {
+            assert_eq!(e.kind, FailureKind::Other);
+            assert!(is_promql_rank_refusal(&e));
+        }
+    }
+}

@@ -1255,3 +1255,200 @@ pub(super) fn maker_name(user: &UserRecord) -> Option<String> {
         .find(|text| !text.is_empty())
         .map(str::to_string)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build_router;
+    use crate::state::{CoreDomainConfig, CoreStore, InMemoryCoreStore};
+    use axum::body::Body;
+    use axum::http::{Method, Request};
+    use axum::routing::post as axum_post;
+    use axum::Router;
+    use http_body_util::BodyExt as _;
+    use ou_base_api::{AuthResolver, InMemoryAuthResolver, UserSessionClaims};
+    use tokio::net::TcpListener;
+    use tower::ServiceExt as _;
+
+    async fn call_json(
+        app: &Router,
+        method: Method,
+        uri: &str,
+        token: &str,
+        body: Option<Value>,
+    ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+        let b = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"));
+        let req = match body {
+            Some(v) => b
+                .header("content-type", "application/json")
+                .body(Body::from(v.to_string()))?,
+            None => b.body(Body::empty())?,
+        };
+        let resp = app.clone().oneshot(req).await?;
+        let st = resp.status();
+        let bytes = resp.into_body().collect().await?.to_bytes();
+        let val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        Ok((st, val))
+    }
+
+    #[tokio::test]
+    async fn global_config_server_products_master_api_key_and_gateway_test_routes_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store = Arc::new(InMemoryCoreStore::new());
+        let admin_id = Uuid::new_v4().to_string();
+        let mut admin = UserRecord::new(&admin_id, "admin@example.com", "Admin One");
+        admin.is_master_admin = true;
+        assert_eq!(maker_name(&admin).as_deref(), Some("Admin One"));
+        let email_only = UserRecord::new(Uuid::new_v4().to_string(), "only@example.com", "  ");
+        assert_eq!(maker_name(&email_only).as_deref(), Some("only@example.com"));
+        store.insert_user(admin);
+
+        let resolver = Arc::new(InMemoryAuthResolver::new("gc-test-jwt"));
+        let token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: admin_id.clone(),
+            session_id: Some("sess-admin".into()),
+            is_master_admin: true,
+            exp: None,
+        })?;
+        let state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            Arc::clone(&resolver) as Arc<dyn AuthResolver>,
+            Arc::clone(&store) as Arc<dyn CoreStore>,
+        );
+        let app = build_router(Arc::new(state));
+
+        // Server products: presets, bad preset, product toggle, unswitchable, bad inputs
+        let (st, _) = call_json(
+            &app,
+            Method::GET,
+            "/api/global-config/server-products",
+            &token,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, _) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/server-products",
+            &token,
+            Some(json!({ "preset": "monitoring-and-status-pages" })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, _) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/server-products",
+            &token,
+            Some(json!({ "preset": "not-a-preset" })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let (st, _) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/server-products",
+            &token,
+            Some(json!({ "product": "logs", "isOn": false })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, _) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/server-products",
+            &token,
+            Some(json!({ "product": "logs", "isOn": true })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+
+        for bad in [
+            json!({ "product": "not-a-product", "isOn": true }),
+            json!({ "product": "logs", "isOn": "yes" }),
+            json!({}),
+        ] {
+            let (st, _) = call_json(
+                &app,
+                Method::POST,
+                "/api/global-config/server-products",
+                &token,
+                Some(bad),
+            )
+            .await?;
+            assert_eq!(st, StatusCode::BAD_REQUEST);
+        }
+
+        // Master API key state read
+        let (st, mk) = call_json(
+            &app,
+            Method::GET,
+            "/api/global-config/master-api-key",
+            &token,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(mk["isSet"], false);
+
+        // Call & SMS gateway test: unconfigured -> 400; SIP gateway & HTTP gateway against local Axum -> 200
+        let (st, _) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/call-and-sms-gateway/test",
+            &token,
+            Some(json!({ "to": "+15551234567" })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let gw_app = Router::new().route(
+            "/{*rest}",
+            axum_post(|| async { (StatusCode::OK, r#"{"ok":true}"#) }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let gw_base = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, gw_app).await;
+        });
+
+        let (st, sip_res) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/call-and-sms-gateway/test",
+            &token,
+            Some(json!({
+                "provider": "sip",
+                "url": format!("{gw_base}/sip"),
+                "secret": "sip-key",
+                "to": "+15551234567"
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{sip_res}");
+
+        let (st, http_res) = call_json(
+            &app,
+            Method::POST,
+            "/api/global-config/call-and-sms-gateway/test",
+            &token,
+            Some(json!({
+                "url": format!("{gw_base}/hook"),
+                "secret": "gw-secret",
+                "event": "sms",
+                "to": "+15551234567"
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{http_res}");
+        Ok(())
+    }
+}

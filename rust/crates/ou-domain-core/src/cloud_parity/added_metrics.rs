@@ -964,3 +964,314 @@ pub fn keep_cloud_added_metric_for(
     combined.extend(own);
     Ok(combined)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn sample_aws_metric(scope: &str, rid: Option<&str>, name: &str) -> CloudAddedMetric {
+        CloudAddedMetric {
+            key: String::new(),
+            provider: "aws".to_string(),
+            scope: scope.to_string(),
+            resource_type: "AWS::EC2::Instance".to_string(),
+            cloud_resource_id: rid.map(str::to_string),
+            azure_resource_id: None,
+            account_id: Some("123456789012".to_string()),
+            region: Some("us-east-1".to_string()),
+            dimensions: Some(vec![CloudAddedMetricDimension {
+                name: "InstanceId".to_string(),
+                value: "i-12345678".to_string(),
+            }]),
+            resource_labels: None,
+            namespace: Some("AWS/EC2".to_string()),
+            name: name.to_string(),
+            aggregation: "Average".to_string(),
+            grain: None,
+            unit: "Percent".to_string(),
+            split_by: None,
+            resource_label_keys: None,
+            added_at: "2026-11-01T00:00:00.000Z".to_string(),
+            added_by_user_id: None,
+        }
+    }
+
+    #[test]
+    fn added_metrics_parsing_defaults_validation_promotion_and_split_keeping() {
+        // Defaults & splits
+        assert!(is_cloud_added_metric_split("aws", "InstanceId"));
+        assert!(!is_cloud_added_metric_split("aws", ""));
+        assert!(is_cloud_added_metric_split("azure", "StatusCode"));
+        assert!(!is_cloud_added_metric_split("azure", "1bad"));
+        assert!(is_cloud_added_metric_split("gcp", "zone"));
+        assert!(!is_cloud_added_metric_split("unknown", "x"));
+
+        assert_eq!(
+            default_aggregation_for_provider("aws", "CPUUtilization"),
+            "Average"
+        );
+        assert_eq!(
+            default_aggregation_for_provider("aws", "RequestCount"),
+            "Sum"
+        );
+        assert_eq!(
+            default_aggregation_for_provider("azure", "CpuPercentage"),
+            "Average"
+        );
+        assert_eq!(
+            default_aggregation_for_provider(
+                "gcp",
+                "compute.googleapis.com/instance/cpu/utilization"
+            ),
+            "ALIGN_MEAN"
+        );
+        assert_eq!(default_aggregation_for_provider("other", "x"), "Average");
+        assert_eq!(
+            default_aws_namespace_for_type("AWS::EC2::Instance"),
+            "AWS/EC2"
+        );
+        assert_eq!(
+            default_aws_namespace_for_type("AWS::RDS::DBInstance"),
+            "AWS/RDS"
+        );
+        assert_eq!(default_aws_namespace_for_type("unknown"), "AWS/EC2");
+
+        let aws_m = sample_aws_metric("resource", Some("res-1"), "CPUUtilization");
+        assert!(get_cloud_added_metric_stored_name(&aws_m).contains("cpuutilization"));
+        assert!(validate_cloud_added_metric(&aws_m).is_ok());
+
+        // Azure + GCP validation + stored names + refusals
+        let mut az_m = CloudAddedMetric {
+            key: String::new(),
+            provider: "azure".to_string(),
+            scope: "resource".to_string(),
+            resource_type: "virtualmachine".to_string(),
+            cloud_resource_id: Some("az-1".to_string()),
+            azure_resource_id: Some(
+                "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1"
+                    .to_string(),
+            ),
+            account_id: Some("sub-1".to_string()),
+            region: Some("eastus".to_string()),
+            dimensions: None,
+            resource_labels: None,
+            namespace: None,
+            name: "Percentage CPU".to_string(),
+            aggregation: "Average".to_string(),
+            grain: Some("PT1M".to_string()),
+            unit: "Percent".to_string(),
+            split_by: None,
+            resource_label_keys: None,
+            added_at: "2026-11-01T00:00:00.000Z".to_string(),
+            added_by_user_id: None,
+        };
+        assert!(!get_cloud_added_metric_stored_name(&az_m).is_empty());
+        assert!(validate_cloud_added_metric(&az_m).is_ok());
+        az_m.azure_resource_id = None;
+        assert!(validate_cloud_added_metric(&az_m).is_err());
+        az_m.name = "Bad,Name".to_string();
+        assert!(validate_cloud_added_metric(&az_m).is_err());
+
+        let mut gcp_labels = BTreeMap::new();
+        gcp_labels.insert("instance_id".to_string(), "12345".to_string());
+        let mut gcp_m = CloudAddedMetric {
+            key: String::new(),
+            provider: "gcp".to_string(),
+            scope: "resource".to_string(),
+            resource_type: "gce_instance".to_string(),
+            cloud_resource_id: Some("gcp-1".to_string()),
+            azure_resource_id: None,
+            account_id: Some("proj-1".to_string()),
+            region: Some("us-central1".to_string()),
+            dimensions: None,
+            resource_labels: Some(gcp_labels),
+            namespace: None,
+            name: "compute.googleapis.com/instance/cpu/utilization".to_string(),
+            aggregation: "ALIGN_MEAN".to_string(),
+            grain: None,
+            unit: String::new(),
+            split_by: Some("zone".to_string()),
+            resource_label_keys: Some(vec!["instance_id".to_string()]),
+            added_at: "2026-11-01T00:00:00.000Z".to_string(),
+            added_by_user_id: None,
+        };
+        assert_eq!(
+            get_cloud_added_metric_stored_name(&gcp_m),
+            "compute.googleapis.com/instance/cpu/utilization"
+        );
+        assert!(validate_cloud_added_metric(&gcp_m).is_ok());
+        gcp_m.resource_label_keys = None;
+        assert!(validate_cloud_added_metric(&gcp_m).is_err());
+        gcp_m.provider = "bogus".to_string();
+        gcp_m.split_by = None;
+        assert!(validate_cloud_added_metric(&gcp_m).is_err());
+
+        // Round-trip read_cloud_added_metrics & to_stored_cloud_added_metrics
+        let (added_one, list1) = add_cloud_added_metric(&[], aws_m.clone(), &["res-1".to_string()])
+            .ok()
+            .unwrap_or_else(|| (aws_m.clone(), Vec::new()));
+        assert_eq!(list1.len(), 1);
+        // Duplicate refused
+        assert!(add_cloud_added_metric(&list1, aws_m.clone(), &["res-1".to_string()]).is_err());
+
+        // Type-wide promotion replaces resource-scoped addition
+        let type_m = sample_aws_metric("type", None, "CPUUtilization");
+        let (promoted, list2) = add_cloud_added_metric(&list1, type_m, &["res-1".to_string()])
+            .ok()
+            .unwrap_or_else(|| (added_one.clone(), Vec::new()));
+        assert_eq!(list2.len(), 1);
+        assert_eq!(promoted.scope, "type");
+        assert_eq!(
+            get_cloud_added_metrics_of_type(&list2, "AWS::EC2::Instance").len(),
+            1
+        );
+        assert_eq!(
+            get_cloud_added_metrics_of_resource(&list2, "AWS::EC2::Instance", "res-1").len(),
+            1
+        );
+
+        let stored = to_stored_cloud_added_metrics(&list2);
+        let parsed = read_cloud_added_metrics(Some(&stored));
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(read_cloud_added_metrics(None).len(), 0);
+        assert_eq!(
+            read_cloud_added_metrics(Some(&json!({
+                "metrics": [
+                    123,
+                    {"provider": "bad"},
+                    {"provider": "aws", "scope": "invalid", "name": "x"},
+                    {"provider": "aws", "scope": "resource", "name": "x"},
+                    {
+                        "provider": "gcp",
+                        "scope": "resource",
+                        "name": "compute.googleapis.com/instance/cpu/utilization",
+                        "resourceType": "gce_instance",
+                        "cloudResourceId": "gcp-1",
+                        "accountId": "proj-1",
+                        "region": "us-central1",
+                        "splitBy": "zone",
+                        "grain": "PT5M",
+                        "azureResourceId": "/subs/1",
+                        "addedByUserId": "u-1",
+                        "dimensions": [{"name": "InstanceId", "value": "i-1"}, {"name": "", "value": "skip"}],
+                        "resourceLabels": {"instance_id": "123", "": "skip"},
+                        "resourceLabelKeys": ["instance_id", "1bad"]
+                    }
+                ]
+            })))
+            .len(),
+            1
+        );
+
+        // keep_cloud_added_metric_for converts type-wide back to resource-scoped
+        let sibling = CloudResourceSibling {
+            id: "res-1".to_string(),
+            provider_resource_id: Some(
+                "arn:aws:ec2:us-east-1:123456789012:instance/i-12345678".to_string(),
+            ),
+            account_id: Some("123456789012".to_string()),
+            region: Some("us-east-1".to_string()),
+            telemetry_attributes: Some(
+                json!({ "aws.cloudwatch.dimension.InstanceId": "i-12345678" }),
+            ),
+        };
+        let kept = keep_cloud_added_metric_for(
+            &list2,
+            &promoted.key,
+            &["res-1".to_string()],
+            std::slice::from_ref(&sibling),
+        );
+        assert!(kept.is_ok());
+        let kept_list = kept.unwrap_or_default();
+        assert_eq!(kept_list.len(), 1);
+        assert_eq!(kept_list[0].scope, "resource");
+        assert!(remove_cloud_added_metric(&kept_list, &kept_list[0].key).is_empty());
+
+        // Refusal branches of keep_cloud_added_metric_for
+        assert!(keep_cloud_added_metric_for(&list2, &promoted.key, &[], &[]).is_err());
+        assert!(
+            keep_cloud_added_metric_for(&list2, "missing-key", &["res-1".to_string()], &[])
+                .is_err()
+        );
+        assert!(keep_cloud_added_metric_for(
+            &list2,
+            &promoted.key,
+            &["unknown-sibling".to_string()],
+            &[sibling]
+        )
+        .is_err());
+
+        // build_cloud_added_metric_from_context for aws, azure, gcp + invalid scope
+        for (provider, rtype, prid, attrs, split) in [
+            (
+                "aws",
+                "AWS::EC2::Instance",
+                Some("arn:aws:ec2:us-east-1:123:instance/i-1"),
+                Some(json!({})),
+                None,
+            ),
+            (
+                "azure",
+                "Microsoft.Compute/virtualMachines",
+                None,
+                Some(json!({"azure.monitor.resource_id": "/subscriptions/s/vm/1"})),
+                None,
+            ),
+            (
+                "gcp",
+                "gce_instance",
+                Some("projects/p/zones/z/instances/999"),
+                Some(json!({"resource.zone": "us-central1-a"})),
+                Some("zone"),
+            ),
+        ] {
+            let ctx = CloudResourceMetricsContext {
+                resource_id: "res-ctx-1".to_string(),
+                project_id: "proj-1".to_string(),
+                name: "r1".to_string(),
+                provider: provider.to_string(),
+                resource_type: rtype.to_string(),
+                account_id: Some("acct-1".to_string()),
+                region: Some("us-east-1".to_string()),
+                provider_resource_id: prid.map(str::to_string),
+                telemetry_attributes: attrs,
+                connection_id: Some("conn-1".to_string()),
+                read_interval_in_minutes: 5,
+                added_metrics: Vec::new(),
+                sibling_resources: Vec::new(),
+            };
+            let built = build_cloud_added_metric_from_context(
+                &ctx,
+                AddCloudMetricInput {
+                    name: "metric.one".to_string(),
+                    scope: "resource".to_string(),
+                    namespace: None,
+                    aggregation: None,
+                    split_by: split.map(str::to_string),
+                    grain: None,
+                    unit: Some("Count".to_string()),
+                    user_id: Some("u-1".to_string()),
+                    now_ms: 1_700_000_000_000,
+                },
+            );
+            assert!(built.is_ok(), "provider={provider} failed: {built:?}");
+            let bad_scope = build_cloud_added_metric_from_context(
+                &ctx,
+                AddCloudMetricInput {
+                    name: "metric.one".to_string(),
+                    scope: "bogus".to_string(),
+                    namespace: None,
+                    aggregation: None,
+                    split_by: None,
+                    grain: None,
+                    unit: None,
+                    user_id: None,
+                    now_ms: 1_700_000_000_000,
+                },
+            );
+            assert!(bad_scope.is_err());
+        }
+    }
+}

@@ -970,3 +970,65 @@ async fn a_refused_project_or_ingest_moves_no_offset() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn reader_cache_offsets_skips_and_problem_branches_work_on_pg() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let cache = ou_cache::LocalCacheBackend::new(1024);
+
+    assert_eq!(StreamReadStatus::Skipped.as_str(), "skipped");
+    assert_eq!(StreamReadStatus::Read.as_str(), "read");
+    assert_eq!(StreamReadStatus::Failed.as_str(), "failed");
+
+    let deps = StreamReadDeps {
+        pool: &w.pool,
+        clouds: &w.clouds,
+        connector: &w.connector,
+        importer: &w.ingest,
+        admission: &w.admission,
+        cache: Some(&cache),
+        encryption_secret: SECRET,
+        previous_encryption_secret: None,
+    };
+    assert!(format!("{deps:?}").contains("has_cache: true"));
+
+    // 1. Missing connection -> Skipped ("not streaming")
+    let missing = read_azure(&deps, Uuid::new_v4(), chrono::Utc::now()).await;
+    assert_eq!(missing.status, StreamReadStatus::Skipped);
+
+    // 2. Read with cache populated writes offsets to cache + reuses namespace/resource caches on 2nd read
+    reader::reset();
+    let cid = Uuid::parse_str(CONNECTION)?;
+    let first = read_azure(&deps, cid, chrono::Utc::now()).await;
+    assert_eq!((first.status, first.events), (StreamReadStatus::Read, 2));
+    // Re-read without reset exercises kept() namespace & resource cache hit + with_cached_offsets
+    let second = read_azure(&deps, cid, chrono::Utc::now()).await;
+    assert_eq!((second.status, second.events), (StreamReadStatus::Read, 0));
+
+    // 3. No hostSubscriptionId in streamState -> Skipped ("no event hubs' subscription")
+    sqlx::query(r#"UPDATE "CloudConnection" SET "streamState" = '{}'::jsonb WHERE "_id" = $1"#)
+        .bind(cid)
+        .execute(&w.pool)
+        .await?;
+    let no_sub = read_azure(&deps, cid, chrono::Utc::now()).await;
+    assert_eq!(
+        (no_sub.status, no_sub.reason),
+        (
+            StreamReadStatus::Skipped,
+            Some("no event hubs' subscription")
+        )
+    );
+
+    // 4. Disabled connection -> Skipped ("not streaming")
+    sqlx::query(r#"UPDATE "CloudConnection" SET "isEnabled" = false WHERE "_id" = $1"#)
+        .bind(cid)
+        .execute(&w.pool)
+        .await?;
+    let disabled = read_azure(&deps, cid, chrono::Utc::now()).await;
+    assert_eq!(
+        (disabled.status, disabled.reason),
+        (StreamReadStatus::Skipped, Some("not streaming"))
+    );
+    Ok(())
+}

@@ -630,3 +630,104 @@ impl ControllerProber for LiveControllerProber {
         }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::Path as AxumPath;
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use axum::Router;
+    use tokio::net::TcpListener;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn parse_orgs_and_probe_meraki_organization_cover_all_outcomes() -> TestResult {
+        let parsed = parse_meraki_organizations(&json!([
+            {"id": "101", "name": "Acme Corp", "api": {"enabled": true}},
+            {"id": 202, "name": "", "api": {"enabled": false}},
+            {"id": "   ", "name": "Ignored"}
+        ]));
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].id, "101");
+        assert!(parsed[0].api_enabled);
+        assert_eq!(parsed[1].id, "202");
+        assert_eq!(parsed[1].name, "202");
+        assert!(!parsed[1].api_enabled);
+
+        let app = Router::new()
+            .route(
+                "/organizations/{org}/networks",
+                get(|AxumPath(org): AxumPath<String>| async move {
+                    match org.as_str() {
+                        "org-pass" => (
+                            StatusCode::OK,
+                            json!([{"id": "N1"}, {"id": "N2"}]).to_string(),
+                        ),
+                        "org-nonets" => (StatusCode::OK, json!([]).to_string()),
+                        "org-noapp" => (StatusCode::OK, json!([{"id": "N1"}]).to_string()),
+                        "org-net403" => (StatusCode::FORBIDDEN, "denied".to_string()),
+                        "org-net429" => (StatusCode::TOO_MANY_REQUESTS, "slow down".to_string()),
+                        "org-net500" => (StatusCode::INTERNAL_SERVER_ERROR, "boom".to_string()),
+                        _ => (StatusCode::OK, json!([{"id": "N1"}]).to_string()),
+                    }
+                }),
+            )
+            .route(
+                "/organizations/{org}/devices",
+                get(|AxumPath(org): AxumPath<String>| async move {
+                    match org.as_str() {
+                        "org-pass" => (StatusCode::OK, json!([{"serial": "Q2XX"}]).to_string()),
+                        "org-noapp" | "org-nonets" => (StatusCode::OK, json!([]).to_string()),
+                        "org-app403" => (StatusCode::FORBIDDEN, "no dev".to_string()),
+                        "org-app429" => (StatusCode::TOO_MANY_REQUESTS, "throttled".to_string()),
+                        "org-app500" => (StatusCode::INTERNAL_SERVER_ERROR, "err".to_string()),
+                        _ => (StatusCode::OK, json!([]).to_string()),
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let http = build_http_client()?;
+        let base_url = format!("http://{addr}");
+        let host = addr.ip().to_string();
+        let probe = MerakiOrgProbe {
+            http: &http,
+            base_url: &base_url,
+            api_key: "meraki-key",
+            allowed_domain: "meraki.com",
+            override_host: Some(&host),
+            started: Instant::now(),
+        };
+
+        let cases = [
+            ("org-pass", "pass", None),
+            ("org-nonets", "warn", None),
+            ("org-noapp", "warn", None),
+            ("org-net403", "fail", Some("permission")),
+            ("org-net429", "fail", Some("rate-limited")),
+            ("org-net500", "fail", Some("unavailable")),
+            ("org-app403", "fail", Some("permission")),
+            ("org-app429", "fail", Some("rate-limited")),
+            ("org-app500", "fail", Some("unavailable")),
+        ];
+        for (id, expected_status, expected_kind) in cases {
+            let org = MerakiOrg {
+                id: id.into(),
+                name: format!("Org {id}"),
+                api_enabled: true,
+            };
+            let out = probe_meraki_organization(&probe, &org, vec![json!({"id": id})]).await;
+            assert_eq!(out["status"], expected_status, "{id}: {out}");
+            if let Some(kind) = expected_kind {
+                assert_eq!(out["failureKind"], kind, "{id}: {out}");
+            }
+        }
+        Ok(())
+    }
+}

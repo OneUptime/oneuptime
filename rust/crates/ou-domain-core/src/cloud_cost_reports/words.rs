@@ -566,6 +566,10 @@ pub fn write_report(content: &ReportContent, translator: &ServerTranslator) -> R
 
 #[cfg(test)]
 mod tests {
+    use super::super::content::{
+        AccountCurrency, CommitmentsSection, ReportSection, Saving, SavingsSection, Unallocated,
+        UnusualDay,
+    };
     use super::*;
 
     #[test]
@@ -627,5 +631,144 @@ mod tests {
         let (text, _) = report_change(112.0, 100.0, "in der Woche davor", &german)
             .unwrap_or((String::new(), Tone::Flat));
         assert!(text.starts_with("12\u{a0}% "), "{text}");
+    }
+
+    #[test]
+    fn write_report_renders_all_sections_stats_notes_and_languages() {
+        assert_eq!(previous_label("LastMonth"), "the month before");
+        assert_eq!(previous_label("MonthToDate"), "last month by the same day");
+        assert_eq!(previous_label("LastWeek"), "the week before");
+        assert_eq!(basis_label("billed"), Some("Billed"));
+        assert_eq!(basis_label("amortized"), Some("Amortized"));
+        assert_eq!(basis_label("net"), Some("Net"));
+        assert_eq!(basis_label("other"), None);
+
+        let content = ReportContent {
+            report_id: "rep-1".to_string(),
+            report_name: "Weekly Cloud Spend".to_string(),
+            project_name: "Acme".to_string(),
+            scope: "AllAccounts".to_string(),
+            period: "LastWeek".to_string(),
+            basis: "amortized".to_string(),
+            start: "2026-11-16".to_string(),
+            last_day: "2026-11-22".to_string(),
+            previous_start: "2026-11-09".to_string(),
+            previous_last_day: "2026-11-15".to_string(),
+            currency: "USD".to_string(),
+            costs_url: "https://app.oneuptime.test/dashboard/p/cloud-costs".to_string(),
+            csv: "service,amount\nEC2,6000\n".to_string(),
+            csv_file_name: "weekly.csv".to_string(),
+            read_at: "2026-11-23T08:00:00Z".to_string(),
+            section: ReportSection {
+                kind: "summary".to_string(),
+                group_id: None,
+                name: "Production AWS".to_string(),
+                total: 12500.0,
+                previous_total: 10000.0,
+                groups: Some(vec![ReportLine {
+                    key: "compute".to_string(),
+                    name: "Compute".to_string(),
+                    amount: 8000.0,
+                    previous_amount: 7000.0,
+                }]),
+                unallocated: Some(Unallocated {
+                    amount: 500.0,
+                    previous_amount: 400.0,
+                }),
+                rises: vec![ReportLine {
+                    key: "ec2".to_string(),
+                    name: "Amazon EC2".to_string(),
+                    amount: 6000.0,
+                    previous_amount: 4500.0,
+                }],
+                falls: vec![ReportLine {
+                    key: "s3".to_string(),
+                    name: "Amazon S3".to_string(),
+                    amount: 800.0,
+                    previous_amount: 1200.0,
+                }],
+                budgets: vec![
+                    BudgetLine {
+                        name: "Prod Monthly".to_string(),
+                        spent: 9500.0,
+                        amount: 10000.0,
+                        month: "2026-11".to_string(),
+                        basis: "billed".to_string(),
+                    },
+                    BudgetLine {
+                        name: "Dev Monthly".to_string(),
+                        spent: 200.0,
+                        amount: 0.0,
+                        month: "2026-11".to_string(),
+                        basis: "amortized".to_string(),
+                    },
+                ],
+                unusual_days: vec![
+                    UnusualDay {
+                        day: "2026-11-20".to_string(),
+                        account_name: "Prod AWS".to_string(),
+                        service: "Amazon RDS".to_string(),
+                        amount: 2400.0,
+                        usual: 1100.0,
+                    },
+                    UnusualDay {
+                        day: "2026-11-21".to_string(),
+                        account_name: String::new(),
+                        service: String::new(),
+                        amount: 3100.0,
+                        usual: 1500.0,
+                    },
+                ],
+                savings: Some(SavingsSection {
+                    count: 3,
+                    monthly_savings: 1450.0,
+                    top: vec![Saving {
+                        action: "Delete idle NAT gateway".to_string(),
+                        resource_name: "nat-123".to_string(),
+                        account_name: "Prod AWS".to_string(),
+                        monthly_savings: 450.0,
+                    }],
+                }),
+                commitments: Some(CommitmentsSection {
+                    has_commitments: true,
+                    covered_percent: Some(68.5),
+                    used_percent: Some(94.2),
+                }),
+            },
+            other_currencies: vec![AccountCurrency {
+                name: "EU Account".to_string(),
+                currency: "EUR".to_string(),
+            }],
+            converted_currencies: vec![AccountCurrency {
+                name: "UK Account".to_string(),
+                currency: "GBP".to_string(),
+            }],
+        };
+
+        let en = ServerTranslator::for_reader(Some("en"));
+        let text = write_report(&content, &en);
+        assert!(text.subject.contains("Weekly Cloud Spend"));
+        assert!(text.stats.len() >= 2);
+        assert!(text.sections.len() >= 5);
+        assert!(text.notes.len() >= 3);
+        assert!(!text.chat_lines.is_empty());
+        assert!(text.short_text.contains("Weekly Cloud Spend"));
+
+        // Also cover single-budget stat, no commitments, zero spend, and custom basis + German locale
+        let mut minimal = content;
+        minimal.basis = "custom-basis".to_string();
+        minimal.section.total = 0.0;
+        minimal.section.previous_total = 0.0;
+        minimal.section.budgets.truncate(1);
+        minimal.section.commitments = Some(CommitmentsSection {
+            has_commitments: false,
+            covered_percent: None,
+            used_percent: None,
+        });
+        minimal.section.savings = None;
+        let de = ServerTranslator::for_reader(Some("de"));
+        let text_de = write_report(&minimal, &de);
+        assert!(text_de.stats.iter().any(|s| s.hint.is_some()));
+        assert!(text_de.notes.len() >= 4);
     }
 }

@@ -596,3 +596,207 @@ pub fn sanitize_snmp_trap_receiver(raw: Option<&Value>) -> Value {
     out.insert("refusals".to_string(), Value::Array(Vec::new()));
     Value::Object(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+
+    #[tokio::test]
+    async fn probe_valkey_readers_and_capacity_verdicts_work_across_all_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mem = Arc::new(LocalCacheBackend::new(1024));
+        let cache: Arc<dyn CacheBackend> = mem.clone();
+        let now_ms = 1_766_000_000_000i64;
+        let ttl = Duration::from_secs(60);
+
+        // 1. Work status: None cache -> (false, None); empty -> (true, None); refusal -> (true, Some(iso))
+        assert_eq!(read_probe_work_status(None, now_ms).await, (false, None));
+        assert_eq!(
+            read_probe_work_status(Some(&cache), now_ms).await,
+            (true, None)
+        );
+        let fresh_view = json!({
+            "at": now_ms - 5_000,
+            "replica": "app-1",
+            "lanes": {},
+            "dispatchLagSeconds": 1,
+            "monitorTestWaitSeconds": 1,
+            "refusalEpisodes": [
+                { "lane": "test-monitor", "since": now_ms - 10_000, "lastRefusingAt": now_ms - 1_000, "asked": 5, "refused": 2, "probes": 1, "isRefusingNow": true },
+                { "lane": "work", "since": now_ms - 60_000, "lastRefusingAt": now_ms - 5_000, "asked": 10, "refused": 4, "probes": 2, "isRefusingNow": true }
+            ]
+        });
+        let stale_view = json!({
+            "at": now_ms - 120_000,
+            "replica": "app-old",
+            "lanes": {},
+            "dispatchLagSeconds": 1,
+            "monitorTestWaitSeconds": 1
+        });
+        mem.set(
+            PROBE_SCHEDULING_METRICS_KEY,
+            json!({ "r1": fresh_view.to_string(), "r2": stale_view.to_string(), "bad": "{" })
+                .to_string(),
+            ttl,
+        )
+        .await?;
+        let (known, refused_since) = read_probe_work_status(Some(&cache), now_ms).await;
+        assert!(known);
+        assert_eq!(
+            refused_since.as_deref(),
+            Some(iso_from_ms(now_ms - 60_000).as_str())
+        );
+
+        // 2. Key refusal: valid wrongKey, invalid reason, empty refusedAt
+        let pid = "probe-abc";
+        mem.set(
+            &format!("{PROBE_REFUSAL_PREFIX}{pid}"),
+            json!({"refusedAt": "2026-12-18T10:00:00Z", "reason": "wrongKey", "clientAddress": "1.2.3.4", "sentVersion": "1.0"}).to_string(),
+            ttl,
+        )
+        .await?;
+        let refusal = read_probe_key_refusal(Some(&cache), " PROBE-ABC ")
+            .await
+            .ok_or("refusal")?;
+        assert_eq!(refusal["reason"], "wrongKey");
+        mem.set(
+            &format!("{PROBE_REFUSAL_PREFIX}bad"),
+            json!({"refusedAt": "2026-12-18T10:00:00Z", "reason": "unknown"}).to_string(),
+            ttl,
+        )
+        .await?;
+        assert!(read_probe_key_refusal(Some(&cache), "bad").await.is_none());
+
+        // 3. Recent problems: fresh vs stale, sorted by receivedAt DESC, hostname ASC
+        mem.set(
+            &format!("{PROBE_RECENT_PROBLEMS_PREFIX}{pid}"),
+            json!({
+                "i1": json!({"receivedAt": iso_from_ms(now_ms - 10_000), "hostname": "b-host"}).to_string(),
+                "i2": json!({"receivedAt": iso_from_ms(now_ms - 10_000), "hostname": "a-host"}).to_string(),
+                "i3": json!({"receivedAt": iso_from_ms(now_ms - 90_000_000), "hostname": "old"}).to_string(),
+                "i4": "not-json"
+            })
+            .to_string(),
+            ttl,
+        )
+        .await?;
+        let probs = read_probe_recent_problems(Some(&cache), pid, now_ms).await;
+        assert_eq!(probs.len(), 2);
+        assert_eq!(probs[0]["hostname"], "a-host");
+        assert_eq!(probs[1]["hostname"], "b-host");
+
+        // 4. Self-checks + disagreement (>80% failures across >=10 monitors)
+        mem.set(
+            &format!("{PROBE_REPLICA_DIAGNOSTICS_PREFIX}{pid}"),
+            json!({
+                "rep-1": json!({
+                    "receivedAt": iso_from_ms(now_ms - 10_000),
+                    "hostname": "probe-1",
+                    "icmpCapable": false,
+                    "icmpFallbackActive": true,
+                    "icmpError": "EPERM",
+                    "playwrightReady": false,
+                    "devShmFreeBytes": 64000,
+                    "clockSkewMs": 12,
+                    "egress": { "ok": true },
+                    "devicePollSlotsTotal": 20,
+                    "devicePollSaturated": true
+                }).to_string(),
+                "rep-stale": json!({"receivedAt": iso_from_ms(now_ms - 400_000), "hostname": "stale"}).to_string()
+            })
+            .to_string(),
+            ttl,
+        )
+        .await?;
+        let cur_min = now_ms / 60_000;
+        let mut agree = Map::new();
+        agree.insert("c".into(), json!("100"));
+        agree.insert("f".into(), json!("90"));
+        for idx in 0..12 {
+            agree.insert(format!("m:mon-{idx}"), json!("1"));
+        }
+        mem.set(
+            &format!("{PROBE_AGREEMENT_PREFIX}{pid}:{cur_min}"),
+            Value::Object(agree).to_string(),
+            ttl,
+        )
+        .await?;
+        let checks = read_probe_self_checks(Some(&cache), pid, now_ms).await;
+        assert_eq!(checks["replicas"].as_array().map(Vec::len), Some(1));
+        assert_eq!(checks["disagreement"]["failedPercent"], 90);
+
+        // 5. Device poll capacity: Unknown (disconnected / not late / refusing), NeedsMore (saturated & unsaturated), CatchingUp
+        let mut probe = ProbeRecord {
+            id: pid.to_string(),
+            project_id: Some("proj-1".to_string()),
+            name: "Probe 1".to_string(),
+            connection_status: "Disconnected".to_string(),
+            last_alive_ms: Some(now_ms),
+            device_polls_late_since_ms: Some(now_ms - 10 * 60_000),
+            ..ProbeRecord::default()
+        };
+        assert_eq!(
+            compute_probe_device_poll_capacity(Some(&cache), &probe, 50, 100.0, now_ms).await
+                ["verdict"],
+            "Unknown"
+        );
+        probe.connection_status = "Connected".to_string();
+        // Currently scheduling view is refusing -> Unknown
+        assert_eq!(
+            compute_probe_device_poll_capacity(Some(&cache), &probe, 50, 100.0, now_ms).await
+                ["verdict"],
+            "Unknown"
+        );
+        // Clear refusal so capacity evaluates
+        mem.set(PROBE_SCHEDULING_METRICS_KEY, "{}".to_string(), ttl)
+            .await?;
+        for off in 1..=5 {
+            mem.set(
+                &format!("{PROBE_DEVICE_POLLS_CLAIMED_PREFIX}{pid}:{}", cur_min - off),
+                "40".to_string(),
+                ttl,
+            )
+            .await?;
+        }
+        let needs =
+            compute_probe_device_poll_capacity(Some(&cache), &probe, 50, 100.0, now_ms).await;
+        assert_eq!(needs["verdict"], "NeedsMore");
+        assert!(needs["suggestedCopies"].as_u64().unwrap_or(0) >= 1);
+        assert!(needs["suggestedPollsAtOnceEach"].as_u64().is_some());
+
+        // CatchingUp when rate >= due (5 * 40 / 9 = 22.22 >= 20.0)
+        let catching =
+            compute_probe_device_poll_capacity(Some(&cache), &probe, 50, 20.0, now_ms).await;
+        assert_eq!(catching["verdict"], "CatchingUp");
+
+        // Unsaturated NeedsMore (suggestedPollsAtOnceEach = Null)
+        mem.set(
+            &format!("{PROBE_REPLICA_DIAGNOSTICS_PREFIX}{pid}"),
+            "{}".to_string(),
+            ttl,
+        )
+        .await?;
+        let unsat =
+            compute_probe_device_poll_capacity(Some(&cache), &probe, 50, 100.0, now_ms).await;
+        assert_eq!(unsat["verdict"], "NeedsMore");
+        assert!(unsat["suggestedPollsAtOnceEach"].is_null());
+
+        // 6. sanitize_snmp_trap_receiver
+        assert_eq!(sanitize_snmp_trap_receiver(None), Value::Null);
+        let sanitized = sanitize_snmp_trap_receiver(Some(&json!({
+            "isEnabled": true,
+            "port": 162,
+            "listenError": "bind failed",
+            "engineId": "80001f88",
+            "userCount": 4,
+            "lastReceivedAt": "2026-12-18T10:00:00Z",
+            "refusals": [{"ip": "1.2.3.4"}]
+        })));
+        assert_eq!(sanitized["isEnabled"], true);
+        assert_eq!(sanitized["port"], 162);
+        assert_eq!(sanitized["refusals"], json!([]));
+        assert!(sanitized.get("userCount").is_none());
+        Ok(())
+    }
+}

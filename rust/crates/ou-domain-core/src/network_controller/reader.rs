@@ -834,6 +834,13 @@ pub fn organization_name_of(config: Option<&Value>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::network_controller::meraki::{MerakiBudget, MerakiEndpoint};
+    use axum::extract::Path;
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use axum::Router;
+    use std::time::Duration as StdDuration;
+    use tokio::net::TcpListener;
 
     fn at(text: &str) -> DateTime<Utc> {
         time_of(Some(&text.to_string())).unwrap_or_default()
@@ -992,5 +999,141 @@ mod tests {
             )),
             PullState::default()
         );
+    }
+
+    #[tokio::test]
+    async fn read_meraki_reads_org_uplinks_health_topology_analytics_and_error_warnings(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            organization_name_of(Some(&json!({"organizationName": "Acme Corp"}))),
+            "Acme Corp"
+        );
+        let app = Router::new().route(
+            "/api/v1/{*rest}",
+            get(|Path(rest): Path<String>| async move {
+                if rest == "organizations/101" {
+                    return (StatusCode::OK, json!({"id": "101", "name": "Acme Org"}).to_string());
+                }
+                if rest == "organizations/101/networks" {
+                    return (
+                        StatusCode::OK,
+                        json!([
+                            { "id": "N_1", "name": "HQ", "productTypes": ["appliance", "switch"] },
+                            { "id": "N_2", "name": "BranchOff", "productTypes": ["appliance"] }
+                        ])
+                        .to_string(),
+                    );
+                }
+                if rest == "organizations/101/devices" {
+                    return (
+                        StatusCode::OK,
+                        json!([
+                            { "serial": "Q2HP-0001", "name": "MX-1", "model": "MX68", "productType": "appliance", "networkId": "N_1", "mac": "aa:bb:cc:dd:ee:01" }
+                        ])
+                        .to_string(),
+                    );
+                }
+                if rest.contains("appliance/uplinks/usage/byNetwork") {
+                    return (
+                        StatusCode::OK,
+                        json!([{
+                            "networkId": "N_1",
+                            "byUplink": [{ "serial": "Q2HP-0001", "interface": "wan1", "sent": 1000, "received": 2000 }]
+                        }])
+                        .to_string(),
+                    );
+                }
+                if rest.contains("devices/uplinksLossAndLatency") {
+                    return (
+                        StatusCode::OK,
+                        json!([{
+                            "serial": "Q2HP-0001",
+                            "networkId": "N_1",
+                            "uplink": "wan1",
+                            "ip": "8.8.8.8",
+                            "timeSeries": [{ "ts": "2026-12-17T10:12:00Z", "lossPercent": 0.5, "latencyMs": 12.0 }]
+                        }])
+                        .to_string(),
+                    );
+                }
+                if rest == "networks/N_1/topology/linkLayer" {
+                    return (
+                        StatusCode::OK,
+                        json!({
+                            "links": [{
+                                "ends": [
+                                    { "device": { "serial": "Q2HP-0001", "name": "MX-1" }, "discovered": { "lldp": { "portId": "1" } } },
+                                    { "device": { "serial": "Q2SW-0002", "name": "SW-1" }, "discovered": { "lldp": { "portId": "24" } } }
+                                ]
+                            }]
+                        })
+                        .to_string(),
+                    );
+                }
+                if rest == "networks/N_2/topology/linkLayer" {
+                    return (StatusCode::FORBIDDEN, json!({"errors": ["no perm"]}).to_string());
+                }
+                if rest == "networks/N_1/traffic" {
+                    return (
+                        StatusCode::OK,
+                        json!([{ "application": "HTTPS", "destination": "api.example", "protocol": "TCP", "port": 443, "recv": 500, "sent": 200, "flows": 3, "activeTime": 60, "numClients": 2 }]).to_string(),
+                    );
+                }
+                if rest == "networks/N_2/traffic" {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        json!({"errors": ["Traffic analysis is not enabled for this network"]}).to_string(),
+                    );
+                }
+                if rest.ends_with("/clients") {
+                    return (
+                        StatusCode::OK,
+                        json!([{ "id": "c1", "mac": "11:22:33:44:55:66", "description": "Laptop", "ip": "10.0.0.5", "usage": { "sent": 100, "recv": 200 } }]).to_string(),
+                    );
+                }
+                (StatusCode::OK, "[]".to_string())
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let endpoint = MerakiEndpoint::fixed(&format!("http://{addr}"));
+        let client = MerakiClient::new(
+            endpoint,
+            "0123456789abcdef0123456789abcdef01234567",
+            MerakiBudget {
+                max_requests: 50,
+                max_duration: StdDuration::from_secs(15),
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let settings = MerakiSettings {
+            api_key: "0123456789abcdef0123456789abcdef01234567".to_string(),
+            region: "global".to_string(),
+            organization_id: "101".to_string(),
+            organization_name: "Acme Org".to_string(),
+        };
+        let now = at("2026-12-17T10:20:00Z");
+        // Seed recent cursors so uplink/health read 1 window each (fast!) and N_1/N_2 run topology + analytics
+        let state = PullState {
+            uplink_cursor: Some("2026-12-17T10:10:00.000Z".to_string()),
+            uplink_health_cursor: Some("2026-12-17T10:10:00.000Z".to_string()),
+            ..PullState::default()
+        };
+        let out = read_meraki(client, &settings, state, &move || now)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(out.organization_name, "Acme Org");
+        assert_eq!(out.network_count, 2);
+        assert_eq!(out.uplink_windows, 1);
+        assert_eq!(out.analytics_networks, 2);
+        assert_eq!(out.traffic_analysis_off_networks, 1);
+        assert!(!out.records.is_empty());
+        assert!(!out.warnings.is_empty());
+        assert!(out.request_count >= 8);
+        Ok(())
     }
 }

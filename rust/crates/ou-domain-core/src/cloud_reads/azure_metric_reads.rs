@@ -2066,4 +2066,172 @@ mod tests {
         futures::future::join_all((0..8).map(|_| limiter.run("b", work()))).await;
         assert_eq!(most.load(Ordering::SeqCst), 4);
     }
+
+    #[tokio::test]
+    async fn unresolved_batch_and_single_errors_budget_cut_short_and_aggregation_fallback_work() {
+        // 1. Batch refusal naming one unresolved resource marks that one unsupported & retries the other singly
+        let api = FakeApi::default();
+        let p_a = place("a", "westeurope");
+        let p_b = place("b", "westeurope");
+        *api.refuse_batches.lock() = Some(CloudError::from_status(
+            format!(
+                "The request includes a resource that could not be resolved: {}",
+                p_a.arm_id
+            ),
+            400,
+            String::new(),
+        ));
+        let budget1 = budget();
+        let reader = MetricReader::new(&api, &budget1, &always);
+        let cpu = metric("Percentage CPU", "Average", &["Average", "Maximum"]);
+        let requests = vec![
+            request(p_a.clone(), vec![cpu.clone()]),
+            request(p_b.clone(), vec![cpu.clone()]),
+        ];
+        let res = settled(reader.read(&requests, true).await);
+        assert!(res.batch_refusals.is_empty());
+        assert_eq!(res.reads[0].not_read.len(), 1);
+        assert_eq!(res.reads[0].not_read[0].kind, NotReadKind::Unsupported);
+        assert_eq!(res.reads[1].answered_calls, 1);
+
+        // 2. Multi-aggregation unsupported failure retries metric with its own aggregation alone
+        let api2 = FakeApi::default();
+        api2.metric_failures.lock().insert(
+            "TotalMem".to_string(),
+            (
+                MetricFailure {
+                    metric_name: "TotalMem".into(),
+                    code: "BadRequest".into(),
+                    message: "Unsupported aggregation type for metric.".into(),
+                },
+                1,
+            ),
+        );
+        let budget2 = budget();
+        let reader2 = MetricReader::new(&api2, &budget2, &always);
+        let m1 = metric("AvgCpu", "Average", &["Average", "Total"]);
+        let m2 = metric("TotalMem", "Total", &["Average", "Total"]);
+        let res2 = settled(
+            reader2
+                .read(&[request(place("solo", "global"), vec![m1, m2])], false)
+                .await,
+        );
+        assert_eq!(res2.reads[0].read.len(), 2);
+
+        // 3. Batch sign-in auth error falls back to reading resources singly
+        let api4 = FakeApi::default();
+        *api4.refuse_sign_in.lock() = true;
+        let budget4 = budget();
+        let reader4 = MetricReader::new(&api4, &budget4, &always);
+        let res4 = settled(
+            reader4
+                .read(
+                    &[
+                        request(place("x1", "westeurope"), vec![cpu.clone()]),
+                        request(place("x2", "westeurope"), vec![cpu]),
+                    ],
+                    true,
+                )
+                .await,
+        );
+        assert_eq!(res4.reads.len(), 2);
+        assert!(api4.batches.lock().is_empty());
+
+        // 4. Batch answer leaving a resource out, unnamed unresolved batch failure, and retryable failure
+        #[derive(Default)]
+        struct EdgeApi {
+            singles: Mutex<Vec<String>>,
+            fail_retryable_once: AtomicUsize,
+        }
+
+        #[async_trait::async_trait]
+        impl MetricsApi for EdgeApi {
+            fn can_batch_metrics(&self, _region: &str) -> bool {
+                true
+            }
+            async fn sign_in_for_batches(&self) -> Result<(), CloudError> {
+                Ok(())
+            }
+            async fn get_metrics(
+                &self,
+                resource_id: &str,
+                _group: &CallGroup,
+                metrics: &[SelectedMetric],
+            ) -> Result<MetricsAnswer, CallFailure> {
+                self.singles.lock().push(short_name(resource_id));
+                if short_name(resource_id) == "r-retry"
+                    && self.fail_retryable_once.fetch_add(1, Ordering::SeqCst) == 0
+                {
+                    let mut failures = Vec::new();
+                    for m in metrics {
+                        failures.push(MetricFailure {
+                            metric_name: m.name.clone(),
+                            code: "InternalServerError".into(),
+                            message: "Temporary service error".into(),
+                        });
+                    }
+                    return Ok(MetricsAnswer {
+                        series: Vec::new(),
+                        failures,
+                        capped: Vec::new(),
+                    });
+                }
+                Ok(answer_of(metrics, &HashMap::new()))
+            }
+            async fn get_metrics_batch(
+                &self,
+                _place: &MetricPlace,
+                resource_ids: &[String],
+                _group: &CallGroup,
+                metrics: &[SelectedMetric],
+            ) -> Result<HashMap<String, MetricsAnswer>, CallFailure> {
+                // Deliberately omit the first resource ("r-omit"), and return an unnamed unresolved failure for "r-unres"
+                let mut out = HashMap::new();
+                for id in resource_ids {
+                    let s = short_name(id);
+                    if s == "r-omit" {
+                        continue;
+                    }
+                    if s == "r-unres" {
+                        out.insert(
+                            id.to_lowercase(),
+                            MetricsAnswer {
+                                series: Vec::new(),
+                                failures: vec![MetricFailure {
+                                    metric_name: metrics[0].name.clone(),
+                                    code: "ResourceNotFound".into(),
+                                    message: "The resource could not be resolved.".into(),
+                                }],
+                                capped: Vec::new(),
+                            },
+                        );
+                        continue;
+                    }
+                    out.insert(id.to_lowercase(), answer_of(metrics, &HashMap::new()));
+                }
+                Ok(out)
+            }
+        }
+
+        let edge_api = EdgeApi::default();
+        let budget5 = budget();
+        let reader5 = MetricReader::new(&edge_api, &budget5, &always);
+        let m_cpu = metric("Percentage CPU", "Average", &[]);
+        let res5 = settled(
+            reader5
+                .read(
+                    &[
+                        request(place("r-omit", "westeurope"), vec![m_cpu.clone()]),
+                        request(place("r-unres", "westeurope"), vec![m_cpu.clone()]),
+                        request(place("r-retry", "global"), vec![m_cpu]),
+                    ],
+                    true,
+                )
+                .await,
+        );
+        assert_eq!(res5.reads.len(), 3);
+        assert!(edge_api.singles.lock().contains(&"r-omit".to_string()));
+        assert!(edge_api.singles.lock().contains(&"r-unres".to_string()));
+        assert!(edge_api.singles.lock().contains(&"r-retry".to_string()));
+    }
 }

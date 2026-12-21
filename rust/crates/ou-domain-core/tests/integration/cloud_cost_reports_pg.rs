@@ -1085,7 +1085,10 @@ async fn a_report_is_posted_in_its_teams_channels_and_in_a_private_slack_channel
     let [card] = cards.as_slice() else {
         return Err(format!("one card, not {cards:?}").into());
     };
-    assert!(card.path.contains("19:costs"), "{}", card.path);
+    assert_eq!(
+        card.path,
+        "/v3/conversations/19%3Acosts%40thread.tacv2/activities"
+    );
     assert_eq!(card.authorization, "Bearer teams.token");
     let activity: Value = serde_json::from_str(&card.body)?;
     let card = &activity["attachments"][0]["content"];

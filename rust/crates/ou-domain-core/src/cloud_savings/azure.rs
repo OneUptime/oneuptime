@@ -1444,6 +1444,608 @@ pub async fn query_azure_resource_graph(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use crate::cloud_savings::target::Target;
+    use axum::extract::State;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::any;
+    use axum::Router;
+    use parking_lot::Mutex;
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
+
+    type AnyResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    type MockResponse = (StatusCode, Vec<(&'static str, &'static str)>, String);
+
+    #[derive(Default)]
+    struct AzMock {
+        responses: Mutex<VecDeque<MockResponse>>,
+    }
+
+    impl AzMock {
+        fn push(&self, status: StatusCode, hdrs: Vec<(&'static str, &'static str)>, body: &str) {
+            self.responses
+                .lock()
+                .push_back((status, hdrs, body.to_string()));
+        }
+    }
+
+    async fn start_az_mock(mock: Arc<AzMock>) -> AnyResult<(String, tokio::task::JoinHandle<()>)> {
+        let app = Router::new()
+            .fallback(any(|State(m): State<Arc<AzMock>>| async move {
+                let (status, hdrs, body) = m.responses.lock().pop_front().unwrap_or((
+                    StatusCode::OK,
+                    Vec::new(),
+                    "{}".to_string(),
+                ));
+                let mut hmap = HeaderMap::new();
+                for (k, v) in hdrs {
+                    if let (Ok(hn), Ok(hv)) = (
+                        axum::http::header::HeaderName::from_bytes(k.as_bytes()),
+                        axum::http::HeaderValue::from_str(v),
+                    ) {
+                        hmap.insert(hn, hv);
+                    }
+                }
+                (status, hmap, body).into_response()
+            }))
+            .with_state(mock);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok((format!("http://{addr}"), handle))
+    }
+
+    fn az_settings() -> ConnectionSettings {
+        ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "azure".to_string(),
+            config: serde_json::Map::from_iter([
+                ("tenantId".to_string(), json!("contoso.onmicrosoft.com")),
+                (
+                    "clientId".to_string(),
+                    json!("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"),
+                ),
+            ]),
+            secrets: serde_json::Map::from_iter([(
+                "clientSecret".to_string(),
+                json!("azure-client-secret-999"),
+            )]),
+        }
+    }
+
+    fn az_target(target_type: &str, name: &str, arm_id: &str) -> Target {
+        Target {
+            provider: "azure".to_string(),
+            target_type: target_type.to_string(),
+            id: name.to_string(),
+            location: String::new(),
+            account: "11111111-2222-3333-4444-555555555555".to_string(),
+            resource_group: Some("rg-prod".to_string()),
+            arm_id: Some(arm_id.to_string()),
+            gcp_scope: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn azure_arm_http_pagination_and_savings_actions_cover_full_lifecycle() -> AnyResult {
+        let mock = Arc::new(AzMock::default());
+        let (base, srv) = start_az_mock(mock.clone()).await?;
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "AKIA".to_string(),
+                secret_access_key: "sec".to_string(),
+                session_token: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let settings = az_settings();
+
+        // 1. Entra token failure (AADSTS7000222 expired secret) + bad tenant/client validation
+        mock.push(
+            StatusCode::UNAUTHORIZED,
+            vec![],
+            r#"{"error_description":"AADSTS7000222: secret azure-client-secret-999 expired"}"#,
+        );
+        let tok_err = sign_in(&clouds, &settings, false).await;
+        assert!(matches!(
+            tok_err,
+            Err(CloudError {
+                kind: FailureKind::Authentication,
+                ..
+            })
+        ));
+
+        let mut bad_tenant = settings.clone();
+        bad_tenant
+            .config
+            .insert("tenantId".to_string(), json!("bad-tenant"));
+        assert!(
+            arm_request(&clouds, &bad_tenant, Method::GET, "/x", None, None, "t")
+                .await
+                .is_err()
+        );
+        let mut bad_client = settings.clone();
+        bad_client
+            .config
+            .insert("clientId".to_string(), json!("not-a-guid"));
+        assert!(
+            arm_request(&clouds, &bad_client, Method::GET, "/x", None, None, "t")
+                .await
+                .is_err()
+        );
+
+        // 2. Successful Entra sign-in (cached) + arm_request 429 retry + 412 non-retry
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"access_token":"az-tok-1","expires_in":3600}"#,
+        );
+        mock.push(
+            StatusCode::TOO_MANY_REQUESTS,
+            vec![("retry-after", "0")],
+            r#"{"error":{"message":"slow down"}}"#,
+        );
+        mock.push(StatusCode::OK, vec![], r#"{"id":"/subscriptions/sub-1"}"#);
+        let arm_ok = arm_request(
+            &clouds,
+            &settings,
+            Method::GET,
+            "/subscriptions/sub-1",
+            None,
+            Some("etag-1"),
+            "read sub",
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert_eq!(arm_ok["id"], json!("/subscriptions/sub-1"));
+
+        mock.push(
+            StatusCode::PRECONDITION_FAILED,
+            vec![],
+            r#"{"error":{"message":"etag mismatch"}}"#,
+        );
+        assert!(arm_request(
+            &clouds,
+            &settings,
+            Method::PUT,
+            "/subscriptions/sub-1",
+            Some(&json!({})),
+            Some("etag-old"),
+            "write sub"
+        )
+        .await
+        .is_err());
+
+        // 3. send_azure_http streaming cap + list_azure_subscriptions (2 pages + cross-host stop) + query_azure_resource_graph (2 pages)
+        mock.push(StatusCode::OK, vec![], "0123456789");
+        let capped = send_azure_http(
+            &clouds,
+            "az-tok-1",
+            "azure-client-secret-999",
+            Method::GET,
+            &format!("{base}/azure/blob"),
+            &[("x-ms-version", "2020-10-02")],
+            None,
+            "read blob",
+            Some(4),
+            true,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert_eq!(capped, b"0123");
+
+        let mgmt = clouds.endpoints.azure_management(false);
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            &json!({
+                "value": [{"subscriptionId": "sub-1", "displayName": "Prod", "state": "Enabled"}],
+                "nextLink": format!("{mgmt}/subscriptions?page=2")
+            })
+            .to_string(),
+        );
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            &json!({
+                "value": [{"subscriptionId": "sub-2", "displayName": "Dev", "state": "Enabled"}],
+                "nextLink": "https://evil.example/steal-token"
+            })
+            .to_string(),
+        );
+        let subs = list_azure_subscriptions(&clouds, &mgmt, "az-tok-1", "sec")
+            .await
+            .map_err(|e| e.message)?;
+        assert_eq!(subs.len(), 2);
+
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"data":[{"id":"r1"}],"$skipToken":"tok-2"}"#,
+        );
+        mock.push(StatusCode::OK, vec![], r#"{"data":[{"id":"r2"}]}"#);
+        let (rows, complete) = query_azure_resource_graph(
+            &clouds,
+            &mgmt,
+            "az-tok-1",
+            "sec",
+            &["sub-1".to_string()],
+            "Resources | project id",
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(complete);
+        assert_eq!(rows.len(), 2);
+
+        // 4. apply + undo across VM StopInstance/StartInstance, ResizeInstance, DeleteVolume, DeleteSnapshot, ReleaseAddress
+        let empty = serde_json::Map::new();
+        let vm_arm = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-prod/providers/Microsoft.Compute/virtualMachines/web-01";
+        let t_vm = az_target(TYPE_INSTANCE, "web-01", vm_arm);
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"hardwareProfile":{"vmSize":"Standard_D2s_v3"},"instanceView":{"statuses":[{"code":"PowerState/running"}]}}}"#,
+        );
+        mock.push(StatusCode::ACCEPTED, vec![], "");
+        let run_stop = Run {
+            action_id: "az-act-1",
+            kind: STOP_INSTANCE,
+            target: &t_vm,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        let stopped = apply(&clouds, &settings, &run_stop)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(stopped.done && stopped.changed);
+
+        // Undo StopInstance -> Start
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"instanceView":{"statuses":[{"code":"PowerState/deallocated"}]}}}"#,
+        );
+        mock.push(StatusCode::ACCEPTED, vec![], "");
+        let started = undo(&clouds, &settings, &run_stop)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(started.done && started.changed);
+
+        // ResizeInstance -> PATCH vmSize + Undo back
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"hardwareProfile":{"vmSize":"Standard_D4s_v3"}}}"#,
+        );
+        mock.push(StatusCode::OK, vec![], "{}");
+        let run_resize = Run {
+            action_id: "az-act-2",
+            kind: RESIZE_INSTANCE,
+            target: &t_vm,
+            to: Some("Standard_D2s_v3"),
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        let resized = apply(&clouds, &settings, &run_resize)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(resized.done && resized.changed);
+
+        // DeleteVolume (unattached, no snapshot) + DeleteSnapshot + ReleaseAddress (unassociated) + CANNOT_BE_UNDONE
+        let disk_arm = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-prod/providers/Microsoft.Compute/disks/old-disk";
+        let t_disk = az_target(TYPE_VOLUME, "old-disk", disk_arm);
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"location":"eastus","sku":{"name":"Premium_LRS"},"properties":{"diskState":"Unattached","diskSizeGB":64}}"#,
+        );
+        mock.push(StatusCode::OK, vec![], "");
+        let run_disk = Run {
+            action_id: "az-act-3",
+            kind: DELETE_VOLUME,
+            target: &t_disk,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        assert!(apply(&clouds, &settings, &run_disk).await.is_ok());
+
+        let snap_arm = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-prod/providers/Microsoft.Compute/snapshots/old-snap";
+        let t_snap = az_target(TYPE_SNAPSHOT, "old-snap", snap_arm);
+        mock.push(StatusCode::OK, vec![], "");
+        let run_snap = Run {
+            action_id: "az-act-4",
+            kind: DELETE_SNAPSHOT,
+            target: &t_snap,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        assert!(apply(&clouds, &settings, &run_snap).await.is_ok());
+        assert!(undo(&clouds, &settings, &run_snap).await.is_err());
+
+        let ip_arm = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-prod/providers/Microsoft.Network/publicIPAddresses/unused-ip";
+        let t_ip = az_target(TYPE_ADDRESS, "unused-ip", ip_arm);
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"ipAddress":"20.1.2.3"}}"#,
+        );
+        mock.push(StatusCode::OK, vec![], "");
+        let run_ip = Run {
+            action_id: "az-act-5",
+            kind: RELEASE_ADDRESS,
+            target: &t_ip,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        assert!(apply(&clouds, &settings, &run_ip).await.is_ok());
+        assert!(undo(&clouds, &settings, &run_ip).await.is_err());
+
+        // Unsupported kind -> not_made
+        let run_bad = Run {
+            action_id: "az-act-6",
+            kind: "NotSupported",
+            target: &t_vm,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        assert!(apply(&clouds, &settings, &run_bad).await.is_err());
+        assert!(undo(&clouds, &settings, &run_bad).await.is_err());
+
+        // 7. open() validation refusals: bad tenant, bad clientId, missing secret, bad cloud, bad armId, wrong sub
+        let mut bad_cfg = settings.clone();
+        bad_cfg
+            .config
+            .insert("tenantId".into(), json!("bad-tenant"));
+        assert!(apply(&clouds, &bad_cfg, &run_ip).await.is_err());
+        let mut bad_cid = settings.clone();
+        bad_cid
+            .config
+            .insert("clientId".into(), json!("not-a-guid"));
+        assert!(apply(&clouds, &bad_cid, &run_ip).await.is_err());
+        let mut no_sec = settings.clone();
+        no_sec.secrets.clear();
+        assert!(apply(&clouds, &no_sec, &run_ip).await.is_err());
+        let mut bad_cloud = settings.clone();
+        bad_cloud.config.insert("cloud".into(), json!("china"));
+        assert!(apply(&clouds, &bad_cloud, &run_ip).await.is_err());
+        let mut wrong_sub = settings.clone();
+        wrong_sub.config.insert(
+            "subscriptionIds".into(),
+            json!("99999999-9999-9999-9999-999999999999"),
+        );
+        assert!(apply(&clouds, &wrong_sub, &run_ip).await.is_err());
+
+        // 8. StopInstance / StartInstance / ResizeInstance edge cases
+        let run_stop = Run {
+            action_id: "az-stop-2",
+            kind: STOP_INSTANCE,
+            target: &t_vm,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        mock.push(StatusCode::OK, vec![], r#"{"properties":{"hardwareProfile":{"vmSize":"Standard_D2s_v3"},"instanceView":{"statuses":[{"code":"PowerState/deallocated"}]}}}"#);
+        let dealloc = apply(&clouds, &settings, &run_stop)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(dealloc.done && !dealloc.changed);
+        mock.push(StatusCode::NOT_FOUND, vec![], r#"{}"#);
+        assert!(apply(&clouds, &settings, &run_stop).await.is_err());
+        // Undo StopInstance: already running, deallocating (waiting), deallocated -> start
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"instanceView":{"statuses":[{"code":"PowerState/running"}]}}}"#,
+        );
+        let up = undo(&clouds, &settings, &run_stop)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(up.done && !up.changed);
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"instanceView":{"statuses":[{"code":"PowerState/deallocating"}]}}}"#,
+        );
+        let wait_dealloc = undo(&clouds, &settings, &run_stop)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(!wait_dealloc.done);
+        // ResizeInstance: already size + 400 bad size + 409 ScopeLocked
+        let run_res = Run {
+            action_id: "az-res-2",
+            kind: RESIZE_INSTANCE,
+            target: &t_vm,
+            to: Some("Standard_B2s"),
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"hardwareProfile":{"vmSize":"Standard_B2s"}}}"#,
+        );
+        let same_size = apply(&clouds, &settings, &run_res)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(same_size.done && !same_size.changed);
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"hardwareProfile":{"vmSize":"Standard_D4s_v3"}}}"#,
+        );
+        mock.push(
+            StatusCode::BAD_REQUEST,
+            vec![],
+            r#"{"error":{"message":"size not available"}}"#,
+        );
+        assert!(apply(&clouds, &settings, &run_res).await.is_err());
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"hardwareProfile":{"vmSize":"Standard_D4s_v3"}}}"#,
+        );
+        mock.push(
+            StatusCode::CONFLICT,
+            vec![],
+            r#"{"error":{"code":"ScopeLocked","message":"scope(s) are locked"}}"#,
+        );
+        assert!(apply(&clouds, &settings, &run_res).await.is_err());
+
+        // 9. DeleteVolume with final_snapshot=true: attached error, non-Unattached error, PUT snapshot -> wait InProgress -> Succeeded -> DELETE -> undo restore_disk (+ idempotent + no-snapshot refusal)
+        let disk_arm = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-prod/providers/Microsoft.Compute/disks/old-disk";
+        let t_disk = az_target(TYPE_VOLUME, "old-disk", disk_arm);
+        let run_disk_snap = Run {
+            action_id: "az-disk-snap",
+            kind: DELETE_VOLUME,
+            target: &t_disk,
+            to: None,
+            final_snapshot: true,
+            progress: &empty,
+            applied: &empty,
+        };
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"managedBy":"/subscriptions/s/vms/vm1","properties":{"diskState":"Attached"}}"#,
+        );
+        assert!(apply(&clouds, &settings, &run_disk_snap).await.is_err());
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"diskState":"Reserved"}}"#,
+        );
+        assert!(apply(&clouds, &settings, &run_disk_snap).await.is_err());
+        mock.push(StatusCode::NOT_FOUND, vec![], r#"{}"#);
+        let disk_gone = apply(&clouds, &settings, &run_disk_snap)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(disk_gone.done && !disk_gone.changed);
+
+        mock.push(StatusCode::OK, vec![], r#"{"location":"eastus","sku":{"name":"Premium_LRS"},"zones":["1"],"tags":{"env":"prod"},"properties":{"diskState":"Unattached","diskSizeGB":128}}"#);
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"provisioningState":"Creating"}}"#,
+        );
+        let ad1 = apply(&clouds, &settings, &run_disk_snap)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(!ad1.done);
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"provisioningState":"Updating"}}"#,
+        );
+        let ad2 = apply(
+            &clouds,
+            &settings,
+            &Run {
+                progress: &ad1.progress,
+                ..run_disk_snap
+            },
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(!ad2.done);
+        mock.push(
+            StatusCode::OK,
+            vec![],
+            r#"{"properties":{"provisioningState":"Succeeded"}}"#,
+        );
+        mock.push(StatusCode::OK, vec![], "");
+        let ad3 = apply(
+            &clouds,
+            &settings,
+            &Run {
+                progress: &ad2.progress,
+                ..run_disk_snap
+            },
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(ad3.done && ad3.changed);
+
+        // Undo restore_disk + idempotency + no-snapshot refusal
+        mock.push(StatusCode::OK, vec![], r#"{"id":"restored"}"#);
+        let restored = undo(
+            &clouds,
+            &settings,
+            &Run {
+                applied: &ad3.progress,
+                ..run_disk_snap
+            },
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(restored.done && restored.changed);
+        let idemp = undo(
+            &clouds,
+            &settings,
+            &Run {
+                progress: &restored.progress,
+                applied: &ad3.progress,
+                ..run_disk_snap
+            },
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(idemp.done && !idemp.changed);
+        assert!(undo(&clouds, &settings, &run_disk_snap).await.is_err());
+
+        // 10. ReleaseAddress associated with NIC + 404 + DeleteSnapshot 404
+        mock.push(StatusCode::OK, vec![], r#"{"properties":{"ipAddress":"20.1.2.3","ipConfiguration":{"id":"/subscriptions/s/resourceGroups/rg/providers/Microsoft.Network/networkInterfaces/web-nic/ipConfigurations/ipconfig1"}}}"#);
+        assert!(apply(&clouds, &settings, &run_ip).await.is_err());
+        mock.push(StatusCode::NOT_FOUND, vec![], r#"{}"#);
+        let ip_gone = apply(&clouds, &settings, &run_ip)
+            .await
+            .map_err(|e| e.message)?;
+        assert!(ip_gone.done && !ip_gone.changed);
+
+        let snap_arm = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-prod/providers/Microsoft.Compute/snapshots/old-snap";
+        let t_snap = az_target(TYPE_SNAPSHOT, "old-snap", snap_arm);
+        mock.push(StatusCode::NOT_FOUND, vec![], r#"{}"#);
+        let snap_gone = apply(
+            &clouds,
+            &settings,
+            &Run {
+                action_id: "az-snap-2",
+                kind: DELETE_SNAPSHOT,
+                target: &t_snap,
+                to: None,
+                final_snapshot: false,
+                progress: &empty,
+                applied: &empty,
+            },
+        )
+        .await
+        .map_err(|e| e.message)?;
+        assert!(snap_gone.done && !snap_gone.changed);
+
+        srv.abort();
+        Ok(())
+    }
 
     #[test]
     fn tenants_and_resource_ids_are_checked() {
