@@ -25,6 +25,9 @@ pub mod xapi_metrics;
 pub mod xo_collector;
 pub mod xo_rest;
 
+#[cfg(test)]
+mod coverage_tests;
+
 use crate::trusted_ca::TrustedCas;
 use crate::xcp_ng::address::{XcpNgAddress, XcpNgConnectionType};
 use crate::xcp_ng::errors::XcpNgCollectionErrorCode;

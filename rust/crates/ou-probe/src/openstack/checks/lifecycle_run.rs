@@ -386,9 +386,21 @@ impl<'a> RegionRun<'a> {
 
     async fn execute(mut self, token_step: OpenStackLifecycleStepResult) -> OpenStackLifecycleRun {
         self.steps.push(token_step);
-        if let Err(LifecycleErr::Refused(msg)) = self.run_steps().await {
-            self.status = "Refused".to_string();
-            self.message = Some(msg);
+        match self.run_steps().await {
+            Ok(()) => {}
+            Err(LifecycleErr::Refused(msg)) => {
+                self.status = "Refused".to_string();
+                self.message = Some(msg);
+            }
+            Err(LifecycleErr::Fault(fault)) => {
+                self.steps.push(OpenStackLifecycleStepResult {
+                    step: "prepare".to_string(),
+                    status: "Failed".to_string(),
+                    duration_in_ms: 0,
+                    fault: Some(fault),
+                    trace_id: None,
+                });
+            }
         }
         self.finish()
     }
@@ -1644,4 +1656,74 @@ pub async fn run_openstack_lifecycle_check(
 
     let out = runs.lock().clone();
     out
+}
+
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+
+    #[test]
+    fn lifecycle_run_helpers_cover_phases_sources_faults_names_and_selectors() {
+        assert_eq!(step_phase("token"), "credential");
+        assert_eq!(step_phase("credential_check"), "credential");
+        assert_eq!(step_phase("prepare"), "boot");
+        assert_eq!(step_phase("server_create"), "boot");
+        assert_eq!(step_phase("server_active"), "boot");
+        assert_eq!(step_phase("security_group_create"), "floating_ip");
+        assert_eq!(step_phase("floating_ip_create"), "floating_ip");
+        assert_eq!(step_phase("ping"), "floating_ip");
+        assert_eq!(step_phase("volume_create"), "volume");
+        assert_eq!(step_phase("volume_attach"), "volume");
+        assert_eq!(step_phase("server_delete"), "cleanup");
+
+        assert_eq!(step_source("server_create"), "nova");
+        assert_eq!(step_source("volume_create"), "cinder");
+        assert_eq!(step_source("token"), "keystone");
+        assert_eq!(step_source("ping"), "probe");
+        assert_eq!(step_source("floating_ip_create"), "neutron");
+
+        let f_with =
+            read_server_fault(&json!({"fault": {"code": 500, "message": "No valid host"}}));
+        assert_eq!(f_with.code, Some(500));
+        assert!(f_with.message.contains("No valid host"));
+        let f_empty = read_server_fault(&json!({}));
+        assert_eq!(f_empty.code, None);
+        assert!(f_empty.message.contains("ERROR"));
+
+        let r1 = json!({"id": "id-1", "name": "alpha"});
+        let r2 = json!({"id": "id-2", "name": ""});
+        let r3 = json!({"id": "id-3", "name": "alpha"});
+        assert_eq!(names_of(&[&r1, &r2]), "alpha, id-2");
+
+        let rows = vec![r1, r2, r3];
+        assert_eq!(
+            find_by_id_or_name(&rows, "id-2", "net")
+                .ok()
+                .and_then(|v| v.get("id"))
+                .and_then(Value::as_str),
+            Some("id-2")
+        );
+        assert!(find_by_id_or_name(&rows, "missing", "net").is_err());
+        assert!(find_by_id_or_name(&rows, "alpha", "net").is_err());
+        let uniq = vec![json!({"id": "id-9", "name": "only"})];
+        assert_eq!(
+            find_by_id_or_name(&uniq, "only", "net")
+                .ok()
+                .and_then(|v| v.get("id"))
+                .and_then(Value::as_str),
+            Some("id-9")
+        );
+
+        assert!(choose_image(&[]).is_none());
+        let imgs = vec![
+            json!({"id": "big", "name": "ubuntu-24", "size": 5000}),
+            json!({"id": "small", "name": "cirros-0.6", "size": 100}),
+        ];
+        assert_eq!(
+            choose_image(&imgs)
+                .and_then(|v| v.get("id"))
+                .and_then(Value::as_str),
+            Some("small")
+        );
+    }
 }

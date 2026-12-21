@@ -14,6 +14,9 @@
 mod resolvers;
 mod scanner;
 
+#[cfg(test)]
+mod coverage_tests;
+
 use crate::client::ProbeApiClient;
 use crate::config::ProbeConfig;
 use crate::monitors::dns_domain::{query_dns_wire, system_dns_servers, DnsWireError};

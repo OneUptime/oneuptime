@@ -1840,4 +1840,51 @@ mod tests {
         assert_eq!(capped.effective_concurrency(), 2);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn unix_socket_healthz_concurrency_covers_200_500_and_connect_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("ou-probe-syn-uds-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir)?;
+        let sock_path = dir.join("runner.sock");
+        let listener = tokio::net::UnixListener::bind(&sock_path)?;
+        let srv = tokio::spawn(async move {
+            for i in 0..2 {
+                if let Ok((mut s, _)) = listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = tokio::io::AsyncReadExt::read(&mut s, &mut buf).await;
+                    let resp = if i == 0 {
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 31\r\nConnection: close\r\n\r\n{\"status\":\"ok\",\"concurrency\":3}"
+                    } else {
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno"
+                    };
+                    let _ = tokio::io::AsyncWriteExt::write_all(&mut s, resp.as_bytes()).await;
+                    let _ = tokio::io::AsyncWriteExt::shutdown(&mut s).await;
+                }
+            }
+        });
+
+        let client = BrowserRunnerClient::new(
+            Some(BrowserRunnerEndpoint::UnixSocket(sock_path.clone())),
+            8,
+            false,
+        );
+        assert_eq!(
+            client.fetch_healthz_concurrency_unix(&sock_path).await?,
+            Some(3)
+        );
+        assert!(client
+            .fetch_healthz_concurrency_unix(&sock_path)
+            .await
+            .is_err());
+        let missing = dir.join("missing.sock");
+        assert!(client
+            .fetch_healthz_concurrency_unix(&missing)
+            .await
+            .is_err());
+
+        let _ = srv.await;
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

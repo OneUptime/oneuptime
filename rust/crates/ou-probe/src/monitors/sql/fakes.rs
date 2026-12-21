@@ -401,23 +401,27 @@ fn mysql_error(code: &str, message: &str) -> Vec<u8> {
     out
 }
 
+fn mysql_col_def(column: &FakeColumn) -> Vec<u8> {
+    let mut definition = Vec::new();
+    for part in ["def", "", "", ""] {
+        definition.extend(lenenc(part.as_bytes()));
+    }
+    definition.extend(lenenc(column.name.as_bytes()));
+    definition.extend(lenenc(column.name.as_bytes()));
+    definition.push(0x0c);
+    // Character set, column length, type, flags, decimals, filler.
+    definition.extend_from_slice(column.wire_type.get(3..5).unwrap_or(&[0x21, 0]));
+    definition.extend_from_slice(&255u32.to_le_bytes());
+    definition.push(column.wire_type.first().copied().unwrap_or(0xfd));
+    definition.extend_from_slice(column.wire_type.get(1..3).unwrap_or(&[0, 0]));
+    definition.extend_from_slice(&[0, 0, 0]);
+    definition
+}
+
 fn mysql_result_set(columns: &[FakeColumn], rows: &[Vec<Option<Vec<u8>>>]) -> Vec<Vec<u8>> {
     let mut packets = vec![vec![columns.len() as u8]];
     for column in columns {
-        let mut definition = Vec::new();
-        for part in ["def", "", "", ""] {
-            definition.extend(lenenc(part.as_bytes()));
-        }
-        definition.extend(lenenc(column.name.as_bytes()));
-        definition.extend(lenenc(column.name.as_bytes()));
-        definition.push(0x0c);
-        // Character set, column length, type, flags, decimals, filler.
-        definition.extend_from_slice(column.wire_type.get(3..5).unwrap_or(&[0x21, 0]));
-        definition.extend_from_slice(&255u32.to_le_bytes());
-        definition.push(column.wire_type.first().copied().unwrap_or(0xfd));
-        definition.extend_from_slice(column.wire_type.get(1..3).unwrap_or(&[0, 0]));
-        definition.extend_from_slice(&[0, 0, 0]);
-        packets.push(definition);
+        packets.push(mysql_col_def(column));
     }
     packets.push(MYSQL_EOF.to_vec());
     for row in rows {
@@ -426,6 +430,47 @@ fn mysql_result_set(columns: &[FakeColumn], rows: &[Vec<Option<Vec<u8>>>]) -> Ve
             match cell {
                 Some(bytes) => packet.extend(lenenc(bytes)),
                 None => packet.push(0xfb),
+            }
+        }
+        packets.push(packet);
+    }
+    packets.push(MYSQL_EOF.to_vec());
+    packets
+}
+
+fn mysql_binary_result_set(columns: &[FakeColumn], rows: &[Vec<Option<Vec<u8>>>]) -> Vec<Vec<u8>> {
+    let mut packets = vec![vec![columns.len() as u8]];
+    for column in columns {
+        packets.push(mysql_col_def(column));
+    }
+    packets.push(MYSQL_EOF.to_vec());
+    let null_bytes = (columns.len() + 9) / 8;
+    for row in rows {
+        let mut packet = vec![0x00];
+        let mut bitmap = vec![0u8; null_bytes];
+        for (idx, cell) in row.iter().enumerate() {
+            if cell.is_none() {
+                let bit = idx + 2;
+                bitmap[bit / 8] |= 1u8 << (bit % 8);
+            }
+        }
+        packet.extend_from_slice(&bitmap);
+        for (idx, cell) in row.iter().enumerate() {
+            let Some(bytes) = cell else {
+                continue;
+            };
+            let col_type = columns
+                .get(idx)
+                .and_then(|c| c.wire_type.first().copied())
+                .unwrap_or(0xfd);
+            if col_type == 0x08 {
+                let n = std::str::from_utf8(bytes)
+                    .ok()
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .unwrap_or(0);
+                packet.extend_from_slice(&n.to_le_bytes());
+            } else {
+                packet.extend(lenenc(bytes));
             }
         }
         packets.push(packet);
@@ -471,6 +516,8 @@ async fn serve_mysql(
         Answer::Done => {}
     }
     mysql_write(&mut socket, 2, &[MYSQL_OK.to_vec()]).await?;
+    let mut prepared: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
+    let mut next_stmt_id = 1u32;
     loop {
         let command = mysql_read(&mut socket).await?;
         match command.first() {
@@ -484,6 +531,56 @@ async fn serve_mysql(
                     Answer::Hang => return hang(&mut socket).await,
                 };
                 mysql_write(&mut socket, 1, &packets).await?;
+            }
+            Some(0x16) => {
+                // COM_STMT_PREPARE
+                let statement = String::from_utf8_lossy(&command[1..]).into_owned();
+                let stmt_id = next_stmt_id;
+                next_stmt_id += 1;
+                let num_params = statement.bytes().filter(|&b| b == b'?').count() as u16;
+                prepared.insert(stmt_id, statement);
+                let mut ok = vec![0x00];
+                ok.extend_from_slice(&stmt_id.to_le_bytes());
+                ok.extend_from_slice(&0u16.to_le_bytes());
+                ok.extend_from_slice(&num_params.to_le_bytes());
+                ok.push(0x00);
+                ok.extend_from_slice(&0u16.to_le_bytes());
+                let mut packets = vec![ok];
+                if num_params > 0 {
+                    let param_col = FakeColumn::mysql("?", 0xfd, 0, 0x21);
+                    for _ in 0..num_params {
+                        packets.push(mysql_col_def(&param_col));
+                    }
+                    packets.push(MYSQL_EOF.to_vec());
+                }
+                mysql_write(&mut socket, 1, &packets).await?;
+            }
+            Some(0x17) => {
+                // COM_STMT_EXECUTE
+                let stmt_id = command
+                    .get(1..5)
+                    .and_then(|b| b.try_into().ok())
+                    .map(u32::from_le_bytes)
+                    .unwrap_or(0);
+                let statement = prepared.get(&stmt_id).cloned().unwrap_or_default();
+                log.lock().push(statement.clone());
+                let packets = match script(&statement) {
+                    Answer::Rows(columns, rows) => mysql_binary_result_set(&columns, &rows),
+                    Answer::Done => vec![MYSQL_OK.to_vec()],
+                    Answer::Error(code, message) => vec![mysql_error(&code, &message)],
+                    Answer::Hang => return hang(&mut socket).await,
+                };
+                mysql_write(&mut socket, 1, &packets).await?;
+            }
+            Some(0x19) => {
+                // COM_STMT_CLOSE (no response)
+                if let Some(stmt_id) = command
+                    .get(1..5)
+                    .and_then(|b| b.try_into().ok())
+                    .map(u32::from_le_bytes)
+                {
+                    prepared.remove(&stmt_id);
+                }
             }
             // COM_QUIT, or anything else.
             _ => return Ok(()),

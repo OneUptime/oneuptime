@@ -1241,4 +1241,41 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn mssql_connect_request_and_kerberos_error_helpers_cover_all_branches() {
+        let refused_ssl = mssql_connect_error(
+            tiberius::error::Error::Protocol(
+                "Server does not allow the requested encryption level".into(),
+            ),
+            true,
+        );
+        assert_eq!(refused_ssl.code.as_deref(), Some("EENCRYPT"));
+        assert_eq!(refused_ssl.message, EENCRYPT_SERVER_REFUSED);
+
+        let required_ssl = mssql_connect_error(
+            tiberius::error::Error::Protocol(
+                "Server does not allow the requested encryption level".into(),
+            ),
+            false,
+        );
+        assert_eq!(required_ssl.code.as_deref(), Some("EENCRYPT"));
+        assert_eq!(required_ssl.message, EENCRYPT_SERVER_REQUIRED);
+
+        let other = mssql_connect_error(tiberius::error::Error::Protocol("other err".into()), true);
+        assert_ne!(other.code.as_deref(), Some("EENCRYPT"));
+
+        let req_wrapped = request_error(
+            DbError::coded("top", "EREQUEST"),
+            vec![DbError::new("first"), DbError::new("second")],
+        );
+        assert_eq!(req_wrapped.message, "second");
+        assert_eq!(req_wrapped.preceding.len(), 1);
+
+        let req_plain = request_error(DbError::coded("top", "OTHER"), vec![DbError::new("x")]);
+        assert_eq!(req_plain.message, "top");
+
+        let krb = kerberos_error("GSSAPI Error: KDC unreachable)", "sql.corp", 1433);
+        assert!(krb.contains("MSSQLSvc/sql.corp:1433"));
+    }
 }

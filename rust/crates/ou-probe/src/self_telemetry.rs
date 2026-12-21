@@ -41,6 +41,10 @@ use tokio::sync::{watch, Mutex as AsyncMutex};
 
 /// Service name reported in OTLP resource attributes (matching `Telemetry.init({ serviceName: "probe" })`).
 pub const PROBE_TELEMETRY_SERVICE_NAME: &str = "probe";
+
+#[cfg(test)]
+#[path = "self_telemetry_coverage_tests.rs"]
+mod coverage_tests;
 /// OTLP instrumentation scope name for probe self-telemetry.
 pub const PROBE_TELEMETRY_SCOPE: &str = "ou-probe";
 

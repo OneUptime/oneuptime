@@ -156,3 +156,41 @@ pub(super) fn is_signed_by(
             .is_ok()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scheme_and_verification_tables_cover_all_supported_and_unsupported_arms() {
+        let oids = [
+            "1.2.840.113549.1.1.5",
+            "1.2.840.113549.1.1.11",
+            "1.2.840.113549.1.1.12",
+            "1.2.840.113549.1.1.13",
+            "1.2.840.10045.4.1",
+            "1.2.840.10045.4.3.1",
+            "1.2.840.10045.4.3.2",
+            "1.2.840.10045.4.3.3",
+            "1.2.840.10045.4.3.4",
+            oid::ED25519,
+        ];
+        let keys = [
+            PublicKey::for_test(oid::RSA_ENCRYPTION, None, vec![0u8; 32]),
+            PublicKey::for_test(oid::EC_PUBLIC_KEY, Some(P256), vec![0u8; 32]),
+            PublicKey::for_test(oid::EC_PUBLIC_KEY, Some(P384), vec![0u8; 32]),
+            PublicKey::for_test(oid::EC_PUBLIC_KEY, Some(P521), vec![0u8; 32]),
+            PublicKey::for_test(oid::ED25519, None, vec![0u8; 32]),
+        ];
+
+        for key in &keys {
+            for sig_oid in oids {
+                let _ = is_signed_by(key, sig_oid, b"msg", b"sig");
+            }
+            assert!(is_signed_by(key, "1.2.3.4.5.999", b"msg", b"sig").is_err());
+        }
+        let unknown_curve_key =
+            PublicKey::for_test(oid::EC_PUBLIC_KEY, Some("1.2.3.4"), vec![0u8; 32]);
+        assert!(is_signed_by(&unknown_curve_key, "1.2.840.10045.4.3.2", b"m", b"s").is_err());
+    }
+}

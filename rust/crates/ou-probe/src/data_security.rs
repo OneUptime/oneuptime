@@ -1097,4 +1097,6 @@ async fn scan_parsed_store_with_model(
 }
 
 #[cfg(test)]
+mod coverage_tests;
+#[cfg(test)]
 mod tests;

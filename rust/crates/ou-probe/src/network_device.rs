@@ -22,6 +22,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, Notify, Semaphore};
 
+#[cfg(test)]
+#[path = "network_device_coverage_tests.rs"]
+mod coverage_tests;
+
 /// Maximum serialized JSON bytes per network-device ingest batch (`4 MiB`).
 pub const DEFAULT_MAX_NETWORK_DEVICE_BATCH_BYTES: usize = 4 * 1024 * 1024;
 /// Default ping timeout borrowed when a device carries no SNMP timeout (`5s`).

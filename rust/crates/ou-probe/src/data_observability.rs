@@ -1585,4 +1585,6 @@ fn read_lineage_rows(rows: &[Row], source: &str) -> Vec<CollectedLineageEdge> {
 }
 
 #[cfg(test)]
+mod coverage_tests;
+#[cfg(test)]
 mod tests;

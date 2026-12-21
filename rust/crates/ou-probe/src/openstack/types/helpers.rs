@@ -635,6 +635,12 @@ pub fn get_openstack_flavor_request(
         _ => {}
     }
 
+    // Apply unnumbered `resources:<class>` replacements first, then add numbered request groups
+    // (`resources1:<class>`, `resources_gpu:<class>`, ...) so `serde_json::Map`'s alphabetical
+    // BTreeMap ordering (`'1' < ':'`) cannot cause `resources:<class>` to overwrite a numbered
+    // group that was visited earlier.
+    let mut numbered_resource_additions: BTreeMap<String, u64> = BTreeMap::new();
+
     for (key, value) in extra_specs {
         let Some((prefix, name)) = key.split_once(':') else {
             continue;
@@ -647,8 +653,9 @@ pub fn get_openstack_flavor_request(
                 if prefix == "resources" {
                     resources.insert(name.to_string(), amount);
                 } else {
-                    let prev = resources.get(name).copied().unwrap_or(0);
-                    resources.insert(name.to_string(), prev.saturating_add(amount));
+                    let prev = numbered_resource_additions.get(name).copied().unwrap_or(0);
+                    numbered_resource_additions
+                        .insert(name.to_string(), prev.saturating_add(amount));
                 }
             }
         } else if is_group_prefix(prefix, "trait") {
@@ -662,6 +669,11 @@ pub fn get_openstack_flavor_request(
                 _ => {}
             }
         }
+    }
+
+    for (name, amount) in numbered_resource_additions {
+        let prev = resources.get(&name).copied().unwrap_or(0);
+        resources.insert(name, prev.saturating_add(amount));
     }
 
     resources.retain(|_, v| *v > 0);
@@ -1129,4 +1141,413 @@ pub fn parse_openstack_utc_ms(raw: Option<&str>) -> Option<i64> {
     DateTime::parse_from_rfc3339(&with_t)
         .ok()
         .map(|dt| dt.timestamp_millis())
+}
+
+#[cfg(test)]
+mod helper_coverage_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn openstack_helpers_cover_urls_splitting_checks_capacity_rbd_cloudkitty_and_json() {
+        // 1. Forbidden host literals + auth URL normalization + catalog URL refusals
+        for h in [
+            "",
+            "localhost",
+            "sub.localhost",
+            "localhost.localdomain",
+            "metadata.google.internal",
+            "[::1]",
+            "127.0.0.1",
+            "169.254.169.254",
+        ] {
+            assert!(is_forbidden_host_literal(h), "expected forbidden: {h}");
+        }
+        assert!(!is_forbidden_host_literal("keystone.example.com"));
+        assert!(!is_forbidden_host_literal("10.1.2.3"));
+
+        assert!(normalize_openstack_auth_url("").is_err());
+        assert!(normalize_openstack_auth_url(&"a".repeat(2049)).is_err());
+        assert!(normalize_openstack_auth_url("https://a b.com").is_err());
+        assert!(normalize_openstack_auth_url("https://[::1").is_err());
+        assert!(normalize_openstack_auth_url("http://keystone.example.com:5000").is_err());
+        assert!(normalize_openstack_auth_url("ftp://keystone.example.com").is_err());
+        assert!(normalize_openstack_auth_url("https://u:p@keystone.example.com").is_err());
+        assert!(normalize_openstack_auth_url("https://keystone.example.com?q=1").is_err());
+        assert!(normalize_openstack_auth_url("https://keystone.example.com#frag").is_err());
+        assert!(normalize_openstack_auth_url("https://localhost:5000").is_err());
+        assert!(normalize_openstack_auth_url("https://keystone.example.com:0").is_err());
+        let addr_bare =
+            normalize_openstack_auth_url("keystone.example.com/identity/v3/auth/tokens");
+        assert!(addr_bare.is_ok());
+        if let Ok(a) = addr_bare {
+            assert_eq!(a.url, "https://keystone.example.com/identity");
+            assert_eq!(a.port, 443);
+            assert_eq!(a.path_prefix, "/identity");
+        }
+        let addr_v6 = normalize_openstack_auth_url("https://[2001:db8::1]:5000/v30/");
+        assert!(addr_v6.is_ok());
+        if let Ok(a) = addr_v6 {
+            assert_eq!(a.url, "https://[2001:db8::1]:5000/v30");
+            assert_eq!(a.host, "2001:db8::1");
+            assert_eq!(a.port, 5000);
+        }
+
+        assert_eq!(
+            get_catalog_url_refusal("not a url").map(|r| r.code),
+            Some("invalid")
+        );
+        assert_eq!(
+            get_catalog_url_refusal("http://nova.example.com/v2.1").map(|r| r.code),
+            Some("insecure")
+        );
+        assert_eq!(
+            get_catalog_url_refusal("ftp://nova.example.com/v2.1").map(|r| r.code),
+            Some("invalid")
+        );
+        assert_eq!(
+            get_catalog_url_refusal("https://u:p@nova.example.com/v2.1").map(|r| r.code),
+            Some("invalid")
+        );
+        assert_eq!(
+            get_catalog_url_refusal("https://127.0.0.1:8774/v2.1").map(|r| r.code),
+            Some("forbidden")
+        );
+        assert!(get_catalog_url_refusal("https://nova.example.com:8774/v2.1").is_none());
+
+        // 2. Multipart report splitting & split_single_resource edge arms
+        let base_report = |rm: Option<Vec<Value>>| OpenStackCollectionReport {
+            open_stack_cloud_id: "c1".into(),
+            settings_version: 2,
+            collected_at: "2026-01-01T00:00:00Z".into(),
+            status: "Succeeded".into(),
+            error_code: None,
+            error_message: None,
+            presented_certificate: None,
+            summary: None,
+            resource_metrics: rm,
+            resource_logs: Some(vec![json!({"log": 1})]),
+            duration_in_ms: 10,
+        };
+        assert_eq!(
+            split_openstack_collection_report(base_report(None), 100).len(),
+            1
+        );
+        assert_eq!(
+            split_openstack_collection_report(base_report(Some(vec![])), 100).len(),
+            1
+        );
+        // Multi-resource split: 2 resources each > half budget
+        let small_res = |n: usize| {
+            json!({
+                "resource": {"attributes": [{"key": "n", "value": {"stringValue": format!("{n}")}}]},
+                "scopeMetrics": [{"scope": {"name": "s"}, "metrics": [{"name": "m", "gauge": {"dataPoints": [{"asInt": 1}]}}]}]
+            })
+        };
+        let r_size = get_openstack_metrics_size_in_bytes(&[small_res(1)]);
+        let multi = split_openstack_collection_report(
+            base_report(Some(vec![small_res(1), small_res(2), small_res(3)])),
+            r_size + 10,
+        );
+        assert!(multi.len() >= 2);
+        assert!(multi[0].resource_logs.is_some());
+        assert!(multi[1].resource_logs.is_none());
+
+        // Single huge resource split across metrics & across gauge.dataPoints + degenerate shapes!
+        assert_eq!(split_single_resource(&json!(42), 100).len(), 1);
+        assert_eq!(split_single_resource(&json!({}), 100).len(), 1);
+        assert_eq!(
+            split_single_resource(&json!({"scopeMetrics": []}), 100).len(),
+            1
+        );
+        assert_eq!(
+            split_single_resource(&json!({"scopeMetrics": [{}]}), 100).len(),
+            1
+        );
+        assert_eq!(
+            split_single_resource(&json!({"scopeMetrics": [{"metrics": []}]}), 100).len(),
+            1
+        );
+        let big_dps: Vec<Value> = (0..30)
+            .map(|i| json!({"asInt": i, "attributes": [{"key": "pad", "value": {"stringValue": "x".repeat(80)}}]}))
+            .collect();
+        let big_res = json!({
+            "resource": {"attributes": []},
+            "scopeMetrics": [{
+                "scope": {"name": "os"},
+                "metrics": [
+                    {"name": "m1", "gauge": {"dataPoints": [{"asInt": 1, "pad": "a".repeat(600)}]}},
+                    {"name": "m2", "gauge": {"dataPoints": [{"asInt": 2, "pad": "b".repeat(600)}]}},
+                    "not-an-object-metric",
+                    {"name": "non_gauge", "sum": {"dataPoints": [{"asInt": 3, "pad": "c".repeat(1200)}]}},
+                    {"name": "huge_gauge", "gauge": {"dataPoints": big_dps}}
+                ]
+            }]
+        });
+        let split_big =
+            split_openstack_collection_report(base_report(Some(vec![small_res(0), big_res])), 1200);
+        assert!(split_big.len() >= 4);
+
+        // 3. Check naming, budgets, janitor age, OSProfiler signing
+        let key = get_openstack_check_key("Check-ABC");
+        assert!(is_openstack_check_key(&key));
+        assert!(!is_openstack_check_key("short"));
+        assert!(!is_openstack_check_key("zzzzzzzzzzzz"));
+        let run_id = build_openstack_check_run_id(1_700_000_000_000, "a1b2c3");
+        for part in ["server", "volume", "sg", "fip"] {
+            let built = build_openstack_check_name(&key, &run_id, part);
+            assert!(built.is_ok());
+            if let Ok(name) = built {
+                let parsed = parse_openstack_check_name(&name);
+                assert!(parsed.is_some());
+            }
+        }
+        assert!(build_openstack_check_name("bad", &run_id, "server").is_err());
+        for bad in [
+            "wrong-prefix",
+            &format!("{OPENSTACK_CHECK_NAME_PREFIX}{key}-{run_id}-server-extra"),
+            &format!("{OPENSTACK_CHECK_NAME_PREFIX}zzzzzzzzzzzz-{run_id}-server"),
+            &format!("{OPENSTACK_CHECK_NAME_PREFIX}{key}-20260101000000-ZZZZZZ-server"),
+            &format!("{OPENSTACK_CHECK_NAME_PREFIX}{key}-20260101000000-a1b2c3-disk"),
+            &format!("{OPENSTACK_CHECK_NAME_PREFIX}{key}-20260101-a1b2c3-server"),
+            &format!("{OPENSTACK_CHECK_NAME_PREFIX}{key}-20260230000000-a1b2c3-server"),
+            &format!("{}{}", OPENSTACK_CHECK_NAME_PREFIX, "a".repeat(80)),
+        ] {
+            assert!(
+                parse_openstack_check_name(bad).is_none(),
+                "expected None for {bad}"
+            );
+        }
+        assert_eq!(
+            get_openstack_lifecycle_run_budget_in_ms(1),
+            MIN_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES * 60_000 * 9 / 10
+        );
+        assert_eq!(get_openstack_lifecycle_run_budget_in_ms(120), 40 * 60_000);
+        assert_eq!(
+            get_openstack_janitor_age_in_ms(1),
+            MIN_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES * 2 * 60_000
+        );
+        let trace_hdrs =
+            get_openstack_trace_headers("secret", "11111111-2222-3333-4444-555555555555");
+        assert!(trace_hdrs.contains_key(OSPROFILER_TRACE_INFO_HEADER));
+        assert!(trace_hdrs.contains_key(OSPROFILER_TRACE_HMAC_HEADER));
+        assert_eq!(
+            read_openstack_trace_id("11111111-2222-3333-4444-555555555555").as_deref(),
+            Some("11111111222233334444555555555555")
+        );
+        assert!(read_openstack_trace_id("not-a-uuid").is_none());
+
+        // 4. Flavor request, Placement candidates, capacity host state, short host name
+        assert_eq!(json_to_u64(Some(&json!(3.9))), Some(3));
+        assert_eq!(json_to_u64(Some(&json!(" 42 "))), Some(42));
+        assert_eq!(json_to_u64(Some(&json!(true))), None);
+        let mut specs = Map::new();
+        specs.insert("hw:cpu_policy".into(), json!("dedicated"));
+        specs.insert("hw:emulator_threads_policy".into(), json!("isolate"));
+        specs.insert("hw:cpu_thread_policy".into(), json!("isolate"));
+        specs.insert("resources:CUSTOM_GPU".into(), json!(1));
+        specs.insert("resources1:CUSTOM_GPU".into(), json!("2"));
+        specs.insert("trait:CUSTOM_SSD".into(), json!("required"));
+        specs.insert("trait2:CUSTOM_OLD".into(), json!("forbidden"));
+        specs.insert("trait:CUSTOM_OTHER".into(), json!("optional"));
+        specs.insert("no_colon".into(), json!("x"));
+        specs.insert("resources:".into(), json!(5));
+        let req = get_openstack_flavor_request(
+            Some(4.0),
+            Some(8192.0),
+            Some(20.0),
+            Some(10.0),
+            Some(512.0),
+            &specs,
+        );
+        assert_eq!(req.resources.get("PCPU"), Some(&5));
+        assert_eq!(req.resources.get("DISK_GB"), Some(&31));
+        assert_eq!(req.resources.get("CUSTOM_GPU"), Some(&3));
+        assert!(req
+            .forbidden_traits
+            .contains(&"HW_CPU_HYPERTHREADING".to_string()));
+        assert!(req.required_traits.contains(&"CUSTOM_SSD".to_string()));
+        let q = get_openstack_candidates_query(&req);
+        assert!(q.get("resources").is_some_and(|s| s.contains("PCPU:5")));
+        assert!(q
+            .get("required")
+            .is_some_and(|s| s.contains("!COMPUTE_STATUS_DISABLED")));
+
+        let mut specs_req = Map::new();
+        specs_req.insert("hw:cpu_thread_policy".into(), json!("require"));
+        let req2 = get_openstack_flavor_request(Some(0.0), None, None, None, None, &specs_req);
+        assert!(req2.resources.is_empty());
+        assert!(req2
+            .required_traits
+            .contains(&"HW_CPU_HYPERTHREADING".to_string()));
+
+        assert_eq!(
+            get_openstack_short_host_name("compute-01.example.com"),
+            "compute-01"
+        );
+        assert_eq!(get_openstack_short_host_name("10.0.0.1"), "10.0.0.1");
+        assert_eq!(get_openstack_short_host_name("2001:db8::1"), "2001:db8::1");
+        assert_eq!(get_openstack_short_host_name(".leading"), ".leading");
+        assert_eq!(
+            get_openstack_capacity_host_state(Some("up"), Some("disabled")),
+            "disabled"
+        );
+        assert_eq!(
+            get_openstack_capacity_host_state(Some("down"), Some("enabled")),
+            "lost"
+        );
+        assert_eq!(
+            get_openstack_capacity_host_state(Some("up"), Some("enabled")),
+            "up"
+        );
+
+        assert!(read_openstack_allocation_candidates(&Map::new()).is_empty());
+        let cand_body = json!({
+            "allocation_requests": [
+                {"no_allocs": true},
+                {"allocations": {
+                    "rp-disk": {"resources": {"DISK_GB": 10}},
+                    "rp-cpu": {"resources": {"VCPU": 2, "ZERO": 0, "NOCAP": 1}},
+                    "rp-empty": {}
+                }},
+                {"allocations": {
+                    "rp-cpu": {"resources": {"VCPU": 2}}
+                }}
+            ],
+            "provider_summaries": {
+                "rp-disk": {"root_provider_uuid": "root-1", "resources": {"DISK_GB": {"capacity": 100, "used": 20}}},
+                "rp-cpu": {"root_provider_uuid": "root-1", "resources": {"VCPU": {"capacity": 16, "used": 4}}}
+            }
+        });
+        let fits =
+            read_openstack_allocation_candidates(cand_body.as_object().unwrap_or(&Map::new()));
+        assert_eq!(fits.len(), 1);
+        assert_eq!(fits[0].fit, 6);
+        let pnames = HashMap::from([
+            ("root-1".to_string(), "c1.example.com".to_string()),
+            ("root-dis".to_string(), "c2.example.com".to_string()),
+        ]);
+        let hosts = HashMap::from([
+            (
+                "c1".to_string(),
+                OpenStackCandidateHost {
+                    name: "c1".into(),
+                    zone: Some("az1".into()),
+                    aggregates: vec!["agg1".into()],
+                    state: "up",
+                },
+            ),
+            (
+                "c2".to_string(),
+                OpenStackCandidateHost {
+                    name: "c2".into(),
+                    zone: Some("az2".into()),
+                    aggregates: vec![],
+                    state: "disabled",
+                },
+            ),
+        ]);
+        let ans = get_openstack_placement_answer(
+            &[
+                fits[0].clone(),
+                OpenStackCandidateFit {
+                    root_provider_uuid: "root-dis".into(),
+                    fit: 10,
+                },
+            ],
+            &pnames,
+            &hosts,
+            2,
+            2,
+        );
+        assert!(ans.is_capped);
+        assert_eq!(ans.fits, 6);
+        assert_eq!(ans.hosts_with_room, 1);
+        assert_eq!(ans.by_zone.get("az1"), Some(&6));
+        assert_eq!(ans.by_aggregate.get("agg1"), Some(&6));
+
+        // 5. RBD + CloudKitty + JSON/UTC helpers
+        assert!(is_openstack_rbd_protocol(Some("Ceph")));
+        assert!(is_openstack_rbd_protocol(Some("rbd")));
+        assert!(!is_openstack_rbd_protocol(Some("iscsi")));
+        assert!(parse_openstack_rbd_location(Some("too:few")).is_none());
+        assert!(parse_openstack_rbd_location(Some("c:conf:not-a-uuid:u:pool")).is_none());
+        let rbd = parse_openstack_rbd_location(Some(
+            "ceph:/etc/ceph.conf:11111111-2222-3333-4444-555555555555:cinder:volumes",
+        ));
+        assert_eq!(
+            rbd,
+            Some(OpenStackRbdLocation {
+                cluster_name: Some("ceph".into()),
+                fsid: "11111111-2222-3333-4444-555555555555".into(),
+                pool_name: Some("volumes".into()),
+            })
+        );
+        // January 15 2026 -> previous month wraps to 2025-12!
+        let jan_ms = Utc
+            .with_ymd_and_hms(2026, 1, 15, 0, 0, 0)
+            .single()
+            .map(|d| d.timestamp_millis())
+            .unwrap_or(0);
+        let periods = get_cloudkitty_periods(jan_ms);
+        assert_eq!(periods[0].month, "2026-01");
+        assert_eq!(periods[1].month, "2025-12");
+
+        assert_eq!(read_cloudkitty_summary(&Map::new()).rows.len(), 0);
+        let ck_sum = json!({
+            "total": 4,
+            "columns": ["project_id", "rate"],
+            "results": [
+                ["p1", 12.5],
+                ["ALL", 99.0],
+                ["p2", 0.0],
+                {"project_id": "p1", "rate": "2.5"}
+            ]
+        });
+        let page = read_cloudkitty_summary(ck_sum.as_object().unwrap_or(&Map::new()));
+        assert_eq!(page.rows.len(), 2);
+        let ck_rep = read_cloudkitty_report(
+            json!({"summary": [{"tenant_id": "p2", "rate": 5.0}]})
+                .as_object()
+                .unwrap_or(&Map::new()),
+        );
+        let mut all_rows = page.rows;
+        all_rows.extend(ck_rep.rows);
+        let totals = add_cloudkitty_rows(&all_rows);
+        assert_eq!(totals.get("p1"), Some(&15.0));
+        assert_eq!(totals.get("p2"), Some(&5.0));
+
+        assert_eq!(json_to_text(Some(&json!(42))).as_deref(), Some("42"));
+        assert!(json_to_text(Some(&json!(true))).is_none());
+        assert!(json_to_non_empty_text(Some(&json!("   "))).is_none());
+        assert_eq!(json_to_f64(Some(&json!(" 3.5 "))), Some(3.5));
+        assert!(json_to_f64(Some(&json!(""))).is_none());
+        assert!(json_to_f64(Some(&json!(false))).is_none());
+        assert_eq!(
+            json_to_strings(Some(&json!(["a", 1, true]))),
+            vec!["a", "1"]
+        );
+        assert!(json_to_strings(None).is_empty());
+        assert_eq!(
+            read_string_id(&json!({"a": " ", "b": {"value": " id-2 "}}), &["a", "b"]).as_deref(),
+            Some("id-2")
+        );
+        assert!(read_string_id(&json!({}), &["a"]).is_none());
+        assert_eq!(read_string_array(Some(&json!([" x ", "", 5]))), vec!["x"]);
+        assert!(read_string_array(None).is_empty());
+        let fps = read_fingerprints(Some(&json!(["aa".repeat(32), "bad"])));
+        assert_eq!(fps.len(), 1);
+        assert_eq!(normalize_endpoint_interface(Some("internal")), "internal");
+        assert_eq!(
+            normalize_endpoint_interface(Some("weird")),
+            DEFAULT_OPENSTACK_ENDPOINT_INTERFACE
+        );
+        assert!(parse_openstack_utc_ms(None).is_none());
+        assert!(parse_openstack_utc_ms(Some("  ")).is_none());
+        assert!(parse_openstack_utc_ms(Some("2026-11-04T12:33:57Z")).is_some());
+        assert!(parse_openstack_utc_ms(Some("2026-11-04T12:33:57")).is_some());
+        assert!(parse_openstack_utc_ms(Some("2026-11-04 12:33:57.000000")).is_some());
+        assert!(parse_openstack_utc_ms(Some("2026-11-04T12:33:57+02:00")).is_some());
+        assert!(parse_openstack_utc_ms(Some("not-a-date")).is_none());
+    }
 }

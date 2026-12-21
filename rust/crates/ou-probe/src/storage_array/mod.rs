@@ -14,6 +14,9 @@ pub mod powermax;
 pub mod transport;
 pub mod types;
 
+#[cfg(test)]
+mod coverage_tests;
+
 pub use powermax::PowerMaxAlertCache;
 pub use transport::{
     LiveStorageArrayTransport, StorageArrayHttpRequest, StorageArrayHttpResponse,

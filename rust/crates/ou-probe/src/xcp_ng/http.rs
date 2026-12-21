@@ -366,4 +366,65 @@ mod tests {
             Err(XcpNgTransportError::CertificateChanged { .. })
         ));
     }
+
+    #[test]
+    fn map_pinned_error_covers_all_pinned_http_error_variants() {
+        let pc = Box::new(PresentedCertificate {
+            fingerprint256: "AA:BB".into(),
+            subject: "CN=xo".into(),
+            issuer: "CN=xo".into(),
+            valid_from: None,
+            valid_to: None,
+            subject_alt_name: None,
+            is_self_signed: true,
+            verification_error: None,
+        });
+        for err in [
+            PinnedHttpError::CertificateRejected(CertRejection::Untrusted {
+                cert: pc.clone(),
+                reason: "self-signed".into(),
+            }),
+            PinnedHttpError::CertificateRejected(CertRejection::Changed {
+                cert: pc,
+                expected_fingerprints: vec!["00:11".into()],
+            }),
+            PinnedHttpError::ConnectionRefused {
+                host: "xo".into(),
+                port: 443,
+                detail: "ref".into(),
+            },
+            PinnedHttpError::ConnectTimedOut {
+                host: "xo".into(),
+                port: 443,
+                timeout: Duration::from_secs(5),
+            },
+            PinnedHttpError::ConnectionFailed {
+                code: "ECONNRESET",
+                host: "xo".into(),
+                port: 443,
+                detail: "rst".into(),
+            },
+            PinnedHttpError::TlsFailed {
+                host: "xo".into(),
+                port: 443,
+                detail: "tls".into(),
+            },
+            PinnedHttpError::InvalidRequest("bad".into()),
+            PinnedHttpError::RequestTimedOut {
+                host: "xo".into(),
+                port: 443,
+                path: "/".into(),
+                timeout: Duration::from_secs(5),
+            },
+            PinnedHttpError::ResponseTooLarge {
+                host: "xo".into(),
+                port: 443,
+                path: "/".into(),
+                max_bytes: 1024,
+            },
+        ] {
+            let mapped = map_pinned_error("xo", err);
+            assert!(!format!("{mapped}").is_empty());
+        }
+    }
 }

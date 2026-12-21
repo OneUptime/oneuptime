@@ -1061,3 +1061,362 @@ pub(super) fn read_alarm(raw: &JsonObj) -> Option<NimbleAlarm> {
         description: desc,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn obj(v: Value) -> JsonObj {
+        v.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn nimble_parsers_cover_all_group_pool_volume_perf_host_hw_port_partner_and_alarm_branches() {
+        // 1. sanitize_storage_identifier + parse_nimble_os_version + valid_temp
+        assert_eq!(
+            sanitize_storage_identifier(&[Some("   ...   "), Some("AF-40 / #1")]),
+            Some("AF-40-1".into())
+        );
+        assert_eq!(sanitize_storage_identifier(&[Some("!!!")]), None);
+        assert_eq!(
+            parse_nimble_os_version(Some("6.1.2.100-999999-opt".into())),
+            Some("6.1.2.100".into())
+        );
+        assert_eq!(
+            parse_nimble_os_version(Some("beta".into())),
+            Some("beta".into())
+        );
+        assert_eq!(parse_nimble_os_version(None), None);
+        assert_eq!(valid_temp(Some(&json!(45.0))), Some(45.0));
+        assert_eq!(valid_temp(Some(&json!(250.0))), None);
+
+        // 2. read_group_and_capacity: empty -> None, arrays-only with vol_usage+snap_usage & available_bytes fallback, DRR from uncompressed/used and compression*dedupe
+        assert!(read_group_and_capacity(&[], &[]).is_none());
+        let arr1 = obj(json!({
+            "role": "leader",
+            "serial": "AF1000",
+            "full_name": "nimble-01",
+            "model": "HF40",
+            "version": "5.3.1",
+            "usable_capacity_bytes": 1000.0,
+            "vol_usage_bytes": 200.0,
+            "snap_usage_bytes": 100.0,
+            "available_bytes": 700.0,
+            "vol_compression": 2.0
+        }));
+        let res_arr_only = read_group_and_capacity(&[], &[arr1]);
+        assert!(res_arr_only.is_some());
+        if let Some((id, cap)) = res_arr_only {
+            assert_eq!(id.identifier, "AF1000");
+            assert_eq!(cap.used_bytes, Some(300.0));
+            assert_eq!(cap.free_bytes, Some(700.0));
+            assert_eq!(cap.data_reduction_ratio, Some(2.0));
+        }
+
+        // Group with uncompressed DRR calculation + second group with compression * dedupe + third with available_bytes fallback
+        let grp_uncomp = obj(json!({
+            "id": "g1",
+            "name": "grp1",
+            "usable_capacity_bytes": 1000.0,
+            "usage": 250.0,
+            "vol_usage_uncompressed_bytes": 400.0,
+            "snap_usage_uncompressed_bytes": 100.0
+        }));
+        let cap_uncomp = read_group_and_capacity(&[grp_uncomp], &[]).map(|(_, c)| c);
+        assert_eq!(cap_uncomp.and_then(|c| c.data_reduction_ratio), Some(2.0));
+
+        let grp_prod = obj(json!({
+            "id": "g2",
+            "name": "grp2",
+            "usable_capacity_bytes": 1000.0,
+            "compression_ratio": 1.5,
+            "dedupe_ratio": 2.0
+        }));
+        let arr_avail = obj(json!({"available_bytes": 600.0}));
+        let cap_prod = read_group_and_capacity(&[grp_prod], &[arr_avail]).map(|(_, c)| c);
+        assert_eq!(cap_prod.as_ref().and_then(|c| c.used_bytes), Some(400.0));
+        assert_eq!(cap_prod.and_then(|c| c.data_reduction_ratio), Some(3.0));
+
+        // 3. read_pool: degraded + free_space fallback
+        let pool = read_pool(&obj(json!({
+            "name": "default",
+            "capacity": 1000.0,
+            "free_space": 250.0,
+            "usage_valid": false,
+            "all_flash": true,
+            "dedupe_enabled": true,
+            "vol_count": 4
+        })));
+        assert!(pool.is_some());
+        if let Some(p) = pool {
+            assert_eq!(p.status, "degraded");
+            assert_eq!(p.used_bytes, Some(750.0));
+            assert_eq!(p.used_percent, Some(75.0));
+        }
+
+        // 4. read_volume + aggregate_array_perf (weighted, unweighted when iops=0, none when no stats)
+        let vol1 = read_volume(&obj(json!({
+            "name": "v1",
+            "size": 1024.0,
+            "vol_usage_compressed_bytes": 100.0,
+            "snap_usage_compressed_bytes": 50.0,
+            "vol_usage_uncompressed_bytes": 300.0,
+            "online": false,
+            "thinly_provisioned": false,
+            "dedupe_enabled": true,
+            "access_control_records": [{"initiator_group_name": "esxi-01"}],
+            "avg_stats_last_5mins": {"read_latency": 400.0, "write_latency": 500.0, "read_iops": 0.0, "write_iops": 0.0}
+        })));
+        assert!(vol1.is_some());
+        if let Some(ref v) = vol1 {
+            assert_eq!(v.status, "offline");
+            assert_eq!(v.provisioning_type, "Thick · Dedup");
+            assert_eq!(v.data_reduction_ratio, Some(3.0));
+            assert_eq!(v.mapped_initiator_groups, vec!["esxi-01".to_string()]);
+        }
+        let vol_no_stats = read_volume(&obj(json!({"name": "v-idle"})));
+        assert!(vol_no_stats.is_some());
+        if let Some(ref vi) = vol_no_stats {
+            assert!(aggregate_array_perf(std::slice::from_ref(vi)).is_none());
+        }
+        if let Some(ref v1) = vol1 {
+            // Unweighted latency fallback when read_iops=0, write_iops=0
+            let perf_unw = aggregate_array_perf(std::slice::from_ref(v1));
+            assert_eq!(
+                perf_unw.as_ref().and_then(|p| p.read_latency_usec),
+                Some(400.0)
+            );
+            assert_eq!(
+                perf_unw.as_ref().and_then(|p| p.write_latency_usec),
+                Some(500.0)
+            );
+        }
+
+        // 5. read_host protocol inference (FC, iSCSI, custom, None)
+        let vc = HashMap::from([("h1".to_string(), 2usize)]);
+        assert_eq!(
+            read_host(&obj(json!({"name": "h1", "access_protocol": "fc"})), &vc)
+                .and_then(|h| h.protocol),
+            Some("FC".into())
+        );
+        assert_eq!(
+            read_host(&obj(json!({"name": "h2", "access_protocol": "iscsi"})), &vc)
+                .and_then(|h| h.protocol),
+            Some("iSCSI".into())
+        );
+        assert_eq!(
+            read_host(&obj(json!({"name": "h3", "fc_initiators": ["w1"]})), &vc)
+                .and_then(|h| h.protocol),
+            Some("FC".into())
+        );
+        assert_eq!(
+            read_host(
+                &obj(json!({"name": "h4", "iscsi_initiators": ["iqn"]})),
+                &vc
+            )
+            .and_then(|h| h.protocol),
+            Some("iSCSI".into())
+        );
+        assert_eq!(
+            read_host(&obj(json!({"name": "h5", "access_protocol": "nvme"})), &vc)
+                .and_then(|h| h.protocol),
+            Some("NVME".into())
+        );
+        assert_eq!(
+            read_host(&obj(json!({"name": "h6"})), &vc).and_then(|h| h.protocol),
+            None
+        );
+
+        // 6. read_controller (prefix, multi_array, solo, failed, offline, nvdimm/power/fan/temp issues, temperature_sensors)
+        let ctrl_fail = read_controller(
+            &obj(json!({
+                "name": "Controller A",
+                "array_name": "arr1",
+                "state": "active",
+                "power_status": "failed",
+                "fan_status": "degraded",
+                "temp_status": "warning",
+                "battery_status": "low",
+                "temperature_sensors": ["skip", {"value": 42.0}, {"temperature": 55.0}]
+            })),
+            true,
+        );
+        assert!(ctrl_fail.is_some());
+        if let Some(c) = ctrl_fail {
+            assert_eq!(c.name, "arr1 / Controller A");
+            assert_eq!(c.status, "failed");
+            assert_eq!(c.temperature_celsius, Some(55.0));
+            assert!(c.is_unhealthy);
+        }
+        assert_eq!(
+            read_controller(&obj(json!({"ctrlr_side": "B", "state": "solo"})), false)
+                .map(|c| c.status),
+            Some("solo".into())
+        );
+        assert_eq!(
+            read_controller(&obj(json!({"ctrlr_side": "B", "state": "offline"})), false)
+                .map(|c| c.status),
+            Some("offline".into())
+        );
+        assert_eq!(
+            read_controller(&obj(json!({"ctrlr_side": "B", "state": "degraded"})), false)
+                .map(|c| c.status),
+            Some("degraded".into())
+        );
+
+        // 7. read_disk (shelf_location+slot, serial fallback, dfc cache, raid_state unhealthy, spare)
+        let d_unhealthy = read_disk(
+            &obj(json!({
+                "slot": 3,
+                "shelf_location": "Shelf A",
+                "array_name": "arr1",
+                "state": "in use",
+                "raid_state": "rebuilding",
+                "type": "ssd",
+                "is_dfc": true,
+                "temperature": 38.0
+            })),
+            true,
+        );
+        assert!(d_unhealthy.is_some());
+        if let Some(d) = d_unhealthy {
+            assert_eq!(d.name, "arr1 / Shelf A Slot 3");
+            assert_eq!(d.status, "rebuilding");
+            assert_eq!(d.disk_type.as_deref(), Some("SSD Cache"));
+            assert!(d.is_unhealthy);
+        }
+        let d_ser = read_disk(
+            &obj(json!({"serial": "DS1", "state": "spare", "raid_state": "n/a"})),
+            false,
+        );
+        assert_eq!(d_ser.as_ref().map(|d| d.name.as_str()), Some("DS1"));
+        assert_eq!(d_ser.as_ref().map(|d| d.status.as_str()), Some("spare"));
+        assert!(d_ser.and_then(|d| d.status_detail).is_none());
+
+        // 8. read_shelf (failed, degraded, online, ctrlr_sensors peak temp)
+        let sh_fail = read_shelf(
+            &obj(json!({
+                "shelf_serial": "SH1",
+                "array_name": "arr1",
+                "status": "critical",
+                "psu_overall_status": "failed",
+                "fan_overall_status": "degraded",
+                "temp_overall_status": "high",
+                "ctrlrs": [{"ctrlr_sensors": [{"current_value": 44.0}]}]
+            })),
+            true,
+        );
+        assert_eq!(sh_fail.as_ref().map(|s| s.status.as_str()), Some("failed"));
+        assert_eq!(sh_fail.and_then(|s| s.temperature_celsius), Some(44.0));
+        let sh_deg = read_shelf(
+            &obj(json!({"id": "sh-2", "psu_overall_status": "warn"})),
+            false,
+        );
+        assert_eq!(sh_deg.map(|s| s.status), Some("degraded".into()));
+
+        // 9. parse_link_speed + read_network_interface + read_fc_port
+        assert!(parse_link_speed(Some(&json!(10000.0))).is_some());
+        assert!(parse_link_speed(Some(&json!(25.0))).is_some());
+        assert!(parse_link_speed(Some(&json!("1000Mbps"))).is_some());
+        assert!(parse_link_speed(Some(&json!("16Gbps"))).is_some());
+        assert!(parse_link_speed(Some(&json!("16Tbps"))).is_none());
+        assert!(
+            read_network_interface(&obj(json!({"name": "eth0", "is_present": false})), false)
+                .is_none()
+        );
+        let nic_down = read_network_interface(
+            &obj(json!({
+                "name": "eth0",
+                "array_name": "arr1",
+                "controller_name": "A",
+                "nic_type": "mgmt",
+                "link_status": "down",
+                "max_link_speed": "10G"
+            })),
+            true,
+        );
+        assert!(nic_down
+            .as_ref()
+            .is_some_and(|n| n.status == "down" && n.is_offline));
+        assert_eq!(
+            read_network_interface(&obj(json!({"name": "eth1", "link_status": "down"})), false)
+                .map(|n| n.status),
+            Some("unused".into())
+        );
+        assert_eq!(
+            read_network_interface(
+                &obj(json!({"name": "eth2", "ip_list": ["10.0.0.1"], "link_status": "weird"})),
+                false
+            )
+            .map(|n| n.status),
+            Some("unknown".into())
+        );
+        assert_eq!(
+            read_network_interface(&obj(json!({"name": "eth3", "link_status": "weird"})), false)
+                .map(|n| n.status),
+            Some("unused".into())
+        );
+
+        let fc_down = read_fc_port(
+            &obj(json!({
+                "name": "fc1",
+                "array_name": "arr1",
+                "controller_name": "A",
+                "online": true,
+                "link_info": {"operational_status": "link_down", "link_speed": "16G"}
+            })),
+            true,
+        );
+        assert!(fc_down
+            .as_ref()
+            .is_some_and(|p| p.status == "down" && p.is_offline));
+        assert_eq!(
+            read_fc_port(&obj(json!({"id": "fc2", "online": false})), false).map(|p| p.status),
+            Some("unused".into())
+        );
+        assert_eq!(
+            read_fc_port(&obj(json!({"id": "fc3", "online": true})), false).map(|p| p.status),
+            Some("unknown".into())
+        );
+
+        // 10. read_partner + read_alarm
+        assert_eq!(
+            read_partner(&obj(json!({"name": "p1", "is_alive": false}))).map(|p| p.status),
+            Some("unreachable")
+        );
+        assert_eq!(
+            read_partner(&obj(json!({"name": "p2", "paused": true}))).map(|p| p.status),
+            Some("paused")
+        );
+        assert_eq!(
+            read_partner(&obj(json!({"name": "p3", "last_sync_error": "timeout"})))
+                .map(|p| p.status),
+            Some("sync_error")
+        );
+        assert_eq!(
+            read_partner(&obj(json!({"name": "p4", "is_alive": true}))).map(|p| p.status),
+            Some("reachable")
+        );
+
+        assert!(read_alarm(&obj(json!({"status": "closed", "severity": "critical"}))).is_none());
+        assert!(read_alarm(&obj(
+            json!({"status": "open", "ack_time": 123, "severity": "critical"})
+        ))
+        .is_none());
+        assert!(read_alarm(&obj(json!({"status": "open", "severity": "info"}))).is_none());
+        let al = read_alarm(&obj(
+            json!({"status": "open", "severity": "minor", "category": "disk"}),
+        ));
+        assert_eq!(al.as_ref().map(|a| a.severity), Some("warning"));
+        assert_eq!(
+            al.as_ref().map(|a| a.description.as_str()),
+            Some("Nimble disk alarm")
+        );
+        let al2 = read_alarm(&obj(json!({"status": "open", "severity": "fatal"})));
+        assert_eq!(
+            al2.as_ref().map(|a| a.description.as_str()),
+            Some("Nimble alarm")
+        );
+    }
+}

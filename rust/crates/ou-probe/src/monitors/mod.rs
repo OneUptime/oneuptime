@@ -23,6 +23,9 @@ pub mod synthetic;
 pub mod totp;
 pub mod website_api;
 
+#[cfg(test)]
+mod coverage_tests;
+
 use crate::config::ProbeConfig;
 use crate::monitors::custom_code::{execute_custom_code, CustomCodeOptions};
 use crate::monitors::database::{execute_database_monitor, CounterHistory, DatabaseMonitorConfig};

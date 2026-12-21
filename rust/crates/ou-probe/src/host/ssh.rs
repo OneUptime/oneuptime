@@ -1525,7 +1525,12 @@ fn classify_ssh_io_error(err: &std::io::Error) -> (HostCollectionErrorCode, Stri
 fn classify_russh_error(err: &russh::Error) -> (HostCollectionErrorCode, String) {
     let msg = err.to_string();
     let lower = msg.to_ascii_lowercase();
-    if lower.contains("authentication") || lower.contains("passphrase") || lower.contains("key") {
+    if matches!(err, russh::Error::NotAuthenticated)
+        || lower.contains("authentication")
+        || lower.contains("authenticated")
+        || lower.contains("passphrase")
+        || lower.contains("key")
+    {
         return (
             HostCollectionErrorCode::AuthenticationFailed,
             "SSH authentication was rejected by the host. Check the username, SSH key, or password and click Try again."
@@ -1826,5 +1831,55 @@ cron.service loaded failed failed Regular background program
         assert_eq!(parsed.snapshot.systemd_units.len(), 2);
         assert_eq!(parsed.snapshot.processes.len(), 1);
         assert!((parsed.snapshot.processes[0].cpu_utilization.unwrap_or(0.0) - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ssh_error_classifiers_cover_all_io_and_russh_error_categories() {
+        for (kind, expected_code) in [
+            (ErrorKind::TimedOut, HostCollectionErrorCode::Timeout),
+            (
+                ErrorKind::ConnectionRefused,
+                HostCollectionErrorCode::Unreachable,
+            ),
+            (
+                ErrorKind::ConnectionReset,
+                HostCollectionErrorCode::Unreachable,
+            ),
+            (
+                ErrorKind::UnexpectedEof,
+                HostCollectionErrorCode::Unreachable,
+            ),
+            (
+                ErrorKind::HostUnreachable,
+                HostCollectionErrorCode::Unreachable,
+            ),
+            (
+                ErrorKind::NetworkUnreachable,
+                HostCollectionErrorCode::Unreachable,
+            ),
+            (ErrorKind::Other, HostCollectionErrorCode::Unreachable),
+        ] {
+            let (code, msg) = classify_ssh_io_error(&std::io::Error::new(kind, "io boom"));
+            assert_eq!(code, expected_code);
+            assert!(!msg.is_empty());
+        }
+
+        let r_auth = classify_russh_error(&russh::Error::NotAuthenticated);
+        assert_eq!(r_auth.0, HostCollectionErrorCode::AuthenticationFailed);
+        let r_to = classify_russh_error(&russh::Error::IO(std::io::Error::new(
+            ErrorKind::TimedOut,
+            "connection timed out",
+        )));
+        assert_eq!(r_to.0, HostCollectionErrorCode::Timeout);
+        let r_ref = classify_russh_error(&russh::Error::IO(std::io::Error::new(
+            ErrorKind::ConnectionRefused,
+            "connection refused",
+        )));
+        assert_eq!(r_ref.0, HostCollectionErrorCode::Unreachable);
+        let r_proto = classify_russh_error(&russh::Error::Disconnect);
+        assert_eq!(r_proto.0, HostCollectionErrorCode::ProtocolError);
+
+        let mapped = transport_error_to_ssh_result(HostTransportError::Timeout("slow".into()));
+        assert_eq!(mapped.error_code, Some(HostCollectionErrorCode::Timeout));
     }
 }
