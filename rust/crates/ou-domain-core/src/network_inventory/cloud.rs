@@ -280,20 +280,14 @@ pub(super) async fn cloud_metrics_published(
         .await?
         .ok_or_else(|| DomainError::BadData(CLOUD_RESOURCE_NOT_FOUND_MESSAGE.to_string()))?;
     let can_edit = assert_can_change_cloud_reads(&props, &project_id).is_ok();
-    let added_for_resource = get_cloud_added_metrics_of_resource(
-        &ctx.added_metrics,
-        &ctx.resource_type,
-        &ctx.resource_id,
-    );
-    Ok(Json(json!({
-        "provider": ctx.provider,
-        "resourceType": ctx.resource_type,
-        "metrics": [],
-        "resourcesOfType": ctx.sibling_resources.len(),
-        "readIntervalInMinutes": ctx.read_interval_in_minutes,
-        "addedForResource": added_for_resource,
-        "canEdit": can_edit,
-    })))
+    let answer = crate::cloud_reads::published_metrics::list_published_metrics(
+        &state,
+        &project_id,
+        &ctx,
+        can_edit,
+    )
+    .await?;
+    Ok(Json(answer))
 }
 
 pub(super) async fn cloud_metrics_add(

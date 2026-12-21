@@ -3549,7 +3549,7 @@ async fn a_cloud_resources_metrics_are_added_once_and_removed() -> TestResult {
         .await?;
     published_member.assert_ok();
     assert_eq!(published_member.json["canEdit"], false);
-    assert_eq!(published_member.json["addedForResource"], json!([]));
+    assert_eq!(published_member.json["addedForResource"], 0);
 
     let published_owner = fx.post(&metrics_uri("published")).by_owner().send().await?;
     published_owner.assert_ok();
