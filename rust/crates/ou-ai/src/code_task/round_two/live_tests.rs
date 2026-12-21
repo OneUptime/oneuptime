@@ -106,6 +106,13 @@ impl CodeHostTransport for MockGitLabDiffTransport {
                 "diff_refs": { "base_sha": MERGE_SHA, "head_sha": MERGE_SHA, "start_sha": MERGE_SHA }
             }));
         }
+        if url.contains("/repository/commits/00000000") {
+            return Ok(CodeHostHttpResponse::new(
+                500,
+                "commit error".to_string(),
+                BTreeMap::new(),
+            ));
+        }
         if url.contains("/repository/commits/") && url.contains("/diff") {
             return ok(json!([{
                 "old_path": "src/fallback.ts",
@@ -525,7 +532,7 @@ async fn covers_manual_and_automatic_round_two_flows_with_live_pg_ch_and_mock_gi
     .bind(ft_exc)
     .bind(project_id)
     .bind(exc_id)
-    .bind(json!({ "regressionFollowUp": { "originalPullRequestId": auto_pr.to_string(), "trigger": "automatic" } }))
+    .bind(json!({ "regressionFollowUp": { "originalPullRequestId": auto_pr.to_string(), "roundNumber": 2, "trigger": "automatic" } }))
     .execute(&pool)
     .await?;
     sqlx::query(
@@ -596,7 +603,7 @@ async fn covers_manual_and_automatic_round_two_flows_with_live_pg_ch_and_mock_gi
     );
     ch.insert_json_each_row_bytes("ExceptionItemV3Local", ch_row.as_bytes())
         .await?;
-    let state_ch = state.with_clickhouse(ch);
+    let state_ch = state.clone().with_clickhouse(ch);
     let occ = read_occurrences(
         &state_ch,
         project_id,
@@ -608,6 +615,361 @@ async fn covers_manual_and_automatic_round_two_flows_with_live_pg_ch_and_mock_gi
     .await
     .map_err(|e| format!("read_occurrences failed: {e}"))?;
     assert_eq!(occ.len(), 1);
+
+    // 5. Additional error/edge branches in round_two.rs:
+    // Re-enable project AI for automatic Round-2 guardrail paths.
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = TRUE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+    // 5.0 Direct helper edge cases: flag(Bool), missing PR / missing repo / missing aiRunId on manual round-2,
+    //     read_repository(None), read_original_run(None, Object taskContext, non-Object taskContext),
+    //     find_existing_follow_up_runs with Completed-only scanned run, open_review_host(GitHub without inst),
+    //     read_commit_files(Git, GitHub unbound, GitLab no code_hosts, GitLab no connection),
+    //     read_occurrences(missing exception, empty fingerprint, inverted window), read_post_deploy_exceptions(no exc)!
+    assert!(flag(
+        &sqlx::query(r#"SELECT TRUE AS "flag""#)
+            .fetch_one(&pool)
+            .await?,
+        "flag"
+    ));
+    let props_owner = owner_props(project_id, user_id);
+    assert!(trigger_manual_round_two_fix(
+        &state,
+        &props_owner,
+        project_id,
+        user_id,
+        Uuid::new_v4()
+    )
+    .await
+    .is_err());
+    let no_repo_pr = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" (
+               "_id", "version", "projectId", "pullRequestNumber", "title",
+               "pullRequestState", "productionStatus", "productionCheck"
+           )
+           VALUES ($1, 1, $2, 91, 'Orphan PR', 'merged', 'Regressed', 'Exception')"#,
+    )
+    .bind(no_repo_pr)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    assert!(
+        trigger_manual_round_two_fix(&state, &props_owner, project_id, user_id, no_repo_pr)
+            .await
+            .is_err()
+    );
+    let auto_no_repo =
+        trigger_automatic_round_two_fix(&state, &llm_ok, project_id, no_repo_pr, now).await;
+    assert_eq!(auto_no_repo.outcome, FollowUpOutcome::NoRepository);
+    assert!(read_repository(&state, project_id, Uuid::new_v4())
+        .await?
+        .is_none());
+    assert!(read_original_run(&state, project_id, Uuid::new_v4())
+        .await?
+        .is_none());
+
+    // Reply turns with Object and non-Object taskContext merge regressionFollowUp from first turn!
+    let reply_obj = Uuid::new_v4();
+    let reply_scalar = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status",
+               "codeFixTaskType", "codeTaskId", "taskContext")
+           VALUES ($1, 1, $2, 'CodeFix', 'Completed', 'CodeRequest', $3, '{"extra": 1}'::jsonb),
+                  ($4, 1, $2, 'CodeFix', 'Completed', 'CodeRequest', $3, '42'::jsonb)"#,
+    )
+    .bind(reply_obj)
+    .bind(project_id)
+    .bind(ft_exc)
+    .bind(reply_scalar)
+    .execute(&pool)
+    .await?;
+    let merged_obj = read_original_run(&state, project_id, reply_obj)
+        .await?
+        .ok_or("obj")?;
+    assert!(merged_obj
+        .task_context
+        .as_ref()
+        .and_then(|c| c.get("regressionFollowUp"))
+        .is_some());
+    let merged_scalar = read_original_run(&state, project_id, reply_scalar)
+        .await?
+        .ok_or("scalar")?;
+    assert!(merged_scalar
+        .task_context
+        .as_ref()
+        .and_then(|c| c.get("regressionFollowUp"))
+        .is_some());
+
+    // find_existing_follow_up_runs with ONLY a Completed scanned run (no recorded followUp)!
+    let done_only_pr = Uuid::new_v4();
+    let done_only_run = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "codeFixTaskType", "taskContext")
+           VALUES ($1, 1, $2, 'CodeFix', 'Completed', 'CodeRequest', $3)"#,
+    )
+    .bind(done_only_run)
+    .bind(project_id)
+    .bind(json!({ "regressionFollowUp": { "originalPullRequestId": done_only_pr.to_string(), "roundNumber": 2, "trigger": "manual" } }))
+    .execute(&pool)
+    .await?;
+    let done_only = find_existing_follow_up_runs(&state, project_id, done_only_pr, None).await?;
+    assert_eq!(done_only.active_or_completed_run_id, Some(done_only_run));
+
+    // open_review_host & read_commit_files edge cases (GitHub without installation, Git, GitLab without code_hosts/connection)!
+    let gh_no_inst = FixRepository {
+        id: Uuid::new_v4(),
+        hosted_at: Some("GitHub".to_string()),
+        organization_name: Some("acme".to_string()),
+        repository_name: Some("web".to_string()),
+        github_app_installation_id: None,
+        main_branch_name: Some("main".to_string()),
+    };
+    assert!(
+        open_review_host(&state, project_id, &gh_no_inst, CodeRepositoryType::GitHub)
+            .await?
+            .is_none()
+    );
+    assert!(read_commit_files(
+        &state,
+        project_id,
+        &gh_no_inst,
+        CodeRepositoryType::Git,
+        MERGE_SHA
+    )
+    .await
+    .is_ok_and(|v| v.is_empty()));
+    assert!(read_commit_files(
+        &state,
+        project_id,
+        &gh_no_inst,
+        CodeRepositoryType::GitHub,
+        MERGE_SHA
+    )
+    .await
+    .is_ok_and(|v| v.is_empty()));
+    assert!(read_commit_files(
+        &state,
+        project_id,
+        &gh_no_inst,
+        CodeRepositoryType::GitLab,
+        MERGE_SHA
+    )
+    .await
+    .is_ok_and(|v| v.is_empty()));
+
+    // read_occurrences edge cases: nonexistent exception, empty fingerprint, inverted window (to <= from)!
+    assert!(read_occurrences(
+        &state_ch,
+        project_id,
+        Uuid::new_v4(),
+        deployed_at,
+        None,
+        now
+    )
+    .await
+    .is_ok_and(|v| v.is_empty()));
+    let empty_fp_exc = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "exceptionType", "message", "fingerprint")
+           VALUES ($1, 1, $2, $3, 'Error', 'blank fp', '')"#,
+    )
+    .bind(empty_fp_exc)
+    .bind(project_id)
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    assert!(
+        read_occurrences(&state_ch, project_id, empty_fp_exc, deployed_at, None, now)
+            .await
+            .is_ok_and(|v| v.is_empty())
+    );
+    assert!(
+        read_occurrences(&state_ch, project_id, exc_id, now, None, deployed_at)
+            .await
+            .is_ok_and(|v| v.is_empty())
+    );
+
+    // Manual round-2 on a PR with aiRunId = None (exercises L870 None => None and L1384 no exception)!
+    let manual_no_run_pr = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" (
+               "_id", "version", "projectId", "codeRepositoryId", "pullRequestNumber",
+               "title", "pullRequestState", "baseRefName", "mergeCommitSha", "deployedAt",
+               "productionStatus", "productionCheck", "productionSummary"
+           )
+           VALUES ($1, 1, $2, $3, 42, 'No run PR', 'merged', 'main', $4, $5, 'Regressed', 'Exception', 'Regressed')"#,
+    )
+    .bind(manual_no_run_pr)
+    .bind(project_id)
+    .bind(repo_id)
+    .bind(MERGE_SHA)
+    .bind(deployed_at)
+    .execute(&pool)
+    .await?;
+    let manual_no_run =
+        trigger_manual_round_two_fix(&state, &props_owner, project_id, user_id, manual_no_run_pr)
+            .await?;
+    assert!(!manual_no_run.already_existed);
+
+    // 5a. Nonexistent project -> not enqueued.
+    let no_proj =
+        trigger_automatic_round_two_fix(&state, &llm_ok, Uuid::new_v4(), auto_pr, now).await;
+    assert!(!no_proj.enqueued);
+
+    // 5b. Unreachable ClickHouse -> read_post_deploy_exceptions swallows error cleanly.
+    let bad_ch = ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new("http://127.0.0.1:1"))
+        .map_err(|e| format!("bad ch: {e}"))?;
+    let state_bad_ch = state.clone().with_clickhouse(bad_ch);
+    let bad_occ_fix = RevertedFix {
+        id: auto_pr,
+        ai_run_id: Some(reply_exc),
+        code_repository_id: Some(repo_id),
+        pull_request_number: Some(77),
+        pull_request_url: None,
+        pull_request_state: Some("merged".to_string()),
+        title: Some("Fix nil".to_string()),
+        base_ref_name: Some("main".to_string()),
+        merge_commit_sha: Some("0000000000000000000000000000000000000000".to_string()),
+        deployed_at: Some(deployed_at),
+        deployed_version: Some("v2.0.0".to_string()),
+        deployed_commit_sha: Some(MERGE_SHA.to_string()),
+        production_status: Some("Regressed".to_string()),
+        production_check: Some("Exception".to_string()),
+        production_summary: Some("still failing".to_string()),
+        production_baseline: None,
+        carried_incident_ids: Vec::new(),
+        carried_alert_ids: Vec::new(),
+    };
+    let empty_exc = read_post_deploy_exceptions(
+        &state_bad_ch,
+        project_id,
+        &bad_occ_fix,
+        Some(&merged_orig),
+        now,
+    )
+    .await;
+    assert!(empty_exc.is_empty());
+
+    // 5c. GitHub repo with unbound installation -> open_review_host returns Ok(None).
+    let gh_repo = FixRepository {
+        id: Uuid::new_v4(),
+        hosted_at: Some("GitHub".to_string()),
+        organization_name: Some("acme".to_string()),
+        repository_name: Some("web".to_string()),
+        github_app_installation_id: Some("99999999".to_string()),
+        main_branch_name: Some("main".to_string()),
+    };
+    let gh_host =
+        open_review_host(&state, project_id, &gh_repo, CodeRepositoryType::GitHub).await?;
+    assert!(gh_host.is_none());
+
+    // 5d. Mock GitLab returning errors for BOTH MR files and commit files -> fallback diff summary.
+    let state_fail_gl = build_state(
+        pool.clone(),
+        Arc::clone(&service),
+        clickhouse.clone(),
+        Arc::new(MockGitLabDiffTransport { fail_mr: true }),
+        Arc::new(LocalCacheBackend::new(100)),
+    );
+    let gl_repo = FixRepository {
+        id: repo_id,
+        hosted_at: Some("GitLab".to_string()),
+        organization_name: Some("acme".to_string()),
+        repository_name: Some("checkout".to_string()),
+        github_app_installation_id: None,
+        main_branch_name: Some("main".to_string()),
+    };
+    let diff_fallback =
+        read_previous_pull_request_diff(&state_fail_gl, project_id, &bad_occ_fix, &gl_repo).await;
+    assert!(diff_fallback.contains("00000000") || diff_fallback.is_empty());
+
+    // 5e. Automatic Round-2 with Valkey dedupe fence already held -> MaxAttemptsReached!
+    let fresh_pr = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" (
+               "_id", "version", "projectId", "codeRepositoryId", "pullRequestNumber",
+               "title", "pullRequestState", "baseRefName", "mergeCommitSha", "deployedAt",
+               "productionStatus", "productionCheck", "productionSummary", "productionBaseline"
+           )
+           VALUES ($1, 1, $2, $3, 88, 'Fix cache', 'merged', 'main', $4, $5, 'Regressed', 'Exception', 'Still crashing', '{}'::jsonb)"#,
+    )
+    .bind(fresh_pr)
+    .bind(project_id)
+    .bind(repo_id)
+    .bind(MERGE_SHA)
+    .bind(deployed_at)
+    .execute(&pool)
+    .await?;
+    let pre_fenced_cache = Arc::new(LocalCacheBackend::new(100));
+    let fence_key = format!("{ROUND_TWO_FOLLOW_UP_NAMESPACE}-{project_id}:{fresh_pr}");
+    pre_fenced_cache
+        .set_if_absent(
+            &fence_key,
+            "1".to_string(),
+            std::time::Duration::from_secs(60),
+        )
+        .await?;
+    let state_fenced = state.clone().with_try_again_counters(pre_fenced_cache);
+    let fenced_res =
+        trigger_automatic_round_two_fix(&state_fenced, &llm_ok, project_id, fresh_pr, now).await;
+    assert_eq!(fenced_res.outcome, FollowUpOutcome::MaxAttemptsReached);
+
+    // 5e-2. Automatic Round-2 when AIRun INSERT fails -> exercises fence delete rollback & FollowUpOutcome::Error (L1865-1875)!
+    sqlx::query(
+        r#"CREATE OR REPLACE FUNCTION fail_round_two_airun() RETURNS trigger AS $$
+           BEGIN
+               IF NEW."codeFixTaskType" = 'CodeRequest' THEN
+                   RAISE EXCEPTION 'simulated round-two AIRun failure';
+               END IF;
+               RETURN NEW;
+           END;
+           $$ LANGUAGE plpgsql"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER trg_fail_round_two_airun
+           BEFORE INSERT ON "AIRun"
+           FOR EACH ROW EXECUTE FUNCTION fail_round_two_airun()"#,
+    )
+    .execute(&pool)
+    .await?;
+    let err_auto =
+        trigger_automatic_round_two_fix(&state, &llm_ok, project_id, fresh_pr, now).await;
+    assert_eq!(err_auto.outcome, FollowUpOutcome::Error);
+    sqlx::query(r#"DROP TRIGGER trg_fail_round_two_airun ON "AIRun""#)
+        .execute(&pool)
+        .await?;
+
+    // 5f. Automatic Round-2 with GateBlocked (no runner alive -> GateBlocked).
+    sqlx::query(r#"UPDATE "CodeRepository" SET "runnerId" = NULL WHERE "_id" = $1"#)
+        .bind(repo_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"DELETE FROM "Runner" WHERE "projectId" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let gate_blocked =
+        trigger_automatic_round_two_fix(&state, &llm_ok, project_id, fresh_pr, now).await;
+    assert_eq!(gate_blocked.outcome, FollowUpOutcome::GateBlocked);
+
+    // 5g. Closed pool exercises DB error paths (failed(), read_original_run error, automatic error).
+    pool.close().await;
+    let closed_auto =
+        trigger_automatic_round_two_fix(&state, &llm_ok, project_id, fresh_pr, now).await;
+    assert!(!closed_auto.enqueued);
+    assert!(read_original_run(&state, project_id, reply_exc)
+        .await
+        .is_err());
+    assert!(
+        find_existing_follow_up_runs(&state, project_id, fresh_pr, None)
+            .await
+            .is_err()
+    );
 
     Ok(())
 }

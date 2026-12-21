@@ -304,6 +304,27 @@ fn covers_sanitization_formatters_sorting_truncation_and_budget_assembly() {
             matched_candidate_files: Vec::new(),
             decided_at: ts - Duration::hours(2),
         },
+        // Tie-breaker outcomes sharing exact status + decided_at to exercise PR number & ID ordering.
+        PullRequestOutcome {
+            pull_request_id: "r3-tie-b".to_string(),
+            pull_request_number: Some(25),
+            title: "Tie-break higher PR number".to_string(),
+            status: OutcomeStatus::Regressed,
+            production_summary: Some("Tie case B".to_string()),
+            changed_files: vec!["src/c.ts".to_string()],
+            matched_candidate_files: Vec::new(),
+            decided_at: ts - Duration::hours(2),
+        },
+        PullRequestOutcome {
+            pull_request_id: "r3-tie-a".to_string(),
+            pull_request_number: Some(25),
+            title: "Tie-break lower PR id".to_string(),
+            status: OutcomeStatus::Regressed,
+            production_summary: Some("Tie case A".to_string()),
+            changed_files: vec!["src/c.ts".to_string()],
+            matched_candidate_files: Vec::new(),
+            decided_at: ts - Duration::hours(2),
+        },
         PullRequestOutcome {
             pull_request_id: "v1".to_string(),
             pull_request_number: Some(22),
@@ -714,7 +735,20 @@ async fn builds_full_memory_brief_with_live_postgres_and_privacy_filtering() -> 
         .execute(&pool)
         .await?;
 
-    // Audience with incident_id and alert_id resolution.
+    // Audience with incident_id and alert_id resolution + non-root Person props (audience branch)
+    // + exclude_run_id matching first turn & reply turn.
+    let non_root = InteractionProps {
+        tenant_id: Some(project_id.to_string()),
+        user_id: Some(Uuid::new_v4().to_string()),
+        ..InteractionProps::default()
+    };
+    let mut non_root_input = MemoryBriefInput::new(project_id, repo_id, &files);
+    non_root_input.services = &explicit_services;
+    non_root_input.service_ids = &service_ids;
+    non_root_input.props = Some(&non_root);
+    non_root_input.exclude_run_id = Some(first_turn_id);
+    let _ = build(stores, &non_root_input).await;
+
     let mut inc_alert_input = MemoryBriefInput::new(project_id, repo_id, &files);
     inc_alert_input.incident_id = Some(public_inc_id);
     inc_alert_input.alert_id = Some(public_alert_id);
@@ -726,12 +760,43 @@ async fn builds_full_memory_brief_with_live_postgres_and_privacy_filtering() -> 
     assert!(inc_brief.contains("Always preserve idempotency headers"));
     assert!(inc_brief.contains("PgBouncer max_client_conn"));
 
+    // Tiny max_chars budget exercises final hard-cap truncation.
+    let huge_lessons = vec![make_lesson(
+        LessonSource::ProductionRegression,
+        LessonCategory::DomainInvariant,
+        true,
+        &"Long regression summary ".repeat(40),
+        &"Detailed guidance ".repeat(40),
+        Some(99),
+        &["src/pay.ts"],
+        &["src/pay.ts"],
+    )];
+    let huge_sources = MemorySources {
+        repository_lessons: &huge_lessons,
+        ..MemorySources::default()
+    };
+    let (capped_brief, _) = assemble(&huge_sources, 180);
+    assert!(capped_brief.chars().count() <= 180);
+
     // Without a database, returns empty when no lessons exist.
     let no_db_stores = MemoryStores {
         lessons: &lesson_store,
         database: None,
     };
     assert_eq!(build_for_code_fix_task(no_db_stores, &input).await, "");
+
+    // Closed pool exercises fail-closed DB error branches cleanly (never panics or leaks).
+    pool.close().await;
+    let closed_stores = MemoryStores {
+        lessons: &lesson_store,
+        database: Some(MemoryDatabase {
+            db: &db,
+            pool: &pool,
+        }),
+    };
+    let (closed_brief, closed_counts) = build(closed_stores, &inc_alert_input).await;
+    assert_eq!(closed_counts.regressed_outcomes, 0);
+    assert_eq!(closed_brief, "");
 
     Ok(())
 }

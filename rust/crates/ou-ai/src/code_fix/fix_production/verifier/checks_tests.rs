@@ -1049,6 +1049,311 @@ async fn llm_quality_fix_covers_target_resolution_error_paths_and_queries() -> T
         )
         .await?;
 
+    // Missing/deleted insight ID -> Unverifiable ("no longer available").
+    let missing_ins_run = env
+        .insert_run(
+            env.project_id,
+            None,
+            "CodeRequest",
+            Some(Uuid::new_v4()),
+            None,
+            None,
+        )
+        .await?;
+    let mut missing_ins_fix = env
+        .insert_fix(
+            Some(missing_ins_run),
+            "LlmQuality",
+            sha,
+            now,
+            None,
+            None,
+            Map::new(),
+        )
+        .await?;
+    verifier
+        .verify_llm_quality_fix(&mut missing_ins_fix, &mut VerifierRun::new(now))
+        .await?;
+    assert_eq!(
+        env.read_fix_status(missing_ins_fix.id).await?.0.as_deref(),
+        Some("Unverifiable")
+    );
+
+    // FixLlmQuality redacted taskContext paths for BadAnswerSpike and CostRegression
+    // (covers raw_ctx.serviceId/model/agentName fallbacks, invalid signature/mode/driver rejection, and zero-row CH reads).
+    for (mode, insight_type) in [
+        ("BadAnswerSpike", LLM_BAD_ANSWER_SPIKE),
+        ("CostRegression", LLM_COST_REGRESSION),
+    ] {
+        let ctx_run = env
+            .insert_run(
+                env.project_id,
+                None,
+                "FixLlmQuality",
+                None,
+                None,
+                Some(json!({
+                    "redactedPromptSummary": true,
+                    "request": "Fix LLM quality regression",
+                    "primaryFailureMode": mode,
+                    "serviceId": env.service_id.to_string(),
+                    "serviceName": "checkout",
+                    "model": "gpt-4o",
+                    "agentName": "triage",
+                    "clusters": [{
+                        "clusterId": "c1",
+                        "failureMode": mode,
+                        "insightType": insight_type,
+                        "loopedSignatureHash": "not-a-sig",
+                        "toolLoopMode": "invalid_mode",
+                        "regressionDriver": "invalid_driver"
+                    }]
+                })),
+            )
+            .await?;
+        let mut ctx_fix = env
+            .insert_fix(
+                Some(ctx_run),
+                "LlmQuality",
+                sha,
+                now - Duration::days(2),
+                None,
+                None,
+                Map::new(),
+            )
+            .await?;
+        verifier
+            .verify_llm_quality_fix(&mut ctx_fix, &mut VerifierRun::new(now))
+            .await?;
+        assert_eq!(
+            env.read_fix_status(ctx_fix.id).await?.0.as_deref(),
+            Some("Unverifiable")
+        );
+    }
+
+    // Unreachable ClickHouse verifier: covers read_or_settle early-return & error mapping
+    // on both baseline read (L505/L995/L1046/L1159) and post-deploy read (L645).
+    let bad_ch = ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new("http://127.0.0.1:1"))
+        .map_err(|e| format!("bad ch client: {e}"))?;
+    let bad_verifier =
+        FixProductionVerifier::new(env.pool.clone(), Arc::clone(&env.service), bad_ch);
+    let bad_run = env
+        .insert_run(
+            env.project_id,
+            None,
+            "CodeRequest",
+            Some(loop_ins),
+            None,
+            None,
+        )
+        .await?;
+    let mut bad_base_fix = env
+        .insert_fix(
+            Some(bad_run),
+            "LlmQuality",
+            sha,
+            now - Duration::hours(2),
+            None,
+            None,
+            Map::new(),
+        )
+        .await?;
+    // Not yet past 14-day deploy wait -> retryable CH read error propagates (Err) without settling.
+    assert!(bad_verifier
+        .verify_llm_quality_fix(&mut bad_base_fix, &mut VerifierRun::new(now))
+        .await
+        .is_err());
+    assert_ne!(
+        env.read_fix_status(bad_base_fix.id).await?.0.as_deref(),
+        Some("Verified")
+    );
+    // Past 14-day deploy wait with unreachable CH -> settles Unverifiable on CostRegression & BadAnswerRate!
+    for (kind, mode_str, itype) in [
+        (
+            LlmQualityFixKind::BadAnswerRate,
+            "BadAnswerSpike",
+            LLM_BAD_ANSWER_SPIKE,
+        ),
+        (
+            LlmQualityFixKind::CostRegression,
+            "CostRegression",
+            LLM_COST_REGRESSION,
+        ),
+    ] {
+        let r = env
+            .insert_run(
+                env.project_id,
+                None,
+                "FixLlmQuality",
+                None,
+                None,
+                Some(json!({
+                    "redactedPromptSummary": true,
+                    "request": "Fix LLM quality",
+                    "primaryFailureMode": mode_str,
+                    "serviceId": env.service_id.to_string(),
+                    "clusters": [{
+                        "clusterId": "c1",
+                        "failureMode": mode_str,
+                        "insightType": itype
+                    }]
+                })),
+            )
+            .await?;
+        let mut f = env
+            .insert_fix(
+                Some(r),
+                "LlmQuality",
+                sha,
+                now - Duration::days(20),
+                None,
+                None,
+                Map::new(),
+            )
+            .await?;
+        bad_verifier
+            .verify_llm_quality_fix(&mut f, &mut VerifierRun::new(now))
+            .await?;
+        assert_eq!(
+            env.read_fix_status(f.id).await?.0.as_deref(),
+            Some("Unverifiable"),
+            "kind={kind:?}"
+        );
+    }
+    // Post-deploy unreachable CH on due window (L645) -> stays Watching before max_watch_days.
+    let mut post_bad_base = Map::new();
+    post_bad_base.insert(
+        "llmQuality".to_string(),
+        json!(LlmQualityFixBaseline {
+            kind: LlmQualityFixKind::BadAnswerRate,
+            service_id: env.service_id.to_string(),
+            service_name: Some("checkout".to_string()),
+            model: Some("gpt-4o".to_string()),
+            operation_name: None,
+            agent_name: None,
+            provider: None,
+            looped_tool_name: None,
+            looped_signature_hash: None,
+            tool_loop_mode: None,
+            regression_driver: None,
+            insight_id: None,
+            insight_ids: None,
+            call_count: 100,
+            conversation_count: None,
+            bad_answer_count: Some(40),
+            bad_answer_rate_percent: Some(40.0),
+            looped_conversation_count: None,
+            tool_loop_rate_percent: None,
+            avg_turns_per_conversation: None,
+            avg_cost_per_call_usd: None,
+            avg_tokens_per_call: None,
+            avg_cost_per_conversation_usd: None,
+            avg_tokens_per_conversation: None,
+            p99_latency_ms: None,
+            latency_span_count: None,
+            from: to_iso(now - Duration::days(10)),
+            to: to_iso(now - Duration::days(3)),
+        }),
+    );
+    let post_bad_deploy = now - Duration::hours(28);
+    let mut post_bad_fix = env
+        .insert_fix(
+            None,
+            "LlmQuality",
+            sha,
+            post_bad_deploy - Duration::hours(2),
+            Some(post_bad_deploy),
+            None,
+            post_bad_base.clone(),
+        )
+        .await?;
+    assert!(bad_verifier
+        .verify_llm_quality_fix(
+            &mut post_bad_fix,
+            &mut VerifierRun::new(on_the_hour(post_bad_deploy, 28)),
+        )
+        .await
+        .is_err());
+    assert_eq!(
+        env.read_fix_status(post_bad_fix.id).await?.0.as_deref(),
+        Some("Watching")
+    );
+    // Past max_watch_days with unreachable CH -> settles Unverifiable via read_or_settle (L645)!
+    let mut post_over_fix = env
+        .insert_fix(
+            None,
+            "LlmQuality",
+            sha,
+            now - Duration::days(20),
+            Some(now - Duration::days(18)),
+            None,
+            post_bad_base,
+        )
+        .await?;
+    bad_verifier
+        .verify_llm_quality_fix(
+            &mut post_over_fix,
+            &mut VerifierRun::new(on_the_hour(now - Duration::days(18), 18 * 24)),
+        )
+        .await?;
+    assert_eq!(
+        env.read_fix_status(post_over_fix.id).await?.0.as_deref(),
+        Some("Unverifiable")
+    );
+    // Inverted window (deployed_at in the future relative to now -> L976 empty measure)
+    // and ToolLoop with empty looped_tool_name (L1114) on real CH!
+    let mut tl_any_base = Map::new();
+    tl_any_base.insert(
+        "llmQuality".to_string(),
+        json!(LlmQualityFixBaseline {
+            kind: LlmQualityFixKind::ToolLoop,
+            service_id: env.service_id.to_string(),
+            service_name: Some("checkout".to_string()),
+            model: None,
+            operation_name: None,
+            agent_name: None,
+            provider: None,
+            looped_tool_name: None,
+            looped_signature_hash: None,
+            tool_loop_mode: Some("repeated_tool_call".to_string()),
+            regression_driver: None,
+            insight_id: None,
+            insight_ids: None,
+            call_count: 100,
+            conversation_count: Some(25),
+            bad_answer_count: None,
+            bad_answer_rate_percent: None,
+            looped_conversation_count: Some(10),
+            tool_loop_rate_percent: Some(40.0),
+            avg_turns_per_conversation: Some(5.0),
+            avg_cost_per_call_usd: None,
+            avg_tokens_per_call: None,
+            avg_cost_per_conversation_usd: None,
+            avg_tokens_per_conversation: None,
+            p99_latency_ms: None,
+            latency_span_count: None,
+            from: to_iso(now - Duration::days(10)),
+            to: to_iso(now - Duration::days(3)),
+        }),
+    );
+    let mut tl_any_fix = env
+        .insert_fix(
+            None,
+            "LlmQuality",
+            sha,
+            post_bad_deploy - Duration::hours(2),
+            Some(post_bad_deploy),
+            None,
+            tl_any_base,
+        )
+        .await?;
+    verifier
+        .verify_llm_quality_fix(
+            &mut tl_any_fix,
+            &mut VerifierRun::new(on_the_hour(post_bad_deploy, 28)),
+        )
+        .await?;
+
     // Restricted LLM service check (claude-enterprise with non-everyone readers -> Unverifiable!)
     let restricted_svc = Uuid::new_v4();
     sqlx::query(
