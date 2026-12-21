@@ -163,6 +163,15 @@ async fn seed_pg_project(pool: &PgPool, project_id: &str) -> TestResult {
         .execute(&mut *conn)
         .await?;
     }
+    sqlx::query(
+        r#"INSERT INTO "RumApplication" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "appIdentifier")
+           VALUES ($1::uuid, NOW(), NOW(), 1, $2::uuid, 'wave4d-web', 'wave4d-web', 'wave4d-web')
+           ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(RUM_APP_1)
+    .bind(project_id)
+    .execute(&mut *conn)
+    .await?;
     sqlx::query("RESET session_replication_role")
         .execute(&mut *conn)
         .await?;
