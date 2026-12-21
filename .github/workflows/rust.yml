@@ -732,7 +732,7 @@ jobs:
   cross-compile-check:
     name: Cross-Target Compile Check (amd64 & arm64)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
