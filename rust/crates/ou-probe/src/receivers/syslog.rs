@@ -24,6 +24,8 @@ use tokio::sync::Semaphore;
 
 /// Maximum `raw` line length preserved on `SyslogMessage` (`65536`).
 pub const MAX_SYSLOG_RAW_LENGTH: usize = 65_536;
+/// Maximum RFC 6587 octet-counted frame length accepted before closing the TCP stream (`10 MiB`).
+pub const MAX_SYSLOG_OCTET_FRAME_LENGTH: usize = 10 * 1024 * 1024;
 /// Default RFC 5424 facility when `<PRI>` is absent (`1` = user-level).
 pub const DEFAULT_SYSLOG_FACILITY: u8 = 1;
 /// Default RFC 5424 severity when `<PRI>` is absent (`5` = notice).
@@ -276,23 +278,61 @@ fn parse_bsd_month(m: &str) -> Option<u32> {
 #[derive(Debug, Default)]
 pub struct SyslogStreamFramer {
     buf: Vec<u8>,
+    /// Remaining trailing bytes to discard from an oversized RFC 6587 octet-counted
+    /// frame whose first [`MAX_SYSLOG_RAW_LENGTH`] bytes were already emitted.
+    discard_remaining: usize,
+    /// Set when an RFC 6587 header declares a length above [`MAX_SYSLOG_OCTET_FRAME_LENGTH`],
+    /// signalling the TCP connection loop to close the stream.
+    protocol_error: bool,
 }
 
 impl SyslogStreamFramer {
     /// Creates an empty `SyslogStreamFramer`.
     pub fn new() -> Self {
-        Self { buf: Vec::new() }
+        Self::default()
+    }
+
+    /// Returns `true` if the peer sent an invalid RFC 6587 octet-counted length exceeding
+    /// [`MAX_SYSLOG_OCTET_FRAME_LENGTH`] and the connection should be closed.
+    pub fn has_protocol_error(&self) -> bool {
+        self.protocol_error
     }
 
     /// Appends incoming TCP bytes and extracts all complete syslog frames.
     pub fn push(&mut self, chunk: &[u8]) -> Vec<String> {
-        self.buf.extend_from_slice(chunk);
+        if self.protocol_error {
+            return Vec::new();
+        }
+        let mut remaining_chunk = chunk;
+        if self.discard_remaining > 0 {
+            let skip = self.discard_remaining.min(remaining_chunk.len());
+            self.discard_remaining -= skip;
+            remaining_chunk = &remaining_chunk[skip..];
+        }
+        if !remaining_chunk.is_empty() {
+            self.buf.extend_from_slice(remaining_chunk);
+        }
         let mut frames = Vec::new();
 
         loop {
-            // Trim leading newlines between frames
-            while matches!(self.buf.first(), Some(b'\n' | b'\r')) {
-                self.buf.remove(0);
+            if self.discard_remaining > 0 {
+                let drop_n = self.discard_remaining.min(self.buf.len());
+                if drop_n > 0 {
+                    self.buf.drain(..drop_n);
+                    self.discard_remaining -= drop_n;
+                }
+                if self.discard_remaining > 0 {
+                    break;
+                }
+            }
+            // Trim leading newlines between frames in a single O(n) drain.
+            let leading_crlf = self
+                .buf
+                .iter()
+                .take_while(|b| matches!(b, b'\n' | b'\r'))
+                .count();
+            if leading_crlf > 0 {
+                self.buf.drain(..leading_crlf);
             }
             if self.buf.is_empty() {
                 break;
@@ -302,6 +342,11 @@ impl SyslogStreamFramer {
                 if let Some(space_pos) = self.buf.iter().position(|&b| b == b' ') {
                     if let Ok(len_str) = std::str::from_utf8(&self.buf[..space_pos]) {
                         if let Ok(frame_len) = len_str.parse::<usize>() {
+                            if frame_len > MAX_SYSLOG_OCTET_FRAME_LENGTH {
+                                self.protocol_error = true;
+                                self.buf.clear();
+                                break;
+                            }
                             let bounded = frame_len.min(MAX_SYSLOG_RAW_LENGTH);
                             let total = space_pos + 1 + bounded;
                             if self.buf.len() < total {
@@ -310,6 +355,7 @@ impl SyslogStreamFramer {
                             let frame = String::from_utf8_lossy(&self.buf[space_pos + 1..total])
                                 .into_owned();
                             self.buf.drain(..total);
+                            self.discard_remaining = frame_len - bounded;
                             frames.push(frame);
                             continue;
                         }
@@ -679,6 +725,12 @@ async fn handle_tcp_syslog_connection(
             Ok(n) => {
                 for frame in framer.push(&chunk[..n]) {
                     receiver.ingest_line(&frame, peer);
+                }
+                if framer.has_protocol_error() {
+                    tracing::debug!(
+                        "Syslog receiver closed a TCP connection from {peer}: RFC 6587 frame length exceeded {MAX_SYSLOG_OCTET_FRAME_LENGTH} bytes."
+                    );
+                    break;
                 }
             }
         }
@@ -1264,6 +1316,84 @@ mod tests {
         assert_eq!(socket.tcp_keepalive_time()?, Duration::from_secs(60));
         assert_eq!(socket.tcp_keepalive_interval()?, Duration::from_secs(1));
         assert_eq!(socket.tcp_keepalive_retries()?, 10);
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_rfc6587_octet_frame_discards_tail_and_preserves_next_frame_alignment() {
+        let oversized_len = 70_000usize;
+        let mut payload = String::with_capacity(oversized_len);
+        payload.push_str("<134>1 2026-12-11T22:14:15Z host1 app - - ");
+        while payload.len() < oversized_len {
+            payload.push('A');
+        }
+        payload.truncate(oversized_len);
+        let next_msg = "<134>1 2026-12-11T22:14:16Z host2 app - - valid next";
+
+        let mut wire = Vec::new();
+        wire.extend_from_slice(format!("{oversized_len} {payload}").as_bytes());
+        wire.extend_from_slice(format!("{} {next_msg}", next_msg.len()).as_bytes());
+
+        // Single-shot push
+        let mut single = SyslogStreamFramer::new();
+        let single_frames = single.push(&wire);
+        assert!(!single.has_protocol_error());
+        assert_eq!(single_frames.len(), 2);
+        assert_eq!(single_frames[0].len(), MAX_SYSLOG_RAW_LENGTH);
+        assert!(single_frames[0].starts_with("<134>1 2026-12-11T22:14:15Z host1"));
+        assert_eq!(single_frames[1], next_msg);
+
+        // Multi-chunk push crossing both MAX_SYSLOG_RAW_LENGTH and the discarded tail boundary
+        let mut chunked = SyslogStreamFramer::new();
+        let mut collected = Vec::new();
+        for piece in wire.chunks(4_096) {
+            collected.extend(chunked.push(piece));
+        }
+        assert!(!chunked.has_protocol_error());
+        assert_eq!(collected.len(), 2);
+        assert_eq!(collected[0].len(), MAX_SYSLOG_RAW_LENGTH);
+        assert_eq!(collected[1], next_msg);
+    }
+
+    #[test]
+    fn rfc6587_header_above_max_octet_frame_length_triggers_protocol_error() {
+        let mut framer = SyslogStreamFramer::new();
+        let too_big = MAX_SYSLOG_OCTET_FRAME_LENGTH + 1;
+        let frames = framer.push(format!("{too_big} <134>boom").as_bytes());
+        assert!(frames.is_empty());
+        assert!(framer.has_protocol_error());
+        // Subsequent bytes on a closed framer are ignored.
+        assert!(framer.push(b"<14>ignored\n").is_empty());
+    }
+
+    #[tokio::test]
+    async fn tcp_syslog_receiver_closes_connection_on_absurd_rfc6587_header(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let receiver = SyslogReceiver::new(probe_client("http://127.0.0.1:9")?, 100);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let udp = UdpSocket::bind("127.0.0.1:0").await?;
+        let shutdown = ShutdownController::new();
+        let task = tokio::spawn(receiver.clone().run_udp_and_tcp(
+            udp,
+            listener,
+            Duration::from_secs(60),
+            shutdown.subscribe(),
+        ));
+
+        let mut client = TcpStream::connect(addr).await?;
+        let absurd = MAX_SYSLOG_OCTET_FRAME_LENGTH + 42;
+        client
+            .write_all(format!("{absurd} <134>huge").as_bytes())
+            .await?;
+        assert!(
+            closed_by_the_receiver(&mut client).await?,
+            "receiver must close TCP connection when RFC 6587 length exceeds 10 MiB"
+        );
+        assert_eq!(receiver.buffered_count(), 0);
+
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        joined(task).await?;
         Ok(())
     }
 }
