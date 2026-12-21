@@ -949,7 +949,9 @@ pub async fn resolve_frames_for_service(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::{write::GzEncoder, Compression};
     use serde_json::json;
+    use std::io::Write;
 
     /// Node's `FIXTURE_MAP`: a bundle `main.abc123.js` whose generated line 1 maps, by 0-based
     /// column, 0 to `greet` (line 1, column 16), 20 to `name` (line 2, column 8), 45 to
@@ -1307,6 +1309,191 @@ mod tests {
             resolved.last().map(|frame| frame.file_name.as_str()),
             Some("main.abc123.js")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn sanitize_normalize_clean_and_budget_env_cover_edge_cases() {
+        assert_eq!(
+            max_bytes_per_resolve_of(None),
+            DEFAULT_MAX_BYTES_PER_RESOLVE
+        );
+        assert_eq!(
+            max_bytes_per_resolve_of(Some("0")),
+            DEFAULT_MAX_BYTES_PER_RESOLVE
+        );
+        assert_eq!(
+            max_bytes_per_resolve_of(Some("bad")),
+            DEFAULT_MAX_BYTES_PER_RESOLVE
+        );
+        assert_eq!(max_bytes_per_resolve_of(Some(" 4096 ")), 4096);
+        assert!(max_bytes_per_resolve() > 0);
+
+        let sanitized = sanitize_minified_stack_frames(&[
+            json!("not-an-object"),
+            json!({
+                "functionName": "fnA",
+                "fileName": "https://cdn.example.com/assets/main.abc123.js?v=1#hash",
+                "lineNumber": 1.0,
+                "columnNumber": 46.0,
+                "inApp": true
+            }),
+            json!({
+                "fileName": "https://only-host",
+                "lineNumber": -5.0,
+                "columnNumber": -1.0
+            }),
+        ]);
+        assert_eq!(sanitized.len(), 2);
+        assert_eq!(sanitized[0].line_number, 1);
+        assert_eq!(sanitized[0].column_number, Some(46));
+        assert!(sanitized[0].in_app);
+        assert_eq!(sanitized[1].line_number, 0);
+        assert_eq!(sanitized[1].column_number, None);
+
+        assert_eq!(
+            normalize_path("https://cdn.example.com/assets/main.js?v=2#frag"),
+            "assets/main.js"
+        );
+        assert_eq!(normalize_path("https://only-host"), "");
+        assert_eq!(clean_source_path("webpack://app/./../src/a.ts"), "src/a.ts");
+        assert_eq!(
+            clean_source_path("webpack://only-host"),
+            "webpack://only-host"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_frames_for_service_loads_gzip_and_inline_maps_and_enforces_budget(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let frames = vec![
+            frame("https://app.example/assets/main.abc123.js", 1, Some(46)),
+            frame("https://app.example/assets/extra.js", 1, Some(20)),
+        ];
+
+        // Short-circuit guards: empty version, None pool, bad UUIDs.
+        assert_eq!(
+            resolve_frames_for_service(None, "p", "s", "", &frames, 1024)
+                .await
+                .resolved_count,
+            0
+        );
+        assert_eq!(
+            resolve_frames_for_service(None, "p", "s", "1.0.0", &frames, 1024)
+                .await
+                .resolved_count,
+            0
+        );
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        assert_eq!(
+            resolve_frames_for_service(Some(&pool), "bad-uuid", "bad-uuid", "1.0.0", &frames, 1024)
+                .await
+                .resolved_count,
+            0
+        );
+
+        let project_id = Uuid::new_v4();
+        let service_id = Uuid::new_v4();
+        // No rows -> 0 source maps.
+        let none_found = resolve_frames_for_service(
+            Some(&pool),
+            &project_id.to_string(),
+            &service_id.to_string(),
+            "1.0.0",
+            &frames,
+            1024 * 1024,
+        )
+        .await;
+        assert_eq!(none_found.source_map_count, 0);
+
+        let map_json = serde_json::to_string(&fixture_map())?;
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(map_json.as_bytes())?;
+        let gz_bytes = enc.finish()?;
+
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await?;
+        // Content-addressed gzip map for main.abc123.js
+        sqlx::query(
+            r#"INSERT INTO "TelemetrySourceMapContent"
+               ("_id", "projectId", "serviceId", "contentHash", "compressedContent", "sizeInBytes", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, 'hash-main', $4, $5, 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(service_id)
+        .bind(&gz_bytes)
+        .bind(map_json.len() as i32)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "TelemetrySourceMap"
+               ("_id", "projectId", "serviceId", "serviceVersion", "bundlePath", "contentHash", "sizeInBytes", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, '1.0.0', 'assets/main.abc123.js', 'hash-main', 1000, 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(service_id)
+        .execute(&mut *tx)
+        .await?;
+
+        // Duplicate older row for same bundlePath (should dedup) + inline-content map for extra.js.
+        sqlx::query(
+            r#"INSERT INTO "TelemetrySourceMap"
+               ("_id", "projectId", "serviceId", "serviceVersion", "bundlePath", "contentHash", "sizeInBytes", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, '1.0.0', '/assets/main.abc123.js', 'hash-main', 1000, 1, NOW() - INTERVAL '1 hour', NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(service_id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "TelemetrySourceMap"
+               ("_id", "projectId", "serviceId", "serviceVersion", "bundlePath", "content", "sizeInBytes", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, '1.0.0', 'assets/extra.js', $4, 2000, 1, NOW() - INTERVAL '10 minutes', NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(service_id)
+        .bind(&map_json)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        // Budget allows both maps -> both frames resolve (gzip + inline!).
+        let full = resolve_frames_for_service(
+            Some(&pool),
+            &project_id.to_string(),
+            &service_id.to_string(),
+            "1.0.0",
+            &frames,
+            10_000,
+        )
+        .await;
+        assert_eq!(full.source_map_count, 2);
+        assert_eq!(full.resolved_count, 2);
+        assert_eq!(full.source_maps_skipped_for_size, 0);
+
+        // Tight budget skips second map after selecting the best match.
+        let tight = resolve_frames_for_service(
+            Some(&pool),
+            &project_id.to_string(),
+            &service_id.to_string(),
+            "1.0.0",
+            &frames,
+            1500,
+        )
+        .await;
+        assert_eq!(tight.source_maps_skipped_for_size, 1);
+        assert_eq!(tight.resolved_count, 1);
         Ok(())
     }
 }

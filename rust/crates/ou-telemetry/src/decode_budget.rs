@@ -575,4 +575,60 @@ mod tests {
         assert_eq!(budget.in_flight_bytes(), 0);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn estimators_adjust_up_explicit_release_cancel_guard_and_global_budget(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(estimate_initial_decode_bytes(100, false, false, 1000), 100);
+        assert_eq!(estimate_initial_decode_bytes(100, false, true, 1000), 300);
+        assert_eq!(estimate_initial_decode_bytes(100, true, false, 1000), 400);
+        assert_eq!(estimate_initial_decode_bytes(100, true, true, 1000), 1000);
+        assert_eq!(estimate_actual_decode_bytes(200, false, 1000), 200);
+        assert_eq!(estimate_actual_decode_bytes(200, true, 500), 500);
+
+        let err = TelemetryDecodeBudgetTimeoutError {
+            requested_bytes: 512,
+            timeout: Duration::from_millis(25),
+        };
+        assert!(err.to_string().contains("512 bytes"));
+
+        let default_budget = TelemetryDecodeByteBudget::new(0);
+        assert_eq!(
+            default_budget.max_bytes(),
+            DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES
+        );
+
+        let budget = TelemetryDecodeByteBudget::with_metrics(100, true);
+        let mut lease = budget.acquire(60, None).await?;
+        assert!(format!("{budget:?}").contains("TelemetryDecodeByteBudget"));
+        assert!(format!("{lease:?}").contains("DecodeByteLease"));
+
+        // Grow lease from 60 -> 80, then wait with no timeout + cancelled head waiter.
+        lease.adjust(80);
+        assert_eq!(budget.in_flight_bytes(), 80);
+
+        let b_cancel = budget.clone();
+        let cancel_handle = tokio::spawn(async move { b_cancel.acquire(50, None).await });
+        tokio::task::yield_now().await;
+
+        let b_small = budget.clone();
+        let small_handle = tokio::spawn(async move { b_small.acquire(20, None).await });
+        tokio::task::yield_now().await;
+        assert_eq!(budget.waiting_count(), 2);
+
+        // Aborting head waiter triggers WaiterCancelGuard::drop and wakes `small_handle`!
+        cancel_handle.abort();
+        let _ = cancel_handle.await;
+        let small_lease = tokio::time::timeout(Duration::from_secs(2), small_handle).await???;
+        assert_eq!(budget.in_flight_bytes(), 100);
+        small_lease.release();
+        lease.release();
+        assert_eq!(budget.in_flight_bytes(), 0);
+
+        let g1 = configure(4096);
+        assert_eq!(g1.max_bytes(), 4096);
+        let g2 = global();
+        assert_eq!(g2.max_bytes(), 4096);
+        Ok(())
+    }
 }

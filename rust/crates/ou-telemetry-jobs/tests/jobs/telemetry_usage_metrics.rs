@@ -4,7 +4,9 @@
 //! finished five-minute bucket the ingest counted, for the projects that
 //! publish their usage, each bucket posted once.
 
-use crate::common::{clickhouse_with, deps, run_job, write_unchecked, AnyError, TestResult};
+use crate::common::{
+    clickhouse_with, deps, run_job, unreachable_clickhouse, write_unchecked, AnyError, TestResult,
+};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::ClickHouseClient;
@@ -251,4 +253,45 @@ async fn each_finished_bucket_is_posted_once_for_the_projects_that_publish_it() 
         .await?;
     }
     outcome
+}
+
+#[tokio::test]
+async fn telemetry_usage_metrics_fails_without_clickhouse_and_counts_failed_pages() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let no_ch = PublishTelemetryUsageMetrics::new(deps(&pool));
+    assert!(
+        run_job(&no_ch, PUBLISH_TELEMETRY_USAGE_METRICS, JobDeadline::none())
+            .await?
+            .is_err()
+    );
+
+    let project = seed_project(&pool, true).await?;
+    let service = seed_service(&pool, project).await?;
+    let bad_ch = unreachable_clickhouse()?;
+    let now = Utc::now();
+    let bucket_time = now - Duration::minutes(10);
+    let gate = PgValkeyBudgetGate::new(pool.clone(), Some(valkey.client().clone()));
+    count_batch(
+        &gate,
+        project,
+        BudgetSignal::Logs,
+        bucket_time,
+        &[("OpenTelemetry", service, "checkout", 256)],
+    )
+    .await?;
+
+    let stores = deps(&pool).with_valkey(Arc::clone(&valkey));
+    let summary = publish_all(&stores, &bad_ch, now, &|| true).await?;
+    delete_usage(
+        valkey.client(),
+        usage_bucket_id(bucket_time),
+        &[project.to_string()],
+    )
+    .await?;
+    assert!(summary.pages_failed >= 1, "{summary:?}");
+    Ok(())
 }

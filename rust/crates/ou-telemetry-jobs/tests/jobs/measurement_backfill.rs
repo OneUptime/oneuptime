@@ -317,3 +317,103 @@ async fn measurements_are_worked_out_for_the_records_a_project_has() -> TestResu
     assert!(metrics().await?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn backfill_missing_telemetry_exceptions_inserts_from_clickhouse_idempotently() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let bare_deps = deps(&pool);
+    // Without ClickHouse configured, returns 0 immediately.
+    assert_eq!(
+        ou_telemetry_jobs::measurement_backfill::backfill_missing_telemetry_exceptions(
+            &bare_deps, None,
+        )
+        .await?,
+        0
+    );
+
+    let Some((_ch_db, ch)) = clickhouse_with(&["ExceptionItemV3"]).await? else {
+        return Ok(());
+    };
+    let deps = bare_deps.with_clickhouse(ch.clone());
+
+    let project_id = Uuid::new_v4();
+    let service_id = Uuid::new_v4();
+    let now = Utc::now();
+    let time_str = now.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+
+    // Seed two valid ExceptionItemV3 occurrences for one fingerprint + one invalid-UUID row.
+    let valid_row = json!({
+        "projectId": project_id.to_string(),
+        "primaryEntityId": service_id.to_string(),
+        "primaryEntityType": "OpenTelemetry",
+        "time": time_str,
+        "timeUnixNano": u64::try_from(now.timestamp_nanos_opt().unwrap_or(0)).unwrap_or(0),
+        "exceptionType": "TypeError",
+        "stackTrace": "at app.js:10",
+        "message": "cannot read property",
+        "fingerprint": "fp-backfill-01",
+        "release": "1.2.3",
+        "environment": "production",
+        "retentionDate": (now + chrono::Duration::days(15)).format("%Y-%m-%d %H:%M:%S").to_string(),
+    });
+    let mut second_row = valid_row.clone();
+    second_row["release"] = json!("1.2.4");
+    let mut bad_row = valid_row.clone();
+    bad_row["projectId"] = json!("not-a-uuid");
+    bad_row["fingerprint"] = json!("fp-bad");
+
+    let ndjson = format!(
+        "{}\n{}\n{}\n",
+        serde_json::to_string(&valid_row)?,
+        serde_json::to_string(&second_row)?,
+        serde_json::to_string(&bad_row)?,
+    );
+    ch.insert_json_each_row_bytes("ExceptionItemV3", ndjson.as_bytes())
+        .await?;
+
+    // Backfill with `since: Some(...)` inserts 1 TelemetryException row (count = 2).
+    // Need Project row or disabled FK? TelemetryException references Project; insert minimal Project!
+    write_unchecked(
+        &pool,
+        &format!(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ('{project_id}', 'Backfill Test', 'backfill-{}', 1, NOW(), NOW())"#,
+            project_id.simple()
+        ),
+    )
+    .await?;
+
+    let inserted = ou_telemetry_jobs::measurement_backfill::backfill_missing_telemetry_exceptions(
+        &deps,
+        Some(now - chrono::Duration::hours(1)),
+    )
+    .await?;
+    assert_eq!(inserted, 1);
+
+    // Re-running with `since: None` is idempotent (ON CONFLICT DO NOTHING -> 0 inserted).
+    let repeat =
+        ou_telemetry_jobs::measurement_backfill::backfill_missing_telemetry_exceptions(&deps, None)
+            .await?;
+    assert_eq!(repeat, 0);
+
+    let occ: i32 = sqlx::query_scalar(
+        r#"SELECT "occuranceCount" FROM "TelemetryException"
+           WHERE "projectId" = $1 AND "fingerprint" = 'fp-backfill-01'"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(occ, 2);
+
+    // Also verify run_measurement_backfill honors an already-passed deadline.
+    let worked = ou_telemetry_jobs::measurement_backfill::run_measurement_backfill(
+        &deps,
+        &crate::common::passed_deadline(),
+    )
+    .await?;
+    assert_eq!(worked, 0);
+    Ok(())
+}

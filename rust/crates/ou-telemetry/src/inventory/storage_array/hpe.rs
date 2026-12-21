@@ -361,3 +361,454 @@ fn read_nimble_info(row: &mut Entry, reading: &Reading<'_>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::otlp_codec::{AnyValue, KeyValue};
+    use chrono::Utc;
+
+    fn mk_reading<'a>(metric: &'a str, value: f64, labels: &'a [KeyValue]) -> Reading<'a> {
+        Reading {
+            scope: "",
+            metric,
+            value,
+            observed_at: Utc::now(),
+            is_stale: false,
+            labels,
+        }
+    }
+
+    fn map(pairs: &[(&str, &str)]) -> Vec<KeyValue> {
+        pairs
+            .iter()
+            .map(|(k, v)| KeyValue {
+                key: (*k).to_string(),
+                value: AnyValue::String((*v).to_string()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wsapi_os_name_classifies_model_and_version() {
+        assert_eq!(wsapi_os_name(Some("Alletra 9060"), None), "HPE Alletra OS");
+        assert_eq!(wsapi_os_name(Some("Primera A650"), None), "HPE Primera OS");
+        assert_eq!(wsapi_os_name(None, Some("9.5.1")), "HPE Alletra OS");
+        assert_eq!(wsapi_os_name(None, Some("4.5.0")), "HPE Primera OS");
+        assert_eq!(wsapi_os_name(None, Some("3.3.1")), "HPE 3PAR OS");
+        assert_eq!(wsapi_os_name(None, None), "HPE 3PAR OS");
+    }
+
+    #[test]
+    fn hpe_wsapi_extracts_array_and_all_object_kinds() {
+        let mut array = ArraySnapshot::default();
+        let cases: Vec<(&str, f64, Vec<(&str, &str)>)> = vec![
+            (
+                "hpewsapi_array_info",
+                1.0,
+                vec![
+                    ("array_name", "primera-1"),
+                    ("serial_number", "SN-W1"),
+                    ("model", "Primera A650"),
+                    ("system_version", "4.5.0"),
+                ],
+            ),
+            (
+                "hpewsapi_inventory_listed",
+                1.0,
+                vec![("scrape_endpoint", "cpgs")],
+            ),
+            ("hpewsapi_array_capacity_total_bytes", 10_000.0, vec![]),
+            ("hpewsapi_array_capacity_used_bytes", 3_000.0, vec![]),
+            ("hpewsapi_array_capacity_free_bytes", 7_000.0, vec![]),
+            ("hpewsapi_array_capacity_used_percent", 30.0, vec![]),
+            ("hpewsapi_array_data_reduction_ratio", 3.5, vec![]),
+            (
+                "hpewsapi_alert_open",
+                1.0,
+                vec![("alert_id", "al-1"), ("severity", "critical")],
+            ),
+            (
+                "hpewsapi_alert_open",
+                1.0,
+                vec![
+                    ("component", "disk0"),
+                    ("description", "degraded"),
+                    ("severity", "warning"),
+                ],
+            ),
+            ("hpewsapi_noop", 1.0, vec![]),
+            ("hpewsapi_unknown_info", 1.0, vec![]),
+            ("hpewsapi_cpg_info", 1.0, vec![]),
+            // CPG
+            (
+                "hpewsapi_cpg_info",
+                1.0,
+                vec![
+                    ("cpg", "cpg1"),
+                    ("status", "NORMAL"),
+                    ("status_detail", "ok"),
+                    ("domain", "dom1"),
+                    ("raid_type", "RAID6"),
+                    ("disk_type", "SSD"),
+                ],
+            ),
+            (
+                "hpewsapi_cpg_capacity_total_bytes",
+                2000.0,
+                vec![("cpg", "cpg1")],
+            ),
+            (
+                "hpewsapi_cpg_growth_limit_bytes",
+                4000.0,
+                vec![("cpg", "cpg1")],
+            ),
+            (
+                "hpewsapi_cpg_capacity_used_bytes",
+                1000.0,
+                vec![("cpg", "cpg1")],
+            ),
+            ("hpewsapi_cpg_volumes", 8.0, vec![("cpg", "cpg1")]),
+            ("hpewsapi_cpg_unknown", 1.0, vec![("cpg", "cpg1")]),
+            // Volume
+            (
+                "hpewsapi_volume_info",
+                1.0,
+                vec![
+                    ("volume", "vol1"),
+                    ("status", "NORMAL"),
+                    ("provisioning_type", "thin"),
+                    ("cpg", "cpg1"),
+                    ("wwn", "wwn-1"),
+                ],
+            ),
+            (
+                "hpewsapi_volume_capacity_bytes",
+                1000.0,
+                vec![("volume", "vol1")],
+            ),
+            (
+                "hpewsapi_volume_used_bytes",
+                400.0,
+                vec![("volume", "vol1")],
+            ),
+            (
+                "hpewsapi_volume_data_reduction_ratio",
+                2.5,
+                vec![("volume", "vol1")],
+            ),
+            (
+                "hpewsapi_volume_read_latency_usec",
+                15.0,
+                vec![("volume", "vol1")],
+            ),
+            (
+                "hpewsapi_volume_write_latency_usec",
+                25.0,
+                vec![("volume", "vol1")],
+            ),
+            ("hpewsapi_volume_read_iops", 100.0, vec![("volume", "vol1")]),
+            (
+                "hpewsapi_volume_write_iops",
+                200.0,
+                vec![("volume", "vol1")],
+            ),
+            (
+                "hpewsapi_volume_read_throughput_bytes",
+                5000.0,
+                vec![("volume", "vol1")],
+            ),
+            (
+                "hpewsapi_volume_write_throughput_bytes",
+                6000.0,
+                vec![("volume", "vol1")],
+            ),
+            ("hpewsapi_volume_other", 1.0, vec![("volume", "vol1")]),
+            // Host
+            (
+                "hpewsapi_host_info",
+                1.0,
+                vec![
+                    ("host", "h1"),
+                    ("persona", "VMware"),
+                    ("domain", "dom1"),
+                    ("os", "ESXi"),
+                ],
+            ),
+            ("hpewsapi_host_active_paths", 4.0, vec![("host", "h1")]),
+            ("hpewsapi_host_vluns", 12.0, vec![("host", "h1")]),
+            // Controller node
+            (
+                "hpewsapi_node_info",
+                1.0,
+                vec![
+                    ("node", "node0"),
+                    ("is_master", "true"),
+                    ("model", "A650"),
+                    ("system_version", "4.5.0"),
+                ],
+            ),
+            (
+                "hpewsapi_node_cpu_busy_percent",
+                22.0,
+                vec![("component", "node0")],
+            ),
+            // Disk
+            (
+                "hpewsapi_disk_info",
+                1.0,
+                vec![
+                    ("disk", "pd0"),
+                    ("disk_type", "SSD"),
+                    ("model", "M1"),
+                    ("firmware", "F1"),
+                    ("position", "0:1:0"),
+                    ("manufacturer", "HPE"),
+                ],
+            ),
+            (
+                "hpewsapi_disk_capacity_bytes",
+                3840.0,
+                vec![("disk", "pd0")],
+            ),
+            (
+                "hpewsapi_disk_temperature_celsius",
+                31.0,
+                vec![("disk", "pd0")],
+            ),
+            // Port
+            (
+                "hpewsapi_port_info",
+                1.0,
+                vec![
+                    ("port", "0:1:1"),
+                    ("failover_state", "none"),
+                    ("protocol", "FC"),
+                    ("port_type", "host"),
+                    ("mode", "target"),
+                    ("in_use", "true"),
+                ],
+            ),
+            ("hpewsapi_port_speed_bytes", 4000.0, vec![("port", "0:1:1")]),
+            (
+                "hpewsapi_port_read_throughput_bytes",
+                100.0,
+                vec![("port", "0:1:1")],
+            ),
+            (
+                "hpewsapi_port_write_throughput_bytes",
+                200.0,
+                vec![("port", "0:1:1")],
+            ),
+            ("hpewsapi_port_other", 1.0, vec![("port", "0:1:1")]),
+            // RCG
+            (
+                "hpewsapi_rcg_info",
+                1.0,
+                vec![
+                    ("rcg", "rcg1"),
+                    ("mode", "sync"),
+                    ("role", "primary"),
+                    ("target", "peer-1"),
+                    ("sync_status", "synced"),
+                ],
+            ),
+            ("hpewsapi_rcg_volumes", 3.0, vec![("rcg", "rcg1")]),
+        ];
+
+        for (metric, value, pairs) in &cases {
+            let labels = map(pairs);
+            let reading = mk_reading(metric, *value, &labels);
+            read_wsapi(&reading, &mut array);
+        }
+
+        assert_eq!(array.reported_name.as_deref(), Some("primera-1"));
+        assert_eq!(array.os_name.as_deref(), Some("HPE Primera OS"));
+        assert_eq!(array.open_alerts.len(), 2);
+        assert_eq!(
+            array
+                .entries
+                .get(&(CPG, "cpg1".to_string()))
+                .and_then(|r| r.capacity_bytes),
+            Some(4000.0)
+        );
+        assert_eq!(
+            array
+                .entries
+                .get(&(HOST, "h1".to_string()))
+                .and_then(|r| r.connection_count),
+            Some(4.0)
+        );
+    }
+
+    #[test]
+    fn hpe_nimble_extracts_array_and_all_object_kinds() {
+        let mut array = ArraySnapshot::default();
+        let cases: Vec<(&str, f64, Vec<(&str, &str)>)> = vec![
+            (
+                "hpenimble_array_info",
+                1.0,
+                vec![
+                    ("group_id", "grp-1"),
+                    ("model", "Alletra 6050"),
+                    ("os_version", "6.1.2"),
+                ],
+            ),
+            (
+                "hpenimble_alarm_open",
+                1.0,
+                vec![("alarm_id", "a1"), ("severity", "warning")],
+            ),
+            ("hpenimble_noop", 1.0, vec![]),
+            ("hpenimble_unknown_info", 1.0, vec![]),
+            ("hpenimble_pool_info", 1.0, vec![]),
+            // Pool all-flash + dedup, and hybrid pool.
+            (
+                "hpenimble_pool_info",
+                1.0,
+                vec![
+                    ("pool", "default"),
+                    ("all_flash", "true"),
+                    ("dedupe_enabled", "true"),
+                ],
+            ),
+            (
+                "hpenimble_pool_info",
+                1.0,
+                vec![("pool", "hybrid"), ("all_flash", "false")],
+            ),
+            (
+                "hpenimble_pool_capacity_total_bytes",
+                8000.0,
+                vec![("pool", "default")],
+            ),
+            (
+                "hpenimble_pool_capacity_used_bytes",
+                2000.0,
+                vec![("pool", "default")],
+            ),
+            ("hpenimble_pool_volumes", 5.0, vec![("pool", "default")]),
+            ("hpenimble_pool_other", 1.0, vec![("pool", "default")]),
+            // Volume
+            (
+                "hpenimble_volume_info",
+                1.0,
+                vec![
+                    ("volume", "v1"),
+                    ("provisioning_type", "thin"),
+                    ("pool", "default"),
+                    ("serial_number", "VS1"),
+                    ("perf_policy", "SQL"),
+                ],
+            ),
+            ("hpenimble_volume_used_bytes", 512.0, vec![("volume", "v1")]),
+            // Host
+            (
+                "hpenimble_host_info",
+                1.0,
+                vec![("host", "ig1"), ("protocol", "iSCSI")],
+            ),
+            ("hpenimble_host_volumes", 2.0, vec![("host", "ig1")]),
+            ("hpenimble_host_initiators", 4.0, vec![("host", "ig1")]),
+            // Controller, disk, shelf, port, partner
+            (
+                "hpenimble_controller_info",
+                1.0,
+                vec![
+                    ("component", "A"),
+                    ("array_name", "arr1"),
+                    ("os_version", "6.1.2"),
+                    ("model", "AF60"),
+                    ("status_detail", "active"),
+                ],
+            ),
+            (
+                "hpenimble_controller_temperature_celsius",
+                39.0,
+                vec![("component", "A")],
+            ),
+            (
+                "hpenimble_disk_info",
+                1.0,
+                vec![
+                    ("component", "d0"),
+                    ("position", "slot0"),
+                    ("firmware", "F2"),
+                    ("disk_type", "NVMe"),
+                ],
+            ),
+            (
+                "hpenimble_disk_capacity_bytes",
+                7680.0,
+                vec![("component", "d0")],
+            ),
+            (
+                "hpenimble_shelf_info",
+                1.0,
+                vec![("component", "sh0"), ("array_name", "arr1")],
+            ),
+            (
+                "hpenimble_port_info",
+                1.0,
+                vec![
+                    ("component", "eth1"),
+                    ("protocol", "iSCSI"),
+                    ("port_type", "data"),
+                    ("in_use", "true"),
+                ],
+            ),
+            (
+                "hpenimble_port_speed_bytes",
+                1250.0,
+                vec![("component", "eth1")],
+            ),
+            (
+                "hpenimble_partner_info",
+                1.0,
+                vec![
+                    ("partner", "dr-site"),
+                    ("status_detail", "connected"),
+                    ("partner_type", "downstream"),
+                    ("target", "dr-1"),
+                    ("paused", "true"),
+                ],
+            ),
+            (
+                "hpenimble_partner_info",
+                1.0,
+                vec![("partner", "dr-site-2"), ("paused", "false")],
+            ),
+        ];
+
+        for (metric, value, pairs) in &cases {
+            let labels = map(pairs);
+            let reading = mk_reading(metric, *value, &labels);
+            read_nimble(&reading, &mut array);
+        }
+
+        assert_eq!(array.os_name.as_deref(), Some("HPE Alletra OS"));
+        assert_eq!(
+            array
+                .entries
+                .get(&(NIMBLE_POOL, "default".to_string()))
+                .and_then(|r| r.component_type.as_deref()),
+            Some("All-Flash · Dedup")
+        );
+        assert_eq!(
+            array
+                .entries
+                .get(&(HARDWARE, "sh0".to_string()))
+                .and_then(|r| r.component_type.as_deref()),
+            Some("Shelf")
+        );
+
+        // Non-Alletra model maps to HPE Nimble OS.
+        let mut nimble_only = ArraySnapshot::default();
+        let labels = map(&[("serial_number", "NS1"), ("model", "HF40")]);
+        read_nimble(
+            &mk_reading("hpenimble_array_info", 1.0, &labels),
+            &mut nimble_only,
+        );
+        assert_eq!(nimble_only.os_name.as_deref(), Some("HPE Nimble OS"));
+    }
+}

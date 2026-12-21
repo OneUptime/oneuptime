@@ -2130,4 +2130,169 @@ mod tests {
             .iter()
             .any(|((from, to), _)| *from == checkout && *to == nodes[0].entity_key));
     }
+
+    #[tokio::test]
+    async fn display_name_rename_short_and_reconcile_nodes_cover_all_variants(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mk_node =
+            |entity_type, key: &str, id: &[(&str, &str)], desc: &[(&str, &str)]| DependencyNode {
+                entity_type,
+                entity_key: key.to_string(),
+                identifying: id
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                    .collect(),
+                descriptive: desc
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                    .collect(),
+            };
+
+        // IPv4 + port, IPv6 + port, namespace-only, server-only, engine-only, fallback.
+        let db_v4 = mk_node(
+            DATABASE_ENTITY,
+            "k1",
+            &[
+                ("db.namespace", "orders"),
+                ("server.address", "10.0.0.5"),
+                ("db.system.name", "postgresql"),
+            ],
+            &[("server.port", "5432")],
+        );
+        assert_eq!(display_name(&db_v4), "orders @ 10.0.0.5:5432");
+        assert_eq!(
+            database_rename(&db_v4, "orders").as_deref(),
+            Some("orders @ 10.0.0.5:5432")
+        );
+        assert_eq!(
+            database_rename(&db_v4, "orders @ 10.0.0.5").as_deref(),
+            Some("orders @ 10.0.0.5:5432")
+        );
+        // Custom person-typed name is never overwritten.
+        assert_eq!(database_rename(&db_v4, "Primary Billing DB"), None);
+
+        let db_v6 = mk_node(
+            DATABASE_ENTITY,
+            "k2",
+            &[("server.address", "2001:db8::1")],
+            &[("server.port", "5432")],
+        );
+        assert_eq!(database_display_name(&db_v6, true), "[2001:db8::1]:5432");
+
+        let db_ns_only = mk_node(DATABASE_ENTITY, "k3", &[("db.namespace", "analytics")], &[]);
+        assert_eq!(database_display_name(&db_ns_only, true), "analytics");
+
+        let db_sys_only = mk_node(DATABASE_ENTITY, "k4", &[("db.system.name", "redis")], &[]);
+        assert_eq!(database_display_name(&db_sys_only, true), "redis");
+
+        let remote_fallback = mk_node(
+            REMOTE_SERVICE_ENTITY,
+            "k5",
+            &[("custom.long.name", "BillingAPI"), ("a.name", "short")],
+            &[],
+        );
+        assert_eq!(display_name(&remote_fallback), "BillingAPI");
+        assert_eq!(database_rename(&remote_fallback, ""), None);
+
+        let remote_last = mk_node(REMOTE_SERVICE_ENTITY, "k6", &[("foo", "bar")], &[]);
+        assert_eq!(fallback_display_name(&remote_last), "bar");
+        let remote_empty = mk_node(REMOTE_SERVICE_ENTITY, "k7", &[], &[]);
+        assert_eq!(fallback_display_name(&remote_empty), "k7");
+
+        let over = "x".repeat(SHORT_TEXT_LENGTH + 20);
+        assert_eq!(short(&over).len(), SHORT_TEXT_LENGTH);
+
+        // Live PG reconcile_nodes: inserts new node, then updates existing legacy name & descriptive attrs.
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let now = Utc::now();
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'Dep Test', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("dep-{}", project_id.simple()))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        // Seed legacy node with old displayName "orders" and empty descriptiveAttributes.
+        let db_old = mk_node(
+            DATABASE_ENTITY,
+            "entity-db-v4",
+            &[("db.namespace", "orders")],
+            &[],
+        );
+        reconcile_nodes(&pool, project_id, &[db_old], now).await;
+
+        let db_upgraded = mk_node(
+            DATABASE_ENTITY,
+            "entity-db-v4",
+            &[
+                ("db.namespace", "orders"),
+                ("server.address", "10.0.0.5"),
+                ("db.system.name", "postgresql"),
+            ],
+            &[("server.port", "5432")],
+        );
+        reconcile_nodes(&pool, project_id, &[db_upgraded], now).await;
+
+        let name_after: Option<String> = sqlx::query_scalar(
+            r#"SELECT "displayName" FROM "InventoryItem"
+               WHERE "projectId" = $1 AND "entityKey" = 'entity-db-v4'"#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(name_after.as_deref(), Some("orders @ 10.0.0.5:5432"));
+        assert!(service_names(&pool, project_id, &[]).await?.is_empty());
+
+        // Seed InventoryItem service entities (plain key, alt key, blank displayName) + Service rows
+        // to exercise service_entity_keys and service_names!
+        let plain_key = key_for_service(&project_id.to_string(), "checkout");
+        let svc_id = Uuid::new_v4();
+        let mut tx2 = pool.begin().await?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx2)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "InventoryItem" ("_id", "projectId", "entityType", "entityKey", "displayName", "version", "createdAt", "updatedAt")
+               VALUES
+                 ($1, $2, $3, 'custom-alt-key', 'Checkout', 1, NOW(), NOW()),
+                 ($4, $2, $3, $5, 'Checkout', 1, NOW(), NOW()),
+                 ($6, $2, $3, 'blank-name-key', '   ', 1, NOW(), NOW()),
+                 ($7, $2, $3, '', 'EmptyKey', 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(SERVICE_ENTITY)
+        .bind(Uuid::new_v4())
+        .bind(&plain_key)
+        .bind(Uuid::new_v4())
+        .bind(Uuid::new_v4())
+        .execute(&mut *tx2)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Checkout', 'checkout', 1, NOW(), NOW())"#,
+        )
+        .bind(svc_id)
+        .bind(project_id)
+        .execute(&mut *tx2)
+        .await?;
+        tx2.commit().await?;
+
+        let keys = service_entity_keys(&pool, project_id).await?;
+        assert_eq!(keys.get("checkout"), Some(&plain_key));
+        assert!(!keys.contains_key("emptykey"));
+        let names = service_names(&pool, project_id, &[svc_id]).await?;
+        assert_eq!(names, vec![(svc_id.to_string(), "Checkout".to_string())]);
+        Ok(())
+    }
 }

@@ -6,7 +6,7 @@
 //! identifier, endpoint and entity key below is what Node's code at `9d77202ce4e` computes for
 //! the same inventory.
 
-use crate::common::{deps, run_job, TestResult};
+use crate::common::{deps, passed_deadline, run_job, unreachable_pool, TestResult};
 use chrono::{Duration, Utc};
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_telemetry_jobs::container_databases::{
@@ -1257,5 +1257,121 @@ async fn zeroing_an_unseen_workload_counts_scaled_to_zero_only_when_the_guarded_
         );
     }
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn discovery_handles_empty_cluster_container_image_fallback_over_budget_and_multi_cluster(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+
+    // Empty cluster (0 pods -> early Ok(None)) + second cluster (tests >1 clusters + memo hit).
+    let empty_cluster = seed_parent(
+        &pool,
+        project,
+        "KubernetesCluster",
+        "clusterIdentifier",
+        "Empty",
+        "empty-k8s",
+    )
+    .await?;
+    let active_cluster = seed_parent(
+        &pool,
+        project,
+        "KubernetesCluster",
+        "clusterIdentifier",
+        "Active",
+        "active-k8s",
+    )
+    .await?;
+    let _ = empty_cluster;
+
+    // Seed a pod with NO images in spec so discovery falls back to KubernetesContainer table!
+    seed_pod(
+        &pool,
+        project,
+        active_cluster,
+        "data",
+        "pg-fallback-0",
+        json!({ "items": [{ "kind": "StatefulSet", "name": "pg-fallback" }] }),
+        json!({ "containers": [{ "name": "postgres" }] }),
+        serving(60),
+        120,
+    )
+    .await?;
+    sqlx::query(
+        r#"UPDATE "KubernetesContainer"
+           SET image = 'postgres:16.2'
+           WHERE "projectId" = $1 AND "kubernetesClusterId" = $2
+             AND "podNamespaceKey" = 'data' AND "podName" = 'pg-fallback-0' AND name = 'postgres'"#,
+    )
+    .bind(project)
+    .bind(active_cluster)
+    .execute(&pool)
+    .await?;
+
+    // 1. Over-budget run (budget=0) records over_budget and creates 0 rows.
+    let mut env_zero = ou_config::EnvSource::new();
+    env_zero.set("DATABASE_SERVER_AUTO_CREATE_BUDGET", "0");
+    let d_zero = deps(&pool).with_env(env_zero);
+    run(&d_zero).await?;
+    let count_zero: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "DatabaseServer" WHERE "projectId" = $1"#)
+            .bind(project)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(count_zero, 0);
+
+    // 2. Normal run creates the database from the KubernetesContainer image fallback!
+    let d = deps(&pool);
+    run(&d).await?;
+    let count_created: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "DatabaseServer" WHERE "projectId" = $1"#)
+            .bind(project)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(count_created, 1);
+
+    // 3. Running with a fresh Docker host with 0 containers exercises the empty-containers path,
+    // plus a duplicate cluster identifier exercises skipped-duplicate logging, and a passed deadline
+    // stops cleanly before visiting remaining parents.
+    let _empty_docker = seed_parent(
+        &pool,
+        project,
+        "DockerHost",
+        "hostIdentifier",
+        "EmptyDocker",
+        "empty-docker",
+    )
+    .await?;
+    let _dup_cluster = seed_parent(
+        &pool,
+        project,
+        "KubernetesCluster",
+        "clusterIdentifier",
+        "ActiveDup",
+        "active-cluster",
+    )
+    .await?;
+    run(&d).await?;
+
+    // Passed deadline exercises stopped_at_deadline branch.
+    let mut reg = DomainExecutorRegistry::ported_only();
+    register_executors(&mut reg, &d);
+    let spec = find_job_spec(DISCOVER_CONTAINER_DATABASES_JOB, false).ok_or("missing job spec")?;
+    let exec = reg.resolve(spec);
+    let res = run_job(
+        exec.as_ref(),
+        DISCOVER_CONTAINER_DATABASES_JOB,
+        passed_deadline(),
+    )
+    .await??;
+    assert_eq!(res.records_processed, 0);
+
+    // Unreachable PG pool exercises list_connected_parents error reporting (records report failure & returns 0).
+    let bad_pool = unreachable_pool()?;
+    let bad_d = deps(&bad_pool);
+    assert_eq!(run(&bad_d).await?, 0);
     Ok(())
 }

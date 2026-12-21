@@ -978,3 +978,27 @@ impl TracePipelineService {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_builtin_grok_pattern_name_resolves_and_compiles() {
+        let names = grok_pattern_names();
+        assert!(names.len() >= 60);
+        for name in &names {
+            assert!(
+                grok_macro_pattern(name).is_some(),
+                "missing macro definition for {name}"
+            );
+            let pattern = format!("%{{{name}:val}}");
+            assert!(
+                compile_grok_pattern_checked(&pattern).is_ok(),
+                "builtin grok macro {name} failed to compile"
+            );
+        }
+        assert!(grok_macro_pattern("NOT_A_REAL_GROK_PATTERN").is_none());
+        assert!(compile_grok_pattern_checked("%{NOT_A_REAL_GROK_PATTERN:x}").is_err());
+    }
+}

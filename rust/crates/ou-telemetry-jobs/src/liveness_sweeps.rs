@@ -664,3 +664,158 @@ pub async fn cleanup_stale_rum_applications(
     .map_err(failed)?;
     Ok(res.rows_affected())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_config::EnvSource;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_workers::execution::{DeadlineReason, JobDeadline};
+
+    fn test_deps(pool: &PgPool, pairs: Vec<(&str, &str)>) -> ExecutorDeps {
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        ExecutorDeps::new(
+            pool.clone(),
+            Arc::new(service),
+            Arc::new(ou_cache::LocalCacheBackend::new(128)),
+        )
+        .with_env(EnvSource::from_pairs(pairs))
+    }
+
+    #[tokio::test]
+    async fn receiving_silence_cutoff_env_helpers_and_cloud_instance_prune_cover_gap_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let now = Utc::now();
+
+        // Seed adjacent receiving periods (merged), an inter-period gap, an open tail gap,
+        // and an overlapping ingest-loss period.
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await?;
+        for (start_min_ago, end_min_ago) in [(180, 120), (118, 90), (60, 40), (30, 10)] {
+            sqlx::query(
+                r#"INSERT INTO "InstanceReceivingPeriod"
+                   ("_id", "startedAt", "lastReceivingAt", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, 1, NOW(), NOW())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(now - ChronoDuration::minutes(start_min_ago))
+            .bind(now - ChronoDuration::minutes(end_min_ago))
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "InstanceIngestLossPeriod"
+               ("_id", "startedAt", "lastLostAt", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(now - ChronoDuration::minutes(45))
+        .bind(now - ChronoDuration::minutes(25))
+        .execute(&mut *tx)
+        .await?;
+
+        // Connected environment with one stale and one fresh CloudResourceInstance.
+        let project_id = Uuid::new_v4();
+        let env_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CloudResource"
+               ("_id", "projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind", "otelCollectorStatus", "lastSeenAt", "isArchived", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'prod-env', $3, 'env-1', 'environment', 'connected', $4, FALSE, 1, NOW(), NOW())"#,
+        )
+        .bind(env_id)
+        .bind(project_id)
+        .bind(format!("env-{}", env_id.simple()))
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudResourceInstance"
+               ("_id", "projectId", "cloudResourceId", "instanceName", "lastSeenAt", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, 'stale-inst', $4, 1, NOW(), NOW()),
+                      ($5, $2, $3, 'fresh-inst', $6, 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(env_id)
+        .bind(now - ChronoDuration::minutes(30))
+        .bind(Uuid::new_v4())
+        .bind(now - ChronoDuration::minutes(2))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        // Cutoff with gaps extends further back than 15 wall-clock minutes.
+        let cutoff_15 = compute_receiving_silence_cutoff(&pool, 15, now).await;
+        assert!(cutoff_15 < now - ChronoDuration::minutes(15));
+        // Short required window satisfied before the most recent gap ends.
+        let cutoff_1 = compute_receiving_silence_cutoff(&pool, 1, now).await;
+        assert!(cutoff_1 <= now);
+
+        // Env parsing helpers: positive, 0 (disables auto-archive), invalid fallback.
+        let deps_zero = test_deps(
+            &pool,
+            vec![
+                ("CLOUD_INSTANCE_STALE_MINUTES", "10"),
+                ("CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS", "0"),
+            ],
+        );
+        assert_eq!(
+            read_positive_env_i64(&deps_zero, "CLOUD_INSTANCE_STALE_MINUTES", 5),
+            10
+        );
+        assert_eq!(
+            read_auto_archive_days(&deps_zero, "CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS", 7),
+            None
+        );
+        let deps_pos = test_deps(
+            &pool,
+            vec![
+                ("CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS", "14"),
+                ("BAD_ARCHIVE", "nope"),
+            ],
+        );
+        assert_eq!(
+            read_auto_archive_days(&deps_pos, "CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS", 7),
+            Some(14)
+        );
+        assert_eq!(read_auto_archive_days(&deps_pos, "BAD_ARCHIVE", 7), Some(7));
+
+        // Steps error aggregation.
+        let mut steps = Steps::default();
+        steps.add("ok", Ok(2));
+        steps.add("err", Err(HandlerError::Failed("boom".to_string())));
+        assert!(steps.finish().is_err());
+
+        // Passed deadline short-circuits cloud & RUM cleanups.
+        let passed = JobDeadline::none();
+        passed.end(DeadlineReason::Shutdown("test".to_string()));
+        assert_eq!(cleanup_stale_cloud_resources(&deps_zero, &passed).await?, 0);
+        assert_eq!(
+            cleanup_stale_rum_applications(&deps_zero, &passed).await?,
+            0
+        );
+
+        // Real cleanup prunes stale instance and preserves fresh instance.
+        let pruned = cleanup_stale_cloud_resources(&deps_zero, &JobDeadline::none()).await?;
+        assert!(pruned >= 1);
+        let remaining: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)::bigint FROM "CloudResourceInstance" WHERE "cloudResourceId" = $1"#,
+        )
+        .bind(env_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(remaining, 1);
+
+        let _ = prune_unseen_apps(&deps_zero, &JobDeadline::none()).await?;
+        let _ = link_apps_to_their_cloud_resources(&deps_zero, &JobDeadline::none()).await?;
+        Ok(())
+    }
+}

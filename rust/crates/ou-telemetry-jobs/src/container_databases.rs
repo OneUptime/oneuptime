@@ -2067,4 +2067,214 @@ mod tests {
             &serving, "postgres"
         )));
     }
+
+    #[test]
+    fn container_database_helpers_cover_platform_timings_projection_capping_and_grouping() {
+        // DiscoveryPlatform labels & column names.
+        for plat in [
+            DiscoveryPlatform::Kubernetes,
+            DiscoveryPlatform::Docker,
+            DiscoveryPlatform::Podman,
+        ] {
+            assert!(!plat.kind_label().is_empty());
+            assert!(!plat.parent_table().0.is_empty());
+            assert!(!plat.database_parent_column().is_empty());
+            let p = DiscoveryParent {
+                platform: plat,
+                id: Uuid::from_u128(1),
+                project_id: Uuid::from_u128(2),
+                identifier: "id-1".to_string(),
+                last_seen_at: Some(100),
+            };
+            assert!(!parent_label(&p).is_empty());
+        }
+
+        // dedupe_parents_by_identifier tie-breaks equal last_seen_at by smaller UUID.
+        let pid = Uuid::from_u128(1);
+        let p_hi = DiscoveryParent {
+            platform: DiscoveryPlatform::Docker,
+            id: Uuid::from_u128(9),
+            project_id: pid,
+            identifier: "host-x".to_string(),
+            last_seen_at: Some(50),
+        };
+        let p_lo = DiscoveryParent {
+            platform: DiscoveryPlatform::Docker,
+            id: Uuid::from_u128(2),
+            project_id: pid,
+            identifier: "host-x".to_string(),
+            last_seen_at: Some(50),
+        };
+        let (kept, skipped) = dedupe_parents_by_identifier(vec![p_hi, p_lo]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, Uuid::from_u128(2));
+        assert_eq!(skipped.len(), 1);
+
+        // is_fresh_member with None timestamps and text_time date formats.
+        assert!(is_fresh_member(None, Some(100)));
+        assert!(is_fresh_member(Some(100), None));
+        assert!(text_time(Some(&json!(""))).is_none());
+        assert!(text_time(Some(&json!("2026-06-01T10:00:00"))).is_some());
+        assert!(text_time(Some(&json!("2026-06-01 10:00:00"))).is_some());
+        assert!(text_time(Some(&json!("2026-06-01"))).is_some());
+
+        // Kubernetes pod projection, missing images, owner references, and run states.
+        let pod_non_running = KubernetesPodRow {
+            name: "pg-0".to_string(),
+            phase: Some("Succeeded".to_string()),
+            ..KubernetesPodRow::default()
+        };
+        assert!(!is_running_kubernetes_member(&pod_non_running, "pg"));
+        assert!(!is_running_kubernetes_member(
+            &KubernetesPodRow {
+                name: "pg-1".to_string(),
+                phase: Some("Running".to_string()),
+                containers: json!([{ "name": "pg", "ready": false, "state": "other" }]),
+                ..KubernetesPodRow::default()
+            },
+            "pg"
+        ));
+        assert!(is_running_kubernetes_member(
+            &KubernetesPodRow {
+                name: "pg-2".to_string(),
+                phase: Some("Running".to_string()),
+                containers: json!([{ "name": "pg" }]),
+                ..KubernetesPodRow::default()
+            },
+            ""
+        ));
+
+        // Ready=True uses max(created, lastTransitionTime); Ready=False with running ready container keeps created.
+        let ready_later = KubernetesPodRow {
+            name: "pg-3".to_string(),
+            containers: json!([{ "name": "pg", "ready": true, "state": "running" }]),
+            ready_condition: json!({ "status": "True", "lastTransitionTime": "2026-06-01T00:00:00Z" }),
+            timing: MemberTiming {
+                last_seen_at: Some(2_000_000_000_000),
+                resource_creation_timestamp: Some(1_000),
+                created_at: None,
+            },
+            ..KubernetesPodRow::default()
+        };
+        assert!(kubernetes_member_timing(&ready_later, "pg")
+            .resource_creation_timestamp
+            .is_some_and(|t| t > 1_000));
+
+        // Empty name -> None; container ports (numeric, string, object, bad) + non-string command + image fill.
+        assert!(to_kubernetes_pod_like(&KubernetesPodRow::default(), &[]).is_none());
+        let empty_spec_pod = KubernetesPodRow {
+            namespace_key: "prod".to_string(),
+            name: "pg-0".to_string(),
+            containers: json!("not-an-array"),
+            owner_references: json!([{ "kind": "StatefulSet", "name": "pg" }]),
+            ..KubernetesPodRow::default()
+        };
+        assert!(is_missing_images(&empty_spec_pod));
+        assert_eq!(stateful_set_owner_names(&empty_spec_pod), vec!["pg"]);
+        let pod_like = to_kubernetes_pod_like(
+            &empty_spec_pod,
+            &[("pg".to_string(), "postgres:16".to_string())],
+        );
+        assert!(pod_like.is_some());
+
+        let partial_pod = KubernetesPodRow {
+            namespace_key: "prod".to_string(),
+            name: "pg-1".to_string(),
+            containers: json!([
+                "not-an-object",
+                {
+                    "name": "pg",
+                    "ports": [5432, "5433", { "containerPort": 5434 }, "bad", 1.5],
+                    "command": ["postgres", 123]
+                }
+            ]),
+            owner_references: json!("invalid"),
+            ..KubernetesPodRow::default()
+        };
+        assert!(is_missing_images(&partial_pod));
+        let filled = to_kubernetes_pod_like(
+            &partial_pod,
+            &[("pg".to_string(), "postgres:16".to_string())],
+        );
+        assert!(filled.is_some());
+
+        // cap_groups past MAX_DATABASES_PER_PARENT keeps exact cap deterministically.
+        let many: Vec<usize> = (0..(MAX_DATABASES_PER_PARENT + 5)).collect();
+        let capped = cap_groups(many, |n| format!("db-{n}"), "host-1", "salt-1");
+        assert_eq!(capped.len(), MAX_DATABASES_PER_PARENT);
+
+        // group_container_databases: dedup duplicate container names, Swarm outranks Compose,
+        // valid 64-hex containerId recorded, running member with proven lifetime sets may_create.
+        let full_id = "a".repeat(64);
+        let rows = vec![
+            ContainerRow {
+                name: "pg-a".to_string(),
+                container_id: Some(full_id.clone()),
+                image_name: Some("postgres:16.2".to_string()),
+                state: Some("running".to_string()),
+                labels: json!({ "com.docker.compose.project": "orders", "com.docker.compose.service": "db" }),
+                timing: MemberTiming {
+                    last_seen_at: Some(10_000_000),
+                    resource_creation_timestamp: Some(0),
+                    created_at: None,
+                },
+            },
+            ContainerRow {
+                name: "pg-a".to_string(),
+                container_id: Some(full_id.clone()),
+                image_name: Some("postgres:16.2".to_string()),
+                state: Some("running".to_string()),
+                labels: json!({ "com.docker.compose.project": "orders", "com.docker.compose.service": "db" }),
+                timing: MemberTiming {
+                    last_seen_at: Some(10_000_000),
+                    resource_creation_timestamp: Some(0),
+                    created_at: None,
+                },
+            },
+            ContainerRow {
+                name: "pg-b".to_string(),
+                container_id: Some("short".to_string()),
+                image_name: Some("postgres:16.2".to_string()),
+                state: Some("running".to_string()),
+                labels: json!({ "com.docker.swarm.service.name": "orders-db" }),
+                timing: MemberTiming {
+                    last_seen_at: Some(10_000_000),
+                    resource_creation_timestamp: Some(9_999_000),
+                    created_at: None,
+                },
+            },
+            ContainerRow {
+                name: "redis-1".to_string(),
+                container_id: None,
+                image_name: Some("redis:7".to_string()),
+                state: Some("running".to_string()),
+                labels: json!({}),
+                timing: MemberTiming {
+                    last_seen_at: Some(10_000_000),
+                    resource_creation_timestamp: Some(0),
+                    created_at: None,
+                },
+            },
+        ];
+        let grouped = group_container_databases(&rows);
+        assert_eq!(grouped.len(), 2);
+        let pg_grp = grouped.iter().find(|g| g.workload_name == "orders-db");
+        assert_eq!(
+            pg_grp.map(|g| g.workload_kind),
+            Some(ContainerWorkloadKind::SwarmService)
+        );
+        assert_eq!(pg_grp.map(|g| g.container_ids.len()), Some(1));
+        assert_eq!(pg_grp.map(|g| g.may_create), Some(true));
+
+        // Keys & workload_settings env parsing with warnings/clamping.
+        assert!(!key_for_kubernetes_pod("p1", "c1", "ns1", "pod-1").is_empty());
+        assert!(!key_for_kubernetes_deployment("p1", "c1", "ns1", "dep-1").is_empty());
+        let env = ou_config::EnvSource::from_pairs([
+            ("DATABASE_SERVER_COLLECTOR_STALE_MINUTES", "not-an-int"),
+            ("DATABASE_SERVER_AUTO_ARCHIVE_DAYS", "0"),
+        ]);
+        let ws = workload_settings(&env);
+        assert!(ws.collector_silence_minutes >= MIN_COLLECTOR_STALE_MINUTES);
+        assert!(ws.auto_archive_days >= MIN_AUTO_ARCHIVE_DAYS);
+    }
 }

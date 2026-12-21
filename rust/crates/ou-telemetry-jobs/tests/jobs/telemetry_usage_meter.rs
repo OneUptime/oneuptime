@@ -8,17 +8,20 @@
 //! `TelemetryUsageExceptionSourceScan.test.ts`).
 
 use crate::common::{
-    at, clickhouse_with, deps, passed_deadline, run_job, write_unchecked, AnyError, FixedClock,
-    TestResult,
+    at, clickhouse_with, deps, passed_deadline, run_job, unreachable_clickhouse, unreachable_pool,
+    write_unchecked, AnyError, FixedClock, TestResult,
 };
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_db_ch::ClickHouseClient;
 use ou_telemetry_jobs::telemetry_usage::billed::UsageProduct;
 use ou_telemetry_jobs::telemetry_usage::meter::{
-    MeterTelemetryUsage, METER_TELEMETRY_USAGE, RUN_LOCK_NAMESPACE,
+    meter_all_projects, MeterStopReason, MeterTelemetryUsage, METER_TELEMETRY_USAGE,
+    RUN_LOCK_NAMESPACE,
 };
-use ou_telemetry_jobs::telemetry_usage::staging::{usage_day_string, UsageCost, UsageStaging};
+use ou_telemetry_jobs::telemetry_usage::staging::{
+    usage_day_string, StagingError, UsageCost, UsageStaging,
+};
 use ou_workers::execution::JobDeadline;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -681,5 +684,40 @@ async fn staging_catches_up_bills_at_each_price_and_takes_turns() -> TestResult 
     with_billing_on_the_billing_report_stages_each_product_at_its_price(&ch).await?;
     a_run_skips_while_another_holds_its_lock_and_stops_at_its_deadline(&ch).await?;
     a_project_without_exceptions_has_none_and_a_day_before_the_cutoff_is_not_staged(&ch).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn meter_handles_missing_clickhouse_failures_and_error_display() -> TestResult {
+    assert_eq!(MeterStopReason::LostLock.as_str(), "lost-lock");
+    assert!(StagingError::ClickHouse("boom".into())
+        .to_string()
+        .contains("ClickHouse: boom"));
+    assert!(StagingError::BadResource("nope".into())
+        .to_string()
+        .contains("not a UUID"));
+
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let no_ch = MeterTelemetryUsage::from_deps(&deps(&pool));
+    assert!(run_job(&no_ch, METER_TELEMETRY_USAGE, JobDeadline::none())
+        .await?
+        .is_err());
+
+    let _project = seed_project(&pool, 15).await?;
+    let bad_ch = unreachable_clickhouse()?;
+    let staging = UsageStaging {
+        pool: &pool,
+        clickhouse: &bad_ch,
+    };
+    let summary = meter_all_projects(&staging, now()?, &|| None).await?;
+    assert!(summary.failures >= 1, "{summary:?}");
+
+    let bad_pool = unreachable_pool()?;
+    let bad_job = MeterTelemetryUsage::from_deps(&deps(&bad_pool).with_clickhouse(bad_ch));
+    assert!(
+        run_job(&bad_job, METER_TELEMETRY_USAGE, JobDeadline::none())
+            .await?
+            .is_err()
+    );
     Ok(())
 }

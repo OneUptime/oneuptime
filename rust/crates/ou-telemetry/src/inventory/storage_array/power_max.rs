@@ -211,3 +211,279 @@ fn read_srdf_group(reading: &Reading<'_>, array: &mut ArraySnapshot) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::otlp_codec::{AnyValue, KeyValue};
+    use chrono::Utc;
+
+    fn mk_reading<'a>(metric: &'a str, value: f64, labels: &'a [KeyValue]) -> Reading<'a> {
+        Reading {
+            scope: "",
+            metric,
+            value,
+            observed_at: Utc::now(),
+            is_stale: false,
+            labels,
+        }
+    }
+
+    fn map(pairs: &[(&str, &str)]) -> Vec<KeyValue> {
+        pairs
+            .iter()
+            .map(|(k, v)| KeyValue {
+                key: (*k).to_string(),
+                value: AnyValue::String((*v).to_string()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn powermax_extracts_array_and_all_object_kinds() {
+        let mut array = ArraySnapshot::default();
+        let cases: Vec<(&str, f64, Vec<(&str, &str)>)> = vec![
+            (
+                "powermax_array_info",
+                1.0,
+                vec![("symmetrix_id", "000197900123"), ("microcode", "5977.1131")],
+            ),
+            (
+                "powermax_inventory_listed",
+                1.0,
+                vec![("scrape_endpoint", "storage_groups")],
+            ),
+            ("powermax_array_capacity_usable_bytes", 10_000.0, vec![]),
+            ("powermax_array_capacity_used_bytes", 4_000.0, vec![]),
+            ("powermax_array_capacity_used_percent", 40.0, vec![]),
+            ("powermax_array_data_reduction_ratio", 3.1, vec![]),
+            (
+                "powermax_alert_open",
+                1.0,
+                vec![("alert_id", "al-1"), ("severity", "critical")],
+            ),
+            (
+                "powermax_alert_open",
+                1.0,
+                vec![
+                    ("object", "SG1"),
+                    ("description", "high latency"),
+                    ("severity", "warning"),
+                ],
+            ),
+            ("powermax_unknown_metric", 1.0, vec![]),
+            // Storage group
+            ("powermax_storage_group_info", 1.0, vec![]),
+            (
+                "powermax_storage_group_info",
+                1.0,
+                vec![
+                    ("storage_group", "SG1"),
+                    ("storage_group_type", "Standalone"),
+                    ("srp", "SRP_1"),
+                    ("state", "ONLINE"),
+                    ("mode", "active"),
+                    ("service_level", "Diamond"),
+                    ("realtime", "true"),
+                ],
+            ),
+            (
+                "powermax_storage_group_capacity_bytes",
+                5000.0,
+                vec![("storage_group", "SG1")],
+            ),
+            (
+                "powermax_storage_group_used_bytes",
+                2500.0,
+                vec![("storage_group", "SG1")],
+            ),
+            (
+                "powermax_storage_group_data_reduction_ratio",
+                2.5,
+                vec![("storage_group", "SG1")],
+            ),
+            (
+                "powermax_storage_group_read_response_time_usec",
+                120.0,
+                vec![("storage_group", "SG1")],
+            ),
+            (
+                "powermax_storage_group_write_response_time_usec",
+                180.0,
+                vec![("storage_group", "SG1")],
+            ),
+            (
+                "powermax_storage_group_read_iops",
+                400.0,
+                vec![("storage_group", "SG1")],
+            ),
+            (
+                "powermax_storage_group_write_iops",
+                500.0,
+                vec![("storage_group", "SG1")],
+            ),
+            (
+                "powermax_storage_group_read_throughput_bytes",
+                6000.0,
+                vec![("storage_group", "SG1")],
+            ),
+            (
+                "powermax_storage_group_write_throughput_bytes",
+                7000.0,
+                vec![("storage_group", "SG1")],
+            ),
+            (
+                "powermax_storage_group_other",
+                1.0,
+                vec![("storage_group", "SG1")],
+            ),
+            // Volume
+            ("powermax_volume_info", 1.0, vec![]),
+            (
+                "powermax_volume_info",
+                1.0,
+                vec![
+                    ("volume", "000A1"),
+                    ("volume_name", "db-data"),
+                    ("status", "READY"),
+                    ("emulation", "FBA"),
+                    ("storage_group", "SG1"),
+                ],
+            ),
+            (
+                "powermax_volume_capacity_bytes",
+                1000.0,
+                vec![("volume", "000A1")],
+            ),
+            (
+                "powermax_volume_used_bytes",
+                500.0,
+                vec![("volume", "000A1")],
+            ),
+            (
+                "powermax_volume_read_response_time_usec",
+                50.0,
+                vec![("volume", "000A1")],
+            ),
+            (
+                "powermax_volume_write_response_time_usec",
+                70.0,
+                vec![("volume", "000A1")],
+            ),
+            ("powermax_volume_other", 1.0, vec![("volume", "000A1")]),
+            // SRP
+            ("powermax_srp_info", 1.0, vec![]),
+            (
+                "powermax_srp_info",
+                1.0,
+                vec![("srp", "SRP_1"), ("emulation", "FBA")],
+            ),
+            (
+                "powermax_srp_capacity_usable_bytes",
+                9000.0,
+                vec![("srp", "SRP_1")],
+            ),
+            (
+                "powermax_srp_capacity_used_bytes",
+                3000.0,
+                vec![("srp", "SRP_1")],
+            ),
+            (
+                "powermax_srp_data_reduction_ratio",
+                3.0,
+                vec![("srp", "SRP_1")],
+            ),
+            ("powermax_srp_other", 1.0, vec![("srp", "SRP_1")]),
+            // Port
+            ("powermax_port_info", 1.0, vec![]),
+            (
+                "powermax_port_info",
+                1.0,
+                vec![
+                    ("port_id", "FA-1D:0"),
+                    ("status", "ONLINE"),
+                    ("protocol", "FC"),
+                    ("director", "FA-1D"),
+                    ("in_use", "true"),
+                ],
+            ),
+            (
+                "powermax_port_speed_bytes",
+                4_000_000.0,
+                vec![("port_id", "FA-1D:0")],
+            ),
+            (
+                "powermax_port_read_throughput_bytes",
+                1000.0,
+                vec![("port_id", "FA-1D:0")],
+            ),
+            (
+                "powermax_port_write_throughput_bytes",
+                2000.0,
+                vec![("port_id", "FA-1D:0")],
+            ),
+            ("powermax_port_other", 1.0, vec![("port_id", "FA-1D:0")]),
+            // SRDF group
+            ("powermax_srdf_group_info", 1.0, vec![]),
+            (
+                "powermax_srdf_group_info",
+                1.0,
+                vec![
+                    ("srdf_group", "10"),
+                    ("srdf_label", "prod-dr"),
+                    ("state", "SYNCHRONIZED"),
+                    ("mode", "Async"),
+                    ("remote_symmetrix_id", "000197900999"),
+                    ("remote_srdf_group", "20"),
+                ],
+            ),
+            (
+                "powermax_srdf_group_lag_seconds",
+                2.5,
+                vec![("srdf_group", "10")],
+            ),
+            (
+                "powermax_srdf_group_capacity_bytes",
+                4000.0,
+                vec![("srdf_group", "10")],
+            ),
+            ("powermax_srdf_group_other", 1.0, vec![("srdf_group", "10")]),
+            // Director
+            ("powermax_director_info", 1.0, vec![]),
+            (
+                "powermax_director_info",
+                1.0,
+                vec![
+                    ("director", "FA-1D"),
+                    ("status", "ONLINE"),
+                    ("director_type", "FA"),
+                    ("role", "front-end"),
+                    ("engine", "1"),
+                    ("slot", "D"),
+                ],
+            ),
+        ];
+
+        for (metric, value, pairs) in &cases {
+            let labels = map(pairs);
+            let reading = mk_reading(metric, *value, &labels);
+            read(&reading, &mut array);
+        }
+
+        assert_eq!(array.os_name.as_deref(), Some("HYPERMAX OS"));
+        assert_eq!(array.empty_bytes, Some(6_000.0));
+        assert_eq!(array.open_alerts.len(), 2);
+        assert_eq!(
+            array
+                .entries
+                .get(&(SRDF_GROUP, "10".to_string()))
+                .and_then(|r| r.replication_lag_ms),
+            Some(2500.0)
+        );
+
+        let mut pmax = ArraySnapshot::default();
+        let labels = map(&[("symmetrix_id", "000297900123"), ("microcode", "6079.225")]);
+        read(&mk_reading("powermax_array_info", 1.0, &labels), &mut pmax);
+        assert_eq!(pmax.os_name.as_deref(), Some("PowerMaxOS"));
+    }
+}

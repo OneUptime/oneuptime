@@ -117,6 +117,7 @@ pub async fn ensure_cloud_connection_service(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_model_hooks::resource_rules::testing::seed;
 
     #[test]
     fn a_connections_service_is_described_by_the_connections_name() {
@@ -128,5 +129,91 @@ mod tests {
             service_description(None, "Cloud"),
             "The metrics the cloud connection \"Cloud\" reads."
         );
+    }
+
+    #[tokio::test]
+    async fn ensure_cloud_connection_service_creates_reuses_and_disambiguates_names(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let missing = ensure_cloud_connection_service(&pool, &Uuid::new_v4().to_string()).await?;
+        assert_eq!(missing, None);
+
+        let project_id = Uuid::new_v4();
+        let conn1 = Uuid::new_v4();
+        let conn2 = Uuid::new_v4();
+        let conn_blank = Uuid::new_v4();
+
+        seed(
+            &pool,
+            &project_id.to_string(),
+            "Project",
+            serde_json::json!({ "_id": project_id, "name": "CloudConn", "slug": "cloud-conn" }),
+        )
+        .await?;
+
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await?;
+        for (cid, name) in [(conn1, "prod"), (conn2, "prod"), (conn_blank, "   ")] {
+            sqlx::query(
+                r#"INSERT INTO "CloudConnection"
+                   ("_id", "projectId", "name", "provider", "isEnabled", "secrets", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, 'AWS', TRUE, '{}', 1, NOW(), NOW())"#,
+            )
+            .bind(cid)
+            .bind(project_id)
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+
+        // First call creates the service and links CloudConnection.serviceId.
+        let created = ensure_cloud_connection_service(&pool, &conn1.to_string()).await?;
+        assert_eq!(created.as_deref(), Some("prod"));
+
+        // Second call returns the existing linked service name directly.
+        let reused = ensure_cloud_connection_service(&pool, &conn1.to_string()).await?;
+        assert_eq!(reused.as_deref(), Some("prod"));
+
+        // Second connection with the same name gets disambiguated ("prod 2").
+        let second = ensure_cloud_connection_service(&pool, &conn2.to_string()).await?;
+        assert_eq!(second.as_deref(), Some("prod 2"));
+
+        // Blank connection name falls back to "Cloud".
+        let blank = ensure_cloud_connection_service(&pool, &conn_blank.to_string()).await?;
+        assert_eq!(blank.as_deref(), Some("Cloud"));
+
+        // Exhaust all 1..=25 candidates to exercise the random suffix fallback.
+        for idx in 1..=25usize {
+            let candidate = if idx == 1 {
+                "busy".to_string()
+            } else {
+                format!("busy {idx}")
+            };
+            let mut tx = pool.begin().await?;
+            sqlx::query("SET LOCAL session_replication_role = replica")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                r#"INSERT INTO "Service"
+                   ("_id", "projectId", "name", "slug", "isArchived", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, FALSE, 1, NOW(), NOW())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(&candidate)
+            .bind(format!("busy-{idx}"))
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+        }
+        let fallback = unique_service_name(&pool, &project_id.to_string(), "busy").await?;
+        assert!(fallback.starts_with("busy "));
+        assert_eq!(fallback.len(), "busy ".len() + 6);
+        Ok(())
     }
 }

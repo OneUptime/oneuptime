@@ -950,3 +950,329 @@ pub async fn run_batch_host_enrichment(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::otlp_codec::{InstrumentationScope, OtlpResource};
+    use crate::service_resolution::PgTelemetryServiceStore;
+    use ou_cache::LocalCacheBackend;
+    use ou_model_hooks::resource_rules::testing::seed;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    fn kv(k: &str, v: &str) -> KeyValue {
+        KeyValue {
+            key: k.to_string(),
+            value: AnyValue::String(v.to_string()),
+        }
+    }
+
+    fn dp(val: f64, pairs: &[(&str, &str)], time_ns: u64) -> NumberDataPoint {
+        NumberDataPoint {
+            attributes: pairs.iter().map(|(k, v)| kv(k, v)).collect(),
+            time_unix_nano: time_ns,
+            value: Some(NumberValue::Double(val)),
+            ..NumberDataPoint::default()
+        }
+    }
+
+    fn gauge(name: &str, pts: Vec<NumberDataPoint>) -> OtlpMetric {
+        OtlpMetric {
+            name: name.to_string(),
+            description: String::new(),
+            unit: String::new(),
+            data: OtlpMetricData::Gauge(pts),
+        }
+    }
+
+    #[test]
+    fn host_readings_ips_merge_infra_stats_and_heartbeats_cover_all_branches() {
+        // IP normalization filters loopback/link-local and deduplicates.
+        assert_eq!(normalize_host_ip_addresses(&[]), None);
+        assert_eq!(
+            normalize_host_ip_addresses(&[kv("host.ip", "127.0.0.1"), kv("host.ip", "::1")]),
+            None
+        );
+        let ip_attrs = [
+            KeyValue {
+                key: "host.ip".to_string(),
+                value: AnyValue::Array(vec![
+                    AnyValue::String("10.0.0.5".to_string()),
+                    AnyValue::String("fe80::1".to_string()),
+                    AnyValue::String("169.254.1.2".to_string()),
+                    AnyValue::String("10.0.0.5".to_string()),
+                    AnyValue::String("192.168.1.10".to_string()),
+                    AnyValue::Int(1),
+                ]),
+            },
+            kv("host.ip", "127.0.0.2"),
+        ];
+        assert_eq!(
+            normalize_host_ip_addresses(&ip_attrs).as_deref(),
+            Some("10.0.0.5, 192.168.1.10")
+        );
+
+        let now = Utc::now();
+        let now_ns = u64::try_from(now.timestamp_nanos_opt().unwrap_or(0)).unwrap_or(0);
+        let sm = vec![ScopeMetrics {
+            scope: None,
+            metrics: vec![
+                gauge(
+                    "system.cpu.utilization",
+                    vec![
+                        dp(0.3, &[("state", "user")], now_ns),
+                        dp(0.1, &[("state", "system")], now_ns),
+                        dp(0.6, &[("state", "idle")], now_ns),
+                    ],
+                ),
+                gauge(
+                    "system.memory.usage",
+                    vec![
+                        dp(300.0, &[("state", "used")], now_ns),
+                        dp(700.0, &[("state", "free")], now_ns),
+                        dp(-1.0, &[("state", "bad")], now_ns),
+                    ],
+                ),
+                gauge(
+                    "system.paging.usage",
+                    vec![
+                        dp(25.0, &[("state", "used")], now_ns),
+                        dp(75.0, &[("state", "free")], now_ns),
+                    ],
+                ),
+                gauge(
+                    "system.filesystem.utilization",
+                    vec![
+                        dp(0.4, &[("mountpoint", "/var")], now_ns),
+                        dp(0.8, &[("mountpoint", "/data")], now_ns),
+                        dp(0.8, &[("mountpoint", "/app")], now_ns),
+                    ],
+                ),
+                gauge(
+                    "system.filesystem.inodes.usage",
+                    vec![
+                        dp(60.0, &[("mountpoint", "/"), ("state", "used")], now_ns),
+                        dp(40.0, &[("mountpoint", "/"), ("state", "free")], now_ns),
+                    ],
+                ),
+                gauge("system.cpu.load_average.15m", vec![dp(2.345, &[], now_ns)]),
+                gauge("system.uptime", vec![dp(3600.0, &[], now_ns)]),
+                gauge("system.cpu.logical.count", vec![dp(8.0, &[], now_ns)]),
+                gauge(
+                    "system.processes.count",
+                    vec![dp(120.0, &[("status", "running")], now_ns)],
+                ),
+                gauge(
+                    "systemd.unit.state",
+                    vec![dp(1.0, &[("systemd.unit.active_state", "failed")], now_ns)],
+                ),
+            ],
+            schema_url: String::new(),
+        }];
+
+        let r1 = scan_host_readings(&[kv("systemd.unit.name", "nginx.service")], &sm, now);
+        assert!(r1.has_any());
+        assert_eq!(r1.cpu_percent, Some(40.0));
+        assert_eq!(r1.memory_percent, Some(30.0));
+        assert_eq!(r1.swap_percent, Some(25.0));
+        assert_eq!(r1.disk_percent, Some(80.0));
+        assert_eq!(r1.disk_mountpoint.as_deref(), Some("/app"));
+        assert_eq!(r1.inodes_percent, Some(60.0));
+        assert_eq!(r1.load_average_15m, Some(2.35));
+        assert!(r1.booted_at.is_some());
+        assert_eq!(
+            r1.failed_systemd_units,
+            Some(vec!["nginx.service".to_string()])
+        );
+
+        // Utilization & filesystem usage precedence + merge_host_readings.
+        let sm2 = vec![ScopeMetrics {
+            scope: None,
+            metrics: vec![
+                gauge(
+                    "system.memory.utilization",
+                    vec![dp(0.55, &[("state", "used")], 0)],
+                ),
+                gauge(
+                    "system.filesystem.usage",
+                    vec![
+                        dp(90.0, &[("mountpoint", "/mnt"), ("state", "used")], 0),
+                        dp(10.0, &[("mountpoint", "/mnt"), ("state", "free")], 0),
+                    ],
+                ),
+                gauge(
+                    "systemd.unit.state",
+                    vec![dp(1.0, &[("systemd.unit.active_state", "failed")], 0)],
+                ),
+            ],
+            schema_url: String::new(),
+        }];
+        let r2 = scan_host_readings(&[kv("systemd.unit.name", "redis.service")], &sm2, now);
+        assert_eq!(r2.memory_percent, Some(55.0));
+        assert_eq!(r2.disk_percent, Some(90.0));
+        let merged = merge_host_readings(HostReadings::default(), r1.clone());
+        let merged = merge_host_readings(merged, r2);
+        assert_eq!(merged.disk_percent, Some(90.0));
+        assert_eq!(
+            merged.failed_systemd_units,
+            Some(vec![
+                "nginx.service".to_string(),
+                "redis.service".to_string()
+            ])
+        );
+
+        let stats = scan_host_infra_stats_from_metrics(&sm);
+        assert!(stats.has_infra_signal);
+        assert_eq!(stats.cpu_cores, Some(8));
+        assert_eq!(stats.total_memory_bytes, Some(1000));
+        assert_eq!(stats.process_count, Some(120));
+
+        // Heartbeats emit once per host.
+        let rm = ResourceMetrics {
+            resource: Some(OtlpResource {
+                attributes: vec![kv("host.name", "web-01")],
+                dropped_attributes_count: 0,
+            }),
+            scope_metrics: sm,
+            schema_url: String::new(),
+        };
+        let mut hb = HostHeartbeats::of(&[rm]);
+        assert!(hb.beat(&[kv("host.name", "web-01")], now).is_some());
+        assert!(hb.beat(&[kv("host.name", "web-01")], now).is_none());
+        assert!(hb.beat(&[], now).is_none());
+    }
+
+    #[tokio::test]
+    async fn run_batch_host_enrichment_discovers_host_and_writes_readings_on_live_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let now = Utc::now();
+        let now_ns = u64::try_from(now.timestamp_nanos_opt().unwrap_or(0)).unwrap_or(0);
+        let resolver = TelemetryServiceResolver::new(
+            Arc::new(PgTelemetryServiceStore::new(pool.clone())),
+            Arc::new(LocalCacheBackend::new(128)),
+        );
+
+        let batch = vec![
+            // No host.name -> skipped.
+            ResourceMetrics {
+                resource: Some(OtlpResource {
+                    attributes: vec![kv("os.type", "linux")],
+                    dropped_attributes_count: 0,
+                }),
+                scope_metrics: vec![],
+                schema_url: String::new(),
+            },
+            // Phantom host (no os.type and no system.* metrics) -> skipped.
+            ResourceMetrics {
+                resource: Some(OtlpResource {
+                    attributes: vec![kv("host.name", "phantom-host")],
+                    dropped_attributes_count: 0,
+                }),
+                scope_metrics: vec![],
+                schema_url: String::new(),
+            },
+            // DB engine without host metrics -> skipped.
+            ResourceMetrics {
+                resource: Some(OtlpResource {
+                    attributes: vec![kv("host.name", "db-only"), kv("db.system", "postgresql")],
+                    dropped_attributes_count: 0,
+                }),
+                scope_metrics: vec![ScopeMetrics {
+                    scope: Some(InstrumentationScope {
+                        name: "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/postgresqlreceiver".to_string(),
+                        ..InstrumentationScope::default()
+                    }),
+                    metrics: vec![gauge("postgresql.commits", vec![dp(5.0, &[], now_ns)])],
+                    schema_url: String::new(),
+                }],
+                schema_url: String::new(),
+            },
+            // Real host with full facts, infra metrics, readings, and labels.
+            ResourceMetrics {
+                resource: Some(OtlpResource {
+                    attributes: vec![
+                        kv("host.name", "prod-web-01"),
+                        kv("os.type", "linux"),
+                        kv("os.name", "Android"),
+                        kv("os.description", "Android 15"),
+                        kv("host.id", "h-123"),
+                        kv("host.arch", "arm64"),
+                        kv("host.type", "mobile"),
+                        kv("host.ip", "10.1.2.3"),
+                        kv("oneuptime.agent.version", "1.2.3"),
+                        kv("oneuptime.labels", "prod"),
+                        kv("systemd.unit.name", "app.service"),
+                    ],
+                    dropped_attributes_count: 0,
+                }),
+                scope_metrics: vec![ScopeMetrics {
+                    scope: None,
+                    metrics: vec![
+                        gauge(
+                            "system.cpu.utilization",
+                            vec![dp(0.45, &[("state", "user")], now_ns)],
+                        ),
+                        gauge("system.cpu.logical.count", vec![dp(4.0, &[], now_ns)]),
+                        gauge(
+                            "system.memory.usage",
+                            vec![
+                                dp(500.0, &[("state", "used")], now_ns),
+                                dp(500.0, &[("state", "free")], now_ns),
+                            ],
+                        ),
+                        gauge(
+                            "system.processes.count",
+                            vec![dp(42.0, &[("status", "running")], now_ns)],
+                        ),
+                        gauge(
+                            "system.filesystem.usage",
+                            vec![
+                                dp(80.0, &[("mountpoint", "/"), ("state", "used")], now_ns),
+                                dp(20.0, &[("mountpoint", "/"), ("state", "free")], now_ns),
+                            ],
+                        ),
+                        gauge(
+                            "system.filesystem.inodes.usage",
+                            vec![
+                                dp(30.0, &[("mountpoint", "/"), ("state", "used")], now_ns),
+                                dp(70.0, &[("mountpoint", "/"), ("state", "free")], now_ns),
+                            ],
+                        ),
+                        gauge("system.cpu.load_average.15m", vec![dp(1.5, &[], now_ns)]),
+                        gauge("system.uptime", vec![dp(600.0, &[], now_ns)]),
+                        gauge(
+                            "systemd.unit.state",
+                            vec![dp(1.0, &[("systemd.unit.active_state", "failed")], now_ns)],
+                        ),
+                    ],
+                    schema_url: String::new(),
+                }],
+                schema_url: String::new(),
+            },
+        ];
+
+        seed(
+            &pool,
+            &project_id.to_string(),
+            "Project",
+            serde_json::json!({ "_id": project_id, "name": "Hosts", "slug": "hosts" }),
+        )
+        .await?;
+
+        run_batch_host_enrichment(&pool, &resolver, &project_id.to_string(), &batch, now).await;
+
+        let os_type: Option<String> = sqlx::query_scalar(
+            r#"SELECT "osType" FROM "Host" WHERE "projectId" = $1 AND "name" = 'prod-web-01'"#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(os_type.as_deref(), Some("android"));
+        Ok(())
+    }
+}

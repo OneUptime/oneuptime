@@ -524,3 +524,311 @@ struct Activity {
     activity_type: &'static str,
     related_id: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration as ChronoDuration;
+
+    #[test]
+    fn merge_actor_outcome_and_take_in_fold_cover_all_branches() {
+        let uid = Uuid::new_v4().to_string();
+        assert_eq!(
+            MergeActor::person(Some(&uid)).valid_user(),
+            Some(uid.as_str())
+        );
+        assert_eq!(MergeActor::person(Some("bad-uuid")).valid_user(), None);
+        assert_eq!(MergeActor::oneuptime().actor_type, "System");
+        assert_eq!(ExceptionMergeOutcome::Merged.as_str(), "merged");
+        assert_eq!(
+            ExceptionMergeOutcome::AlreadyMerged.as_str(),
+            "already-merged"
+        );
+        assert!(!same_id(Some("a"), None));
+        assert!(same_id(Some("AbC"), Some("abc")));
+
+        let t1 = Utc::now() - ChronoDuration::hours(2);
+        let t2 = Utc::now();
+        let mut take_in = ExceptionTakeIn::default();
+        let row1 = LockedExceptionRow {
+            id: "1".to_string(),
+            project_id: "p".to_string(),
+            primary_entity_id: "s".to_string(),
+            merged_into_id: None,
+            former_fingerprint_of_id: None,
+            occurance_count: 5,
+            first_seen_at: Some(t2),
+            last_seen_at: Some(t1),
+            first_seen_in_release: Some("2.0".to_string()),
+            last_seen_in_release: Some("1.0".to_string()),
+            unhandled: false,
+        };
+        let row2 = LockedExceptionRow {
+            id: "2".to_string(),
+            occurance_count: 3,
+            first_seen_at: Some(t1),
+            last_seen_at: Some(t2),
+            first_seen_in_release: Some("1.0".to_string()),
+            last_seen_in_release: Some("2.0".to_string()),
+            unhandled: true,
+            ..row1.clone()
+        };
+        take_in.fold_row(&row1);
+        take_in.fold_row(&row2);
+        assert_eq!(take_in.occurance_count, 8);
+        assert_eq!(take_in.first_seen_in_release.as_deref(), Some("1.0"));
+        assert_eq!(take_in.last_seen_in_release.as_deref(), Some("2.0"));
+        assert!(take_in.unhandled);
+    }
+
+    async fn insert_exception(
+        pool: &PgPool,
+        id: Uuid,
+        project_id: Uuid,
+        service_id: Uuid,
+        fingerprint: &str,
+        count: i32,
+        merged_into: Option<Uuid>,
+        former_of: Option<Uuid>,
+        first_rel: Option<&str>,
+        last_rel: Option<&str>,
+    ) -> Result<(), sqlx::Error> {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "TelemetryException"
+               ("_id", "projectId", "primaryEntityId", "fingerprint", "errorClass", "errorClassSource",
+                "occuranceCount", "isResolved", "isArchived", "unhandled",
+                "mergedIntoTelemetryExceptionId", "formerFingerprintOfTelemetryExceptionId",
+                "firstSeenAt", "lastSeenAt", "firstSeenInRelease", "lastSeenInRelease",
+                "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, 'Error', 'Derived', $5, FALSE, FALSE, TRUE,
+                       $6, $7, NOW() - INTERVAL '1 hour', NOW(), $8, $9, 1, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(service_id)
+        .bind(fingerprint)
+        .bind(count)
+        .bind(merged_into)
+        .bind(former_of)
+        .bind(first_rel)
+        .bind(last_rel)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn merge_exceptions_handles_refusals_transitive_members_and_idempotency(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let svc_a = Uuid::new_v4();
+        let svc_b = Uuid::new_v4();
+        let user_id = Uuid::new_v4().to_string();
+
+        let survivor = Uuid::new_v4();
+        let target = Uuid::new_v4();
+        let child_regular = Uuid::new_v4();
+        let child_former = Uuid::new_v4();
+        let other_svc = Uuid::new_v4();
+        let other_survivor = Uuid::new_v4();
+        let merged_elsewhere = Uuid::new_v4();
+
+        insert_exception(
+            &pool,
+            survivor,
+            project_id,
+            svc_a,
+            "fp-surv",
+            10,
+            None,
+            None,
+            Some("1.5"),
+            Some("1.5"),
+        )
+        .await?;
+        insert_exception(
+            &pool,
+            target,
+            project_id,
+            svc_a,
+            "fp-target",
+            7,
+            None,
+            None,
+            Some("1.0"),
+            Some("2.0"),
+        )
+        .await?;
+        insert_exception(
+            &pool,
+            child_regular,
+            project_id,
+            svc_a,
+            "fp-child",
+            2,
+            Some(target),
+            None,
+            None,
+            None,
+        )
+        .await?;
+        insert_exception(
+            &pool,
+            child_former,
+            project_id,
+            svc_a,
+            "fp-former",
+            1,
+            Some(target),
+            Some(target),
+            None,
+            None,
+        )
+        .await?;
+        insert_exception(
+            &pool,
+            other_svc,
+            project_id,
+            svc_b,
+            "fp-other-svc",
+            1,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        insert_exception(
+            &pool,
+            other_survivor,
+            project_id,
+            svc_a,
+            "fp-other-surv",
+            1,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        insert_exception(
+            &pool,
+            merged_elsewhere,
+            project_id,
+            svc_a,
+            "fp-elsewhere",
+            1,
+            Some(other_survivor),
+            None,
+            None,
+            None,
+        )
+        .await?;
+
+        let actor = MergeActor::person(Some(&user_id));
+
+        // Refusal cases: empty, self, missing survivor, former survivor, merged survivor,
+        // missing target, former target, cross-service, already merged elsewhere.
+        assert!(merge_exceptions(&pool, &survivor.to_string(), &[], actor)
+            .await
+            .is_err());
+        assert!(
+            merge_exceptions(&pool, &survivor.to_string(), &[survivor.to_string()], actor)
+                .await
+                .is_err()
+        );
+        assert!(merge_exceptions(
+            &pool,
+            &Uuid::new_v4().to_string(),
+            &[target.to_string()],
+            actor
+        )
+        .await
+        .is_err());
+        assert!(merge_exceptions(
+            &pool,
+            &child_former.to_string(),
+            &[target.to_string()],
+            actor
+        )
+        .await
+        .is_err());
+        assert!(merge_exceptions(
+            &pool,
+            &merged_elsewhere.to_string(),
+            &[target.to_string()],
+            actor
+        )
+        .await
+        .is_err());
+        assert!(merge_exceptions(
+            &pool,
+            &survivor.to_string(),
+            &[Uuid::new_v4().to_string()],
+            actor
+        )
+        .await
+        .is_err());
+        assert!(merge_exceptions(
+            &pool,
+            &survivor.to_string(),
+            &[child_former.to_string()],
+            actor
+        )
+        .await
+        .is_err());
+        assert!(merge_exceptions(
+            &pool,
+            &survivor.to_string(),
+            &[other_svc.to_string()],
+            actor
+        )
+        .await
+        .is_err());
+        assert!(merge_exceptions(
+            &pool,
+            &survivor.to_string(),
+            &[merged_elsewhere.to_string()],
+            actor
+        )
+        .await
+        .is_err());
+
+        // Real merge moves target + child_regular (visible) + child_former (unseen).
+        let res =
+            merge_exceptions(&pool, &survivor.to_string(), &[target.to_string()], actor).await?;
+        assert!(res.merged_any());
+        assert_eq!(res.merged.len(), 1);
+        assert_eq!(res.merged[0].outcome, ExceptionMergeOutcome::Merged);
+        assert_eq!(res.moved.len(), 2);
+
+        // Merging target again into survivor is idempotent (AlreadyMerged).
+        let again =
+            merge_exceptions(&pool, &survivor.to_string(), &[target.to_string()], actor).await?;
+        assert!(!again.merged_any());
+        assert_eq!(
+            again.merged[0].outcome,
+            ExceptionMergeOutcome::AlreadyMerged
+        );
+
+        // Activity error logging path with invalid UUIDs does not panic.
+        record_exception_activity(
+            &pool,
+            "not-a-uuid",
+            "not-a-uuid",
+            "Merged",
+            &MergeActor::oneuptime(),
+            None,
+        )
+        .await;
+        Ok(())
+    }
+}

@@ -506,4 +506,84 @@ mod tests {
             101
         );
     }
+
+    #[test]
+    fn sizer_handles_all_serde_primitive_and_compound_kinds() {
+        #[derive(Serialize)]
+        struct UnitStruct;
+
+        #[derive(Serialize)]
+        struct Newtype(u16);
+
+        #[derive(Serialize)]
+        struct TupleStruct(i8, f32);
+
+        #[derive(Serialize)]
+        enum Kinds {
+            Unit,
+            Newtype(i16),
+            Tuple(u8, u8),
+            Struct { a: u8 },
+        }
+
+        struct BytesWrapper(&'static [u8]);
+        impl Serialize for BytesWrapper {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_bytes(self.0)
+            }
+        }
+
+        #[derive(Serialize)]
+        struct FullRow {
+            a_i8: i8,
+            a_i16: i16,
+            a_i32: i32,
+            a_i64: i64,
+            a_u8: u8,
+            a_u16: u16,
+            a_u32: u32,
+            a_u64: u64,
+            a_f32: f32,
+            a_f64: f64,
+            ch: char,
+            bytes: BytesWrapper,
+            unit: (),
+            unit_s: UnitStruct,
+            unit_v: Kinds,
+            newtype_s: Newtype,
+            newtype_v: Kinds,
+            tuple: (i32, bool),
+            tuple_s: TupleStruct,
+        }
+
+        let full = FullRow {
+            a_i8: 1,
+            a_i16: 2,
+            a_i32: 3,
+            a_i64: 4,
+            a_u8: 5,
+            a_u16: 6,
+            a_u32: 7,
+            a_u64: 8,
+            a_f32: 1.5,
+            a_f64: 2.5,
+            ch: 'é',
+            bytes: BytesWrapper(b"abcd"),
+            unit: (),
+            unit_s: UnitStruct,
+            unit_v: Kinds::Unit,
+            newtype_s: Newtype(9),
+            newtype_v: Kinds::Newtype(10),
+            tuple: (11, false),
+            tuple_s: TupleStruct(12, 3.5),
+        };
+        assert!(estimate_row_bytes(&full) > MIN_ROW_BYTES);
+
+        // Unsupported tuple/struct enum variants fail serialization and fall back to MIN_ROW_BYTES.
+        assert!(Kinds::Tuple(1, 2).serialize(Sizer { depth: 0 }).is_err());
+        assert!(Kinds::Struct { a: 1 }
+            .serialize(Sizer { depth: 0 })
+            .is_err());
+        assert_eq!(estimate_row_bytes(&Kinds::Tuple(1, 2)), MIN_ROW_BYTES);
+    }
 }

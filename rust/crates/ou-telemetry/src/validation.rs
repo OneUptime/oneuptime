@@ -619,4 +619,233 @@ mod tests {
         assert!(validate_telemetry_retention_days(90, Some(0), Some(30)).is_ok());
         assert!(validate_telemetry_retention_days(30, None, Some(30)).is_ok());
     }
+
+    #[test]
+    fn scrub_rule_validation_covers_all_types_fields_actions_and_regex_guards() {
+        let too_long = "a".repeat(MAX_CUSTOM_SCRUB_REGEX_LEN + 1);
+        assert!(validate_custom_scrub_regex(&too_long).is_err());
+
+        // Back-reference refusal in Node's exact words.
+        assert_eq!(
+            validate_custom_scrub_regex(r"(foo)\1").err().map(|e| e.0),
+            Some(CUSTOM_SCRUB_REGEX_BACK_REFERENCE_MESSAGE.to_string())
+        );
+
+        // Look-around valid vs zero-width empty match.
+        assert!(validate_custom_scrub_regex(r"(?<=token=)[a-z0-9]+").is_ok());
+        assert!(validate_custom_scrub_regex(r"(?=@)").is_err());
+        assert!(validate_custom_scrub_regex(r"(?<=:)\s*").is_err());
+
+        // Overbroad matchers rejected.
+        for broad in [".+", "(?s).+", r"[\s\S]+", "^.+$"] {
+            assert!(validate_custom_scrub_regex(broad).is_err(), "{broad}");
+        }
+
+        // Unsupported pattern type, invalid fields, invalid action, named keys empty vs valid.
+        fn mk<'a>(
+            pattern_type: &'a str,
+            fields_to_scrub: Option<&'a str>,
+            scrub_action: Option<&'a str>,
+            keys: &'a [String],
+        ) -> ScrubRuleValidationCandidate<'a> {
+            ScrubRuleValidationCandidate {
+                pattern_type,
+                custom_regex: None,
+                fields_to_scrub,
+                attribute_keys: keys,
+                scrub_action,
+            }
+        }
+        assert!(validate_log_scrub_rule(&mk("unknownType", None, None, &[])).is_err());
+        assert!(validate_log_scrub_rule(&mk("email", Some("events"), None, &[])).is_err());
+        assert!(validate_trace_scrub_rule(&mk("email", Some("events"), Some("hash"), &[])).is_ok());
+        assert!(validate_log_scrub_rule(&mk("email", Some("body"), Some("destroy"), &[])).is_err());
+        assert!(validate_log_scrub_rule(&mk("namedKeys", None, None, &[])).is_err());
+        assert!(
+            validate_log_scrub_rule(&mk("namedKeys", None, None, &["  ".to_string()])).is_err()
+        );
+        assert!(validate_log_scrub_rule(&mk(
+            "named_keys",
+            Some("attributes"),
+            Some("redact"),
+            &["auth.header".to_string()]
+        ))
+        .is_ok());
+
+        for valid_type in [
+            "email",
+            "creditCard",
+            "ssn",
+            "phoneNumber",
+            "ipAddress",
+            "postalCode",
+            "coordinates",
+            "sensitiveKeys",
+        ] {
+            assert!(
+                validate_log_scrub_rule(&mk(valid_type, None, None, &[])).is_ok(),
+                "{valid_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn drop_filter_pipeline_processor_metric_rule_and_retention_cover_all_error_branches() {
+        // Drop filter validation & syntax parser.
+        let df = |filter_query, action, sample_percentage| DropFilterValidationCandidate {
+            filter_query,
+            action,
+            sample_percentage,
+        };
+        assert!(validate_drop_filter(&df("   ", "drop", None)).is_err());
+        assert!(validate_drop_filter(&df("severity = 'Debug'", "keep", None)).is_err());
+        assert!(validate_drop_filter(&df("severity = 'Debug'", "sample", None)).is_err());
+        assert!(validate_drop_filter(&df("severity = 'Debug'", "sample", Some(101.0))).is_err());
+        assert!(validate_drop_filter(&df("severity = 'Debug'", "sample", Some(f64::NAN))).is_err());
+        assert!(validate_drop_filter(&df("severity = 'Debug'", "sample", Some(25.0))).is_ok());
+        assert!(validate_filter_query_syntax(r#"(a = "x\"y" AND b = 'z\'w')"#).is_ok());
+        assert!(validate_filter_query_syntax("a = 'unterminated").is_err());
+        assert!(validate_filter_query_syntax("a = \"unterminated").is_err());
+        assert!(validate_filter_query_syntax("a = 1)").is_err());
+        assert!(validate_filter_query_syntax("(a = 1").is_err());
+
+        // Pipeline processor validation.
+        assert!(validate_log_pipeline_processor("GrokParser", None).is_err());
+        assert!(validate_log_pipeline_processor("GrokParser", Some(&json!("not-json"))).is_err());
+        assert!(validate_log_pipeline_processor("GrokParser", Some(&json!("[1, 2]"))).is_err());
+        assert!(validate_log_pipeline_processor(
+            "GrokParser",
+            Some(&json!(r#"{"pattern": "%{WORD:verb}"}"#))
+        )
+        .is_ok());
+        assert!(
+            validate_log_pipeline_processor("GrokParser", Some(&json!({ "pattern": " " })))
+                .is_err()
+        );
+        assert!(validate_log_pipeline_processor(
+            "GrokParser",
+            Some(&json!({ "pattern": "%{WORD:w}", "targetPrefix": 123 }))
+        )
+        .is_err());
+        assert!(validate_log_pipeline_processor(
+            "GrokParser",
+            Some(&json!({ "pattern": "%{WORD:w}", "targetPrefix": "9bad" }))
+        )
+        .is_err());
+        assert!(validate_log_pipeline_processor(
+            "GrokParser",
+            Some(&json!({ "pattern": "%{WORD:w}", "targetPrefix": "" }))
+        )
+        .is_ok());
+        assert!(validate_log_pipeline_processor(
+            "GrokParser",
+            Some(&json!({ "pattern": "%{WORD:w}", "source": 42 }))
+        )
+        .is_err());
+
+        assert!(validate_log_pipeline_processor("KeyValueParser", None).is_ok());
+        assert!(validate_log_pipeline_processor(
+            "KeyValueParser",
+            Some(&json!({ "targetPrefix": 123 }))
+        )
+        .is_err());
+        assert!(validate_log_pipeline_processor(
+            "KeyValueParser",
+            Some(&json!({ "targetPrefix": "9bad" }))
+        )
+        .is_err());
+        assert!(validate_log_pipeline_processor(
+            "KeyValueParser",
+            Some(&json!({ "overrideOnConflict": "yes" }))
+        )
+        .is_err());
+        assert!(validate_log_pipeline_processor(
+            "KeyValueParser",
+            Some(&json!({ "targetPrefix": "kv", "overrideOnConflict": true }))
+        )
+        .is_ok());
+        assert!(validate_log_pipeline_processor("JsonParser", None).is_ok());
+        assert!(validate_log_pipeline_processor("", None).is_err());
+        assert!(validate_log_pipeline_processor("UnknownProc", None).is_err());
+
+        // Metric pipeline rule validation.
+        assert!(
+            validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
+                rule_type: "  ",
+                filter_regex_patterns: &[],
+                rename_to_metric_name: None,
+                sample_percentage: None,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
+                rule_type: "Filter",
+                filter_regex_patterns: &["  ".to_string()],
+                rename_to_metric_name: None,
+                sample_percentage: None,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
+                rule_type: "Filter",
+                filter_regex_patterns: &["[bad".to_string()],
+                rename_to_metric_name: None,
+                sample_percentage: None,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
+                rule_type: "RenameMetric",
+                filter_regex_patterns: &["^http\\..*".to_string()],
+                rename_to_metric_name: Some("  "),
+                sample_percentage: None,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
+                rule_type: "rename_metric",
+                filter_regex_patterns: &[],
+                rename_to_metric_name: Some("oneuptime.kubernetes.cost.total"),
+                sample_percentage: None,
+            })
+            .is_err()
+        );
+        assert!(
+            validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
+                rule_type: "Sample",
+                filter_regex_patterns: &[],
+                rename_to_metric_name: None,
+                sample_percentage: Some(-1.0),
+            })
+            .is_err()
+        );
+        assert!(
+            validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
+                rule_type: "RenameMetric",
+                filter_regex_patterns: &["^app\\..*".to_string()],
+                rename_to_metric_name: Some("app.renamed"),
+                sample_percentage: Some(50.0),
+            })
+            .is_ok()
+        );
+
+        // Recording rule output name & retention bounds.
+        assert!(validate_metric_recording_rule_output_name("   ").is_err());
+        let too_long_name = "m".repeat(MAX_RECORDING_RULE_OUTPUT_NAME_LEN + 1);
+        assert!(validate_metric_recording_rule_output_name(&too_long_name).is_err());
+        assert!(validate_metric_recording_rule_output_name("bad name").is_err());
+        assert!(validate_telemetry_retention_days(0, None, None).is_err());
+        assert!(validate_telemetry_retention_days(
+            TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS + 1,
+            None,
+            None
+        )
+        .is_err());
+        assert!(validate_telemetry_retention_days(20, Some(10), Some(30)).is_err());
+        assert!(validate_telemetry_retention_days(10, Some(10), Some(30)).is_ok());
+    }
 }

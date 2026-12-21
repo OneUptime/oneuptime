@@ -1122,3 +1122,183 @@ pub(super) fn scrub_kv_value(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_rule(
+        id: &str,
+        pattern_type: ScrubPatternType,
+        action: ScrubActionType,
+        service_id: Option<&str>,
+        custom_regex: Option<&str>,
+        attribute_keys: Vec<&str>,
+    ) -> CompiledScrubRule {
+        let rule = ScrubRule {
+            id: id.to_string(),
+            name: id.to_string(),
+            pattern_type,
+            custom_regex: custom_regex.map(str::to_string),
+            scrub_action: action,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            attribute_keys: attribute_keys.into_iter().map(str::to_string).collect(),
+            service_id: service_id.map(str::to_string),
+            sort_order: 0,
+        };
+        compile_scrub_rules(vec![rule]).remove(0)
+    }
+
+    #[test]
+    fn replay_scrub_rules_text_value_for_key_number_and_tags_cover_all_paths() {
+        let global_email = mk_rule(
+            "r-email",
+            ScrubPatternType::Email,
+            ScrubActionType::Redact,
+            None,
+            None,
+            vec![],
+        );
+        let app_phone = mk_rule(
+            "r-phone",
+            ScrubPatternType::PhoneNumber,
+            ScrubActionType::Mask,
+            Some("rum-app-1"),
+            None,
+            vec![],
+        );
+        let other_svc = mk_rule(
+            "r-other",
+            ScrubPatternType::Ssn,
+            ScrubActionType::Redact,
+            Some("svc-other"),
+            None,
+            vec![],
+        );
+        let sensitive = mk_rule(
+            "r-sens",
+            ScrubPatternType::SensitiveKeys,
+            ScrubActionType::Redact,
+            None,
+            None,
+            vec![],
+        );
+        let named = mk_rule(
+            "r-named",
+            ScrubPatternType::NamedKeys,
+            ScrubActionType::Redact,
+            None,
+            None,
+            vec!["secret_tag"],
+        );
+        let custom_num = mk_rule(
+            "r-cust",
+            ScrubPatternType::Custom,
+            ScrubActionType::Redact,
+            None,
+            Some(r"\d{6}"),
+            vec!["pin_code"],
+        );
+
+        let filtered = replay_scrub_rules(
+            vec![
+                global_email,
+                app_phone,
+                other_svc,
+                sensitive,
+                named,
+                custom_num,
+            ],
+            "rum-app-1",
+        );
+        assert_eq!(filtered.len(), 5);
+
+        // replay_keys_read_apart deduplicates keys naming identical data types.
+        let apart = replay_keys_read_apart(&["phone", "tel", "", "email", "ssn"]);
+        assert!(apart.len() >= 2);
+
+        // Empty and oversized values.
+        let empty = scrub_replay_text("", None, &[], &filtered, "proj-1", "sec");
+        assert_eq!(empty, ReplayValueScrub::default());
+        let big = "a".repeat(MAX_REPLAY_SCANNED_TEXT_UNITS + 10);
+        let oversized = scrub_replay_text(&big, None, &[], &filtered, "proj-1", "sec");
+        assert!(oversized.is_oversized);
+
+        // Email in free text & phone under key/also_keys.
+        let email_res = scrub_replay_text(
+            "contact alice@example.com now",
+            Some("comment"),
+            &[],
+            &filtered,
+            "proj-1",
+            "sec",
+        );
+        assert_eq!(email_res.changes, 1);
+        assert!(email_res
+            .scrubbed
+            .as_deref()
+            .is_some_and(|s| !s.contains("alice@example.com")));
+
+        let phone_res = scrub_replay_text(
+            "415-555-0199",
+            Some("value"),
+            &["data-phone".to_string()],
+            &filtered,
+            "proj-1",
+            "sec",
+        );
+        assert!(phone_res.changes >= 1);
+
+        // scrub_replay_value_for_key hits SensitiveKeys by key or also_keys, else delegates.
+        let by_key =
+            scrub_replay_value_for_key("user_password", "hunter2", &[], &filtered, "proj-1", "sec");
+        assert_eq!(by_key.changes, 1);
+        assert_ne!(by_key.scrubbed.as_deref(), Some("hunter2"));
+
+        let by_also = scrub_replay_value_for_key(
+            "value",
+            "tok-xyz",
+            &["auth_token".to_string()],
+            &filtered,
+            "proj-1",
+            "sec",
+        );
+        assert_eq!(by_also.changes, 1);
+
+        let delegated =
+            scrub_replay_value_for_key("note", "bob@example.com", &[], &filtered, "proj-1", "sec");
+        assert_eq!(delegated.changes, 1);
+
+        // scrub_replay_number: phone under phone key, custom under matching vs non-matching key,
+        // sensitive key with sensitive digits, and unchanged normal number.
+        let phone_num = serde_json::Number::from(415_555_0199_u64);
+        let (scrubbed_phone, ch_phone) =
+            scrub_replay_number("phone", &phone_num, &filtered, "proj-1", "sec");
+        assert!(scrubbed_phone.is_some() && ch_phone >= 1);
+
+        let pin_num = serde_json::Number::from(123_456_u64);
+        let (scrubbed_pin, ch_pin) =
+            scrub_replay_number("pin_code", &pin_num, &filtered, "proj-1", "sec");
+        assert!(scrubbed_pin.is_some() && ch_pin >= 1);
+        let (unmatched_pin, _) = scrub_replay_number("count", &pin_num, &filtered, "proj-1", "sec");
+        assert!(unmatched_pin.is_none());
+
+        let ssn_num = serde_json::Number::from(123_456_789_u64);
+        let _ = scrub_replay_number("user_ssn_secret", &ssn_num, &filtered, "proj-1", "sec");
+
+        // scrub_replay_tags: empty tags/rules shortcut + scrubbing named/email/sensitive keys.
+        let empty_tags = BTreeMap::new();
+        assert!(scrub_replay_tags(&empty_tags, &filtered, "proj-1", "rum-app-1", "sec").is_empty());
+        let mut tags = BTreeMap::new();
+        tags.insert("secret_tag".to_string(), "hide-me".to_string());
+        tags.insert("contact".to_string(), "alice@example.com".to_string());
+        tags.insert("plain".to_string(), "keep".to_string());
+        let scrubbed_tags = scrub_replay_tags(&tags, &filtered, "proj-1", "rum-app-1", "sec");
+        assert_ne!(scrubbed_tags["secret_tag"], "hide-me");
+        assert!(!scrubbed_tags["contact"].contains("alice@example.com"));
+        assert_eq!(scrubbed_tags["plain"], "keep");
+
+        assert!(is_sensitive_attribute_key("api_secret_key"));
+        assert!(!is_sensitive_attribute_key("http.method"));
+    }
+}

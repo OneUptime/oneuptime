@@ -934,7 +934,10 @@ impl QueueShedder for ValkeyQueueShedder {
 mod tests {
     use super::*;
     use crate::wal_writer::WalBatcherConfig;
+    use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
     use ou_db_ch::WalConfig;
+    use ou_jobs::{EnqueueJob, PgJobQueue};
+    use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1132,5 +1135,173 @@ mod tests {
         assert!(is_at_share(85, 100, 85));
         assert!(!is_at_share(84, 100, 85));
         assert!(is_at_share(u64::MAX, u64::MAX, 100));
+    }
+
+    #[tokio::test]
+    async fn backpressure_settings_parsers_and_live_refresh_cover_remaining_paths() -> TestResult {
+        assert_eq!(
+            rpm_rate_key("k1", 42),
+            format!("{RPM_RATE_KEY_PREFIX}k1:42")
+        );
+
+        // Retryable ClickHouse insert error classification.
+        assert!(is_retryable_clickhouse_insert_error(
+            &ClickHouseError::Timeout("t".into())
+        ));
+        assert!(is_retryable_clickhouse_insert_error(
+            &ClickHouseError::Backpressure {
+                status_code: 429,
+                used_bytes: 100,
+                incoming_bytes: 50,
+                max_bytes: 100,
+            }
+        ));
+        assert!(is_retryable_clickhouse_insert_error(
+            &ClickHouseError::Http("HTTP 503 overloaded".into())
+        ));
+        assert!(!is_retryable_clickhouse_insert_error(
+            &ClickHouseError::Http("AUTHENTICATION_FAILED".into())
+        ));
+        assert!(!is_retryable_clickhouse_insert_error(
+            &ClickHouseError::BadQuery("bad".into())
+        ));
+        assert!(!is_retryable_clickhouse_insert_error(
+            &ClickHouseError::Schema("schema".into())
+        ));
+        assert!(!is_retryable_clickhouse_insert_error(
+            &ClickHouseError::Protocol("proto".into())
+        ));
+
+        // Backpressure recorder throttle & reset.
+        let cache = Arc::new(LocalCacheBackend::new(32));
+        let bp = TelemetryInsertBackpressure::with_timings(
+            cache,
+            Duration::from_secs(60),
+            Duration::from_secs(10),
+        );
+        assert!(format!("{bp:?}").contains("TelemetryInsertBackpressure"));
+        assert!(!bp.is_active().await);
+        assert!(bp.record_at(10_000).await);
+        assert!(bp.is_active().await);
+        assert!(!bp.record_at(15_000).await);
+        bp.reset_throttle();
+        assert!(bp.record().await);
+
+        // QueueShedderSettings::from_env (valid + invalid warning).
+        let mut env = EnvSource::new();
+        env.set("TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT", "500");
+        env.set("TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT", "999");
+        let parsed_settings = QueueShedderSettings::from_env(&env);
+        assert_eq!(parsed_settings.project_queue_limit, 500);
+        assert_eq!(
+            parsed_settings.valkey_memory_limit_percent,
+            DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT
+        );
+
+        // INFO parser & memory limit checks.
+        let info = parse_valkey_info("# Memory\n\nused_memory:900\nmaxmemory:1000\n");
+        assert!(is_valkey_over_memory_limit(&info, 85));
+        assert!(!is_valkey_over_memory_limit(&info, 0));
+        assert!(!is_valkey_over_memory_limit(&HashMap::new(), 85));
+
+        // Job type mapping & idempotency key parsing.
+        assert_eq!(
+            budget_signal_for_job_type("syslog"),
+            Some(BudgetSignal::Logs)
+        );
+        assert_eq!(
+            budget_signal_for_job_type("sentry"),
+            Some(BudgetSignal::Traces)
+        );
+        assert_eq!(
+            budget_signal_for_job_type("prometheus"),
+            Some(BudgetSignal::Metrics)
+        );
+        assert_eq!(
+            budget_signal_for_job_type("pyroscope"),
+            Some(BudgetSignal::Profiles)
+        );
+        assert_eq!(
+            budget_signal_for_job_type("security-events"),
+            Some(BudgetSignal::SecurityEvents)
+        );
+        assert_eq!(budget_signal_for_job_type("unknown"), None);
+        let p_uuid = Uuid::new_v4();
+        let parsed_key = parse_queued_telemetry_job_key(&format!("logs-{p_uuid}-123"));
+        assert_eq!(parsed_key, Some((p_uuid.to_string(), BudgetSignal::Logs)));
+        assert_eq!(parse_queued_telemetry_job_key("no-uuid-here"), None);
+
+        // Live PG + Valkey refresh + background refresher.
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+        let pid_a = Uuid::new_v4();
+        let pid_b = Uuid::new_v4();
+        for idx in 1..=2 {
+            let mut job = EnqueueJob::new("Telemetry", serde_json::json!({}));
+            job.idempotency_key = Some(format!("logs-{pid_a}-{idx}"));
+            queue.enqueue(&job).await?;
+        }
+        queue
+            .enqueue(&EnqueueJob::new(
+                "Telemetry",
+                serde_json::json!({ "projectId": pid_b.to_string(), "signal": "traces" }),
+            ))
+            .await?;
+
+        let valkey = match std::env::var("OU_TEST_VALKEY_URL") {
+            Ok(url) => Some(Arc::new(ValkeyCacheBackend::connect(&url).await?)),
+            Err(_) => None,
+        };
+        let mut shed = ValkeyQueueShedder::new(
+            Some(pool.clone()),
+            valkey.as_ref().map(|v| v.client().clone()),
+            QueueShedderSettings {
+                project_queue_limit: 2,
+                valkey_memory_limit_percent: 85,
+                refresh_interval: Duration::from_millis(100),
+                ..QueueShedderSettings::default()
+            },
+        );
+        if let Some(v) = valkey.clone() {
+            shed = shed.with_refusals_fleet(Arc::new(TelemetryIngestRefusalsFleet::new(v)));
+        }
+        assert!(format!("{shed:?}").contains("ValkeyQueueShedder"));
+        let shed = Arc::new(shed);
+        shed.refresh().await;
+        assert!(shed
+            .check_shed(&pid_a.to_string(), BudgetSignal::Logs)
+            .is_some());
+        assert!(shed
+            .check_shed(&pid_b.to_string(), BudgetSignal::Traces)
+            .is_none());
+
+        // Second refresh exercises hysteresis check on already-refused project.
+        shed.refresh().await;
+        assert!(shed
+            .snapshot()
+            .refused_projects
+            .contains_key(&(pid_a.to_string(), BudgetSignal::Logs)));
+
+        // Background refresher ticks and shuts down cleanly.
+        let (tx, rx) = watch::channel(false);
+        let handle = shed.spawn_background_refresher(rx);
+        let _ = tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+
+        // Also test project_queue_limit=0 & valkey_memory_limit_percent=0 refresh branch.
+        let off_shed = ValkeyQueueShedder::new(
+            Some(pool),
+            valkey.as_ref().map(|v| v.client().clone()),
+            QueueShedderSettings {
+                project_queue_limit: 0,
+                valkey_memory_limit_percent: 0,
+                ..QueueShedderSettings::default()
+            },
+        );
+        off_shed.refresh().await;
+        Ok(())
     }
 }

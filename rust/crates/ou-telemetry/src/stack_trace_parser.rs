@@ -1294,3 +1294,180 @@ pub fn clamp_str(s: &str, max_chars: usize) -> String {
         None => s.to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_all_languages_and_edge_cases() {
+        assert!(parse_stack_trace_all_languages("   \n  ").is_empty());
+
+        // JavaScript / V8: eval, line-only, anonymous line-only, blank at.
+        let js = "\
+Error: boom
+    at
+    at eval (eval at runExpr (/app/eval.js:12:4), <anonymous>:1:1)
+    at namedNoCol (/app/src/a.js:42)
+    at /app/src/anon.js:99
+    at /app/src/anon2.js:10:5";
+        let js_frames = parse_stack_trace_all_languages(js);
+        assert_eq!(js_frames.len(), 4);
+        assert_eq!(js_frames[0].function_name, "eval at runExpr");
+        assert_eq!(js_frames[1].column_number, None);
+        assert_eq!(js_frames[2].function_name, "<anonymous>");
+
+        // Python: missing quotes, empty file, missing comma/line/digits, no `in`, empty `in`, bad tail.
+        let py = "\
+Traceback (most recent call last):
+  File noquote
+  File \"\", line 1
+  File \"/app/a.py\" line 1
+  File \"/app/a.py\", ln 1
+  File \"/app/a.py\", line abc
+  File \"/app/a.py\", line 10
+  File \"/app/b.py\", line 11, bad
+  File \"/app/c.py\", line 12, in
+  File \"/app/d.py\", line 13, in handler
+  File \"/app/e.py\", line 14 garbage";
+        let py_frames = parse_stack_trace_all_languages(py);
+        assert_eq!(py_frames.len(), 2);
+        assert_eq!(py_frames[0].function_name, "<module>");
+        assert_eq!(py_frames[1].function_name, "handler");
+
+        // Java: Native Method, Unknown Source, module-qualified, bad line.
+        let java = "\
+Exception in thread \"main\" java.lang.RuntimeException: fail
+    at java.base/java.lang.Thread.run(Native Method)
+    at com.acme.App.run(Unknown Source)
+    at com.acme.App.main(App.java:42)
+    at no_parens_here)";
+        let java_frames = parse_stack_trace_all_languages(java);
+        assert_eq!(java_frames.len(), 3);
+        assert_eq!(java_frames[0].file_name, "Native Method");
+        assert!(!java_frames[0].in_app);
+        assert_eq!(java_frames[1].file_name, "Unknown Source");
+
+        // Go: goroutine, missing prev, receiver without trailing args, bad hex tail.
+        let go_trace = "\
+/app/first.go:10
+goroutine 1 [running]:
+/app/after_goroutine.go:20
+main.(*Server).handle(0xc0001)
+\t/app/server.go:30 +0x1a4
+main.badTail()
+\t/app/bad.go:40 +0xZZZ
+()
+\t/app/emptyfn.go:50";
+        let go_frames = parse_stack_trace_all_languages(go_trace);
+        assert_eq!(go_frames.len(), 4);
+        assert_eq!(go_frames[0].function_name, "<unknown>");
+        assert_eq!(go_frames[1].function_name, "<unknown>");
+        assert_eq!(go_frames[2].function_name, "main.(*Server).handle");
+        assert_eq!(go_frames[3].function_name, "<unknown>");
+
+        // Ruby: `from `, single quote, trailing `: msg`, malformed lines.
+        let ruby = "\
+/app/a.rb:10:in `foo': something broke
+from /app/b.rb:20:in 'bar'
+/app/c.rb:bad:in `x'
+/app/d.rb:30:in noquote
+/app/e.rb:40:in `unterminated
+/app/f.rb:50:in `' ";
+        let ruby_frames = parse_stack_trace_all_languages(ruby);
+        assert_eq!(ruby_frames.len(), 2);
+        assert_eq!(ruby_frames[0].function_name, "foo");
+        assert_eq!(ruby_frames[1].function_name, "bar");
+
+        // C#: file+line and method-only.
+        let csharp = "\
+   at MyApp.Orders.Create(String id) in /src/Orders.cs:line 88
+   at MyApp.Orders.Save()";
+        let cs_frames = parse_stack_trace_all_languages(csharp);
+        assert_eq!(cs_frames.len(), 2);
+        assert_eq!(cs_frames[0].line_number, Some(88));
+        assert_eq!(cs_frames[1].file_name, "");
+
+        // PHP: normal, `{main}`, malformed.
+        let php = "\
+#0 /var/www/app.php(42): App\\Ctrl->index()
+#1 {main}
+#x bad
+#2 missing_colon
+#3 /var/www/no_paren): foo()
+#4 /var/www/bad_line(abc): foo()
+#5 (10): ";
+        let php_frames = parse_stack_trace_all_languages(php);
+        assert_eq!(php_frames.len(), 2);
+        assert_eq!(php_frames[0].function_name, "App\\Ctrl->index");
+        assert_eq!(php_frames[1].function_name, "{main}");
+
+        // Browser (Firefox/Safari): native/wasm, self-hosted, eval introducer, line-only script ext,
+        // bare authority rejected, anchor_count == 0 rejected.
+        let browser = "\
+foo@[native code]
+bar@self-hosted:10:2
+evalFn@https://app.example/main.js line 5 > eval:1:1
+click@https://app.example/app.js:99
+@https://app.example/chunk.js:12:34
+bad@https://example.com:80
+bad2@https://app.example/noext:10";
+        let b_frames = parse_stack_trace_all_languages(browser);
+        assert!(b_frames.len() >= 4);
+        assert_eq!(b_frames[0].file_name, "[native code]");
+        assert_eq!(b_frames[1].file_name, "self-hosted");
+        assert_eq!(b_frames[2].line_number, Some(5));
+        assert!(parse_stack_trace_all_languages("only@[native code]").is_empty());
+    }
+
+    #[test]
+    fn looks_like_stack_trace_header_parsing_and_clamp_str_cover_all_branches() {
+        assert!(!looks_like_stack_trace(""));
+        assert!(looks_like_stack_trace(
+            "Traceback (most recent call last):\n  x"
+        ));
+        assert!(looks_like_stack_trace("panic: runtime error"));
+        assert!(looks_like_stack_trace("goroutine 1 [running]:"));
+        assert!(looks_like_stack_trace("Thread 0 Crashed:"));
+        assert!(looks_like_stack_trace("Last Exception Backtrace:"));
+        assert!(looks_like_stack_trace("TypeError: undefined"));
+
+        assert_eq!(
+            parse_log_error_header("   \n  "),
+            ("".to_string(), "".to_string())
+        );
+        assert_eq!(
+            parse_log_error_header("Traceback (most recent call last):\n  plain line"),
+            ("".to_string(), "plain line".to_string())
+        );
+        assert_eq!(
+            parse_log_error_header("Traceback (most recent call last):\n  ValueError: bad"),
+            ("ValueError".to_string(), "bad".to_string())
+        );
+        assert_eq!(
+            parse_log_error_header(
+                "Exception in thread \"main\" java.lang.NullPointerException: nope"
+            ),
+            (
+                "java.lang.NullPointerException".to_string(),
+                "nope".to_string()
+            )
+        );
+        assert_eq!(
+            parse_log_error_header("panic: nil pointer dereference"),
+            ("panic".to_string(), "nil pointer dereference".to_string())
+        );
+        assert_eq!(
+            parse_log_error_header("pkg.CustomType: failed"),
+            ("pkg.CustomType".to_string(), "failed".to_string())
+        );
+        assert_eq!(
+            parse_log_error_header("plain error line without type"),
+            ("".to_string(), "plain error line without type".to_string())
+        );
+
+        assert_eq!(clamp_str("hello", 10), "hello");
+        assert_eq!(clamp_str("héllo", 2), "hé");
+        assert_eq!(clamp_str("éé", 3), "éé");
+    }
+}

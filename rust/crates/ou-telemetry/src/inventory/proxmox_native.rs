@@ -921,3 +921,495 @@ pub async fn adopt_nodes(
         tracing::warn!("Proxmox native-push node adoption failed for cluster {cluster_id}: {err}");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::otlp_codec::OtlpResource;
+    use chrono::TimeZone;
+    use ou_cache::ValkeyCacheBackend;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    fn kv(k: &str, v: &str) -> KeyValue {
+        KeyValue {
+            key: k.to_string(),
+            value: AnyValue::String(v.to_string()),
+        }
+    }
+
+    fn gauge_metric(name: &str, val: f64, time_ns: u64, attrs: &[(&str, &str)]) -> OtlpMetric {
+        OtlpMetric {
+            name: name.to_string(),
+            data: OtlpMetricData::Gauge(vec![NumberDataPoint {
+                time_unix_nano: time_ns,
+                value: Some(NumberValue::Double(val)),
+                attributes: attrs.iter().map(|(k, v)| kv(k, v)).collect(),
+                ..NumberDataPoint::default()
+            }]),
+            ..OtlpMetric::default()
+        }
+    }
+
+    #[test]
+    fn normalize_covers_all_canonical_series_standalone_cluster_and_pve_skip() {
+        let ts = 1_750_000_000_000_000_000u64;
+        let mut rm = ResourceMetrics {
+            resource: Some(OtlpResource {
+                attributes: vec![
+                    kv("service.name", NATIVE_PUSH_SERVICE_NAME),
+                    kv("service.version", "9.1.0/abcdef123456"),
+                    kv("proxmox.cluster", STANDALONE_CLUSTER),
+                    kv("proxmox.node", "pve-solo"),
+                    KeyValue {
+                        key: "numeric.int".to_string(),
+                        value: AnyValue::Int(42),
+                    },
+                    KeyValue {
+                        key: "numeric.dbl".to_string(),
+                        value: AnyValue::Double(3.5),
+                    },
+                ],
+                ..OtlpResource::default()
+            }),
+            scope_metrics: vec![ScopeMetrics {
+                metrics: vec![
+                    gauge_metric("proxmox_node_uptime", 3600.0, ts, &[("node", "pve-solo")]),
+                    gauge_metric(
+                        "proxmox_node_cpustat_cpu",
+                        0.35,
+                        ts,
+                        &[("node", "pve-solo")],
+                    ),
+                    gauge_metric(
+                        "proxmox_node_cpustat_cpus",
+                        16.0,
+                        ts,
+                        &[("node", "pve-solo")],
+                    ),
+                    gauge_metric(
+                        "proxmox_node_memory_memused",
+                        4096.0,
+                        ts,
+                        &[("node", "pve-solo")],
+                    ),
+                    gauge_metric(
+                        "proxmox_node_memory_memtotal",
+                        8192.0,
+                        ts,
+                        &[("node", "pve-solo")],
+                    ),
+                    gauge_metric(
+                        "proxmox_node_blockstat_used",
+                        100.0,
+                        ts,
+                        &[("node", "pve-solo")],
+                    ),
+                    gauge_metric(
+                        "proxmox_node_blockstat_total",
+                        1000.0,
+                        ts,
+                        &[("node", "pve-solo")],
+                    ),
+                    gauge_metric(
+                        "proxmox_vm_uptime",
+                        120.0,
+                        ts,
+                        &[
+                            ("node", "pve-solo"),
+                            ("vmid", "100"),
+                            ("type", "qemu"),
+                            ("name", "web"),
+                        ],
+                    ),
+                    gauge_metric(
+                        "proxmox_vm_cpu",
+                        0.5,
+                        ts,
+                        &[("node", "pve-solo"), ("vmid", "100"), ("type", "qemu")],
+                    ),
+                    gauge_metric(
+                        "proxmox_vm_cpus",
+                        4.0,
+                        ts,
+                        &[("node", "pve-solo"), ("vmid", "100"), ("type", "qemu")],
+                    ),
+                    gauge_metric(
+                        "proxmox_vm_mem",
+                        512.0,
+                        ts,
+                        &[("node", "pve-solo"), ("vmid", "100"), ("type", "qemu")],
+                    ),
+                    gauge_metric(
+                        "proxmox_vm_maxmem",
+                        2048.0,
+                        ts,
+                        &[("node", "pve-solo"), ("vmid", "100"), ("type", "qemu")],
+                    ),
+                    gauge_metric(
+                        "proxmox_vm_disk",
+                        1024.0,
+                        ts,
+                        &[("node", "pve-solo"), ("vmid", "100"), ("type", "qemu")],
+                    ),
+                    gauge_metric(
+                        "proxmox_vm_maxdisk",
+                        4096.0,
+                        ts,
+                        &[("node", "pve-solo"), ("vmid", "100"), ("type", "qemu")],
+                    ),
+                    gauge_metric(
+                        "proxmox_vm_netin_total",
+                        100.0,
+                        ts,
+                        &[("node", "pve-solo"), ("vmid", "100"), ("type", "qemu")],
+                    ),
+                    gauge_metric(
+                        "proxmox_vm_netout_total",
+                        200.0,
+                        ts,
+                        &[("node", "pve-solo"), ("vmid", "100"), ("type", "qemu")],
+                    ),
+                    gauge_metric(
+                        "proxmox_vm_diskread_total",
+                        300.0,
+                        ts,
+                        &[("node", "pve-solo"), ("vmid", "100"), ("type", "qemu")],
+                    ),
+                    gauge_metric(
+                        "proxmox_vm_diskwrite_total",
+                        400.0,
+                        ts,
+                        &[("node", "pve-solo"), ("vmid", "100"), ("type", "qemu")],
+                    ),
+                    gauge_metric(
+                        "proxmox_storage_used",
+                        500.0,
+                        ts,
+                        &[
+                            ("node", "pve-solo"),
+                            ("storage", "local-zfs"),
+                            ("type", "zfspool"),
+                        ],
+                    ),
+                    gauge_metric(
+                        "proxmox_storage_total",
+                        2000.0,
+                        ts,
+                        &[
+                            ("node", "pve-solo"),
+                            ("storage", "local-zfs"),
+                            ("type", "zfspool"),
+                        ],
+                    ),
+                    gauge_metric(
+                        "proxmox_storage_active",
+                        1.0,
+                        ts,
+                        &[
+                            ("node", "pve-solo"),
+                            ("storage", "local-zfs"),
+                            ("type", "zfspool"),
+                        ],
+                    ),
+                    gauge_metric("proxmox_unknown_metric", 1.0, ts, &[("node", "pve-solo")]),
+                ],
+                ..ScopeMetrics::default()
+            }],
+            ..ResourceMetrics::default()
+        };
+
+        assert_eq!(
+            attribute_text(
+                &rm.resource.as_ref().map_or(&[][..], |r| &r.attributes),
+                "numeric.int"
+            )
+            .as_deref(),
+            Some("42")
+        );
+        assert_eq!(
+            attribute_text(
+                &rm.resource.as_ref().map_or(&[][..], |r| &r.attributes),
+                "numeric.dbl"
+            )
+            .as_deref(),
+            Some("3.5")
+        );
+
+        assert!(normalize(&mut rm));
+        // Second call sees pve_* already present and does not duplicate.
+        let before_scopes = rm.scope_metrics.len();
+        normalize(&mut rm);
+        assert_eq!(rm.scope_metrics.len(), before_scopes);
+
+        let status = node_status(&rm);
+        assert_eq!(status.as_ref().map(|(n, _)| n.as_str()), Some("pve-solo"));
+    }
+
+    #[test]
+    fn node_liveness_sibling_weights_and_decide_silent_nodes_cover_all_branches() {
+        let base = Utc
+            .with_ymd_and_hms(2026, 6, 10, 12, 0, 0)
+            .single()
+            .unwrap_or_else(Utc::now);
+        let now_ms = base.timestamp_millis();
+
+        assert!(NodeLiveness::parse("not-a-pair").is_none());
+        assert!(NodeLiveness::parse("200,100").is_none());
+        let parsed = NodeLiveness::parse("100, 200");
+        assert_eq!(
+            parsed,
+            Some(NodeLiveness {
+                streak_start_ms: 100,
+                last_push_ms: 200
+            })
+        );
+        assert_eq!(parsed.map(NodeLiveness::text).as_deref(), Some("100,200"));
+
+        let first = NodeLiveness::after_push(None, now_ms);
+        assert!(first.is_alive(now_ms + 1_000));
+        assert!(!first.is_established(now_ms + 1_000));
+        let continued = NodeLiveness::after_push(Some(first), now_ms + 30_000);
+        assert_eq!(continued.streak_start_ms, now_ms);
+        let reset = NodeLiveness::after_push(Some(first), now_ms + NODE_STREAK_GAP_MS + 10_000);
+        assert_eq!(reset.streak_start_ms, now_ms + NODE_STREAK_GAP_MS + 10_000);
+
+        let established = NodeLiveness {
+            streak_start_ms: now_ms - NODE_SILENCE_MS - 10_000,
+            last_push_ms: now_ms - 5_000,
+        };
+        assert!(established.is_established(now_ms));
+        assert!(!established.is_alive(now_ms + NODE_SILENCE_MS + 1));
+
+        // Sibling weights empty, 0 reporters, and uneven division remainder.
+        assert!(sibling_weights(&[], 2).is_empty());
+        assert!(sibling_weights(&["pve2".to_string()], 0).is_empty());
+        let silent_names = ["pve2".to_string(), "pve3".to_string(), "pve4".to_string()];
+        let weights = sibling_weights(&silent_names, 2);
+        assert_eq!(weights.len(), 3);
+        let sum: f64 = weights.iter().map(|(_, w)| w).sum();
+        assert!((sum - 1.5).abs() < 0.01);
+
+        // append_sibling_reports writes sibling scope once, idempotently.
+        let mut rm = ResourceMetrics::default();
+        append_sibling_reports(&mut rm, &[], 2, &[1]);
+        assert!(rm.scope_metrics.is_empty());
+        append_sibling_reports(&mut rm, &["pve2".to_string()], 2, &[1_000_000]);
+        assert_eq!(rm.scope_metrics.len(), 1);
+        append_sibling_reports(&mut rm, &["pve2".to_string()], 2, &[1_000_000]);
+        assert_eq!(rm.scope_metrics.len(), 1);
+
+        // decide_silent_nodes: self not alive -> None; single node -> None;
+        // established reporter reports silent sibling; post-pause keeps recently marked silent node.
+        let roster = vec![
+            RosterNode {
+                name: "pve1".to_string(),
+                last_seen_at: base,
+                is_up: Some(true),
+                not_reporting_marked_at: None,
+            },
+            RosterNode {
+                name: "pve2".to_string(),
+                last_seen_at: base - ChronoDuration::milliseconds(NODE_SILENCE_MS + 10_000),
+                is_up: Some(false),
+                not_reporting_marked_at: Some(base - ChronoDuration::seconds(30)),
+            },
+        ];
+        let empty_live = BTreeMap::new();
+        assert!(decide_silent_nodes(&SilenceQuestion {
+            self_node: "pve1",
+            reporter_time_ms: now_ms,
+            now_ms,
+            roster: &roster,
+            liveness: &empty_live,
+            roster_read_at_ms: now_ms,
+        })
+        .is_none());
+
+        let mut live_established = BTreeMap::new();
+        live_established.insert("pve1".to_string(), established);
+        let decided = decide_silent_nodes(&SilenceQuestion {
+            self_node: "pve1",
+            reporter_time_ms: now_ms,
+            now_ms,
+            roster: &roster,
+            liveness: &live_established,
+            roster_read_at_ms: now_ms,
+        });
+        assert_eq!(decided, Some((vec!["pve2".to_string()], 1)));
+
+        // Non-established reporter still keeps pve2 silent during MONITOR_WINDOW_MS.
+        let mut live_fresh = BTreeMap::new();
+        live_fresh.insert("pve1".to_string(), first);
+        let decided_post_pause = decide_silent_nodes(&SilenceQuestion {
+            self_node: "pve1",
+            reporter_time_ms: now_ms,
+            now_ms,
+            roster: &roster,
+            liveness: &live_fresh,
+            roster_read_at_ms: now_ms,
+        });
+        assert_eq!(decided_post_pause, Some((vec!["pve2".to_string()], 1)));
+
+        // Single-node roster -> None.
+        assert!(decide_silent_nodes(&SilenceQuestion {
+            self_node: "pve1",
+            reporter_time_ms: now_ms,
+            now_ms,
+            roster: &roster[..1],
+            liveness: &live_established,
+            roster_read_at_ms: now_ms,
+        })
+        .is_none());
+    }
+
+    #[tokio::test]
+    async fn silent_node_reports_mark_offline_and_adopt_nodes_work_on_live_postgres_and_valkey(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let Some(valkey_url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+            return Ok(());
+        };
+        let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+        heartbeat::configure(Some(Arc::clone(&valkey)));
+
+        let project_id = Uuid::new_v4();
+        let cluster_id = Uuid::new_v4();
+        let node_live_id = Uuid::new_v4();
+        let node_silent_id = Uuid::new_v4();
+        let node_agent_id = Uuid::new_v4();
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "ProxmoxCluster"
+               ("_id", "projectId", "name", "slug", "aiRemediationMode", "isAiInvestigationEnabled", "isArchived", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'pve-native-test', $3, 'Disabled', FALSE, FALSE, 1, NOW(), NOW())"#,
+        )
+        .bind(cluster_id)
+        .bind(project_id)
+        .bind(format!("pve-native-{}", cluster_id.simple()))
+        .execute(&mut *tx)
+        .await?;
+
+        for (id, ext, name, is_native, is_up, seen_at) in [
+            (node_live_id, "node/pve1", "pve1", true, true, now),
+            (
+                node_silent_id,
+                "node/pve2",
+                "pve2",
+                true,
+                true,
+                now - ChronoDuration::seconds(600),
+            ),
+            (
+                node_agent_id,
+                "node/pve3",
+                "pve3",
+                false,
+                true,
+                now - ChronoDuration::seconds(60),
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "ProxmoxResource"
+                   ("_id", "projectId", "proxmoxClusterId", "kind", "externalId", "name", "isUp", "isNativePush", "lastSeenAt", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, 'Node', $4, $5, $6, $7, $8, 1, NOW(), NOW())"#,
+            )
+            .bind(id)
+            .bind(project_id)
+            .bind(cluster_id)
+            .bind(ext)
+            .bind(name)
+            .bind(is_up)
+            .bind(is_native)
+            .bind(seen_at)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+
+        let pid_s = project_id.to_string();
+        let cid_s = cluster_id.to_string();
+
+        // Adopt non-native node as native push, then second call hits Valkey fence.
+        adopt_nodes(&pool, &pid_s, &cid_s, now).await;
+        adopt_nodes(&pool, &pid_s, &cid_s, now).await;
+        let adopted: bool =
+            sqlx::query_scalar(r#"SELECT "isNativePush" FROM "ProxmoxResource" WHERE "_id" = $1"#)
+                .bind(node_agent_id)
+                .fetch_one(&pool)
+                .await?;
+        assert!(adopted);
+
+        // Pre-seed established streak for pve1 in Valkey so append_silent_node_reports detects pve2.
+        let pve1_key = format!("{LIVENESS_NAMESPACE}-{pid_s}:{cid_s}:pve1");
+        let established = NodeLiveness {
+            streak_start_ms: now_ms - NODE_SILENCE_MS - 30_000,
+            last_push_ms: now_ms - 10_000,
+        };
+        valkey
+            .set(&pve1_key, established.text(), Duration::from_secs(120))
+            .await?;
+
+        let ts_ns = u64::try_from(now.timestamp_nanos_opt().unwrap_or(0)).unwrap_or(0);
+        let mut rm = ResourceMetrics {
+            resource: Some(OtlpResource {
+                attributes: vec![
+                    kv("service.name", NATIVE_PUSH_SERVICE_NAME),
+                    kv("proxmox.cluster", "pve-native-test"),
+                    kv("proxmox.node", "pve1"),
+                ],
+                ..OtlpResource::default()
+            }),
+            scope_metrics: vec![ScopeMetrics {
+                metrics: vec![gauge_metric(
+                    "proxmox_node_uptime",
+                    600.0,
+                    ts_ns,
+                    &[("node", "pve1")],
+                )],
+                ..ScopeMetrics::default()
+            }],
+            ..ResourceMetrics::default()
+        };
+        assert!(normalize(&mut rm));
+
+        let mut reports: BTreeMap<String, SilentNodeReport> = BTreeMap::new();
+        append_silent_node_reports(&pool, &pid_s, &cid_s, &mut rm, &mut reports).await;
+        assert!(
+            reports
+                .get(&cid_s)
+                .is_some_and(|r| r.nodes.contains("pve2")),
+            "reports={reports:?}"
+        );
+
+        // Mark silent node offline on PG and verify isUp = false.
+        if let Some(report) = reports.get(&cid_s) {
+            mark_silent_nodes_offline(&pool, &pid_s, &cid_s, report).await;
+        }
+        let is_up: Option<bool> =
+            sqlx::query_scalar(r#"SELECT "isUp" FROM "ProxmoxResource" WHERE "_id" = $1"#)
+                .bind(node_silent_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(is_up, Some(false));
+
+        // Clean up Valkey keys created by this test.
+        let _ = valkey.delete(&pve1_key).await;
+        let _ = valkey
+            .delete(&format!("proxmox-native-adopt-{cid_s}"))
+            .await;
+        let _ = valkey
+            .delete(&format!("proxmox-native-silent-{cid_s}"))
+            .await;
+        heartbeat::configure(None);
+        Ok(())
+    }
+}

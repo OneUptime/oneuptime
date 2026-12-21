@@ -7,11 +7,15 @@
 //! that has a row seen, restored when discovery had archived it (never when a person had),
 //! and its system refined within its family.
 
-use crate::common::{clickhouse_with, deps, write_unchecked, AnyError, TestResult};
+use crate::common::{
+    clickhouse_with, deps, unreachable_clickhouse, unreachable_pool, write_unchecked, AnyError,
+    TestResult,
+};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_message_queues::identity::{build_message_queue_identifier, to_message_queue_identity};
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
+use ou_telemetry_jobs::message_queue_discovery::messaging_metric_projects;
 use ou_telemetry_jobs::message_queue_discovery::{
     discover_message_queues, MessageQueueDiscoverySettings, QueueAutoCreateBudget,
 };
@@ -526,5 +530,38 @@ async fn a_queue_discovery_makes_takes_its_projects_rules() -> TestResult {
     let assigned = assigned.unwrap_or_default();
     assert_eq!(assigned["labelIds"], json!([rules.label]));
     assert_eq!(assigned["ownerUserIds"], json!([rules.owner]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn message_queue_discovery_handles_unreachable_clickhouse_and_postgres_cleanly() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let bad_ch = unreachable_clickhouse()?;
+    let bad_pool = unreachable_pool()?;
+    let now = Utc::now();
+    let project = Uuid::new_v4();
+
+    // Unreachable ClickHouse returns empty vecs cleanly instead of panicking.
+    assert!(
+        messaging_metric_projects(&bad_ch, now - Duration::hours(1), now, 10)
+            .await
+            .is_empty()
+    );
+    let d_live = deps(&pool).with_clickhouse(bad_ch.clone());
+    assert_eq!(run(&d_live, &bad_ch, project, now, &SETTINGS).await, 0);
+
+    // Unreachable Postgres during budget check logs error and creates nothing.
+    let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(&["SpanItemV3", "MetricItemV3"]).await?);
+    let written = spans(
+        project,
+        now - Duration::minutes(1),
+        5,
+        "SPAN_KIND_PRODUCER",
+        &kafka("orders-err"),
+    );
+    insert(&ch, "SpanItemV3", &written).await?;
+    let d_bad = deps(&bad_pool).with_clickhouse(ch.clone());
+    assert_eq!(run(&d_bad, &ch, project, now, &SETTINGS).await, 0);
     Ok(())
 }

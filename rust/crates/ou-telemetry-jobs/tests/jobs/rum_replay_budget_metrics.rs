@@ -5,14 +5,17 @@
 //! the counters the ingest gate charges in Valkey - and nothing, never 0,
 //! for a count it cannot read.
 
-use crate::common::{clickhouse_with, deps, run_job, write_unchecked, AnyError, TestResult};
-use chrono::Utc;
+use crate::common::{
+    clickhouse_with, deps, passed_deadline, run_job, unreachable_clickhouse, unreachable_pool,
+    write_unchecked, AnyError, TestResult,
+};
+use chrono::{Duration, Utc};
 use fred::interfaces::KeysInterface;
 use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::ClickHouseClient;
 use ou_telemetry_jobs::rum::replay_budget_metrics::{
-    daily_project_byte_key, monthly_application_byte_key, PublishSessionReplayBudgetMetrics,
-    PUBLISH_SESSION_REPLAY_BUDGET_METRICS,
+    daily_project_byte_key, monitor_metric_retention_days, monthly_application_byte_key,
+    publish_all, PublishSessionReplayBudgetMetrics, PUBLISH_SESSION_REPLAY_BUDGET_METRICS,
 };
 use ou_workers::execution::JobDeadline;
 use serde_json::Value;
@@ -188,4 +191,64 @@ async fn the_replay_budgets_are_posted_from_the_ingest_counters() -> TestResult 
     let all: Vec<String> = keys.iter().map(|(key, _)| key.clone()).collect();
     let _: i64 = valkey.client().del(all).await?;
     outcome
+}
+
+#[tokio::test]
+async fn replay_budget_metrics_handles_lock_lost_deadline_mismatch_and_store_errors() -> TestResult
+{
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let bad_pool = unreachable_pool()?;
+    let bad_ch = unreachable_clickhouse()?;
+    let now = Utc::now();
+
+    // Missing ClickHouse returns HandlerError::Failed.
+    let no_ch_job = PublishSessionReplayBudgetMetrics::new(deps(&pool));
+    assert!(run_job(
+        &no_ch_job,
+        PUBLISH_SESSION_REPLAY_BUDGET_METRICS,
+        JobDeadline::none()
+    )
+    .await?
+    .is_err());
+
+    // Unreachable PG falls back to default retention and stops with page-fetch-failed.
+    assert_eq!(monitor_metric_retention_days(&bad_pool).await, 30);
+    let bad_pg_deps = deps(&bad_pool).with_valkey(Arc::clone(&valkey));
+    let failed_pg = publish_all(&bad_pg_deps, &bad_ch, 1024.0, now, &|| true).await;
+    assert_eq!(failed_pg.stop_reason, "page-fetch-failed");
+
+    // Lock-lost and deadline stop reasons.
+    let stores = deps(&pool).with_valkey(Arc::clone(&valkey));
+    let lock_lost = publish_all(&stores, &bad_ch, 1024.0, now, &|| false).await;
+    assert_eq!(lock_lost.stop_reason, "lock-lost");
+    let past_deadline =
+        publish_all(&stores, &bad_ch, 1024.0, now - Duration::hours(2), &|| true).await;
+    assert_eq!(past_deadline.stop_reason, "deadline");
+
+    // Seed an allowed app, trigger ClickHouse insert failure (pages_failed = 1) AND mismatch warning.
+    let project = seed_project(&pool, true).await?;
+    let _app = seed_application(&pool, project, "web", true, true, Some(1)).await?;
+    let daily_key = daily_project_byte_key(project, now);
+    let _: () = valkey
+        .client()
+        .set(&daily_key, "10000", None, None, false)
+        .await?;
+    let failed_ch = publish_all(&stores, &bad_ch, 100.0, now, &|| true).await;
+    let _: i64 = valkey.client().del(&daily_key).await?;
+    assert_eq!(failed_ch.pages_failed, 1);
+
+    // Passed deadline via execute stops cleanly.
+    let job = PublishSessionReplayBudgetMetrics::new(stores.with_clickhouse(bad_ch));
+    let ran = run_job(
+        &job,
+        PUBLISH_SESSION_REPLAY_BUDGET_METRICS,
+        passed_deadline(),
+    )
+    .await??;
+    assert!(ran.summary.contains("lock-lost"), "{}", ran.summary);
+    Ok(())
 }

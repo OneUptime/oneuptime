@@ -382,3 +382,447 @@ fn read_bucket(reading: &Reading<'_>, array: &mut ArraySnapshot) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::otlp_codec::{AnyValue, KeyValue};
+    use chrono::Utc;
+
+    fn mk_reading<'a>(metric: &'a str, value: f64, labels: &'a [KeyValue]) -> Reading<'a> {
+        Reading {
+            scope: "",
+            metric,
+            value,
+            observed_at: Utc::now(),
+            is_stale: false,
+            labels,
+        }
+    }
+
+    fn map(pairs: &[(&str, &str)]) -> Vec<KeyValue> {
+        pairs
+            .iter()
+            .map(|(k, v)| KeyValue {
+                key: (*k).to_string(),
+                value: AnyValue::String((*v).to_string()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn flash_array_extracts_all_object_kinds_metrics_and_alerts() {
+        let mut array = ArraySnapshot::default();
+        let cases: Vec<(&str, f64, Vec<(&str, &str)>)> = vec![
+            (
+                "purefa_info",
+                1.0,
+                vec![
+                    ("array_name", "FA-PROD"),
+                    ("system_id", "sys-1"),
+                    ("os", "Purity//FA"),
+                    ("version", "6.4.11"),
+                    ("scrape_endpoint", "array"),
+                ],
+            ),
+            (
+                "purefa_alerts_open",
+                1.0,
+                vec![("code", "10"), ("severity", "hidden"), ("summary", "skip")],
+            ),
+            (
+                "purefa_alerts_open",
+                1.0,
+                vec![
+                    ("code", "11"),
+                    ("name", "a1"),
+                    ("component_name", "CT0"),
+                    ("component_type", "controller"),
+                    ("created", "2026-01-01"),
+                    ("severity", "critical"),
+                    ("summary", "overheat"),
+                ],
+            ),
+            (
+                "purefa_alerts_open",
+                1.0,
+                vec![("code", "12"), ("severity", "warning")],
+            ),
+            (
+                "purefa_array_space_bytes",
+                1000.0,
+                vec![("space", "capacity")],
+            ),
+            ("purefa_array_space_bytes", 400.0, vec![("space", "empty")]),
+            ("purefa_array_space_bytes", 50.0, vec![("space", "other")]),
+            ("purefa_array_space_utilization", 60.0, vec![]),
+            ("purefa_array_space_data_reduction_ratio", 4.5, vec![]),
+            ("purefa_array_unknown", 1.0, vec![]),
+            (
+                "purefa_volume_group_space_bytes",
+                100.0,
+                vec![("name", "vg1")],
+            ),
+            (
+                "purefa_network_interface_speed_bandwidth_bytes",
+                10_000.0,
+                vec![
+                    ("name", "ct0.eth0"),
+                    ("type", "eth"),
+                    ("enabled", "true"),
+                    ("services", "management"),
+                    ("ethsubtype", "physical"),
+                ],
+            ),
+            (
+                "purefa_network_interface_speed_bandwidth_bytes",
+                10_000.0,
+                vec![("name", "ct0.eth1"), ("enabled", "false")],
+            ),
+            (
+                "purefa_network_interface_speed_bandwidth_bytes",
+                10_000.0,
+                vec![("name", "ct0.eth2")],
+            ),
+            (
+                "purefa_network_interface_performance_bandwidth_bytes",
+                200.0,
+                vec![
+                    ("name", "ct0.eth0"),
+                    ("dimension", "received_bytes_per_sec"),
+                ],
+            ),
+            (
+                "purefa_network_interface_performance_bandwidth_bytes",
+                300.0,
+                vec![
+                    ("name", "ct0.eth0"),
+                    ("dimension", "transmitted_bytes_per_sec"),
+                ],
+            ),
+            (
+                "purefa_network_interface_performance_bandwidth_bytes",
+                1.0,
+                vec![("name", "ct0.eth0"), ("dimension", "other")],
+            ),
+            (
+                "purefa_network_interface_performance_errors",
+                2.0,
+                vec![("name", "ct0.eth0"), ("dimension", "total_errors_per_sec")],
+            ),
+            (
+                "purefa_network_interface_other",
+                1.0,
+                vec![("name", "ct0.eth0")],
+            ),
+            ("purefa_network_interface_other", 1.0, vec![]),
+            (
+                "purefa_volume_space_bytes",
+                1024.0,
+                vec![
+                    ("name", "vol1"),
+                    ("volume_group", "vg1"),
+                    ("naa_id", "naa-1"),
+                    ("space", "total_provisioned"),
+                ],
+            ),
+            (
+                "purefa_volume_space_bytes",
+                512.0,
+                vec![("name", "vol1"), ("space", "total_physical")],
+            ),
+            (
+                "purefa_volume_space_bytes",
+                1.0,
+                vec![("name", "vol1"), ("space", "other")],
+            ),
+            (
+                "purefa_volume_space_data_reduction_ratio",
+                3.2,
+                vec![("name", "vol1")],
+            ),
+            (
+                "purefa_volume_performance_latency_usec",
+                10.0,
+                vec![("name", "vol1"), ("dimension", "usec_per_read_op")],
+            ),
+            (
+                "purefa_volume_performance_latency_usec",
+                20.0,
+                vec![("name", "vol1"), ("dimension", "usec_per_write_op")],
+            ),
+            (
+                "purefa_volume_performance_latency_usec",
+                1.0,
+                vec![("name", "vol1"), ("dimension", "other")],
+            ),
+            (
+                "purefa_volume_performance_throughput_iops",
+                100.0,
+                vec![("name", "vol1"), ("dimension", "reads_per_sec")],
+            ),
+            (
+                "purefa_volume_performance_throughput_iops",
+                200.0,
+                vec![("name", "vol1"), ("dimension", "writes_per_sec")],
+            ),
+            (
+                "purefa_volume_performance_throughput_iops",
+                1.0,
+                vec![("name", "vol1"), ("dimension", "other")],
+            ),
+            (
+                "purefa_volume_performance_bandwidth_bytes",
+                4096.0,
+                vec![("name", "vol1"), ("dimension", "read_bytes_per_sec")],
+            ),
+            (
+                "purefa_volume_performance_bandwidth_bytes",
+                8192.0,
+                vec![("name", "vol1"), ("dimension", "write_bytes_per_sec")],
+            ),
+            (
+                "purefa_volume_performance_bandwidth_bytes",
+                1.0,
+                vec![("name", "vol1"), ("dimension", "other")],
+            ),
+            (
+                "purefa_volume_qos_iops_limit",
+                5000.0,
+                vec![("name", "vol1")],
+            ),
+            (
+                "purefa_volume_qos_bandwidth_bytes_per_sec_limit",
+                99_000.0,
+                vec![("name", "vol1")],
+            ),
+            ("purefa_volume_qos_iops_limit", 1.0, vec![]),
+            (
+                "purefa_host_connections_info",
+                1.0,
+                vec![("host", "esx1"), ("volume", "vol1"), ("hostgroup", "hg1")],
+            ),
+            (
+                "purefa_host_connectivity_info",
+                1.0,
+                vec![
+                    ("host", "esx1"),
+                    ("status", "Balanced"),
+                    ("details", "4 paths"),
+                ],
+            ),
+            (
+                "purefa_host_performance_throughput_iops",
+                50.0,
+                vec![("host", "esx1"), ("dimension", "reads_per_sec")],
+            ),
+            ("purefa_host_connectivity_info", 1.0, vec![]),
+            (
+                "purefa_pod_replica_links_lag_max_msec",
+                250.0,
+                vec![
+                    ("local_pod", "pod1"),
+                    ("status", "Replicating"),
+                    ("remote", "fa2"),
+                    ("remote_pod", "pod2"),
+                    ("direction", "outbound"),
+                ],
+            ),
+            (
+                "purefa_pod_replica_links_lag_average_msec",
+                125.0,
+                vec![("local_pod", "pod1")],
+            ),
+            (
+                "purefa_pod_mediator_status",
+                1.0,
+                vec![("pod", "pod1"), ("status", "Online")],
+            ),
+            (
+                "purefa_pod_space_data_reduction_ratio",
+                2.5,
+                vec![("name", "pod1")],
+            ),
+            ("purefa_pod_space_data_reduction_ratio", 2.5, vec![]),
+            (
+                "purefa_directory_space_bytes",
+                2048.0,
+                vec![("name", "dir1"), ("space", "total_physical")],
+            ),
+            (
+                "purefa_hw_controller_info",
+                1.0,
+                vec![
+                    ("name", "CT0"),
+                    ("status", "OK"),
+                    ("mode", "primary"),
+                    ("model", "FA-X50"),
+                    ("version", "6.4.11"),
+                    ("type", "controller"),
+                ],
+            ),
+            (
+                "purefa_hw_component_status",
+                1.0,
+                vec![
+                    ("component_name", "CH0.FAN0"),
+                    ("component_type", "fan"),
+                    ("component_status", "OK"),
+                ],
+            ),
+            (
+                "purefa_hw_component_temperature_celsius",
+                36.5,
+                vec![("component_name", "CH0.FAN0"), ("component_type", "fan")],
+            ),
+            (
+                "purefa_drive_capacity_bytes",
+                1_000_000.0,
+                vec![
+                    ("component_name", "CH0.BAY0"),
+                    ("component_type", "drive"),
+                    ("component_status", "healthy"),
+                    ("component_protocol", "NVMe"),
+                ],
+            ),
+            ("purefa_hw_unknown", 1.0, vec![("component_name", "X")]),
+            ("purefa_hw_unknown", 1.0, vec![]),
+        ];
+
+        for (metric, val, pairs) in cases {
+            let attrs = map(&pairs);
+            read_flash_array(&mk_reading(metric, val, &attrs), &mut array);
+        }
+
+        assert_eq!(array.reported_name.as_deref(), Some("FA-PROD"));
+        assert_eq!(array.open_alerts.len(), 2);
+        assert_eq!(array.critical_alerts.len(), 1);
+        assert_eq!(array.warning_alerts.len(), 1);
+        assert_eq!(array.data_reduction_ratio, Some(4.5));
+        assert!(array.entries.contains_key(&(CONTROLLER, "CT0".to_string())));
+        assert!(array.entries.contains_key(&(DRIVE, "CH0.BAY0".to_string())));
+        assert!(array.entries.contains_key(&(DIRECTORY, "dir1".to_string())));
+        assert!(array.entries.contains_key(&(POD, "pod1".to_string())));
+        assert!(array
+            .entries
+            .contains_key(&(NETWORK_INTERFACE, "ct0.eth0".to_string())));
+        let vol = &array.entries[&(VOLUME, "vol1".to_string())];
+        assert_eq!(vol.read_iops, Some(100.0));
+        assert_eq!(vol.write_iops, Some(200.0));
+        assert_eq!(vol.read_bytes_per_sec, Some(4096.0));
+        assert_eq!(vol.write_bytes_per_sec, Some(8192.0));
+    }
+
+    #[test]
+    fn flash_blade_extracts_hardware_filesystems_buckets_and_array_space() {
+        let mut array = ArraySnapshot::default();
+        let cases: Vec<(&str, f64, Vec<(&str, &str)>)> = vec![
+            (
+                "purefb_info",
+                1.0,
+                vec![
+                    ("array_name", "FB-01"),
+                    ("os", "Purity//FB"),
+                    ("version", "4.3.0"),
+                ],
+            ),
+            (
+                "purefb_alerts_open",
+                1.0,
+                vec![("code", "1"), ("severity", "info")],
+            ),
+            (
+                "purefb_hardware_health",
+                1.0,
+                vec![("name", "CH1.FB1"), ("type", "blade"), ("slot", "1")],
+            ),
+            ("purefb_hardware_health", 2.0, vec![("name", "CH1.FB2")]),
+            ("purefb_hardware_health", 0.0, vec![("name", "CH1.FB3")]),
+            ("purefb_hardware_health", 1.0, vec![]),
+            (
+                "purefb_array_space_bytes",
+                9000.0,
+                vec![("type", "array"), ("space", "capacity")],
+            ),
+            (
+                "purefb_array_space_bytes",
+                100.0,
+                vec![("type", "file-system"), ("space", "capacity")],
+            ),
+            (
+                "purefb_file_systems_space_bytes",
+                4096.0,
+                vec![
+                    ("name", "fs1"),
+                    ("nfs", "true"),
+                    ("smb", "false"),
+                    ("nfspolicy", "default"),
+                    ("space", "provisioned"),
+                ],
+            ),
+            ("purefb_file_systems_space_bytes", 1.0, vec![]),
+            (
+                "purefb_buckets_space_bytes",
+                1024.0,
+                vec![
+                    ("name", "b1"),
+                    ("account", "acct1"),
+                    ("space", "total_physical"),
+                ],
+            ),
+            (
+                "purefb_buckets_space_bytes",
+                2048.0,
+                vec![("name", "b1"), ("space", "virtual")],
+            ),
+            (
+                "purefb_buckets_space_bytes",
+                1.0,
+                vec![("name", "b1"), ("space", "other")],
+            ),
+            (
+                "purefb_buckets_quota_space_bytes",
+                8192.0,
+                vec![("name", "b1"), ("hard_limit_enabled", "true")],
+            ),
+            ("purefb_buckets_object_count", 42.0, vec![("name", "b1")]),
+            (
+                "purefb_buckets_performance_throughput_iops",
+                15.0,
+                vec![("name", "b1"), ("dimension", "reads_per_sec")],
+            ),
+            ("purefb_buckets_object_count", 1.0, vec![]),
+        ];
+        for (metric, val, pairs) in cases {
+            let attrs = map(&pairs);
+            read_flash_blade(&mk_reading(metric, val, &attrs), &mut array);
+        }
+        assert_eq!(array.reported_name.as_deref(), Some("FB-01"));
+        assert_eq!(array.capacity_bytes, Some(9000.0));
+        assert_eq!(
+            array.entries[&(HARDWARE, "CH1.FB1".to_string())]
+                .status
+                .as_deref(),
+            Some("healthy")
+        );
+        assert_eq!(
+            array.entries[&(HARDWARE, "CH1.FB2".to_string())]
+                .status
+                .as_deref(),
+            Some("unused")
+        );
+        assert_eq!(
+            array.entries[&(HARDWARE, "CH1.FB3".to_string())]
+                .status
+                .as_deref(),
+            Some("unhealthy")
+        );
+        assert!(array
+            .entries
+            .contains_key(&(FILE_SYSTEM, "fs1".to_string())));
+        let b1 = &array.entries[&(BUCKET, "b1".to_string())];
+        assert_eq!(b1.used_bytes, Some(1024.0));
+        assert_eq!(b1.capacity_bytes, Some(8192.0));
+        assert_eq!(b1.read_iops, Some(15.0));
+    }
+}

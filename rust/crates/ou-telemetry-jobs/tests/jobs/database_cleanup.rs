@@ -5,7 +5,7 @@
 //! while one a person added, labelled, renamed, described or restored, or one whose cluster
 //! went quiet before it, is left as it is.
 
-use crate::common::{deps, run_job, write_unchecked, AnyError, TestResult};
+use crate::common::{deps, run_job, unreachable_pool, write_unchecked, AnyError, TestResult};
 use chrono::{DateTime, Duration, Utc};
 use ou_telemetry_jobs::register_executors;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
@@ -400,5 +400,52 @@ async fn an_unseen_discovered_queue_is_archived_unless_a_person_looked_after_it(
         archived
     };
     assert_eq!(archived, vec![true, false, false, false, false]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_jobs_surface_database_errors_and_archive_workload_databases() -> TestResult {
+    // 1. Unreachable PG fails both cleanup jobs cleanly without panicking.
+    let bad_pool = unreachable_pool()?;
+    let bad_deps = deps(&bad_pool);
+    assert!(run(&bad_deps, "DatabaseServer:CleanupStaleResources")
+        .await
+        .is_err());
+    assert!(run(&bad_deps, "MessageQueue:CleanupStaleResources")
+        .await
+        .is_err());
+
+    // 2. Archiving a workload database with days=1 uses singular "day" & workload restore wording.
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut env = ou_config::EnvSource::new();
+    env.set("DATABASE_SERVER_AUTO_ARCHIVE_DAYS", "1");
+    let custom_deps = deps(&pool).with_env(env);
+    let project = seed_project(&pool).await?;
+    let stale_at = Utc::now() - Duration::days(3);
+    let workload_id = seed_database(
+        &pool,
+        project,
+        "PostgreSQL shop/orders",
+        "kubernetes",
+        ("orders.shop.svc.cluster.local", 5432),
+        stale_at,
+        r#", "workloadIdentifier""#,
+        ", 'postgresql|kubernetes:prod/shop/statefulset/orders'",
+    )
+    .await?;
+    let changed = run(&custom_deps, "DatabaseServer:CleanupStaleResources").await?;
+    assert_eq!(changed, 1);
+    let more: String = sqlx::query_scalar(
+        r#"SELECT "moreInformationInMarkdown" FROM "DatabaseServerFeed"
+           WHERE "databaseServerId" = $1 AND "databaseServerFeedEventType" = 'DatabaseServerArchived'"#,
+    )
+    .bind(workload_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(more.contains("1 day"), "{more}");
+    assert!(
+        more.contains("application traces alone do not restore it"),
+        "{more}"
+    );
     Ok(())
 }
