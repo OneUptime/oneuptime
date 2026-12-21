@@ -31,7 +31,7 @@ use crate::data_security::checks::{
 };
 use crate::data_security::code_task::{request_telemetry_leak_fix, DataSecurityFixResult};
 use crate::data_security::content_scan::setup::scan_setup;
-use crate::data_security::kinds::telemetry_store_key_owner;
+use crate::data_security::kinds::{telemetry_store_key, telemetry_store_key_owner};
 use crate::data_security::telemetry_scrub_coverage::{
     find_covering_scrub_rule, scrub_coverage, TelemetryFindingReference,
 };
@@ -942,12 +942,7 @@ pub async fn plan_rum_application(
         .collect();
     let store_keys: Vec<String> = RUM_TELEMETRY_STORE_KINDS
         .iter()
-        .map(|k| {
-            format!(
-                "telemetry:{}:{app_id_str}",
-                k.to_lowercase().replace(' ', "-")
-            )
-        })
+        .map(|k| telemetry_store_key(&app_id_str, k).to_lowercase())
         .collect();
     let store_rows = sqlx::query(
         r#"SELECT "_id", "kind", "serviceId", "storeKey"
