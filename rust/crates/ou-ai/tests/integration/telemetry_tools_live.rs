@@ -18,13 +18,15 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// The tables the tools read.
-const TABLES: [&str; 9] = [
+const TABLES: [&str; 11] = [
     "SpanItemV3",
     "ExceptionItemV3",
     "RumSessionV1",
     "LogItemV3",
     "MetricItemV3",
+    "MetricBaselineHourly",
     "ProfileItemV3",
+    "ProfileSampleItemV3",
     "SecurityEventItemV1",
     "ChangeEventV1",
     "ThreatIntelIndicatorItemV1",

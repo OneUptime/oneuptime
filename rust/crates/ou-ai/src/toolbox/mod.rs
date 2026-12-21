@@ -5,14 +5,26 @@
 
 mod action_tools;
 mod backends;
+mod clickhouse_analytics;
 mod clickhouse_tools;
+mod data_obs_and_rules;
+mod data_security_writes;
 mod executor;
 mod metadata;
 mod pg_tools;
+mod rollback_and_code_writes;
 
 pub use backends::*;
+pub use data_security_writes::{
+    install_data_store_response_backend, installed_data_store_response_backend,
+    DataStoreResponseBackend, DataStoreResponseRequest, DataStoreResponseResult,
+};
 pub use executor::*;
 pub use metadata::*;
+pub use rollback_and_code_writes::{
+    install_code_write_backend, installed_code_write_backend, BranchCommitResult, CodeFileWrite,
+    CodeWriteBackend, CommitToBranchRequest, OpenPullRequestRequest, OpenedPullRequestResult,
+};
 
 use crate::llm::LLMToolDefinition;
 use serde::{Deserialize, Serialize};

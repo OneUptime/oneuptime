@@ -129,25 +129,6 @@ impl PgClickHouseToolExecutor {
         Ok(json_outcome(json!({ "metrics": rows, "count": n }), n))
     }
 
-    pub(super) async fn tool_ch_baseline_anomaly(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let metric_name = arg_str(args, "metricName").unwrap_or("");
-        let (start, end) = ch_time_window(args, 60);
-        let sql = format!(
-            "SELECT name, avg(value) AS recentAvg, max(value) AS recentMax, count() AS samples FROM MetricItemV3 WHERE projectId = '{}' AND name = '{}' AND time >= parseDateTime64BestEffort('{start}') AND time <= parseDateTime64BestEffort('{end}') GROUP BY name LIMIT 10",
-            self.caller.project_id,
-            ch_escape(metric_name)
-        );
-        let rows = self.run_ch_query(&sql).await?;
-        let n = rows.len();
-        Ok(json_outcome(
-            json!({ "metricName": metric_name, "observations": rows, "count": n }),
-            n,
-        ))
-    }
-
     pub(super) async fn tool_ch_query_traces(
         &self,
         args: &Value,
@@ -506,48 +487,6 @@ impl PgClickHouseToolExecutor {
                 HashMap::new()
             }
         }
-    }
-
-    pub(super) async fn tool_ch_profiles(
-        &self,
-        tool_name: &str,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let limit = arg_limit(args, 25, 100);
-        let (start, end) = ch_time_window(args, 60);
-        let sql = format!(
-            "SELECT profileType, primaryEntityId AS serviceId, count() AS profileCount FROM ProfileItemV3 WHERE projectId = '{}' AND startTime >= parseDateTime64BestEffort('{start}') AND startTime <= parseDateTime64BestEffort('{end}') GROUP BY profileType, primaryEntityId LIMIT {limit}",
-            self.caller.project_id
-        );
-        let rows = self.run_ch_query(&sql).await?;
-        let n = rows.len();
-        Ok(json_outcome(
-            json!({ "tool": tool_name, "profiles": rows, "count": n }),
-            n,
-        ))
-    }
-
-    pub(super) async fn tool_ch_security_events(
-        &self,
-        tool_name: &str,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let limit = arg_limit(args, 50, 200);
-        let (start, end) = ch_time_window(args, 24 * 60);
-        let sql = if tool_name == "security_event_summary" {
-            format!(
-                "SELECT className, severityName, count() AS count FROM SecurityEventItemV1 WHERE projectId = '{}' AND time >= parseDateTime64BestEffort('{start}') AND time <= parseDateTime64BestEffort('{end}') GROUP BY className, severityName ORDER BY count DESC LIMIT {limit}",
-                self.caller.project_id
-            )
-        } else {
-            format!(
-                "SELECT time, className, severityName, message FROM SecurityEventItemV1 WHERE projectId = '{}' AND time >= parseDateTime64BestEffort('{start}') AND time <= parseDateTime64BestEffort('{end}') ORDER BY time DESC LIMIT {limit}",
-                self.caller.project_id
-            )
-        };
-        let rows = self.run_ch_query(&sql).await?;
-        let n = rows.len();
-        Ok(json_outcome(json!({ "events": rows, "count": n }), n))
     }
 
     pub(super) async fn tool_ch_threat_intel(

@@ -77,3 +77,5 @@ mod telemetry_ai_automatic_fixes;
 mod telemetry_ai_fix;
 mod telemetry_ai_live;
 mod telemetry_tools_live;
+mod toolbox_real_handlers_live;
+mod toolbox_write_security_pg;
