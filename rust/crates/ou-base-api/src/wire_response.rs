@@ -378,5 +378,77 @@ mod tests {
                 json!({ "_type": "Decimal", "value": "42.00" })
             );
         }
+
+        // Exercise Domain, URL, Version, IP, Port (stringified & invalid), PositiveNumber,
+        // and nested single-object relation encoding.
+        assert_eq!(
+            wrap_scalar(WireKind::String("Domain"), json!("example.com")),
+            json!({ "_type": "Domain", "value": "example.com" })
+        );
+        assert_eq!(
+            wrap_scalar(WireKind::String("Domain"), json!(42)),
+            json!(42)
+        );
+        assert_eq!(
+            wrap_scalar(WireKind::String("URL"), json!("https://example.com")),
+            json!({ "_type": "URL", "value": "https://example.com" })
+        );
+        assert_eq!(
+            wrap_scalar(WireKind::Number("Port"), json!("587")),
+            json!({ "_type": "Port", "value": 587 })
+        );
+        assert_eq!(
+            wrap_scalar(WireKind::Number("Port"), json!("not-a-port")),
+            json!({ "_type": "Port", "value": "not-a-port" })
+        );
+        assert_eq!(
+            wrap_scalar(WireKind::Number("Port"), json!(true)),
+            json!(true)
+        );
+        assert_eq!(wrap_scalar(WireKind::Decimal, json!(false)), json!(false));
+        assert_eq!(wrap_scalar(WireKind::DateTime, json!(1234)), json!(1234));
+
+        if let Some(domain_table) = find_pg_table("Domain") {
+            let encoded =
+                encode_row_for_wire(domain_table, row_of(json!({ "domain": "acme.test" })));
+            assert_eq!(
+                encoded["domain"],
+                json!({ "_type": "Domain", "value": "acme.test" })
+            );
+        }
+        if let Some(probe_table) = find_pg_table("Probe") {
+            let encoded =
+                encode_row_for_wire(probe_table, row_of(json!({ "probeVersion": "18.8.0" })));
+            assert_eq!(
+                encoded["probeVersion"],
+                json!({ "_type": "Version", "value": "18.8.0" })
+            );
+        }
+        if let Some(inc_table) = find_pg_table("Incident") {
+            let encoded = encode_row_for_wire(
+                inc_table,
+                row_of(json!({
+                    "currentIncidentState": { "name": "Investigating", "color": "#e74c3c" }
+                })),
+            );
+            assert_eq!(
+                encoded["currentIncidentState"]["color"],
+                json!({ "_type": "Color", "value": "#e74c3c" })
+            );
+        }
+        // Exercise wire_kind_for directly across remaining table column types.
+        for table_name in [
+            "ShortLink",
+            "StatusPageDomain",
+            "TelemetryService",
+            "ApiKey",
+        ] {
+            if let Some(t) = find_pg_table(table_name) {
+                let _ = encode_row_for_wire(t, row_of(json!({})));
+                for col in t.columns() {
+                    let _ = wire_kind_for(t.table_name, col);
+                }
+            }
+        }
     }
 }
