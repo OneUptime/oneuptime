@@ -151,3 +151,37 @@ fn login_refuses_stdin_with_no_key() -> Result<(), Box<dyn std::error::Error>> {
     assert!(!home.0.join(".oneuptime").join("config.json").exists());
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn oneuptime_cli_binary_measures_terminal_columns_on_a_pty(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let bin = env!("CARGO_BIN_EXE_oneuptime-cli");
+    let script = concat!(
+        "import os, pty, select, subprocess, sys\n",
+        "m, s = pty.openpty()\n",
+        "p = subprocess.Popen([sys.argv[1], 'info'], stdin=s, stdout=s, stderr=s)\n",
+        "os.close(s)\n",
+        "buf = bytearray()\n",
+        "while True:\n",
+        "    r, _, _ = select.select([m], [], [], 2.0)\n",
+        "    if not r:\n",
+        "        break\n",
+        "    try:\n",
+        "        chunk = os.read(m, 4096)\n",
+        "    except OSError:\n",
+        "        break\n",
+        "    if not chunk:\n",
+        "        break\n",
+        "    buf.extend(chunk)\n",
+        "os.close(m)\n",
+        "rc = p.wait(timeout=5)\n",
+        "sys.stdout.buffer.write(buf)\n",
+        "sys.exit(rc)\n",
+    );
+    let out = Command::new("python3").args(["-c", script, bin]).output()?;
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("oneuptime-cli"), "{text}");
+    Ok(())
+}

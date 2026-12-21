@@ -2425,3 +2425,364 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
 
     Ok(())
 }
+
+#[test]
+fn feeds_rss_ical_maintenance_states_markdown_and_llms_edge_cases() -> TestResult {
+    // 1. affected_resource_labels: empty, Grid row-only, Grid col-only, Grid no group, monitor group
+    assert!(affected_resource_labels(&[], &[], &HashMap::new()).is_empty());
+    let resources = vec![
+        StatusPageResourceMeta {
+            monitor_id: Some("mon-1".to_string()),
+            monitor_group_id: None,
+            display_name: "API".to_string(),
+            group_name: Some("Core".to_string()),
+            group_view_mode: Some("Grid".to_string()),
+            row_axis_value: Some("US-East".to_string()),
+            column_axis_value: None,
+        },
+        StatusPageResourceMeta {
+            monitor_id: Some("mon-2".to_string()),
+            monitor_group_id: None,
+            display_name: "Web".to_string(),
+            group_name: None,
+            group_view_mode: Some("Grid".to_string()),
+            row_axis_value: None,
+            column_axis_value: Some("EU".to_string()),
+        },
+        StatusPageResourceMeta {
+            monitor_id: None,
+            monitor_group_id: Some("grp-1".to_string()),
+            display_name: "Storage Group".to_string(),
+            group_name: None,
+            group_view_mode: None,
+            row_axis_value: None,
+            column_axis_value: None,
+        },
+    ];
+    let mut group_map = HashMap::new();
+    group_map.insert("grp-1".to_string(), vec!["mon-3".to_string()]);
+    let labels = affected_resource_labels(
+        &["mon-1".into(), "mon-2".into(), "mon-3".into()],
+        &resources,
+        &group_map,
+    );
+    assert_eq!(labels, vec!["Core — US-East", "EU", "Storage Group"]);
+
+    // 2. ScheduledMaintenanceStateMeta custom intermediate states (order-based anchor resolution)
+    let states = vec![
+        ScheduledMaintenanceStateMeta {
+            id: "s-sched".into(),
+            name: "Scheduled".into(),
+            order: 1,
+            is_scheduled_state: true,
+            is_ongoing_state: false,
+            is_ended_state: false,
+            is_resolved_state: false,
+        },
+        ScheduledMaintenanceStateMeta {
+            id: "s-custom-wait".into(),
+            name: "Approved".into(),
+            order: 2,
+            is_scheduled_state: false,
+            is_ongoing_state: false,
+            is_ended_state: false,
+            is_resolved_state: false,
+        },
+        ScheduledMaintenanceStateMeta {
+            id: "s-ongoing".into(),
+            name: "Ongoing".into(),
+            order: 3,
+            is_scheduled_state: false,
+            is_ongoing_state: true,
+            is_ended_state: false,
+            is_resolved_state: false,
+        },
+        ScheduledMaintenanceStateMeta {
+            id: "s-custom-prog".into(),
+            name: "Verifying".into(),
+            order: 4,
+            is_scheduled_state: false,
+            is_ongoing_state: false,
+            is_ended_state: false,
+            is_resolved_state: false,
+        },
+        ScheduledMaintenanceStateMeta {
+            id: "s-ended".into(),
+            name: "Ended".into(),
+            order: 5,
+            is_scheduled_state: false,
+            is_ongoing_state: false,
+            is_ended_state: true,
+            is_resolved_state: false,
+        },
+        ScheduledMaintenanceStateMeta {
+            id: "s-custom-over".into(),
+            name: "Post-check".into(),
+            order: 6,
+            is_scheduled_state: false,
+            is_ongoing_state: false,
+            is_ended_state: false,
+            is_resolved_state: false,
+        },
+        ScheduledMaintenanceStateMeta {
+            id: "s-pre".into(),
+            name: "Draft".into(),
+            order: 0,
+            is_scheduled_state: false,
+            is_ongoing_state: false,
+            is_ended_state: false,
+            is_resolved_state: false,
+        },
+    ];
+    assert!(!is_maintenance_called_off(&states, "   ", &[]));
+    assert!(!is_maintenance_called_off(&states, "unknown", &[]));
+    assert!(!is_maintenance_called_off(&states, "s-pre", &[]));
+    assert!(!is_maintenance_called_off(&states, "s-custom-wait", &[]));
+    assert!(!is_maintenance_called_off(&states, "s-custom-prog", &[]));
+    assert!(is_maintenance_called_off(
+        &states,
+        "s-custom-over",
+        &["  ".into()]
+    ));
+    assert!(!is_maintenance_called_off(
+        &states,
+        "s-custom-over",
+        &["s-custom-prog".into()]
+    ));
+
+    // 3. maintenance_description_to_plain_text: empty, HTML comments/script/style/attrs, tables, hr, lists, code blocks
+    assert_eq!(maintenance_description_to_plain_text(""), "");
+    let rich_md = "<!-- comment -->\n\n<script type=\"text/javascript\">alert(1)</script><style>body{}</style><div data-a='>'>Visible</div>\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n---\n\n- item one\n- item two\n\nLine 1  \nLine 2\n\n```sh\nhidden\n```\n\n<script>unclosed\n<!-- unclosed";
+    let plain = maintenance_description_to_plain_text(rich_md);
+    assert!(plain.contains("Visible"));
+    assert!(plain.contains("1 2"));
+    assert!(plain.contains("item one"));
+    assert!(!plain.contains("hidden"));
+    assert!(!plain.contains("alert"));
+
+    // 4. render_status_page_maintenance_ics edge cases: empty title, empty product_name, >5 affects,
+    // empty event title, empty base_url, truncated note, called-off, labels with digits & control chars
+    let now = utc(2026, 6, 1, 12, 0, 0)?;
+    let many_affects: Vec<String> = (1..=23).map(|i| format!("Service {i}")).collect();
+    let cal_data = StatusPageMaintenanceFeedData {
+        status_page_id: "sp-1".into(),
+        page_title: "   ".into(),
+        is_open_to_everyone: true,
+        has_read_access: Some(true),
+        shows_maintenance: true,
+        events: vec![
+            MaintenanceCalendarEvent {
+                id: "ev-b".into(),
+                title: "   ".into(),
+                description: Some("Line 1\n\n\n\nLine 2".into()),
+                starts_at: now,
+                ends_at: Some(now - Duration::minutes(10)),
+                state_name: Some("Cancelled".into()),
+                affects: many_affects,
+                labels: vec!["node-10".into(), "node-2".into(), "00\x07tag".into()],
+                is_called_off: true,
+                created_at: Some(now - Duration::hours(2)),
+                updated_at: None,
+                version: Some(3),
+            },
+            MaintenanceCalendarEvent {
+                id: "ev-a".into(),
+                title: "Second event".into(),
+                description: None,
+                starts_at: now,
+                ends_at: Some(now + Duration::hours(2)),
+                state_name: None,
+                affects: Vec::new(),
+                labels: Vec::new(),
+                is_called_off: false,
+                created_at: None,
+                updated_at: None,
+                version: None,
+            },
+        ],
+        empty_reason: None,
+        is_truncated: true,
+        last_modified: Some(now),
+    };
+    let ics = render_status_page_maintenance_ics(&cal_data, "", "   ", now);
+    let unfolded = unfold_ical(&ics);
+    assert!(unfolded.contains("X-WR-CALNAME:Scheduled Maintenance"));
+    assert!(unfolded.contains("PRODID:-//OneUptime//Scheduled Maintenance//EN"));
+    assert!(unfolded.contains("and 3 more"));
+    assert!(unfolded.contains("STATUS:CANCELLED"));
+    assert!(unfolded.contains(&escape_ical_text(MAINTENANCE_CALENDAR_TRUNCATED_NOTE)));
+    assert!(!unfolded.contains("\r\nURL:"));
+
+    // 5. render_status_page_rss_xml edge cases: episode grouping, standalone incidents, empty fields, custom product_name
+    let rss_data = StatusPageRssFeedData {
+        status_page_id: "sp-1".into(),
+        title: "Acme".into(),
+        description: "Status".into(),
+        is_search_engine_indexing_enabled: true,
+        is_open_to_everyone: true,
+        has_read_access: Some(true),
+        incident_display_mode: IncidentDisplayMode::GroupedByEpisode,
+        incidents: vec![
+            StatusPageRssIncident {
+                id: "inc-1".into(),
+                title: "Child incident".into(),
+                description: "Child desc".into(),
+                declared_at: Some(now),
+                created_at: None,
+            },
+            StatusPageRssIncident {
+                id: "inc-2".into(),
+                title: "Standalone".into(),
+                description: String::new(),
+                declared_at: None,
+                created_at: Some(now - Duration::minutes(5)),
+            },
+        ],
+        episodes: vec![StatusPageRssEpisode {
+            id: "ep-1".into(),
+            title: "Outage Episode".into(),
+            description: "Big outage".into(),
+            declared_at: Some(now),
+            created_at: None,
+            member_incident_ids: vec!["inc-1".into()],
+            related_incident_titles: vec!["Child incident".into()],
+        }],
+        announcements: vec![StatusPageRssAnnouncement {
+            id: "ann-1".into(),
+            title: "Notice".into(),
+            description: String::new(),
+            show_announcement_at: Some(now - Duration::hours(1)),
+            created_at: None,
+        }],
+        scheduled_maintenances: vec![StatusPageRssMaintenance {
+            id: "m-1".into(),
+            title: "Upgrade".into(),
+            description: "DB upgrade".into(),
+            starts_at: Some(now + Duration::hours(1)),
+            ends_at: Some(now + Duration::hours(2)),
+            created_at: Some(now),
+        }],
+        last_build_date: Some(now),
+    };
+    let xml = render_status_page_rss_xml(
+        &rss_data,
+        "https://status.acme.test",
+        "https://status.acme.test/rss",
+        now,
+    );
+    assert!(xml.contains("Outage Episode"));
+    assert!(xml.contains("Child incident"));
+    assert!(xml.contains("Standalone"));
+    assert!(describe_maintenance_window(None, None).is_empty());
+    assert!(!describe_maintenance_window(Some(now), None).is_empty());
+
+    // 6. llms.txt default product_name fallback when blank
+    assert!(render_status_page_llms_txt("Acme", "  ", "/rss", "/api").contains("OneUptime"));
+    assert!(render_public_dashboard_llms_txt("Dash", "  ", "/api").contains("OneUptime"));
+
+    // 6b. Private RSS without read access, older build date tie, blank titles, unclosed <script>,
+    // soft breaks, blank maintenance state & empty reason.
+    let mut private_rss = rss_data.clone();
+    private_rss.is_open_to_everyone = false;
+    private_rss.has_read_access = Some(false);
+    let priv_xml = render_status_page_rss_xml(
+        &private_rss,
+        "https://status.acme.test",
+        "https://status.acme.test/rss",
+        private_rss.deterministic_build_date(),
+    );
+    assert!(priv_xml.contains("<rss"));
+    let mut blank_rss = StatusPageRssFeedData {
+        status_page_id: "sp-2".into(),
+        title: "   ".into(),
+        description: "   ".into(),
+        incidents: vec![
+            StatusPageRssIncident {
+                id: "inc-new".into(),
+                title: "   ".into(),
+                description: String::new(),
+                declared_at: Some(now),
+                created_at: None,
+            },
+            StatusPageRssIncident {
+                id: "inc-old".into(),
+                title: "Older".into(),
+                description: String::new(),
+                declared_at: Some(now - Duration::hours(5)),
+                created_at: None,
+            },
+        ],
+        episodes: vec![StatusPageRssEpisode {
+            id: "ep-blank".into(),
+            title: "   ".into(),
+            description: String::new(),
+            declared_at: Some(now - Duration::hours(2)),
+            created_at: None,
+            member_incident_ids: Vec::new(),
+            related_incident_titles: Vec::new(),
+        }],
+        scheduled_maintenances: vec![StatusPageRssMaintenance {
+            id: "m-nostart".into(),
+            title: "   ".into(),
+            description: String::new(),
+            starts_at: None,
+            ends_at: None,
+            created_at: Some(now - Duration::hours(3)),
+        }],
+        ..StatusPageRssFeedData::default()
+    };
+    let build_dt = blank_rss.deterministic_build_date();
+    let blank_xml = render_status_page_rss_xml(
+        &blank_rss,
+        "https://status.acme.test",
+        "https://status.acme.test/rss",
+        build_dt,
+    );
+    assert!(blank_xml.contains("Status Page"));
+    blank_rss.incident_display_mode = IncidentDisplayMode::GroupedByEpisode;
+    let _ = render_status_page_rss_xml(
+        &blank_rss,
+        "https://status.acme.test",
+        "https://status.acme.test/rss",
+        build_dt,
+    );
+    let plain2 = maintenance_description_to_plain_text(
+        "Line A\nLine B  \nLine C <b>bold</b> <script>unclosed script tag",
+    );
+    assert!(plain2.contains("Line A"));
+    assert!(plain2.contains("bold"));
+    let empty_reason_cal = StatusPageMaintenanceFeedData {
+        status_page_id: "sp-1".into(),
+        page_title: "Acme".into(),
+        is_open_to_everyone: true,
+        has_read_access: Some(true),
+        shows_maintenance: true,
+        events: vec![MaintenanceCalendarEvent {
+            id: "ev-state".into(),
+            title: "Check".into(),
+            description: Some("ok".into()),
+            starts_at: now,
+            ends_at: Some(now + Duration::hours(1)),
+            state_name: Some("   ".into()),
+            affects: Vec::new(),
+            labels: Vec::new(),
+            is_called_off: false,
+            created_at: None,
+            updated_at: None,
+            version: None,
+        }],
+        empty_reason: Some("   ".into()),
+        is_truncated: false,
+        last_modified: None,
+    };
+    let _ = render_status_page_maintenance_ics(&empty_reason_cal, "https://acme.test", "Acme", now);
+
+    // 7. public_pages Tailwind helper edge cases
+    let dir = tempdir()?;
+    let classes = read_stylesheet_classes(".foo\\:bar { color: red; } .text-\\[14px\\] {}\n");
+    assert!(classes.contains("foo:bar"));
+    assert!(classes.contains("text-[14px]"));
+    assert!(read_frontend_tailwind_classes(dir.path()).is_none());
+
+    Ok(())
+}

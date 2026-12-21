@@ -169,6 +169,11 @@ fn no_answer(datastore: Datastore) -> DatastoreFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::Router;
+    use ou_app::boot::{self, BootPolicy};
+    use tokio::net::TcpListener;
 
     fn waits(role: AppRole, pairs: &[(&str, &str)]) -> Result<bool, Box<dyn std::error::Error>> {
         let env = EnvSource::from_pairs(pairs.iter().copied());
@@ -209,6 +214,124 @@ mod tests {
                 "{role:?}"
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clickhouse_step_succeeds_fails_fatal_and_ask_postgres_times_out(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        ou_testkit::trace_everything();
+        // 1. ClickHouse answers 200 OK -> boot opens cleanly.
+        let ok_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let ok_port = ok_listener.local_addr()?.port();
+        let ok_server = tokio::spawn(async move {
+            let _ = axum::serve(
+                ok_listener,
+                Router::new().route("/", post(|| async { (StatusCode::OK, "1\n") })),
+            )
+            .await;
+        });
+        let ok_env = EnvSource::from_pairs([
+            ("CLICKHOUSE_HOST", "127.0.0.1".to_string()),
+            ("CLICKHOUSE_PORT", ok_port.to_string()),
+            ("DATASTORE_BOOT_WAIT_TIMEOUT_MS", "2000".to_string()),
+        ]);
+        let (fatal_tx, fatal_rx) = watch::channel(None);
+        let ok_step = clickhouse_step(&ok_env, DatastoreWait::from_env(&ok_env), Some(fatal_tx));
+        let boot = boot::start(
+            vec![ok_step],
+            BootPolicy {
+                first_retry: Duration::from_millis(10),
+                longest_retry: Duration::from_millis(20),
+            },
+            "OneUptime".to_string(),
+        );
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while boot.waiting_for().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        assert!(fatal_rx.borrow().is_none());
+        ok_server.abort();
+
+        // 2. ClickHouse connection refused -> hits DatastoreFailure::of_clickhouse + fatal channel in 50ms.
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let closed_port = closed_listener.local_addr()?.port();
+        drop(closed_listener);
+        let err_env = EnvSource::from_pairs([
+            ("CLICKHOUSE_HOST", "127.0.0.1".to_string()),
+            ("CLICKHOUSE_PORT", closed_port.to_string()),
+            ("DATASTORE_BOOT_WAIT_TIMEOUT_MS", "50".to_string()),
+        ]);
+        let (err_fatal_tx, mut err_fatal_rx) = watch::channel(None);
+        let err_step = clickhouse_step(
+            &err_env,
+            DatastoreWait::from_env(&err_env),
+            Some(err_fatal_tx),
+        );
+        let _err_boot = boot::start(
+            vec![err_step],
+            BootPolicy {
+                first_retry: Duration::from_millis(10),
+                longest_retry: Duration::from_millis(20),
+            },
+            "OneUptime".to_string(),
+        );
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            err_fatal_rx.wait_for(Option::is_some),
+        )
+        .await??;
+        assert!(err_fatal_rx.borrow().is_some());
+
+        // 3. Invalid ClickHouse URL hits client creation failure branch on attempt 1 immediately.
+        let bad_env = EnvSource::from_pairs([
+            ("CLICKHOUSE_HOST", "invalid host with spaces".to_string()),
+            ("DATASTORE_BOOT_WAIT_TIMEOUT_MS", "50".to_string()),
+        ]);
+        let (bad_fatal_tx, _bad_fatal_rx) = watch::channel(None);
+        let bad_step = clickhouse_step(
+            &bad_env,
+            DatastoreWait::from_env(&bad_env),
+            Some(bad_fatal_tx),
+        );
+        let bad_boot = boot::start(
+            vec![bad_step],
+            BootPolicy {
+                first_retry: Duration::from_millis(10),
+                longest_retry: Duration::from_millis(20),
+            },
+            "OneUptime".to_string(),
+        );
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if bad_boot.waiting_for().is_some_and(|msg| msg.contains(": ")) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+
+        // 4. ask_postgres against a silent TCP peer times out and returns no_answer.
+        let silent = TcpListener::bind("127.0.0.1:0").await?;
+        let silent_port = silent.local_addr()?.port();
+        let silent_task = tokio::spawn(async move {
+            let _held = silent.accept().await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let pg_opts = PgConnectOptions::new()
+            .host("127.0.0.1")
+            .port(silent_port)
+            .username("postgres");
+        let pg_err = ask_postgres(pg_opts, Duration::from_millis(30))
+            .await
+            .err()
+            .ok_or("expected postgres timeout")?;
+        assert_eq!(pg_err, no_answer(Datastore::Postgres));
+        silent_task.abort();
+
         Ok(())
     }
 }

@@ -796,6 +796,41 @@ mod tests {
         );
     }
 
+    #[test]
+    fn exit_code_resolved_path_and_unix_signal_names() {
+        assert_eq!(exit_code_of(0), CliExitCode::Success);
+        assert_eq!(exit_code_of(2), CliExitCode::AuthError);
+        assert_eq!(exit_code_of(3), CliExitCode::NotFound);
+        assert_eq!(exit_code_of(99), CliExitCode::GeneralError);
+
+        assert_eq!(resolved("/a/./b/../c"), PathBuf::from("/a/c"));
+        let _ = PathRunner::new(None);
+
+        #[cfg(unix)]
+        {
+            for (sig, expected) in [
+                (1, "SIGHUP"),
+                (2, "SIGINT"),
+                (3, "SIGQUIT"),
+                (4, "SIGILL"),
+                (5, "SIGTRAP"),
+                (6, "SIGABRT"),
+                (8, "SIGFPE"),
+                (9, "SIGKILL"),
+                (11, "SIGSEGV"),
+                (13, "SIGPIPE"),
+                (14, "SIGALRM"),
+                (15, "SIGTERM"),
+                (30, "signal 30"),
+            ] {
+                let status = std::process::ExitStatus::from_raw(sig);
+                assert_eq!(signal_name_of(&status), expected, "sig={sig}");
+            }
+            let normal = std::process::ExitStatus::from_raw(0);
+            assert_eq!(signal_name_of(&normal), "a signal");
+        }
+    }
+
     #[cfg(unix)]
     mod on_this_computer {
         use std::fs;
@@ -815,7 +850,9 @@ mod tests {
         use serde_json::{json, Value};
 
         use crate::commands::{run_cli, CliRuntime, LiveStderr};
+        use crate::doctor::{compose_doctor, PathRunner};
         use crate::error::CliExitCode;
+        use ou_ops::runner::Runner as _;
 
         type TestResult = Result<(), Box<dyn std::error::Error>>;
         /// What the CLI said on standard error, line by line.
@@ -1520,6 +1557,46 @@ mod tests {
                     "Checking OneUptime on Kubernetes: namespace ou, release ou, context prod.\n  \u{2022} No migrate Job: Kubernetes deletes it a day after it finishes (migrate.ttlSecondsAfterFinished).\n  \u{2713} The chart found nothing wrong with your values when it last rendered them.\n  \u{2713} PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up.\n  \u{2713} OneUptime 18.7.0.\n  \u{2713} From this computer, http://{host} reaches this OneUptime.\n\nEverything looks right."
                 )
             );
+            Ok(())
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn compose_doctor_streaming_signal_and_path_runner_default(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let dir = tempfile::tempdir()?;
+            let bin = tempfile::tempdir()?;
+            std::fs::create_dir_all(dir.path().join("Scripts/Install"))?;
+            std::fs::write(dir.path().join("Scripts/Install/Doctor.js"), "// stub\n")?;
+
+            // Fake `node` that prints nothing and exits 0 (streaming path)
+            let ok_node = bin.path().join("node");
+            std::fs::write(&ok_node, "#!/bin/sh\nexit 0\n")?;
+            let mut perms = std::fs::metadata(&ok_node)?.permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&ok_node, perms)?;
+
+            let (mut rt, _) = runtime_with(bin.path(), dir.path())?;
+            rt.live_stdout = crate::commands::LiveStdout::streaming();
+            let (out, code) = compose_doctor(dir.path().to_str(), &[], &rt);
+            assert_eq!(code, CliExitCode::Success);
+            assert!(out.is_empty());
+
+            // Fake `node` killed by signal -> reports "it stopped on SIGKILL"
+            std::fs::write(&ok_node, "#!/bin/sh\nkill -9 $$\n")?;
+            let (rt2, _) = runtime_with(bin.path(), dir.path())?;
+            let (sig_out, sig_code) = compose_doctor(dir.path().to_str(), &[], &rt2);
+            assert_eq!(sig_code, CliExitCode::AuthError);
+            assert!(sig_out.contains("it stopped on SIGKILL"), "got: {sig_out}");
+
+            // PathRunner with None runs using the process's own PATH
+            let pr = PathRunner::new(None);
+            let res = pr.run(&ou_ops::runner::Command::new(
+                "true",
+                std::iter::empty::<&str>(),
+            ));
+            assert_eq!(res.status, Some(0));
+            rt2.live_stderr.print("");
             Ok(())
         }
     }

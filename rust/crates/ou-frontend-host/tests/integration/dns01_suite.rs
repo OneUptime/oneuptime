@@ -10,12 +10,14 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Router;
+use ou_config::EnvSource;
 use ou_frontend_host::acme::{AcmeOrderOptions, InMemoryAcmeStorage};
 use ou_frontend_host::acme_testing::{
     executor_proving_with, ChallengeCheck, MockAcmeServer, TxtRecords,
 };
 use ou_frontend_host::dns01::{
-    AcmeDnsProvider, AcmeDnsRecord, CloudflareDns, Route53Dns, Route53Keys, ServerAwsCredentials,
+    read_provider, AcmeDnsProvider, AcmeDnsRecord, CloudflareDns, Route53Dns, Route53Keys,
+    ServerAwsCredentials,
 };
 use ou_frontend_host::tls::compile_certified_key;
 use parking_lot::Mutex;
@@ -601,5 +603,105 @@ async fn route_53s_record_proves_hosts_name_up_to_its_certificate() -> TestResul
         .collect();
     assert_eq!(changes, ["UPSERT", "DELETE"]);
     assert!(records.lock().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn dns01_debug_redaction_url_errors_non_json_and_provider_env_edge_cases() -> TestResult {
+    // 1. Debug redacts secrets on CloudflareDns and Route53Keys.
+    let cf = CloudflareDns::new("cf-secret-token")?;
+    let cf_dbg = format!("{cf:?}");
+    assert!(cf_dbg.contains("CloudflareDns"));
+    assert!(!cf_dbg.contains("cf-secret-token"));
+    let r53_keys = keys();
+    let r53_dbg = format!("{r53_keys:?}");
+    assert!(r53_dbg.contains("Route53Keys"));
+    assert!(!r53_dbg.contains(&r53_keys.secret_access_key));
+
+    // 2. read_provider with explicit Route53 keys pair.
+    let env = EnvSource::from_pairs([
+        ("ACME_DNS_PROVIDER", "route53"),
+        ("ACME_DNS_ROUTE53_ACCESS_KEY_ID", "AKIAEXAMPLE"),
+        ("ACME_DNS_ROUTE53_SECRET_ACCESS_KEY", "secret-key"),
+    ]);
+    let provider = read_provider(&env)?.ok_or("route53 provider")?;
+    assert_eq!(provider.title(), "Amazon Route 53");
+
+    // 3. Cloudflare invalid API URL, non-object JSON, string error code, and missing code.
+    let bad_url_cf = CloudflareDns::new("tok")?.with_api("://not-a-valid-url");
+    assert!(bad_url_cf.add_txt_record(&record()).await.is_err());
+
+    let non_obj_api = FakeApi::start(|_| (500, "[1,2,3]".to_string())).await?;
+    let err = non_obj_api
+        .cloudflare()?
+        .add_txt_record(&record())
+        .await
+        .err()
+        .ok_or("expected 500 error")?;
+    assert!(err.contains("500"), "{err}");
+
+    let str_code_api = FakeApi::start(|_| {
+        answer(
+            400,
+            &json!({
+                "success": false,
+                "errors": [
+                    { "code": "E_CUSTOM", "message": "String code failure." },
+                    { "message": "No code failure." }
+                ]
+            }),
+        )
+    })
+    .await?;
+    let err = str_code_api
+        .cloudflare()?
+        .add_txt_record(&record())
+        .await
+        .err()
+        .ok_or("expected 400 error")?;
+    assert!(err.contains("String code failure (E_CUSTOM)"), "{err}");
+    assert!(err.contains("No code failure"), "{err}");
+
+    // 4. Route53 invalid API URL, 403 without AccessDenied code, empty error body, unclosed XML tag,
+    // and empty change ID (skips wait_until_in_sync).
+    let bad_url_r53 = route53(Some(keys()), Some("Z123456"), Err("no role"))?.with_api(
+        "://bad-url",
+        Duration::from_millis(5),
+        Duration::from_secs(1),
+    );
+    assert!(bad_url_r53.add_txt_record(&record()).await.is_err());
+
+    let r53_403 = FakeApi::start(|_| {
+        (
+            403,
+            "<Error><Code>OtherForbidden</Code></Error>".to_string(),
+        )
+    })
+    .await?;
+    let err = r53_403
+        .route53(Some("Z123456"))?
+        .add_txt_record(&record())
+        .await
+        .err()
+        .ok_or("expected 403 error")?;
+    assert!(err.contains("it answered 403"), "{err}");
+    assert!(err.contains("(OtherForbidden)"), "{err}");
+
+    let r53_500 = FakeApi::start(|_| (500, "<Error><Unclosed>broken".to_string())).await?;
+    let err = r53_500
+        .route53(Some("Z123456"))?
+        .add_txt_record(&record())
+        .await
+        .err()
+        .ok_or("expected 500 error")?;
+    assert!(err.contains("it answered 500"), "{err}");
+
+    let r53_no_change_id =
+        FakeApi::start(|_| (200, "<ChangeResourceRecordSetsResponse/>".to_string())).await?;
+    r53_no_change_id
+        .route53(Some("Z123456"))?
+        .add_txt_record(&record())
+        .await?;
+
     Ok(())
 }

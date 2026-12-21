@@ -22,7 +22,9 @@ use ou_frontend_host::docs::ai_index::{
     DocsAiLanguageIndex, DocsIndexBuilder, DocsIndexPageInput, DocsIndexSectionInput,
     DocsIndexedSection, IN_PAGE_HEADINGS, IN_PAGE_SUMMARY, IN_PAGE_TITLE,
 };
-use ou_frontend_host::docs::ai_markdown::split_docs_body;
+use ou_frontend_host::docs::ai_markdown::{
+    split_docs_body, strip_inline_markdown, summarize_docs_page,
+};
 use ou_frontend_host::docs::ai_reader::{
     build_docs_ai_index, compounds_of, cut_question_words, extract_docs_code_identifiers,
     normalize_docs_page, rank, read_question, split_docs_words, split_question_words,
@@ -39,6 +41,7 @@ use ou_frontend_host::docs::{
     slugify_markdown_heading, DocsContentStore, DocsLocaleStrings, DocsNavGroup, DocsNavLink,
     DocsPlaceholderContext, SUPPORTED_DOCS_LANGUAGES,
 };
+use ou_frontend_host::repo_docs::read_docs_nav_ts;
 use ou_frontend_host::testing::docs::{repo_docs_ai_source, repo_docs_nav, repo_docs_root};
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -2593,3 +2596,176 @@ const PAGE_KEEPS_THEM: &[(&str, &str, &[&str])] = &[
         &["راه", "های", "تماس", "با", "من"],
     ),
 ];
+
+#[tokio::test]
+async fn ai_markdown_reader_vocabulary_index_and_repo_docs_edge_cases() -> TestResult {
+    // 1. ai_markdown::strip_inline_markdown edge cases (triggers find_tag_ends DP pass,
+    // unclosed comments, multiple comments, trailing `<` after last `>`, unclosed backtick,
+    // reference links, multiline `**`, emphasis at index 0, empty `**`).
+    assert_eq!(
+        strip_inline_markdown(
+            "before <div a=\"unclosed <span b='x' c=y>mid</span> <!-- c1 --> <!-- c2 --> <!-- never <!-- again <tail"
+        ),
+        "before div a=\"unclosed mid !-- never !-- again tail"
+    );
+    assert_eq!(
+        strip_inline_markdown("`orphan backtick"),
+        "`orphan backtick"
+    );
+    assert_eq!(
+        strip_inline_markdown("see [Docs Ref][r1] now"),
+        "see Docs Ref now"
+    );
+    assert_eq!(
+        strip_inline_markdown("**multiline\nstill bold"),
+        "**multiline still bold"
+    );
+    assert_eq!(
+        strip_inline_markdown("*leading* and **empty** ** end"),
+        "leading and empty ** end"
+    );
+
+    // 2. summarize_docs_page with `@tab` non-prose, quotes, images, and long description.
+    let summary = summarize_docs_page(
+        "# Title\n\n@tab CLI\n> quote\n\nFirst prose sentence with *emphasis*.\n\n## Section One\nBody\n",
+    );
+    assert_eq!(summary.description, "First prose sentence with emphasis.");
+    assert_eq!(summary.headings.len(), 1);
+
+    // 3. DocsAiSource + build_docs_ai_index edge cases (non-/docs/ URL, invalid path, missing
+    // content, Glossary with fenced code + mismatched shape + no-link term + unclosed marks).
+    let nav = vec![DocsNavGroup {
+        section: "Core".to_string(),
+        title: "Core".to_string(),
+        links: vec![
+            DocsNavLink {
+                title: "External".to_string(),
+                url: "https://example.com".to_string(),
+                is_guide: false,
+            },
+            DocsNavLink {
+                title: "Traversal".to_string(),
+                url: "/docs/../etc/passwd".to_string(),
+                is_guide: false,
+            },
+            DocsNavLink {
+                title: "Missing".to_string(),
+                url: "/docs/core/missing".to_string(),
+                is_guide: false,
+            },
+            DocsNavLink {
+                title: "Glossary".to_string(),
+                url: format!("/docs/{GLOSSARY_PAGE}"),
+                is_guide: false,
+            },
+            DocsNavLink {
+                title: "GermanNote".to_string(),
+                url: "/docs/core/bereitschaft".to_string(),
+                is_guide: false,
+            },
+        ],
+    }];
+    // First test glossary without English copy -> hits glossary_other_name_sections None branch.
+    let mut mem_no_en = HashMap::new();
+    mem_no_en.insert(
+        ("de".to_string(), GLOSSARY_PAGE.to_string()),
+        "# Glossar\n\n## Kern\n\n### Begriff\nDefinition.\n".to_string(),
+    );
+    let src_no_en = DocsAiSource::new(
+        &nav,
+        DocsContentStore {
+            content_root: None,
+            static_root: None,
+            memory_pages: mem_no_en,
+        },
+        HashMap::new(),
+    );
+    let _idx_no_en = build_docs_ai_index(&src_no_en, "de");
+
+    // Next test glossary with fenced code, single-paragraph no-link term, unclosed `**`,
+    // and mismatched localized shape falling back to English.
+    let mut mem = HashMap::new();
+    mem.insert(
+        ("en".to_string(), GLOSSARY_PAGE.to_string()),
+        "# Glossary\n\n## Core\n\n### Monitor\nChecks uptime.\n\n```sh\necho hi\n```\n\nAlso **Ping** `probe` **unclosed [Monitor](/docs/monitor/overview)\n\n### Solo\nSingle paragraph without links.\n"
+            .to_string(),
+    );
+    mem.insert(
+        ("de".to_string(), GLOSSARY_PAGE.to_string()),
+        "# Glossar\n\n## Andere Struktur\n\n### NurEins\nText.\n".to_string(),
+    );
+    mem.insert(
+        ("de".to_string(), "core/bereitschaft".to_string()),
+        "# Bereitschaftdienst\n\nDer Bereitschaftdienst organisiert Rufdienst.\n".to_string(),
+    );
+    let source = DocsAiSource::new(
+        &nav,
+        DocsContentStore {
+            content_root: None,
+            static_root: None,
+            memory_pages: mem,
+        },
+        HashMap::new(),
+    );
+    let de_index = build_docs_ai_index(&source, "de");
+    assert!(de_index.entry_count() > 0);
+    assert!(!de_index.page_holds("nonexistent_term_xyz", 0, IN_PAGE_TITLE));
+    // German synonym `"pager" -> "bereitschaft*"` hits `starting_with` branch because
+    // `"bereitschaft"` itself is absent while `"bereitschaftsdienst"` is present.
+    let q_terms = read_question(&de_index, "pager");
+    assert!(
+        q_terms.iter().any(|t| t.starts_with("bereitschaft")),
+        "{q_terms:?}"
+    );
+
+    // 4. DocsAiReader Debug, pages(), with_placeholders(), read_page(missing), and failing builder.
+    let reader = DocsAiReader::new(source).with_placeholders(DocsPlaceholderContext::default());
+    assert_eq!(reader.pages().len(), 3);
+    assert!(format!("{reader:?}").contains("DocsAiReader"));
+    assert!(reader
+        .read_page("core/does-not-exist", "en")
+        .await?
+        .is_none());
+
+    let failing_reader = DocsAiReader::with_builder(Arc::new(|_| {
+        Err("simulated index build failure".to_string())
+    }));
+    assert!(failing_reader.pages().is_empty());
+    assert!(failing_reader.index("en").await.is_err());
+    failing_reader.settled().await;
+    failing_reader.clear_cache();
+
+    // 5. DocsVocabulary size, term_at, starting_with & near tie-breaking, transposition edit distance.
+    let vocab = DocsVocabulary::new([
+        ("alert1".to_string(), 2),
+        ("alertA".to_string(), 2),
+        ("alerta".to_string(), 2),
+        ("alert2".to_string(), 2),
+        ("form".to_string(), 3),
+    ]);
+    assert_eq!(vocab.size(), 5);
+    assert!(vocab.term_at(0).is_some());
+    assert!(vocab.term_at(99).is_none());
+    let starts = vocab.starting_with("alert", 4);
+    assert_eq!(starts.len(), 4);
+    let near = vocab.near("alert0", 1, 4);
+    assert!(!near.is_empty());
+    assert_eq!(within_edit_distance("from", "form", 1), Some(1));
+
+    // 6. repo_docs::read_docs_nav_ts error and flag branches.
+    let parsed_nav = read_docs_nav_ts(
+        "/* block\ncomment */\nconst DocsNav: NavGroup[] = [\n{\ntitle: \"G\",\nsection: \"S\",\nlinks: [\n{\ntitle: \"L\",\nurl: \"/docs/a/b\",\nisGuide: false,\n},\n],\n},\n];\n",
+    )?;
+    assert_eq!(parsed_nav.len(), 1);
+    assert!(!parsed_nav[0].links[0].is_guide);
+    assert!(read_docs_nav_ts("const DocsNav: NavGroup[] = [\n{\n").is_err());
+    assert!(
+        read_docs_nav_ts("const DocsNav: NavGroup[] = [\n{\nunknownKey: \"x\",\n},\n];\n").is_err()
+    );
+    assert!(
+        read_docs_nav_ts("const DocsNav: NavGroup[] = [\n{\ntitle: notjson,\n},\n];\n").is_err()
+    );
+    assert!(repo_docs_nav(std::path::Path::new("/nonexistent/oneuptime/docs/dir")).is_err());
+
+    Ok(())
+}

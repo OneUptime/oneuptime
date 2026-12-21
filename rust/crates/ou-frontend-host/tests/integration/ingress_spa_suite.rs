@@ -2,10 +2,15 @@
 //! ingress (packages/Nginx/default.conf.template, nginx.conf, packages/Nginx/Tests) and the
 //! App's frontend host (packages/App/FeatureSet/Frontend, packages/App/FeatureSet/Install).
 
-use axum::http::StatusCode;
-use ou_frontend_host::spa::{FrontendDomainResolver, NOT_A_MASTER_ADMIN_MESSAGE};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use ou_frontend_host::ingress::serve_static_file_with_headers;
+use ou_frontend_host::public_pages::read_stylesheet_classes;
+use ou_frontend_host::spa::{
+    FrontendDomainResolver, InMemoryFrontendResolver, NOT_A_MASTER_ADMIN_MESSAGE,
+};
 use ou_frontend_host::testing::{Dashboard, Page, Pages, Store};
 use serde_json::{json, Value};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1464,4 +1469,289 @@ fn diagnose_sh_is_stamped_only_on_its_release_line() {
             "{script} {version}"
         );
     }
+}
+
+#[tokio::test]
+async fn ingress_static_ranges_if_range_no_cache_and_spa_feed_dispatch_edge_cases() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let js_path = dir.path().join("app.js");
+    std::fs::write(&js_path, b"0123456789abcdef")?;
+    std::fs::write(dir.path().join("app.js.gz"), b"fake-gz")?;
+    std::fs::create_dir(dir.path().join("subdir"))?;
+
+    // Directory is not served as a file.
+    assert!(serve_static_file_with_headers(
+        dir.path(),
+        "/subdir",
+        &HeaderMap::new(),
+        "public, max-age=60",
+        None
+    )
+    .is_none());
+
+    // Initial GET to obtain ETag and Last-Modified.
+    let base = serve_static_file_with_headers(
+        dir.path(),
+        "/app.js",
+        &HeaderMap::new(),
+        "public, max-age=60",
+        None,
+    )
+    .ok_or("base static")?;
+    assert_eq!(base.status(), StatusCode::OK);
+    let etag = header_of(&base, "etag").ok_or("etag")?;
+    let last_mod = header_of(&base, "last-modified").ok_or("last-modified")?;
+
+    // Cache-Control: no-cache bypasses 304 Not Modified.
+    let mut no_cache = HeaderMap::new();
+    no_cache.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&etag)?);
+    no_cache.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    let fresh = serve_static_file_with_headers(
+        dir.path(),
+        "/app.js",
+        &no_cache,
+        "public, max-age=60",
+        None,
+    )
+    .ok_or("no-cache response")?;
+    assert_eq!(fresh.status(), StatusCode::OK);
+
+    // Valid single ranges (bounded, open-ended, suffix) on compressible file with sibling .gz.
+    for (range, expected_body) in [
+        ("bytes=0-3", "0123"),
+        ("bytes=12-", "cdef"),
+        ("bytes=-4", "cdef"),
+    ] {
+        let mut h = HeaderMap::new();
+        h.insert(header::RANGE, HeaderValue::from_str(range)?);
+        let resp =
+            serve_static_file_with_headers(dir.path(), "/app.js", &h, "public, max-age=60", None)
+                .ok_or(range)?;
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT, "{range}");
+        assert_eq!(
+            header_of(&resp, "vary").as_deref(),
+            Some("Accept-Encoding"),
+            "{range}"
+        );
+        assert_eq!(body_text(resp).await?, expected_body, "{range}");
+    }
+
+    // Unsatisfiable ranges -> 416 Range Not Satisfiable.
+    for bad in ["bytes=-0", "bytes=999-", "bytes=8-4", "bytes=999-1000"] {
+        let mut h = HeaderMap::new();
+        h.insert(header::RANGE, HeaderValue::from_str(bad)?);
+        let resp =
+            serve_static_file_with_headers(dir.path(), "/app.js", &h, "public, max-age=60", None)
+                .ok_or(bad)?;
+        assert_eq!(resp.status(), StatusCode::RANGE_NOT_SATISFIABLE, "{bad}");
+    }
+
+    // Ignored / malformed Range specs fall back to full 200 OK.
+    for ignored in [
+        "items=0-1",
+        "bytes=",
+        "bytes=0-1,2-3",
+        "bytes=nodash",
+        "bytes=-",
+        "bytes=-xyz",
+        "bytes=xyz-1",
+        "bytes=0-xyz",
+    ] {
+        let mut h = HeaderMap::new();
+        h.insert(header::RANGE, HeaderValue::from_str(ignored)?);
+        let resp =
+            serve_static_file_with_headers(dir.path(), "/app.js", &h, "public, max-age=60", None)
+                .ok_or(ignored)?;
+        assert_eq!(resp.status(), StatusCode::OK, "{ignored}");
+    }
+
+    // If-Range empty, weak ETag, matching HTTP-date, and mismatched HTTP-date.
+    for (if_range, expect_status) in [
+        ("", StatusCode::OK),
+        (&format!("W/{etag}"), StatusCode::OK),
+        (&etag, StatusCode::PARTIAL_CONTENT),
+        (&last_mod, StatusCode::PARTIAL_CONTENT),
+        ("Mon, 01 Jan 1990 00:00:00 GMT", StatusCode::OK),
+    ] {
+        let mut h = HeaderMap::new();
+        h.insert(header::RANGE, HeaderValue::from_static("bytes=0-3"));
+        h.insert(header::IF_RANGE, HeaderValue::from_str(if_range)?);
+        let resp =
+            serve_static_file_with_headers(dir.path(), "/app.js", &h, "public, max-age=60", None)
+                .ok_or(if_range)?;
+        assert_eq!(resp.status(), expect_status, "{if_range}");
+    }
+
+    // SpaHostState::handle_feed_request (POST -> None, HEAD strips body, X-Forwarded-Proto,
+    // empty Host authority, primary host skipped fallback path).
+    let host = spa_host(
+        primary_config(),
+        Arc::new(InMemoryFrontendResolver::default()),
+        None,
+    );
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let uri: Uri = "/llms.txt".parse()?;
+    assert!(host
+        .handle_feed_request(&Method::POST, &HeaderMap::new(), &uri, ip)
+        .await
+        .is_none());
+    let mut proto_headers = HeaderMap::new();
+    proto_headers.insert("x-forwarded-proto", HeaderValue::from_static("https, http"));
+    let head_resp = host
+        .handle_feed_request(&Method::HEAD, &proto_headers, &uri, ip)
+        .await
+        .ok_or("head feed response")?;
+    assert_eq!(head_resp.status(), StatusCode::NOT_FOUND);
+    assert!(body_text(head_resp).await?.is_empty());
+
+    let mut http_proto = HeaderMap::new();
+    http_proto.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+    let skip_resp = host
+        .handle_request_with_method(&Method::GET, &http_proto, &"/api/unknown".parse()?, ip)
+        .await;
+    assert_eq!(skip_resp.status(), StatusCode::NOT_FOUND);
+
+    // Empty Host header on /maintenance.ics exercises calendar_limit_key("") and empty authority fallback.
+    let empty_host_cal = host
+        .handle_feed_request(
+            &Method::GET,
+            &HeaderMap::new(),
+            &"/maintenance.ics".parse()?,
+            ip,
+        )
+        .await
+        .ok_or("empty host cal")?;
+    assert_eq!(empty_host_cal.status(), StatusCode::NOT_FOUND);
+
+    // Custom-domain RSS, maintenance.ics, status-page & dashboard llms.txt with empty meta.id.
+    let mut resolver = InMemoryFrontendResolver::default();
+    let custom_host_name = "blank-id.example.test";
+    let mut rss_blank_id = ou_frontend_host::feeds::StatusPageRssFeedData {
+        status_page_id: String::new(),
+        title: "Blank ID Page".into(),
+        description: "Desc".into(),
+        is_open_to_everyone: true,
+        ..ou_frontend_host::feeds::StatusPageRssFeedData::default()
+    };
+    rss_blank_id.last_build_date = Some(chrono::Utc::now());
+    resolver
+        .rss_feeds
+        .insert(custom_host_name.to_string(), rss_blank_id);
+    resolver.maintenance_calendars.insert(
+        custom_host_name.to_string(),
+        ou_frontend_host::feeds::StatusPageMaintenanceFeedData {
+            status_page_id: String::new(),
+            page_title: "Blank ID Page".into(),
+            is_open_to_everyone: true,
+            has_read_access: Some(true),
+            shows_maintenance: true,
+            events: Vec::new(),
+            empty_reason: None,
+            is_truncated: false,
+            last_modified: Some(chrono::Utc::now()),
+        },
+    );
+    resolver.status_pages.insert(
+        custom_host_name.to_string(),
+        ou_frontend_host::spa::StatusPageDocumentMeta {
+            id: String::new(),
+            title: "Blank ID Page".into(),
+            ..ou_frontend_host::spa::StatusPageDocumentMeta::default()
+        },
+    );
+    let dash_host_name = "blank-dash.example.test";
+    resolver.custom_domains.insert(
+        dash_host_name.to_string(),
+        ou_frontend_host::spa::CustomDomainKind::DashboardDomain {
+            dashboard_id: String::new(),
+        },
+    );
+    resolver.public_dashboards.insert(
+        dash_host_name.to_string(),
+        ou_frontend_host::spa::PublicDashboardDocumentMeta {
+            id: String::new(),
+            title: "Blank ID Dash".into(),
+            ..ou_frontend_host::spa::PublicDashboardDocumentMeta::default()
+        },
+    );
+    let feed_host = spa_host(primary_config(), Arc::new(resolver), None);
+    let mut sp_h = HeaderMap::new();
+    sp_h.insert(
+        header::HOST,
+        HeaderValue::from_static("blank-id.example.test"),
+    );
+    sp_h.insert("x-forwarded-proto", HeaderValue::from_static("https, http"));
+    let rss_head = feed_host
+        .handle_feed_request(&Method::HEAD, &sp_h, &"/rss".parse()?, ip)
+        .await
+        .ok_or("rss head")?;
+    assert_eq!(rss_head.status(), StatusCode::OK);
+    assert!(body_text(rss_head).await?.is_empty());
+
+    let mut sp_http = HeaderMap::new();
+    sp_http.insert(
+        header::HOST,
+        HeaderValue::from_static("blank-id.example.test"),
+    );
+    sp_http.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+    let cal_get = feed_host
+        .handle_feed_request(&Method::GET, &sp_http, &"/maintenance.ics".parse()?, ip)
+        .await
+        .ok_or("cal get")?;
+    assert_eq!(cal_get.status(), StatusCode::OK);
+
+    // Subpath preview RSS with empty Host header exercises request_host_authority fallback.
+    let preview_no_host = feed_host
+        .handle_feed_request(
+            &Method::GET,
+            &HeaderMap::new(),
+            &"/status-page/blank-id.example.test/rss".parse()?,
+            ip,
+        )
+        .await
+        .ok_or("preview no host")?;
+    assert_eq!(preview_no_host.status(), StatusCode::OK);
+
+    // Primary-host non-skipped path falls through to Dashboard SPA document.
+    let mut primary_h = HeaderMap::new();
+    primary_h.insert(header::HOST, HeaderValue::from_static("oneuptime.test"));
+    let dash_fallback = feed_host
+        .handle_request(&primary_h, &"/projects/demo".parse()?, ip)
+        .await;
+    assert_eq!(dash_fallback.status(), StatusCode::OK);
+    let sp_llms = feed_host
+        .handle_feed_request(&Method::GET, &sp_h, &"/llms.txt".parse()?, ip)
+        .await
+        .ok_or("sp llms")?;
+    assert_eq!(sp_llms.status(), StatusCode::OK);
+    let mut dash_h = HeaderMap::new();
+    dash_h.insert(
+        header::HOST,
+        HeaderValue::from_static("blank-dash.example.test"),
+    );
+    let dash_llms = feed_host
+        .handle_feed_request(&Method::GET, &dash_h, &"/llms.txt".parse()?, ip)
+        .await
+        .ok_or("dash llms")?;
+    assert_eq!(dash_llms.status(), StatusCode::OK);
+
+    // Public-pages CSS selector class parser edge cases (escaped quotes, unclosed comment,
+    // @-webkit-keyframes, @font-face, attribute escapes, numeric `.5`, trailing backslash).
+    let css = r#"
+        /* comment */
+        @-webkit-keyframes spin { from { opacity: 0; } to { opacity: 1; } }
+        @font-face { font-family: "Inter\"Sans"; src: url('/a.woff2'); }
+        @media screen { .in-media { color: green; } }
+        @-invalid { .keep-invalid { color: red; } }
+        .str-before "quoted\"str" [data-attr="a\"b" data-esc=\]] .my-card, .5, .\32 xl\:p-4, \a .after-esc { color: blue; }
+        /* unclosed comment
+    "#;
+    let classes = read_stylesheet_classes(css);
+    assert!(classes.contains("my-card"), "{classes:?}");
+    assert!(classes.contains("2xl:p-4"), "{classes:?}");
+    assert!(classes.contains("after-esc"), "{classes:?}");
+    assert!(!classes.contains("5"), "{classes:?}");
+    assert!(read_stylesheet_classes(".trail\\ {}").contains("trail\u{FFFD}"));
+
+    Ok(())
 }

@@ -2,6 +2,11 @@
 
 use super::*;
 use crate::dsym::fixtures::{MachO, APP_UUID};
+use crate::prompt::ScriptedPrompter;
+use crate::resources::{
+    coerce_field_value, field_flag_help, find_resource, parse_cli_field_value,
+    parse_dynamic_field_flags, person_fields_for, CliFieldFlagDescriptor, FieldFlagKind,
+};
 use crate::telemetry::MAX_DSYM_FILES_PER_UPLOAD;
 use axum::{
     body::Bytes,
@@ -2650,5 +2655,441 @@ async fn fields_json_has_nodes_keys_for_every_resource() -> Result<(), Box<dyn s
             .as_slice()
         )
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn account_logs_doctor_field_flags_cloud_cost_and_action_edge_cases(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. doctor_status_label colored across all 4 statuses + format_log_line colored across all severities
+    for (status, expected_word) in [
+        ("pass", "PASS"),
+        ("warn", "WARN"),
+        ("fail", "FAIL"),
+        ("skip", "SKIP"),
+    ] {
+        let painted = account_and_ops::doctor_status_label(status, true);
+        assert!(
+            painted.contains(expected_word) && painted.contains("\x1b["),
+            "{painted}"
+        );
+    }
+    let no_svc = BTreeMap::new();
+    for sev in ["ERROR", "WARN", "DEBUG", "INFO"] {
+        let row = json!({
+            "time": "2026-11-01T10:00:00Z",
+            "severityText": sev,
+            "primaryEntityId": null,
+            "body": "msg"
+        });
+        let line = account_and_ops::format_log_line(&row, &no_svc, true);
+        assert!(line.contains(sev) && line.contains("\x1b["), "{line}");
+        let plain = account_and_ops::format_log_line(&row, &no_svc, false);
+        assert!(plain.contains(sev) && plain.contains("[-]"), "{plain}");
+    }
+    assert_eq!(
+        account_and_ops::read_string_field(&json!({ "k": { "value": null } }), "k"),
+        ""
+    );
+    assert_eq!(
+        account_and_ops::read_string_field(&json!({ "k": { "value": "val" } }), "k"),
+        "val"
+    );
+    assert_eq!(
+        account_and_ops::read_string_field(&json!({}), "missing"),
+        ""
+    );
+
+    // wait_for_follow_interval_or_stop with stop_rx = None completes after short timeout
+    let mut none_rx = None;
+    assert!(
+        !account_and_ops::wait_for_follow_interval_or_stop(
+            std::time::Duration::from_millis(5),
+            &mut none_rx,
+        )
+        .await
+    );
+
+    // 2. doctor reachability failure + logs with UUID --service, --severity, empty non-JSON,
+    // and --follow stopped immediately or failing on 500
+    let dir = tempdir()?;
+    let unreachable_rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
+    let doc_fail = run_cli(&args(&["oneuptime", "doctor"]), &unreachable_rt).await;
+    assert_eq!(doc_fail.exit_code, CliExitCode::GeneralError);
+    assert!(doc_fail.stdout.contains("[FAIL] reachability"));
+
+    let svc_uuid = "6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11";
+    let (base_url, _fake) = spawn_fake(vec![
+        (
+            Method::POST,
+            "/api/logs/get-list",
+            vec![
+                Reply::ok(json!({ "data": [] })),
+                Reply::status(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "logs offline" }),
+                ),
+            ],
+        ),
+        (
+            Method::POST,
+            "/api/cloud-cost/breakdown",
+            vec![Reply::ok(json!({
+                "start": "2026-11-01",
+                "lastDay": "2026-11-30",
+                "currency": "USD",
+                "basis": "billed",
+                "shares": [{ "name": "EC2", "key": "ec2", "amount": "not-a-number" }]
+            }))],
+        ),
+        (
+            Method::POST,
+            "/api/cloud-cost/export",
+            vec![Reply::text("col1,col2\n1,2\n")],
+        ),
+        (
+            Method::POST,
+            "/api/monitor/count-by-group",
+            vec![
+                Reply::ok(json!({ "unexpected": true })),
+                Reply::ok(json!({
+                    "groups": [{ "monitorType": "Website", "count": 3 }],
+                    "hasMore": true
+                })),
+            ],
+        ),
+        (
+            Method::POST,
+            "/api/incident-public-note",
+            vec![Reply::ok(json!({ "_id": "note-pub-1" }))],
+        ),
+    ])
+    .await?;
+
+    let mut rt = env_runtime(dir.path(), &base_url)?;
+    let empty_logs = run_cli(
+        &args(&[
+            "oneuptime",
+            "logs",
+            "--service",
+            svc_uuid,
+            "--severity",
+            "error",
+            "-o",
+            "table",
+        ]),
+        &rt,
+    )
+    .await;
+    assert_eq!(empty_logs.exit_code, CliExitCode::Success);
+    assert!(empty_logs
+        .stdout
+        .contains("No logs found matching the filter."));
+
+    // --follow with already-signaled stop_rx breaks immediately, and 500 error returns Err.
+    let (_tx_true, rx_true) = tokio::sync::watch::channel(true);
+    rt.follow_stop = Some(rx_true);
+    let stopped_early = run_cli(&args(&["oneuptime", "logs", "--follow"]), &rt).await;
+    assert_eq!(stopped_early.exit_code, CliExitCode::Success);
+
+    rt.follow_stop = None;
+    rt.follow_max_polls = Some(1);
+    let follow_err = run_cli(&args(&["oneuptime", "logs", "--follow"]), &rt).await;
+    assert_eq!(follow_err.exit_code, CliExitCode::GeneralError);
+
+    // 3. cloud-cost breakdown with --tag-key + --json + NaN amount & export with --account
+    let cc_json = run_cli(
+        &args(&[
+            "oneuptime",
+            "cloud-cost",
+            "breakdown",
+            "--tag-key",
+            "env",
+            "-o",
+            "json",
+        ]),
+        &rt,
+    )
+    .await;
+    assert_eq!(cc_json.exit_code, CliExitCode::Success);
+    let rows = integrations::cloud_cost_breakdown_rows(&json!({
+        "shares": [{ "name": "EC2", "key": "ec2", "amount": "not-a-number" }]
+    }));
+    assert_eq!(rows.len(), 1);
+    let empty_total = integrations::cloud_cost_total_line(&json!({
+        "start": "2026-11-01",
+        "lastDay": "2026-11-30",
+        "currency": "USD",
+        "basis": "amortized"
+    }));
+    assert!(empty_total.contains("amortized:"), "{empty_total}");
+    assert_eq!(integrations::follow_interval_seconds("+2.5")?, 2.5);
+    assert!(integrations::follow_interval_seconds("abc").is_err());
+
+    let cc_export = run_cli(
+        &args(&["oneuptime", "cloud-cost", "export", "--account", "acc-1"]),
+        &rt,
+    )
+    .await;
+    assert_eq!(cc_export.exit_code, CliExitCode::Success);
+    assert!(cc_export.stdout.contains("col1,col2"));
+
+    // 4. count-by-group missing `groups` error + `hasMore: true` warning + flat value fallback
+    let cbg_bad = run_cli(
+        &args(&[
+            "oneuptime",
+            "monitor",
+            "count-by-group",
+            "--group-by",
+            "monitorType",
+            "-o",
+            "table",
+        ]),
+        &rt,
+    )
+    .await;
+    assert_eq!(cbg_bad.exit_code, CliExitCode::GeneralError);
+    assert!(cbg_bad.stderr.contains("held no groups"));
+
+    let cbg_more = run_cli(
+        &args(&[
+            "oneuptime",
+            "monitor",
+            "count-by-group",
+            "--group-by",
+            "monitorType",
+            "-o",
+            "table",
+        ]),
+        &rt,
+    )
+    .await;
+    assert_eq!(cbg_more.exit_code, CliExitCode::Success);
+    assert!(cbg_more.stderr.contains("More than"));
+
+    // 5. incident add-note --public
+    let pub_note = run_cli(
+        &args(&[
+            "oneuptime",
+            "incident",
+            "add-note",
+            svc_uuid,
+            "--note",
+            "Investigating",
+            "--public",
+            "-o",
+            "table",
+        ]),
+        &rt,
+    )
+    .await;
+    assert_eq!(pub_note.exit_code, CliExitCode::Success);
+    assert!(pub_note
+        .stdout
+        .contains("Posted the note on the status pages"));
+
+    // 6. field_flags, spec, SharedOpsRunner Debug, LiveStdout capturing
+    let str_set_desc = CliFieldFlagDescriptor {
+        column_name: "tags",
+        flag: "--tags".to_string(),
+        value_name: "<values>",
+        kind: FieldFlagKind::StringSet,
+        column_type: "Array",
+        is_required: false,
+        in_create: true,
+        in_update: true,
+        description: "Tags".to_string(),
+        related_resource: None,
+        is_secret: false,
+        person: None,
+    };
+    assert!(parse_cli_field_value(&str_set_desc, &Given::Flag).is_err());
+    assert_eq!(
+        parse_cli_field_value(
+            &str_set_desc,
+            &Given::Texts(vec!["first".to_string(), "a,b".to_string()])
+        )?,
+        json!(["a", "b"])
+    );
+    assert!(parse_cli_field_value(&str_set_desc, &Given::Text("[1,2]".to_string())).is_err());
+    assert_eq!(coerce_field_value("Array", "x,y")?, json!(["x", "y"]));
+    assert_eq!(
+        coerce_field_value("Monitor Steps", r#"{"step":1}"#)?,
+        json!({ "step": 1 })
+    );
+    assert_eq!(coerce_field_value("Text", "hello")?, json!("hello"));
+    assert_eq!(coerce_field_value("Boolean", "")?, json!(true));
+    assert!(field_flag_help(&str_set_desc, FieldFlagOperation::Create)
+        .contains("Values separated by commas"));
+
+    let catalog = build_resource_catalog();
+    let monitor_res = find_resource(&catalog, "monitor").ok_or("monitor resource")?;
+    let _ = person_fields_for(monitor_res, FieldFlagOperation::Create);
+    let _ = person_fields_for(monitor_res, FieldFlagOperation::Update);
+    let empty_parsed = Parsed::default();
+    let _ = parse_dynamic_field_flags(monitor_res, &empty_parsed)?;
+
+    assert!(spec::custom_role_delete_help_after(80).contains("workflows-run-as"));
+    let ops_dbg = format!(
+        "{:?}",
+        SharedOpsRunner(Arc::new(crate::doctor::PathRunner::new(None)))
+    );
+    assert_eq!(ops_dbg, "SharedOpsRunner(..)");
+    let (live, captured) = LiveStdout::kept();
+    live.print("streamed line");
+    assert_eq!(
+        captured.lock().map(|g| g.clone()).unwrap_or_default(),
+        vec!["streamed line"]
+    );
+
+    // 7. whoami limited scope, logs --follow streaming with increasing timestamps,
+    // dbt upload unreadable manifest, and kubernetes_doctor injected runner stderr.
+    let (extra_url, _extra_fake) = spawn_fake(vec![
+        (
+            Method::POST,
+            "/api/project/get-list",
+            vec![
+                Reply::status(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({ "error": "no project read" }),
+                ),
+                Reply::status(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({ "error": "no project read" }),
+                ),
+            ],
+        ),
+        (
+            Method::POST,
+            "/api/logs/get-list",
+            vec![Reply::ok(json!({
+                "data": [
+                    {
+                        "time": "2026-11-01T10:02:00Z",
+                        "timeUnixNano": "2000",
+                        "severityText": "INFO",
+                        "body": "second"
+                    },
+                    {
+                        "time": "2026-11-01T10:01:00Z",
+                        "timeUnixNano": "1000",
+                        "severityText": "INFO",
+                        "body": "first"
+                    }
+                ]
+            }))],
+        ),
+    ])
+    .await?;
+
+    let mut extra_rt = env_runtime(dir.path(), &extra_url)?;
+    let whoami = run_cli(
+        &args(&["oneuptime", "whoami", "--check", "-o", "table"]),
+        &extra_rt,
+    )
+    .await;
+    assert_eq!(whoami.exit_code, CliExitCode::Success);
+    assert!(whoami.stdout.contains("this key may not read its project"));
+
+    let mut login_rt = env_runtime(dir.path(), &extra_url)?;
+    login_rt.env = EnvSource::default();
+    login_rt.stdin_is_tty = true;
+    login_rt.stdout_is_tty = true;
+    login_rt.prompter = SharedPrompter(ScriptedPrompter::new(&[
+        extra_url.as_str(),
+        "secret-key-1234",
+    ]));
+    let login = run_cli(
+        &args(&["oneuptime", "login", "--context", "limited"]),
+        &login_rt,
+    )
+    .await;
+    assert_eq!(login.exit_code, CliExitCode::Success, "{}", login.stderr);
+    assert!(
+        login.stdout.contains("limited project read scope"),
+        "stdout: {}",
+        login.stdout
+    );
+
+    extra_rt.live_stdout = LiveStdout::streaming();
+    extra_rt.follow_max_polls = Some(1);
+    let follow_stream = run_cli(&args(&["oneuptime", "logs", "--follow"]), &extra_rt).await;
+    assert_eq!(follow_stream.exit_code, CliExitCode::Success);
+    assert!(follow_stream.stdout.is_empty());
+
+    let bad_manifest = dir.path().join("missing-manifest.json");
+    let dbt_err = run_cli(
+        &args(&[
+            "oneuptime",
+            "dbt",
+            "upload",
+            "--manifest",
+            bad_manifest.to_str().ok_or("utf8")?,
+        ]),
+        &extra_rt,
+    )
+    .await;
+    assert_eq!(dbt_err.exit_code, CliExitCode::GeneralError);
+
+    // Exercise kubernetes_doctor with injected SharedOpsRunner + to_terraform_type_snake_case edge
+    struct StubOpsRunner;
+    impl ou_ops::runner::Runner for StubOpsRunner {
+        fn run(&self, _command: &ou_ops::runner::Command) -> ou_ops::runner::Finished {
+            ou_ops::runner::Finished {
+                status: Some(1),
+                stdout: String::new(),
+                stderr: "kubectl not connected\n".to_string(),
+                error: None,
+            }
+        }
+    }
+    let mut k8s_rt = env_runtime(dir.path(), &extra_url)?;
+    k8s_rt.ops_runner = Some(SharedOpsRunner(Arc::new(StubOpsRunner)));
+    let (k8s_out, _k8s_code) = crate::doctor::kubernetes_doctor(
+        &crate::doctor::InstallationOptions::default(),
+        None,
+        &k8s_rt,
+    )
+    .await;
+    assert!(!k8s_out.is_empty());
+    assert_eq!(
+        crate::resources::to_terraform_type_snake_case("aAPIb"),
+        "a_ap_ib"
+    );
+
+    // Exercise describe_writes / describe_flag / state_path_plural_name / is_state_acknowledged / LiveStdout::kept
+    let upd_only = crate::resources::DescribedField {
+        name: "assignee".to_string(),
+        title: "Assignee".to_string(),
+        field_type: "Object ID".to_string(),
+        flag: Some("--assignee".to_string()),
+        email_flag: Some("--assignee-email".to_string()),
+        required: false,
+        create: false,
+        update: true,
+        read: true,
+        description: "Assignee".to_string(),
+        related_resource: None,
+    };
+    assert_eq!(super::resources::describe_writes(&upd_only), "update");
+    assert_eq!(
+        super::resources::describe_flag(&upd_only),
+        "--assignee or --assignee-email"
+    );
+    assert_eq!(
+        super::resources::state_path_plural_name("/no-such-state"),
+        "states"
+    );
+    assert!(!super::resources::is_state_acknowledged(
+        &json!({}),
+        &json!({ "order": 2 })
+    ));
+    let (live_out, kept_lines) = LiveStdout::kept();
+    live_out.print("line-one");
+    assert_eq!(
+        kept_lines.lock().map(|g| g.clone()).unwrap_or_default(),
+        vec!["line-one".to_string()]
+    );
+
     Ok(())
 }

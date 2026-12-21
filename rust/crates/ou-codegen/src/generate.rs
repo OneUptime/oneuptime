@@ -1062,4 +1062,27 @@ mod tests {
         assert!(checked.contains("are up to date"), "{checked}");
         Ok(())
     }
+
+    #[test]
+    fn schema_ir_targets_reject_in_memory_generate_target_and_convert_errors() -> TestResult {
+        let repo = fake_repo()?;
+        let ctx = GenerateContext::load(repo.path())?;
+        for target in [
+            GenerateTarget::SchemaValidate,
+            GenerateTarget::SchemaUnpack,
+            GenerateTarget::SchemaPack,
+        ] {
+            let err = generate_target(target, &ctx)
+                .err()
+                .ok_or("expected SchemaIr error")?;
+            assert!(
+                matches!(err, GenerateError::SchemaIr(ref msg) if msg.contains(target.name())),
+                "{err:?}"
+            );
+        }
+
+        let converted = GenerateError::from(SchemaIrError::SymlinkRefused("bad.json".to_string()));
+        assert!(matches!(converted, GenerateError::SchemaIr(ref s) if s.contains("bad.json")));
+        Ok(())
+    }
 }

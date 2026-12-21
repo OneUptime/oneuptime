@@ -900,6 +900,20 @@ fn is_decided_by_someone_else(table_name: &str, column_name: &str) -> bool {
             ))
 }
 
+#[cfg(test)]
+pub(super) fn column_flag_kind_for_test(col_type: &str) -> Option<FieldFlagKind> {
+    column_flag_kind(col_type)
+}
+
+#[cfg(test)]
+pub(super) fn flag_value_name_for_test(
+    kind: FieldFlagKind,
+    column_type: &str,
+    names_records: bool,
+) -> &'static str {
+    flag_value_name(kind, column_type, names_records)
+}
+
 fn column_flag_kind(col_type: &str) -> Option<FieldFlagKind> {
     match col_type {
         "Boolean" => Some(FieldFlagKind::Bool),

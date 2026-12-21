@@ -882,4 +882,70 @@ mod tests {
         )));
         assert!(html.contains(r#"<hr class="my-5 border-t border-gray-100" />"#));
     }
+
+    #[test]
+    fn blog_and_validation_renderers_cover_formatting_media_and_autolink_edge_cases() {
+        // docs_safe_url escapes &, ", <, > and rejects non-image data: and vbscript: URLs.
+        assert_eq!(
+            docs_safe_url("https://example.org/?a=1&b=\"<x>\"", false).as_deref(),
+            Some("https://example.org/?a=1&amp;b=%22%3Cx%3E%22")
+        );
+        assert!(docs_safe_url("vbscript:msgbox(1)", false).is_none());
+        assert!(docs_safe_url("data:text/html,<script>", true).is_none());
+        assert!(docs_safe_url("data:image/png;base64,AA==", true).is_some());
+
+        // Blog mode: indented code block, soft & hard breaks, tasklist (checked & unchecked),
+        // multi-line image alt, unsafe image, empty-src video, empty-alt video, empty href link,
+        // and GFM autolink edge cases (http before https, non-boundary, parens, no-dot, punctuation).
+        let blog_md = concat!(
+            "    indented_code()\n\n",
+            "line one\nline two  \nline three\n\n",
+            "- [x] done\n- [ ] pending\n\n",
+            "![alt line 1\nalt line 2](/img/a.png)\n\n",
+            "![Unsafe img](javascript:alert(1))\n\n",
+            "![Empty video](#video)\n\n",
+            "![](https://cdn.example.com/clip.mp4)\n\n",
+            "[EmptyHref]() and [Inside](https://example.org/in)\n\n",
+            "Links: http://a.example.org and https://b.example.org, ",
+            "prefixedhttp://nope.example.org, ",
+            "(https://example.org/fn(arg)), ",
+            "http://localhost/path and http://plain.example.org/p? and https://dot.example.org/q!"
+        );
+        let blog_html = render_blog_markdown_to_html(blog_md);
+        assert!(blog_html.contains(
+            r#"<pre class="language- rounded-md"><code class="language- rounded-md">indented_code()</code></pre>"#
+        ));
+        assert!(blog_html.contains("line one\nline two<br>line three"));
+        assert!(blog_html.contains(r#"<input checked="" disabled="" type="checkbox"> done"#));
+        assert!(blog_html.contains(r#"<input disabled="" type="checkbox"> pending"#));
+        assert!(blog_html.contains(r#"alt="alt line 1 alt line 2""#));
+        assert!(blog_html.contains("Unsafe img"));
+        assert!(!blog_html.contains("javascript:alert(1)"));
+        assert!(blog_html.contains("Empty video"));
+        assert!(blog_html.contains(r#"aria-label="Video""#));
+        assert!(blog_html.contains("EmptyHref"));
+        assert!(blog_html.contains(r#"href="http://a.example.org""#));
+        assert!(blog_html.contains(r#"href="https://b.example.org""#));
+        assert!(blog_html.contains("prefixedhttp://nope.example.org"));
+        assert!(blog_html.contains(r#"(<a href="https://example.org/fn(arg)""#));
+        assert!(blog_html.contains("http://localhost/path"));
+        assert!(blog_html.contains(r#"href="http://plain.example.org/p""#));
+        assert!(blog_html.contains(r#"href="https://dot.example.org/q""#));
+
+        // BlogValidation mode: strikethrough, ordered list with custom start, images (plain, titled, unsafe).
+        let val_md = concat!(
+            "Old ~~removed~~ text.\n\n",
+            "2. step two\n3. step three\n\n",
+            "![Snap](/snap.png \"Snapshot Title\")\n\n",
+            "![Plain](/plain.png)\n\n",
+            "![Blocked](javascript:alert(1))\n"
+        );
+        let val_html = render_blog_validation_markdown_to_html(val_md);
+        assert!(val_html.contains("<del>removed</del>"));
+        assert!(val_html.contains(r#"<ol start="2" class="list-decimal pl-5 my-2 space-y-1.5 text-sm text-gray-600 marker:text-gray-400">"#));
+        assert!(val_html.contains(r#"<img src="/snap.png" alt="Snap" title="Snapshot Title">"#));
+        assert!(val_html.contains(r#"<img src="/plain.png" alt="Plain">"#));
+        assert!(val_html.contains("Blocked"));
+        assert!(!val_html.contains("javascript:alert(1)"));
+    }
 }

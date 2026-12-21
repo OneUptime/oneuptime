@@ -2725,4 +2725,243 @@ mod tests {
         pool.close().await;
         Ok(())
     }
+
+    #[tokio::test]
+    async fn schema_pending_lines_lock_policy_warnings_and_boot_error_paths() -> TestResult {
+        ou_testkit::trace_everything();
+        // 1. describe_pending_names truncation + all SchemaPending formatting variants
+        assert_eq!(
+            describe_pending_names(&["m1", "m2", "m3", "m4", "m5", "m6"]),
+            "m1, m2, m3, m4, m5 (and 1 more)"
+        );
+        let schema_p = SchemaPending::Schema("empty".to_string());
+        assert_eq!(schema_p.reason(), "empty");
+        assert!(schema_p
+            .waiting_line(Duration::from_secs(30))
+            .contains("to be created"));
+        assert!(schema_p
+            .still_waiting_line(Duration::from_secs(5))
+            .contains("to be created: empty"));
+        assert!(schema_p
+            .gave_up_line(Duration::from_secs(30))
+            .contains("empty"));
+
+        let other_p = SchemaPending::Other("connection refused".to_string());
+        assert_eq!(other_p.reason(), "connection refused");
+        assert!(other_p
+            .waiting_line(Duration::from_secs(30))
+            .contains("connection refused"));
+        assert!(other_p
+            .still_waiting_line(Duration::from_secs(5))
+            .contains("connection refused"));
+        assert!(other_p
+            .gave_up_line(Duration::from_secs(30))
+            .contains("connection refused"));
+
+        let mig_p = SchemaPending::Migrations {
+            count: 2,
+            names: "a, b".to_string(),
+        };
+        assert!(mig_p
+            .still_waiting_line(Duration::from_secs(10))
+            .contains("2 schema migration(s): a, b"));
+
+        // 2. migration_statement_lock_policy logs warnings on malformed settings
+        let bad_lock_env = EnvSource::from_pairs([
+            ("DATABASE_MIGRATION_LOCK_TIMEOUT_MS", "not-a-number"),
+            ("DATABASE_MIGRATION_LOCK_RETRY_MS", "nope"),
+        ]);
+        let _ = migration_statement_lock_policy(&bad_lock_env);
+
+        // 3. check_encryption_key_at_boot & run_startup_migrations_at_boot unreachable PG errors
+        let unreachable_env = EnvSource::from_pairs([
+            ("DATABASE_HOST", "127.0.0.1"),
+            ("DATABASE_PORT", "1"),
+            ("DATABASE_CONNECT_TIMEOUT_MS", "100"),
+        ]);
+        assert!(matches!(
+            check_encryption_key_at_boot(&unreachable_env).await,
+            Err(KeyCheckBootError::Transient(_))
+        ));
+        assert!(run_startup_migrations_at_boot(&unreachable_env)
+            .await
+            .is_err_and(|e| e.contains("could not connect to PostgreSQL")));
+
+        // 4. check_schema_readiness_once states: Empty, Foreign, Interrupted, Ready+zero-timeout, Unreachable
+        let baseline = Baseline::embedded()?;
+        let empty_db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+        let empty_pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(empty_db.url())
+            .await?;
+        assert!(matches!(
+            check_schema_readiness_once(&empty_pool, baseline, &[]).await,
+            Err(SchemaPending::Schema(ref msg)) if msg.contains("empty")
+        ));
+
+        // Still-waiting log line emitted when poll_interval < log_interval < timeout
+        let shutdown = ou_runtime::ShutdownController::new();
+        let wait_err = wait_for_schema_readiness_with(
+            &empty_pool,
+            baseline,
+            &[],
+            SchemaWaitPolicy {
+                timeout: Duration::from_millis(75),
+                poll_interval: Duration::from_millis(10),
+                log_interval: Duration::from_millis(15),
+            },
+            shutdown.subscribe(),
+        )
+        .await;
+        assert!(matches!(wait_err, Err(SchemaWaitError::TimedOut(_))));
+
+        // Foreign table
+        sqlx::query("CREATE TABLE unrelated_app_table (id INT)")
+            .execute(&empty_pool)
+            .await?;
+        assert!(matches!(
+            check_schema_readiness_once(&empty_pool, baseline, &[]).await,
+            Err(SchemaPending::Other(ref msg)) if msg.contains("not a OneUptime database")
+        ));
+        sqlx::query("DROP TABLE unrelated_app_table")
+            .execute(&empty_pool)
+            .await?;
+
+        // Interrupted baseline
+        sqlx::query(
+            r#"CREATE TABLE public.ou_baseline_progress (
+                fingerprint TEXT PRIMARY KEY,
+                next_statement BIGINT NOT NULL
+            )"#,
+        )
+        .execute(&empty_pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO public.ou_baseline_progress (fingerprint, next_statement)
+               VALUES ('abc', 5)"#,
+        )
+        .execute(&empty_pool)
+        .await?;
+        assert!(matches!(
+            check_schema_readiness_once(&empty_pool, baseline, &[]).await,
+            Err(SchemaPending::Schema(ref msg)) if msg.contains("still in progress")
+        ));
+        empty_pool.close().await;
+
+        // Closed pool -> acquire error maps to SchemaPending::Other
+        assert!(matches!(
+            check_schema_readiness_once(&empty_pool, baseline, &[]).await,
+            Err(SchemaPending::Other(ref msg)) if msg.contains("could not connect to PostgreSQL")
+        ));
+
+        // 5. Migrated DB: zero-timeout ready + bad Valkey error in run_startup_migrations_at_boot + non-zero wait timeout
+        let (pg, ch) = ou_testkit::or_skip!(services(true).await?);
+        let ready_pool = PgPoolOptions::new()
+            .max_connections(2)
+            .connect(pg.url())
+            .await?;
+        let _ = ou_db_pg::run_release_migrations(&ready_pool).await?;
+        let ready_out = wait_for_schema_readiness_with(
+            &ready_pool,
+            baseline,
+            &rust_schema_migrations(),
+            SchemaWaitPolicy {
+                timeout: Duration::ZERO,
+                poll_interval: Duration::from_millis(10),
+                log_interval: Duration::from_millis(10),
+            },
+            ou_runtime::ShutdownController::new().subscribe(),
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(ready_out, "database schema is current");
+
+        // Missing a baseline data migration hits PgError::DataMigrationsBehind branch
+        if let Some(first_dm) = baseline.data_migrations().first() {
+            sqlx::query(r#"UPDATE "DataMigrations" SET "executed" = false WHERE "name" = $1"#)
+                .bind(first_dm)
+                .execute(&ready_pool)
+                .await?;
+            assert!(matches!(
+                check_schema_readiness_once(&ready_pool, baseline, &[]).await,
+                Err(SchemaPending::Other(ref msg)) if msg.contains("baseline data migration(s) pending")
+            ));
+            sqlx::query(r#"UPDATE "DataMigrations" SET "executed" = true WHERE "name" = $1"#)
+                .bind(first_dm)
+                .execute(&ready_pool)
+                .await?;
+        }
+
+        // plan_with_bridge validation errors (duplicate migration name & online DDL violation)
+        let (_bridge_db, bridge_pool) =
+            ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let _ = ou_db_pg::run_release_migrations(&bridge_pool).await?;
+        // Remove the most recent historical TypeORM bridge migration row so pending_bridge is non-empty
+        if let Some(last_bridge) = ou_db_pg::baseline::BRIDGE_TYPEORM_MIGRATIONS.last() {
+            sqlx::query(r#"DELETE FROM "migrations" WHERE "name" = $1"#)
+                .bind(last_bridge.name)
+                .execute(&bridge_pool)
+                .await?;
+            let dup = vec![
+                SqlMigration {
+                    timestamp: 100,
+                    name: "DupMig100".to_string(),
+                    sql: "SELECT 1;".to_string(),
+                    non_transactional: false,
+                },
+                SqlMigration {
+                    timestamp: 100,
+                    name: "DupMig100".to_string(),
+                    sql: "SELECT 1;".to_string(),
+                    non_transactional: false,
+                },
+            ];
+            assert!(matches!(
+                plan_with_bridge(&bridge_pool, baseline, &dup).await,
+                Err(PgError::InvalidMigrationList(_))
+            ));
+            let bad_ddl = vec![SqlMigration {
+                timestamp: 100,
+                name: "BadDdl100".to_string(),
+                sql: r#"CREATE INDEX "idx_bad" ON "Project" ("_id");"#.to_string(),
+                non_transactional: false,
+            }];
+            assert!(matches!(
+                plan_with_bridge(&bridge_pool, baseline, &bad_ddl).await,
+                Err(PgError::OnlineDdlViolation { .. })
+            ));
+        }
+        bridge_pool.close().await;
+
+        // run_startup_migrations_at_boot with invalid Valkey config returns connect_valkey error
+        let bad_valkey_env = test_env(
+            &pg,
+            &ch,
+            &[("REDIS_HOST", "127.0.0.1"), ("REDIS_DB", "not-a-number")],
+        )?;
+        assert!(run_startup_migrations_at_boot(&bad_valkey_env)
+            .await
+            .is_err());
+
+        // run_migrate with non-zero DATABASE_MIGRATION_WAIT_TIMEOUT_MS hits lock_policy.wait_timeout override
+        let wait_mig_env = test_env(&pg, &ch, &[("DATABASE_MIGRATION_WAIT_TIMEOUT_MS", "5000")])?;
+        let _ = run_migrate(&wait_mig_env, WET).await?;
+
+        // run_migrate requiring TLS against plaintext local PostgreSQL hits describe_postgres_tls_error
+        let ca = TestCa::new("Test PG Root").map_err(|e| e.to_string())?;
+        let ca_pem = ca.pem();
+        let tls_fail_env = test_env(
+            &pg,
+            &ch,
+            &[
+                ("DATABASE_SSL_CA", ca_pem.as_str()),
+                ("DATABASE_SSL_REJECT_UNAUTHORIZED", "true"),
+                ("DATABASE_CONNECT_TIMEOUT_MS", "1000"),
+            ],
+        )?;
+        assert!(run_migrate(&tls_fail_env, DRY).await.is_err());
+
+        ready_pool.close().await;
+        Ok(())
+    }
 }

@@ -718,4 +718,23 @@ mod tests {
         github_server.abort();
         Ok(())
     }
+
+    #[test]
+    fn ipv6_server_app_hostname_preserves_explicit_port_or_appends_app_port(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let with_port =
+            home_config_from(&[("SERVER_APP_HOSTNAME", "[::1]:4005"), ("APP_PORT", "3002")])?;
+        assert_eq!(
+            with_port.notification_email_url,
+            "http://[::1]:4005/api/notification/email/send"
+        );
+
+        let without_port =
+            home_config_from(&[("SERVER_APP_HOSTNAME", "[::1]"), ("APP_PORT", "3009")])?;
+        assert_eq!(
+            without_port.notification_email_url,
+            "http://[::1]:3009/api/notification/email/send"
+        );
+        Ok(())
+    }
 }

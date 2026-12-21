@@ -20,6 +20,7 @@ use ou_frontend_host::testing::{
     rows, sign, Dashboard, Page, Pages, Store, PRIMARY_HOST, SIGNING_KEY,
 };
 use sqlx::PgPool;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1022,5 +1023,159 @@ async fn a_session_is_read_as_every_route_reads_it() -> TestResult {
     let refused = refused.err().ok_or("a refusal")?;
     assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(!refused.message.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn feed_resolver_handles_monitor_groups_hidden_maintenance_invalid_ids_and_fallbacks(
+) -> TestResult {
+    let Some(Db {
+        _pages,
+        pool,
+        project,
+    }) = db().await?
+    else {
+        return Ok(());
+    };
+    let project_uuid = Uuid::parse_str(&project)?;
+    let res = resolver(&pool);
+    let headers = HeaderMap::new();
+
+    // Non-UUID and nonexistent status-page IDs return None for RSS & maintenance feeds.
+    assert!(res
+        .load_status_page_rss_data("not-a-uuid", true, &headers, None)
+        .await
+        .is_none());
+    let missing_id = Uuid::new_v4().to_string();
+    assert!(res
+        .load_status_page_rss_data(&missing_id, true, &headers, None)
+        .await
+        .is_none());
+
+    // Blank pageTitle + blank name + monitor group resource + showScheduledMaintenance=false.
+    let status_page_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" (
+             "_id", "projectId", "name", "slug", "pageTitle", "pageDescription",
+             "isPublicStatusPage", "isArchived", "showIncidentsOnStatusPage",
+             "showEpisodesOnStatusPage", "showAnnouncementsOnStatusPage",
+             "showScheduledMaintenanceEventsOnStatusPage", "privateUserSessionLengthInHours",
+             "version", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, '', $3, '', NULL, true, false, true, true, true, false, 24, 1, now(), now())"#,
+    )
+    .bind(status_page_id)
+    .bind(project_uuid)
+    .bind(format!("sp-{status_page_id}"))
+    .execute(&pool)
+    .await?;
+
+    let monitor_status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" (
+             "_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState",
+             "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Operational', $3, '#00ff00', 1, true, now(), now())"#,
+    )
+    .bind(monitor_status_id)
+    .bind(project_uuid)
+    .bind(format!("op-{monitor_status_id}"))
+    .execute(&pool)
+    .await?;
+
+    let monitor_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Monitor" (
+             "_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "isArchived",
+             "version", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, 'API Monitor', $3, 'Manual', $4, false, 1, now(), now())"#,
+    )
+    .bind(monitor_id)
+    .bind(project_uuid)
+    .bind(format!("mon-{monitor_id}"))
+    .bind(monitor_status_id)
+    .execute(&pool)
+    .await?;
+
+    let group_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorGroup" (
+             "_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, 'Core Group', $3, 1, now(), now())"#,
+    )
+    .bind(group_id)
+    .bind(project_uuid)
+    .bind(format!("grp-{group_id}"))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "MonitorGroupResource" (
+             "_id", "projectId", "monitorGroupId", "monitorId", "version", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, $3, $4, 1, now(), now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_uuid)
+    .bind(group_id)
+    .bind(monitor_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "StatusPageResource" (
+             "_id", "projectId", "statusPageId", "monitorGroupId", "displayName", "order",
+             "version", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, $3, $4, 'Core API Group', 1, 1, now(), now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_uuid)
+    .bind(status_page_id)
+    .bind(group_id)
+    .execute(&pool)
+    .await?;
+
+    let sp_id_str = status_page_id.to_string();
+    let rss = res
+        .load_status_page_rss_data(&sp_id_str, true, &headers, None)
+        .await
+        .ok_or("rss data")?;
+    assert_eq!(rss.title, "Status Page");
+
+    // showScheduledMaintenance=false returns shows_maintenance=false.
+    let cal_off = res
+        .load_status_page_maintenance_calendar_data(&sp_id_str, true, None, &headers, None)
+        .await
+        .ok_or("cal off")?;
+    assert!(!cal_off.shows_maintenance);
+
+    // Enable maintenance and pass a non-UUID event_id -> empty events without error.
+    sqlx::query(
+        r#"UPDATE "StatusPage" SET "showScheduledMaintenanceEventsOnStatusPage" = true WHERE "_id" = $1"#,
+    )
+    .bind(status_page_id)
+    .execute(&pool)
+    .await?;
+    let cal_bad_ev = res
+        .load_status_page_maintenance_calendar_data(
+            &sp_id_str,
+            true,
+            Some("not-a-uuid"),
+            &headers,
+            None,
+        )
+        .await
+        .ok_or("cal bad ev")?;
+    assert!(cal_bad_ev.shows_maintenance);
+    assert!(cal_bad_ev.events.is_empty());
+
+    // Archive status page -> returns None.
+    sqlx::query(r#"UPDATE "StatusPage" SET "isArchived" = true WHERE "_id" = $1"#)
+        .bind(status_page_id)
+        .execute(&pool)
+        .await?;
+    assert!(res
+        .load_status_page_rss_data(&sp_id_str, true, &headers, None)
+        .await
+        .is_none());
+
     Ok(())
 }

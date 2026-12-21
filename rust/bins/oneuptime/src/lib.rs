@@ -311,21 +311,7 @@ async fn build_app_server_with_context(
     // as this server's start runs them, where it applies them as it starts.
     let mut migrations = None;
     if config.run_database_migrations_on_boot {
-        let rerun_env = env.clone();
-        migrations = Some(ou_app::MigrationsRunner::new(move || {
-            let env = rerun_env.clone();
-            Box::pin(async move {
-                migrate::run_migrate(
-                    &env,
-                    migrate::MigrateOptions {
-                        dry_run: false,
-                        allow_major_skip: false,
-                        in_server: true,
-                    },
-                )
-                .await
-            })
-        }));
+        migrations = Some(migrations_runner_for_env(env.clone()));
         let migrate_env = env.clone();
         let fatal = fatal_tx.clone();
         boot_steps.push(ou_app::BootStep::new(
@@ -510,6 +496,23 @@ async fn build_app_server_for_serve(
             Err(err) => return Err(err),
         }
     }
+}
+
+fn migrations_runner_for_env(env: EnvSource) -> ou_app::MigrationsRunner {
+    ou_app::MigrationsRunner::new(move || {
+        let env = env.clone();
+        Box::pin(async move {
+            migrate::run_migrate(
+                &env,
+                migrate::MigrateOptions {
+                    dry_run: false,
+                    allow_major_skip: false,
+                    in_server: true,
+                },
+            )
+            .await
+        })
+    })
 }
 
 /// Whether this process runs the startup migrations at its start besides the
@@ -2878,6 +2881,637 @@ mod tests {
                 return Err(format!("expected ServeFailure::Recorded, got {other:?}").into());
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn auxiliary_bind_configs_warnings_accept_errors_and_drain_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        ou_testkit::trace_everything();
+        // RECEIVES_INGRESS_TRAFFIC=false skips both OTLP gRPC and MQTT TCP listeners
+        let no_ingress_env = EnvSource::from_pairs([
+            ("RECEIVES_INGRESS_TRAFFIC", "false"),
+            ("MQTT_INGEST_ENABLED", "true"),
+        ]);
+        let ingest_cfg = AppConfig::from_env(&no_ingress_env, Some(AppRole::Ingest), None)?;
+        assert_eq!(otlp_grpc_bind_addr(&ingest_cfg, &no_ingress_env)?, None);
+        assert!(mqtt_tcp_config(&ingest_cfg, &no_ingress_env).is_none());
+
+        // Invalid BIND_HOST returns error from otlp_grpc_bind_addr
+        let mut bad_host_cfg = AppConfig::from_env(&EnvSource::new(), Some(AppRole::Ingest), None)?;
+        bad_host_cfg.bind_host = "not-an-ip-address".to_string();
+        assert!(otlp_grpc_bind_addr(&bad_host_cfg, &EnvSource::new())
+            .is_err_and(|e| e.contains("invalid BIND_HOST")));
+
+        // Invalid GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS & GRPC_MAX_CONCURRENT_STREAMS log warnings
+        let warn_env = EnvSource::from_pairs([
+            ("GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS", "not-a-number"),
+            ("GRPC_MAX_CONCURRENT_STREAMS", "not-a-number"),
+        ]);
+        let warn_cfg = AppConfig::from_env(&warn_env, Some(AppRole::Api), None)?;
+        assert_eq!(
+            handler_drain_timeout(&warn_cfg, &warn_env),
+            HTTP_DRAIN_TIMEOUT
+        );
+        assert!(otlp_grpc_max_concurrent_streams(&warn_env) > 0);
+
+        // runs_startup_migrations_at_boot matrix
+        let worker_no_mig = AppConfig::from_env(
+            &EnvSource::from_pairs([("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false")]),
+            Some(AppRole::Worker),
+            None,
+        )?;
+        assert!(runs_startup_migrations_at_boot(&worker_no_mig));
+        let worker_with_mig = AppConfig::from_env(
+            &EnvSource::from_pairs([("RUN_DATABASE_MIGRATIONS_ON_BOOT", "true")]),
+            Some(AppRole::Worker),
+            None,
+        )?;
+        assert!(!runs_startup_migrations_at_boot(&worker_with_mig));
+
+        // startup_migrations_boot_step launches background task cleanly (and logs error on unreachable PG)
+        let bad_pg_env = EnvSource::from_pairs([
+            ("DATABASE_HOST", "127.0.0.1"),
+            ("DATABASE_PORT", "1"),
+            ("DATABASE_CONNECT_TIMEOUT_MS", "50"),
+        ]);
+        let step = startup_migrations_boot_step(bad_pg_env);
+        let boot = ou_app::boot::start(
+            vec![step],
+            ou_app::BootPolicy {
+                first_retry: Duration::from_millis(10),
+                longest_retry: Duration::from_millis(20),
+            },
+            "OneUptime".to_string(),
+        );
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while boot.waiting_for().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        // migrations_runner_for_env invokes run_migrate with in_server=true
+        let runner = migrations_runner_for_env(EnvSource::from_pairs([
+            ("DATABASE_HOST", "127.0.0.1"),
+            ("DATABASE_PORT", "1"),
+            ("DATABASE_CONNECT_TIMEOUT_MS", "50"),
+        ]));
+        assert!(runner
+            .run()
+            .await
+            .is_err_and(|e| e.contains("could not connect to PostgreSQL")));
+
+        // handle_accept_error: transient returns immediately; non-transient logs & sleeps 1s
+        handle_accept_error(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "peer reset",
+        ))
+        .await;
+        handle_accept_error(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "aborted",
+        ))
+        .await;
+        handle_accept_error(std::io::Error::other("too many open files")).await;
+
+        // drain_auxiliary_listener: Err, aborted JoinError, and timeout abort
+        let budget = GracefulShutdownBudget::start(Duration::from_secs(5));
+        let err_task = tokio::spawn(async { Err::<(), String>("bind failed".to_string()) });
+        assert_eq!(
+            drain_auxiliary_listener(
+                Some(err_task),
+                "test listener",
+                &budget,
+                Duration::from_millis(100)
+            )
+            .await
+            .as_deref(),
+            Some("bind failed")
+        );
+        let aborted_task = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Ok::<(), String>(())
+        });
+        aborted_task.abort();
+        assert!(drain_auxiliary_listener(
+            Some(aborted_task),
+            "test listener",
+            &budget,
+            Duration::from_millis(100),
+        )
+        .await
+        .is_some_and(|m| m.contains("test listener task failed")));
+
+        let slow_task = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Ok::<(), String>(())
+        });
+        assert_eq!(
+            drain_auxiliary_listener(
+                Some(slow_task),
+                "slow listener",
+                &budget,
+                Duration::from_millis(50),
+            )
+            .await,
+            None
+        );
+
+        // spawn_otlp_grpc_task & spawn_mqtt_tcp_task when routes sender closes before delivering routes
+        let (routes_tx, routes_rx) = watch::channel::<Option<ou_app::Routes>>(None);
+        let (fatal_tx, _fatal_rx) = watch::channel::<Option<String>>(None);
+        let shutdown = ShutdownController::new();
+        let grpc_task = spawn_otlp_grpc_task(
+            "127.0.0.1:0".parse()?,
+            16,
+            routes_rx.clone(),
+            &shutdown,
+            fatal_tx.clone(),
+        );
+        let mqtt_cfg = ou_app::ingest::MqttTcpConfig {
+            enabled: true,
+            bind_host: "127.0.0.1".to_string(),
+            port: 0,
+            max_connections: 16,
+        };
+        let mqtt_task = spawn_mqtt_tcp_task(mqtt_cfg, routes_rx, &shutdown, fatal_tx);
+        drop(routes_tx);
+        assert_eq!(grpc_task.await?, Ok(()));
+        assert_eq!(mqtt_task.await?, Ok(()));
+
+        // normalize_legacy_npm_migrate_args with `--` separator
+        let (rewritten, was_legacy) = normalize_legacy_npm_migrate_args(vec![
+            OsString::from("oneuptime"),
+            OsString::from("npm"),
+            OsString::from("run"),
+            OsString::from("migrate"),
+            OsString::from("--"),
+            OsString::from("--dry-run"),
+        ]);
+        assert!(was_legacy);
+        assert_eq!(
+            rewritten,
+            vec![
+                OsString::from("oneuptime"),
+                OsString::from("migrate"),
+                OsString::from("--dry-run"),
+            ]
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn serve_router_with_timeouts_cuts_lingering_connection_and_serves_h2c(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        ou_testkit::trace_everything();
+        // 1. Lingering half-sent HTTP/1 request triggers drain_timeout abort warning.
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let shutdown = ShutdownController::new();
+        let gate = StartupGate::new("OneUptime", "ready");
+        let app = Router::new().route("/ok", get(|| async { "ok" }));
+        let server = tokio::spawn(serve_router_with_timeouts(
+            listener,
+            app,
+            shutdown.subscribe(),
+            Duration::from_millis(60),
+            Duration::from_secs(30),
+        ));
+        let mut partial = tokio::net::TcpStream::connect(addr).await?;
+        partial.write_all(b"GET /ok HTTP/1.1\r\n").await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        shutdown.trigger(&gate);
+        tokio::time::timeout(Duration::from_secs(3), server).await??;
+        drop(partial);
+
+        // 2. HTTP/2 prior-knowledge (h2c) request succeeds and drains cleanly.
+        let h2_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let h2_addr = h2_listener.local_addr()?;
+        let h2_shutdown = ShutdownController::new();
+        let h2_gate = StartupGate::new("OneUptime", "ready");
+        let h2_app =
+            Router::new().route(
+                "/h2",
+                get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move {
+                    format!("h2:{}", peer.ip())
+                }),
+            );
+        let h2_server = tokio::spawn(serve_router_with_timeouts(
+            h2_listener,
+            h2_app,
+            h2_shutdown.subscribe(),
+            Duration::from_secs(2),
+            Duration::from_secs(10),
+        ));
+        let h2_stream = tokio::net::TcpStream::connect(h2_addr).await?;
+        let (mut sender, conn) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(h2_stream))
+                .await?;
+        let conn_task = tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let req = Request::builder()
+            .uri(format!("http://{h2_addr}/h2"))
+            .body(Body::empty())?;
+        let resp = sender.send_request(req).await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await?.to_bytes();
+        assert_eq!(&body[..], b"h2:127.0.0.1");
+        h2_shutdown.trigger(&h2_gate);
+        tokio::time::timeout(Duration::from_secs(3), h2_server).await??;
+        conn_task.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn home_role_stateless_docs_and_legacy_npm_migrate_run_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        ou_testkit::trace_everything();
+        // 1. AppRole::Home through run_cli_with_shutdown with unknown setting warning + clean stop
+        let free = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let home_port = free.local_addr()?.port().to_string();
+        drop(free);
+        let mut home_env = EnvSource::from_pairs([
+            ("BIND_HOST", "127.0.0.1"),
+            ("OPENTELEMETRY_PROMETHEUS_PORT", "off"),
+            ("UNKNOWN_AUDIT_COVERAGE_SETTING", "1"),
+        ]);
+        let shutdown = Arc::new(ShutdownController::new());
+        let trigger = Arc::clone(&shutdown);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let gate = StartupGate::new("OneUptime", "stop");
+            trigger.trigger(&gate);
+        });
+        let stopped = run_cli_with_shutdown(
+            ["oneuptime", "--role", "home", "--port", &home_port],
+            &mut home_env,
+            shutdown,
+            None,
+        )
+        .await?;
+        assert!(stopped.starts_with("stopped 127.0.0.1:"), "{stopped}");
+
+        // 2. build_stateless_docs_server defaults BLOB_STORE_BACKEND and shipped ENCRYPTION_SECRET
+        let docs_env = EnvSource::from_pairs([
+            ("ENABLED_FEATURES", "docs"),
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false"),
+            ("ENCRYPTION_SECRET", "secret"),
+        ]);
+        let mut docs_cfg = AppConfig::from_env(&docs_env, Some(AppRole::Api), None)?;
+        docs_cfg.port = 0;
+        assert!(is_stateless_docs_only(&docs_cfg));
+        let docs_state = RuntimeState::new("api", "OneUptime", "18.8.0", "dev");
+        let (docs_router, docs_routes) =
+            build_stateless_docs_server(&docs_cfg, &docs_env, docs_state, None).await?;
+        assert!(docs_routes.is_none());
+        let live_resp = docs_router
+            .oneshot(Request::builder().uri("/status/live").body(Body::empty())?)
+            .await?;
+        assert_eq!(live_resp.status(), StatusCode::OK);
+
+        // 3. Legacy `npm run migrate -- --dry-run` routes to migrate subcommand and logs notice
+        let mut legacy_env =
+            EnvSource::from_pairs([("DATABASE_HOST", "127.0.0.1"), ("DATABASE_PORT", "1")]);
+        let legacy_res = run_cli_with_shutdown(
+            ["oneuptime", "npm", "run", "migrate", "--", "--dry-run"],
+            &mut legacy_env,
+            Arc::new(ShutdownController::new()),
+            None,
+        )
+        .await;
+        assert!(legacy_res.is_err_and(|e| e.starts_with("could not connect to PostgreSQL")));
+
+        // 4. Invalid BLOB_STORE_BACKEND triggers compose error in stateless docs and serve loop
+        let bad_blob_env = EnvSource::from_pairs([
+            ("BIND_HOST", "127.0.0.1"),
+            ("BLOB_STORE_BACKEND", "invalid-backend"),
+            ("ENABLED_FEATURES", "docs"),
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false"),
+            ("OPENTELEMETRY_PROMETHEUS_PORT", "off"),
+        ]);
+        let mut bad_docs_cfg = AppConfig::from_env(&bad_blob_env, Some(AppRole::Api), None)?;
+        bad_docs_cfg.port = 0;
+        let bad_docs = build_stateless_docs_server(
+            &bad_docs_cfg,
+            &bad_blob_env,
+            RuntimeState::new("api", "OneUptime", "18.8.0", "dev"),
+            None,
+        )
+        .await;
+        assert!(bad_docs.is_err());
+
+        let bad_serve_env = EnvSource::from_pairs([
+            ("BIND_HOST", "127.0.0.1"),
+            ("BLOB_STORE_BACKEND", "invalid-backend"),
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false"),
+            ("CLICKHOUSE_CONNECT_NON_FATAL", "true"),
+            ("OPENTELEMETRY_PROMETHEUS_PORT", "off"),
+        ]);
+        let mut bad_serve_cfg = AppConfig::from_env(&bad_serve_env, Some(AppRole::Api), None)?;
+        bad_serve_cfg.port = 0;
+        let bad_serve = tokio::time::timeout(
+            Duration::from_secs(5),
+            serve_with_shutdown_and_drain_inner(
+                &bad_serve_cfg,
+                &bad_serve_env,
+                RuntimeState::new("api", "OneUptime", "18.8.0", "dev"),
+                ShutdownController::new().subscribe(),
+                None,
+                Duration::from_millis(100),
+            ),
+        )
+        .await?;
+        assert!(matches!(bad_serve, Err(ServeFailure::Recorded(_))));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn boot_migration_wait_timeout_cancel_and_boot_migrate_mismatch(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        ou_testkit::trace_everything();
+        let empty_db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pg_parsed = url::Url::parse(empty_db.url())?;
+        let db_name = pg_parsed.path().trim_start_matches('/').to_string();
+
+        // 1. Non-migrating pod on an empty database times out waiting for schema migrations -> fatal_tx
+        let timeout_env = EnvSource::from_pairs([
+            ("BIND_HOST", "127.0.0.1".to_string()),
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false".to_string()),
+            ("DATABASE_MIGRATION_WAIT_TIMEOUT_MS", "50".to_string()),
+            ("CLICKHOUSE_CONNECT_NON_FATAL", "true".to_string()),
+            ("BLOB_STORE_BACKEND", "memory".to_string()),
+            ("OPENTELEMETRY_PROMETHEUS_PORT", "off".to_string()),
+            (
+                "DATABASE_HOST",
+                pg_parsed.host_str().unwrap_or("127.0.0.1").to_string(),
+            ),
+            (
+                "DATABASE_PORT",
+                pg_parsed.port().unwrap_or(5432).to_string(),
+            ),
+            ("DATABASE_USERNAME", pg_parsed.username().to_string()),
+            (
+                "DATABASE_PASSWORD",
+                pg_parsed.password().unwrap_or("").to_string(),
+            ),
+            ("DATABASE_NAME", db_name.clone()),
+        ]);
+        let mut timeout_cfg = AppConfig::from_env(&timeout_env, Some(AppRole::Worker), None)?;
+        timeout_cfg.port = 0;
+        let timeout_res = tokio::time::timeout(
+            Duration::from_secs(10),
+            serve_with_shutdown_and_drain_inner(
+                &timeout_cfg,
+                &timeout_env,
+                RuntimeState::new("api", "OneUptime", "18.8.0", "dev"),
+                ShutdownController::new().subscribe(),
+                None,
+                Duration::from_millis(100),
+            ),
+        )
+        .await?;
+        assert!(matches!(timeout_res, Err(ServeFailure::Recorded(_))));
+
+        // 2. Non-migrating pod on empty database cancelled via shutdown while waiting -> clean stop
+        let mut cancel_env = timeout_env.clone();
+        cancel_env.set("DATABASE_MIGRATION_WAIT_TIMEOUT_MS", "60000");
+        let cancel_shutdown = Arc::new(ShutdownController::new());
+        let cancel_trigger = Arc::clone(&cancel_shutdown);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let gate = StartupGate::new("OneUptime", "cancel");
+            cancel_trigger.trigger(&gate);
+        });
+        let cancel_res = tokio::time::timeout(
+            Duration::from_secs(10),
+            serve_with_shutdown_and_drain_inner(
+                &timeout_cfg,
+                &cancel_env,
+                RuntimeState::new("api", "OneUptime", "18.8.0", "dev"),
+                cancel_shutdown.subscribe(),
+                None,
+                Duration::from_millis(100),
+            ),
+        )
+        .await?;
+        assert!(
+            cancel_res.is_ok(),
+            "expected clean cancel, got {cancel_res:?}"
+        );
+
+        // 3. Migrating pod with mismatched ENCRYPTION_SECRET triggers fatal_tx via boot migrate step
+        let (_mig_db, mig_pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let _ = ou_db_pg::run_release_migrations(&mig_pool).await?;
+        mig_pool.close().await;
+        let mig_parsed = url::Url::parse(_mig_db.url())?;
+        let mig_name = mig_parsed.path().trim_start_matches('/').to_string();
+        let seed_env = EnvSource::from_pairs([
+            (
+                "DATABASE_HOST",
+                mig_parsed.host_str().unwrap_or("127.0.0.1").to_string(),
+            ),
+            (
+                "DATABASE_PORT",
+                mig_parsed.port().unwrap_or(5432).to_string(),
+            ),
+            ("DATABASE_USERNAME", mig_parsed.username().to_string()),
+            (
+                "DATABASE_PASSWORD",
+                mig_parsed.password().unwrap_or("").to_string(),
+            ),
+            ("DATABASE_NAME", mig_name.clone()),
+            ("ENCRYPTION_SECRET", "boot-key-one".to_string()),
+        ]);
+        migrate::check_encryption_key_at_boot(&seed_env)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+
+        let mut mismatch_env = seed_env.clone();
+        mismatch_env.set("BIND_HOST", "127.0.0.1");
+        mismatch_env.set("RUN_DATABASE_MIGRATIONS_ON_BOOT", "true");
+        mismatch_env.set("CLICKHOUSE_CONNECT_NON_FATAL", "true");
+        mismatch_env.set("BLOB_STORE_BACKEND", "memory");
+        mismatch_env.set("OPENTELEMETRY_PROMETHEUS_PORT", "off");
+        mismatch_env.set("ENCRYPTION_SECRET", "boot-key-two");
+        if let Ok(ch_url) = std::env::var("OU_TEST_CLICKHOUSE_URL") {
+            if let Ok(parsed) = url::Url::parse(&ch_url) {
+                mismatch_env.set("CLICKHOUSE_HOST", parsed.host_str().unwrap_or("127.0.0.1"));
+                mismatch_env.set("CLICKHOUSE_PORT", parsed.port().unwrap_or(8123).to_string());
+                mismatch_env.set("CLICKHOUSE_USER", parsed.username());
+                mismatch_env.set("CLICKHOUSE_PASSWORD", parsed.password().unwrap_or(""));
+            }
+        }
+        let mut mismatch_cfg = AppConfig::from_env(&mismatch_env, Some(AppRole::Api), None)?;
+        mismatch_cfg.port = 0;
+        let mismatch_res = tokio::time::timeout(
+            Duration::from_secs(45),
+            serve_with_shutdown_and_drain_inner(
+                &mismatch_cfg,
+                &mismatch_env,
+                RuntimeState::new("api", "OneUptime", "18.8.0", "dev"),
+                ShutdownController::new().subscribe(),
+                None,
+                Duration::from_millis(100),
+            ),
+        )
+        .await?;
+        assert!(
+            matches!(
+                mismatch_res,
+                Err(ServeFailure::Recorded(ref msg))
+                    if msg.starts_with(ou_setup::key_check::ENCRYPTION_SECRET_MISMATCH_PROBLEM)
+            ),
+            "expected encryption mismatch Recorded failure, got {mismatch_res:?}"
+        );
+
+        // 4. Migrating pod with matching ENCRYPTION_SECRET completes boot migrate step cleanly,
+        // and auxiliary OTLP gRPC / MQTT tasks handle occupied-port bind failures & shutdown cleanly.
+        let mut ok_mig_env = mismatch_env.clone();
+        ok_mig_env.set("ENCRYPTION_SECRET", "boot-key-one");
+        ok_mig_env.set("OTLP_GRPC_PORT", "off");
+        ok_mig_env.set("MQTT_INGEST_ENABLED", "false");
+        let mut ingest_cfg = AppConfig::from_env(&ok_mig_env, Some(AppRole::Ingest), None)?;
+        ingest_cfg.port = 0;
+        let ok_state = RuntimeState::new("api", "OneUptime", "18.8.0", "dev");
+        let ok_shutdown = ShutdownController::new();
+        let (_router, maybe_routes) = build_app_server_with_context(
+            &ingest_cfg,
+            &ok_mig_env,
+            ok_state,
+            None,
+            DatastoreWaits {
+                valkey: Duration::from_secs(2),
+                boot: DatastoreWait::from_env(&ok_mig_env),
+            },
+            ok_shutdown.subscribe(),
+            None,
+        )
+        .await?;
+        if let Some(routes) = maybe_routes {
+            // Wait until routes finish booting so OTLP service & MQTT broker are published
+            let mut otlp_rx = routes.subscribe_otlp_service();
+            let _ =
+                tokio::time::timeout(Duration::from_secs(15), otlp_rx.wait_for(Option::is_some))
+                    .await;
+            let mut mqtt_rx = routes.subscribe_mqtt_broker();
+            let _ = tokio::time::timeout(Duration::from_secs(5), mqtt_rx.wait_for(Option::is_some))
+                .await;
+
+            // Occupied OTLP gRPC port inside spawn_otlp_grpc_task triggers fatal_tx & returns Err
+            let occ_grpc = TcpListener::bind("127.0.0.1:0").await?;
+            let occ_grpc_addr = occ_grpc.local_addr()?;
+            let (r_tx, r_rx) = watch::channel(Some(routes.clone()));
+            let (f_tx, f_rx) = watch::channel(None);
+            let aux_shutdown = ShutdownController::new();
+            let grpc_fail =
+                spawn_otlp_grpc_task(occ_grpc_addr, 16, r_rx.clone(), &aux_shutdown, f_tx.clone());
+            let grpc_out = tokio::time::timeout(Duration::from_secs(5), grpc_fail).await??;
+            assert!(grpc_out.is_err());
+            assert!(f_rx.borrow().is_some());
+            drop(occ_grpc);
+
+            // Occupied MQTT TCP port inside spawn_mqtt_tcp_task triggers fatal_tx & returns Err
+            let occ_mqtt = TcpListener::bind("127.0.0.1:0").await?;
+            let occ_mqtt_port = occ_mqtt.local_addr()?.port();
+            let (mf_tx, mf_rx) = watch::channel(None);
+            let mqtt_fail = spawn_mqtt_tcp_task(
+                ou_app::ingest::MqttTcpConfig {
+                    enabled: true,
+                    bind_host: "127.0.0.1".to_string(),
+                    port: occ_mqtt_port,
+                    max_connections: 16,
+                },
+                r_rx.clone(),
+                &aux_shutdown,
+                mf_tx,
+            );
+            let mqtt_out = tokio::time::timeout(Duration::from_secs(5), mqtt_fail).await??;
+            assert!(mqtt_out.is_err());
+            assert!(mf_rx.borrow().is_some());
+            drop(occ_mqtt);
+
+            // Disabled MQTT config inside spawn_mqtt_tcp_task returns Ok(()) via None handle
+            let (df_tx, _df_rx) = watch::channel(None);
+            let mqtt_disabled = spawn_mqtt_tcp_task(
+                ou_app::ingest::MqttTcpConfig {
+                    enabled: false,
+                    bind_host: "127.0.0.1".to_string(),
+                    port: 0,
+                    max_connections: 16,
+                },
+                r_rx,
+                &aux_shutdown,
+                df_tx,
+            );
+            let disabled_out =
+                tokio::time::timeout(Duration::from_secs(5), mqtt_disabled).await??;
+            assert_eq!(disabled_out, Ok(()));
+
+            drop(r_tx);
+            let _ = routes.drain_background_tasks(Duration::from_secs(2)).await;
+        }
+        drop(_router);
+
+        // 5. StatusPage routes (no OTLP service / MQTT broker) exercise shutdown while waiting
+        // on subscribe_otlp_service / subscribe_mqtt_broker.
+        let mut sp_env = seed_env.clone();
+        sp_env.set("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false");
+        sp_env.set("CLICKHOUSE_CONNECT_NON_FATAL", "true");
+        sp_env.set("BLOB_STORE_BACKEND", "memory");
+        sp_env.set("OPENTELEMETRY_PROMETHEUS_PORT", "off");
+        let mut sp_cfg = AppConfig::from_env(&sp_env, Some(AppRole::StatusPage), None)?;
+        sp_cfg.port = 0;
+        let sp_shutdown = ShutdownController::new();
+        let (_sp_router, sp_maybe_routes) = build_app_server_with_context(
+            &sp_cfg,
+            &sp_env,
+            RuntimeState::new("api", "OneUptime", "18.8.0", "dev"),
+            None,
+            DatastoreWaits {
+                valkey: Duration::from_secs(2),
+                boot: DatastoreWait::from_env(&sp_env),
+            },
+            sp_shutdown.subscribe(),
+            None,
+        )
+        .await?;
+        if let Some(sp_routes) = sp_maybe_routes {
+            let (sr_tx, sr_rx) = watch::channel(Some(sp_routes.clone()));
+            let (sf_tx, _sf_rx) = watch::channel(None);
+            let wait_shutdown = ShutdownController::new();
+            let g_task = spawn_otlp_grpc_task(
+                "127.0.0.1:0".parse()?,
+                16,
+                sr_rx.clone(),
+                &wait_shutdown,
+                sf_tx.clone(),
+            );
+            let m_task = spawn_mqtt_tcp_task(
+                ou_app::ingest::MqttTcpConfig {
+                    enabled: true,
+                    bind_host: "127.0.0.1".to_string(),
+                    port: 0,
+                    max_connections: 16,
+                },
+                sr_rx,
+                &wait_shutdown,
+                sf_tx,
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let gate = StartupGate::new("OneUptime", "stop");
+            wait_shutdown.trigger(&gate);
+            assert_eq!(g_task.await?, Ok(()));
+            assert_eq!(m_task.await?, Ok(()));
+            drop(sr_tx);
+            let _ = sp_routes
+                .drain_background_tasks(Duration::from_secs(2))
+                .await;
+        }
+        drop(_sp_router);
         Ok(())
     }
 }

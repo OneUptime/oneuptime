@@ -571,4 +571,130 @@ mod tests {
             "https://ou.example"
         );
     }
+
+    const TERMINAL_PROMPTER_CHILD_ENV: &str = "OU_CLI_TEST_TERMINAL_PROMPTER_CHILD";
+
+    #[test]
+    fn shared_scripted_parser_and_terminal_prompter_edge_cases(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Child subprocess branch exercising TerminalPrompter with piped stdin.
+        if std::env::var_os(TERMINAL_PROMPTER_CHILD_ENV).is_some() {
+            let p = TerminalPrompter;
+            assert!(p.confirm("Proceed"));
+            assert_eq!(p.text("Host", Some("default")), "custom-host");
+            assert_eq!(p.secret("Token"), Ok("my-token".to_string()));
+            echo_on_stderr("*");
+            return Ok(());
+        }
+
+        // SharedPrompter Debug + Default
+        assert_eq!(
+            format!("{:?}", SharedPrompter::default()),
+            "SharedPrompter(..)"
+        );
+
+        // ScriptedPrompter cancel + asked()
+        let scripted = ScriptedPrompter::new(&["\u{3}", "y", ""]);
+        assert_eq!(scripted.secret("API key"), Err(INPUT_CANCELLED.to_string()));
+        assert!(scripted.confirm("Continue"));
+        assert_eq!(scripted.text("URL", Some("https://x")), "https://x");
+        assert_eq!(
+            scripted.asked(),
+            vec!["API key: ", "Continue [y/N] ", "URL [https://x]: "]
+        );
+
+        // SecretInputParser::default, unknown escape, unknown CSI tilde, OSC ST & stray ESC, backspace
+        let mut parser = SecretInputParser::default();
+        let (action, echo) = parser.feed("\x1bX\x1b[99~\x1b]0;title\x1b\\\x1b]0;a\x1bx\x07ab\x7f");
+        assert_eq!(action, SecretAction::Continue);
+        assert_eq!(echo, "**\u{8} \u{8}");
+        assert_eq!(parser.value(), "a");
+
+        // read_secret_with: EOF on empty -> Cancel, EOF after text -> Submit, invalid UTF-8 -> lossy
+        let mut empty_echo = String::new();
+        assert_eq!(
+            read_secret_with(|_| Ok(0), |s| empty_echo.push_str(s)),
+            Err(INPUT_CANCELLED.to_string())
+        );
+        assert_eq!(empty_echo, "\n");
+
+        let mut eof_chunks: Vec<&[u8]> = vec![b"ok"];
+        let mut eof_echo = String::new();
+        assert_eq!(
+            read_secret_with(
+                |buf| {
+                    let c = eof_chunks.pop().unwrap_or_default();
+                    buf[..c.len()].copy_from_slice(c);
+                    Ok(c.len())
+                },
+                |s| eof_echo.push_str(s),
+            ),
+            Ok("ok".to_string())
+        );
+        assert_eq!(eof_echo, "**\n");
+
+        let mut bad_utf8: Vec<&[u8]> = vec![b"\xff\xfe\r"];
+        let mut bad_echo = String::new();
+        let bad = read_secret_with(
+            |buf| {
+                let c = bad_utf8.pop().unwrap_or_default();
+                buf[..c.len()].copy_from_slice(c);
+                Ok(c.len())
+            },
+            |s| bad_echo.push_str(s),
+        )?;
+        assert_eq!(bad, "\u{FFFD}\u{FFFD}");
+
+        // Spawn self in a child process with piped stdin to cover TerminalPrompter & fallback secret read.
+        let mut child = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "prompt::tests::shared_scripted_parser_and_terminal_prompter_edge_cases",
+            ])
+            .env(TERMINAL_PROMPTER_CHILD_ENV, "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(b"yes\ncustom-host\n\x1b[200~my-token\x1b[201~\n")?;
+        }
+        let output = child.wait_with_output()?;
+        assert!(output.status.success(), "{output:?}");
+
+        // On Unix, also exercise TerminalPrompter::secret on a real PTY so RawMode::enter()
+        // and Drop restore termios cleanly and read_secret_from_terminal runs raw mode.
+        #[cfg(unix)]
+        {
+            let exe = std::env::current_exe()?;
+            let py = concat!(
+                "import os, pty, select, subprocess, sys, time\n",
+                "m, s = pty.openpty()\n",
+                "env = os.environ.copy()\n",
+                "env['OU_CLI_TEST_TERMINAL_PROMPTER_CHILD'] = '1'\n",
+                "p = subprocess.Popen([sys.argv[1], '--exact', 'prompt::tests::shared_scripted_parser_and_terminal_prompter_edge_cases'], stdin=s, stdout=s, stderr=s, env=env)\n",
+                "os.close(s)\n",
+                "os.write(m, b'yes\\ncustom-host\\n')\n",
+                "time.sleep(0.15)\n",
+                "os.write(m, b'my-token\\r')\n",
+                "while True:\n",
+                "    r, _, _ = select.select([m], [], [], 2.0)\n",
+                "    if not r:\n",
+                "        break\n",
+                "    try:\n",
+                "        chunk = os.read(m, 4096)\n",
+                "    except OSError:\n",
+                "        break\n",
+                "    if not chunk:\n",
+                "        break\n",
+                "os.close(m)\n",
+                "sys.exit(p.wait(timeout=5))\n",
+            );
+            let pty_out = std::process::Command::new("python3")
+                .args(["-c", py, exe.to_str().ok_or("utf8")?])
+                .output()?;
+            assert!(pty_out.status.success(), "{pty_out:?}");
+        }
+        Ok(())
+    }
 }
