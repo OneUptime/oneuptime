@@ -38,7 +38,9 @@ jobs:
   lint:
     name: Rust Format, Clippy & Deny
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Two full-workspace clippy passes (`--all-targets --all-features` and
+    # `--check-unreachable-pub`) plus fmt, hygiene, and cargo-deny can exceed 30m.
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
