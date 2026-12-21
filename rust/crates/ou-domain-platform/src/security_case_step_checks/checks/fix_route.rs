@@ -13,6 +13,7 @@ use crate::security_case_step_checks::types::{
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::code_fix::fix_production::verdict::FIX_PRODUCTION_THRESHOLDS;
+use ou_code_host::pull_request_state::PullRequestState;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -87,7 +88,7 @@ pub fn get_shipped_changes(
 ) -> Vec<ShippedChange> {
     let mut all: Vec<ShippedChange> = Vec::new();
     for pr in &changes.pull_requests {
-        if pr.state != "Merged" {
+        if pr.state != PullRequestState::Merged.as_str() {
             continue;
         }
         let Some(deployed_at) = pr.deployed_at else {
@@ -270,9 +271,12 @@ pub fn decide_nothing_shipped(
     let merged = changes
         .pull_requests
         .iter()
-        .filter(|pr| pr.state == "Merged" && pr.merged_at.is_some())
+        .filter(|pr| pr.state == PullRequestState::Merged.as_str() && pr.merged_at.is_some())
         .max_by_key(|pr| pr.merged_at);
-    let open = changes.pull_requests.iter().find(|pr| pr.state == "Open");
+    let open = changes
+        .pull_requests
+        .iter()
+        .find(|pr| pr.state == PullRequestState::Open.as_str());
     let service_id = scope.service_ids.first().map(String::as_str).unwrap_or("");
     let service = changes
         .service_names

@@ -5,13 +5,15 @@ use crate::security_case_connections::match_rules::{
     SECURITY_LOG_RESOURCE_ID_ATTRIBUTE, SECURITY_LOG_RESOURCE_TYPE_ATTRIBUTE,
 };
 use crate::security_case_context::matches::{
-    SecurityCaseMatchBasis, SecurityCaseMatchedDetectionJson, SecurityCaseMatchesJson,
+    SecurityCaseMatchBasis, SecurityCaseMatchRuleJson, SecurityCaseMatchedDetectionJson,
+    SecurityCaseMatchesJson,
 };
+use crate::security_case_ingest::{SOURCE_CONNECTED_PRODUCT, SOURCE_DETECTION_RULE};
 use crate::security_case_step_checks::checks::{
     decide_account_changes, decide_block_address, decide_contain, decide_credentials,
     decide_false_positive, decide_fix_route, decide_incident, decide_indicator_block, decide_mfa,
-    decide_requests, get_step_check, get_step_checks, AccountMfaInput, BlockAddressInput,
-    ContainTarget, FixRouteCriterion, ShippedChange,
+    decide_nothing_shipped, decide_requests, get_shipped_changes, get_step_check, get_step_checks,
+    AccountMfaInput, BlockAddressInput, ContainTarget, FixRouteCriterion, ShippedChange,
 };
 use crate::security_case_step_checks::evidence::address_requests::{
     get_bucket_cache_key, merge_source_readings, read_bucket, write_bucket, AddressRequestsBucket,
@@ -29,9 +31,11 @@ use crate::security_case_step_checks::helpers::{
     RouteAttackScope, RouteMatch, RouteMatchKind,
 };
 use crate::security_case_step_checks::response_plan::{
-    build_response_plan, get_step_value, hash_text, ResponsePhase, ResponsePlanInput, ResponseStep,
+    build_response_plan, get_crowdsec_own_address_bans, get_request_outcome_summary,
+    get_step_value, hash_text, read_playbook_runs, RequestOutcomeSummaryKind, ResponseActionKind,
+    ResponsePhase, ResponsePlanInput, ResponsePlaybook, ResponsePlaybookRunState, ResponseStep,
     ResponseStepCheck, ResponseStepCompletion, ResponseTask, ResponseText, SecurityCaseStage,
-    RESPONSE_STEP_KINDS,
+    HOST_CONTAINMENT_ACTIONS, RESPONSE_STEP_KINDS, USER_CONTAINMENT_ACTIONS,
 };
 use crate::security_case_step_checks::types::{
     evidence_of, get_case_next_step_check_at, is_still_regressed, plain_sentence, sentence,
@@ -39,16 +43,21 @@ use crate::security_case_step_checks::types::{
     AccountChangeFacts, AccountChangePolicyDocument, AccountChangeState, AccountChangesReading,
     AccountFixFacts, AccountFixReading, AccountProductAnswer, AddressBlockEvidence,
     AddressCoverage, AddressCoverageReading, AddressFactsReading, AddressRequestsReading,
-    ContainmentProductAnswer, ContainmentStateReading, EvidenceBuilder, IndicatorBlock,
-    IndicatorBlockDestination, IndicatorBlockReading, MonitorOutage, MonitorSummary,
-    MonitorsDownReading, ProductContainment, ProductContainmentHow, ProductContainmentReading,
-    RouteAttackCounts, RouteAttacksReading, SecurityCaseStepCheckEvidence,
-    SecurityCaseStepCheckState, SentenceExtras, StepCheckResult, StepCheckTarget,
+    ContainmentProductAnswer, ContainmentStateReading, EvidenceBuilder, FixChangesReading,
+    FixPullRequest, IndicatorBlock, IndicatorBlockDestination, IndicatorBlockReading,
+    MonitorOutage, MonitorSummary, MonitorsDownReading, ProductContainment, ProductContainmentHow,
+    ProductContainmentReading, RouteAttackCounts, RouteAttacksReading,
+    SecurityCaseStepCheckEvidence, SecurityCaseStepCheckState, SentenceExtras, StepCheckResult,
+    StepCheckTarget,
 };
+use crate::security_connections::crowdsec_own_address::CROWDSEC_OWN_ADDRESS_RULE_NAME;
 use crate::security_signals::entities::{
     SecurityEntity, ENTITY_HOST, ENTITY_IP_ADDRESS, ENTITY_USER,
 };
 use chrono::{DateTime, Duration, TimeZone, Utc};
+use ou_code_host::pull_request_state::PullRequestState;
+use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
+use ou_security_connectors::containment::ContainmentAction;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
@@ -115,7 +124,7 @@ fn sample_detection(
 ) -> SecurityCaseMatchedDetectionJson {
     SecurityCaseMatchedDetectionJson {
         id: Uuid::new_v4().to_string(),
-        source: "DetectionRule".to_string(),
+        source: SOURCE_DETECTION_RULE.to_string(),
         title: "SQL Injection".to_string(),
         severity: "High".to_string(),
         group_value: "198.51.100.7".to_string(),
@@ -276,7 +285,12 @@ fn proxy_addresses_and_route_scope_match_node_rules() -> Result<(), &'static str
                     SECURITY_LOG_RESOURCE_ID_ATTRIBUTE: svc_id.clone()
                 }
             })],
-            BTreeMap::from([("ReachedDatabase".to_string(), 2)]),
+            BTreeMap::from([(
+                SecurityEventRequestOutcome::ReachedDatabase
+                    .as_str()
+                    .to_string(),
+                2,
+            )]),
         )],
         detection_count: 1,
         unreadable_sources: Vec::new(),
@@ -1127,5 +1141,277 @@ fn decide_functions_cover_all_13_step_checks() -> Result<(), &'static str> {
         decide_account_changes(&[change], &still_reading, now, &acct_target).state,
         SecurityCaseStepCheckState::NotDone
     );
+    Ok(())
+}
+
+#[test]
+fn wire_enum_strings_match_canonical_values_and_reject_pascal_case_mismatches(
+) -> Result<(), &'static str> {
+    let opened = dt(2026, 4, 10, 10, 0, 0)?;
+    let merged_at = opened + Duration::minutes(15);
+    let deployed_at = opened + Duration::minutes(20);
+
+    // 1. Request outcomes use space-separated canonical wire strings ("Reached App", "Reached Database").
+    let db_summary = get_request_outcome_summary(&BTreeMap::from([(
+        SecurityEventRequestOutcome::ReachedDatabase
+            .as_str()
+            .to_string(),
+        2,
+    )]));
+    assert_eq!(db_summary.kind, RequestOutcomeSummaryKind::SomeGotThrough);
+    assert_eq!((db_summary.followed, db_summary.through), (2, 2));
+
+    let app_summary = get_request_outcome_summary(&BTreeMap::from([
+        (
+            SecurityEventRequestOutcome::ReachedApp.as_str().to_string(),
+            3,
+        ),
+        (
+            SecurityEventRequestOutcome::Rejected.as_str().to_string(),
+            1,
+        ),
+    ]));
+    assert_eq!(app_summary.kind, RequestOutcomeSummaryKind::SomeGotThrough);
+    assert_eq!((app_summary.followed, app_summary.through), (4, 3));
+
+    let wrong_outcome = get_request_outcome_summary(&BTreeMap::from([
+        ("ReachedDatabase".to_string(), 5),
+        ("ReachedApp".to_string(), 5),
+    ]));
+    assert_eq!(wrong_outcome.kind, RequestOutcomeSummaryKind::NotFollowed);
+
+    // 2. Pull request states use lowercase canonical wire strings ("open", "merged").
+    let scope = RouteAttackScope {
+        route: "/api/orders".to_string(),
+        rule: RouteMatch {
+            kind: RouteMatchKind::Exact,
+            path: "/api/orders".to_string(),
+        },
+        kinds: vec!["sqli".to_string()],
+        service_ids: vec!["svc-1".to_string()],
+    };
+    let open_pr = FixPullRequest {
+        id: Uuid::new_v4().to_string(),
+        is_linked: true,
+        number: Some(42),
+        url: "https://github.com/acme/api/pull/42".to_string(),
+        host: "GitHub".to_string(),
+        state: PullRequestState::Open.as_str().to_string(),
+        merged_at: None,
+        deployed_at: None,
+        deployed_version: String::new(),
+        deployed_commit_sha: String::new(),
+    };
+    let open_res = decide_nothing_shipped(
+        &scope,
+        &FixChangesReading {
+            pull_requests: vec![open_pr.clone()],
+            deploys: Vec::new(),
+            has_deploy_data: true,
+            service_names: BTreeMap::from([("svc-1".to_string(), "Orders API".to_string())]),
+        },
+    );
+    assert_eq!(open_res.state, SecurityCaseStepCheckState::NotDone);
+    assert_eq!(
+        open_res.evidence.sentence.template,
+        words::CHECK_FIX_LINKED_PULL_REQUEST_OPEN.into()
+    );
+
+    let merged_unshipped = FixPullRequest {
+        state: PullRequestState::Merged.as_str().to_string(),
+        merged_at: Some(merged_at),
+        ..open_pr.clone()
+    };
+    let unshipped_res = decide_nothing_shipped(
+        &scope,
+        &FixChangesReading {
+            pull_requests: vec![merged_unshipped.clone()],
+            deploys: Vec::new(),
+            has_deploy_data: true,
+            service_names: BTreeMap::from([("svc-1".to_string(), "Orders API".to_string())]),
+        },
+    );
+    assert_eq!(unshipped_res.state, SecurityCaseStepCheckState::NotDone);
+    assert_eq!(
+        unshipped_res.evidence.sentence.template,
+        words::CHECK_FIX_PULL_REQUEST_NOT_SHIPPED.into()
+    );
+
+    let merged_shipped = FixPullRequest {
+        deployed_at: Some(deployed_at),
+        deployed_version: "v2.0.1".to_string(),
+        ..merged_unshipped
+    };
+    let shipped = get_shipped_changes(
+        &FixChangesReading {
+            pull_requests: vec![merged_shipped],
+            deploys: Vec::new(),
+            has_deploy_data: true,
+            service_names: BTreeMap::new(),
+        },
+        opened,
+    );
+    assert_eq!(shipped.len(), 1);
+    assert_eq!(shipped[0].label, "v2.0.1");
+
+    // PascalCase "Merged" must not match canonical lowercase "merged".
+    let wrong_pr_shipped = get_shipped_changes(
+        &FixChangesReading {
+            pull_requests: vec![FixPullRequest {
+                state: "Merged".to_string(),
+                merged_at: Some(merged_at),
+                deployed_at: Some(deployed_at),
+                deployed_version: "v2.0.1".to_string(),
+                ..open_pr
+            }],
+            deploys: Vec::new(),
+            has_deploy_data: true,
+            service_names: BTreeMap::new(),
+        },
+        opened,
+    );
+    assert!(wrong_pr_shipped.is_empty());
+
+    // 3. Containment playbook actions & playbook run waiting state ("Waiting for Approval").
+    assert!(USER_CONTAINMENT_ACTIONS.contains(&ContainmentAction::SuspendOktaUser.as_str()));
+    assert!(HOST_CONTAINMENT_ACTIONS.contains(&ContainmentAction::ContainCrowdStrikeHost.as_str()));
+    assert!(!USER_CONTAINMENT_ACTIONS.contains(&"SuspendOktaUser"));
+    assert!(!HOST_CONTAINMENT_ACTIONS.contains(&"ContainCrowdStrikeHost"));
+
+    let (ran_ids, run_states) = read_playbook_runs(&[
+        ("pb-wait".to_string(), "Waiting for Approval".to_string()),
+        ("pb-wrong".to_string(), "WaitingForApproval".to_string()),
+        ("pb-done".to_string(), "Succeeded".to_string()),
+    ]);
+    assert_eq!(ran_ids, vec!["pb-done".to_string()]);
+    assert_eq!(
+        run_states.get("pb-wait"),
+        Some(&ResponsePlaybookRunState::Waiting)
+    );
+    assert!(!run_states.contains_key("pb-wrong"));
+
+    // 4. Detection source "Detection Rule" emits false-positive rule exception step;
+    //    containment playbooks with space-separated actions wire RunPlaybook / waiting state.
+    let rule_id = Uuid::new_v4().to_string();
+    let mut rule_det = sample_detection(Vec::new(), BTreeMap::new());
+    rule_det.rule = Some(SecurityCaseMatchRuleJson {
+        id: rule_id.clone(),
+        name: "SQL Injection".to_string(),
+        description: String::new(),
+        is_enabled: true,
+        is_real_time: false,
+        is_correlation: false,
+        threshold: 1,
+        group_by_field: "principalIp".to_string(),
+        distinct_count_field: String::new(),
+        window_in_minutes: 5,
+        sigma_rule_yaml: String::new(),
+        false_positives: vec!["Vulnerability scanners".to_string()],
+        references: Vec::new(),
+        look_for: Vec::new(),
+        response_steps: Vec::new(),
+    });
+    let plan = build_response_plan(&ResponsePlanInput {
+        entities: vec![
+            SecurityEntity::new(ENTITY_USER, "alice@acme.com"),
+            SecurityEntity::new(ENTITY_HOST, "web-01"),
+        ],
+        mitre_tactics: Vec::new(),
+        mitre_techniques: Vec::new(),
+        is_assigned: true,
+        has_incident: false,
+        stage: SecurityCaseStage::New,
+        has_contained_status: true,
+        matches: Some(SecurityCaseMatchesJson {
+            detections: vec![rule_det],
+            detection_count: 1,
+            unreadable_sources: Vec::new(),
+            failed_sources: Vec::new(),
+            unvouched_addresses: None,
+        }),
+        playbooks: vec![
+            ResponsePlaybook {
+                id: "pb-wait".to_string(),
+                name: "Suspend in Okta".to_string(),
+                actions: vec![ContainmentAction::SuspendOktaUser.as_str().to_string()],
+            },
+            ResponsePlaybook {
+                id: "pb-host".to_string(),
+                name: "Contain in CrowdStrike".to_string(),
+                actions: vec![ContainmentAction::ContainCrowdStrikeHost
+                    .as_str()
+                    .to_string()],
+            },
+        ],
+        ran_playbook_ids: Vec::new(),
+        playbook_run_states: run_states,
+        tasks: Vec::new(),
+        ai: None,
+        checks: Vec::new(),
+    });
+    let fp_step = plan
+        .steps
+        .iter()
+        .find(|s| s.key == format!("confirm:false-positive:{rule_id}"))
+        .ok_or("expected false-positive step for Detection Rule source")?;
+    assert_eq!(
+        fp_step.action.as_ref().map(|a| a.kind),
+        Some(ResponseActionKind::AddRuleException)
+    );
+    let user_step = plan
+        .steps
+        .iter()
+        .find(|s| s.key == "contain:user:alice@acme.com")
+        .ok_or("expected user contain step")?;
+    assert!(!user_step.is_outside_oneuptime);
+    assert!(user_step.detail.is_some());
+    assert!(
+        user_step.action.is_none(),
+        "waiting playbook run must suppress duplicate RunPlaybook button"
+    );
+    let host_step = plan
+        .steps
+        .iter()
+        .find(|s| s.key == "contain:host:web-01")
+        .ok_or("expected host contain step")?;
+    assert_eq!(
+        host_step.action.as_ref().map(|a| a.kind),
+        Some(ResponseActionKind::RunPlaybook)
+    );
+    assert_eq!(
+        host_step
+            .action
+            .as_ref()
+            .and_then(|a| a.playbook_id.as_deref()),
+        Some("pb-host")
+    );
+
+    // 5. Detection source "Connected Product" detects CrowdSec own-address bans.
+    let mut cs_det = sample_detection(Vec::new(), BTreeMap::new());
+    cs_det.source = SOURCE_CONNECTED_PRODUCT.to_string();
+    cs_det.rule_name = CROWDSEC_OWN_ADDRESS_RULE_NAME.to_string();
+    cs_det.group_value = "203.0.113.88".to_string();
+    cs_det.security_event_connection_id = "conn-cs-1".to_string();
+    let cs_matches = SecurityCaseMatchesJson {
+        detections: vec![cs_det.clone()],
+        detection_count: 1,
+        unreadable_sources: Vec::new(),
+        failed_sources: Vec::new(),
+        unvouched_addresses: None,
+    };
+    let bans = get_crowdsec_own_address_bans(Some(&cs_matches));
+    assert_eq!(bans.len(), 1);
+    assert_eq!(bans[0].value, "203.0.113.88");
+    assert_eq!(bans[0].connection_id, "conn-cs-1");
+
+    cs_det.source = "ConnectedProduct".to_string();
+    let wrong_cs = SecurityCaseMatchesJson {
+        detections: vec![cs_det],
+        detection_count: 1,
+        unreadable_sources: Vec::new(),
+        failed_sources: Vec::new(),
+        unvouched_addresses: None,
+    };
+    assert!(get_crowdsec_own_address_bans(Some(&wrong_cs)).is_empty());
     Ok(())
 }

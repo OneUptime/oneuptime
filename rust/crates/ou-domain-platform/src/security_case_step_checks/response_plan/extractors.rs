@@ -4,6 +4,7 @@ use super::*;
 use crate::security_case_context::matches::{
     DetectionRuleResponseStepJson, SecurityCaseMatchedDetectionJson, SecurityCaseMatchesJson,
 };
+use crate::security_case_ingest::SOURCE_CONNECTED_PRODUCT;
 use crate::security_case_step_checks::helpers::{
     event_attributes, event_field, get_event_request_path, get_opening_matched_detection_json,
     ROUTE_MAX_LENGTH,
@@ -19,10 +20,12 @@ use ou_security::log_parsers::client_address_trust::{
     canonical_address, get_security_address_scope, read_claimed_client_address,
     SecurityAddressScope,
 };
+use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
 use ou_security::log_parsers::scrubbed::{
     get_scrub_placeholder_kind, read_hidden_address, read_hidden_event_user, HiddenAddress,
     HiddenEventUser, ScrubbedAddressRole, ScrubbedUserRole,
 };
+use ou_security_connectors::containment::ContainmentAction;
 use std::collections::{HashMap, HashSet};
 
 // ============================================================================
@@ -57,16 +60,26 @@ pub const RESPONSE_MAX_RULE_STEPS: usize = 10;
 
 /// User containment playbook actions (`USER_CONTAINMENT_ACTIONS`).
 pub const USER_CONTAINMENT_ACTIONS: &[&str] = &[
-    "SuspendOktaUser",
-    "EndOktaSessions",
-    "DisableEntraIdUser",
-    "SignOutEntraIdUser",
-    "SuspendGoogleWorkspaceUser",
-    "SignOutGoogleWorkspaceUser",
+    ContainmentAction::SuspendOktaUser.as_str(),
+    ContainmentAction::EndOktaSessions.as_str(),
+    ContainmentAction::DisableEntraIdUser.as_str(),
+    ContainmentAction::SignOutEntraIdUser.as_str(),
+    ContainmentAction::SuspendGoogleWorkspaceUser.as_str(),
+    ContainmentAction::SignOutGoogleWorkspaceUser.as_str(),
 ];
 
 /// Host containment playbook actions (`HOST_CONTAINMENT_ACTIONS`).
-pub const HOST_CONTAINMENT_ACTIONS: &[&str] = &["ContainCrowdStrikeHost", "IsolateDefenderDevice"];
+pub const HOST_CONTAINMENT_ACTIONS: &[&str] = &[
+    ContainmentAction::ContainCrowdStrikeHost.as_str(),
+    ContainmentAction::IsolateDefenderDevice.as_str(),
+];
+
+/// Stored `SecurityPlaybookRunStatus` wire values read by [`read_playbook_runs`].
+const RUN_STATUS_SUCCEEDED: &str = "Succeeded";
+const RUN_STATUS_WAITING_FOR_APPROVAL: &str = "Waiting for Approval";
+const RUN_STATUS_QUEUED: &str = "Queued";
+const RUN_STATUS_RUNNING: &str = "Running";
+const RUN_STATUS_FAILED: &str = "Failed";
 
 /// C2 ATT&CK IDs (`C2_ATTACK_IDS`).
 pub const C2_ATTACK_IDS: &[&str] = &["TA0011", "T1095", "T1105"];
@@ -229,7 +242,7 @@ pub(super) fn get_request_traces_link(
     for event in &detection.events {
         if only_through {
             let outcome = event_field(event, "requestOutcome");
-            if outcome.is_empty() || outcome == "Rejected" {
+            if outcome.is_empty() || outcome == SecurityEventRequestOutcome::Rejected.as_str() {
                 continue;
             }
         }
@@ -666,7 +679,7 @@ pub fn get_crowdsec_own_address_bans(
     let mut seen: HashSet<String> = HashSet::new();
     for detection in ordered {
         let value = detection.group_value.trim();
-        if detection.source != "ConnectedProduct"
+        if detection.source != SOURCE_CONNECTED_PRODUCT
             || detection.rule_name != CROWDSEC_OWN_ADDRESS_RULE_NAME
             || value.is_empty()
             || !seen.insert(value.to_lowercase())
@@ -857,7 +870,7 @@ pub fn read_playbook_runs(
         if playbook_id.is_empty() {
             continue;
         }
-        if status == "Succeeded" && ran_set.insert(playbook_id.clone()) {
+        if status == RUN_STATUS_SUCCEEDED && ran_set.insert(playbook_id.clone()) {
             ran.push(playbook_id.clone());
         }
         latest
@@ -870,13 +883,13 @@ pub fn read_playbook_runs(
             continue;
         }
         match status.as_str() {
-            "WaitingForApproval" => {
+            RUN_STATUS_WAITING_FOR_APPROVAL => {
                 states.insert(playbook_id, ResponsePlaybookRunState::Waiting);
             }
-            "Queued" | "Running" => {
+            RUN_STATUS_QUEUED | RUN_STATUS_RUNNING => {
                 states.insert(playbook_id, ResponsePlaybookRunState::Running);
             }
-            "Failed" => {
+            RUN_STATUS_FAILED => {
                 states.insert(playbook_id, ResponsePlaybookRunState::Failed);
             }
             _ => {}

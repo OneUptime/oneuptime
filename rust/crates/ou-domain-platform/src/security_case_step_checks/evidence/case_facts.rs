@@ -17,14 +17,17 @@ use crate::security_case_step_checks::types::{
     MonitorSummary, MonitorsDownReading, RouteAttackCounts, RouteAttacksReading, ServiceDeploy,
 };
 use crate::security_signals::entities::{SecurityEntity, ENTITY_IP_ADDRESS};
+use crate::security_threat_intel_lookup::find_active_indicators_by_values;
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::recent_changes::ChangeFields;
+use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, ParamOptions, QuerySettings,
     Statement, TimeoutOverflowMode,
 };
 use ou_db_pg::{InteractionProps, PgService};
 use ou_security::edge_action::{EdgeAction, EDGE_ACTION_ATTRIBUTE};
+use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
 use ou_security::log_parsers::web_attack::{request_attributes, WEB_ATTACK_KIND_ATTRIBUTE};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
@@ -91,29 +94,20 @@ pub async fn read_address_facts(
         )
     };
 
-    // 2. Active ThreatIntelIndicators
+    // 2. Active threat intel indicators in ClickHouse `ThreatIntelIndicatorItemV1`
     let ti_fut = async {
         if ti_values.is_empty() {
             return Ok(0_i64);
         }
-        let rows: Vec<(Uuid,)> = sqlx::query_as(
-            r#"SELECT DISTINCT i."threatIntelFeedId"
-               FROM "ThreatIntelIndicator" AS i
-               INNER JOIN "ThreatIntelFeed" AS f ON f."_id" = i."threatIntelFeedId"
-               WHERE i."projectId" = $1
-                 AND i."deletedAt" IS NULL
-                 AND f."deletedAt" IS NULL
-                 AND COALESCE(f."isEnabled", true) = true
-                 AND i."value" = ANY($2)
-                 AND (i."expiresAt" IS NULL OR i."expiresAt" > $3)"#,
-        )
-        .bind(project_id)
-        .bind(&ti_values)
-        .bind(now)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| EvidenceReadError::Failed(e.to_string()))?;
-        Ok(rows.len() as i64)
+        let indicators =
+            find_active_indicators_by_values(ch, &project_id.to_string(), &ti_values, now)
+                .await
+                .map_err(EvidenceReadError::Failed)?;
+        let distinct_feeds: HashSet<&str> = indicators
+            .iter()
+            .map(|indicator| indicator.feed_id.as_str())
+            .collect();
+        Ok(distinct_feeds.len() as i64)
     };
 
     // 3. Successful sign-ins in ClickHouse SecurityEventItemV1
@@ -440,13 +434,25 @@ pub async fn read_route_attacks(
     stmt.push_sql(" AND outcomeRank >= 2 AND requestTraceId != '') AS throughAfterTraceIds, countIf(isEdge = 1 AND requestAt >= ");
     stmt.push_param(ChParamType::DateTime64, split_str);
     stmt.push_sql(") AS edgeStoppedAfter FROM (SELECT if(traceId != '', traceId, eventUid) AS requestKey, min(time) AS requestAt, max(multiIf(requestOutcome = ");
-    stmt.push_param(ChParamType::String, "ReachedDatabase");
+    stmt.push_param(
+        ChParamType::String,
+        SecurityEventRequestOutcome::ReachedDatabase.as_str(),
+    );
     stmt.push_sql(", 4, requestOutcome = ");
-    stmt.push_param(ChParamType::String, "Errored");
+    stmt.push_param(
+        ChParamType::String,
+        SecurityEventRequestOutcome::Errored.as_str(),
+    );
     stmt.push_sql(", 3, requestOutcome = ");
-    stmt.push_param(ChParamType::String, "ReachedApp");
+    stmt.push_param(
+        ChParamType::String,
+        SecurityEventRequestOutcome::ReachedApp.as_str(),
+    );
     stmt.push_sql(", 2, requestOutcome = ");
-    stmt.push_param(ChParamType::String, "Rejected");
+    stmt.push_param(
+        ChParamType::String,
+        SecurityEventRequestOutcome::Rejected.as_str(),
+    );
     stmt.push_sql(", 1, 0)) AS outcomeRank, max(attributes[");
     stmt.push_param(ChParamType::String, EDGE_ACTION_ATTRIBUTE);
     stmt.push_sql(&format!(
@@ -588,7 +594,7 @@ fn read_pr_row(r: &sqlx::postgres::PgRow, is_linked: bool) -> FixPullRequest {
         .ok()
         .flatten()
         .unwrap_or_default();
-    let deployed_at = if state == "Merged" {
+    let deployed_at = if state == PullRequestState::Merged.as_str() {
         r.try_get("deployedAt").ok().flatten()
     } else {
         None

@@ -44,6 +44,14 @@ const RULE_CONTRIBUTION_PREFIX: &str = "rule:";
 const INDICATOR_CONFIDENCE_STATED: &str = ", confidence ";
 const STIX_INDICATOR_STATED: &str = "STIX indicator: indicator--";
 const EVENT_PLAYBOOK_RUN: &str = "PlaybookRun";
+/// Playbook run statuses still waiting (`WAITING_RUN_STATUSES` in `SecurityUserErasureRecords.ts`,
+/// matching `SecurityPlaybookRunStatus` stored wire values).
+const RUN_STATUS_WAITING_FOR_APPROVAL: &str = "Waiting for Approval";
+const RUN_STATUS_WAITING_FOR_ONEUPTIME_AI: &str = "Waiting for OneUptime AI";
+const WAITING_RUN_STATUSES: [&str; 2] = [
+    RUN_STATUS_WAITING_FOR_APPROVAL,
+    RUN_STATUS_WAITING_FOR_ONEUPTIME_AI,
+];
 
 /// Why a waiting playbook run was cancelled on its case's feed (`RUN_CANCELLED_FOR_ERASURE_MARKDOWN`).
 pub const RUN_CANCELLED_FOR_ERASURE_MARKDOWN: &str =
@@ -1158,7 +1166,7 @@ pub async fn withdraw_playbook_runs(
         let Some(status_str) = status.as_deref() else {
             continue;
         };
-        if !matches!(status_str, "WaitingForApproval" | "WaitingForOneUptimeAi") {
+        if !WAITING_RUN_STATUSES.contains(&status_str) {
             continue;
         }
 

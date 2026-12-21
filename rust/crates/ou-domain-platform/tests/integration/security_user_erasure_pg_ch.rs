@@ -32,6 +32,10 @@ use ou_domain_platform::security_signals::{
     ENRICHMENT_INDICATOR_ID_ATTRIBUTE, ENRICHMENT_INDICATOR_VALUE_ATTRIBUTE,
 };
 use ou_domain_platform::security_user_erasure::erased_tokens::{forget_project, get_erased_tokens};
+use ou_domain_platform::security_user_erasure::records::{
+    withdraw_playbook_runs, RUN_CANCELLED_FOR_ERASURE_MARKDOWN,
+};
+use ou_domain_platform::security_user_erasure::unnaming::ErasedName;
 use ou_domain_platform::security_user_erasure::{
     process_open_requests_with_options, SecurityUserErasureOptions, MAX_ERASURE_ATTEMPTS,
 };
@@ -813,6 +817,251 @@ async fn security_user_erasure_marks_failed_after_max_attempts_without_clickhous
             assert!(row.try_get::<Option<String>, _>("failureReason")?.is_some());
         }
     }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn withdraw_playbook_runs_cancels_waiting_approval_and_waiting_ai_runs_and_writes_feeds(
+) -> TestResult {
+    let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = seed_project(&pool).await?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: TEST_SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    ));
+
+    let status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityCaseStatus" (
+               "_id", "version", "projectId", "name", "slug", "color", "order",
+               "isNewStatus", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Open', 'open', '#ff0000', 1, true, NOW(), NOW())"#,
+    )
+    .bind(status_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let priority_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityCasePriority" (
+               "_id", "version", "projectId", "name", "slug", "color", "order",
+               "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'High', 'high', '#ff0000', 2, NOW(), NOW())"#,
+    )
+    .bind(priority_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let case_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityCase" (
+               "_id", "version", "projectId", "title", "groupingKey",
+               "securityCaseStatusId", "securityCasePriorityId", "source",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Containment case', 'user:erasure-test', $3, $4, 'Detection Rule', 'System', NOW(), NOW())"#,
+    )
+    .bind(case_id)
+    .bind(project_id)
+    .bind(status_id)
+    .bind(priority_id)
+    .execute(&pool)
+    .await?;
+
+    let victim = "alice.erased@example.com";
+    let victim_tokens = get_erasure_tokens(&project_id.to_string(), victim, TEST_SECRET);
+    let victim_token = victim_tokens
+        .first()
+        .cloned()
+        .ok_or("expected erasure token")?;
+    let other_user = "bob.untouched@example.com";
+    let now = Utc::now();
+
+    let run_waiting_approval = Uuid::new_v4();
+    let run_waiting_ai = Uuid::new_v4();
+    let run_succeeded = Uuid::new_v4();
+    let run_other_user = Uuid::new_v4();
+
+    let insert_run = |id: Uuid,
+                      name: &'static str,
+                      status: &'static str,
+                      step_results: Value,
+                      completed_at: Option<chrono::DateTime<Utc>>| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                r#"INSERT INTO "SecurityPlaybookRun" (
+                       "_id", "version", "projectId", "securityCaseId", "playbookName",
+                       "trigger", "status", "stepResults", "completedAt",
+                       "createdByActorType", "createdAt", "updatedAt"
+                   ) VALUES ($1, 1, $2, $3, $4, 'Manual', $5, $6, $7, 'System', NOW(), NOW())"#,
+            )
+            .bind(id)
+            .bind(project_id)
+            .bind(case_id)
+            .bind(name)
+            .bind(status)
+            .bind(step_results)
+            .bind(completed_at)
+            .execute(&pool)
+            .await
+        }
+    };
+
+    insert_run(
+        run_waiting_approval,
+        "Suspend Okta User",
+        "Waiting for Approval",
+        json!([{
+            "stepId": "s1",
+            "action": "Suspend Okta User",
+            "status": "Waiting for Approval",
+            "targets": [{ "type": "User", "value": victim }],
+            "message": format!("Waiting to suspend `{victim}`.")
+        }]),
+        None,
+    )
+    .await?;
+    insert_run(
+        run_waiting_ai,
+        "Page On-Call",
+        "Waiting for OneUptime AI",
+        json!([{
+            "stepId": "s2",
+            "action": "Page On-Call",
+            "status": "Waiting for OneUptime AI",
+            "message": format!("Held while AI reviews `{victim}`.")
+        }]),
+        None,
+    )
+    .await?;
+    let earlier_completed = now - Duration::minutes(10);
+    insert_run(
+        run_succeeded,
+        "Check Threat Intel",
+        "Succeeded",
+        json!([{
+            "stepId": "s3",
+            "action": "Check Threat Intel",
+            "status": "Succeeded",
+            "message": format!("1 entity is known-bad: `{victim}`.")
+        }]),
+        Some(earlier_completed),
+    )
+    .await?;
+    insert_run(
+        run_other_user,
+        "Suspend Other User",
+        "Waiting for Approval",
+        json!([{
+            "stepId": "s4",
+            "action": "Suspend Okta User",
+            "status": "Waiting for Approval",
+            "targets": [{ "type": "User", "value": other_user }]
+        }]),
+        None,
+    )
+    .await?;
+
+    let names = vec![ErasedName {
+        named: victim.to_string(),
+        hashed: victim_token.clone(),
+    }];
+
+    let cancelled = withdraw_playbook_runs(&pool, &service, project_id, &names, now)
+        .await
+        .map_err(|e| format!("withdraw_playbook_runs failed: {e}"))?;
+    assert_eq!(
+        cancelled, 2,
+        "both Waiting for Approval and Waiting for OneUptime AI runs must be cancelled"
+    );
+
+    // Both waiting runs for victim are Cancelled with completedAt stamped and PII unnamed.
+    for run_id in [run_waiting_approval, run_waiting_ai] {
+        let row = sqlx::query(
+            r#"SELECT "status", "completedAt", "stepResults"
+               FROM "SecurityPlaybookRun" WHERE "_id" = $1"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(row.try_get::<String, _>("status")?, "Cancelled");
+        assert!(
+            row.try_get::<Option<chrono::DateTime<Utc>>, _>("completedAt")?
+                .is_some(),
+            "cancelled run {run_id} must have completedAt stamped"
+        );
+        let results_str = row.try_get::<Value, _>("stepResults")?.to_string();
+        assert!(!results_str.contains(victim));
+        assert!(results_str.contains(&victim_token));
+    }
+
+    // Succeeded control run stays Succeeded (completedAt preserved) while its stepResults is unnamed.
+    let succ_row = sqlx::query(
+        r#"SELECT "status", "completedAt", "stepResults"
+           FROM "SecurityPlaybookRun" WHERE "_id" = $1"#,
+    )
+    .bind(run_succeeded)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(succ_row.try_get::<String, _>("status")?, "Succeeded");
+    let succ_results = succ_row.try_get::<Value, _>("stepResults")?.to_string();
+    assert!(!succ_results.contains(victim));
+    assert!(succ_results.contains(&victim_token));
+
+    // Unrelated user's waiting run stays Waiting for Approval untouched.
+    let other_row = sqlx::query(
+        r#"SELECT "status", "completedAt", "stepResults"
+           FROM "SecurityPlaybookRun" WHERE "_id" = $1"#,
+    )
+    .bind(run_other_user)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        other_row.try_get::<String, _>("status")?,
+        "Waiting for Approval"
+    );
+    assert!(other_row
+        .try_get::<Option<chrono::DateTime<Utc>>, _>("completedAt")?
+        .is_none());
+    assert!(other_row
+        .try_get::<Value, _>("stepResults")?
+        .to_string()
+        .contains(other_user));
+
+    // Two SecurityCaseFeed entries were written explaining the erasure cancellations.
+    let feeds = sqlx::query(
+        r#"SELECT "feedInfoInMarkdown", "moreInformationInMarkdown"
+           FROM "SecurityCaseFeed"
+           WHERE "projectId" = $1
+             AND "securityCaseId" = $2
+             AND "securityCaseFeedEventType" = 'PlaybookRun'"#,
+    )
+    .bind(project_id)
+    .bind(case_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(feeds.len(), 2);
+    for feed in &feeds {
+        assert_eq!(
+            feed.try_get::<Option<String>, _>("moreInformationInMarkdown")?
+                .as_deref(),
+            Some(RUN_CANCELLED_FOR_ERASURE_MARKDOWN)
+        );
+    }
+
+    // Idempotent second call cancels 0 runs and writes no extra feed rows.
+    let second = withdraw_playbook_runs(&pool, &service, project_id, &names, now)
+        .await
+        .map_err(|e| format!("second withdraw_playbook_runs failed: {e}"))?;
+    assert_eq!(second, 0);
 
     Ok(())
 }

@@ -33,8 +33,6 @@ use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_http_kit::outbound_user_agent;
 use ou_markdown::FeedMarkdown;
 use ou_model_hooks::feed::RED_500;
-use ou_model_hooks::security_playbook::playbook_action;
-use ou_model_hooks::security_playbook_steps::parse_steps;
 use ou_security_connectors::transport::{ConnectorTransport, GuardedTransport};
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -966,17 +964,32 @@ async fn load_enabled_playbooks(
             .flatten()
             .unwrap_or_default();
         let steps_raw: Option<Value> = row.try_get("steps").ok().flatten();
-        let steps = parse_steps(steps_raw.as_ref(), playbook_action).unwrap_or_default();
+        // Match Node's `readResponsePlaybooks`: read each step's `action` independently so a step
+        // whose config cannot be parsed is left out rather than dropping the whole playbook.
         let mut actions: Vec<String> = Vec::new();
-        for step in steps {
-            let act = step.action.action;
-            if !act.is_empty() && !actions.iter().any(|a| a == act) {
-                actions.push(act.to_string());
+        if let Some(Value::Array(steps)) = steps_raw {
+            for step in steps {
+                if let Some(act) = step
+                    .as_object()
+                    .and_then(|obj| obj.get("action"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !actions.iter().any(|a| a == act) {
+                        actions.push(act.to_string());
+                    }
+                }
             }
         }
+        let trimmed_name = name.trim();
+        let display_name = if trimmed_name.is_empty() {
+            id.to_string()
+        } else {
+            trimmed_name.to_string()
+        };
         out.push(ResponsePlaybook {
             id: id.to_string(),
-            name,
+            name: display_name,
             actions,
         });
     }
