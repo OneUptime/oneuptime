@@ -1502,7 +1502,7 @@ async fn the_steps_that_hand_the_case_on_send_it_and_start_the_workflow() -> Tes
     let mut gone = step(
         "gone",
         "Send Webhook",
-        json!({ "url": format!("{base}/hooks/gone") }),
+        json!({ "url": format!("{base}/hooks/gone?token=super-secret-token") }),
     );
     gone["continueOnFailure"] = json!(true);
     let mut old = step(
@@ -1545,8 +1545,28 @@ async fn the_steps_that_hand_the_case_on_send_it_and_start_the_workflow() -> Tes
     assert_eq!(words[1], "Started the workflow **Open a Jira issue**.");
     assert_eq!(
         words[2],
-        format!("The webhook could not be sent to {base}/hooks/gone: Webhook endpoint returned status 404.")
+        format!(
+            "The webhook could not be sent to {base}/•••: Webhook endpoint returned status 404."
+        )
     );
+    assert!(
+        !words[2].contains("/hooks/gone") && !words[2].contains("super-secret-token"),
+        "webhook failure message must mask path and query secrets: {}",
+        words[2]
+    );
+    let feed_entries: Vec<String> = sqlx::query_scalar(
+        r#"SELECT COALESCE("feedInfoInMarkdown", '') || ' ' || COALESCE("moreInformationInMarkdown", '')
+           FROM "SecurityCaseFeed" WHERE "securityCaseId" = $1"#,
+    )
+    .bind(w.case)
+    .fetch_all(&pool)
+    .await?;
+    for entry in &feed_entries {
+        assert!(
+            !entry.contains("/hooks/gone") && !entry.contains("super-secret-token"),
+            "case timeline must never leak webhook path or query secrets: {entry}"
+        );
+    }
     assert_eq!(words[3], "The workflow \"Old\" is disabled.");
 
     // The webhook: the case, and which step of which run sent it.

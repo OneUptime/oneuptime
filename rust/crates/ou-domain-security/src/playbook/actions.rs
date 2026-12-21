@@ -33,6 +33,7 @@ use ou_domain_platform::security_protected_entities::protected_rules;
 use ou_domain_platform::security_signals::entities::{
     merge_security_entities, read_security_entities, SecurityEntity, ENTITY_IP_ADDRESS,
 };
+use ou_http_kit::ssrf::SsrfPolicy;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{team_name, user_text, FEED_NOBODY_NAMED};
 use ou_model_hooks::js;
@@ -124,6 +125,8 @@ pub struct StepContext<'a> {
     pub containment_transport: Option<Arc<dyn ConnectorTransport>>,
     /// Optional cloud SDK override for data store response steps (tests).
     pub clouds: Option<Arc<Clouds>>,
+    /// Optional SSRF policy override for loopback mock destinations (tests).
+    pub ssrf_policy: Option<&'a SsrfPolicy>,
 }
 
 /// What a step did (`PlaybookStepOutcome`).
@@ -712,6 +715,7 @@ impl StepContext<'_> {
                 person_id,
                 automatic_response,
                 source,
+                ssrf_policy: self.ssrf_policy,
             },
         )
         .await)

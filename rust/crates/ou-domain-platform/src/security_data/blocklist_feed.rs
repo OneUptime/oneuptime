@@ -106,6 +106,7 @@ pub fn md5_hex(body: &str) -> String {
 /// entries: supports single addresses and CIDR ranges in BOTH IPv4 and IPv6, and splits
 /// entries separated by newlines, commas, or spaces (`SecurityBlocklistFeed.ts`, `#14476`).
 pub fn blocklist_source_ip_allows(entries: &[String], client_ip: Option<&str>) -> bool {
+    let mut has_any_token = false;
     let mut parsed_entries = Vec::new();
     for raw in entries {
         for token in raw.split(|c: char| c == ',' || c.is_whitespace()) {
@@ -113,13 +114,17 @@ pub fn blocklist_source_ip_allows(entries: &[String], client_ip: Option<&str>) -
             if trimmed.is_empty() {
                 continue;
             }
+            has_any_token = true;
             if let Some(block) = parse_address_block(trimmed) {
                 parsed_entries.push(block);
             }
         }
     }
-    if parsed_entries.is_empty() {
+    if !has_any_token {
         return true;
+    }
+    if parsed_entries.is_empty() {
+        return false;
     }
     let Some(client_ip) = client_ip else {
         return false;
@@ -541,7 +546,7 @@ async fn record_blocklist_feed_fetch_audit(
         let entry_count = i32::try_from(served_entries.len()).unwrap_or(i32::MAX);
         let used_prev = audit.secret_match == SecretMatchKind::Previous;
 
-        let prev_meta: Option<(Option<DateTime<Utc>>, Option<String>)> = sqlx::query_as(
+        let prev_meta: Option<(Option<DateTime<Utc>>, Option<String>)> = match sqlx::query_as(
             r#"SELECT "lastFetchedAt", "servedBodyMd5"
                FROM "SecurityBlocklistFeed"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -549,8 +554,18 @@ async fn record_blocklist_feed_fetch_audit(
         .bind(feed_uuid)
         .fetch_optional(pool)
         .await
-        .ok()
-        .flatten();
+        {
+            Ok(row) => row,
+            Err(error) => {
+                tracing::warn!(
+                    feed_id = %feed_uuid,
+                    project_id = %project_uuid,
+                    %error,
+                    "SecurityBlocklistFeed: could not read previous fetch metadata"
+                );
+                None
+            }
+        };
 
         let (interval_secs, is_changed) = match prev_meta {
             Some((prev_ts, prev_md5)) => {
@@ -564,7 +579,7 @@ async fn record_blocklist_feed_fetch_audit(
             None => (None, true),
         };
 
-        let _ = sqlx::query(
+        if let Err(error) = sqlx::query(
             r#"UPDATE "SecurityBlocklistFeed"
                SET "lastFetchedAt" = $2,
                    "lastFetchSourceIp" = COALESCE($3, "lastFetchSourceIp"),
@@ -592,9 +607,17 @@ async fn record_blocklist_feed_fetch_audit(
         .bind(entry_count)
         .bind(audit.list_md5)
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::warn!(
+                feed_id = %feed_uuid,
+                project_id = %project_uuid,
+                %error,
+                "SecurityBlocklistFeed: could not update feed fetch metadata"
+            );
+        }
 
-        let _ = sqlx::query(
+        if let Err(error) = sqlx::query(
             r#"INSERT INTO "SecurityBlocklistFeedFetch" (
                    "_id", "projectId", "securityBlocklistFeedId", "fetchedAt",
                    "sourceIp", "userAgent", "file", "authMethod",
@@ -616,7 +639,15 @@ async fn record_blocklist_feed_fetch_audit(
         .bind(is_changed)
         .bind(entry_count)
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::warn!(
+                feed_id = %feed_uuid,
+                project_id = %project_uuid,
+                %error,
+                "SecurityBlocklistFeed: could not insert feed fetch audit row"
+            );
+        }
     } else if let Err(err) = state
         .store
         .record_blocklist_feed_fetch(&audit.feed.id, audit.now)
@@ -911,7 +942,7 @@ pub(super) async fn blocklist_feed_rotate_secret(
     // Persist secretHint in PostgreSQL so BlocklistFeedView shows the active secret ending
     // rather than "Revoked" (`#14476` Finding 3).
     if let (Some(pool), Ok(feed_uuid)) = (state.store.pg_pool(), Uuid::parse_str(feed_id.trim())) {
-        let _ = sqlx::query(
+        if let Err(error) = sqlx::query(
             r#"UPDATE "SecurityBlocklistFeed"
                SET "secretHint" = $2,
                    "secretMadeAt" = $3,
@@ -923,7 +954,14 @@ pub(super) async fn blocklist_feed_rotate_secret(
         .bind(&new_hint)
         .bind(now)
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::warn!(
+                feed_id = %feed_uuid,
+                %error,
+                "SecurityBlocklistFeed: could not persist rotated secretHint"
+            );
+        }
     }
 
     Ok((
@@ -964,7 +1002,7 @@ pub(super) async fn blocklist_feed_revoke_secret(
     state.store.upsert_blocklist_feed(feed).await?;
 
     if let (Some(pool), Ok(feed_uuid)) = (state.store.pg_pool(), Uuid::parse_str(feed_id.trim())) {
-        let _ = sqlx::query(
+        if let Err(error) = sqlx::query(
             r#"UPDATE "SecurityBlocklistFeed"
                SET "secretHint" = NULL,
                    "revokedAt" = COALESCE("revokedAt", NOW()),
@@ -973,11 +1011,53 @@ pub(super) async fn blocklist_feed_revoke_secret(
         )
         .bind(feed_uuid)
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::warn!(
+                feed_id = %feed_uuid,
+                %error,
+                "SecurityBlocklistFeed: could not persist revokedAt"
+            );
+        }
     }
 
     Ok(Json(json!({
         "feedId": feed_id,
         "revoked": true,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocklist_source_ip_allows_fails_closed_on_malformed_non_empty_allowlist() {
+        assert!(blocklist_source_ip_allows(&[], Some("198.51.100.1")));
+        assert!(blocklist_source_ip_allows(
+            &["  , \n ".to_string()],
+            Some("198.51.100.1")
+        ));
+        assert!(blocklist_source_ip_allows(
+            &["198.51.100.0/24".to_string()],
+            Some("198.51.100.42")
+        ));
+        assert!(!blocklist_source_ip_allows(
+            &["198.51.100.0/24".to_string()],
+            Some("203.0.113.1")
+        ));
+        // Non-empty text where every token fails to parse must fail closed (403).
+        assert!(!blocklist_source_ip_allows(
+            &["not-an-ip".to_string()],
+            Some("198.51.100.42")
+        ));
+        assert!(!blocklist_source_ip_allows(
+            &["999.999.999.999, garbage/99".to_string()],
+            Some("198.51.100.42")
+        ));
+        assert!(!blocklist_source_ip_allows(
+            &["not-an-ip".to_string()],
+            None
+        ));
+    }
 }

@@ -35,6 +35,7 @@ use ou_domain_platform::security_detection::default_ssrf_policy;
 use ou_domain_platform::security_playbook_blocklist::reconcile_project_blocklist;
 use ou_domain_platform::security_protected_addresses::describe_protection;
 use ou_domain_platform::security_signals::entities::ENTITY_IP_ADDRESS;
+use ou_http_kit::ssrf::SsrfPolicy;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::js;
 use ou_workers::ExecutorDeps;
@@ -205,6 +206,8 @@ pub struct BlockStepRequest<'a> {
     pub automatic_response: Option<(Uuid, String)>,
     /// Explicit block source (e.g., `OneUptimeAi`).
     pub source: Option<Source>,
+    /// Optional outbound SSRF policy override for blocklist reconciliation (tests).
+    pub ssrf_policy: Option<&'a SsrfPolicy>,
 }
 
 struct CreatedBlock {
@@ -350,15 +353,22 @@ async fn read_where_enforced(
     project_id: Uuid,
     blocks: &[&CreatedBlock],
     has_edge_destinations: bool,
+    ssrf_policy: Option<&SsrfPolicy>,
 ) -> HashMap<Uuid, AddressBlockMade> {
     let mut read = HashMap::new();
     if blocks.is_empty() || !has_edge_destinations {
         return read;
     }
 
-    if let Err(error) =
-        reconcile_project_blocklist(deps, project_id, &default_ssrf_policy(deps)).await
-    {
+    let default_policy;
+    let policy = match ssrf_policy {
+        Some(policy) => policy,
+        None => {
+            default_policy = default_ssrf_policy(deps);
+            &default_policy
+        }
+    };
+    if let Err(error) = reconcile_project_blocklist(deps, project_id, policy).await {
         tracing::error!(
             %project_id,
             %error,
@@ -564,6 +574,7 @@ pub async fn block(deps: &ExecutorDeps, req: BlockStepRequest<'_>) -> Outcome {
         req.project_id,
         &made_refs,
         edge_destinations_count > 0,
+        req.ssrf_policy,
     )
     .await;
 

@@ -20,6 +20,7 @@ use crate::security_data_hooks::security_block_timeline::{
     block_expired_markdown, write as write_timeline, TimelineLine, COLOR_ENDED,
 };
 use crate::security_data_hooks::security_blocklist_jobs::take_whole_pass_request;
+use crate::security_detection::default_ssrf_policy;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::AtomicCacheBackend;
@@ -159,23 +160,15 @@ pub async fn expire_security_blocks(
     }
 
     for pid in affected_projects {
-        let _ = reconcile_project_blocklist(deps, pid, ssrf_policy).await;
+        if let Err(error) = reconcile_project_blocklist(deps, pid, ssrf_policy).await {
+            tracing::warn!(
+                project_id = %pid,
+                %error,
+                "SecurityBlocklist: failed to reconcile project after expiring blocks"
+            );
+        }
     }
     Ok(rows.len() as u64)
-}
-
-fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
-    let mut warnings = Vec::new();
-    let block_private = deps.env.parse_switch(
-        "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-        deps.billing_enabled,
-        false,
-        &mut warnings,
-    );
-    SsrfPolicy {
-        allow_private_networks: !block_private,
-        ..SsrfPolicy::default()
-    }
 }
 
 fn payload_uuid(ctx: &WorkerJobContext, key: &str) -> Option<Uuid> {
