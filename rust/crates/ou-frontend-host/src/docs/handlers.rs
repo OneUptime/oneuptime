@@ -354,18 +354,29 @@ pub(super) async fn docs_post_feedback(
         .unwrap_or(DEFAULT_DOCS_LANGUAGE)
         .to_string();
 
-    // Kept for this server's admins while a master admin keeps them (`DocsFeedback.take`,
-    // `DocsFeedbackStore.keep`), whatever the page showed.
-    if let Some(store) = &engine.feedback_store {
-        store
-            .keep(&DocsFeedbackAnswer {
-                page: page.to_string(),
-                is_helpful,
-                reason,
-                language,
-            })
-            .await;
-    }
+    let answer = DocsFeedbackAnswer {
+        page: page.to_string(),
+        is_helpful,
+        reason,
+        language,
+    };
+
+    // Dispatched concurrently to product analytics (when configured) and the server's
+    // own feedback store (`DocsFeedback.take` -> `Promise.all([DocsFeedback.send, DocsFeedbackStore.keep])`).
+    let send_analytics = async {
+        if engine.analytics_configured {
+            if let Some(sink) = &engine.analytics_sink {
+                sink.capture(DocsAnalyticsEvent::feedback_given(&answer, engine.edition))
+                    .await;
+            }
+        }
+    };
+    let keep_in_store = async {
+        if let Some(store) = &engine.feedback_store {
+            store.keep(&answer).await;
+        }
+    };
+    tokio::join!(send_analytics, keep_in_store);
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -402,24 +413,16 @@ pub(super) async fn docs_post_found_nothing(
         .unwrap_or(DEFAULT_DOCS_LANGUAGE)
         .to_string();
 
-    if engine.analytics_configured || engine.feedback_mode == "keep" {
-        let scrubbed_query = scrub_search_query_pii(&trimmed);
-        tracing::info!(
-            target: "ou_frontend_host::docs::search",
-            scrubbed_query = %scrubbed_query,
-            query_length = query_length,
-            language = %language,
-            mode = %engine.feedback_mode,
-            "Recorded documentation search-found-nothing report"
-        );
-        engine
-            .recorded_found_nothing
-            .write()
-            .push(DocsSearchFoundNothing {
-                scrubbed_query,
+    if engine.analytics_configured {
+        if let Some(sink) = &engine.analytics_sink {
+            sink.capture(DocsAnalyticsEvent::search_found_nothing(
+                &trimmed,
                 query_length,
-                language,
-            });
+                &language,
+                engine.edition,
+            ))
+            .await;
+        }
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -428,15 +431,20 @@ pub(super) async fn docs_post_found_nothing(
 /// `fonts/`, `images/` or `js/` asked for by its current content (`?v=`, the first twelve
 /// hex digits of its SHA-256); a day for a picture (`images/`) at its plain address; else
 /// serve-static's own `public, max-age=0`.
-fn docs_static_cache_control(file: &Path, folder: &str, version: Option<&str>) -> &'static str {
-    use sha2::{Digest, Sha256};
+fn docs_static_cache_control(
+    static_urls: &DocsStaticUrls,
+    file: &Path,
+    folder: &str,
+    version: Option<&str>,
+) -> &'static str {
     if !["css", "fonts", "images", "js"].contains(&folder) {
         return "public, max-age=0";
     }
     let is_current = version.is_some_and(|v| {
         v.len() == 12
-            && std::fs::read(file)
-                .is_ok_and(|bytes| hex::encode(Sha256::digest(&bytes)).starts_with(v))
+            && static_urls
+                .version_of(file)
+                .is_some_and(|cached| cached == v)
     });
     match (is_current, folder) {
         (true, _) => "public, max-age=31536000, immutable",
@@ -468,7 +476,8 @@ pub(super) async fn docs_static_asset(
     let file = segments.iter().fold(root.clone(), |path, s| path.join(s));
     let folder = segments.first().copied().unwrap_or("");
     let version = single_query_value(&uri, "v");
-    let cache_control = docs_static_cache_control(&file, folder, version.as_deref());
+    let cache_control =
+        docs_static_cache_control(&engine.static_urls, &file, folder, version.as_deref());
     let accept_encoding = headers
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok());
