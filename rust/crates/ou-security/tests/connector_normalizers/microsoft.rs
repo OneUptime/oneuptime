@@ -566,3 +566,92 @@ fn microsoft_365_writes_addresses_and_times_its_own_way() {
         assert_eq!(read_creation_time(written).map(iso).as_deref(), Some(time));
     }
 }
+
+#[test]
+fn entra_id_covers_risk_titles_audit_categories_and_record_predicates() {
+    // Every Identity Protection risk title + unknown fallback + RiskyUsers confirmed vs atRisk
+    for kind in [
+        "anonymizedIPAddress",
+        "unlikelyTravel",
+        "maliciousIPAddress",
+        "unfamiliarFeatures",
+        "malwareInfectedIPAddress",
+        "suspiciousIPAddress",
+        "leakedCredentials",
+        "investigationsThreatIntelligence",
+        "generic",
+        "adminConfirmedUserCompromised",
+        "passwordSpray",
+        "impossibleTravel",
+        "newCountry",
+        "mcasSuspiciousInboxManipulationRules",
+        "suspiciousInboxForwarding",
+        "anomalousToken",
+        "tokenIssuerAnomaly",
+        "suspiciousBrowser",
+        "riskyIPAddress",
+        "attackerinTheMiddle",
+        "suspiciousAPITraffic",
+        "customUnknownRisk",
+    ] {
+        let risk = read(&json!({
+            "id": format!("r-{kind}"),
+            "riskEventType": kind,
+            "riskState": "atRisk",
+            "riskLevel": "low",
+            "userPrincipalName": "alice@corp.example",
+            "detectedDateTime": "2026-02-01T10:00:00Z"
+        }));
+        assert!(entra::is_risk_detection(&risk));
+        let reading = entra::read_risk(&risk, EntraLog::UserRiskEvents);
+        assert!(reading.is_some(), "risk {kind}");
+    }
+    let risky_user = read(&json!({
+        "id": "u-1",
+        "riskState": "atRisk",
+        "riskLevel": "",
+        "userDisplayName": "Alice",
+        "riskLastUpdatedDateTime": "2026-02-01T10:00:00Z"
+    }));
+    assert!(entra::read_risk(&risky_user, EntraLog::RiskyUsers).is_some());
+
+    // Directory audit categories (GroupManagement, RoleManagement, UserManagement, Entity) & custom status capitalization
+    for (cat, status) in [
+        ("UserManagement", "success"),
+        ("GroupManagement", "failure"),
+        ("RoleManagement", "pending"),
+        ("ApplicationManagement", "timeout"),
+    ] {
+        let audit = read(&json!({
+            "id": format!("a-{cat}"),
+            "category": cat,
+            "activityDisplayName": "Add member to role",
+            "activityDateTime": "2026-02-01T10:00:00Z",
+            "result": status,
+            "resultReason": "denied",
+            "targetResources": [
+                { "type": "Role", "displayName": "Global Administrator" },
+                { "type": "Other", "displayName": "App1" }
+            ]
+        }));
+        assert!(entra::is_directory_audit(&audit));
+        let reading = entra::read_directory_audit(&audit);
+        assert!(reading.message.contains("Add member to role"));
+    }
+
+    // Sign-in predicates and read_sign_in_error_code with string code & non-finite
+    let si = read(&json!({
+        "createdDateTime": "2026-02-01T10:00:00Z",
+        "userPrincipalName": "alice@corp.example",
+        "status": { "errorCode": "50126" }
+    }));
+    assert!(entra::is_sign_in(&si));
+    assert_eq!(entra::read_sign_in_error_code(&si), 50126);
+    assert!(entra::read_background_sign_in(&si, EntraLog::NonInteractiveUserSignInLogs).is_some());
+    let ok_si = read(&json!({
+        "createdDateTime": "2026-02-01T10:00:00Z",
+        "servicePrincipalName": "sp-1",
+        "status": { "errorCode": "not-a-num" }
+    }));
+    assert_eq!(entra::read_sign_in_error_code(&ok_si), 0);
+}

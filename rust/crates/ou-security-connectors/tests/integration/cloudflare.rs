@@ -3,11 +3,14 @@
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_security::normalized_event::NormalizedEvent;
+use ou_security_connectors::cloudflare::{
+    check_blocking_write_access, CLOUDFLARE_BLOCKING_ASN_CHECK_KEY,
+};
 use ou_security_connectors::testing::{answer, json_of, path_of, query_of, with_header, FakeApi};
 use ou_security_connectors::{
-    connector, iso, CheckStatus, ConnectorCheck, ConnectorError, ConnectorSettings, FetchOptions,
-    FetchPurpose, FetchResult, FetchWindow, FieldChoices, HttpRequest, HttpResponse, Provider,
-    TestOptions, TestResult,
+    connector, iso, BlockingSettings, CheckStatus, ConnectorCheck, ConnectorError,
+    ConnectorSettings, FetchOptions, FetchPurpose, FetchResult, FetchWindow, FieldChoices,
+    HttpRequest, HttpResponse, Provider, TestOptions, TestResult,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -1233,11 +1236,6 @@ async fn a_form_offers_the_accounts_and_zones_the_token_reads() -> Outcome {
 
 #[tokio::test]
 async fn blocking_write_access_checks_lists_rules_and_advisory_asn_permission() -> Outcome {
-    use ou_security_connectors::cloudflare::{
-        check_blocking_write_access, CLOUDFLARE_BLOCKING_ASN_CHECK_KEY,
-    };
-    use ou_security_connectors::BlockingSettings;
-
     let project_id = "11111111-2222-3333-4444-555555555555";
     let api = FakeApi::new(move |request, _| {
         let path = path_of(request);
@@ -1387,5 +1385,472 @@ async fn blocking_write_access_checks_lists_rules_and_advisory_asn_permission() 
         check(&tested, CLOUDFLARE_BLOCKING_ASN_CHECK_KEY)?.status,
         CheckStatus::Warn
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn blocking_write_access_covers_foreign_lists_plan_limits_and_probe_outcomes() -> Outcome {
+    let project_id = "11111111-2222-3333-4444-555555555555";
+    let missing_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let missing_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    // Scenario 1: Free plan + owned block list + foreign challenge list + custom list + existing ruleset
+    // + missing block zone (1 missing -> singular wording) + AccessRules probe Granted + lists probe Missing + rules probe Missing/Unknown
+    let api1 = FakeApi::new(move |request, _| {
+        let path = path_of(request);
+        let method = request.method.as_str();
+        if method == "GET" && path == "/client/v4/zones" {
+            return Ok(answer(
+                200,
+                &json!({
+                    "success": true,
+                    "result": [
+                        {
+                            "id": SHOP,
+                            "name": "free.example.com",
+                            "status": "active",
+                            "account": { "id": ACCOUNT, "name": "Acme" },
+                            "plan": { "name": "Free Website", "legacy_id": "free" }
+                        },
+                        {
+                            "id": BLOG,
+                            "name": "blog.example.com",
+                            "status": "active",
+                            "account": { "id": ACCOUNT, "name": "Acme" },
+                            "plan": { "name": "Free Website", "legacy_id": "free" }
+                        }
+                    ],
+                    "result_info": { "page": 1, "total_pages": 1 }
+                }),
+            ));
+        }
+        if method == "GET" && path == format!("/client/v4/accounts/{ACCOUNT}/rules/lists") {
+            return Ok(answer(
+                200,
+                &json!({
+                    "success": true,
+                    "result": [
+                        { "id": "", "name": "ignored_empty" },
+                        { "id": "cust-1", "name": "customer_allow", "description": "mine", "num_items": 3 },
+                        { "id": "ou-blk", "name": "oneuptime_block", "description": format!("Managed by OneUptime project {project_id}"), "num_items": 2 },
+                        { "id": "for-ch", "name": "oneuptime_challenge", "description": "Managed by OneUptime project 99999999-9999-9999-9999-999999999999", "num_items": 1 }
+                    ]
+                }),
+            ));
+        }
+        if method == "GET"
+            && path.contains("/rulesets/phases/http_request_firewall_custom/entrypoint")
+        {
+            return Ok(answer(
+                200,
+                &json!({
+                    "success": true,
+                    "result": {
+                        "id": "rs-1",
+                        "rules": [
+                            { "id": "r1", "ref": "oneuptime_blocklist_block", "action": "block", "expression": "ip.src in $oneuptime_block", "enabled": true },
+                            { "id": "r2", "ref": "other_rule", "action": "challenge", "expression": "true", "enabled": false }
+                        ]
+                    }
+                }),
+            ));
+        }
+        if method == "POST" && path == format!("/client/v4/accounts/{ACCOUNT}/rules/lists") {
+            return Ok(answer(
+                403,
+                &json!({ "success": false, "errors": [{ "code": 10000, "message": "Forbidden" }] }),
+            ));
+        }
+        if method == "POST" && path == format!("/client/v4/zones/{SHOP}/rulesets/rs-1/rules") {
+            return Ok(answer(
+                403,
+                &json!({ "success": false, "errors": [{ "code": 10000, "message": "Forbidden" }] }),
+            ));
+        }
+        if method == "POST" && path == format!("/client/v4/zones/{BLOG}/rulesets/rs-1/rules") {
+            return Ok(answer(
+                403,
+                &json!({ "success": false, "errors": [{ "code": 10000, "message": "Forbidden" }] }),
+            ));
+        }
+        if method == "POST"
+            && path == format!("/client/v4/accounts/{ACCOUNT}/firewall/access_rules/rules")
+        {
+            return Ok(answer(200, &json!({ "success": true, "result": {} })));
+        }
+        Ok(answer(404, &json!({ "success": false })))
+    });
+
+    let cfg = settings(
+        json!({ "accountId": ACCOUNT, "zoneIds": format!("{SHOP},{BLOG}") }),
+        TOKEN,
+    );
+    let r1 = check_blocking_write_access(
+        &cfg,
+        project_id,
+        &[SHOP.to_owned(), BLOG.to_owned(), missing_a.to_owned()],
+        api1,
+        StdDuration::from_secs(5),
+    )
+    .await?;
+    assert!(!r1.is_ready);
+    let setup = r1.checks.iter().find(|c| c.key == "blocking-setup");
+    assert!(setup.is_some_and(|c| {
+        c.status == CheckStatus::Fail
+            && c.message.contains("oneuptime_challenge already exists")
+            && c.message.contains("one of the zones")
+            && c.message.contains("IP Access Rules")
+            && c.message.contains("Free plan")
+    }));
+    let lists_chk = r1.checks.iter().find(|c| c.key == "blocking-lists");
+    assert!(lists_chk.is_some_and(|c| c.status == CheckStatus::Fail));
+    let rules_chk = r1.checks.iter().find(|c| c.key == "blocking-rules");
+    assert!(rules_chk.is_some_and(|c| {
+        c.status == CheckStatus::Fail
+            && c.remediation
+                .as_deref()
+                .unwrap_or("")
+                .contains("these zones")
+    }));
+    let access_chk = r1.checks.iter().find(|c| c.key == "blocking-access-rules");
+    assert!(access_chk.is_some_and(|c| c.status == CheckStatus::Pass));
+
+    // Scenario 2: Enterprise & Business zones where custom rules are full (NoRuleLeft),
+    // plural missing zones, and 500 server errors on probes (Warn paths + ASN Granted/Err).
+    let api2 = FakeApi::new(move |request, _| {
+        let path = path_of(request);
+        let method = request.method.as_str();
+        if method == "GET" && path == "/client/v4/zones" {
+            return Ok(answer(
+                200,
+                &json!({
+                    "success": true,
+                    "result": [
+                        {
+                            "id": SHOP,
+                            "name": "biz.example.com",
+                            "status": "active",
+                            "account": { "id": ACCOUNT, "name": "Acme" },
+                            "plan": { "name": "Free Website", "legacy_id": "free" }
+                        },
+                        {
+                            "id": BLOG,
+                            "name": "ent.example.com",
+                            "status": "active",
+                            "account": { "id": ACCOUNT, "name": "Acme" },
+                            "plan": { "name": "Enterprise Website", "legacy_id": "enterprise" }
+                        },
+                        {
+                            "id": GONE,
+                            "name": "business.example.com",
+                            "status": "active",
+                            "account": { "id": ACCOUNT, "name": "Acme" },
+                            "plan": { "name": "Business Website", "legacy_id": "business" }
+                        }
+                    ],
+                    "result_info": { "page": 1, "total_pages": 1 }
+                }),
+            ));
+        }
+        if method == "GET" && path == format!("/client/v4/accounts/{ACCOUNT}/rules/lists") {
+            return Ok(answer(200, &json!({ "success": true, "result": [] })));
+        }
+        if method == "GET"
+            && path.contains("/rulesets/phases/http_request_firewall_custom/entrypoint")
+        {
+            if path.contains(SHOP) {
+                // 5 rules already used on Free plan -> 0 custom rules left -> NoRuleLeft -> AccessRules!
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "success": true,
+                        "result": {
+                            "id": "rs-full",
+                            "rules": [
+                                { "id": "1", "ref": "r1", "action": "block", "expression": "a" },
+                                { "id": "2", "ref": "r2", "action": "block", "expression": "b" },
+                                { "id": "3", "ref": "r3", "action": "block", "expression": "c" },
+                                { "id": "4", "ref": "r4", "action": "block", "expression": "d" },
+                                { "id": "5", "ref": "r5", "action": "block", "expression": "e" }
+                            ]
+                        }
+                    }),
+                ));
+            }
+            return Ok(answer(
+                200,
+                &json!({ "success": true, "result": { "id": "rs-ok", "rules": [] } }),
+            ));
+        }
+        // Return 500 to exercise Warn branches on probes
+        Ok(answer(
+            500,
+            &json!({ "success": false, "errors": [{ "code": 500, "message": "internal" }] }),
+        ))
+    });
+
+    let cfg2 = settings(of_account(), TOKEN);
+    let r2 = check_blocking_write_access(
+        &cfg2,
+        project_id,
+        &[
+            SHOP.to_owned(),
+            BLOG.to_owned(),
+            GONE.to_owned(),
+            missing_a.to_owned(),
+            missing_b.to_owned(),
+        ],
+        api2,
+        StdDuration::from_secs(5),
+    )
+    .await?;
+    assert!(!r2.is_ready);
+    let setup2 = r2.checks.iter().find(|c| c.key == "blocking-setup");
+    assert!(setup2.is_some_and(|c| {
+        c.message.contains("2 of the zones") && c.message.contains("uses 5 of its 5 custom rules")
+    }));
+    let acc2 = r2.checks.iter().find(|c| c.key == "blocking-access-rules");
+    assert!(acc2.is_some_and(|c| c.status == CheckStatus::Warn));
+
+    // Scenario 3: Both actions use Lists across 2 zones, rules probe returns 500 (Warn) & ASN returns 200 (Pass),
+    // plus another run where rules probe returns 403 on 1 zone (singular "this zone") & ASN returns 500 (Warn).
+    let api3 = FakeApi::new(move |request, _| {
+        let path = path_of(request);
+        let method = request.method.as_str();
+        if method == "GET" && path == "/client/v4/zones" {
+            return Ok(answer(
+                200,
+                &json!({
+                    "success": true,
+                    "result": [
+                        { "id": SHOP, "name": "a.example.com", "status": "active", "account": { "id": ACCOUNT, "name": "Acme" }, "plan": { "name": "Business", "legacy_id": "business" } },
+                        { "id": BLOG, "name": "b.example.com", "status": "active", "account": { "id": ACCOUNT, "name": "Acme" }, "plan": { "name": "Business", "legacy_id": "business" } }
+                    ],
+                    "result_info": { "page": 1, "total_pages": 1 }
+                }),
+            ));
+        }
+        if method == "GET" && path == format!("/client/v4/accounts/{ACCOUNT}/rules/lists") {
+            return Ok(answer(200, &json!({ "success": true, "result": [] })));
+        }
+        if method == "GET" && path.contains("/entrypoint") {
+            return Ok(answer(
+                200,
+                &json!({ "success": true, "result": { "id": "rs-biz", "rules": [] } }),
+            ));
+        }
+        if method == "POST" && path == format!("/client/v4/accounts/{ACCOUNT}/rules/lists") {
+            return Ok(answer(500, &json!({ "success": false })));
+        }
+        if method == "POST" && path.contains("/rulesets/") {
+            return Ok(answer(500, &json!({ "success": false })));
+        }
+        if method == "POST" && path.contains("/access_rules/rules") {
+            return Ok(answer(200, &json!({ "success": true, "result": {} })));
+        }
+        Ok(answer(404, &json!({ "success": false })))
+    });
+    let r3 = check_blocking_write_access(&cfg2, project_id, &[], api3, StdDuration::from_secs(5))
+        .await?;
+    assert!(r3
+        .checks
+        .iter()
+        .any(|c| c.key == "blocking-lists" && c.status == CheckStatus::Warn));
+    assert!(r3
+        .checks
+        .iter()
+        .any(|c| c.key == "blocking-rules" && c.status == CheckStatus::Warn));
+    assert!(r3
+        .checks
+        .iter()
+        .any(|c| c.key == CLOUDFLARE_BLOCKING_ASN_CHECK_KEY && c.status == CheckStatus::Pass));
+
+    let api4 = FakeApi::new(move |request, _| {
+        let path = path_of(request);
+        let method = request.method.as_str();
+        if method == "GET" && path == "/client/v4/zones" {
+            return Ok(answer(
+                200,
+                &json!({
+                    "success": true,
+                    "result": [
+                        { "id": SHOP, "name": "a.example.com", "status": "active", "account": { "id": ACCOUNT, "name": "Acme" }, "plan": { "name": "Pro", "legacy_id": "pro" } },
+                        { "id": BLOG, "name": "b.example.com", "status": "active", "account": { "id": ACCOUNT, "name": "Acme" }, "plan": { "name": "Pro", "legacy_id": "pro" } }
+                    ],
+                    "result_info": { "page": 1, "total_pages": 1 }
+                }),
+            ));
+        }
+        if method == "GET" && path == format!("/client/v4/accounts/{ACCOUNT}/rules/lists") {
+            return Ok(answer(200, &json!({ "success": true, "result": [] })));
+        }
+        if method == "GET" && path.contains("/entrypoint") {
+            return Ok(answer(
+                200,
+                &json!({ "success": true, "result": { "id": "rs-pro", "rules": [] } }),
+            ));
+        }
+        if method == "POST" && path == format!("/client/v4/accounts/{ACCOUNT}/rules/lists") {
+            return Ok(answer(200, &json!({ "success": true, "result": {} })));
+        }
+        if method == "POST" && path.contains(SHOP) {
+            return Ok(answer(
+                403,
+                &json!({ "success": false, "errors": [{ "code": 10000, "message": "Forbidden" }] }),
+            ));
+        }
+        if method == "POST" && path.contains(BLOG) {
+            return Ok(answer(200, &json!({ "success": true, "result": {} })));
+        }
+        if method == "POST" && path.contains("/access_rules/rules") {
+            return Ok(answer(500, &json!({ "success": false })));
+        }
+        Ok(answer(404, &json!({ "success": false })))
+    });
+    let r4 = check_blocking_write_access(&cfg2, project_id, &[], api4, StdDuration::from_secs(5))
+        .await?;
+    assert!(r4.checks.iter().any(|c| {
+        c.key == "blocking-rules"
+            && c.status == CheckStatus::Fail
+            && c.remediation.as_deref().unwrap_or("").contains("this zone")
+    }));
+    assert!(r4
+        .checks
+        .iter()
+        .any(|c| c.key == CLOUDFLARE_BLOCKING_ASN_CHECK_KEY && c.status == CheckStatus::Warn));
+
+    // Scenario 4: All zones pass custom rules probe -> "all 2 zones" wording
+    let api5 = FakeApi::new(move |request, _| {
+        let path = path_of(request);
+        let method = request.method.as_str();
+        if method == "GET" && path == "/client/v4/zones" {
+            return Ok(answer(
+                200,
+                &json!({
+                    "success": true,
+                    "result": [
+                        { "id": SHOP, "name": "a.example.com", "status": "active", "account": { "id": ACCOUNT, "name": "Acme" }, "plan": { "name": "Pro", "legacy_id": "pro" } },
+                        { "id": BLOG, "name": "b.example.com", "status": "active", "account": { "id": ACCOUNT, "name": "Acme" }, "plan": { "name": "Pro", "legacy_id": "pro" } }
+                    ],
+                    "result_info": { "page": 1, "total_pages": 1 }
+                }),
+            ));
+        }
+        if method == "GET" && path == format!("/client/v4/accounts/{ACCOUNT}/rules/lists") {
+            return Ok(answer(200, &json!({ "success": true, "result": [] })));
+        }
+        if method == "GET" && path.contains("/entrypoint") {
+            return Ok(answer(
+                200,
+                &json!({ "success": true, "result": { "id": "rs-pro", "rules": [] } }),
+            ));
+        }
+        Ok(answer(200, &json!({ "success": true, "result": {} })))
+    });
+    let r5 = check_blocking_write_access(&cfg2, project_id, &[], api5, StdDuration::from_secs(5))
+        .await?;
+    assert!(r5.is_ready);
+    assert!(r5
+        .checks
+        .iter()
+        .any(|c| c.key == "blocking-rules" && c.message.contains("all 2 zones")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn blocking_write_access_handles_read_account_failures_and_unrecognized_payloads() -> Outcome
+{
+    let project_id = "11111111-2222-3333-4444-555555555555";
+    let cfg = settings(of_account(), TOKEN);
+
+    // 1. Zones 403 -> permission remediation; Zones 500 -> retry remediation
+    for (status, expected_remed) in [
+        (403u16, "Account > Account Filter Lists > Edit"),
+        (500u16, "Test again in a few minutes."),
+    ] {
+        let api = FakeApi::new(move |_, _| {
+            Ok(answer(
+                status,
+                &json!({ "success": false, "errors": [{ "code": 9109, "message": "Denied" }] }),
+            ))
+        });
+        let res =
+            check_blocking_write_access(&cfg, project_id, &[], api, StdDuration::from_secs(5))
+                .await?;
+        assert!(!res.is_ready);
+        assert!(res.checks[0]
+            .remediation
+            .as_deref()
+            .unwrap_or("")
+            .contains(expected_remed));
+    }
+
+    // 2. Lists 403, Lists 500, Lists malformed (non-array result)
+    for list_resp in [
+        answer(
+            403,
+            &json!({ "success": false, "errors": [{ "code": 10000, "message": "Denied" }] }),
+        ),
+        answer(
+            500,
+            &json!({ "success": false, "errors": [{ "code": 500, "message": "Err" }] }),
+        ),
+        answer(200, &json!({ "success": true, "result": "not-an-array" })),
+    ] {
+        let api = FakeApi::new(move |request, _| {
+            let path = path_of(request);
+            if path == "/client/v4/zones" {
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "success": true,
+                        "result": [{ "id": SHOP, "name": "a.example.com", "status": "active", "account": { "id": ACCOUNT, "name": "Acme" }, "plan": { "name": "Pro", "legacy_id": "pro" } }],
+                        "result_info": { "page": 1, "total_pages": 1 }
+                    }),
+                ));
+            }
+            Ok(list_resp.clone())
+        });
+        let res =
+            check_blocking_write_access(&cfg, project_id, &[], api, StdDuration::from_secs(5))
+                .await?;
+        assert!(!res.is_ready);
+    }
+
+    // 3. Entrypoint 403, Entrypoint 500, Entrypoint non-object result, Entrypoint empty id
+    for ep_resp in [
+        answer(
+            403,
+            &json!({ "success": false, "errors": [{ "code": 10000, "message": "Denied" }] }),
+        ),
+        answer(
+            500,
+            &json!({ "success": false, "errors": [{ "code": 500, "message": "Err" }] }),
+        ),
+        answer(200, &json!({ "success": true, "result": "bad" })),
+        answer(200, &json!({ "success": true, "result": { "id": "" } })),
+    ] {
+        let api = FakeApi::new(move |request, _| {
+            let path = path_of(request);
+            if path == "/client/v4/zones" {
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "success": true,
+                        "result": [{ "id": SHOP, "name": "a.example.com", "status": "active", "account": { "id": ACCOUNT, "name": "Acme" }, "plan": { "name": "Pro", "legacy_id": "pro" } }],
+                        "result_info": { "page": 1, "total_pages": 1 }
+                    }),
+                ));
+            }
+            if path == format!("/client/v4/accounts/{ACCOUNT}/rules/lists") {
+                return Ok(answer(200, &json!({ "success": true, "result": [] })));
+            }
+            Ok(ep_resp.clone())
+        });
+        let res =
+            check_blocking_write_access(&cfg, project_id, &[], api, StdDuration::from_secs(5))
+                .await?;
+        assert!(!res.is_ready);
+    }
     Ok(())
 }

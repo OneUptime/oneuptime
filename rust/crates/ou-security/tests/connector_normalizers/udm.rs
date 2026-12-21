@@ -439,3 +439,72 @@ fn a_type_or_an_action_named_after_what_every_javascript_object_inherits_is_noth
         );
     }
 }
+
+#[test]
+fn udm_maps_every_event_type_and_action_status() {
+    for (event_type, expected_class) in [
+        ("USER_LOGOUT", 3002),
+        ("USER_CREATION", 3001),
+        ("USER_DELETION", 3001),
+        ("USER_CHANGE_PASSWORD", 3001),
+        ("USER_CHANGE_PERMISSIONS", 3005),
+        ("USER_UNCATEGORIZED", 3001),
+        ("GROUP_CREATION", 3006),
+        ("GROUP_DELETION", 3006),
+        ("GROUP_MODIFICATION", 3006),
+        ("GROUP_UNCATEGORIZED", 3006),
+        ("NETWORK_CONNECTION", 4001),
+        ("NETWORK_UNCATEGORIZED", 4001),
+        ("NETWORK_HTTP", 4002),
+        ("NETWORK_DNS", 4003),
+        ("NETWORK_DHCP", 4004),
+        ("NETWORK_FTP", 4008),
+        ("NETWORK_SMTP", 4009),
+        ("EMAIL_UNCATEGORIZED", 4009),
+        ("PROCESS_TERMINATION", 1007),
+        ("PROCESS_OPEN", 1007),
+        ("PROCESS_INJECTION", 1007),
+        ("PROCESS_PRIVILEGE_ESCALATION", 1007),
+        ("PROCESS_UNCATEGORIZED", 1007),
+        ("PROCESS_MODULE_LOAD", 1005),
+        ("FILE_DELETION", 1001),
+        ("FILE_MODIFICATION", 1001),
+        ("FILE_READ", 1001),
+        ("FILE_COPY", 1001),
+        ("FILE_MOVE", 1001),
+        ("FILE_OPEN", 1001),
+        ("FILE_UNCATEGORIZED", 1001),
+        ("REGISTRY_CREATION", 201_001),
+        ("REGISTRY_MODIFICATION", 201_001),
+        ("REGISTRY_DELETION", 201_001),
+        ("REGISTRY_UNCATEGORIZED", 201_001),
+        ("SCHEDULED_TASK_CREATION", 1006),
+        ("SCHEDULED_TASK_DELETION", 1006),
+        ("SCHEDULED_TASK_MODIFICATION", 1006),
+        ("SCHEDULED_TASK_UNCATEGORIZED", 1006),
+        ("SCAN_VULN_HOST", 2002),
+        ("SCAN_FILE", 2004),
+        ("SERVICE_START", 6002),
+        ("SERVICE_STOP", 6002),
+        ("SERVICE_CREATION", 6002),
+        ("SERVICE_DELETION", 6002),
+        ("SERVICE_MODIFICATION", 6002),
+        ("SERVICE_UNSPECIFIED", 6002),
+        ("STATUS_HEARTBEAT", 6002),
+        ("SETTING_CREATION", 5002),
+        ("SETTING_MODIFICATION", 5002),
+        ("SETTING_DELETION", 5002),
+        ("SETTING_UNCATEGORIZED", 5002),
+        ("RESOURCE_CREATION", 6003),
+        ("RESOURCE_DELETION", 6003),
+        ("RESOURCE_PERMISSIONS_CHANGE", 6003),
+        ("RESOURCE_READ", 6003),
+    ] {
+        let ev = normalized(&json!({
+            "metadata": { "event_type": event_type, "event_timestamp": "2026-10-30T10:00:00Z" },
+            "security_result": [{ "action": ["QUARANTINE"] }]
+        }));
+        assert_eq!(ev.class_uid, expected_class, "{event_type}");
+        assert_eq!(ev.status_name, "Quarantined");
+    }
+}

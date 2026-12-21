@@ -1,5 +1,6 @@
 //! Consolidated integration tests for `ou-security` (#15509).
 
+mod event_normalizer_and_sigma;
 mod guard_edges;
 mod log_parsers;
 mod malware_scan;
