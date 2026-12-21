@@ -256,6 +256,8 @@ struct Purchase {
     quantity: Option<i32>,
     usage_reporting_id: Option<String>,
     project_id: Option<Uuid>,
+    usage_reported_until: Option<DateTime<Utc>>,
+    unreported_usage_in_usd: f64,
     details: Option<Value>,
 }
 
@@ -263,7 +265,9 @@ async fn purchase(pool: &PgPool, id: Uuid) -> TestResult<Purchase> {
     let row = sqlx::query(
         r#"SELECT "externalSubscriptionId", "status", "externalState", "externalEntitlementId",
                   "externalCustomerId", "externalOfferId", "externalPlanId", "quantity",
-                  "usageReportingId", "projectId", "details"
+                  "usageReportingId", "projectId", "usageReportedUntil",
+                  COALESCE("unreportedUsageInUSD", 0)::float8 AS "unreportedUsageInUSD",
+                  "details"
            FROM "MarketplaceSubscription" WHERE "_id" = $1"#,
     )
     .bind(id)
@@ -280,6 +284,8 @@ async fn purchase(pool: &PgPool, id: Uuid) -> TestResult<Purchase> {
         quantity: row.try_get("quantity")?,
         usage_reporting_id: row.try_get("usageReportingId")?,
         project_id: row.try_get("projectId")?,
+        usage_reported_until: row.try_get("usageReportedUntil")?,
+        unreported_usage_in_usd: row.try_get("unreportedUsageInUSD")?,
         details: row.try_get("details")?,
     })
 }
@@ -1286,6 +1292,18 @@ async fn a_microsoft_operation_is_accepted_and_the_subscription_read_back() -> T
     );
 
     // Reinstate: accepting it is what reinstates it, though the read still says suspended.
+    // Reinstatement advances usageReportedUntil to now and clears carried cents so the
+    // suspended gap is never billed (#16295).
+    sqlx::query(
+        r#"UPDATE "MarketplaceSubscription"
+           SET "usageReportedUntil" = NOW() - INTERVAL '5 days',
+               "unreportedUsageInUSD" = 0.0045
+           WHERE "_id" = $1"#,
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    let before_reinstate = Utc::now() - ChronoDuration::seconds(2);
     world.microsoft.clear();
     world.microsoft.answer_json(
         200,
@@ -1308,7 +1326,15 @@ async fn a_microsoft_operation_is_accepted_and_the_subscription_read_back() -> T
             .as_deref(),
         Some("PATCH")
     );
-    assert_eq!(purchase(pool, id).await?.status, "Active");
+    let reinstated = purchase(pool, id).await?;
+    assert_eq!(reinstated.status, "Active");
+    assert!(
+        reinstated
+            .usage_reported_until
+            .is_some_and(|at| at >= before_reinstate),
+        "reinstatement should advance usageReportedUntil: {reinstated:?}"
+    );
+    assert_eq!(reinstated.unreported_usage_in_usd, 0.0);
     assert_eq!(
         project_status(pool, project).await?.as_deref(),
         Some("active")
@@ -1996,5 +2022,132 @@ async fn what_google_sends_that_needs_nothing_is_acknowledged() -> TestResult {
             )
         );
     }
+    Ok(())
+}
+
+/// A cancelled Google Cloud purchase whose buyer subscribes again moves back to Active with
+/// `usageReportedUntil` advanced to now and `unreportedUsageInUSD` cleared, so the next hourly
+/// usage report never bills across the cancelled gap (#16295); a routine notification on an
+/// already-Active purchase leaves its usage cursor alone.
+#[tokio::test]
+async fn a_google_resubscription_after_cancellation_resets_usage_reported_until() -> TestResult {
+    let Some((_db, world)) = world().await? else {
+        return Ok(());
+    };
+    let pool = &world.pool;
+    let project = project(pool, "GoogleCloud").await?;
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "paymentProviderSubscriptionStatus" = 'canceled',
+               "paymentProviderMeteredSubscriptionStatus" = 'canceled'
+           WHERE "_id" = $1"#,
+    )
+    .bind(project)
+    .execute(pool)
+    .await?;
+    let id = seed(
+        pool,
+        Seed {
+            status: "Cancelled",
+            entitlement: Some("ent-old-cancelled"),
+            ..Seed::google(Some(project))
+        },
+    )
+    .await?;
+    let stale_until = Utc::now() - ChronoDuration::days(22);
+    sqlx::query(
+        r#"UPDATE "MarketplaceSubscription"
+           SET "usageReportedUntil" = $2, "unreportedUsageInUSD" = 0.003542
+           WHERE "_id" = $1"#,
+    )
+    .bind(id)
+    .bind(stale_until)
+    .execute(pool)
+    .await?;
+
+    world.google_answers_a_token();
+    world.google.answer_json(
+        200,
+        entitlement(
+            "ent-resubscribed",
+            "ENTITLEMENT_ACTIVATION_REQUESTED",
+            GOOGLE_SERVICE,
+            None,
+        ),
+    );
+    world.google.answer_json(200, json!({}));
+    let before_reactivation = Utc::now() - ChronoDuration::seconds(2);
+    assert_eq!(
+        said(
+            world
+                .google_push(google_event(
+                    "ENTITLEMENT_CREATION_REQUESTED",
+                    Some("ent-resubscribed"),
+                ))
+                .await?
+        ),
+        received()
+    );
+    let reactivated = purchase(pool, id).await?;
+    assert_eq!(
+        (
+            reactivated.status.as_str(),
+            reactivated.entitlement.as_deref(),
+            reactivated.external_state.as_deref(),
+        ),
+        (
+            "Active",
+            Some("ent-resubscribed"),
+            Some("ENTITLEMENT_ACTIVE")
+        )
+    );
+    assert!(
+        reactivated
+            .usage_reported_until
+            .is_some_and(|at| at >= before_reactivation),
+        "reactivation should move usageReportedUntil to now, not keep {stale_until}: {reactivated:?}"
+    );
+    assert_eq!(reactivated.unreported_usage_in_usd, 0.0);
+    assert_eq!(
+        project_status(pool, project).await?.as_deref(),
+        Some("active")
+    );
+
+    // A follow-up notification on an already-Active purchase must keep usageReportedUntil and
+    // carried cents intact.
+    let active_cursor = Utc::now() - ChronoDuration::minutes(20);
+    sqlx::query(
+        r#"UPDATE "MarketplaceSubscription"
+           SET "usageReportedUntil" = $2, "unreportedUsageInUSD" = 0.0042
+           WHERE "_id" = $1"#,
+    )
+    .bind(id)
+    .bind(active_cursor)
+    .execute(pool)
+    .await?;
+    world.google.clear();
+    world.google.answer_json(
+        200,
+        entitlement(
+            "ent-resubscribed",
+            "ENTITLEMENT_ACTIVE",
+            GOOGLE_SERVICE,
+            None,
+        ),
+    );
+    assert_eq!(
+        said(
+            world
+                .google_push(google_event("ENTITLEMENT_ACTIVE", Some("ent-resubscribed")))
+                .await?
+        ),
+        received()
+    );
+    let still_active = purchase(pool, id).await?;
+    assert_eq!(
+        still_active.usage_reported_until.map(|at| at.timestamp()),
+        Some(active_cursor.timestamp())
+    );
+    assert!((still_active.unreported_usage_in_usd - 0.0042).abs() < 1e-6);
     Ok(())
 }
