@@ -1136,13 +1136,11 @@ docker buildx build --platform linux/amd64 --provenance=false \
   --push "$OUT"
 ```
 
-The deployer replaces the kubectl in Google's `deployer_helm` with one
-pinned by version and sha256 (`KUBECTL_VERSION` and `KUBECTL_SHA256` in
-`google-cloud/deployer.Dockerfile`): `deployer_helm` 13.0.18 ships a kubectl
-built with a Go that Google's scan refuses. The build stops if
-`deployer_helm` moves to another Kubernetes minor, since the swap would then
-replace nothing: move the pin to that minor. Drop the swap once
-`deployer_helm`'s own kubectl passes the scan.
+The deployer uses the kubectl bundled in Google's rebuilt
+`deployer_helm:latest` image (which moved to Kubernetes `v1.38.0` / Go
+`1.27.5` in December 2026, retiring the earlier `v1.37` override). If a
+future `deployer_helm` build again carries a kubectl Google's scan
+refuses, restore a pinned download in `google-cloud/deployer.Dockerfile`.
 
 **Testing is Google's**: its review installs and tests each version we
 submit. We keep no GKE test cluster: it would cost money (the usage
