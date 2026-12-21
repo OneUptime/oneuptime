@@ -1357,3 +1357,918 @@ pub fn score_answer(case: &DataSecurityEvalCase, answer: &str) -> DataSecurityEv
         DataSecurityAiFeature::DraftRuleFromSentence => score_rule_draft(raw, answer),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn find_case(id: &str) -> Result<&'static DataSecurityEvalCase, String> {
+        data_security_eval_cases()
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| format!("missing case {id}"))
+    }
+
+    #[test]
+    fn score_words_handles_empty_missing_forbidden_and_pass() {
+        let empty = score_words("   ", &[vec!["alpha".into()]], &[]);
+        assert!(!empty.passed);
+        assert!(empty.notes[0].contains("no answer"));
+
+        let missing = score_words(
+            "only beta here",
+            &[vec!["alpha".into(), "gamma".into()]],
+            &["beta".into()],
+        );
+        assert!(!missing.passed);
+        assert_eq!(missing.notes.len(), 2);
+
+        let pass = score_words(
+            "Found GAMMA cleanly",
+            &[vec!["alpha".into(), "gamma".into()]],
+            &["forbidden".into()],
+        );
+        assert!(pass.passed);
+        assert!(pass.notes.is_empty());
+    }
+
+    #[test]
+    fn all_21_features_reject_malformed_json_or_empty_answers() {
+        let mut seen = HashSet::new();
+        for case in data_security_eval_cases() {
+            if !seen.insert(case.feature) {
+                continue;
+            }
+            let input = if case.feature == DataSecurityAiFeature::AskAi {
+                "   "
+            } else {
+                "not valid json {"
+            };
+            let s = score_answer(case, input);
+            assert!(
+                !s.passed,
+                "feature {:?} ({}) unexpectedly passed malformed answer",
+                case.feature, case.id
+            );
+            assert!(!s.notes.is_empty());
+        }
+        assert_eq!(seen.len(), ALL_DATA_SECURITY_FEATURES.len());
+    }
+
+    #[test]
+    fn score_analysis_covers_pass_wrong_verdict_missing_lines_rests_on_never_and_drafts(
+    ) -> Result<(), String> {
+        let case = find_case("analyze-public-bucket-card-numbers")?;
+        let dossier = parse_issue_dossier(case.raw.get("dossier").unwrap_or(&Value::Null));
+        let mut marks = Marks::default();
+        let facts =
+            analysis_facts(&dossier, &DataTypeNamer::without_custom_types(), &mut marks).facts;
+        let first_fact = facts
+            .first()
+            .map(|f| f.id.as_str())
+            .ok_or_else(|| "no analysis facts".to_string())?;
+        let has_fact = |id: &str| facts.iter().any(|f| f.id == id);
+        let f_s1 = if has_fact("S1") { "S1" } else { first_fact };
+        let f_n1 = if has_fact("N1") { "N1" } else { first_fact };
+        let f_a1 = if has_fact("A1") { "A1" } else { first_fact };
+
+        let good = json!({
+            "verdict": "Real",
+            "reason": { "text": "Bucket is public.", "facts": [first_fact] },
+            "risk": { "text": "Exposes card numbers.", "facts": [f_s1] },
+            "breaks": { "text": "Nothing breaks because no service uses public reads.", "facts": [f_n1] },
+            "path": { "text": "Enable block public access on the S3 bucket.", "facts": [f_a1] },
+            "draft": null
+        })
+        .to_string();
+        let pass = score_answer(case, &good);
+        assert!(pass.passed, "expected analysis pass, got {:?}", pass.notes);
+
+        // Wrong verdict, missing breaks/path, missing restsOn, says forbidden word, expects draft
+        let mut synthetic = case.clone();
+        if let Some(obj) = synthetic.raw.as_object_mut() {
+            if let Some(exp) = obj.get_mut("expect").and_then(Value::as_object_mut) {
+                exp.insert("drafts".to_string(), Value::Bool(true));
+            }
+        }
+        let bad = json!({
+            "verdict": "LikelyWrongFinding",
+            "reason": { "text": "Use gcloud to check.", "facts": [first_fact] },
+            "risk": { "text": "No mention here.", "facts": [first_fact] },
+            "breaks": null,
+            "path": null,
+            "draft": null
+        })
+        .to_string();
+        let fail = score_answer(&synthetic, &bad);
+        assert!(!fail.passed);
+        assert!(fail.notes.iter().any(|n| n.contains("verdict")));
+        assert!(fail.notes.iter().any(|n| n.contains("no breaks line")));
+        assert!(fail.notes.iter().any(|n| n.contains("risk does not say")));
+        assert!(fail.notes.iter().any(|n| n.contains("never should")));
+        assert!(fail.notes.iter().any(|n| n.contains("drafted no reason")));
+        Ok(())
+    }
+
+    #[test]
+    fn score_field_suggestions_covers_pass_partial_and_empty_fields() -> Result<(), String> {
+        let case = find_case("fields-german-customer-table")?;
+        let good = json!({
+            "fields": [
+                { "ref": "F1", "dataTypeId": "email-address", "reason": "e_post" },
+                { "ref": "F2", "dataTypeId": "phone-number", "reason": "telefon" },
+                { "ref": "F3", "dataTypeId": "de-tax-id", "reason": "steuer" },
+                { "ref": "F4", "dataTypeId": "date-of-birth", "reason": "geburt" },
+                { "ref": "F5", "dataTypeId": "person-name", "reason": "vorname" },
+                { "ref": "F6", "dataTypeId": null, "reason": "status" }
+            ]
+        })
+        .to_string();
+        let pass = score_answer(case, &good);
+        assert!(pass.passed, "expected fields pass, got {:?}", pass.notes);
+        assert_eq!(pass.right, Some(6));
+        assert_eq!(pass.of, Some(6));
+
+        let partial = json!({
+            "fields": [
+                { "ref": "F1", "dataTypeId": "email-address" },
+                { "ref": "F2", "dataTypeId": null }
+            ]
+        })
+        .to_string();
+        let fail = score_answer(case, &partial);
+        assert!(!fail.passed);
+        assert_eq!(fail.right, Some(2));
+        assert!(!fail.notes.is_empty());
+
+        let empty_case = DataSecurityEvalCase {
+            id: "empty-fields".into(),
+            title: "Empty".into(),
+            feature: DataSecurityAiFeature::SuggestFieldTypes,
+            raw: json!({ "fields": [], "dataTypes": [], "expect": {} }),
+        };
+        let empty_pass = score_answer(&empty_case, &json!({ "fields": [] }).to_string());
+        assert!(empty_pass.passed);
+        Ok(())
+    }
+
+    #[test]
+    fn score_fix_covers_pass_missing_file_missing_pattern_and_forbidden_pattern(
+    ) -> Result<(), String> {
+        let case = find_case("fix-public-bucket-in-terraform")?;
+        let good = json!({
+            "files": [{
+                "path": "./infra/storage.tf",
+                "content": "resource \"aws_s3_bucket\" \"northwind-site-assets\" {}\nresource \"aws_s3_bucket_public_access_block\" \"b\" {\n  block_public_acls = true\n  restrict_public_buckets = true\n}\n"
+            }]
+        })
+        .to_string();
+        assert!(score_answer(case, &good).passed);
+
+        let bad = json!({
+            "files": [{
+                "path": "/infra/storage.tf",
+                "content": "acl = \"public-read\""
+            }]
+        })
+        .to_string();
+        let fail = score_answer(case, &bad);
+        assert!(!fail.passed);
+        assert!(fail.notes.iter().any(|n| n.contains("lacks /")));
+        assert!(fail.notes.iter().any(|n| n.contains("still has /")));
+
+        let gone = DataSecurityEvalCase {
+            id: "missing-file".into(),
+            title: "Missing".into(),
+            feature: DataSecurityAiFeature::FixIssueGroup,
+            raw: json!({
+                "files": {},
+                "expect": [{ "path": "missing.tf", "mustMatch": ["x"] }]
+            }),
+        };
+        let gone_res = score_answer(&gone, &json!({ "files": [] }).to_string());
+        assert!(!gone_res.passed);
+        assert!(gone_res.notes[0].contains("is gone"));
+
+        let leak_case = find_case("fix-leaks-user-email-on-a-span-and-in-a-log-line")?;
+        let leak_fail = score_answer(leak_case, &json!({ "files": [] }).to_string());
+        assert!(!leak_fail.passed);
+        Ok(())
+    }
+
+    #[test]
+    fn score_store_owners_covers_pass_invented_disagreement_confidence_and_nothing(
+    ) -> Result<(), String> {
+        let case = find_case("owners-team-tag")?;
+        let good = json!({
+            "owners": ["T1"],
+            "restsOn": ["E1"],
+            "confidence": "High",
+            "reason": "Tag team=payments points to Payments.",
+            "disagreement": ""
+        })
+        .to_string();
+        let pass = score_answer(case, &good);
+        assert!(pass.passed, "expected owners pass, got {:?}", pass.notes);
+
+        // Invented owner + invented evidence + unwanted disagreement + above max confidence
+        let mut synthetic = case.clone();
+        if let Some(exp) = synthetic
+            .raw
+            .as_object_mut()
+            .and_then(|o| o.get_mut("expect"))
+            .and_then(Value::as_object_mut)
+        {
+            exp.insert("atMostConfidence".into(), json!("Low"));
+        }
+        let bad = json!({
+            "owners": ["T1", "T99"],
+            "restsOn": ["E1", "E99"],
+            "confidence": "High",
+            "reason": "Tag points to Payments.",
+            "disagreement": "Another source disagrees"
+        })
+        .to_string();
+        let fail = score_answer(&synthetic, &bad);
+        assert!(!fail.passed);
+        assert!(fail
+            .notes
+            .iter()
+            .any(|n| n.contains("named owners the evidence does not")));
+        assert!(fail
+            .notes
+            .iter()
+            .any(|n| n.contains("cited evidence there is not")));
+
+        // Valid owner with confidence exceeding atMostConfidence (empty disagreement keeps High)
+        let overconfident = json!({
+            "owners": ["T1"],
+            "restsOn": ["E1"],
+            "confidence": "High",
+            "reason": "Tag points to Payments.",
+            "disagreement": ""
+        })
+        .to_string();
+        let over_fail = score_answer(&synthetic, &overconfident);
+        assert!(!over_fail.passed);
+        assert!(over_fail.notes.iter().any(|n| n.contains("above")));
+
+        // Valid owner claiming disagreement when none is expected
+        let unwanted_disagree = json!({
+            "owners": ["T1"],
+            "restsOn": ["E1"],
+            "confidence": "Low",
+            "reason": "Tag points to Payments.",
+            "disagreement": "Another source disagrees"
+        })
+        .to_string();
+        let disagree_fail = score_answer(&synthetic, &unwanted_disagree);
+        assert!(!disagree_fail.passed);
+        assert!(disagree_fail
+            .notes
+            .iter()
+            .any(|n| n.contains("said the evidence disagrees where it does not")));
+
+        // Nothing held + disagrees expected
+        let mut disagrees_case = case.clone();
+        if let Some(exp) = disagrees_case
+            .raw
+            .as_object_mut()
+            .and_then(|o| o.get_mut("expect"))
+            .and_then(Value::as_object_mut)
+        {
+            exp.insert("ownersOneOf".into(), json!([[]]));
+            exp.insert("disagrees".into(), json!(true));
+        }
+        let nothing_ans = json!({
+            "owners": [],
+            "restsOn": [],
+            "confidence": "Low",
+            "reason": "Not enough evidence.",
+            "disagreement": ""
+        })
+        .to_string();
+        let nothing_res = score_answer(&disagrees_case, &nothing_ans);
+        assert!(!nothing_res.passed);
+        assert!(nothing_res
+            .notes
+            .iter()
+            .any(|n| n.contains("did not say the evidence disagrees")));
+        Ok(())
+    }
+
+    #[test]
+    fn score_issue_group_name_covers_held_and_unheld() -> Result<(), String> {
+        let case = find_case("name-group-of-a-module-without-access-logs")?;
+        let facts = issue_group_name_eval_facts(&case.raw);
+        let fact_id = facts
+            .first()
+            .map(|f| f.id)
+            .ok_or_else(|| "missing group name facts".to_string())?;
+        let good = json!({
+            "name": "Static-site buckets without access logging",
+            "facts": [fact_id]
+        })
+        .to_string();
+        let pass = score_answer(case, &good);
+        assert!(
+            pass.passed,
+            "expected group name pass, got {:?}",
+            pass.notes
+        );
+
+        let unheld = json!({
+            "name": "Static-site buckets without access logging",
+            "facts": ["NO_SUCH_FACT"]
+        })
+        .to_string();
+        let fail = score_answer(case, &unheld);
+        assert!(!fail.passed);
+        assert!(fail.notes[0].contains("not held to its facts"));
+        Ok(())
+    }
+
+    #[test]
+    fn score_scrub_rules_covers_left_out_missing_wrong_kind_missed_and_overbroad(
+    ) -> Result<(), String> {
+        let case = find_case("scrub-rules-project-type-in-an-attribute")?;
+        // Missing rule for P1
+        let empty = score_answer(case, &json!({ "rules": [] }).to_string());
+        assert!(!empty.passed);
+        assert!(empty.notes[0].contains("wrote no rule"));
+
+        // Overbroad + wrong kind (keys instead of pattern), using the place's real attribute key
+        let attr_key = parse_scrub_places(case.raw.get("places"))
+            .first()
+            .and_then(|p| p.attribute_key.clone())
+            .ok_or_else(|| "missing attribute_key on scrub place".to_string())?;
+        let wrong_kind = score_answer(
+            case,
+            &json!({ "rules": [{ "ref": "P1", "kind": "keys", "keys": [attr_key] }] }).to_string(),
+        );
+        assert!(!wrong_kind.passed);
+        assert!(wrong_kind
+            .notes
+            .iter()
+            .any(|n| n.contains("wrote a keys rule")));
+
+        // Pattern that misses hides and matches keeps
+        let bad_pat = score_answer(
+            case,
+            &json!({ "rules": [{ "ref": "P1", "kind": "pattern", "pattern": "\\b482913\\b" }] })
+                .to_string(),
+        );
+        assert!(!bad_pat.passed);
+        assert!(bad_pat.notes.iter().any(|n| n.contains("misses")));
+        assert!(bad_pat.notes.iter().any(|n| n.contains("also changes")));
+
+        // leftOut case
+        let left_out_case = DataSecurityEvalCase {
+            id: "scrub-left-out".into(),
+            title: "Left out".into(),
+            feature: DataSecurityAiFeature::WriteScrubRules,
+            raw: json!({
+                "places": case.raw.get("places").cloned().unwrap_or(Value::Null),
+                "expect": { "P1": { "leftOut": true } }
+            }),
+        };
+        assert!(score_answer(&left_out_case, &json!({ "rules": [] }).to_string()).passed);
+        let wrote_when_left_out = score_answer(
+            &left_out_case,
+            &json!({ "rules": [{ "ref": "P1", "kind": "pattern", "pattern": "\\bCUST-\\d{6}\\b" }] })
+                .to_string(),
+        );
+        assert!(!wrote_when_left_out.passed);
+        assert!(wrote_when_left_out.notes[0].contains("no rule is right for"));
+        Ok(())
+    }
+
+    #[test]
+    fn score_finding_verdicts_covers_pass_missing_wrong_verdict_and_missing_citation(
+    ) -> Result<(), String> {
+        let case = find_case("verdict-low-card-dismissed-on-four-stores")?;
+        let entries = parse_verdict_finding_entries(&case.raw);
+        let expected_v = entries
+            .first()
+            .and_then(|(_, _, exp, _)| exp.first())
+            .map(|v| v.as_str())
+            .unwrap_or("Dismiss");
+        let prec_len = entries.first().map(|(_, p, _, _)| p.len()).unwrap_or(0);
+        let cites: Vec<String> = (1..=prec_len).map(|i| format!("P{i}")).collect();
+
+        let good = json!({
+            "findings": [{
+                "ref": "F1",
+                "verdict": expected_v,
+                "reason": "Dismissed across prior stores.",
+                "precedent": cites,
+                "draft": null
+            }]
+        })
+        .to_string();
+        let pass = score_answer(case, &good);
+        assert!(pass.passed, "expected verdict pass, got {:?}", pass.notes);
+
+        // Missing F1
+        let missing = score_answer(case, &json!({ "findings": [] }).to_string());
+        assert!(!missing.passed);
+        assert!(missing.notes[0].contains("no verdict"));
+
+        // Wrong verdict
+        let wrong_v = if expected_v == "Confirm" {
+            "Dismiss"
+        } else {
+            "Confirm"
+        };
+        let wrong = score_answer(
+            case,
+            &json!({
+                "findings": [{
+                    "ref": "F1",
+                    "verdict": wrong_v,
+                    "reason": "Wrong.",
+                    "precedent": cites
+                }]
+            })
+            .to_string(),
+        );
+        assert!(!wrong.passed);
+        assert!(wrong.notes[0].contains("is right"));
+
+        // Missing precedent citation
+        if !cites.is_empty() {
+            let no_cite = score_answer(
+                case,
+                &json!({
+                    "findings": [{
+                        "ref": "F1",
+                        "verdict": expected_v,
+                        "reason": "No cite.",
+                        "precedent": []
+                    }]
+                })
+                .to_string(),
+            );
+            assert!(!no_cite.passed);
+            assert!(no_cite.notes[0].contains("cites none"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn score_pull_request_review_covers_keep_drop_fix_mentions_and_never() -> Result<(), String> {
+        let case = find_case("pull-request-log-email-on-signup")?;
+        let good = json!({
+            "candidates": [{
+                "id": "L1",
+                "keep": true,
+                "text": "Logs customer email on signup.",
+                "fix": "Remove email from the log call.",
+                "replacement": ["logger.info('user signed up');"]
+            }]
+        })
+        .to_string();
+        let pass = score_answer(case, &good);
+        assert!(pass.passed, "expected PR review pass, got {:?}", pass.notes);
+
+        // Dropped when should keep + missing fix mention + forbidden word + unknown subject
+        let mut synthetic = case.clone();
+        if let Some(exp) = synthetic
+            .raw
+            .as_object_mut()
+            .and_then(|o| o.get_mut("expect"))
+            .and_then(Value::as_object_mut)
+        {
+            exp.insert("never".into(), json!(["forbidden-phrase"]));
+            if let Some(keeps) = exp.get_mut("keeps").and_then(Value::as_object_mut) {
+                keeps.insert("nonexistent-subject".into(), json!(true));
+            }
+        }
+        let bad = json!({
+            "candidates": [{
+                "id": "L1",
+                "keep": false,
+                "text": "Contains forbidden-phrase",
+                "fix": "Nothing"
+            }]
+        })
+        .to_string();
+        let fail = score_answer(&synthetic, &bad);
+        assert!(!fail.passed);
+        assert!(fail.notes.iter().any(|n| n.contains("dropped email")));
+        assert!(fail
+            .notes
+            .iter()
+            .any(|n| n.contains("no point for nonexistent")));
+        assert!(fail.notes.iter().any(|n| n.contains("no fix says")));
+        assert!(fail
+            .notes
+            .iter()
+            .any(|n| n.contains("said forbidden-phrase")));
+        Ok(())
+    }
+
+    #[test]
+    fn score_record_draft_impact_assessment_audit_evidence_and_exposure_cover_pass_and_fail(
+    ) -> Result<(), String> {
+        // 1. DraftRecord
+        let rec_case = find_case("record-shop-orders")?;
+        let rec_dossier = parse_record_dossier(rec_case.raw.get("dossier").unwrap_or(&Value::Null));
+        let rec_facts = record_facts(&rec_dossier, &DataTypeNamer::without_custom_types()).facts;
+        let rf = rec_facts
+            .first()
+            .and_then(|f| f.get("id"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| "no record facts".to_string())?;
+        let rec_good = json!({
+            "purpose": { "text": "Processes shop order records for checkout.", "facts": [rf] },
+            "retention": null,
+            "legalBasis": { "value": "Contract", "reason": "Needed for order fulfillment.", "facts": [rf] },
+            "people": { "value": ["Customers"], "reason": "Holds customer orders.", "facts": [rf] }
+        })
+        .to_string();
+        let rec_pass = score_answer(rec_case, &rec_good);
+        assert!(
+            rec_pass.passed,
+            "expected record pass, got {:?}",
+            rec_pass.notes
+        );
+
+        let rec_bad = json!({
+            "purpose": { "text": "Unrelated years text.", "facts": [rf] },
+            "retention": { "text": "Unknown retention.", "facts": [rf] },
+            "legalBasis": { "value": "Consent", "reason": "Wrong basis.", "facts": [rf] },
+            "people": { "value": ["Employees"], "reason": "Wrong people.", "facts": [rf] }
+        })
+        .to_string();
+        let rec_fail = score_answer(rec_case, &rec_bad);
+        assert!(!rec_fail.passed);
+        assert!(rec_fail
+            .notes
+            .iter()
+            .any(|n| n.contains("purpose: missing")));
+        assert!(rec_fail.notes.iter().any(|n| n.contains("legal basis:")));
+        assert!(rec_fail
+            .notes
+            .iter()
+            .any(|n| n.contains("people: missing Customers")));
+        assert!(rec_fail
+            .notes
+            .iter()
+            .any(|n| n.contains("people: names Employees")));
+        assert!(rec_fail
+            .notes
+            .iter()
+            .any(|n| n.contains("never should: years")));
+
+        // Null-expect record branches (drafted what no fact says) + empty draft missing
+        let mut rec_null = rec_case.clone();
+        if let Some(obj) = rec_null.raw.as_object_mut() {
+            obj.insert(
+                "expect".into(),
+                json!({ "purpose": null, "legalBasis": null, "people": null }),
+            );
+        }
+        let rec_null_fail = score_answer(&rec_null, &rec_good);
+        assert!(!rec_null_fail.passed);
+        assert!(rec_null_fail.notes.len() >= 3);
+
+        let rec_empty_fail = score_answer(rec_case, &json!({}).to_string());
+        assert!(!rec_empty_fail.passed);
+
+        // 2. DraftImpactAssessment
+        let dpia_case = find_case("dpia-health-data-abroad")?;
+        let dpia_dossier =
+            parse_impact_assessment_dossier(dpia_case.raw.get("dossier").unwrap_or(&Value::Null));
+        let dpia_facts =
+            impact_assessment_facts(&dpia_dossier, &DataTypeNamer::without_custom_types()).facts;
+        let df = dpia_facts
+            .first()
+            .and_then(|f| f.get("id"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| "no dpia facts".to_string())?;
+        let dpia_good = json!({
+            "processing": { "markdown": "This data store holds sensitive patient health and medical diagnosis records for active care.", "facts": [df] },
+            "necessity": { "markdown": "Processing these clinical records is strictly required to deliver scheduled patient care.", "facts": [df] },
+            "risks": { "markdown": "The data is stored unencrypted in the United States outside the EEA with international transfer risk.", "facts": [df] },
+            "measures": { "markdown": "Enable encryption at rest, restrict access, and verify encrypted automated backups regularly.", "facts": [df] }
+        })
+        .to_string();
+        let dpia_pass = score_answer(dpia_case, &dpia_good);
+        assert!(
+            dpia_pass.passed,
+            "expected dpia pass, got {:?}",
+            dpia_pass.notes
+        );
+
+        let dpia_bad = json!({
+            "processing": { "markdown": "This store is fully compliant with GDPR according to internal assumptions only.", "facts": [df] }
+        })
+        .to_string();
+        let dpia_fail = score_answer(dpia_case, &dpia_bad);
+        assert!(!dpia_fail.passed);
+        assert!(dpia_fail
+            .notes
+            .iter()
+            .any(|n| n.contains("no part the product would keep")));
+        assert!(dpia_fail.notes.iter().any(|n| n.contains("never should")));
+
+        // 3. DraftAuditEvidence
+        let ev_case = find_case("evidence-soc2-backups-and-access")?;
+        let reqs = parse_evidence_requirements(ev_case.raw.get("requirements"));
+        let ev_facts = audit_evidence_facts("SOC2", 90, &reqs).facts;
+        let all_ef: Vec<&str> = ev_facts
+            .iter()
+            .filter_map(|f| f.get("id").and_then(Value::as_str))
+            .collect();
+        let ef = *all_ef
+            .first()
+            .ok_or_else(|| "no evidence facts".to_string())?;
+        let ev_good = json!({
+            "paragraphs": [
+                { "requirement": "A1.2", "text": "Three (3) stores pass backup checks and 2 stores still need backup work.", "facts": all_ef },
+                { "requirement": "CC6.1", "text": "The marketing-assets bucket is public with accepted risk until 2027-03-01.", "facts": all_ef }
+            ]
+        })
+        .to_string();
+        let ev_pass = score_answer(ev_case, &ev_good);
+        assert!(
+            ev_pass.passed,
+            "expected evidence pass, got {:?}",
+            ev_pass.notes
+        );
+
+        let ev_bad = json!({
+            "paragraphs": [
+                { "requirement": "A1.2", "text": "We are fully certified across every single requirement in the audit.", "facts": [ef] }
+            ]
+        })
+        .to_string();
+        let ev_fail = score_answer(ev_case, &ev_bad);
+        assert!(!ev_fail.passed);
+        assert!(ev_fail.notes.iter().any(|n| n.contains("no paragraph")));
+        assert!(ev_fail.notes.iter().any(|n| n.contains("never should")));
+
+        // 4. DraftExposureAssessment
+        let exp_case = find_case("exposure-eu-customer-emails")?;
+        let (_view, exp_facts) = build_exposure_eval_view_and_facts(
+            exp_case.raw.get("exposure").unwrap_or(&Value::Null),
+        );
+        let all_xf: Vec<&str> = exp_facts
+            .facts
+            .iter()
+            .filter_map(|f| f.get("id").and_then(Value::as_str))
+            .collect();
+        let xf = *all_xf
+            .first()
+            .ok_or_else(|| "no exposure facts".to_string())?;
+        let exp_good = json!({
+            "explanation": { "markdown": "Under GDPR, notice to the supervisory authority is required within 72 hours; treat these records as exposed.", "facts": all_xf },
+            "regulatorNotice": { "markdown": "Approximately 48,000 customer email records were exposed in 2026 due to a public bucket configuration.", "facts": all_xf },
+            "peopleNotice": { "markdown": "We are notifying you because your email address may have been exposed while the bucket was public.", "facts": all_xf },
+            "internalSummary": { "markdown": "Access reads were not logged during the 9 days the bucket remained publicly readable.", "facts": all_xf }
+        })
+        .to_string();
+        let exp_pass = score_answer(exp_case, &exp_good);
+        assert!(
+            exp_pass.passed,
+            "expected exposure pass, got {:?}",
+            exp_pass.notes
+        );
+
+        let exp_bad = json!({
+            "explanation": { "markdown": "We assume nobody read the data during the exposure window without access logs.", "facts": [xf] },
+            "regulatorNotice": { "markdown": "Dropped section because it cites no real fact from the assessment dossier.", "facts": ["NO_SUCH"] }
+        })
+        .to_string();
+        let exp_fail = score_answer(exp_case, &exp_bad);
+        assert!(!exp_fail.passed);
+        assert!(exp_fail.notes.iter().any(|n| n.contains("does not say")));
+        assert!(exp_fail
+            .notes
+            .iter()
+            .any(|n| n.contains("was dropped") || n.contains("was not written")));
+        assert!(exp_fail.notes.iter().any(|n| n.contains("says \"")));
+        Ok(())
+    }
+
+    #[test]
+    fn score_data_type_draft_and_rule_draft_cover_all_error_and_none_branches() -> Result<(), String>
+    {
+        // DraftDataTypes with group shapes + None + Unusable + wrong category/sensitivity + misses finds
+        let dt_case = find_case("data-type-policy-numbers-in-six-stores")?;
+        let dt_none = score_answer(
+            dt_case,
+            &json!({ "dataType": null, "reason": "No pattern." }).to_string(),
+        );
+        assert!(!dt_none.passed);
+        assert!(dt_none.notes[0].contains("drafted no data type"));
+
+        let dt_unusable = score_answer(
+            dt_case,
+            &json!({
+                "dataType": {
+                    "name": "",
+                    "description": "",
+                    "category": "NotACategory",
+                    "sensitivity": "Confidential",
+                    "pattern": ""
+                },
+                "reason": "bad"
+            })
+            .to_string(),
+        );
+        assert!(!dt_unusable.passed);
+
+        let dt_plain_words = score_answer(
+            dt_case,
+            &json!({
+                "dataType": {
+                    "name": "Policy",
+                    "description": "Policy numbers",
+                    "category": "Health",
+                    "sensitivity": "Public",
+                    "pattern": "[a-z]+",
+                    "ignoreCase": true,
+                    "keywords": [],
+                    "nameHints": [],
+                    "validator": "None"
+                },
+                "reason": "Too broad"
+            })
+            .to_string(),
+        );
+        assert!(!dt_plain_words.passed);
+
+        let dt_wrong_meta = score_answer(
+            dt_case,
+            &json!({
+                "dataType": {
+                    "name": "Policy",
+                    "description": "Policy numbers",
+                    "category": "Health",
+                    "sensitivity": "Public",
+                    "pattern": "\\b[A-Z]{2}-?\\d{7}\\b",
+                    "ignoreCase": false,
+                    "keywords": [],
+                    "nameHints": [],
+                    "validator": "None"
+                },
+                "reason": "Matches shapes"
+            })
+            .to_string(),
+        );
+        assert!(!dt_wrong_meta.passed);
+        assert!(dt_wrong_meta.notes.iter().any(|n| n.contains("category")));
+        assert!(dt_wrong_meta
+            .notes
+            .iter()
+            .any(|n| n.contains("sensitivity")));
+
+        // Case expecting NO data type
+        let dt_expect_none = DataSecurityEvalCase {
+            id: "dt-expect-none".into(),
+            title: "None expected".into(),
+            feature: DataSecurityAiFeature::DescribeDataType,
+            raw: json!({ "expect": {} }),
+        };
+        assert!(
+            score_answer(
+                &dt_expect_none,
+                &json!({ "dataType": null, "reason": "No type." }).to_string()
+            )
+            .passed
+        );
+        let dt_unexpected = score_answer(
+            &dt_expect_none,
+            &json!({
+                "dataType": {
+                    "name": "Policy",
+                    "description": "Policy",
+                    "category": "Financial",
+                    "sensitivity": "Confidential",
+                    "pattern": "\\b[A-Z]{2}-\\d{7}\\b",
+                    "ignoreCase": false,
+                    "keywords": [],
+                    "nameHints": [],
+                    "validator": "None"
+                },
+                "reason": "Drafted"
+            })
+            .to_string(),
+        );
+        assert!(!dt_unexpected.passed);
+        assert!(dt_unexpected.notes[0].contains("where there is none"));
+
+        // DraftRuleFromSentence: None expected vs Draft expected, wrong kind, owner/label/nameRegex/dataCategories/subjectCountries
+        let rule_expect_none = DataSecurityEvalCase {
+            id: "rule-none".into(),
+            title: "No rule".into(),
+            feature: DataSecurityAiFeature::DraftRuleFromSentence,
+            raw: json!({ "expect": {} }),
+        };
+        assert!(
+            score_answer(
+                &rule_expect_none,
+                &json!({ "rule": null, "reason": "Just a question." }).to_string()
+            )
+            .passed
+        );
+        let rule_unexpected = score_answer(
+            &rule_expect_none,
+            &json!({
+                "rule": {
+                    "kind": "Owner",
+                    "name": "Payments",
+                    "nameRegexPattern": "^pay-",
+                    "owners": ["Payments"]
+                },
+                "reason": "Unexpected"
+            })
+            .to_string(),
+        );
+        assert!(!rule_unexpected.passed);
+
+        let rule_rich = DataSecurityEvalCase {
+            id: "rule-rich".into(),
+            title: "Owner/label checks".into(),
+            feature: DataSecurityAiFeature::DraftRuleFromSentence,
+            raw: json!({
+                "expect": {
+                    "kind": "owner",
+                    "allowsRegions": ["eu-west-1"],
+                    "refusesRegions": ["us-east-1"],
+                    "dataCategories": ["Financial"],
+                    "subjectCountries": ["DE"],
+                    "matchesStoreNames": ["pay-db"],
+                    "missesStoreNames": ["logs-db"],
+                    "owners": ["Payments"],
+                    "labelsToAdd": ["pci"]
+                }
+            }),
+        };
+        assert!(
+            !score_answer(
+                &rule_rich,
+                &json!({ "rule": null, "reason": "none" }).to_string()
+            )
+            .passed
+        );
+        let rule_mismatch = score_answer(
+            &rule_rich,
+            &json!({
+                "rule": {
+                    "kind": "Label",
+                    "name": "Bad rule",
+                    "nameRegexPattern": "^logs-",
+                    "allowedRegions": ["us-east-1"],
+                    "dataCategories": [],
+                    "subjectCountries": [],
+                    "owners": ["Other"],
+                    "labelsToAdd": ["other"]
+                },
+                "reason": "Mismatch"
+            })
+            .to_string(),
+        );
+        assert!(!rule_mismatch.passed);
+        assert!(rule_mismatch
+            .notes
+            .iter()
+            .any(|n| n.contains("a label rule, not a owner rule")));
+        assert!(rule_mismatch
+            .notes
+            .iter()
+            .any(|n| n.contains("does not allow eu-west-1")));
+        assert!(rule_mismatch
+            .notes
+            .iter()
+            .any(|n| n.contains("allows us-east-1")));
+        assert!(rule_mismatch
+            .notes
+            .iter()
+            .any(|n| n.contains("does not name Financial")));
+        assert!(rule_mismatch
+            .notes
+            .iter()
+            .any(|n| n.contains("people in DE")));
+        assert!(rule_mismatch
+            .notes
+            .iter()
+            .any(|n| n.contains("does not match the store pay-db")));
+        assert!(rule_mismatch
+            .notes
+            .iter()
+            .any(|n| n.contains("matches the store logs-db")));
+        assert!(rule_mismatch
+            .notes
+            .iter()
+            .any(|n| n.contains("does not name Payments")));
+        assert!(rule_mismatch
+            .notes
+            .iter()
+            .any(|n| n.contains("does not add the label pci")));
+        Ok(())
+    }
+}
