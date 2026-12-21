@@ -22,6 +22,7 @@ use async_trait::async_trait;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy, TrustRoots};
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use parking_lot::RwLock;
+use rustix::process::{Pid, Signal};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -368,12 +369,12 @@ pub(crate) async fn run_command(
             ended = &mut closed => ended,
             () = tokio::time::sleep(Duration::from_millis(timeout_ms)) => {
                 timed_out = true;
-                kill_process_group(group).await;
+                kill_process_group(group);
                 closed.await
             }
         }
     };
-    kill_process_group(group).await;
+    kill_process_group(group);
     CommandRun::Ended {
         stdout,
         stderr,
@@ -535,21 +536,16 @@ fn private_kubeconfig_dir(
 }
 
 /// SIGKILLs every process of the group `group` leads, as Node's
-/// `process.kill(-pid, "SIGKILL")`. Sent with bash's own `kill`: the Runner
-/// runs no unsafe code to signal a group itself, and bash is what a step
-/// runs anyway. A group that is already gone is no error.
-async fn kill_process_group(group: Option<u32>) {
-    let Some(group) = group else { return };
-    let _ = Command::new("bash")
-        .arg("-c")
-        .arg("kill -s KILL -- \"-$1\" 2>/dev/null")
-        .arg("bash")
-        .arg(group.to_string())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await;
+/// `process.kill(-pid, "SIGKILL")`, directly via safe `rustix` without
+/// spawning a shell subprocess. A group that is already gone (`ESRCH`) is
+/// ignored.
+fn kill_process_group(group: Option<u32>) {
+    if let Some(pgid) = group
+        .and_then(|pid| i32::try_from(pid).ok())
+        .and_then(Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process_group(pgid, Signal::KILL);
+    }
 }
 
 /// The environment variables holding the Runner's own credentials, besides

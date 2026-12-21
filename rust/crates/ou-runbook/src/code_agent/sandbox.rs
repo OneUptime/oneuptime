@@ -3,6 +3,7 @@
 use super::*;
 use crate::governance::SecretRedactor;
 use ou_config::EnvSource;
+use rustix::process::{Pid, Signal};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -1237,18 +1238,16 @@ pub(super) async fn forward_output(
 }
 
 /// Kills a command and everything it started, as Node does: they share its process
-/// group, whose id is the command's own. With no way to signal a group without
-/// `unsafe`, the `kill` program sends the signal.
+/// group, whose id is the command's own, signalled directly via safe `rustix`.
 pub(super) async fn kill_process_group(child: &mut tokio::process::Child) {
-    // A command not yet reaped has an id; were it gone, `kill` would find no group.
-    let group = child.id().map(|pid| format!("-{pid}")).unwrap_or_default();
-    let _ = Command::new("kill")
-        .args(["-KILL", "--", &group])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await;
+    // A command not yet reaped has an id; were it gone, signaling finds no group.
+    if let Some(pgid) = child
+        .id()
+        .and_then(|pid| i32::try_from(pid).ok())
+        .and_then(Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process_group(pgid, Signal::KILL);
+    }
     // The command itself, whatever became of its group, and reaped.
     let _ = child.kill().await;
 }
