@@ -195,7 +195,16 @@ pub(super) const ALERT_EPISODE_MEMBERS: EpisodeMembers = EpisodeMembers {
 pub(super) fn parse_episode_id(value: Option<&Value>, key: &str) -> Result<String, DomainError> {
     let message = format!("{key} must be the ID of the episode to add to.");
     let raw = value
-        .and_then(Value::as_str)
+        .and_then(|v| {
+            v.as_str().or_else(|| {
+                let obj = v.as_object()?;
+                if obj.get("_type").and_then(Value::as_str) == Some("ObjectID") {
+                    obj.get("value").and_then(Value::as_str)
+                } else {
+                    None
+                }
+            })
+        })
         .ok_or_else(|| DomainError::BadData(message.clone()))?;
     parse_uuid(raw, &message)
 }
@@ -216,6 +225,14 @@ pub(super) fn parse_episode_member_ids(
     for item in items {
         let raw = item
             .as_str()
+            .or_else(|| {
+                let obj = item.as_object()?;
+                if obj.get("_type").and_then(Value::as_str) == Some("ObjectID") {
+                    obj.get("value").and_then(Value::as_str)
+                } else {
+                    None
+                }
+            })
             .ok_or_else(|| DomainError::BadData(invalid.clone()))?;
         let id = parse_uuid(raw, &invalid)?;
         if seen.insert(id.clone()) {
@@ -278,7 +295,7 @@ pub(super) async fn add_records_to_episode(
     // The episode is read with the caller's props: a private one they may not see is not
     // there for them (`IncidentEpisodePrivacyFilter`).
     let teams = caller_teams(&state, &props, &project_id).await;
-    state
+    let episode = state
         .incidents_store
         .get_episode(kind, &episode_id)
         .await?
@@ -293,6 +310,57 @@ pub(super) async fn add_records_to_episode(
             ))
         })?;
 
+    let is_incident = kind == EpisodeKind::Incident;
+    let (member_table_name, ep_col, rec_col, ep_privacy_kind, rec_privacy_kind) = if is_incident {
+        (
+            "IncidentEpisodeMember",
+            "incidentEpisodeId",
+            "incidentId",
+            PRIV_INCIDENT_EPISODE,
+            PRIV_INCIDENT,
+        )
+    } else {
+        (
+            "AlertEpisodeMember",
+            "alertEpisodeId",
+            "alertId",
+            PRIV_ALERT_EPISODE,
+            PRIV_ALERT,
+        )
+    };
+    let record_service = state.record_service();
+    let member_table = record_service
+        .as_ref()
+        .and_then(|_| find_table(member_table_name));
+
+    // A private episode may only be added to through owners whose permissions grant creating
+    // episode members (`IncidentEpisodeMemberService.assertEpisodeReached`).
+    if let (Some(service), Some(m_table), Ok(ep_uuid)) = (
+        record_service.as_deref(),
+        member_table,
+        Uuid::parse_str(&episode_id),
+    ) {
+        if !props.is_root
+            && episode.privacy.is_private
+            && !service
+                .private_record_reached(
+                    m_table,
+                    DatabaseRequestType::Create,
+                    ep_uuid,
+                    ep_privacy_kind,
+                    &props,
+                )
+                .await
+                .map_err(|e| DomainError::Internal(e.to_string()))?
+        {
+            return Err(DomainError::NotAuthorized(format!(
+                "You do not have permission to add {} to this episode. {}",
+                members.plural,
+                private_parent_write_reason(ep_privacy_kind.noun)
+            )));
+        }
+    }
+
     let existing_set: HashSet<String> = state
         .incidents_store
         .list_members_of_episode(kind, &episode_id)
@@ -305,6 +373,15 @@ pub(super) async fn add_records_to_episode(
     let mut already_in_episode = Vec::new();
     let mut not_added = Vec::new();
     let now = state.clock.now();
+    let added_by_str = if props.user_id.is_some() {
+        "manual"
+    } else {
+        "api"
+    };
+    let private_record_reason = format!(
+        "This {} is private, and none of the teams of yours that own it may add it to an episode.",
+        members.singular
+    );
 
     for rec_id in record_ids {
         // Read with the caller's props: a record of another project, or a private one the
@@ -323,13 +400,12 @@ pub(super) async fn add_records_to_episode(
                 .filter(|a| a.project_id.eq_ignore_ascii_case(&project_id))
                 .map(|a| a.privacy),
         };
-        let is_visible = privacy.is_some_and(|privacy| {
-            can_access_related_record(&privacy, &project_id, &props, &teams)
-        });
-        if !is_visible {
+        let Some(rec_privacy) = privacy
+            .filter(|privacy| can_access_related_record(privacy, &project_id, &props, &teams))
+        else {
             not_added.push(json!({ "id": rec_id, "reason": members.not_found_reason }));
             continue;
-        }
+        };
         if existing_set.contains(&rec_id) {
             already_in_episode.push(rec_id);
             continue;
@@ -343,30 +419,181 @@ pub(super) async fn add_records_to_episode(
             continue;
         }
         membership?;
-        state
-            .incidents_store
-            .add_episode_member(EpisodeMemberRecord {
-                id: Uuid::new_v4().to_string(),
-                project_id: project_id.clone(),
-                kind,
-                episode_id: episode_id.clone(),
-                record_id: rec_id.clone(),
-                added_at: now,
-            })
-            .await?;
-        added.push(rec_id);
+
+        if let (Some(service), Some(m_table)) = (record_service.as_deref(), member_table) {
+            if !props.is_root && rec_privacy.is_private {
+                if let Ok(rec_uuid) = Uuid::parse_str(&rec_id) {
+                    let reached = service
+                        .private_record_reached(
+                            m_table,
+                            DatabaseRequestType::Create,
+                            rec_uuid,
+                            rec_privacy_kind,
+                            &props,
+                        )
+                        .await
+                        .map_err(|e| DomainError::Internal(e.to_string()))?;
+                    if !reached {
+                        not_added.push(json!({ "id": rec_id, "reason": private_record_reason }));
+                        continue;
+                    }
+                }
+            }
+
+            let mut row = PgRow::new();
+            row.insert("projectId".to_string(), Value::String(project_id.clone()));
+            row.insert(ep_col.to_string(), Value::String(episode_id.clone()));
+            row.insert(rec_col.to_string(), Value::String(rec_id.clone()));
+            row.insert(
+                "addedBy".to_string(),
+                Value::String(added_by_str.to_string()),
+            );
+            row.insert("addedAt".to_string(), Value::String(now.to_rfc3339()));
+            if let Some(uid) = &props.user_id {
+                row.insert("addedByUserId".to_string(), Value::String(uid.clone()));
+                row.insert("createdByUserId".to_string(), Value::String(uid.clone()));
+            }
+
+            if !props.is_root {
+                if let Err(err) = service
+                    .check_create_scope_of(m_table, &row, &props, None)
+                    .await
+                {
+                    not_added.push(json!({ "id": rec_id, "reason": err.to_string() }));
+                    continue;
+                }
+            }
+
+            let mut create_by = CreateBy::new(row, actor_root_props(&project_id, &props));
+            create_by
+                .misc_data_props
+                .insert(EPISODE_MEMBERS_ADDED_TOGETHER.to_string(), json!(true));
+            match service.create_with(m_table, create_by).await {
+                Ok(_) => added.push(rec_id),
+                Err(DbError::BadData(msg)) if msg.contains("already a member of this episode") => {
+                    already_in_episode.push(rec_id);
+                }
+                Err(DbError::BadData(msg)) if msg.contains("already in another episode") => {
+                    not_added
+                        .push(json!({ "id": rec_id, "reason": members.in_another_episode_reason }));
+                }
+                Err(err) => {
+                    tracing::error!(
+                        project_id = %project_id,
+                        episode_id = %episode_id,
+                        record_id = %rec_id,
+                        error = %err,
+                        "Could not add record to episode via PgService"
+                    );
+                    not_added.push(json!({ "id": rec_id, "reason": err.to_string() }));
+                }
+            }
+        } else {
+            state
+                .incidents_store
+                .add_episode_member(EpisodeMemberRecord {
+                    id: Uuid::new_v4().to_string(),
+                    project_id: project_id.clone(),
+                    kind,
+                    episode_id: episode_id.clone(),
+                    record_id: rec_id.clone(),
+                    added_at: now,
+                })
+                .await?;
+            added.push(rec_id);
+        }
     }
 
     if !added.is_empty() {
-        if let (Some(pool), Ok(proj_uuid), Ok(ep_uuid)) = (
-            state.incidents_store.pg_pool(),
-            Uuid::parse_str(&project_id),
-            Uuid::parse_str(&episode_id),
-        ) {
-            let is_incident = kind == EpisodeKind::Incident;
-            for rec_id in &added {
+        finalize_episode_members_added(
+            &state,
+            record_service.as_deref(),
+            kind,
+            &project_id,
+            &episode_id,
+            member_table_name,
+            ep_col,
+            rec_col,
+            &added,
+            &props,
+        )
+        .await;
+    }
+
+    Ok(json_no_cache(&json!({
+        "added": added,
+        "alreadyInEpisode": already_in_episode,
+        "notAdded": not_added,
+    })))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finalize_episode_members_added(
+    state: &IncidentsDomainState,
+    record_service: Option<&ou_db_pg::PgService>,
+    kind: EpisodeKind,
+    project_id: &str,
+    episode_id: &str,
+    member_table_name: &str,
+    ep_col: &str,
+    rec_col: &str,
+    added: &[String],
+    props: &InteractionProps,
+) {
+    let is_incident = kind == EpisodeKind::Incident;
+    let member_type = match kind {
+        EpisodeKind::Incident => "Incident",
+        EpisodeKind::Alert => "Alert",
+    };
+    if let (Some(pool), Ok(proj_uuid), Ok(ep_uuid)) = (
+        state.incidents_store.pg_pool(),
+        Uuid::parse_str(project_id),
+        Uuid::parse_str(episode_id),
+    ) {
+        if let Some(service) = record_service {
+            if let Err(err) =
+                sync_episode_count_and_templates(pool, is_incident, proj_uuid, ep_uuid, true).await
+            {
+                tracing::error!(
+                    episode_id = %ep_uuid,
+                    error = %err,
+                    "Failed syncing episode count/templates after add-members API call"
+                );
+            }
+            enqueue_episode_members_added_post(
+                Some(pool),
+                project_id,
+                member_type,
+                episode_id,
+                added,
+                props.user_id.as_deref(),
+            )
+            .await;
+            let added_uuids: Vec<Uuid> = added
+                .iter()
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .collect();
+            if let Err(err) = raise_episode_severity_via_service(
+                pool,
+                service,
+                is_incident,
+                proj_uuid,
+                ep_uuid,
+                &added_uuids,
+                props,
+            )
+            .await
+            {
+                tracing::error!(
+                    episode_id = %ep_uuid,
+                    error = %err,
+                    "Failed raising episode severity after add-members API call"
+                );
+            }
+        } else {
+            for rec_id in added {
                 if let Ok(rec_uuid) = Uuid::parse_str(rec_id) {
-                    if let Err(err) = crate::hooks::sync_episode_after_member_change(
+                    if let Err(err) = sync_episode_after_member_change(
                         pool,
                         is_incident,
                         proj_uuid,
@@ -388,13 +615,8 @@ pub(super) async fn add_records_to_episode(
                         .as_deref()
                         .and_then(|s| Uuid::parse_str(s).ok())
                     {
-                        let (member_table, ep_col, rec_col) = if is_incident {
-                            ("IncidentEpisodeMember", "incidentEpisodeId", "incidentId")
-                        } else {
-                            ("AlertEpisodeMember", "alertEpisodeId", "alertId")
-                        };
                         if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(format!(
-                            r#"UPDATE "{member_table}"
+                            r#"UPDATE "{member_table_name}"
                                SET "addedByUserId" = COALESCE("addedByUserId", $3),
                                    "createdByUserId" = COALESCE("createdByUserId", $3)
                                WHERE "{ep_col}" = $1 AND "{rec_col}" = $2 AND "deletedAt" IS NULL"#
@@ -415,27 +637,27 @@ pub(super) async fn add_records_to_episode(
                     }
                 }
             }
+            enqueue_episode_members_added_post(
+                Some(pool),
+                project_id,
+                member_type,
+                episode_id,
+                added,
+                props.user_id.as_deref(),
+            )
+            .await;
         }
-        let member_type = match kind {
-            EpisodeKind::Incident => "Incident",
-            EpisodeKind::Alert => "Alert",
-        };
-        crate::hooks::enqueue_episode_members_added_post(
+    } else {
+        enqueue_episode_members_added_post(
             state.incidents_store.pg_pool(),
-            &project_id,
+            project_id,
             member_type,
-            &episode_id,
-            &added,
+            episode_id,
+            added,
             props.user_id.as_deref(),
         )
         .await;
     }
-
-    Ok(json_no_cache(&json!({
-        "added": added,
-        "alreadyInEpisode": already_in_episode,
-        "notAdded": not_added,
-    })))
 }
 
 pub(super) async fn generate_alert_note_from_ai(

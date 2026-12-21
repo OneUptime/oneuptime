@@ -35,8 +35,9 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord, WorkspaceUpdateKind,
 };
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService, UpdateBy,
+    find_table, CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError,
+    InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService,
+    UpdateBy,
 };
 use ou_markdown::MarkdownArg;
 use ou_model_hooks::alert_episode_feed::ALERT_EPISODE_FEED;
@@ -678,6 +679,318 @@ struct DeletedEpisodeMembers {
     rows: Vec<PgRow>,
 }
 
+/// Builds an internal root `InteractionProps` that preserves caller actor attribution (`user_id`,
+/// `api_key_id`, `api_key_name`, `user_type`, `request_id`) and tenant scope so `PgService`
+/// audit logs, user attribution columns, and feed author rendering reflect who asked for the
+/// write while skipping redundant caller RBAC checks that were already enforced up front.
+pub(crate) fn actor_root_props(project_id: &str, caller: &InteractionProps) -> InteractionProps {
+    let mut props = InteractionProps::root();
+    props.tenant_id = Some(project_id.to_string());
+    props.user_id = caller.user_id.clone();
+    props.user_type = caller.user_type;
+    props.api_key_id = caller.api_key_id.clone();
+    props.api_key_name = caller.api_key_name.clone();
+    props.mcp_oauth_grant_id = caller.mcp_oauth_grant_id.clone();
+    props.mcp_client_name = caller.mcp_client_name.clone();
+    props.workflow_id = caller.workflow_id.clone();
+    props.workflow_name = caller.workflow_name.clone();
+    props.request_id = caller.request_id.clone();
+    props
+}
+
+/// Returns `true` when either the episode or the member incident/alert is private (fail-closed
+/// on missing/unknown rows) so workflow triggers are never emitted for private records.
+async fn is_episode_member_private(
+    pool: &PgPool,
+    is_incident: bool,
+    episode_id: Uuid,
+    record_id: Uuid,
+) -> Result<bool, DbError> {
+    let (ep_table, rec_table) = if is_incident {
+        ("IncidentEpisode", "Incident")
+    } else {
+        ("AlertEpisode", "Alert")
+    };
+    let ep_private: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COALESCE("isPrivate", FALSE) FROM "{ep_table}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+    )))
+    .bind(episode_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DbError::Database(e.to_string()))?;
+    if ep_private != Some(false) {
+        return Ok(true);
+    }
+    let rec_private: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COALESCE("isPrivate", FALSE) FROM "{rec_table}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+    )))
+    .bind(record_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DbError::Database(e.to_string()))?;
+    Ok(rec_private != Some(false))
+}
+
+/// Returns the most severe severity ID (lowest `order`) among `record_ids`, matching Node's
+/// `IncidentEpisodeMemberService.getMostSevereSeverityId` / `AlertEpisodeMemberService`.
+pub(crate) async fn most_severe_severity_of_records(
+    pool: &PgPool,
+    is_incident: bool,
+    record_ids: &[Uuid],
+) -> Result<Option<Uuid>, DbError> {
+    if record_ids.is_empty() {
+        return Ok(None);
+    }
+    let (rec_table, sev_col, sev_table) = if is_incident {
+        ("Incident", "incidentSeverityId", "IncidentSeverity")
+    } else {
+        ("Alert", "alertSeverityId", "AlertSeverity")
+    };
+    let sev_id: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT s."_id"
+           FROM "{rec_table}" r
+           JOIN "{sev_table}" s ON s."_id" = r."{sev_col}" AND s."deletedAt" IS NULL
+           WHERE r."_id" = ANY($1::uuid[]) AND r."deletedAt" IS NULL
+           ORDER BY COALESCE(s."order", 1000) ASC, s."_id" ASC
+           LIMIT 1"#
+    )))
+    .bind(record_ids)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DbError::Database(e.to_string()))?;
+    Ok(sev_id)
+}
+
+/// Recounts live episode members, updates `incidentCount`/`alertCount`, `last*AddedAt` (when
+/// `added` is true), and re-renders count-based title/description templates without triggering
+/// episode update hooks (matching Node's `countIncidentsAdded` / `countAlertsAdded`).
+/// Returns the updated member count.
+pub(crate) async fn sync_episode_count_and_templates(
+    pool: &PgPool,
+    is_incident: bool,
+    project_id: Uuid,
+    episode_id: Uuid,
+    added: bool,
+) -> Result<i32, DbError> {
+    let (ep_table, member_table, ep_col, rec_col, rec_table, count_col, last_col, kind) =
+        if is_incident {
+            (
+                "IncidentEpisode",
+                "IncidentEpisodeMember",
+                "incidentEpisodeId",
+                "incidentId",
+                "Incident",
+                "incidentCount",
+                "lastIncidentAddedAt",
+                EpisodeKind::Incident,
+            )
+        } else {
+            (
+                "AlertEpisode",
+                "AlertEpisodeMember",
+                "alertEpisodeId",
+                "alertId",
+                "Alert",
+                "alertCount",
+                "lastAlertAddedAt",
+                EpisodeKind::Alert,
+            )
+        };
+
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*)::bigint
+           FROM "{member_table}" m
+           JOIN "{rec_table}" r ON r."_id" = m."{rec_col}" AND r."deletedAt" IS NULL
+           WHERE m."{ep_col}" = $1 AND m."deletedAt" IS NULL"#
+    )))
+    .bind(episode_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| DbError::Database(e.to_string()))?;
+
+    let count_i32 = i32::try_from(count.max(0)).unwrap_or(i32::MAX);
+    let count_usize = usize::try_from(count.max(0)).unwrap_or(0);
+
+    let ep_row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "titleTemplate", "descriptionTemplate"
+           FROM "{ep_table}"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
+    )))
+    .bind(episode_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DbError::Database(e.to_string()))?;
+
+    let Some(ep_row) = ep_row else {
+        return Ok(count_i32);
+    };
+    let title_template: Option<String> = ep_row.try_get("titleTemplate").ok().flatten();
+    let desc_template: Option<String> = ep_row.try_get("descriptionTemplate").ok().flatten();
+
+    let rendered_title = title_template
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|tpl| {
+            let r = EpisodeTemplateVariables::render_with_count(tpl, kind, count_usize.max(1));
+            EpisodeTemplateVariables::fit_episode_title(&r)
+        })
+        .filter(|s| !s.is_empty());
+    let rendered_desc = desc_template
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|tpl| EpisodeTemplateVariables::render_with_count(tpl, kind, count_usize.max(1)));
+
+    let now = Utc::now();
+    if added {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{ep_table}"
+               SET "{count_col}" = $2,
+                   "{last_col}" = GREATEST(COALESCE("{last_col}", $3), $3),
+                   "title" = COALESCE($4, "title"),
+                   "description" = COALESCE($5, "description"),
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        )))
+        .bind(episode_id)
+        .bind(count_i32)
+        .bind(now)
+        .bind(rendered_title)
+        .bind(rendered_desc)
+        .execute(pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+    } else {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{ep_table}"
+               SET "{count_col}" = $2,
+                   "title" = COALESCE($3, "title"),
+                   "description" = COALESCE($4, "description"),
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        )))
+        .bind(episode_id)
+        .bind(count_i32)
+        .bind(rendered_title)
+        .bind(rendered_desc)
+        .execute(pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+    }
+    Ok(count_i32)
+}
+
+/// Raises the episode's severity through `PgService::update_by` when any record in `record_ids`
+/// has a strictly higher severity (lower `order`) than the episode's current severity (or the
+/// episode has none), matching Node's `IncidentEpisodeService.updateEpisodeSeverity(..., true)` /
+/// `AlertEpisodeService.updateEpisodeSeverity(..., true)` so feed entries, waiting on-call rule
+/// re-evaluation, and `On Update` workflows fire on actual severity increases.
+pub(crate) async fn raise_episode_severity_via_service(
+    pool: &PgPool,
+    service: &PgService,
+    is_incident: bool,
+    project_id: Uuid,
+    episode_id: Uuid,
+    record_ids: &[Uuid],
+    caller: &InteractionProps,
+) -> Result<bool, DbError> {
+    let Some(candidate_sev) =
+        most_severe_severity_of_records(pool, is_incident, record_ids).await?
+    else {
+        return Ok(false);
+    };
+    let (ep_table, sev_col, sev_table) = if is_incident {
+        ("IncidentEpisode", "incidentSeverityId", "IncidentSeverity")
+    } else {
+        ("AlertEpisode", "alertSeverityId", "AlertSeverity")
+    };
+    let current_sev: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{sev_col}" FROM "{ep_table}"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
+    )))
+    .bind(episode_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DbError::Database(e.to_string()))?
+    .flatten();
+
+    let should_raise = match current_sev {
+        None => true,
+        Some(cur) if cur == candidate_sev => false,
+        Some(cur) => {
+            let orders: Vec<(Uuid, i32)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                r#"SELECT "_id", COALESCE("order", 1000)::int FROM "{sev_table}"
+                   WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#
+            )))
+            .bind(&[cur, candidate_sev][..])
+            .fetch_all(pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+            let cand_order = orders
+                .iter()
+                .find(|(id, _)| *id == candidate_sev)
+                .map(|(_, o)| *o);
+            let cur_order = orders.iter().find(|(id, _)| *id == cur).map(|(_, o)| *o);
+            match (cand_order, cur_order) {
+                (Some(cand), Some(cur_o)) => cand < cur_o,
+                (Some(_), None) => true,
+                _ => false,
+            }
+        }
+    };
+    if !should_raise {
+        return Ok(false);
+    }
+
+    let Some(ep_desc) = find_table(ep_table) else {
+        return Ok(false);
+    };
+    let mut data = PgRow::new();
+    data.insert(sev_col.to_string(), json!(candidate_sev.to_string()));
+    let props = actor_root_props(&project_id.to_string(), caller);
+    let _ = service
+        .update_by(ep_desc, UpdateBy::by_id(episode_id, data, props))
+        .await?;
+    Ok(true)
+}
+
+/// Updates an incident's `incidentEpisodeId` or alert's `alertEpisodeId` through
+/// `PgService::update_by` so `On Update Incident` / `On Update Alert` workflows watching that
+/// column fire (matching Node's `IncidentService.updateOneById` / `AlertService.updateOneById`).
+async fn update_record_episode_pointer_via_service(
+    service: &PgService,
+    is_incident: bool,
+    project_id: &str,
+    record_id: Uuid,
+    episode_id: Option<Uuid>,
+    caller: &InteractionProps,
+) -> Result<(), DbError> {
+    let (rec_table, ep_col) = if is_incident {
+        ("Incident", "incidentEpisodeId")
+    } else {
+        ("Alert", "alertEpisodeId")
+    };
+    let Some(table) = find_table(rec_table) else {
+        return Ok(());
+    };
+    let mut data = PgRow::new();
+    data.insert(
+        ep_col.to_string(),
+        match episode_id {
+            Some(ep) => Value::String(ep.to_string()),
+            None => Value::Null,
+        },
+    );
+    let props = actor_root_props(project_id, caller);
+    let _ = service
+        .update_by(table, UpdateBy::by_id(record_id, data, props))
+        .await?;
+    Ok(())
+}
+
 /// Synchronizes episode member pointer (`incidentEpisodeId`/`alertEpisodeId`), member count,
 /// `last*AddedAt`, episode severity elevation, and count-based title/description templates after
 /// adding or removing a member (`#14419` Finding 8).
@@ -904,28 +1217,38 @@ impl ModelHooks for EpisodeMemberFeedHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let (ep_col, rec_col, member_table, limit_col, noun) = if self.is_incident {
-            (
-                "incidentEpisodeId",
-                "incidentId",
-                "IncidentEpisodeMember",
-                "limitIncidentsToOneEpisode",
-                "incident",
-            )
-        } else {
-            (
-                "alertEpisodeId",
-                "alertId",
-                "AlertEpisodeMember",
-                "limitAlertsToOneEpisode",
-                "alert",
-            )
-        };
+        let (ep_col, rec_col, member_table, limit_col, owners_notified_col, noun) =
+            if self.is_incident {
+                (
+                    "incidentEpisodeId",
+                    "incidentId",
+                    "IncidentEpisodeMember",
+                    "limitIncidentsToOneEpisode",
+                    "isOwnerNotifiedOfIncidentAdded",
+                    "incident",
+                )
+            } else {
+                (
+                    "alertEpisodeId",
+                    "alertId",
+                    "AlertEpisodeMember",
+                    "limitAlertsToOneEpisode",
+                    "isOwnerNotifiedOfAlertAdded",
+                    "alert",
+                )
+            };
 
         if !is_set(&create_by.data, "addedAt") {
             create_by
                 .data
                 .insert("addedAt".to_string(), json!(Utc::now().to_rfc3339()));
+        }
+        if !create_by.props.is_root {
+            if let Some(uid) = &create_by.props.user_id {
+                create_by
+                    .data
+                    .insert("addedByUserId".to_string(), Value::String(uid.clone()));
+            }
         }
 
         let ep_id = id_of(&create_by.data, ep_col);
@@ -956,6 +1279,20 @@ impl ModelHooks for EpisodeMemberFeedHooks {
                 return refuse(format!("This {noun} is already a member of this episode."));
             }
 
+            let in_other: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                r#"SELECT EXISTS(
+                       SELECT 1 FROM "{member_table}"
+                       WHERE "{rec_col}" = $1
+                         AND "{ep_col}" <> $2
+                         AND "deletedAt" IS NULL
+                   )"#
+            )))
+            .bind(rec_uuid)
+            .bind(ep_uuid)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+
             let limit_one: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 r#"SELECT COALESCE("{limit_col}", FALSE)
                    FROM "Project"
@@ -966,24 +1303,32 @@ impl ModelHooks for EpisodeMemberFeedHooks {
             .await
             .map_err(|e| DbError::Database(e.to_string()))?
             .unwrap_or(false);
-            if limit_one {
-                let in_other: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            if limit_one && in_other {
+                return refuse(format!(
+                    "This {noun} is already in another episode, and this project allows each {noun} in only one episode."
+                ));
+            }
+
+            if !is_set(&create_by.data, "isFirstMembership") {
+                create_by
+                    .data
+                    .insert("isFirstMembership".to_string(), Value::Bool(!in_other));
+            }
+            if !is_set(&create_by.data, owners_notified_col) {
+                let any_member: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                     r#"SELECT EXISTS(
                            SELECT 1 FROM "{member_table}"
-                           WHERE "{rec_col}" = $1
-                             AND "{ep_col}" <> $2
-                             AND "deletedAt" IS NULL
+                           WHERE "{ep_col}" = $1 AND "deletedAt" IS NULL
                        )"#
                 )))
-                .bind(rec_uuid)
                 .bind(ep_uuid)
                 .fetch_one(pool)
                 .await
                 .map_err(|e| DbError::Database(e.to_string()))?;
-                if in_other {
-                    return refuse(format!(
-                        "This {noun} is already in another episode, and this project allows each {noun} in only one episode."
-                    ));
+                if !any_member {
+                    create_by
+                        .data
+                        .insert(owners_notified_col.to_string(), Value::Bool(true));
                 }
             }
         }
@@ -1005,19 +1350,36 @@ impl ModelHooks for EpisodeMemberFeedHooks {
             return Ok(created);
         }
 
+        // One of several records added at once (`EpisodeMembersBatch`): the caller updates the
+        // episode count, writes the consolidated feed entry, and raises severity once.
+        let misc = &on_create.create_by.misc_data_props;
+        let is_added_together = on_create.create_by.props.is_root
+            && misc.get(EPISODE_MEMBERS_ADDED_TOGETHER) == Some(&Value::Bool(true));
+
         if let (Some(pool), Ok(proj_uuid), Ok(ep_uuid), Ok(rec_uuid)) = (
             self.postgres.as_ref(),
             Uuid::parse_str(&project_id),
             Uuid::parse_str(&ep_id),
             Uuid::parse_str(&rec_id),
         ) {
-            if let Err(err) = sync_episode_after_member_change(
-                pool,
+            // Private incidents, alerts, or episodes must never fire member workflows (fail-closed).
+            match is_episode_member_private(pool, self.is_incident, ep_uuid, rec_uuid).await {
+                Ok(true) | Err(_) => {
+                    on_create.starts_workflows = false;
+                }
+                Ok(false) => {}
+            }
+
+            // Mirror `incidentEpisodeId` / `alertEpisodeId` on the incident/alert through
+            // `PgService::update_by` so `On Update Incident` / `On Update Alert` watching that
+            // column fires (Node's `IncidentEpisodeMemberService.onCreateSuccess`).
+            if let Err(err) = update_record_episode_pointer_via_service(
+                ctx.service,
                 self.is_incident,
-                proj_uuid,
-                ep_uuid,
-                Some(rec_uuid),
-                true,
+                &project_id,
+                rec_uuid,
+                Some(ep_uuid),
+                &on_create.create_by.props,
             )
             .await
             {
@@ -1025,28 +1387,70 @@ impl ModelHooks for EpisodeMemberFeedHooks {
                     episode_id = %ep_uuid,
                     record_id = %rec_uuid,
                     error = %err,
-                    "Failed syncing episode after member create"
+                    "Failed updating record episode pointer after member create"
                 );
+            }
+
+            if !is_added_together {
+                if let Err(err) = sync_episode_count_and_templates(
+                    pool,
+                    self.is_incident,
+                    proj_uuid,
+                    ep_uuid,
+                    true,
+                )
+                .await
+                {
+                    error!(
+                        episode_id = %ep_uuid,
+                        record_id = %rec_uuid,
+                        error = %err,
+                        "Failed syncing episode count/templates after member create"
+                    );
+                }
             }
         }
 
-        // One of several records added at once (`EpisodeMembersBatch`): whoever added them
-        // writes the one entry that names them all.
-        let misc = &on_create.create_by.misc_data_props;
-        if on_create.create_by.props.is_root
-            && misc.get(EPISODE_MEMBERS_ADDED_TOGETHER) == Some(&Value::Bool(true))
-        {
+        if is_added_together {
             return Ok(created);
         }
+
         self.feeds
             .tell_members_added(
                 ctx.service,
                 &self.episode(&project_id, &ep_id),
-                &[rec_id],
+                std::slice::from_ref(&rec_id),
                 created.get("addedByUserId").and_then(Value::as_str),
                 &on_create.create_by.props,
             )
             .await;
+
+        if let (Some(pool), Ok(proj_uuid), Ok(ep_uuid), Ok(rec_uuid)) = (
+            self.postgres.as_ref(),
+            Uuid::parse_str(&project_id),
+            Uuid::parse_str(&ep_id),
+            Uuid::parse_str(&rec_id),
+        ) {
+            if let Err(err) = raise_episode_severity_via_service(
+                pool,
+                ctx.service,
+                self.is_incident,
+                proj_uuid,
+                ep_uuid,
+                &[rec_uuid],
+                &on_create.create_by.props,
+            )
+            .await
+            {
+                error!(
+                    episode_id = %ep_uuid,
+                    record_id = %rec_uuid,
+                    error = %err,
+                    "Failed raising episode severity after member create"
+                );
+            }
+        }
+
         Ok(created)
     }
 
