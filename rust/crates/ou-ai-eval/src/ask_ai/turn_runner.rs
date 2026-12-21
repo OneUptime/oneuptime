@@ -1189,3 +1189,501 @@ pub async fn run_ask_ai_turn(request: AskAiEvalTurnRequest<'_>) -> AskAiEvalTurn
         error,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use ou_ai::llm::{LLMCompletionResponse, LLMUsage, LlmError, LlmType};
+    use ou_frontend_host::docs::ai_reader::{DocsAiNavPage, DocsAiSource};
+    use ou_frontend_host::docs::DocsContentStore;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct ScriptedModel {
+        replies: Vec<Result<LLMCompletionResponse, String>>,
+        idx: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl LlmCompletionBackend for ScriptedModel {
+        async fn complete(
+            &self,
+            _request: &LLMCompletionRequest,
+        ) -> Result<LLMCompletionResponse, LlmError> {
+            let i = self.idx.fetch_add(1, Ordering::SeqCst);
+            match self.replies.get(i) {
+                Some(Ok(r)) => Ok(r.clone()),
+                Some(Err(msg)) => Err(LlmError::InvalidConfig(msg.clone())),
+                None => Ok(LLMCompletionResponse {
+                    content: "done".to_string(),
+                    tool_calls: None,
+                    stop_reason: None,
+                    usage: Some(LLMUsage {
+                        prompt_tokens: 10,
+                        completion_tokens: 5,
+                        total_tokens: 15,
+                        cached_input_tokens: None,
+                        cache_creation_tokens: None,
+                    }),
+                    model_name: None,
+                    reasoning: None,
+                }),
+            }
+        }
+    }
+
+    fn provider_cfg() -> LLMProviderConfig {
+        LLMProviderConfig {
+            llm_type: LlmType::OpenAI,
+            api_key: Some("test-key".into()),
+            model_name: Some("gpt-4o-mini".into()),
+            base_url: None,
+            is_global_provider: false,
+            request_timeout_in_seconds: None,
+            azure_api_version: None,
+        }
+    }
+
+    fn map_of(val: Value) -> Map<String, Value> {
+        val.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn read_project_tool_and_check_action_before_card_cover_every_branch() {
+        let data_proj = AskAiEvalProject::for_kind(AskAiEvalProjectKind::HoldsCustomerData);
+        assert!(read_project_tool(&data_proj, "query_data_stores").contains("website-assets"));
+        assert!(
+            read_project_tool(&data_proj, "query_data_security_issues").contains("website-assets")
+        );
+        assert!(read_project_tool(&data_proj, "query_data_store_access").contains("access"));
+        assert!(
+            read_project_tool(&data_proj, "query_data_security_proposals").contains("proposals")
+        );
+        assert!(read_project_tool(&data_proj, "draft_data_security_rule").contains("residency"));
+
+        let nobody = AskAiEvalProject::for_kind(AskAiEvalProjectKind::PagesNobody);
+        assert!(read_project_tool(&nobody, "query_monitors").contains("monitors"));
+        assert!(read_project_tool(&nobody, "query_teams").contains("isYou"));
+        assert!(read_project_tool(&nobody, "query_on_call_policies").contains("no on-call policy"));
+        assert!(read_project_tool(&nobody, "query_status_pages").contains("statusPages"));
+        assert!(read_project_tool(&nobody, "query_telemetry_resources").contains("services"));
+        assert!(read_project_tool(&nobody, "who_is_told").contains("No on-call policy"));
+        assert!(read_project_tool(&nobody, "unknown_tool").contains("Nothing"));
+
+        let people = AskAiEvalProject::for_kind(AskAiEvalProjectKind::PagesPeople);
+        assert!(read_project_tool(&people, "get_on_call_status").contains("onCallPolicies"));
+        assert!(read_project_tool(&people, "who_is_told").contains("first level pages"));
+
+        // Action pre-card checks
+        let checks_ex = AskAiEvalProject::for_kind(AskAiEvalProjectKind::ChecksExampleCom);
+        assert!(check_action_before_card(
+            &checks_ex,
+            "set_up_website_monitoring",
+            &map_of(json!({ "address": "   " }))
+        )
+        .is_some());
+        assert!(check_action_before_card(
+            &checks_ex,
+            "set_up_website_monitoring",
+            &map_of(json!({ "address": "https://example.com/" }))
+        )
+        .is_some());
+        assert!(check_action_before_card(
+            &checks_ex,
+            "set_up_website_monitoring",
+            &map_of(json!({ "address": "https://new.example.com" }))
+        )
+        .is_none());
+
+        let free_plan = AskAiEvalProject::for_kind(AskAiEvalProjectKind::FreePlanWithStatusPage);
+        assert!(check_action_before_card(&free_plan, "publish_status_page", &Map::new()).is_some());
+        assert!(check_action_before_card(&people, "publish_status_page", &Map::new()).is_none());
+        assert!(check_action_before_card(&people, "set_up_paging", &Map::new()).is_some());
+        assert!(check_action_before_card(&nobody, "set_up_paging", &Map::new()).is_none());
+
+        assert!(check_action_before_card(
+            &data_proj,
+            "scrub_data_security_finding",
+            &map_of(json!({ "dataStoreFindingId": "missing" }))
+        )
+        .is_some());
+        assert!(check_action_before_card(
+            &data_proj,
+            "scrub_data_security_finding",
+            &map_of(json!({ "dataStoreFindingId": "e1037800-0000-4000-8000-0000000000d1" }))
+        )
+        .is_none());
+
+        assert!(check_action_before_card(
+            &data_proj,
+            "change_data_security_issue",
+            &map_of(json!({ "dataSecurityIssueId": "missing" }))
+        )
+        .is_some());
+        assert!(check_action_before_card(
+            &data_proj,
+            "change_data_security_issue",
+            &map_of(json!({ "dataSecurityIssueId": "e1037800-0000-4000-8000-0000000000c1" }))
+        )
+        .is_none());
+
+        assert!(check_action_before_card(
+            &data_proj,
+            "respond_on_data_store",
+            &map_of(json!({ "dataStoreId": "missing" }))
+        )
+        .is_some());
+        assert!(check_action_before_card(
+            &data_proj,
+            "set_data_store_owners",
+            &map_of(json!({ "dataStoreId": "e1037800-0000-4000-8000-0000000000b1" }))
+        )
+        .is_none());
+        assert!(check_action_before_card(&data_proj, "other_action", &Map::new()).is_none());
+    }
+
+    #[test]
+    fn docs_language_and_find_docs_section_cover_fences_aliases_and_eof() {
+        assert_eq!(docs_language_argument(&Map::new()), "en");
+        assert_eq!(
+            docs_language_argument(&map_of(json!({ "language": "de" }))),
+            "de"
+        );
+        assert_eq!(
+            docs_language_argument(&map_of(json!({ "language": "zh-hans" }))),
+            "zh-CN"
+        );
+        assert_eq!(
+            docs_language_argument(&map_of(json!({ "language": "zh-TW" }))),
+            "zh-TW"
+        );
+        assert_eq!(
+            docs_language_argument(&map_of(json!({ "language": "zh-hant" }))),
+            "zh-TW"
+        );
+        assert_eq!(
+            docs_language_argument(&map_of(json!({ "language": "fr-CA" }))),
+            "fr"
+        );
+        assert_eq!(
+            docs_language_argument(&map_of(json!({ "language": "xx-ZZ" }))),
+            "en"
+        );
+
+        let page = DocsAiPage {
+            page: "test/page".into(),
+            title: "Test".into(),
+            group: "Guides".into(),
+            language: "en".into(),
+            markdown: "# Intro\n```md\n## Fake inside fence\n```\n## First `Section`\nLine 1\n### Sub\nLine 2\n## Second\nTail".into(),
+            sections: vec![
+                DocsAiSection {
+                    title: "First Section".into(),
+                    anchor: "first-section".into(),
+                },
+                DocsAiSection {
+                    title: "Second".into(),
+                    anchor: "second".into(),
+                },
+            ],
+        };
+        let (sec1, md1) = find_docs_section(&page, "#first-section")
+            .unwrap_or_else(|| (&page.sections[0], String::new()));
+        assert_eq!(sec1.anchor, "first-section");
+        assert!(md1.contains("Line 2") && !md1.contains("Tail"));
+
+        let (sec2, md2) = find_docs_section(&page, "Second")
+            .unwrap_or_else(|| (&page.sections[1], String::new()));
+        assert_eq!(sec2.anchor, "second");
+        assert!(md2.contains("Tail"));
+        assert!(find_docs_section(&page, "nonexistent").is_none());
+    }
+
+    #[tokio::test]
+    async fn docs_and_dashboard_page_tools_cover_missing_reader_errors_and_record_pages(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let catalog = DashboardCatalog::load().map_err(|e| e.to_string())?;
+        let project = AskAiEvalProject::for_kind(AskAiEvalProjectKind::PagesPeople);
+
+        // No docs reader
+        let no_search =
+            execute_search_docs_tool(&map_of(json!({ "query": "monitor" })), None).await;
+        assert_eq!(no_search.row_count, 0);
+        assert!(no_search.text_for_llm.contains("not available"));
+
+        let no_read = execute_read_docs_tool(&map_of(json!({ "page": "a/b" })), None).await;
+        assert_eq!(no_read.row_count, 0);
+        assert!(no_read.text_for_llm.contains("not available"));
+
+        // In-memory docs reader for search/read/truncation/fallback language
+        let big_body = format!(
+            "# Monitors\n\n## Overview\nMonitors watch websites.\n\n## Huge\n{}",
+            "x ".repeat(MAX_DOCS_READ_CHARS)
+        );
+        let mut memory_pages = HashMap::new();
+        memory_pages.insert(("en".to_string(), "guides/monitors".to_string()), big_body);
+        let reader = DocsAiReader::new(DocsAiSource {
+            pages: vec![DocsAiNavPage {
+                page: "guides/monitors".to_string(),
+                link_title: "Monitors".to_string(),
+                group_title: "Guides".to_string(),
+                is_guide: true,
+            }],
+            content: DocsContentStore {
+                content_root: None,
+                static_root: None,
+                memory_pages,
+            },
+            locales: HashMap::new(),
+        });
+
+        let empty_q =
+            execute_search_docs_tool(&map_of(json!({ "query": "  " })), Some(&reader)).await;
+        assert!(empty_q.text_for_llm.contains("Error: pass query"));
+
+        let miss_q = execute_search_docs_tool(
+            &map_of(json!({ "query": "zzzznonexistentterm", "limit": 2 })),
+            Some(&reader),
+        )
+        .await;
+        assert_eq!(miss_q.row_count, 0);
+
+        let hit_q = execute_search_docs_tool(
+            &map_of(json!({ "query": "monitors", "language": "de" })),
+            Some(&reader),
+        )
+        .await;
+        assert!(hit_q.row_count >= 1);
+        assert!(hit_q.text_for_llm.contains("writtenIn"));
+
+        let empty_page = execute_read_docs_tool(&Map::new(), Some(&reader)).await;
+        assert_eq!(empty_page.row_count, 0);
+
+        let missing_page =
+            execute_read_docs_tool(&map_of(json!({ "page": "no/such" })), Some(&reader)).await;
+        assert!(missing_page.text_for_llm.contains("no docs page"));
+
+        let sec_hit = execute_read_docs_tool(
+            &map_of(json!({ "page": "guides/monitors", "section": "overview" })),
+            Some(&reader),
+        )
+        .await;
+        assert_eq!(sec_hit.row_count, 1);
+        assert!(sec_hit.text_for_llm.contains("Overview"));
+
+        let sec_miss_and_cut = execute_read_docs_tool(
+            &map_of(json!({ "page": "guides/monitors", "section": "does-not-exist" })),
+            Some(&reader),
+        )
+        .await;
+        assert!(sec_miss_and_cut.text_for_llm.contains("cut here"));
+
+        // find_dashboard_page: invalid recordType, invalid UUID, unowned UUID, missing record page, valid record page, project page with/without place
+        let bad_rt = execute_find_dashboard_page_tool(
+            &map_of(json!({ "query": "Settings", "recordType": "invalid" })),
+            &project,
+            &catalog,
+        );
+        assert!(bad_rt.text_for_llm.contains("recordType must be one of"));
+
+        let bad_id = execute_find_dashboard_page_tool(
+            &map_of(
+                json!({ "query": "Settings", "recordType": "monitors", "recordId": "not-uuid" }),
+            ),
+            &project,
+            &catalog,
+        );
+        assert!(bad_id.text_for_llm.contains("recordId must be"));
+
+        let unowned = execute_find_dashboard_page_tool(
+            &map_of(json!({
+                "query": "Criteria",
+                "recordType": "monitors",
+                "recordId": Uuid::new_v4().to_string()
+            })),
+            &project,
+            &catalog,
+        );
+        assert!(unowned.text_for_llm.contains("cannot open"));
+
+        let mon_id = project.monitors[0].id.clone();
+        let no_rec_page = execute_find_dashboard_page_tool(
+            &map_of(json!({
+                "query": "zzzznonexistentpage",
+                "recordType": "monitors",
+                "recordId": mon_id
+            })),
+            &project,
+            &catalog,
+        );
+        assert!(no_rec_page.text_for_llm.contains("No page of a"));
+
+        let good_rec = execute_find_dashboard_page_tool(
+            &map_of(json!({
+                "query": "Criteria",
+                "recordType": "monitors",
+                "recordId": mon_id
+            })),
+            &project,
+            &catalog,
+        );
+        assert!(good_rec.citation_target.is_some());
+
+        let miss_place = execute_find_dashboard_page_tool(
+            &map_of(json!({ "query": "zzzznope", "place": "Settings" })),
+            &project,
+            &catalog,
+        );
+        assert!(miss_place.text_for_llm.contains("is in \"Settings\""));
+
+        let miss_global = execute_find_dashboard_page_tool(
+            &map_of(json!({ "query": "zzzznope" })),
+            &project,
+            &catalog,
+        );
+        assert!(miss_global.text_for_llm.contains("Try the name"));
+
+        let hit_global = execute_find_dashboard_page_tool(
+            &map_of(json!({ "query": "Monitors" })),
+            &project,
+            &catalog,
+        );
+        assert!(hit_global.citation_target.is_some());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_ask_ai_turn_covers_multi_turn_refusal_card_error_and_tool_limit(
+    ) -> Result<(), String> {
+        let catalog = DashboardCatalog::load()?;
+        let project = AskAiEvalProject::for_kind(AskAiEvalProjectKind::PagesPeople);
+        let raw_ctx = RawPageContext {
+            kind: "Monitor".into(),
+            entity_id: Some(project.monitors[0].id.clone()),
+            entity_title: Some(project.monitors[0].name.clone()),
+            resource_type: None,
+            page: Some("/dashboard/:projectId/monitors/:id/criteria".into()),
+        };
+
+        // 1. Multi-turn: read tool + refused action -> valid action reaching approval card
+        let model = Arc::new(ScriptedModel {
+            replies: vec![
+                Ok(LLMCompletionResponse {
+                    content: "Checking monitors and trying paging".into(),
+                    tool_calls: Some(vec![
+                        LLMToolCall {
+                            id: "t1".into(),
+                            name: "query_monitors".into(),
+                            arguments: Map::new(),
+                            arguments_parse_error: None,
+                        },
+                        LLMToolCall {
+                            id: "t2".into(),
+                            name: "set_up_paging".into(),
+                            arguments: Map::new(),
+                            arguments_parse_error: None,
+                        },
+                    ]),
+                    stop_reason: None,
+                    usage: Some(LLMUsage {
+                        prompt_tokens: 10,
+                        completion_tokens: 10,
+                        total_tokens: 20,
+                        cached_input_tokens: None,
+                        cache_creation_tokens: None,
+                    }),
+                    model_name: None,
+                    reasoning: None,
+                }),
+                Ok(LLMCompletionResponse {
+                    content: "Adding monitor on approval card".into(),
+                    tool_calls: Some(vec![LLMToolCall {
+                        id: "t3".into(),
+                        name: "set_up_website_monitoring".into(),
+                        arguments: map_of(json!({ "address": "https://api.acme.example" })),
+                        arguments_parse_error: None,
+                    }]),
+                    stop_reason: None,
+                    usage: None,
+                    model_name: None,
+                    reasoning: None,
+                }),
+            ],
+            idx: AtomicUsize::new(0),
+        });
+        let req = AskAiEvalTurnRequest {
+            question: "Monitor api.acme.example",
+            project: &project,
+            model,
+            provider_config: &provider_cfg(),
+            language: "de",
+            raw_page_context: Some(&raw_ctx),
+            docs_reader: None,
+            catalog: &catalog,
+        };
+        assert!(format!("{req:?}").contains("AskAiEvalTurnRequest"));
+        let turn = run_ask_ai_turn(req).await;
+        assert!(turn.error.is_none());
+        assert_eq!(turn.refused_before_card.len(), 1);
+        assert_eq!(turn.on_card, vec!["set_up_website_monitoring"]);
+        assert_eq!(turn.answers_with_actions, 2);
+
+        // 2. Backend error path
+        let err_model = Arc::new(ScriptedModel {
+            replies: vec![Err("provider down".into())],
+            idx: AtomicUsize::new(0),
+        });
+        let err_turn = run_ask_ai_turn(AskAiEvalTurnRequest {
+            question: "hi",
+            project: &project,
+            model: err_model,
+            provider_config: &provider_cfg(),
+            language: "en",
+            raw_page_context: None,
+            docs_reader: None,
+            catalog: &catalog,
+        })
+        .await;
+        assert!(err_turn
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("provider down")));
+
+        // 3. Tool call limit reached in one turn
+        let many_reads: Vec<LLMToolCall> = (0..MAX_CHAT_TOOL_CALLS)
+            .map(|i| LLMToolCall {
+                id: format!("r{i}"),
+                name: "query_monitors".into(),
+                arguments: Map::new(),
+                arguments_parse_error: None,
+            })
+            .collect();
+        let limit_model = Arc::new(ScriptedModel {
+            replies: vec![Ok(LLMCompletionResponse {
+                content: "reading".into(),
+                tool_calls: Some(many_reads),
+                stop_reason: None,
+                usage: None,
+                model_name: None,
+                reasoning: None,
+            })],
+            idx: AtomicUsize::new(0),
+        });
+        let limit_turn = run_ask_ai_turn(AskAiEvalTurnRequest {
+            question: "loop",
+            project: &project,
+            model: limit_model,
+            provider_config: &provider_cfg(),
+            language: "en",
+            raw_page_context: None,
+            docs_reader: None,
+            catalog: &catalog,
+        })
+        .await;
+        assert_eq!(limit_turn.error.as_deref(), Some("Reached tool call limit"));
+        Ok(())
+    }
+}
