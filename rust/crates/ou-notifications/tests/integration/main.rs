@@ -102,6 +102,7 @@ mod teams_installed_teams_and_slack_org_pg;
 mod telegram_polling;
 mod telegram_whatsapp_discord;
 mod telegram_whatsapp_goldens;
+mod telephony_callbacks_keypad_and_smpp_pg;
 mod telephony_signatures;
 mod twilio_client;
 mod twilio_goldens;
