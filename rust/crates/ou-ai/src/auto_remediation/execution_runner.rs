@@ -150,9 +150,12 @@ pub(super) async fn execute_command_plan(
         return Ok(executed(run_id, None, 0, 0, 0));
     }
 
-    let created_at = load_suggestion_created_at(pool, fix.id)
-        .await
-        .unwrap_or_else(|_| Utc::now());
+    let created_at = match load_suggestion_created_at(pool, fix.id).await {
+        Ok(created_at) => created_at,
+        Err(error) => {
+            return Err(retry(pool, run_id, attempt, &preparing(error.to_string())).await);
+        }
+    };
     let round_ref = RoundReference {
         suggestion_id: fix.id,
         created_at,
@@ -584,7 +587,9 @@ async fn prepare_resource_round(
     let linked_cloud_resources = if kind.is_cloud() {
         load_linked_cloud_resources_for_account(pool, fix.project_id, subject, resource_id)
             .await
-            .unwrap_or_default()
+            .map_err(|error| {
+                format!("could not read linked cloud resources for IaC protection check: {error}")
+            })?
     } else {
         Vec::new()
     };
@@ -835,59 +840,69 @@ async fn prepare_rule_round(
     let mut held_clusters = Vec::new();
     let mut breaker_tripped_clusters = Vec::new();
     if is_legacy_commands_on_runners {
-        if let Ok(statuses) =
-            get_cluster_statuses_for_subject(pool, fix.project_id, subject, Some(gates)).await
-        {
-            for st in statuses {
-                if !st.is_remediation_ready {
-                    continue;
-                }
-                let Some(runner) = &st.runner else {
-                    continue;
-                };
-                if !runner.is_online {
-                    continue;
-                }
-                if let Ok(Some(hold)) = find_round_holding_cluster(
+        let statuses = get_cluster_statuses_for_subject(pool, fix.project_id, subject, Some(gates))
+            .await
+            .map_err(|error| {
+                format!("could not read linked Kubernetes cluster statuses: {error}")
+            })?;
+        for st in statuses {
+            if !st.is_remediation_ready {
+                continue;
+            }
+            let Some(runner) = &st.runner else {
+                continue;
+            };
+            if !runner.is_online {
+                continue;
+            }
+            if let Some(hold) = find_round_holding_cluster(
+                pool,
+                fix.project_id,
+                st.cluster_id,
+                Some(round_ref),
+                Some(subject),
+                false,
+            )
+            .await
+            .map_err(|error| {
+                format!(
+                    "could not verify whether cluster \"{}\" has an active remediation hold: {error}",
+                    st.cluster_name
+                )
+            })? {
+                held_clusters.push((st.cluster_name.clone(), hold.describe()));
+                continue;
+            }
+            if mode == ToolkitMode::FullAuto {
+                let br = get_cluster_breaker_state(
                     pool,
-                    fix.project_id,
+                    Some(fix.project_id),
                     st.cluster_id,
                     Some(round_ref),
-                    Some(subject),
-                    false,
                 )
                 .await
-                {
-                    held_clusters.push((st.cluster_name.clone(), hold.describe()));
+                .map_err(|error| {
+                    format!(
+                        "could not verify circuit breaker headroom for cluster \"{}\": {error}",
+                        st.cluster_name
+                    )
+                })?;
+                if !br.has_headroom {
+                    breaker_tripped_clusters.push(st.cluster_name.clone());
                     continue;
                 }
-                if mode == ToolkitMode::FullAuto {
-                    if let Ok(br) = get_cluster_breaker_state(
-                        pool,
-                        Some(fix.project_id),
-                        st.cluster_id,
-                        Some(round_ref),
-                    )
-                    .await
-                    {
-                        if !br.has_headroom {
-                            breaker_tripped_clusters.push(st.cluster_name.clone());
-                            continue;
-                        }
-                    }
-                }
-                ready_clusters.push(ClusterTarget {
-                    cluster_id: st.cluster_id,
-                    cluster_name: st.cluster_name,
-                    cluster_identifier: st.cluster_identifier,
-                    runner_id: runner.id,
-                    runner_name: runner.name.clone(),
-                    is_legacy_runner: runner.is_legacy_runner,
-                    mode: st.remediation_mode,
-                    allowlist: st.kubectl_allowlist,
-                    posture: runner.posture.clone(),
-                });
             }
+            ready_clusters.push(ClusterTarget {
+                cluster_id: st.cluster_id,
+                cluster_name: st.cluster_name,
+                cluster_identifier: st.cluster_identifier,
+                runner_id: runner.id,
+                runner_name: runner.name.clone(),
+                is_legacy_runner: runner.is_legacy_runner,
+                mode: st.remediation_mode,
+                allowlist: st.kubectl_allowlist,
+                posture: runner.posture.clone(),
+            });
         }
     }
 
@@ -1543,5 +1558,264 @@ fn command_question(mode: ToolkitMode, target_label: &str) -> String {
         ToolkitMode::FullAuto => format!(
             "A new signal requires remediation on {target_label}. Diagnose it and execute the minimal safe remediation commands now."
         ),
+    }
+}
+
+#[cfg(test)]
+mod fail_closed_tests {
+    use super::*;
+    use crate::auto_remediation::resource_type::AiResourceType;
+    use crate::auto_remediation::suggestion::SuggestionType;
+    use crate::run_limits::PgAiRunLimitsReader;
+    use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
+    use async_trait::async_trait;
+    use ou_db_pg::testing::RecordedChannels;
+    use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
+
+    #[derive(Debug)]
+    struct NoopProjectLlm;
+
+    #[async_trait]
+    impl ProjectLlm for NoopProjectLlm {
+        async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn execute_with_logging(
+            &self,
+            _request: AiLogRequest,
+        ) -> Result<AiLogResponse, DbError> {
+            Err(DbError::BadData("unused in prepare test".to_string()))
+        }
+    }
+
+    fn test_services(pool: &PgPool) -> (QueuedRunServices, RemediationServices) {
+        let db = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let remediation =
+            RemediationServices::new(pool.clone(), db, Arc::new(RecordedChannels::default()));
+        let services = QueuedRunServices {
+            pool: pool.clone(),
+            clickhouse: None,
+            project_llm: Arc::new(NoopProjectLlm),
+            run_limits: Arc::new(PgAiRunLimitsReader::new(pool.clone())),
+            external_mcp: None,
+            model_service: None,
+            remediation: Some(remediation.clone()),
+            recording_sample_percent: 0,
+        };
+        (services, remediation)
+    }
+
+    fn blank_suggestion(project_id: Uuid, incident_id: Uuid) -> Suggestion {
+        Suggestion {
+            id: Uuid::new_v4(),
+            project_id,
+            incident_id: Some(incident_id),
+            alert_id: None,
+            ai_run_id: None,
+            auto_remediation_rule_id: None,
+            rule_name_snapshot: None,
+            suggestion_type: SuggestionType::CommandPlan,
+            command_plan: None,
+            mcp_tool_call_plan: None,
+            verification_window_minutes: None,
+            resource_type: None,
+            resource_id: None,
+            kubernetes_cluster_id: None,
+            created_at: Some(Utc::now()),
+            updated_at: Some(Utc::now()),
+            approved_at: None,
+            runbook_id: None,
+            runbook_name_snapshot: None,
+            runbook_execution_id: None,
+            runbook_track_record: None,
+            verification_deadline_at: None,
+            verification_note: None,
+            auto_resolve_on_recovery: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn prepare_resource_round_fails_closed_when_iac_cloud_resource_lookup_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        let incident_id = Uuid::new_v4();
+        let account_id = Uuid::new_v4();
+        let agent_id = Uuid::new_v4();
+        let now = Utc::now();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", version, name, slug, "enableAi") VALUES ($1, 1, 'IaCFailClosed', $2, TRUE)"#,
+        )
+        .bind(project_id)
+        .bind(format!("iac-fc-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudAccount" ("_id", version, "projectId", name, provider, "accountId", environment, "aiRemediationMode", "isAiInvestigationEnabled", "isAiLogReadEnabled")
+               VALUES ($1, 1, $2, 'AWS Prod', 'AWS', '123456789012', 'Production', 'Automatic', TRUE, TRUE)"#,
+        )
+        .bind(account_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ResourceAiAgent" ("_id", version, "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", posture)
+               VALUES ($1, 1, $2, 'AwsAccount', $3, '123456789012', 'connected', $4, '{"allowWrites":true}'::jsonb)"#,
+        )
+        .bind(agent_id)
+        .bind(project_id)
+        .bind(account_id)
+        .bind(now)
+        .execute(&pool)
+        .await?;
+
+        // Drop IncidentCloudResource in this isolated test DB so load_linked_cloud_resources_for_account
+        // fails with a real PostgreSQL error while CloudAccount & hold/breaker queries still succeed.
+        sqlx::query(r#"DROP TABLE "IncidentCloudResource" CASCADE"#)
+            .execute(&pool)
+            .await?;
+
+        let (services, remediation) = test_services(&pool);
+        let mut fix = blank_suggestion(project_id, incident_id);
+        fix.resource_type = Some("AwsAccount".to_string());
+        fix.resource_id = Some(account_id);
+        let round_ref = RoundReference {
+            suggestion_id: fix.id,
+            created_at: now,
+        };
+        let gates = super::super::target_access::ProjectAiGates {
+            is_ai_enabled: true,
+            has_llm_provider: true,
+            automatic_incident_remediation: true,
+            automatic_alert_remediation: true,
+            require_two_approvals_for_riskier_fixes: false,
+        };
+
+        let result = prepare_resource_round(
+            &services,
+            &remediation,
+            &fix,
+            Subject::Incident(incident_id),
+            Uuid::new_v4(),
+            AiResourceType::AwsAccount,
+            account_id,
+            true,
+            round_ref,
+            &gates,
+        )
+        .await;
+        let err = result
+            .err()
+            .ok_or("expected prepare_resource_round to fail closed on IaC lookup error")?;
+        assert!(
+            err.contains("IaC protection check"),
+            "unexpected error: {err}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn prepare_rule_round_fails_closed_when_cluster_hold_check_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        let incident_id = Uuid::new_v4();
+        let inc_state = Uuid::new_v4();
+        let inc_sev = Uuid::new_v4();
+        let cluster_id = Uuid::new_v4();
+        let rule_id = Uuid::new_v4();
+        let now = Utc::now();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", version, name, slug, "enableAi") VALUES ($1, 1, 'HoldFailClosed', $2, TRUE)"#,
+        )
+        .bind(project_id)
+        .bind(format!("hold-fc-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "IncidentState" ("_id", version, "projectId", name, slug, color, "order", "isCreatedState", "isArchived") VALUES ($1, 1, $2, 'Open', $3, '#dc2626', 1, TRUE, FALSE)"#)
+            .bind(inc_state).bind(project_id).bind(format!("is-{}", inc_state.simple())).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "IncidentSeverity" ("_id", version, "projectId", name, slug, color, "order", "isArchived") VALUES ($1, 1, $2, 'SEV1', $3, '#dc2626', 1, FALSE)"#)
+            .bind(inc_sev).bind(project_id).bind(format!("sev-{}", inc_sev.simple())).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Incident" ("_id", version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId", "declaredAt") VALUES ($1, 1, $2, 'Pod Crash', $3, $4, $5, $6)"#)
+            .bind(incident_id).bind(project_id).bind(format!("inc-{}", incident_id.simple())).bind(inc_state).bind(inc_sev).bind(now).execute(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "KubernetesCluster" ("_id", version, "projectId", name, slug, "clusterIdentifier", "aiRemediationMode")
+               VALUES ($1, 1, $2, 'prod-eks', 'prod-eks', 'prod-eks', 'Automatic')"#,
+        )
+        .bind(cluster_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "KubernetesAiAgent" ("_id", version, "projectId", "kubernetesClusterId", "connectionStatus", "lastAliveAt", posture)
+               VALUES (gen_random_uuid(), 1, $1, $2, 'connected', $3, '{"clusterIdentifier":"prod-eks","inCluster":true,"allowWrites":true}'::jsonb)"#,
+        )
+        .bind(project_id)
+        .bind(cluster_id)
+        .bind(now)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentKubernetesCluster" ("incidentId", "kubernetesClusterId") VALUES ($1, $2)"#,
+        )
+        .bind(incident_id)
+        .bind(cluster_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationRule" ("_id", version, "projectId", name, "triggerEntityType", "isEnabled", fixes, "remediationAction", "aiComposesCommands", "aiSelectsRunbook", "executionMode")
+               VALUES ($1, 1, $2, 'Legacy Command Rule', 'Incident', TRUE, TRUE, 'CommandsOnRunners', TRUE, FALSE, 'FullAuto')"#,
+        )
+        .bind(rule_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        // Drop AutoRemediationSuggestion in this isolated DB so find_round_holding_cluster fails
+        // with a real PostgreSQL error while rule + cluster status reads succeed.
+        sqlx::query(r#"DROP TABLE "AutoRemediationSuggestion" CASCADE"#)
+            .execute(&pool)
+            .await?;
+
+        let (services, remediation) = test_services(&pool);
+        let mut fix = blank_suggestion(project_id, incident_id);
+        fix.auto_remediation_rule_id = Some(rule_id);
+        let round_ref = RoundReference {
+            suggestion_id: fix.id,
+            created_at: now,
+        };
+        let gates = super::super::target_access::ProjectAiGates {
+            is_ai_enabled: true,
+            has_llm_provider: true,
+            automatic_incident_remediation: true,
+            automatic_alert_remediation: true,
+            require_two_approvals_for_riskier_fixes: false,
+        };
+
+        let result = prepare_rule_round(
+            &services,
+            &remediation,
+            &fix,
+            Subject::Incident(incident_id),
+            Uuid::new_v4(),
+            rule_id,
+            false,
+            round_ref,
+            &gates,
+        )
+        .await;
+        let err = result
+            .err()
+            .ok_or("expected prepare_rule_round to fail closed on cluster hold lookup error")?;
+        assert!(
+            err.contains("active remediation hold"),
+            "unexpected error: {err}"
+        );
+        Ok(())
     }
 }

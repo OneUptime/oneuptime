@@ -9,6 +9,7 @@ mod ai_rules;
 mod ai_run_data_security_readers;
 mod ai_run_reads;
 mod ask_ai;
+mod audit_p1_remediation_and_investigation_pg;
 mod chat_ops_pg;
 mod closed_loop_pg;
 mod cloud_live_read_tool_pg;
