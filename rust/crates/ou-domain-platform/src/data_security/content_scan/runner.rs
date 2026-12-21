@@ -15,7 +15,6 @@ use super::object_store::{
 use super::sampler::{sample_database, ContentScanResult};
 use super::search_store::sample_search_store;
 use super::setup::{scan_setup, ScanSetup};
-use super::sql_server::read_sql_server_target;
 use crate::data_observability::collection::{
     database_connection_approval, ApprovedHosts, DatabaseHostGuard,
 };
@@ -177,14 +176,7 @@ async fn approval_of(
     engine: &str,
     connection_string: &str,
 ) -> Result<ApprovedHosts, String> {
-    if engine != "sqlserver" {
-        return database_connection_approval(guard, engine, connection_string).await;
-    }
-    let target = read_sql_server_target(connection_string)?;
-    match guard.refusal(&target.host).await {
-        Some(refusal) => Err(refusal),
-        None => Ok(ApprovedHosts::default()),
-    }
+    database_connection_approval(guard, engine, connection_string).await
 }
 
 /// What reading a store came to.

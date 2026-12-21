@@ -68,7 +68,7 @@ const CLICKHOUSE_FOREIGN_ENGINES: &[&str] = &[
 ];
 
 /// Parsed ClickHouse HTTP connection (`ClickHouseConnection`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ClickHouseConnection {
     pub secure: bool,
     pub host: String,
@@ -76,6 +76,18 @@ pub struct ClickHouseConnection {
     pub user: String,
     pub password: String,
     pub database: Option<String>,
+}
+
+impl std::fmt::Debug for ClickHouseConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClickHouseConnection")
+            .field("secure", &self.secure)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("database", &self.database)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Parsed ClickHouse exception header/body (`ClickHouseException`).
@@ -1397,5 +1409,20 @@ mod tests {
         assert_eq!(exc.name.as_deref(), Some("TOO_MANY_SIMULTANEOUS_QUERIES"));
         assert_eq!(exc.message, "Too many simultaneous queries.");
         assert!(classify_clickhouse_answer(&resp).is_some());
+    }
+
+    #[test]
+    fn debug_redacts_password() {
+        let conn = ClickHouseConnection {
+            secure: true,
+            host: "abc.clickhouse.cloud".to_string(),
+            port: 8443,
+            user: "reader".to_string(),
+            password: "SUPER_SECRET_CH_PASSWORD".to_string(),
+            database: Some("analytics".to_string()),
+        };
+        let rendered = format!("{conn:?}");
+        assert!(rendered.contains("abc.clickhouse.cloud"));
+        assert!(!rendered.contains("SUPER_SECRET_CH_PASSWORD"));
     }
 }
