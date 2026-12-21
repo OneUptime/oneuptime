@@ -126,11 +126,21 @@ mod tests {
             unwrapped.windows(2).all(|w| w[0] < w[1]),
             "18.x migrations must preserve exact Index.ts order"
         );
+        let add_default_pos = ou_db_pg::DATA_MIGRATIONS_RUN_BY_THIS_RELEASE
+            .iter()
+            .position(|entry| *entry == "AddDefaultGlobalConfig");
+        let update_env_pos = ou_db_pg::DATA_MIGRATIONS_RUN_BY_THIS_RELEASE
+            .iter()
+            .position(|entry| *entry == UPDATE_GLOBAL_CONFIG_FROM_ENV);
+        assert!(
+            matches!((add_default_pos, update_env_pos), (Some(a), Some(u)) if u == a + 1),
+            "UpdateGlobalConfigFromEnv must immediately follow AddDefaultGlobalConfig"
+        );
         assert_eq!(
             ou_db_pg::DATA_MIGRATIONS_RUN_BY_THIS_RELEASE
                 .last()
                 .copied(),
-            Some(UPDATE_GLOBAL_CONFIG_FROM_ENV)
+            Some("AddAuditLogMcpClientColumns")
         );
     }
 }

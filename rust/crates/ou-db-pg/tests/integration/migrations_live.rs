@@ -70,7 +70,8 @@ CREATE TRIGGER touch BEFORE UPDATE ON public."GlobalConfig" FOR EACH ROW EXECUTE
 const GATE: &str = "DO $$ BEGIN IF to_regclass('public.ou_test_go_ahead') IS NULL THEN RAISE EXCEPTION 'interrupted on purpose'; END IF; END $$;";
 
 const TYPEORM: &str = "1717605043663\tInitialMigration1717605043663\n1717678334852\tMigrationName1717678334852\n1717839110671\tMigrationName1717839110671\n";
-const DATA: &str = "AddDefaultGlobalConfig\nUpdateGlobalConfigFromEnv\nAddOwnerInfoToProjects\n";
+const DATA: &str =
+    "AddDefaultGlobalConfig\nUpdateGlobalConfigFromEnv\nCustomUnportedBaselineMigration\n";
 const CONFIG: &str = r#"{"_id": "00000000-0000-0000-0000-000000000000", "version": 2, "smtpFromName": "OneUptime", "retentionInDays": 90}"#;
 
 fn tiny() -> Result<Baseline, PgError> {
@@ -392,16 +393,16 @@ async fn an_existing_database_must_hold_the_whole_baseline() -> TestResult {
         .execute(&pool)
         .await?;
 
-    // Its data migrations did not all run; the one that reads the server's
-    // configuration is not required.
-    sqlx::query("DELETE FROM public.\"DataMigrations\" WHERE name IN ('AddOwnerInfoToProjects', 'UpdateGlobalConfigFromEnv')")
+    // Its data migrations did not all run; ones run by this release itself
+    // are not required ahead of time.
+    sqlx::query("DELETE FROM public.\"DataMigrations\" WHERE name IN ('CustomUnportedBaselineMigration', 'UpdateGlobalConfigFromEnv')")
         .execute(&pool)
         .await?;
     assert!(matches!(
         run_schema_migrations_with(&pool, &baseline, &[], options(4)).await,
-        Err(PgError::DataMigrationsBehind { missing }) if missing == ["AddOwnerInfoToProjects"]
+        Err(PgError::DataMigrationsBehind { missing }) if missing == ["CustomUnportedBaselineMigration"]
     ));
-    sqlx::query("INSERT INTO public.\"DataMigrations\" (version, name, executed, \"executedAt\") VALUES (1, 'AddOwnerInfoToProjects', true, now())")
+    sqlx::query("INSERT INTO public.\"DataMigrations\" (version, name, executed, \"executedAt\") VALUES (1, 'CustomUnportedBaselineMigration', true, now())")
         .execute(&pool)
         .await?;
 

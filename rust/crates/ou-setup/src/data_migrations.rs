@@ -4,13 +4,13 @@
 //! time under the data migration lock, and the version the database is
 //! migrated to (`MigratedVersion.record`).
 //!
-//! Every data migration the Node release ships before `17.0.0` comes with
-//! the baseline. The 29 data migrations introduced in `17.x`
-//! ([`crate::migrations_17x`]), the 25 data migrations introduced in
-//! `18.0.0`..`18.7.0` ([`crate::migrations_18x`]), and
-//! `UpdateGlobalConfigFromEnv` ([`crate::global_config`]) are run in order by
-//! this step whenever a database upgrading from an earlier `17.x` or `18.x`
-//! release does not yet record them.
+//! Every historical data migration shipped up through `18.7.6` is ported to
+//! Rust and run in exact `DataMigrations/Index.ts` order whenever an upgrading
+//! database does not yet record it: the 199 pre-`17.0.0` (and baseline-covered)
+//! migrations ([`crate::migrations_pre17`]), `UpdateGlobalConfigFromEnv`
+//! ([`crate::global_config`]), the 29 `17.x` migrations
+//! ([`crate::migrations_17x`]), and the 25 `18.x` migrations
+//! ([`crate::migrations_18x`]).
 
 use crate::failure_log::{record_migration_failure, MigrationFailureType};
 use crate::global_config::{
@@ -19,6 +19,7 @@ use crate::global_config::{
 use crate::migrated_version::record_migrated_version;
 use crate::migrations_17x::{run_17x_data_migration, DomainDataMigrationRunner, MIGRATIONS_17X};
 use crate::migrations_18x::{run_18x_data_migration, ClickHouseMigrationContext, MIGRATIONS_18X};
+use crate::migrations_pre17::{run_pre17_data_migration, MIGRATIONS_PRE17};
 use crate::run_record::RunRecorder;
 use crate::{error_text, lock_error_message};
 use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
@@ -122,7 +123,7 @@ impl std::fmt::Debug for GlobalConfigUpdate<'_> {
 }
 
 /// What the data migration step reads and writes.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct DataMigrationStep<'a> {
     /// The version that runs.
     pub version: &'a str,
@@ -130,14 +131,33 @@ pub struct DataMigrationStep<'a> {
     pub schema_migrations: &'a [&'a str],
     /// What `UpdateGlobalConfigFromEnv` writes.
     pub global_config: GlobalConfigUpdate<'a>,
-    /// ClickHouse handle used by the 17.x and 18.x ClickHouse data migrations
-    /// when upgrading a pre-18.7.0 database.
+    /// `ENCRYPTION_SECRET`, used by pre-`17.0.0` data migrations that encrypt
+    /// or HMAC keys (`AddDefaultGlobalConfig`, `HashMasterApiKey`,
+    /// `HashProjectApiKeys`, `HashPresentedKeysForLookup`,
+    /// `BackfillStatusPageSubscriberUnsubscribeColumns`).
+    pub encryption_secret: &'a str,
+    /// ClickHouse handle used by the pre-`17.0.0`, `17.x`, and `18.x`
+    /// ClickHouse data migrations when upgrading an older database.
     pub clickhouse: Option<ClickHouseMigrationContext<'a>>,
-    /// Domain-engine runner for the 9 domain-backed 17.x data migrations
-    /// (`ou-app` / `oneuptime`).
+    /// Domain-engine runner for the 39 domain-backed data migrations
+    /// (30 pre-`17.0.0` + 9 `17.x`) in `ou-app` / `oneuptime`.
     pub domain_runner: Option<&'a dyn DomainDataMigrationRunner>,
     /// How long it waits for another process's data migrations.
     pub lock_wait: Duration,
+}
+
+impl std::fmt::Debug for DataMigrationStep<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DataMigrationStep")
+            .field("version", &self.version)
+            .field("schema_migrations", &self.schema_migrations)
+            .field("global_config", &self.global_config)
+            .field("encryption_secret", &"[REDACTED]")
+            .field("clickhouse", &self.clickhouse)
+            .field("domain_runner", &self.domain_runner)
+            .field("lock_wait", &self.lock_wait)
+            .finish()
+    }
 }
 
 /// The names of the data migrations that ran.
@@ -209,8 +229,9 @@ pub async fn plan_data_migrations(
     let executed = match pool {
         Some(pool) => executed_names(pool).await.ok(),
         None => {
-            let mut seeded: BTreeSet<String> = MIGRATIONS_17X
+            let mut seeded: BTreeSet<String> = MIGRATIONS_PRE17
                 .iter()
+                .chain(MIGRATIONS_17X.iter())
                 .chain(MIGRATIONS_18X.iter())
                 .map(|name| (*name).to_string())
                 .collect();
@@ -362,6 +383,16 @@ async fn run_one(pool: &PgPool, name: &str, step: &DataMigrationStep<'_>) -> Res
             step.global_config.capacity,
         )
         .await?;
+    } else if let Some(result) = run_pre17_data_migration(
+        name,
+        pool,
+        step.encryption_secret,
+        step.clickhouse,
+        step.domain_runner,
+    )
+    .await
+    {
+        result?;
     } else if let Some(result) =
         run_17x_data_migration(name, pool, step.clickhouse, step.domain_runner).await
     {
@@ -403,6 +434,7 @@ mod tests {
                 messaging,
                 capacity,
             },
+            encryption_secret: "test-encryption-secret",
             clickhouse: None,
             domain_runner: None,
             lock_wait,
@@ -529,6 +561,7 @@ mod tests {
         let recorder = recorder_of(&pool).await;
         assert!(format!("{step:?}").contains("messaging: Ok([\"smtpUsername\"])"));
         assert!(!format!("{step:?}").contains("fixture-user"));
+        assert!(!format!("{step:?}").contains("test-encryption-secret"));
         let report = run_data_migrations(&pool, &recorder, &step).await?;
         assert_eq!(report.ran, [UPDATE_GLOBAL_CONFIG_FROM_ENV]);
         assert_eq!(report.migrated_by, None);
@@ -745,8 +778,9 @@ mod tests {
             pending(Some(&BTreeSet::new())),
             DATA_MIGRATIONS_RUN_BY_THIS_RELEASE
         );
-        let mut only_historical_ran: BTreeSet<String> = MIGRATIONS_17X
+        let mut only_historical_ran: BTreeSet<String> = MIGRATIONS_PRE17
             .iter()
+            .chain(MIGRATIONS_17X.iter())
             .chain(MIGRATIONS_18X.iter())
             .map(|name| (*name).to_string())
             .collect();
@@ -758,8 +792,8 @@ mod tests {
         assert_eq!(
             pending(Some(&only_historical_ran)),
             [
+                UPDATE_GLOBAL_CONFIG_FROM_ENV,
                 "ClearServiceOnProviderLlmCostBudgets",
-                UPDATE_GLOBAL_CONFIG_FROM_ENV
             ]
         );
     }

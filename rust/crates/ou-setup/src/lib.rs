@@ -34,6 +34,7 @@ pub mod llm_provider;
 pub mod migrated_version;
 pub mod migrations_17x;
 pub mod migrations_18x;
+pub mod migrations_pre17;
 pub mod node_values;
 pub mod pre_upgrade_backup;
 pub use ou_auth::password_rule;

@@ -1,25 +1,18 @@
-//! Domain-engine-backed `17.x` data migration runner (`ou-app`), implementing
-//! [`ou_setup::migrations_17x::DomainDataMigrationRunner`] by delegating to
-//! the canonical Rust domain crates:
+//! Domain-engine-backed `17.x` data migration implementations (`ou-app`):
 //!
-//! - `MoveMonitorsOffRetiredCloudMetrics` → `ou_domain_core::retired_cloud_metrics::job::move_monitors`
-//! - `MoveChartsAndSlosOffRetiredCloudMetrics` → `ou_domain_core::retired_cloud_metrics::job::move_charts_and_slos`
-//! - `UpgradeLibraryRuleCopies` / `UpgradeLibraryRuleCopiesForHashedAddresses` → `ou_domain_platform::security_rule_library`
-//! - `AddSensitiveFileRuleToScannersPolicies` → `ou_domain_platform::security_automatic_response::rules::run_in_real_time`
-//! - `AddSensitiveFileServedToRecommendedRules` → `ou_domain_platform::security_rule_library`
-//! - `WorkOutMonitorsPausedByIncidents` → `ou_domain_incidents::monitor_pause::give_monitors_back`
-//! - `LeaveTimeOfMonitorsPausedForMaintenanceOutOfUptime` → `ou_domain_incidents::monitor_pause::sync_monitors`
-//! - `MergeBackExceptionsSplitByFailedLookups` → `ou_telemetry_jobs::merge_back_splits::sweep`
+//! - `MoveMonitorsOffRetiredCloudMetrics`
+//! - `MoveChartsAndSlosOffRetiredCloudMetrics`
+//! - `UpgradeLibraryRuleCopies` / `UpgradeLibraryRuleCopiesForHashedAddresses`
+//! - `AddSensitiveFileRuleToScannersPolicies`
+//! - `AddSensitiveFileServedToRecommendedRules`
+//! - `WorkOutMonitorsPausedByIncidents`
+//! - `LeaveTimeOfMonitorsPausedForMaintenanceOutOfUptime`
+//! - `MergeBackExceptionsSplitByFailedLookups`
 
 use chrono::{SecondsFormat, Utc};
-use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, ValkeyCacheBackend};
-use ou_config::EnvSource;
-use ou_db_ch::ClickHouseClient;
+use ou_cache::DistributedLock;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{
-    CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
-};
-use ou_domain_core::monitor_status_hooks::register_monitor_status_hooks;
+use ou_db_pg::{CreateBy, InteractionProps};
 use ou_domain_core::retired_cloud_metrics::job::{move_charts_and_slos, move_monitors};
 use ou_domain_incidents::monitor_pause::{give_monitors_back, sync_monitors, LetGo};
 use ou_domain_platform::security_automatic_response::rules::run_in_real_time;
@@ -28,8 +21,6 @@ use ou_domain_platform::security_rule_library::{
     library_rule_by_id, recommended_library_rules, DetectionRuleLibraryEntry,
     ProjectDetectionRuleState,
 };
-use ou_model_hooks::DashboardUrl;
-use ou_setup::migrations_17x::{DomainDataMigrationRunner, DomainMigrationFuture};
 use ou_telemetry_jobs::merge_back_splits::{sweep, DefaultMergeBackSplitsEnvironment};
 use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
@@ -86,122 +77,51 @@ const DETECTION_RULE_LIBRARY_UPGRADES: &[DetectionRuleLibraryUpgrade] = &[
     },
 ];
 
-/// Runs the 9 domain-engine-backed `17.x` data migrations on the live
-/// PostgreSQL, ClickHouse, and Valkey/local cache connections used by
-/// `oneuptime migrate`.
-pub struct AppDomainDataMigrationRunner {
-    deps: ExecutorDeps,
-    locks: Arc<dyn DistributedLock>,
-}
-
-impl std::fmt::Debug for AppDomainDataMigrationRunner {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AppDomainDataMigrationRunner")
-            .field("has_clickhouse", &self.deps.clickhouse.is_some())
-            .finish()
-    }
-}
-
-impl AppDomainDataMigrationRunner {
-    /// Builds a runner from the connections already opened by `oneuptime migrate`.
-    pub fn new(
-        pool: PgPool,
-        clickhouse: Option<ClickHouseClient>,
-        valkey: Option<Arc<ValkeyCacheBackend>>,
-        env: &EnvSource,
-        encryption_secret: String,
-        previous_encryption_secret: Option<String>,
-    ) -> Self {
-        let (cache, locks): (Arc<dyn CacheBackend>, Arc<dyn DistributedLock>) = match &valkey {
-            Some(v) => (
-                Arc::clone(v) as Arc<dyn CacheBackend>,
-                Arc::clone(v) as Arc<dyn DistributedLock>,
-            ),
-            None => {
-                let local = Arc::new(LocalCacheBackend::new(1_024));
-                (
-                    Arc::clone(&local) as Arc<dyn CacheBackend>,
-                    local as Arc<dyn DistributedLock>,
-                )
-            }
-        };
-
-        let mut hooks = PgHookRegistry::new();
-        if let Err(err) = register_monitor_status_hooks(
-            &mut hooks,
-            Arc::clone(&locks),
-            DashboardUrl::from_env(env),
-        ) {
-            tracing::warn!(
-                error = %err,
-                "AppDomainDataMigrationRunner: could not register monitor status hooks"
-            );
-        }
-
-        let service = Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig {
-                encryption_secret,
-                previous_encryption_secret,
-                hooks,
-                ..PgServiceConfig::default()
-            },
-        ));
-
-        let mut deps = ExecutorDeps::new(pool, service, cache).with_env(env.clone());
-        if let Some(ch) = clickhouse {
-            deps = deps.with_clickhouse(ch);
-        }
-        if let Some(v) = valkey {
-            deps = deps.with_valkey(v);
-        }
-
-        Self { deps, locks }
-    }
-
-    async fn run_one(&self, name: &str) -> Result<(), String> {
-        match name {
-            "MoveMonitorsOffRetiredCloudMetrics" => move_monitors(&self.deps, Utc::now(), true)
+pub(super) async fn run_17x_domain_migration(
+    name: &str,
+    deps: &ExecutorDeps,
+    locks: &Arc<dyn DistributedLock>,
+) -> Option<Result<(), String>> {
+    match name {
+        "MoveMonitorsOffRetiredCloudMetrics" => Some(
+            move_monitors(deps, Utc::now(), true)
                 .await
                 .map(|_| ())
                 .map_err(|err| err.to_string()),
-            "MoveChartsAndSlosOffRetiredCloudMetrics" => {
-                move_charts_and_slos(&self.deps, Utc::now(), true)
-                    .await
-                    .map(|_| ())
-                    .map_err(|err| err.to_string())
-            }
-            "UpgradeLibraryRuleCopies" | "UpgradeLibraryRuleCopiesForHashedAddresses" => {
-                upgrade_library_rule_copies(&self.deps.pool, name).await
-            }
-            "AddSensitiveFileRuleToScannersPolicies" => {
-                add_sensitive_file_rule_to_scanners_policies(&self.deps, &self.locks).await
-            }
-            "AddSensitiveFileServedToRecommendedRules" => {
-                add_sensitive_file_served_to_recommended_rules(&self.deps, &self.locks).await
-            }
-            "WorkOutMonitorsPausedByIncidents" => {
-                work_out_monitors_paused_by_incidents(&self.deps).await
-            }
-            "LeaveTimeOfMonitorsPausedForMaintenanceOutOfUptime" => {
-                leave_time_of_monitors_paused_for_maintenance_out_of_uptime(&self.deps).await
-            }
-            "MergeBackExceptionsSplitByFailedLookups" => {
-                let environment = DefaultMergeBackSplitsEnvironment::new(&self.deps);
+        ),
+        "MoveChartsAndSlosOffRetiredCloudMetrics" => Some(
+            move_charts_and_slos(deps, Utc::now(), true)
+                .await
+                .map(|_| ())
+                .map_err(|err| err.to_string()),
+        ),
+        "UpgradeLibraryRuleCopies" | "UpgradeLibraryRuleCopiesForHashedAddresses" => {
+            Some(upgrade_library_rule_copies(&deps.pool, name).await)
+        }
+        "AddSensitiveFileRuleToScannersPolicies" => {
+            Some(add_sensitive_file_rule_to_scanners_policies(deps, locks).await)
+        }
+        "AddSensitiveFileServedToRecommendedRules" => {
+            Some(add_sensitive_file_served_to_recommended_rules(deps, locks).await)
+        }
+        "WorkOutMonitorsPausedByIncidents" => {
+            Some(work_out_monitors_paused_by_incidents(deps).await)
+        }
+        "LeaveTimeOfMonitorsPausedForMaintenanceOutOfUptime" => {
+            Some(leave_time_of_monitors_paused_for_maintenance_out_of_uptime(deps).await)
+        }
+        "MergeBackExceptionsSplitByFailedLookups" => Some(
+            async {
+                let environment = DefaultMergeBackSplitsEnvironment::new(deps);
                 let deadline = JobDeadline::with_timeout(MERGE_BACK_MIGRATION_BUDGET);
                 sweep(&environment, &deadline, Some(MERGE_BACK_MIGRATION_BUDGET))
                     .await
                     .map(|_| ())
                     .map_err(|err| err.to_string())
             }
-            other => Err(format!("unknown domain data migration \"{other}\"")),
-        }
-    }
-}
-
-impl DomainDataMigrationRunner for AppDomainDataMigrationRunner {
-    fn run_domain_migration<'a>(&'a self, name: &'a str) -> DomainMigrationFuture<'a> {
-        Box::pin(self.run_one(name))
+            .await,
+        ),
+        _ => None,
     }
 }
 
@@ -776,7 +696,6 @@ mod tests {
             &[SENSITIVE_FILE_SERVED_RULE_ID]
         ));
 
-        // Turning off even one recommended rule means the project chose its own set.
         if let Some(first) = all_others.first_mut() {
             first.is_enabled = false;
         }

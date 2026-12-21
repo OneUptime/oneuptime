@@ -7,7 +7,7 @@ mod audit_record_names;
 mod clickhouse;
 mod postgres_devices;
 mod postgres_oncall;
-mod postgres_simple;
+pub(crate) mod postgres_simple;
 
 use crate::migrations_18x::ClickHouseMigrationContext;
 use sqlx::PgPool;
@@ -174,11 +174,15 @@ mod tests {
     use super::*;
     use crate::global_config::UPDATE_GLOBAL_CONFIG_FROM_ENV;
     use crate::migrations_18x::MIGRATIONS_18X;
+    use crate::migrations_pre17::MIGRATIONS_PRE17;
     use std::collections::BTreeSet;
 
     #[test]
-    fn migrations_17x_and_18x_cover_every_release_data_migration_without_duplicates() {
+    fn migrations_pre17_17x_and_18x_cover_every_release_data_migration_without_duplicates() {
         let mut combined: BTreeSet<&str> = BTreeSet::new();
+        for name in MIGRATIONS_PRE17 {
+            assert!(combined.insert(*name), "duplicate pre-17 migration {name}");
+        }
         for name in MIGRATIONS_17X {
             assert!(combined.insert(*name), "duplicate 17.x migration {name}");
         }

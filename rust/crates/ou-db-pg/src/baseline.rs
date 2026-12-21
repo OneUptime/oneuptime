@@ -85,15 +85,215 @@ pub const DATA_MIGRATIONS_NOT_YET_PORTED: &[&str] = &[];
 /// Data migrations of the Node release that `oneuptime migrate` runs itself
 /// on a database that lacks them, so they are not required of one.
 ///
-/// Includes all 54 data migrations introduced across OneUptime `17.0.0`..`18.7.6`
-/// (29 from `17.x` and 25 from `18.x`, in exact `18.7.6` `DataMigrations/Index.ts`
-/// execution order) so any `17.x` or `18.x` database can upgrade directly to
-/// the Rust server, followed by `UpdateGlobalConfigFromEnv` which copies the
-/// server's configuration (SMTP, Twilio, SendGrid) into `GlobalConfig`.
+/// Includes all 254 non-worker-marker data migrations of `18.7.6`
+/// (`DataMigrations/Index.ts` in exact execution order: 199 pre-`17.0.0` +
+/// baseline-covered, 29 `17.x`, 25 `18.x`, and `UpdateGlobalConfigFromEnv` at
+/// its original slot immediately after `AddDefaultGlobalConfig`) so any
+/// existing OneUptime database from `InitialMigration1717605043663` (including
+/// `12.x`) can upgrade directly to the Rust server.
 pub const DATA_MIGRATIONS_RUN_BY_THIS_RELEASE: &[&str] = &[
+    "MigrateDefaultUserNotificationRule",
+    "AddOwnerInfoToProjects",
+    "MigrateDefaultUserNotificationSetting",
+    "MigrateToMeteredSubscription",
+    "UpdateActiveMonitorCountToBillingProvider",
+    "AddMonitoringDatesToMonitor",
+    "AddEndedState",
+    "AddDefaultGlobalConfig",
+    "UpdateGlobalConfigFromEnv",
+    "AddPostedAtToPublicNotes",
+    "MoveEnableSubscribersToEnableEmailSubscribersOnStatusPage",
+    "AddDowntimeMonitorStatusToStatusPage",
+    "AddEndDateToMonitorStatusTimeline",
+    "AddEndDateToScheduledEventsStateTimeline",
+    "AddEndDateToIncidentStateTimeline",
+    "AddStartDateToIncidentStateTimeline",
+    "AddStartDateToMonitorStatusTimeline",
+    "AddStartDateToScheduledEventsStateTimeline",
+    "AddDurationColumnToSpanTable",
+    "ChangeLogSeverityColumnTypeFromTextToNumber",
+    "AddAttributeColumnToSpanAndLog",
+    "AddSecretKeyToIncomingRequestMonitor",
+    "AddTelemetryServiceColor",
+    "MoveGreenlockCertsToAcmeCerts",
+    "GenerateNewCertsForStatusPage",
+    "AddEndDateToMonitorStatusTimelineWhereEndDateIsMissing",
+    "RemoveCanFromPermissions",
+    "AddUnitColumnToMetricsTable",
+    "ChangeMetricColumnTypeToDecimal",
+    "AddAggregationTemporalityToMetric",
+    "AddPointTypeToMetric",
+    "AddIsMonotonicToMetric",
+    "MigrateServiceLanguageToTechStack",
+    "DeleteOldTelemetryTable",
+    "MoveTelemetryServiceTokenToTelemetryIngestionKey",
+    "AddDefaultAlertSeverityAndStateToExistingProjects",
+    "RefreshDefaultUserNotificationSetting",
+    "AddServiceTypeColumnToMetricsTable",
+    "AddIsSubscriptionConfirmedToSubscribers",
+    "AddIncidentNumber",
+    "RenameRuleTypeInUserNotificationRule",
+    "AddSubscriberFooterTextToStatusPage",
+    "AddAlertNumber",
+    "AddScheduledMaintenanceNumber",
+    "UpdateRemiderDateInScheduledEvent",
+    "AddAttributesColumnToTelemetryAttribute",
+    "DeleteAllTelemetryAttributes",
+    "DropDescriptionAndUnitColumnFromMetrics",
+    "RefreshOnCallSchedulesToAddCurrentUserOnRoster",
+    "AddOnCallNotificationForUsers",
+    "StartOnCallUserTimeLog",
+    "LowercaseDomains",
+    "AddAttributeKeysColumnToTelemetryTables",
+    "AddDefaultIncidentRolesToExistingProjects",
+    "AddDefaultIconsToIncidentRoles",
+    "UpdateObserverRoleToAllowMultipleUsers",
+    "AddColumnsToExceptionInstance",
+    "AddTraceIdAndSpanIdToMetricTable",
+    "AddIsRootSpanToSpanTable",
+    "AddHistogramProjectionToSpanTable",
+    "AddExponentialHistogramAndSummaryColumnsToMetric",
+    "ChangeExplicitBoundsToFloat64",
+    "AddMetricMinuteAggregateMaterializedView",
+    "RebuildMetricMinuteAggregateMaterializedView",
+    "AddAttributeKeysSkipIndexToTelemetryTables",
+    "AddMetricMinuteAggregateByHostMaterializedView",
+    "AddMetricBaselineHourlyMV",
+    "AddIdAndTimestampsToMVTargetTables",
+    "ExtendMetricBaselineHourlyTTL",
+    "AddServiceTypeColumnToTelemetryTables",
+    "AddTelemetryStorageCompression",
+    "MigrateTelemetryToV3PrimaryEntityId",
+    "AddTtlOnlyDropPartsToTelemetryV3",
+    "AddGorillaCodecToMetricValues",
+    "AddUInt64TimestampsToTelemetryV3",
+    "AddUInt64ToRemainingTelemetryColumns",
+    "DropUpdatedAtFromTelemetryTables",
+    "AddEntityKeysToTelemetryTables",
+    "AddScalarEntityKeysToTelemetryTables",
+    "MaterializeEntityKeysIndexOnTelemetryTables",
+    "AddZstdCodecToTelemetryIdColumns",
+    "AddTelemetryV3ColumnCodecs",
+    "RebuildMetricBaselineHourlyWithBFloat16Quantiles",
+    "AddDedupWindowToTelemetryTables",
+    "DropUnusedTelemetryTables",
+    "RebuildMetricAggTablesMissingPrimaryEntityId",
+    "AddAttributeKeysToExceptionInstance",
+    "DropPreclusteredAnalyticsBackupTables",
+    "AddMutableMetricTable",
+    "AddInstanceIdToGlobalConfig",
+    "ConvertAnalyticsTablesToCluster",
+    "AddMetricEntityMinuteAggregateMaterializedViews",
+    "CloseOrphanedMonitorStatusTimelineRows",
+    "MigrateMetricAggregatesToStrictSchema",
+    "AddInterfaceIndexColumnsToNetworkFlow",
+    "MoveNetworkDeviceMonitorCollectionToDevices",
+    "BackfillNetworkSiteTypes",
+    "AddShipmentColumnsToKubernetesCostAllocation",
+    "AddRightSizingColumnsToKubernetesCostAllocation",
+    "AddSessionIdToTelemetryTables",
+    "AddScheduledMaintenanceTemplateOwnerPermissions",
+    "RepairEpisodeNotificationRuleSeverity",
+    "BackfillMonitorBackedDeviceStatus",
+    "AddShiftReminderNotificationSettingsForUsers",
+    "BackfillNetworkDeviceRoles",
+    "BackfillNetworkSiteTypeParents",
+    "BackfillMonitorBackedDeviceReachability",
+    "NormalizeNetworkDeviceMonitoringMethod",
+    "AddSessionReplayEngagementColumns",
+    "AddSessionReplayVisitorIdColumn",
+    "RepairHashedStringEnvelopeSecrets",
+    "MoveGoogleSecOpsConnectionsToSecurityEventConnections",
+    "BackfillAuditLogRootResource",
+    "RepairGoogleSecOpsDetectionSeverity",
+    "NormalizeMonitoringInterval",
+    "ScheduleRemindersMissedByReminderRuleLookup",
+    "RepairKubernetesDashboardClusterCpuTile",
+    "BackfillStatusPageSubscriberUnsubscribeColumns",
+    "BackfillIncidentCustomFieldVariableKeys",
+    "AcceptPendingTeamInvitationsOfProjectMembers",
+    "DropTtlOnlyDropPartsFromMixedRetentionTables",
+    "RoundTtlToDayOnMixedRetentionTables",
+    "AddIncomingCallMissedNotificationSettingsForUsers",
+    "NormalizeListOrder",
+    "RewriteMeasurementPointsInTheirUnit",
+    "SetFileVisibilityFromPublishedRecords",
+    "SetWorkspaceSummaryTimezones",
+    "AddTelemetryServiceMetricsPermissions",
+    "HideImagesOfPrivateIncidents",
+    "HideImagesOfHiddenRecordNotes",
+    "AddAuditLogWorkflowColumns",
     "BackfillSecurityCaseNextStepCheckAt",
     "AddSecurityCaseStepRegressedNotificationSettingsForUsers",
+    "RemoveNotificationSettingsOfFormerMembers",
+    "NotifyOwnersOfStoppedApiKeysAndScim",
+    "HideImagesOfScheduledAnnouncements",
+    "RemoveProjectAccessOfFormerMembers",
+    "AddMissingIdsToMonitorSteps",
+    "EncryptProjectCallSMSConfigTwilioAuthToken",
+    "MaterializeAttributeValuesIndex",
+    "RemoveChatAccountLinksNotMadeBySignIn",
+    "RemoveNotificationSettingsOfNonMembers",
+    "RecordContainerPercentMetricUnits",
+    "MoveHuntressConnectionsToWorkflows",
+    "DropLegacyHuntressTables",
+    "BackfillFirstPagedAt",
+    "AddSecurityCaseNotificationSettingsForUsers",
+    "AddSecurityCaseTargetAndTaskNotificationSettingsForUsers",
+    "AddProcessColumnsToSecurityEvent",
+    "AddTagsColumnToCloudCost",
     "AddAmortizedAndNetCostColumnsToCloudCost",
+    "AddDefaultPostmortemStatusesToExistingProjects",
+    "BackfillLabelNameSortKeys",
+    "FillSyntheticMonitorBrowsersAndScreenSizes",
+    "AddIncidentSlaBreachedNotificationSettingsForUsers",
+    "RewriteFeedAttachmentLinks",
+    "AddRequestColumnsToSecurityEvent",
+    "AddIsEntrySpanToSpanTable",
+    "AddSecurityHuntNotificationSettingsForUsers",
+    "AddUserIdToExceptionInstance",
+    "BindInfrastructureMonitorSteps",
+    "AddNetworkTrafficUsageUplinkHealthColumns",
+    "RecordApproversAskedAboutWaitingPublicNotes",
+    "RestoreNamespaceMetricMonitorTotals",
+    "AddSessionReplayCustomSignalColumns",
+    "RedactLatestIncomingRequests",
+    "ClearMonitorGroupOnMonitorStatusPageResources",
+    "BackfillProjectMilestones",
+    "RecordMonitoringOffOnStatusTimelines",
+    "SettleOnCallNotificationsStuckBeforeUpgrade",
+    "RestampDevicesOfMonitorsNotChecked",
+    "EncryptGlobalConfigCredentials",
+    "HashMasterApiKey",
+    "HashProjectApiKeys",
+    "BackfillNetworkEndpointCoarseLastSeenAt",
+    "MoveRunbookApprovalsBeforeTheirSteps",
+    "MoveRunbookSecretsAndCredentialsToVariables",
+    "RemoveRunbookCredentials",
+    "RedactPersonalDataInProductAnalyticsPages",
+    "ReadHashRoutesInProductAnalyticsEntryPages",
+    "ScrubProductAnalyticsAddresses",
+    "ScrubSessionReplayAddresses",
+    "ResolveWhatMonitorsTurnedOffWouldHaveResolved",
+    "EncryptUploadedCertificateKeys",
+    "EncryptLetsEncryptKeys",
+    "BackfillMonitorFirstMeasuredAt",
+    "BackfillMonitorFirstMeasuredAtForUptimeHistory",
+    "EncryptProjectCredentials",
+    "SwitchOffRulesLimitedOnlyToDeletedRecords",
+    "EncryptWebhookAddresses",
+    "EncryptSnmpCredentials",
+    "MoveLegacySnmpV3AuthToColumns",
+    "MaskWebhookAddressesInLogs",
+    "HashPresentedKeysForLookup",
+    "RestoreCutMicrosoftTeamsChatIds",
+    "BackfillNetworkDeviceManufacturer",
+    "NoteTestPagesAcknowledgedBeforeFirstSteps",
+    "BackfillTelemetryMilestonesFromClickhouse",
+    "BackfillDataObservabilityAttentionColumns",
+    "ReadWebAppVersionsInProductAnalyticsSessions",
+    "KeepProductAnalyticsForTheLongestRetention",
+    "BackfillProductAnalyticsFromKeptSessions",
     "LinkMonitorsToTheirNetworkDevices",
     "AddAuditLogWorkflowRunAsColumns",
     "MoveMonitorsOffRetiredCloudMetrics",
@@ -145,7 +345,7 @@ pub const DATA_MIGRATIONS_RUN_BY_THIS_RELEASE: &[&str] = &[
     "MaterializeAttributeMapKeysIndex",
     "AddCustomCertificateExpiresAt",
     "BackfillIncidentCallTranscriptSignInAccount",
-    "UpdateGlobalConfigFromEnv",
+    "AddAuditLogMcpClientColumns",
 ];
 
 /// Records how far an interrupted application got; dropped once it is done.
@@ -1131,8 +1331,7 @@ mod tests {
     }
 
     #[test]
-    fn any_17x_or_18x_database_is_bridged_cleanly_while_pre_17_0_0_is_still_refused(
-    ) -> Result<(), PgError> {
+    fn any_historical_database_from_initial_migration_is_bridged_cleanly() -> Result<(), PgError> {
         let embedded = Baseline::embedded()?;
         let all_typeorm: BTreeSet<String> = embedded
             .typeorm_migrations()
@@ -1207,22 +1406,16 @@ mod tests {
             "AddAlertFlappingAndGroupingControls1809349000000"
         );
 
-        // 18.0.0 lacks all 157 post-18.0.0 schema migrations and all 17.x/18.x data migrations
-        // handled by this release.
+        // 18.0.0 lacks all 157 post-18.0.0 schema migrations and any subset of data migrations.
         let typeorm_18_0_0: BTreeSet<String> = embedded
             .typeorm_migrations()
             .iter()
             .filter(|m| m.timestamp < 1_809_187_821_478)
             .map(|m| m.name.clone())
             .collect();
-        let data_pre_17x_only: BTreeSet<String> = data_without_swept
-            .iter()
-            .filter(|name| !DATA_MIGRATIONS_RUN_BY_THIS_RELEASE.contains(&name.as_str()))
-            .cloned()
-            .collect();
         let state_18_0_0 = DatabaseState::Migrated {
             typeorm_migrations: typeorm_18_0_0,
-            data_migrations: data_pre_17x_only.clone(),
+            data_migrations: BTreeSet::new(),
         };
         let (_, pending_18_0_0) = decide_with_bridge(&state_18_0_0, embedded)?;
         assert_eq!(pending_18_0_0.len(), 157);
@@ -1244,15 +1437,15 @@ mod tests {
             vec!["AddEnterpriseLicenseCustomerAccess1809353779000"]
         );
 
-        // Any historical database (all the way back to InitialMigration1717605043663)
-        // with pre-17.0.0 data migrations present has ALL 1,389 post-initial TypeORM
-        // schema migrations bridged cleanly and all 54 17.x/18.x data migrations queued!
+        // Any historical database (all the way back to InitialMigration1717605043663,
+        // including 12.x with ZERO recorded data migrations) has ALL 1,389 post-initial
+        // TypeORM schema migrations bridged cleanly and all 254 data migrations queued!
         let only_initial: BTreeSet<String> = ["InitialMigration1717605043663".to_string()]
             .into_iter()
             .collect();
         let state_from_initial = DatabaseState::Migrated {
-            typeorm_migrations: only_initial.clone(),
-            data_migrations: data_pre_17x_only.clone(),
+            typeorm_migrations: only_initial,
+            data_migrations: BTreeSet::new(),
         };
         let (_, pending_all) = decide_with_bridge(&state_from_initial, embedded)?;
         assert_eq!(pending_all.len(), 1_389);
@@ -1262,23 +1455,11 @@ mod tests {
             "AddEnterpriseLicenseCustomerAccess1809353779000"
         );
 
-        // Missing a pre-17.0.0 data migration is still refused with DataMigrationsBehind.
-        let mut missing_pre_17_data = data_pre_17x_only.clone();
-        assert!(missing_pre_17_data.remove("AddOwnerInfoToProjects"));
-        let state_missing_pre_17_data = DatabaseState::Migrated {
-            typeorm_migrations: only_initial,
-            data_migrations: missing_pre_17_data,
-        };
-        assert!(matches!(
-            decide_with_bridge(&state_missing_pre_17_data, embedded),
-            Err(PgError::DataMigrationsBehind { missing }) if missing == ["AddOwnerInfoToProjects"]
-        ));
-
         // A database with an empty `migrations` table (missing InitialMigration1717605043663)
         // is refused rather than silently re-running initial schema creation.
         let state_missing_initial = DatabaseState::Migrated {
             typeorm_migrations: BTreeSet::new(),
-            data_migrations: data_pre_17x_only,
+            data_migrations: BTreeSet::new(),
         };
         assert!(pending_bridge_migrations(&state_missing_initial, embedded).is_empty());
         assert!(matches!(
