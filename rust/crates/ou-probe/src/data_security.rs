@@ -30,13 +30,19 @@ use ou_data_classifier::content_fields::{
 use ou_data_classifier::custom_data_type_detector::{
     compile_custom_data_type, CandidateFinder, CustomDataTypeDefinition, CustomDataTypeValidator,
 };
-use ou_data_classifier::field_classifier::{values_for_model, MAX_FIELD_VALUES};
+use ou_data_classifier::field_classifier::{ModelRecognitions, MAX_FIELD_VALUES};
 use ou_data_classifier::field_collector::{CollectedField, FieldCollector, FieldCollectorLimits};
 use ou_data_classifier::field_name_hints::NameHints;
 use ou_data_classifier::field_value::FieldValue;
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::json::JsonValue;
+use ou_data_classifier::ner_model::{
+    create_model_scan_context_with, get_model_warnings, get_name_address_recognizer,
+    recognize_fields, rotate_for_model, with_model_resume_at, BudgetScope, FieldForModel,
+    LoadOptions, ModelPlace, ModelScanContext, ModelTurnTracker, RecognitionMap, CONTENT_STORE_KEY,
+    DEFAULT_MODEL_DIRECTORY, MODEL_DIRECTORY_VARIABLE,
+};
 use ou_data_classifier::path_pattern::to_path_pattern;
 use ou_data_classifier::shadow_count::{
     compile_shadow_detectors, is_shadow_key, merge_shadow_counts, ShadowCounts, ShadowDetector,
@@ -613,6 +619,9 @@ pub struct ContentScanResult {
     /// Search cluster exposure posture (only set for Elasticsearch/OpenSearch).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub posture: Option<DataStorePostureFacts>,
+    /// Model turn resume state returned to the server (`nextState`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_state: Option<Map<String, Value>>,
 }
 
 /// Wire report posted to `POST /probe/data-security/result` (`DataSecurityProbeResultReport`).
@@ -890,12 +899,62 @@ struct CompiledScanOptions {
     deadline: DateTime<Utc>,
     exclusions: Vec<String>,
     fingerprint_key: String,
-    find_names_and_addresses: bool,
+    model_resume_at: Option<String>,
+    model: Option<ModelScanContext>,
+}
+
+async fn create_probe_model_context(
+    is_enabled: bool,
+    env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
+) -> Option<ModelScanContext> {
+    if !is_enabled {
+        return None;
+    }
+    let dir = env_lookup(MODEL_DIRECTORY_VARIABLE)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_MODEL_DIRECTORY.to_string());
+    tokio::task::spawn_blocking(move || {
+        create_model_scan_context_with(true, BudgetScope::Content, ModelPlace::Probe, || {
+            get_name_address_recognizer(LoadOptions {
+                directory: Some(dir),
+                idle_release: None,
+            })
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+pub(super) async fn recognize_fields_probe_async(
+    model: Option<&ModelScanContext>,
+    fields: Vec<(String, Vec<FieldValue>, bool)>,
+) -> Option<RecognitionMap> {
+    let model = model?.clone();
+    if fields.is_empty() {
+        return None;
+    }
+    tokio::task::spawn_blocking(move || {
+        let borrowed: Vec<FieldForModel<'_>> = fields
+            .iter()
+            .map(|(path, values, read_with_model)| FieldForModel {
+                path: path.as_str(),
+                values: values.as_slice(),
+                read_with_model: *read_with_model,
+            })
+            .collect();
+        recognize_fields(Some(&model), CONTENT_STORE_KEY, &borrowed)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 fn build_scan_options(
     work: &DataSecurityProbeStoreWork,
     now: DateTime<Utc>,
+    model: Option<ModelScanContext>,
 ) -> CompiledScanOptions {
     let allowed_values = normalize_allowed_values(&work.allowed_values);
     let mut custom_detectors = Vec::new();
@@ -932,7 +991,8 @@ fn build_scan_options(
         deadline,
         exclusions: work.exclusions.clone(),
         fingerprint_key: work.fingerprint_key.clone(),
-        find_names_and_addresses: work.find_names_and_addresses,
+        model_resume_at: work.model_resume_at.clone(),
+        model,
     }
 }
 
@@ -951,6 +1011,16 @@ pub async fn scan_parsed_store(
     work: &DataSecurityProbeStoreWork,
     env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
     trusted_cas: &TrustedCas,
+) -> DataSecurityProbeResultReport {
+    let model = create_probe_model_context(work.find_names_and_addresses, env_lookup).await;
+    scan_parsed_store_with_model(work, env_lookup, trusted_cas, model).await
+}
+
+async fn scan_parsed_store_with_model(
+    work: &DataSecurityProbeStoreWork,
+    env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
+    trusted_cas: &TrustedCas,
+    model: Option<ModelScanContext>,
 ) -> DataSecurityProbeResultReport {
     let now = Utc::now();
     let started_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -996,7 +1066,7 @@ pub async fn scan_parsed_store(
         };
     };
 
-    let options = build_scan_options(work, now);
+    let options = build_scan_options(work, now, model);
     let outcome = if engine == SEARCH_PROBE_ENGINE {
         sample_search_store(&work.kind, &connection_string, &options, trusted_cas).await
     } else {

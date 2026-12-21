@@ -935,7 +935,6 @@ struct SearchScanAccumulator {
     unplaced_fields: Vec<UnplacedField>,
     shadow_counts: ShadowCounts,
     estimated_records: f64,
-    saw_model_free_text: bool,
 }
 
 fn build_search_http_client(
@@ -994,11 +993,13 @@ fn select_eligible_search_groups(
     chosen
 }
 
-fn classify_search_group_sources(
+async fn classify_search_group_sources(
     group: &IndexGroup,
+    next_group: Option<&str>,
     sources: &[JsonValue],
     exclusion_lines: &[String],
     options: &CompiledScanOptions,
+    turn: &mut ModelTurnTracker,
     acc: &mut SearchScanAccumulator,
 ) {
     let mut collector = FieldCollector::new(FieldCollectorLimits {
@@ -1020,19 +1021,23 @@ fn classify_search_group_sources(
         return;
     }
 
-    if options.find_names_and_addresses
-        && !acc.saw_model_free_text
-        && fields
+    let recognitions = if options.model.is_some() {
+        turn.begin();
+        let owned_fields: Vec<(String, Vec<FieldValue>, bool)> = fields
             .iter()
-            .any(|f| !values_for_model(&f.path.to_string(), &f.values, false).is_empty())
-    {
-        acc.saw_model_free_text = true;
-    }
+            .map(|f| (f.path.to_string(), f.values.clone(), false))
+            .collect();
+        let found = recognize_fields_probe_async(options.model.as_ref(), owned_fields).await;
+        turn.end(&group.name, next_group);
+        found
+    } else {
+        None
+    };
 
     let scan_ctx = FieldsScan {
         scanner: &options.scanner,
         location_kind: DataStoreLocationKind::Field,
-        recognitions: None,
+        recognitions: recognitions.as_ref().map(|r| r as &dyn ModelRecognitions),
         shadow_detectors: &options.shadow_detectors,
     };
     let classified = classify_collected_fields(&fields, &scan_ctx, &mut acc.fingerprints);
@@ -1083,7 +1088,6 @@ pub(super) async fn sample_search_store(
         unplaced_fields: Vec::new(),
         shadow_counts: BTreeMap::new(),
         estimated_records: 0.0,
-        saw_model_free_text: false,
     };
     let mut is_complete = true;
 
@@ -1136,19 +1140,28 @@ pub(super) async fn sample_search_store(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let chosen = select_eligible_search_groups(
+    let mut chosen = select_eligible_search_groups(
         groups,
         &exclusion_lines,
         options.limits.max_tables,
         &mut warnings,
         &mut is_complete,
     );
+    let mut turn = ModelTurnTracker::new(options.model.as_ref(), options.model_resume_at.clone());
+    if turn.is_turning() {
+        chosen = rotate_for_model(
+            &chosen,
+            |g| g.name.as_str(),
+            options.model_resume_at.as_deref(),
+        );
+    }
 
     let mut consecutive_failures = 0usize;
     let total_chosen = chosen.len();
 
-    for group in &chosen {
+    for (idx, group) in chosen.iter().enumerate() {
         if Utc::now() >= options.deadline {
+            turn.not_reached(&group.name);
             is_complete = false;
             push_warning(
                 &mut warnings,
@@ -1160,6 +1173,7 @@ pub(super) async fn sample_search_store(
             break;
         }
         if result.bytes_read >= options.limits.max_bytes_total {
+            turn.not_reached(&group.name);
             is_complete = false;
             push_warning(
                 &mut warnings,
@@ -1171,6 +1185,7 @@ pub(super) async fn sample_search_store(
             break;
         }
         if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
+            turn.not_reached(&group.name);
             is_complete = false;
             push_warning(
                 &mut warnings,
@@ -1261,11 +1276,35 @@ pub(super) async fn sample_search_store(
             });
         }
 
-        classify_search_group_sources(group, &sources, &exclusion_lines, options, &mut acc);
+        let next_group = if total_chosen > 1 {
+            chosen
+                .get((idx + 1) % total_chosen)
+                .map(|g| g.name.as_str())
+        } else {
+            None
+        };
+        classify_search_group_sources(
+            group,
+            next_group,
+            &sources,
+            &exclusion_lines,
+            options,
+            &mut turn,
+            &mut acc,
+        )
+        .await;
     }
 
-    if acc.saw_model_free_text {
-        push_warning(&mut warnings, MODEL_NOT_INSTALLED_WARNING.to_string());
+    for warning in get_model_warnings(options.model.as_ref(), CONTENT_STORE_KEY) {
+        push_warning(&mut warnings, warning);
+    }
+    if turn.is_turning() {
+        let next_val = with_model_resume_at(None, turn.next_resume_at().as_deref());
+        if let Value::Object(map) = next_val {
+            if !map.is_empty() {
+                result.next_state = Some(map);
+            }
+        }
     }
 
     result.locations = acc.locations;

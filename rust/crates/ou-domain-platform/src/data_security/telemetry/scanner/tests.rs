@@ -1,5 +1,10 @@
+use super::finalize::finalize_sample;
+use super::sampling::StoreSample;
 use super::statements::*;
 use super::*;
+use crate::data_security::content_scan::model_files::test_helpers::{
+    synthetic_test_model_context, synthetic_test_scan_setup,
+};
 use chrono::Duration;
 use std::collections::HashMap;
 
@@ -138,4 +143,66 @@ fn telemetry_statements_use_exact_clickhouse_tables_and_conditions() {
         true,
     );
     assert!(metrics.sql.contains("FROM MetricItemAggMV1m"));
+}
+
+#[tokio::test]
+async fn finalize_sample_runs_synthetic_onnx_model_on_log_body_only(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let model = synthetic_test_model_context(60_000.0, 60_000.0)?;
+    let setup = synthetic_test_scan_setup(Some(model));
+    let mut sample = StoreSample::new(
+        "00000000-0000-4000-8000-000000000001".to_string(),
+        kind::TELEMETRY_LOGS,
+        false,
+        500,
+        false,
+    );
+    let mut bytes_left = 1_000_000u64;
+    let body_text = "Ticket for Maria Gonzalez at 14 Calle Mayor, order delivered";
+    sample.add_value(
+        "body",
+        DataStoreLocationKind::Body,
+        body_text,
+        &mut bytes_left,
+        None,
+    );
+    sample.add_value(
+        "attributes.custom_short_tag",
+        DataStoreLocationKind::Attribute,
+        "Maria Gonzalez",
+        &mut bytes_left,
+        None,
+    );
+
+    let result = finalize_sample(sample, &setup, &[]).await;
+    assert!(
+        result.warnings.is_empty(),
+        "warnings: {:?}",
+        result.warnings
+    );
+
+    let body_loc = result
+        .locations
+        .iter()
+        .find(|l| l.location == "body")
+        .ok_or("expected body finding")?;
+    assert!(body_loc
+        .classifications
+        .iter()
+        .any(|c| c.found.data_type_id == "person-name" && c.found_by_model));
+    assert!(body_loc
+        .classifications
+        .iter()
+        .any(|c| c.found.data_type_id == "postal-address" && c.found_by_model));
+
+    // Short non-free-text attribute must NOT be sent to the model (read_with_model == false).
+    assert!(!result
+        .locations
+        .iter()
+        .any(|l| l.location == "attributes.custom_short_tag"));
+
+    // Model-made findings never emit fingerprints.
+    assert!(!result.fingerprints.contains_key("person-name"));
+    assert!(!result.fingerprints.contains_key("postal-address"));
+    Ok(())
 }

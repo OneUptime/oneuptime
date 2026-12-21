@@ -8,6 +8,10 @@ use axum::{
     routing::any,
     Json, Router,
 };
+use ou_data_classifier::ner_model::{
+    build_synthetic_test_model_files, load_name_address_recognizer_unverified, ModelBudget,
+    CONFIG_FILE_NAME, MODEL_FILE_NAME, VOCABULARY_FILE_NAME,
+};
 use parking_lot::Mutex;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -507,5 +511,232 @@ async fn search_sampler_refuses_http_redirects_without_following() -> TestResult
         0,
         "redirect target must never be contacted"
     );
+    Ok(())
+}
+
+fn build_synthetic_probe_model_context() -> Result<ModelScanContext, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let vocab = [
+        "[PAD]",
+        "[UNK]",
+        "[CLS]",
+        "[SEP]",
+        "[MASK]",
+        "Ticket",
+        "for",
+        "Maria",
+        "Gonzalez",
+        "at",
+        "14",
+        "Calle",
+        "Mayor",
+        ",",
+        "order",
+        "delivered",
+        "Alice",
+        "Vance",
+        "22",
+        "Avenida",
+        "Prado",
+    ];
+    let (config, onnx, vocab_txt) = build_synthetic_test_model_files(
+        &vocab,
+        &["Maria", "Alice"],
+        &["Gonzalez", "Vance"],
+        &["14", "22"],
+        &["Calle", "Mayor", "Avenida", "Prado"],
+    );
+    std::fs::write(dir.path().join(CONFIG_FILE_NAME), config)?;
+    std::fs::write(dir.path().join(MODEL_FILE_NAME), onnx)?;
+    std::fs::write(dir.path().join(VOCABULARY_FILE_NAME), vocab_txt)?;
+    let recognizer = load_name_address_recognizer_unverified(dir.path(), None)
+        .map_err(|err| format!("failed to load synthetic ONNX model: {err}"))?;
+    Ok(ModelScanContext {
+        recognizer,
+        budget: ModelBudget::new(60_000.0, 60_000.0),
+    })
+}
+
+#[tokio::test]
+async fn search_sampler_runs_synthetic_onnx_model_for_free_text_names_and_addresses() -> TestResult
+{
+    let app = Router::new().fallback(any(move |req: axum::extract::Request| async move {
+        let path = req.uri().path().to_string();
+        if path == "/" {
+            return Json(json!({ "version": { "number": "8.14.0" } })).into_response();
+        }
+        if path == "/_cat/indices" {
+            return Json(json!([
+                { "index": "tickets-2026.11.27", "status": "open", "docs.count": "2", "creation.date": "1732700000000" }
+            ]))
+            .into_response();
+        }
+        if path == "/_data_stream" {
+            return Json(json!({ "data_streams": [] })).into_response();
+        }
+        if path.ends_with("/_mapping") {
+            return Json(json!({
+                "tickets-2026.11.27": {
+                    "mappings": {
+                        "properties": {
+                            "notes": { "type": "text" },
+                            "status": { "type": "keyword" }
+                        }
+                    }
+                }
+            }))
+            .into_response();
+        }
+        if path.ends_with("/_search") {
+            return Json(json!({
+                "hits": {
+                    "hits": [
+                        { "_source": { "notes": "Ticket for Maria Gonzalez at 14 Calle Mayor, order delivered", "status": "closed" } },
+                        { "_source": { "notes": "Ticket for Alice Vance at 22 Avenida Prado, order delivered", "status": "open" } }
+                    ]
+                }
+            }))
+            .into_response();
+        }
+        (StatusCode::NOT_FOUND, "not found").into_response()
+    }));
+
+    let addr = serve(app).await?;
+    let search_url = format!("http://{addr}");
+    let raw_work = json!({
+        "dataStoreId": STORE_ID,
+        "kind": "Elasticsearch",
+        "engine": "search",
+        "probeConnectionVariable": "SEARCH_NER_URL",
+        "fingerprintKey": "project-fp-key",
+        "findNamesAndAddresses": true
+    });
+    let work = read_probe_store_work(&raw_work).ok_or("expected parsed work")?;
+    let model = build_synthetic_probe_model_context()?;
+
+    let report = scan_parsed_store_with_model(
+        &work,
+        &|k| (k == "SEARCH_NER_URL").then(|| search_url.clone()),
+        &TrustedCas::default(),
+        Some(model),
+    )
+    .await;
+
+    assert!(
+        report.error.is_none(),
+        "unexpected error: {:?}",
+        report.error
+    );
+    let res = report.result.as_ref().ok_or("expected result")?;
+    assert!(res.warnings.is_empty(), "warnings: {:?}", res.warnings);
+
+    let notes_loc = format!("tickets-*{LOCATION_SEPARATOR}notes");
+    let loc = res
+        .locations
+        .iter()
+        .find(|l| l.location == notes_loc)
+        .ok_or_else(|| format!("expected findings at {notes_loc} in {:?}", res.locations))?;
+    assert!(loc
+        .classifications
+        .iter()
+        .any(|c| c.found.data_type_id == "person-name" && c.found_by_model));
+    assert!(loc
+        .classifications
+        .iter()
+        .any(|c| c.found.data_type_id == "postal-address" && c.found_by_model));
+    assert!(!res.fingerprints.contains_key("person-name"));
+    assert!(!res.fingerprints.contains_key("postal-address"));
+
+    let serialized = serde_json::to_string(&report)?;
+    assert!(!serialized.contains("Maria Gonzalez"));
+    assert!(!serialized.contains("14 Calle Mayor"));
+    assert!(!serialized.contains("Alice Vance"));
+    assert!(!serialized.contains("22 Avenida Prado"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn sql_sampler_runs_synthetic_onnx_model_on_real_postgres() -> TestResult {
+    let Some(pg_url) = std::env::var("OU_TEST_PG_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+    else {
+        if std::env::var("OU_TEST_REQUIRE_SERVICES").as_deref() == Ok("1") {
+            return Err("OU_TEST_PG_URL is required when OU_TEST_REQUIRE_SERVICES=1".into());
+        }
+        return Ok(());
+    };
+
+    let schema = format!("ou_probe_ds_ner_{}", Uuid::new_v4().simple());
+    let mut admin = PgConnection::connect(&pg_url).await?;
+    admin
+        .execute(sqlx::raw_sql(AssertSqlSafe(format!(
+            "CREATE SCHEMA \"{schema}\";
+             CREATE TABLE \"{schema}\".\"support_notes\" (
+                 id integer NOT NULL,
+                 notes text NOT NULL,
+                 status text NOT NULL
+             );
+             INSERT INTO \"{schema}\".\"support_notes\" VALUES
+                 (1, 'Ticket for Maria Gonzalez at 14 Calle Mayor, order delivered', 'closed'),
+                 (2, 'Ticket for Alice Vance at 22 Avenida Prado, order delivered', 'open');"
+        ))))
+        .await?;
+
+    let raw_work = json!({
+        "dataStoreId": STORE_ID,
+        "kind": "PostgreSQL",
+        "engine": "postgresql",
+        "probeConnectionVariable": "PG_NER_URL",
+        "fingerprintKey": "pg-ner-fp-key",
+        "findNamesAndAddresses": true
+    });
+    let work = read_probe_store_work(&raw_work).ok_or("expected parsed work")?;
+    let model = build_synthetic_probe_model_context()?;
+
+    let report = scan_parsed_store_with_model(
+        &work,
+        &|k| (k == "PG_NER_URL").then(|| pg_url.clone()),
+        &TrustedCas::default(),
+        Some(model),
+    )
+    .await;
+
+    let _ = admin
+        .execute(sqlx::raw_sql(AssertSqlSafe(format!(
+            "DROP SCHEMA IF EXISTS \"{schema}\" CASCADE"
+        ))))
+        .await;
+    let _ = admin.close().await;
+
+    assert!(
+        report.error.is_none(),
+        "unexpected error: {:?}",
+        report.error
+    );
+    let res = report.result.as_ref().ok_or("expected result")?;
+    assert!(res.warnings.is_empty(), "warnings: {:?}", res.warnings);
+
+    let notes_loc = format!("{schema}.support_notes.notes");
+    let loc = res
+        .locations
+        .iter()
+        .find(|l| l.location == notes_loc)
+        .ok_or_else(|| format!("expected findings at {notes_loc} in {:?}", res.locations))?;
+    assert!(loc
+        .classifications
+        .iter()
+        .any(|c| c.found.data_type_id == "person-name" && c.found_by_model));
+    assert!(loc
+        .classifications
+        .iter()
+        .any(|c| c.found.data_type_id == "postal-address" && c.found_by_model));
+
+    let serialized = serde_json::to_string(&report)?;
+    assert!(!serialized.contains(&pg_url));
+    assert!(!serialized.contains("Maria Gonzalez"));
+    assert!(!serialized.contains("14 Calle Mayor"));
+    assert!(!serialized.contains("Alice Vance"));
+    assert!(!serialized.contains("22 Avenida Prado"));
     Ok(())
 }

@@ -10,6 +10,7 @@ use ou_data_classifier::custom_data_type_detector::{
 use ou_data_classifier::detector::DataTypeDetector;
 use ou_data_classifier::field_name_hints::NameHints;
 use ou_data_classifier::fingerprint::derive_fingerprint_key;
+use ou_data_classifier::ner_model::ModelScanContext;
 use ou_data_classifier::shadow_count::ShadowDetector;
 use ou_data_classifier::{CandidateFinder, Scanner, ScannerOptions};
 use ou_model_hooks::linear_pattern::linear_regexp;
@@ -68,8 +69,13 @@ pub struct ScanSetup {
     pub keeps_masked_samples: bool,
     /// The hours between two scans of a store.
     pub interval_in_hours: i64,
-    /// Whether the project has free text read by the names-and-addresses model.
+    /// Whether the project has free text read by the names-and-addresses model in content scans.
     pub wants_model: bool,
+    /// Whether the project has free text read by the names-and-addresses model in telemetry scans
+    /// (`isModelScanEnabled !== false && isTelemetryModelScanEnabled === true`).
+    pub wants_telemetry_model: bool,
+    /// Active names-and-addresses model context for the current scan, when enabled.
+    pub model: Option<ModelScanContext>,
     /// Whether telemetry scanning is enabled for this project (`isTelemetryScanEnabled !== false`).
     pub is_telemetry_scan_enabled: bool,
     /// How many recent telemetry records each signal samples (`telemetrySampleSize || 500`).
@@ -122,7 +128,7 @@ pub async fn scan_setup(
         r#"SELECT "maxObjectsPerScan", "maxBytesPerObject", "maxBytesPerScan", "maxRowsPerTable",
                   "maxTablesPerScan", "keepMaskedSamples", "contentScanIntervalInHours",
                   "allowedValues", "disabledDataTypeIds", "isModelScanEnabled",
-                  "isTelemetryScanEnabled", "telemetrySampleSize"
+                  "isTelemetryModelScanEnabled", "isTelemetryScanEnabled", "telemetrySampleSize"
            FROM "DataSecuritySetting" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
@@ -206,6 +212,14 @@ pub async fn scan_setup(
     let disabled_data_type_ids = options.disabled_data_type_ids.clone();
     let allowed_values = options.allowed_values.clone();
     let extra_hints = options.extra_hints.clone();
+    let wants_model = is_on("isModelScanEnabled")?;
+    let wants_telemetry_model = wants_model
+        && match &setting {
+            Some(row) => {
+                row.try_get::<Option<bool>, _>("isTelemetryModelScanEnabled")? == Some(true)
+            }
+            None => false,
+        };
     Ok(ScanSetup {
         scanner: Scanner::new(options),
         limits: ScanLimits {
@@ -220,7 +234,9 @@ pub async fn scan_setup(
         custom_types,
         keeps_masked_samples: is_on("keepMaskedSamples")?,
         interval_in_hours: i64::from(count("contentScanIntervalInHours", 24)?),
-        wants_model: is_on("isModelScanEnabled")?,
+        wants_model,
+        wants_telemetry_model,
+        model: None,
         is_telemetry_scan_enabled: is_on("isTelemetryScanEnabled")?,
         telemetry_sample_size: whole(count("telemetrySampleSize", 500)?),
         custom_detectors,

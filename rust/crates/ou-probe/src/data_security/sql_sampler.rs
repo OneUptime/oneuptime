@@ -912,7 +912,6 @@ pub(super) async fn sample_database(
     let excluded = read_sql_exclusions(&options.exclusions);
     let mut is_complete = true;
     let mut estimated_records: f64 = 0.0;
-    let mut saw_model_free_text = false;
 
     if Utc::now() >= options.deadline {
         result.warnings =
@@ -955,10 +954,28 @@ pub(super) async fn sample_database(
     let eligible_count = eligible.len();
     // Non-empty tables first, preserving catalog order within each group.
     eligible.sort_by_key(|t| i32::from(t.estimated_rows == 0));
-    let chosen: Vec<TableToSample> = eligible
+    let mut chosen: Vec<TableToSample> = eligible
         .into_iter()
         .take(options.limits.max_tables)
         .collect();
+    let mut turn = ModelTurnTracker::new(options.model.as_ref(), options.model_resume_at.clone());
+    if turn.is_turning() {
+        let indexed: Vec<(usize, String)> = chosen
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (i, format!("{}.{}", t.schema, t.table)))
+            .collect();
+        let rotated = rotate_for_model(
+            &indexed,
+            |(_, name)| name.as_str(),
+            options.model_resume_at.as_deref(),
+        );
+        let original = chosen;
+        chosen = rotated
+            .into_iter()
+            .filter_map(|(i, _)| original.get(i).cloned())
+            .collect();
+    }
 
     if eligible_count > chosen.len() {
         is_complete = false;
@@ -974,11 +991,16 @@ pub(super) async fn sample_database(
 
     let mut consecutive_failures = 0usize;
     let total_chosen = chosen.len();
+    let table_names: Vec<String> = chosen
+        .iter()
+        .map(|t| format!("{}.{}", t.schema, t.table))
+        .collect();
 
-    for table in &chosen {
-        let name = format!("{}.{}", table.schema, table.table);
+    for (idx, table) in chosen.iter().enumerate() {
+        let name = table_names[idx].clone();
         let time_left_ms = (options.deadline - Utc::now()).num_milliseconds();
         if time_left_ms <= 0 {
+            turn.not_reached(&name);
             is_complete = false;
             push_warning(
                 &mut warnings,
@@ -990,6 +1012,7 @@ pub(super) async fn sample_database(
             break;
         }
         if result.bytes_read >= options.limits.max_bytes_total {
+            turn.not_reached(&name);
             is_complete = false;
             push_warning(
                 &mut warnings,
@@ -1001,6 +1024,7 @@ pub(super) async fn sample_database(
             break;
         }
         if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
+            turn.not_reached(&name);
             is_complete = false;
             push_warning(
                 &mut warnings,
@@ -1072,19 +1096,31 @@ pub(super) async fn sample_database(
                     continue;
                 }
 
-                if options.find_names_and_addresses
-                    && !saw_model_free_text
-                    && fields.iter().any(|f| {
-                        !values_for_model(&f.path.to_string(), &f.values, false).is_empty()
-                    })
-                {
-                    saw_model_free_text = true;
-                }
+                let next_name = if table_names.len() > 1 {
+                    table_names
+                        .get((idx + 1) % table_names.len())
+                        .map(String::as_str)
+                } else {
+                    None
+                };
+                let recognitions = if options.model.is_some() {
+                    turn.begin();
+                    let owned_fields: Vec<(String, Vec<FieldValue>, bool)> = fields
+                        .iter()
+                        .map(|f| (f.path.to_string(), f.values.clone(), false))
+                        .collect();
+                    let found =
+                        recognize_fields_probe_async(options.model.as_ref(), owned_fields).await;
+                    turn.end(&name, next_name);
+                    found
+                } else {
+                    None
+                };
 
                 let scan_ctx = FieldsScan {
                     scanner: &options.scanner,
                     location_kind: DataStoreLocationKind::Column,
-                    recognitions: None,
+                    recognitions: recognitions.as_ref().map(|r| r as &dyn ModelRecognitions),
                     shadow_detectors: &options.shadow_detectors,
                 };
                 let classified = classify_collected_fields(&fields, &scan_ctx, &mut fingerprints);
@@ -1125,8 +1161,16 @@ pub(super) async fn sample_database(
 
     session.close().await;
 
-    if saw_model_free_text {
-        push_warning(&mut warnings, MODEL_NOT_INSTALLED_WARNING.to_string());
+    for warning in get_model_warnings(options.model.as_ref(), CONTENT_STORE_KEY) {
+        push_warning(&mut warnings, warning);
+    }
+    if turn.is_turning() {
+        let next_val = with_model_resume_at(None, turn.next_resume_at().as_deref());
+        if let Value::Object(map) = next_val {
+            if !map.is_empty() {
+                result.next_state = Some(map);
+            }
+        }
     }
 
     result.locations = locations;
