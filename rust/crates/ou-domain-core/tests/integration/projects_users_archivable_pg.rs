@@ -2,8 +2,7 @@
 //! - `#14486` Finding 6: User & TeamMember & MemberOnboarding API contracts
 //! - `#14486` Finding 7: Narrow SQL `UPDATE`s never clobber concurrent counters/balances
 //! - `#14407` #2 item 12: Billing metered `extend_trial` error propagation
-//! - `#14406` Finding 2: Generic `GET|POST /<model>/:id/usage` & `POST /<model>/usage`
-//!   across archivable value tables.
+//! - `#16132`/`#16133`/`#16137`: Auth/Enterprise/GlobalConfig live PG regressions.
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -482,10 +481,7 @@ async fn seed_and_build_with(
     customize(&mut state);
     let reauthentication = Arc::clone(&state.reauthentication);
     let state = Arc::new(state);
-    let app = build_router(Arc::clone(&state)).nest(
-        "/api",
-        ou_domain_core::projects::archivable_usage_routes().with_state(state),
-    );
+    let app = build_router(state);
 
     Ok(TestHarness {
         app,
@@ -892,195 +888,6 @@ async fn the_starting_value_of_server_products_holds_until_an_admin_saves() -> T
     let (st, answer) = project_products(&h).await?;
     assert_eq!(st, StatusCode::OK, "{answer}");
     assert_eq!(answer["offOnServer"], json!({}), "{answer}");
-    Ok(())
-}
-
-#[tokio::test]
-async fn archivable_value_usage_routes_report_references_and_enforce_permissions() -> TestResult {
-    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let h = seed_and_build(&pool, None).await?;
-
-    // Seed IncidentState, two IncidentSeverities (one in use by an Incident, one unused),
-    // a Label attached to that Incident, and a MonitorStatus in use by a Monitor.
-    let state_id = Uuid::new_v4();
-    let sev_used_id = Uuid::new_v4();
-    let sev_free_id = Uuid::new_v4();
-    let label_id = Uuid::new_v4();
-    let mon_status_id = Uuid::new_v4();
-    let inc_id = Uuid::new_v4();
-    let mon_id = Uuid::new_v4();
-
-    sqlx::query(
-        r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "version")
-           VALUES ($1, $2, 'Investigating', 'inv-usage', '#e74c3c', 1, 1)"#,
-    )
-    .bind(state_id)
-    .bind(parse_id(PROJECT_A)?)
-    .execute(&pool)
-    .await?;
-
-    for (sid, name, slug, ord) in [
-        (sev_used_id, "SEV-1", "sev1-usage", 1_i32),
-        (sev_free_id, "SEV-4", "sev4-usage", 2_i32),
-    ] {
-        sqlx::query(
-            r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version")
-               VALUES ($1, $2, $3, $4, '#e74c3c', $5, 1)"#,
-        )
-        .bind(sid)
-        .bind(parse_id(PROJECT_A)?)
-        .bind(name)
-        .bind(slug)
-        .bind(ord)
-        .execute(&pool)
-        .await?;
-    }
-
-    sqlx::query(
-        r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version")
-           VALUES ($1, $2, 'Tier-1', 'tier1-usage', '#3498db', 1)"#,
-    )
-    .bind(label_id)
-    .bind(parse_id(PROJECT_A)?)
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug",
-           "currentIncidentStateId", "incidentSeverityId", "version")
-           VALUES ($1, $2, 'Outage', 'outage-usage', $3, $4, 1)"#,
-    )
-    .bind(inc_id)
-    .bind(parse_id(PROJECT_A)?)
-    .bind(state_id)
-    .bind(sev_used_id)
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ($1, $2)"#)
-        .bind(inc_id)
-        .bind(label_id)
-        .execute(&pool)
-        .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "version")
-           VALUES ($1, $2, 'Operational', 'op-usage', '#2ecc71', 1, 1)"#,
-    )
-    .bind(mon_status_id)
-    .bind(parse_id(PROJECT_A)?)
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType",
-           "currentMonitorStatusId", "version")
-           VALUES ($1, $2, 'API', 'api-usage', 'Manual', $3, 1)"#,
-    )
-    .bind(mon_id)
-    .bind(parse_id(PROJECT_A)?)
-    .bind(mon_status_id)
-    .execute(&pool)
-    .await?;
-
-    // 1. Permission refusal for a caller without ReadIncidentSeverity.
-    let (st, _) = send_json(
-        &h.app,
-        Method::GET,
-        &format!("/api/incident-severity/{sev_used_id}/usage"),
-        Some(&h.no_read_jwt),
-        Some(PROJECT_A),
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // 2. GET /api/incident-severity/:id/usage returns the Incident reference in `usage[]`.
-    let (st, usage) = send_json(
-        &h.app,
-        Method::GET,
-        &format!("/api/incident-severity/{sev_used_id}/usage"),
-        Some(&h.owner_jwt),
-        Some(PROJECT_A),
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "GET usage failed: {usage}");
-    let items = usage["usage"].as_array().ok_or("usage array")?;
-    assert!(
-        items
-            .iter()
-            .any(|p| p["tableName"] == "Incident" && p["count"] == 1 && p["effect"] == "Refused"),
-        "expected Incident Refused reference in usage: {usage}"
-    );
-
-    // 3. POST /api/incident-severity/usage with purpose="Delete" flags sev_used_id in refusedValueIds
-    //    while sev_free_id is not refused.
-    let (st, bulk_usage) = send_json(
-        &h.app,
-        Method::POST,
-        "/api/incident-severity/usage",
-        Some(&h.owner_jwt),
-        Some(PROJECT_A),
-        Some(json!({
-            "purpose": "Delete",
-            "ids": [sev_used_id.to_string(), sev_free_id.to_string()],
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "POST bulk usage failed: {bulk_usage}");
-    assert_eq!(
-        bulk_usage["refusedValueIds"],
-        json!([sev_used_id.to_string()])
-    );
-    assert!(
-        bulk_usage["refusedUsage"].as_array().is_some_and(|arr| arr
-            .iter()
-            .any(|p| p["tableName"] == "Incident" && p["count"] == 1)),
-        "expected refusedUsage Incident entry: {bulk_usage}"
-    );
-
-    // 4. POST /api/label/:id/usage reports RemovedFromList on Incident.
-    let (st, label_usage) = send_json(
-        &h.app,
-        Method::POST,
-        &format!("/api/label/{label_id}/usage"),
-        Some(&h.owner_jwt),
-        Some(PROJECT_A),
-        Some(json!({})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "POST label usage failed: {label_usage}");
-    let label_items = label_usage["usage"].as_array().ok_or("label usage array")?;
-    assert!(
-        label_items.iter().any(|p| {
-            p["tableName"] == "Incident" && p["count"] == 1 && p["effect"] == "RemovedFromList"
-        }),
-        "expected Incident RemovedFromList in label usage: {label_usage}"
-    );
-
-    // 5. POST /api/monitor-status/:id/usage reports Monitor reference.
-    let (st, ms_usage) = send_json(
-        &h.app,
-        Method::POST,
-        &format!("/api/monitor-status/{mon_status_id}/usage"),
-        Some(&h.owner_jwt),
-        Some(PROJECT_A),
-        Some(json!({})),
-    )
-    .await?;
-    assert_eq!(
-        st,
-        StatusCode::OK,
-        "POST monitor-status usage failed: {ms_usage}"
-    );
-    assert!(
-        ms_usage["usage"].as_array().is_some_and(|arr| arr
-            .iter()
-            .any(|p| p["tableName"] == "Monitor" && p["count"] == 1)),
-        "expected Monitor reference in monitor-status usage: {ms_usage}"
-    );
-
     Ok(())
 }
 

@@ -2,12 +2,10 @@
 //! `ProjectProductsAPI`, `ProjectSsoAPI`, `ProjectOidcAPI`, `MemberOnboardingAPI`),
 //! and `TeamMemberAPI`.
 
-mod archivable;
 mod companion;
 mod names_impact;
 mod team_members;
 
-pub use archivable::*;
 pub(crate) use companion::*;
 use names_impact::*;
 use team_members::*;
@@ -235,10 +233,6 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
             get(get_used_by_relation_page),
         )
         .route("/used-by/{recordKind}", post(get_used_by_bulk_summary))
-    // NOTE: Do NOT merge `archivable_usage_routes()` here — `ou-base-api/src/router.rs`
-    // already mounts `GET|POST /<model>/{id}/usage` and `POST /<model>/usage` for all 11
-    // archivable value models under `/api` (via `ou_base_api::archivable_usage`). Merging
-    // them again here would cause an Axum overlapping-route panic in `ou-app`.
 }
 
 pub(super) async fn require_project(
