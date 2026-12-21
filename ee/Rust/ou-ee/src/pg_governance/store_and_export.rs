@@ -29,7 +29,6 @@ use ou_db_pg::{project_people, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::SsrfPolicy;
 use ou_workers::executors::instance_capacity::load_master_admins;
 use parking_lot::RwLock;
-use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -176,22 +175,22 @@ impl AuditLogExportResult {
 
 /// An export's row, as a run reads it.
 #[derive(Debug, Clone)]
-struct AuditExportItem {
+pub(super) struct AuditExportItem {
     id: Uuid,
-    project_id: Option<Uuid>,
+    pub(super) project_id: Option<Uuid>,
     name: String,
     destination_type: String,
     config: Map<String, Value>,
     secrets_raw: Option<String>,
     schema_version: i32,
-    is_enabled: bool,
+    pub(super) is_enabled: bool,
     starts_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     cursor_created_at: Option<DateTime<Utc>>,
     cursor_entry_id: Option<Uuid>,
     last_attempt_at: Option<DateTime<Utc>>,
     last_error: Option<String>,
-    failing_since: Option<DateTime<Utc>>,
+    pub(super) failing_since: Option<DateTime<Utc>>,
     consecutive_failure_count: i32,
 }
 
@@ -828,30 +827,6 @@ impl PgGovernanceStore {
             .await
     }
 
-    /// Queries ClickHouse `AuditLogV2` for the oldest `retentionDate` (scoped to `project_id` when given).
-    pub async fn oldest_audit_retention_date(&self, project_id: Option<Uuid>) -> Option<String> {
-        #[derive(Deserialize)]
-        struct OldestAuditRow {
-            oldest: Option<String>,
-            cnt: u32,
-        }
-        let sql = match project_id {
-            Some(pid) => format!(
-                "SELECT min(retentionDate) AS oldest, toUInt32(count()) AS cnt FROM {AUDIT_LOG_CH_TABLE} WHERE projectId = '{pid}'"
-            ),
-            None => format!(
-                "SELECT min(retentionDate) AS oldest, toUInt32(count()) AS cnt FROM {AUDIT_LOG_CH_TABLE}"
-            ),
-        };
-        let rows = self
-            .clickhouse
-            .query_json_rows::<OldestAuditRow>(&sql)
-            .await
-            .ok()?;
-        let first = rows.first()?;
-        (first.cnt > 0).then(|| first.oldest.clone())?
-    }
-
     /// One run of `AuditLogExport:ExportAuditLogs` (Node's `AuditLogExporter.exportAll`): every
     /// enabled export that is due is sent what was recorded since its cursor, up to twenty
     /// batches each, four exports at a time, starting no batch once the run's four minutes have
@@ -1133,8 +1108,8 @@ impl PgGovernanceStore {
         Ok(result)
     }
 
-    /// An export's row, as a run reads it.
-    async fn load_audit_export(
+    /// An export's row, as a run or entries-lost-at read inspects it.
+    pub(super) async fn load_audit_export(
         &self,
         export_id: Uuid,
     ) -> Result<Option<AuditExportItem>, sqlx::Error> {
@@ -1226,12 +1201,13 @@ impl PgGovernanceStore {
     }
 
     /// The soonest `retentionDate` stamped on the entries an export has not sent: each is
-    /// deleted on its own stamp. `None` when the audit log cannot answer or none waits.
-    async fn soonest_unsent_retention_date(
+    /// deleted on its own stamp. Returns `Ok(None)` when none waits; returns `Err` when
+    /// ClickHouse refuses the query so HTTP callers never answer a misleading `null`.
+    pub(super) async fn find_soonest_unsent_retention_date(
         &self,
         item: &AuditExportItem,
         now: DateTime<Utc>,
-    ) -> Option<DateTime<Utc>> {
+    ) -> Result<Option<DateTime<Utc>>, String> {
         let mut where_parts = vec![
             format!(
                 "createdAt >= '{}'",
@@ -1252,13 +1228,36 @@ impl PgGovernanceStore {
             "SELECT toString(min(retentionDate)) AS soonest, toUInt32(count()) AS waiting FROM {AUDIT_LOG_CH_TABLE} WHERE {}",
             where_parts.join(" AND ")
         );
-        let rows = self.clickhouse.query_json_rows::<Value>(&sql).await.ok()?;
-        let row = rows.first()?;
+        let rows = self
+            .clickhouse
+            .query_json_rows::<Value>(&sql)
+            .await
+            .map_err(|err| format!("the audit log could not be read: {err}"))?;
         // Nothing waits (the entries went since the run read them): no entry to lose, and the
         // `min` of no row is ClickHouse's zero date, not a stamp.
-        let waiting = row["waiting"].as_u64()?;
-        (waiting > 0)
-            .then(|| row["soonest"].as_str().and_then(parse_ch_datetime))
+        let waiting = rows
+            .first()
+            .and_then(|row| row["waiting"].as_u64())
+            .unwrap_or(0);
+        let soonest = (waiting > 0)
+            .then(|| {
+                rows.first()
+                    .and_then(|row| row["soonest"].as_str())
+                    .and_then(parse_ch_datetime)
+            })
+            .flatten();
+        Ok(soonest)
+    }
+
+    /// Best-effort wrapper for background failure recording (`record_audit_export_failure`).
+    async fn soonest_unsent_retention_date(
+        &self,
+        item: &AuditExportItem,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        self.find_soonest_unsent_retention_date(item, now)
+            .await
+            .ok()
             .flatten()
     }
 
