@@ -102,3 +102,215 @@ async fn memory_a_script_lets_go_of_is_free_again() {
     assert_eq!(replaced.script_error, None);
     assert_eq!(replaced.return_value, json!(4 * 1024 * 1024 + 2));
 }
+
+#[tokio::test]
+async fn backtrack_regex_large_quantifier_does_not_overflow_stack() {
+    // Previously `/(?=a)a+/.test("a".repeat(50000))` pushed ~3 Rust stack frames per
+    // character in `Matcher::eval_repeat`, crashing the thread stack (`#16104`).
+    let ok = run("return /(?=a)a+/.test('a'.repeat(50000));").await;
+    assert_eq!(ok.script_error, None, "{ok:?}");
+    assert_eq!(ok.return_value, json!(true));
+
+    // Lazy single-char quantifier on large input also runs iteratively in O(1) stack.
+    let lazy = run("return /(?=a)a+?b/.test('a'.repeat(50000) + 'b');").await;
+    assert_eq!(lazy.script_error, None, "{lazy:?}");
+    assert_eq!(lazy.return_value, json!(true));
+
+    // Non-atomic quantified group hits the hard recursion depth guard cleanly
+    // instead of overflowing the native stack.
+    let deep_group = run("return /(?=a)(?:a)+/.test('a'.repeat(50000));").await;
+    assert!(
+        deep_group
+            .script_error
+            .as_deref()
+            .is_some_and(|e| e.contains("recursion limit exceeded")),
+        "expected recursion limit error, got {deep_group:?}"
+    );
+}
+
+#[tokio::test]
+async fn backtrack_regex_catastrophic_redos_aborts_fast_with_error() {
+    // Previously `BacktrackRegex::match_at` reset `matcher.steps = 0` on every start
+    // position `pos`, multiplying MAX_BACKTRACK_STEPS by input length and silently
+    // returning `false` (`#16104`).
+    let started = std::time::Instant::now();
+    let res = SandboxRunner::new()
+        .run_code(
+            "return /(?=a)(a+)+c/.test('a'.repeat(50000));",
+            SandboxOptions {
+                script_timeout_ms: 2_000,
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    let elapsed = started.elapsed();
+    assert!(
+        res.script_error.as_deref().is_some_and(|e| {
+            e.contains("step limit exceeded")
+                || e.contains("recursion limit exceeded")
+                || e.contains("timed out")
+        }),
+        "expected catastrophic regex to fail loudly (not silent false): {res:?}"
+    );
+    assert!(
+        elapsed.as_millis() < 200,
+        "catastrophic regex took {:?} (expected <200ms): {res:?}",
+        elapsed
+    );
+
+    // Negative lookahead must propagate budget errors rather than treating budget
+    // exhaustion as a non-match (which would falsely invert `(?!...)` to true).
+    let neg_lookahead = SandboxRunner::new()
+        .run_code(
+            "return /(?!(a+)+c)/.test('a'.repeat(30) + '!');",
+            SandboxOptions {
+                script_timeout_ms: 2_000,
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    assert!(
+        neg_lookahead.script_error.is_some(),
+        "negative lookahead must propagate step limit error instead of returning true: {neg_lookahead:?}"
+    );
+
+    // Respects tight wall-clock script timeout during backtracking too.
+    let timed = SandboxRunner::new()
+        .run_code(
+            "return /(?=a)(a+)+c/.test('a'.repeat(40));",
+            SandboxOptions {
+                script_timeout_ms: 50,
+                fuel_limit: u64::MAX,
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    assert!(timed.script_error.is_some(), "{timed:?}");
+}
+
+#[tokio::test]
+async fn array_flat_dag_and_cycles_fail_fast_within_memory_limit() {
+    // 52-element DAG that expands to 2^26 elements (~2.1 GiB) if unchecked (`#16104`).
+    let dag = SandboxRunner::new()
+        .run_code(
+            "let a = [1, 2]; for (let i = 0; i < 26; i++) { a = [a, a]; } return a.flat(26).length;",
+            SandboxOptions {
+                script_timeout_ms: 5_000,
+                memory_limit_bytes: 8 * 1024 * 1024,
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&dag),
+        "expected DAG flat to hit memory limit before allocating: {dag:?}"
+    );
+    assert!(
+        dag.peak_memory_bytes <= 10 * 1024 * 1024,
+        "peak memory should stay bounded near limit, got {}",
+        dag.peak_memory_bytes
+    );
+
+    // Self-referential array with `flat(Infinity)` hits recursion guard cleanly.
+    let cycle = run("const a = []; a.push(a); return a.flat(Infinity);").await;
+    assert!(
+        cycle
+            .script_error
+            .as_deref()
+            .is_some_and(|e| e.contains("Maximum call stack size exceeded")),
+        "expected cyclic flat(Infinity) to throw call stack error: {cycle:?}"
+    );
+}
+
+#[tokio::test]
+async fn string_replace_all_and_concat_and_buffer_concat_check_before_allocate() {
+    let opts = || SandboxOptions {
+        script_timeout_ms: 5_000,
+        memory_limit_bytes: 8 * 1024 * 1024,
+        ..SandboxOptions::default()
+    };
+
+    // `$'` substitution expands each match by up to s.len() (~5 GiB total if unchecked).
+    let dollar_expand = SandboxRunner::new()
+        .run_code(
+            "return 'a'.repeat(100000).replaceAll('a', \"$'\").length;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&dollar_expand),
+        "expected replaceAll($') to fail with memory limit: {dollar_expand:?}"
+    );
+
+    // Single `replace` with repeated `$'` also checks before allocating.
+    let single_dollar = SandboxRunner::new()
+        .run_code(
+            "return 'a'.repeat(100000).replace('a', \"$'\".repeat(1000)).length;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&single_dollar),
+        "expected replace($' * 1000) to fail with memory limit: {single_dollar:?}"
+    );
+
+    // Callback `replaceAll` checks room inside the loop.
+    let cb_replace = SandboxRunner::new()
+        .run_code(
+            "const big = 'x'.repeat(1024 * 1024); return 'a'.repeat(20).replaceAll('a', () => big).length;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&cb_replace),
+        "expected callback replaceAll to fail with memory limit: {cb_replace:?}"
+    );
+
+    // `String.prototype.concat` checks total length before allocating output string.
+    let str_concat = SandboxRunner::new()
+        .run_code(
+            "const big = 'x'.repeat(2 * 1024 * 1024); return big.concat(big, big, big, big).length;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&str_concat),
+        "expected String.concat to fail with memory limit: {str_concat:?}"
+    );
+
+    // `Array.prototype.concat` checks total slots before allocating output array.
+    let arr_concat = SandboxRunner::new()
+        .run_code(
+            "const big = new Array(50000).fill(1); return big.concat(big, big, big, big, big).length;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&arr_concat),
+        "expected Array.concat to fail with memory limit: {arr_concat:?}"
+    );
+
+    // `Array.prototype.flatMap` checks room inside the loop.
+    let flat_map = SandboxRunner::new()
+        .run_code(
+            "const big = new Array(50000).fill(1); return [1,2,3,4,5,6].flatMap(() => big).length;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&flat_map),
+        "expected Array.flatMap to fail with memory limit: {flat_map:?}"
+    );
+
+    // `TextEncoder.encode` (backed by `Buffer.from`) checks room before copying.
+    let encoded = SandboxRunner::new()
+        .run_code(
+            "const big = 'x'.repeat(5 * 1024 * 1024); return new TextEncoder().encode(big).byteLength;",
+            opts(),
+        )
+        .await;
+    assert!(
+        ran_out_of_memory(&encoded),
+        "expected TextEncoder.encode / Buffer.from to fail with memory limit: {encoded:?}"
+    );
+}

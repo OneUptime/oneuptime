@@ -144,6 +144,7 @@ impl Evaluator {
                     } else if prop == "byteOffset" {
                         Ok(JsValue::Number(0.0))
                     } else if prop == "buffer" {
+                        self.host.memory.ensure_room(b.len())?;
                         Ok(JsValue::Native(NativeHandle::ArrayBuffer(Arc::new(
                             Mutex::new(b.to_vec()),
                         ))))
@@ -1233,13 +1234,36 @@ pub(super) fn parse_float(text: &str) -> f64 {
     text[..end].parse::<f64>().unwrap_or(f64::NAN)
 }
 
-pub(super) fn flatten_into(out: &mut Vec<JsValue>, items: &[JsValue], depth: usize) {
+pub(super) fn flatten_into(
+    out: &mut Vec<JsValue>,
+    items: &[JsValue],
+    remaining_depth: usize,
+    call_depth: usize,
+    host: &HostRuntime,
+) -> Result<(), SandboxError> {
+    if call_depth > MAX_RECURSION_DEPTH {
+        return Err(SandboxError::RuntimeError(
+            "RangeError: Maximum call stack size exceeded".to_string(),
+        ));
+    }
     for item in items {
+        host.check_budget(1)?;
         match item {
-            JsValue::Array(inner) if depth > 0 => flatten_into(out, &inner.snapshot(), depth - 1),
-            other => out.push(other.clone()),
+            JsValue::Array(inner) if remaining_depth > 0 => {
+                let snapshot = inner.snapshot();
+                flatten_into(out, &snapshot, remaining_depth - 1, call_depth + 1, host)?;
+            }
+            other => {
+                host.memory.ensure_room(
+                    out.len()
+                        .saturating_add(1)
+                        .saturating_mul(size_of::<JsValue>()),
+                )?;
+                out.push(other.clone());
+            }
         }
     }
+    Ok(())
 }
 
 pub(super) fn callback(arg: Option<&JsValue>) -> Result<&JsValue, SandboxError> {

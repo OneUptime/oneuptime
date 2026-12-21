@@ -15,18 +15,28 @@
 //! terminates cleanly instead of stalling the sandbox thread.
 
 use crate::error::SandboxError;
+use crate::host::HostRuntime;
 use crate::js::regexp_case;
 use std::collections::HashMap;
 
-/// Maximum backtracking matcher steps per `match_at` attempt (prevents ReDoS hangs).
-const MAX_BACKTRACK_STEPS: usize = 2_000_000;
+/// Maximum backtracking matcher steps across an entire regex execution
+/// (cumulative across all start positions and global matches; prevents ReDoS hangs).
+const MAX_BACKTRACK_STEPS: usize = 500_000;
+
+/// Maximum backtracking matcher recursion depth (prevents native stack overflow
+/// on deep quantified groups or alternations).
+const MAX_MATCH_RECURSION_DEPTH: usize = 512;
+
+/// Interval (in matcher steps) at which the host wall-clock deadline, memory,
+/// and fuel budgets are checked during backtracking.
+const HOST_BUDGET_CHECK_MASK: usize = 0x3ff;
 
 /// Maximum parser recursion depth for nested regex groups.
 const MAX_PARSE_DEPTH: usize = 128;
 
 type ParsedPattern = (Node, usize, Vec<(String, usize)>);
 type CaptureSlots = Vec<Option<(usize, usize)>>;
-type MatchOutcome = Option<(usize, CaptureSlots)>;
+type MatchOutcome = Result<Option<(usize, CaptureSlots)>, SandboxError>;
 type MatchCont<'c, 'a> = &'c mut dyn FnMut(&mut Matcher<'a>, usize, CaptureSlots) -> MatchOutcome;
 
 #[derive(Debug, Clone)]
@@ -865,7 +875,9 @@ impl<'a> Parser<'a> {
 struct Matcher<'a> {
     text: &'a str,
     chars: Vec<(usize, char)>,
-    steps: usize,
+    steps: &'a mut usize,
+    depth: usize,
+    host: Option<&'a HostRuntime>,
     /// The flags the node being matched is read with: the expression's own, or those of the
     /// modifier group it is in.
     flags: Flags,
@@ -873,12 +885,23 @@ struct Matcher<'a> {
     unicode: bool,
 }
 
+fn is_single_char_atom(node: &Node) -> bool {
+    matches!(node, Node::Literal(_) | Node::Dot | Node::CharClass { .. })
+}
+
 impl<'a> Matcher<'a> {
-    fn new(re: &BacktrackRegex, text: &'a str) -> Self {
+    fn new(
+        re: &BacktrackRegex,
+        text: &'a str,
+        host: Option<&'a HostRuntime>,
+        steps: &'a mut usize,
+    ) -> Self {
         Self {
             text,
             chars: text.char_indices().collect(),
-            steps: 0,
+            steps,
+            depth: 0,
+            host,
             flags: Flags {
                 ignore_case: re.ignore_case,
                 multiline: re.multiline,
@@ -908,9 +931,46 @@ impl<'a> Matcher<'a> {
             .unwrap_or_else(|idx| idx)
     }
 
-    fn step(&mut self) -> bool {
-        self.steps += 1;
-        self.steps <= MAX_BACKTRACK_STEPS
+    fn step(&mut self) -> Result<(), SandboxError> {
+        *self.steps = self.steps.saturating_add(1);
+        if *self.steps > MAX_BACKTRACK_STEPS {
+            return Err(SandboxError::RuntimeError(
+                "RangeError: Regular expression execution step limit exceeded".to_string(),
+            ));
+        }
+        if (*self.steps & HOST_BUDGET_CHECK_MASK) == 0 {
+            if let Some(host) = self.host {
+                host.check_budget((HOST_BUDGET_CHECK_MASK + 1) as u64)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn enter_recursion(&mut self) -> Result<(), SandboxError> {
+        if self.depth >= MAX_MATCH_RECURSION_DEPTH {
+            return Err(SandboxError::RuntimeError(
+                "RangeError: Regular expression recursion limit exceeded".to_string(),
+            ));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    fn matches_single_char(&self, node: &Node, pos: usize) -> bool {
+        let Some(&(_, ch)) = self.chars.get(pos) else {
+            return false;
+        };
+        match node {
+            Node::Literal(expected) => chars_equal(*expected, ch, self.case_matching()),
+            Node::Dot => self.flags.dot_all || !is_line_terminator(ch),
+            Node::CharClass { negated, items } => {
+                let hit = items
+                    .iter()
+                    .any(|it| class_item_matches(it, ch, self.case_matching()));
+                hit ^ *negated
+            }
+            _ => false,
+        }
     }
 
     /// Evaluates `node` starting at `pos` with current `caps`, invoking `cont` with
@@ -922,48 +982,36 @@ impl<'a> Matcher<'a> {
         caps: CaptureSlots,
         cont: MatchCont<'_, 'a>,
     ) -> MatchOutcome {
-        if !self.step() {
-            return None;
-        }
+        self.step()?;
+        self.enter_recursion()?;
+        let res = self.eval_node_inner(node, pos, caps, cont);
+        self.depth -= 1;
+        res
+    }
+
+    fn eval_node_inner(
+        &mut self,
+        node: &Node,
+        pos: usize,
+        caps: CaptureSlots,
+        cont: MatchCont<'_, 'a>,
+    ) -> MatchOutcome {
         match node {
             Node::Empty => cont(self, pos, caps),
             Node::Seq(nodes) => self.eval_seq(nodes, pos, caps, cont),
             Node::Alt(branches) => {
                 for branch in branches {
-                    if let Some(res) = self.eval_node(branch, pos, caps.clone(), cont) {
-                        return Some(res);
-                    }
-                    if self.steps > MAX_BACKTRACK_STEPS {
-                        return None;
+                    if let Some(res) = self.eval_node(branch, pos, caps.clone(), cont)? {
+                        return Ok(Some(res));
                     }
                 }
-                None
+                Ok(None)
             }
-            Node::Literal(expected) => {
-                let &(_, ch) = self.chars.get(pos)?;
-                if chars_equal(*expected, ch, self.case_matching()) {
+            Node::Literal(_) | Node::Dot | Node::CharClass { .. } => {
+                if self.matches_single_char(node, pos) {
                     cont(self, pos + 1, caps)
                 } else {
-                    None
-                }
-            }
-            Node::Dot => {
-                let &(_, ch) = self.chars.get(pos)?;
-                if self.flags.dot_all || !is_line_terminator(ch) {
-                    cont(self, pos + 1, caps)
-                } else {
-                    None
-                }
-            }
-            Node::CharClass { negated, items } => {
-                let &(_, ch) = self.chars.get(pos)?;
-                let hit = items
-                    .iter()
-                    .any(|it| class_item_matches(it, ch, self.case_matching()));
-                if hit ^ *negated {
-                    cont(self, pos + 1, caps)
-                } else {
-                    None
+                    Ok(None)
                 }
             }
             Node::Anchor(kind) => {
@@ -994,7 +1042,7 @@ impl<'a> Matcher<'a> {
                 if ok {
                     cont(self, pos, caps)
                 } else {
-                    None
+                    Ok(None)
                 }
             }
             Node::Group { index, body } => {
@@ -1016,32 +1064,40 @@ impl<'a> Matcher<'a> {
                 greedy,
                 capture_start,
                 capture_end,
-            } => self.eval_repeat(
-                body,
-                *min,
-                *max,
-                *greedy,
-                *capture_start,
-                *capture_end,
-                0,
-                pos,
-                caps,
-                cont,
-            ),
+            } => {
+                if is_single_char_atom(body) {
+                    self.eval_repeat_single_char(body, *min, *max, *greedy, pos, caps, cont)
+                } else {
+                    self.eval_repeat(
+                        body,
+                        *min,
+                        *max,
+                        *greedy,
+                        *capture_start,
+                        *capture_end,
+                        0,
+                        pos,
+                        caps,
+                        cont,
+                    )
+                }
+            }
             Node::Lookaround {
                 positive,
                 behind,
                 body,
             } => {
                 let found = if !*behind {
-                    self.eval_node(body, pos, caps.clone(), &mut |_, end_p, c| Some((end_p, c)))
+                    self.eval_node(body, pos, caps.clone(), &mut |_, end_p, c| {
+                        Ok(Some((end_p, c)))
+                    })?
                 } else {
-                    self.eval_lookbehind(body, pos, &caps)
+                    self.eval_lookbehind(body, pos, &caps)?
                 };
                 match (positive, found) {
                     (true, Some((_, updated_caps))) => cont(self, pos, updated_caps),
                     (false, None) => cont(self, pos, caps),
-                    _ => None,
+                    _ => Ok(None),
                 }
             }
             Node::Modified { flags, body } => {
@@ -1061,7 +1117,7 @@ impl<'a> Matcher<'a> {
             }
             Node::Backref(group_idx) => {
                 if *group_idx == 0 || *group_idx >= caps.len() {
-                    return None;
+                    return Ok(None);
                 }
                 let Some((cap_start, cap_end)) = caps[*group_idx] else {
                     // Per ECMAScript, an unmatched capture group matches empty string.
@@ -1069,7 +1125,7 @@ impl<'a> Matcher<'a> {
                 };
                 let cap_len = cap_end.saturating_sub(cap_start);
                 if pos + cap_len > self.chars.len() {
-                    return None;
+                    return Ok(None);
                 }
                 for offset in 0..cap_len {
                     if !chars_equal(
@@ -1077,7 +1133,7 @@ impl<'a> Matcher<'a> {
                         self.chars[pos + offset].1,
                         self.case_matching(),
                     ) {
-                        return None;
+                        return Ok(None);
                     }
                 }
                 cont(self, pos + cap_len, caps)
@@ -1092,13 +1148,100 @@ impl<'a> Matcher<'a> {
         caps: CaptureSlots,
         cont: MatchCont<'_, 'a>,
     ) -> MatchOutcome {
-        match nodes {
-            [] => cont(self, pos, caps),
-            [only] => self.eval_node(only, pos, caps, cont),
+        let mut idx = 0usize;
+        let mut cur_pos = pos;
+        while idx < nodes.len() {
+            match &nodes[idx] {
+                Node::Empty => {
+                    idx += 1;
+                }
+                atom if is_single_char_atom(atom) => {
+                    self.step()?;
+                    if self.matches_single_char(atom, cur_pos) {
+                        cur_pos += 1;
+                        idx += 1;
+                    } else {
+                        return Ok(None);
+                    }
+                }
+                _ => break,
+            }
+        }
+        match &nodes[idx..] {
+            [] => cont(self, cur_pos, caps),
+            [only] => self.eval_node(only, cur_pos, caps, cont),
             [first, rest @ ..] => {
-                self.eval_node(first, pos, caps, &mut |m, next_pos, next_caps| {
+                self.eval_node(first, cur_pos, caps, &mut |m, next_pos, next_caps| {
                     m.eval_seq(rest, next_pos, next_caps, cont)
                 })
+            }
+        }
+    }
+
+    /// Iterative O(1)-stack matcher for quantified single-character atoms
+    /// (`Literal`, `Dot`, `CharClass`), which hold no captures and advance by
+    /// exactly one character per repetition.
+    #[allow(clippy::too_many_arguments)]
+    fn eval_repeat_single_char(
+        &mut self,
+        body: &Node,
+        min: usize,
+        max: Option<usize>,
+        greedy: bool,
+        pos: usize,
+        caps: CaptureSlots,
+        cont: MatchCont<'_, 'a>,
+    ) -> MatchOutcome {
+        let available = self.chars.len().saturating_sub(pos);
+        if available < min {
+            return Ok(None);
+        }
+        let upper = max.map_or(available, |mx| mx.min(available));
+        if greedy {
+            let mut matched = 0usize;
+            while matched < upper {
+                self.step()?;
+                if self.matches_single_char(body, pos + matched) {
+                    matched += 1;
+                } else {
+                    break;
+                }
+            }
+            if matched < min {
+                return Ok(None);
+            }
+            let mut final_caps = Some(caps);
+            for count in (min..=matched).rev() {
+                self.step()?;
+                let attempt_caps = if count == min {
+                    final_caps.take().unwrap_or_default()
+                } else {
+                    final_caps.as_ref().cloned().unwrap_or_default()
+                };
+                if let Some(res) = cont(self, pos + count, attempt_caps)? {
+                    return Ok(Some(res));
+                }
+            }
+            Ok(None)
+        } else {
+            let mut count = 0usize;
+            while count < min {
+                self.step()?;
+                if self.matches_single_char(body, pos + count) {
+                    count += 1;
+                } else {
+                    return Ok(None);
+                }
+            }
+            loop {
+                self.step()?;
+                if let Some(res) = cont(self, pos + count, caps.clone())? {
+                    return Ok(Some(res));
+                }
+                if count >= upper || !self.matches_single_char(body, pos + count) {
+                    return Ok(None);
+                }
+                count += 1;
             }
         }
     }
@@ -1117,9 +1260,38 @@ impl<'a> Matcher<'a> {
         caps: CaptureSlots,
         cont: MatchCont<'_, 'a>,
     ) -> MatchOutcome {
-        if !self.step() {
-            return None;
-        }
+        self.step()?;
+        self.enter_recursion()?;
+        let res = self.eval_repeat_inner(
+            body,
+            min,
+            max,
+            greedy,
+            capture_start,
+            capture_end,
+            count,
+            pos,
+            caps,
+            cont,
+        );
+        self.depth -= 1;
+        res
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_repeat_inner(
+        &mut self,
+        body: &Node,
+        min: usize,
+        max: Option<usize>,
+        greedy: bool,
+        capture_start: usize,
+        capture_end: usize,
+        count: usize,
+        pos: usize,
+        caps: CaptureSlots,
+        cont: MatchCont<'_, 'a>,
+    ) -> MatchOutcome {
         if count < min {
             let mut cleared = caps;
             if count > 0 {
@@ -1151,8 +1323,8 @@ impl<'a> Matcher<'a> {
         }
 
         if !greedy {
-            if let Some(res) = cont(self, pos, caps.clone()) {
-                return Some(res);
+            if let Some(res) = cont(self, pos, caps.clone())? {
+                return Ok(Some(res));
             }
             let mut cleared = caps;
             for g in capture_start..=capture_end {
@@ -1164,7 +1336,7 @@ impl<'a> Matcher<'a> {
             return self.eval_node(body, pos, cleared, &mut |m, next_pos, next_caps| {
                 // Zero-width repetition guard (ECMAScript RepeatMatcher): prevent infinite loop.
                 if next_pos == start_pos {
-                    return None;
+                    return Ok(None);
                 }
                 m.eval_repeat(
                     body,
@@ -1191,7 +1363,7 @@ impl<'a> Matcher<'a> {
         let start_pos = pos;
         let tried_more = self.eval_node(body, pos, cleared, &mut |m, next_pos, next_caps| {
             if next_pos == start_pos {
-                return None;
+                return Ok(None);
             }
             m.eval_repeat(
                 body,
@@ -1205,9 +1377,9 @@ impl<'a> Matcher<'a> {
                 next_caps,
                 cont,
             )
-        });
+        })?;
         if tried_more.is_some() {
-            return tried_more;
+            return Ok(tried_more);
         }
         cont(self, pos, caps)
     }
@@ -1222,20 +1394,20 @@ impl<'a> Matcher<'a> {
         caps: &[Option<(usize, usize)>],
     ) -> MatchOutcome {
         for start in (0..=end_pos).rev() {
-            if !self.step() {
-                return None;
-            }
-            if let Some(res) = self.eval_node(body, start, caps.to_vec(), &mut |_, reached, c| {
-                if reached == end_pos {
-                    Some((reached, c))
-                } else {
-                    None
-                }
-            }) {
-                return Some(res);
+            self.step()?;
+            if let Some(res) =
+                self.eval_node(body, start, caps.to_vec(), &mut |_, reached, c| {
+                    if reached == end_pos {
+                        Ok(Some((reached, c)))
+                    } else {
+                        Ok(None)
+                    }
+                })?
+            {
+                return Ok(Some(res));
             }
         }
-        None
+        Ok(None)
     }
 }
 
@@ -1274,10 +1446,24 @@ impl BacktrackRegex {
         byte_offset: usize,
         anchored: bool,
     ) -> Option<BacktrackMatch> {
+        let mut steps = 0usize;
+        self.match_at_budgeted(text, byte_offset, anchored, None, &mut steps)
+            .ok()
+            .flatten()
+    }
+
+    pub fn match_at_budgeted(
+        &self,
+        text: &str,
+        byte_offset: usize,
+        anchored: bool,
+        host: Option<&HostRuntime>,
+        steps: &mut usize,
+    ) -> Result<Option<BacktrackMatch>, SandboxError> {
         if byte_offset > text.len() {
-            return None;
+            return Ok(None);
         }
-        let mut matcher = Matcher::new(self, text);
+        let mut matcher = Matcher::new(self, text, host, steps);
         let start_char = matcher.char_index_for_byte(byte_offset);
         let max_start = if anchored {
             start_char
@@ -1286,11 +1472,16 @@ impl BacktrackRegex {
         };
         let slot_count = self.group_count + 1;
 
+        // `matcher.steps` is strictly cumulative across all start positions (and
+        // shared across global matches) so catastrophic patterns cannot multiply
+        // the step budget by `text.len()`.
         for pos in start_char..=max_start {
-            matcher.steps = 0;
+            matcher.step()?;
             let caps = vec![None; slot_count];
             if let Some((end_char, mut final_caps)) =
-                matcher.eval_node(&self.root, pos, caps, &mut |_, end_p, c| Some((end_p, c)))
+                matcher.eval_node(&self.root, pos, caps, &mut |_, end_p, c| {
+                    Ok(Some((end_p, c)))
+                })?
             {
                 final_caps[0] = Some((pos, end_char));
                 let byte_start = matcher.byte_offset_of(pos);
@@ -1301,13 +1492,13 @@ impl BacktrackRegex {
                         opt.map(|(s, e)| (matcher.byte_offset_of(s), matcher.byte_offset_of(e)))
                     })
                     .collect();
-                return Some(BacktrackMatch {
+                return Ok(Some(BacktrackMatch {
                     byte_start,
                     byte_end,
                     groups,
-                });
+                }));
             }
         }
-        None
+        Ok(None)
     }
 }

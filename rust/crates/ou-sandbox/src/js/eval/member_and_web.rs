@@ -957,35 +957,46 @@ pub(super) fn format_bigint_radix(val: i128, radix: u32) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
-pub(super) fn expand_string_replacement(
+pub(super) fn push_str_bounded(
+    out: &mut String,
+    chunk: &str,
+    memory: &MemoryTracker,
+) -> Result<(), SandboxError> {
+    memory.ensure_room(out.len().saturating_add(chunk.len()))?;
+    out.push_str(chunk);
+    Ok(())
+}
+
+pub(super) fn append_string_replacement(
+    out: &mut String,
     template: &str,
     input: &str,
     start: usize,
     end: usize,
-) -> String {
-    let mut out = String::with_capacity(template.len());
+    memory: &MemoryTracker,
+) -> Result<(), SandboxError> {
     let bytes = template.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'$' && i + 1 < bytes.len() {
             match bytes[i + 1] {
                 b'$' => {
-                    out.push('$');
+                    push_str_bounded(out, "$", memory)?;
                     i += 2;
                     continue;
                 }
                 b'&' => {
-                    out.push_str(&input[start..end]);
+                    push_str_bounded(out, &input[start..end], memory)?;
                     i += 2;
                     continue;
                 }
                 b'`' => {
-                    out.push_str(&input[..start]);
+                    push_str_bounded(out, &input[..start], memory)?;
                     i += 2;
                     continue;
                 }
                 b'\'' => {
-                    out.push_str(&input[end..]);
+                    push_str_bounded(out, &input[end..], memory)?;
                     i += 2;
                     continue;
                 }
@@ -993,10 +1004,11 @@ pub(super) fn expand_string_replacement(
             }
         }
         let ch = template[i..].chars().next().unwrap_or_default();
-        out.push(ch);
-        i += ch.len_utf8();
+        let next = i + ch.len_utf8();
+        push_str_bounded(out, &template[i..next], memory)?;
+        i = next;
     }
-    out
+    Ok(())
 }
 
 pub(super) fn build_intl_date_time_format(locale: String, opts: Option<&JsValue>) -> IntlFormatter {

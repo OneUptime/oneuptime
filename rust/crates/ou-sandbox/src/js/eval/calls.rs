@@ -1625,11 +1625,11 @@ impl Evaluator {
         match method {
             "test" => {
                 let text = args.first().unwrap_or(&JsValue::Undefined).to_js_string();
-                Ok(JsValue::Bool(re.test(&text)))
+                Ok(JsValue::Bool(re.test_with_host(&text, &self.host)?))
             }
             "exec" => {
                 let text = args.first().unwrap_or(&JsValue::Undefined).to_js_string();
-                Ok(match re.exec(&text) {
+                Ok(match re.exec_with_host(&text, &self.host)? {
                     Some(m) => match_to_js_array(m, &text),
                     None => JsValue::Null,
                 })

@@ -22,7 +22,7 @@ use crate::crypto_host::{
     MAX_CRYPTO_INPUT_CHARS, MAX_RANDOM_BYTES,
 };
 use crate::error::SandboxError;
-use crate::host::{HostRuntime, MAX_LOG_MESSAGE_CHARACTERS};
+use crate::host::{HostRuntime, MemoryTracker, MAX_LOG_MESSAGE_CHARACTERS};
 use crate::http_bridge::{
     json_is_truthy, resolve_request_target, validate_and_strip_config, HttpBridgeRequest,
     HttpBridgeResponse, HttpCallSize,
@@ -40,7 +40,7 @@ use crate::js::heap::{
 };
 use crate::js::json;
 use crate::js::parser::{parse_param_list_str, parse_program};
-use crate::js::regexp::{expand_replacement, JsRegExp, RegExpMatch};
+use crate::js::regexp::{expand_replacement_into, JsRegExp, RegExpMatch};
 use crate::js::utf16::{
     char_string_at, code_point_at, code_unit_at, utf16_ends_with, utf16_index_of,
     utf16_last_index_of, utf16_len, utf16_slice, utf16_starts_with, utf16_units_as_strings,

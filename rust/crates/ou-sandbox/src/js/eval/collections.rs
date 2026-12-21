@@ -875,25 +875,46 @@ impl Evaluator {
                     .filter(|v| !matches!(v, JsValue::Undefined))
                     .map(|v| v.to_js_string().to_ascii_lowercase());
                 let bytes: Vec<u8> = match first {
-                    JsValue::String(s) => match enc.as_deref() {
-                        Some("hex") => hex::decode(s.as_str()).unwrap_or_default(),
-                        Some("base64") => STANDARD.decode(s.as_str()).unwrap_or_default(),
-                        Some("base64url") => URL_SAFE_NO_PAD.decode(s.as_str()).unwrap_or_default(),
-                        Some("latin1" | "binary") => s.chars().map(|c| c as u8).collect(),
-                        _ => s.as_bytes().to_vec(),
-                    },
-                    JsValue::Bytes(b) => b.to_vec(),
-                    JsValue::Array(cell) => cell
-                        .snapshot()
-                        .iter()
-                        .map(|v| v.to_number().trunc() as u8)
-                        .collect(),
-                    JsValue::Native(NativeHandle::ArrayBuffer(buf)) => buf.lock().clone(),
+                    JsValue::String(s) => {
+                        let estimated = match enc.as_deref() {
+                            Some("hex") => s.len() / 2,
+                            Some("base64" | "base64url") => (s.len() / 4).saturating_mul(3),
+                            _ => s.len(),
+                        };
+                        self.host.memory.ensure_room(estimated)?;
+                        match enc.as_deref() {
+                            Some("hex") => hex::decode(s.as_str()).unwrap_or_default(),
+                            Some("base64") => STANDARD.decode(s.as_str()).unwrap_or_default(),
+                            Some("base64url") => {
+                                URL_SAFE_NO_PAD.decode(s.as_str()).unwrap_or_default()
+                            }
+                            Some("latin1" | "binary") => s.chars().map(|c| c as u8).collect(),
+                            _ => s.as_bytes().to_vec(),
+                        }
+                    }
+                    JsValue::Bytes(b) => {
+                        self.host.memory.ensure_room(b.len())?;
+                        b.to_vec()
+                    }
+                    JsValue::Array(cell) => {
+                        self.host.memory.ensure_room(cell.len())?;
+                        cell.snapshot()
+                            .iter()
+                            .map(|v| v.to_number().trunc() as u8)
+                            .collect()
+                    }
+                    JsValue::Native(NativeHandle::ArrayBuffer(buf)) => {
+                        let guard = buf.lock();
+                        self.host.memory.ensure_room(guard.len())?;
+                        guard.clone()
+                    }
                     JsValue::Native(NativeHandle::TypedArray(ta)) => {
                         let b = ta.buffer.lock();
                         let end =
                             (ta.byte_offset + ta.length * ta.kind.bytes_per_element()).min(b.len());
-                        b.get(ta.byte_offset..end).unwrap_or_default().to_vec()
+                        let slice = b.get(ta.byte_offset..end).unwrap_or_default();
+                        self.host.memory.ensure_room(slice.len())?;
+                        slice.to_vec()
                     }
                     _ => {
                         return Err(SandboxError::RuntimeError(
@@ -918,25 +939,40 @@ impl Evaluator {
                 Ok(JsValue::bytes(vec![fill; len]))
             }
             "concat" => {
-                let mut out = Vec::new();
-                if let Some(JsValue::Array(list)) = args.first() {
-                    for item in list.snapshot() {
-                        match item {
-                            JsValue::Bytes(b) => out.extend_from_slice(&b),
-                            JsValue::Native(NativeHandle::TypedArray(ta)) => {
-                                let b = ta.buffer.lock();
-                                let end = (ta.byte_offset
-                                    + ta.length * ta.kind.bytes_per_element())
-                                .min(b.len());
-                                out.extend_from_slice(
-                                    b.get(ta.byte_offset..end).unwrap_or_default(),
-                                );
-                            }
-                            _ => {}
+                let Some(JsValue::Array(list)) = args.first() else {
+                    return Ok(JsValue::bytes(Vec::new()));
+                };
+                let items = list.snapshot();
+                let mut total_len = 0usize;
+                for item in &items {
+                    let added = match item {
+                        JsValue::Bytes(b) => b.len(),
+                        JsValue::Native(NativeHandle::TypedArray(ta)) => {
+                            let b = ta.buffer.lock();
+                            let end = (ta.byte_offset
+                                + ta.length.saturating_mul(ta.kind.bytes_per_element()))
+                            .min(b.len());
+                            end.saturating_sub(ta.byte_offset)
                         }
+                        _ => 0,
+                    };
+                    total_len = total_len.saturating_add(added);
+                    self.host.memory.ensure_room(total_len)?;
+                }
+                let mut out = Vec::with_capacity(total_len);
+                for item in items {
+                    match item {
+                        JsValue::Bytes(b) => out.extend_from_slice(&b),
+                        JsValue::Native(NativeHandle::TypedArray(ta)) => {
+                            let b = ta.buffer.lock();
+                            let end = (ta.byte_offset
+                                + ta.length.saturating_mul(ta.kind.bytes_per_element()))
+                            .min(b.len());
+                            out.extend_from_slice(b.get(ta.byte_offset..end).unwrap_or_default());
+                        }
+                        _ => {}
                     }
                 }
-                self.host.memory.ensure_room(out.len())?;
                 Ok(JsValue::bytes(out))
             }
             "isBuffer" => Ok(JsValue::Bool(matches!(
@@ -981,5 +1017,56 @@ impl Evaluator {
             }
             _ => Err(callee.not_a_function()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_http_kit::SsrfPolicy;
+
+    #[test]
+    fn buffer_concat_and_from_check_memory_before_allocating() {
+        let host = Arc::new(HostRuntime::new(
+            5_000,
+            1_000_000,
+            4 * 1024 * 1024,
+            SsrfPolicy::default(),
+            None,
+            None,
+        ));
+        let _scope = crate::js::heap::track_on_this_thread(Arc::clone(&host.memory));
+        let evaluator = Evaluator::new(Arc::clone(&host));
+
+        let buf_expr = Expr::Ident("Buffer".to_string());
+        // 2 MiB buffer fits; concatenating 3 copies (6 MiB) must fail before allocating 6 MiB.
+        let chunk = JsValue::bytes(vec![0xab; 2 * 1024 * 1024]);
+        let list = JsValue::array(vec![chunk.clone(), chunk.clone(), chunk.clone()]);
+        let err = evaluator.call_buffer_ns_method(
+            "concat",
+            vec![list],
+            Callee::Method(&buf_expr, "concat"),
+        );
+        assert!(
+            matches!(err, Err(SandboxError::MemoryLimitExceeded { .. })),
+            "expected MemoryLimitExceeded, got {err:?}"
+        );
+        assert!(
+            host.memory.peak_bytes() < 4 * 1024 * 1024,
+            "peak bytes should stay below limit, got {}",
+            host.memory.peak_bytes()
+        );
+
+        // `Buffer.from` when remaining room is smaller than source must fail before copying.
+        let big_str = JsValue::string("x".repeat(1_500_000));
+        let over_err = evaluator.call_buffer_ns_method(
+            "from",
+            vec![big_str],
+            Callee::Method(&buf_expr, "from"),
+        );
+        assert!(
+            matches!(over_err, Err(SandboxError::MemoryLimitExceeded { .. })),
+            "expected MemoryLimitExceeded, got {over_err:?}"
+        );
     }
 }
