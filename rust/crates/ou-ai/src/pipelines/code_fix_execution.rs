@@ -816,32 +816,23 @@ pub(super) async fn code_fix_llm_answer(
     body: Map<String, Value>,
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
-    let run = if let Some(tid) = opt_str(&body, "taskId") {
-        Some(load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?)
-    } else {
-        None
-    };
-    let project_id = run
-        .as_ref()
-        .map(|r| r.project_id.clone())
-        .or_else(|| opt_str(&body, "projectId").map(ToString::to_string))
-        .ok_or_else(|| AiError::BadData("projectId or taskId is required".to_string()))?;
-    authorize_agent_project(agent.as_ref(), Some(&project_id))?;
+    // Node's `AIAgentDataAPI` `/ai-agent-data/llm-completion`: `taskId` is unconditionally
+    // required so every model call is held to a claimed `Running` `CodeFix` run and its
+    // `CodeRunHold` caps (never falling back to an arbitrary caller-supplied `projectId`).
+    let task_id = opt_str(&body, "taskId")
+        .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
+    let run =
+        load_code_fix_run_opaque(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
+    let project_id = run.project_id.clone();
 
     // The run's limits and what it has used (`CodeFixAgentCompletion.execute`): a call past a
     // cap, or long past the run's time, is refused; one past its time is served as its answer,
     // without tools.
-    let hold = match &run {
-        Some(run) => Some(CodeRunHold::read(&state, run).await?),
-        None => None,
-    };
-    let answer_only = match hold
-        .as_ref()
-        .map(|hold| hold.decision(Utc::now().timestamp_millis()))
-    {
-        Some(CodeAgentLimitDecision::Refused(reason)) => return Err(AiError::BadData(reason)),
-        Some(CodeAgentLimitDecision::AnswerWithoutTools) => true,
-        Some(CodeAgentLimitDecision::Allowed) | None => false,
+    let hold = CodeRunHold::read(&state, &run).await?;
+    let answer_only = match hold.decision(Utc::now().timestamp_millis()) {
+        CodeAgentLimitDecision::Refused(reason) => return Err(AiError::BadData(reason)),
+        CodeAgentLimitDecision::AnswerWithoutTools => true,
+        CodeAgentLimitDecision::Allowed => false,
     };
 
     state
@@ -875,34 +866,30 @@ pub(super) async fn code_fix_llm_answer(
         );
         request.store_content_previews = false;
         request.keep_embedded_data = true;
-        if let Some(run) = &run {
-            request.ai_run_id = Uuid::parse_str(run.id.trim()).ok();
-            request.llm_provider_id = code_fix_run_provider(
-                &state,
-                project_llm.as_ref(),
-                project_uuid,
-                run,
-                hold.as_ref(),
-            )
-            .await?;
-            request.incident_id = run
-                .triggered_by_incident_id
+        request.ai_run_id = Uuid::parse_str(run.id.trim()).ok();
+        request.llm_provider_id = code_fix_run_provider(
+            &state,
+            project_llm.as_ref(),
+            project_uuid,
+            &run,
+            Some(&hold),
+        )
+        .await?;
+        request.incident_id = run
+            .triggered_by_incident_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id.trim()).ok());
+        if request.incident_id.is_none() {
+            request.alert_id = run
+                .triggered_by_alert_id
                 .as_deref()
                 .and_then(|id| Uuid::parse_str(id.trim()).ok());
-            if request.incident_id.is_none() {
-                request.alert_id = run
-                    .triggered_by_alert_id
-                    .as_deref()
-                    .and_then(|id| Uuid::parse_str(id.trim()).ok());
-            }
         }
         let answer = project_llm.execute_with_logging(request).await?;
-        if let Some(ref run) = run {
-            let _ = state
-                .pipeline_store
-                .touch_run_heartbeat(&run.id, Utc::now())
-                .await;
-        }
+        let _ = state
+            .pipeline_store
+            .touch_run_heartbeat(&run.id, Utc::now())
+            .await;
         let log = &answer.llm_log;
         let call_tokens = count_ai_tokens(&AiTokenUsageSum {
             model_name: log.model_name.clone(),
@@ -919,9 +906,7 @@ pub(super) async fn code_fix_llm_answer(
         let context_window_tokens = code_fix_context_window(&state, &answer.llm_log).await;
         let mut reply =
             code_fix_completion_answer(answer.content, tool_calls, context_window_tokens);
-        if let Some(hold) = &hold {
-            hold.tell(&mut reply, call_tokens, output_tokens);
-        }
+        hold.tell(&mut reply, call_tokens, output_tokens);
         return Ok(Json(reply));
     }
     let req = LLMCompletionRequest {
@@ -960,12 +945,10 @@ pub(super) async fn code_fix_llm_answer(
             started_at,
         )
         .await;
-    if let Some(ref run) = run {
-        let _ = state
-            .pipeline_store
-            .touch_run_heartbeat(&run.id, Utc::now())
-            .await;
-    }
+    let _ = state
+        .pipeline_store
+        .touch_run_heartbeat(&run.id, Utc::now())
+        .await;
     let call_tokens = count_ai_tokens(&AiTokenUsageSum {
         model_name: resp.model_name.clone(),
         total_tokens: usage.total_tokens,
@@ -987,9 +970,7 @@ pub(super) async fn code_fix_llm_answer(
         None,
     );
     let mut reply = code_fix_completion_answer(resp.content, tool_calls, context_window_tokens);
-    if let Some(hold) = &hold {
-        hold.tell(&mut reply, call_tokens, usage.completion_tokens);
-    }
+    hold.tell(&mut reply, call_tokens, usage.completion_tokens);
     Ok(Json(reply))
 }
 

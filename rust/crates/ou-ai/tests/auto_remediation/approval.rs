@@ -566,13 +566,40 @@ async fn the_ai_routes_read_their_records_with_the_persons_own_permissions() -> 
         .await?;
     assert_eq!(runbooks, 0);
 
-    // Trying a fix's round again (after the dry run, which needs the fix as it was suggested):
-    // who reads the fix and may change its incident.
+    // Trying a fix's round again: needs a failed round (with an Error AIRun and status
+    // NoneApplicable/Planning), and checks who reads the fix and may change its incident.
+    let failed_run_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" (
+               "_id", version, "projectId", "runType", status,
+               "attemptCount", "handedBackCount", "codeFixRecommendation", "triggeredByIncidentId"
+           )
+           VALUES ($1, 1, $2, 'RemediationExecution', 'Error', 1, 0, 'NotRecommended', $3)"#,
+    )
+    .bind(failed_run_id)
+    .bind(world.project_id)
+    .bind(world.incident_id)
+    .execute(&world.pool)
+    .await?;
+    let failed_fix: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AutoRemediationSuggestion" (
+               version, "projectId", "incidentId", "suggestionType", status, "executionMode", "aiRunId"
+           )
+           VALUES (1, $1, $2, 'CommandPlan', 'NoneApplicable', 'Suggest', $3)
+           RETURNING "_id""#,
+    )
+    .bind(world.project_id)
+    .bind(world.incident_id)
+    .bind(failed_run_id)
+    .fetch_one(&world.pool)
+    .await?;
+    let on_failed_fix = json!({ "suggestionId": failed_fix });
+
     let before = runs(&world).await?;
     let (status, _, answer) = server
         .post(
             "/api/auto-remediation/round-try-again",
-            on_fix.clone(),
+            on_failed_fix.clone(),
             &edits_incidents,
         )
         .await?;
@@ -584,7 +611,7 @@ async fn the_ai_routes_read_their_records_with_the_persons_own_permissions() -> 
     let (status, _, answer) = server
         .post(
             "/api/auto-remediation/round-try-again",
-            on_fix.clone(),
+            on_failed_fix,
             &member,
         )
         .await?;
@@ -823,5 +850,477 @@ async fn approving_a_fix_through_mcp_servers_queues_its_changes_while_its_server
     assert_eq!(queued, 1);
     assert!(world.incident_feed().await?.iter().any(|entry| entry.markdown
         == "⚡ Approved the **fix through MCP servers** (1 change). The changes are being made; verification will watch the monitors for recovery."));
+    Ok(())
+}
+
+/// Regression test for #16083 (`AI-P0-4`):
+/// - `/api/auto-remediation/round-try-again` refuses rounds with applied commands (nested
+///   `execution.runnerJobId`), sent MCP changes (`Running`/`Succeeded`/`Failed`), started
+///   runbooks (`runbookExecutionId`), finished/working/no-round suggestions, or resolved subjects,
+///   preserving stored plans untouched.
+/// - `/api/auto-remediation/round` populates real `checks`, `otherCheckCount`, structured
+///   `explanation` from `explain_no_fix`, `appliedSteps`, and sanitized lifecycle `events`
+///   without leaking raw tool arguments.
+#[tokio::test]
+async fn pg_round_try_again_blocks_applied_steps_and_round_reads_checks_and_explanation(
+) -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let server = Server::new(&world);
+    let cluster_id = cluster(&world).await?;
+    let agent_id: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "KubernetesAiAgent" WHERE "kubernetesClusterId" = $1"#,
+    )
+    .bind(cluster_id)
+    .fetch_one(&world.pool)
+    .await?;
+    let member = server
+        .member(vec![UserPermission::allow("ProjectMember")])
+        .await?;
+
+    let insert_run = |status: &'static str| {
+        let pool = world.pool.clone();
+        let pid = world.project_id;
+        let inc = world.incident_id;
+        async move {
+            let rid = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "AIRun" (
+                       "_id", version, "projectId", "runType", status,
+                       "attemptCount", "handedBackCount", "codeFixRecommendation",
+                       "triggeredByIncidentId", "errorMessage"
+                   )
+                   VALUES ($1, 1, $2, 'RemediationExecution', $3, 1, 0, 'NotRecommended', $4, 'timed out')"#,
+            )
+            .bind(rid)
+            .bind(pid)
+            .bind(status)
+            .bind(inc)
+            .execute(&pool)
+            .await?;
+            Ok::<Uuid, Box<dyn std::error::Error>>(rid)
+        }
+    };
+
+    let partly_applied_msg = json!(
+        "OneUptime AI made a change for this fix before it stopped, so it does not start the fix again: that could make the same change twice. Check what it changed, then finish the fix yourself."
+    );
+
+    // 1. CommandPlan with nested `execution: { status: "Succeeded", runnerJobId: "..." }`
+    let run_cmd = insert_run("Error").await?;
+    let cmd_plan = json!({
+        "commands": [{
+            "sequence": 1,
+            "stepType": "Kubectl",
+            "runnerId": agent_id,
+            "runnerNameSnapshot": "Kubernetes AI agent",
+            "kubernetesClusterId": cluster_id,
+            "kubernetesClusterNameSnapshot": "production",
+            "command": "kubectl rollout restart deployment/checkout -n shop",
+            "policyVerdict": "AutoApproved",
+            "execution": {
+                "status": "Succeeded",
+                "runnerJobId": Uuid::new_v4().to_string()
+            }
+        }]
+    });
+    let cmd_fix: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AutoRemediationSuggestion" (
+               version, "projectId", "incidentId", "suggestionType", status,
+               "executionMode", "aiRunId", "commandPlan"
+           )
+           VALUES (1, $1, $2, 'CommandPlan', 'Planning', 'FullAuto', $3, $4)
+           RETURNING "_id""#,
+    )
+    .bind(world.project_id)
+    .bind(world.incident_id)
+    .bind(run_cmd)
+    .bind(&cmd_plan)
+    .fetch_one(&world.pool)
+    .await?;
+
+    let (st, _, round_body) = server
+        .post(
+            "/api/auto-remediation/round",
+            json!({ "suggestionId": cmd_fix }),
+            &member,
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK, "{round_body}");
+    assert_eq!(
+        round_body["appliedSteps"],
+        json!({ "commandCount": 1, "changeCount": 0, "isRunbookStarted": false }),
+        "{round_body}"
+    );
+    assert_eq!(round_body["mayTryAgain"], json!(false), "{round_body}");
+
+    let before_runs = runs(&world).await?;
+    let (st, _, retry_body) = server
+        .post(
+            "/api/auto-remediation/round-try-again",
+            json!({ "suggestionId": cmd_fix }),
+            &member,
+        )
+        .await?;
+    assert_eq!(
+        (st, retry_body["message"].clone()),
+        (StatusCode::BAD_REQUEST, partly_applied_msg.clone()),
+        "{retry_body}"
+    );
+    assert_eq!(runs(&world).await?, before_runs);
+    let preserved_plan: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "commandPlan" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
+    )
+    .bind(cmd_fix)
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(preserved_plan, Some(cmd_plan));
+
+    // 2. McpToolCalls plan with a sent call (`Running`) -> changeCount == 1, retry refused.
+    let run_mcp = insert_run("Error").await?;
+    let mcp_plan = json!({
+        "calls": [
+            {
+                "sequence": 1,
+                "serverId": Uuid::new_v4().to_string(),
+                "serverNameSnapshot": "AWS",
+                "toolName": "reboot_instance",
+                "arguments": { "instanceId": "i-123" },
+                "status": "Running"
+            },
+            {
+                "sequence": 2,
+                "serverId": Uuid::new_v4().to_string(),
+                "serverNameSnapshot": "AWS",
+                "toolName": "scale_asg",
+                "arguments": { "min": 3 },
+                "status": "Proposed"
+            }
+        ]
+    });
+    let mcp_fix: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AutoRemediationSuggestion" (
+               version, "projectId", "incidentId", "suggestionType", status,
+               "executionMode", "aiRunId", "mcpToolCallPlan"
+           )
+           VALUES (1, $1, $2, 'McpToolCalls', 'NoneApplicable', 'FullAuto', $3, $4)
+           RETURNING "_id""#,
+    )
+    .bind(world.project_id)
+    .bind(world.incident_id)
+    .bind(run_mcp)
+    .bind(&mcp_plan)
+    .fetch_one(&world.pool)
+    .await?;
+
+    let (st, _, round_body) = server
+        .post(
+            "/api/auto-remediation/round",
+            json!({ "suggestionId": mcp_fix }),
+            &member,
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK, "{round_body}");
+    assert_eq!(
+        round_body["appliedSteps"],
+        json!({ "commandCount": 0, "changeCount": 1, "isRunbookStarted": false }),
+        "{round_body}"
+    );
+    assert_eq!(round_body["mayTryAgain"], json!(false));
+
+    let (st, _, retry_body) = server
+        .post(
+            "/api/auto-remediation/round-try-again",
+            json!({ "suggestionId": mcp_fix }),
+            &member,
+        )
+        .await?;
+    assert_eq!(
+        (st, retry_body["message"].clone()),
+        (StatusCode::BAD_REQUEST, partly_applied_msg.clone()),
+        "{retry_body}"
+    );
+    let preserved_mcp: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "mcpToolCallPlan" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
+    )
+    .bind(mcp_fix)
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(preserved_mcp, Some(mcp_plan));
+
+    // 3. Suggestion with `runbookExecutionId` set -> isRunbookStarted == true, retry refused.
+    let run_rb = insert_run("Stale").await?;
+    let runbook_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Runbook" (version, "projectId", name, slug, "isEnabled")
+           VALUES (1, $1, 'Restart API', $2, TRUE) RETURNING "_id""#,
+    )
+    .bind(world.project_id)
+    .bind(format!("rb-{}", Uuid::new_v4().simple()))
+    .fetch_one(&world.pool)
+    .await?;
+    let runbook_exec_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "RunbookExecution" (
+               version, "projectId", "runbookId", "runbookNameSnapshot",
+               status, "triggerType", "requeueCount"
+           )
+           VALUES (1, $1, $2, 'Restart API', 'Running', 'AutoRemediation', 0)
+           RETURNING "_id""#,
+    )
+    .bind(world.project_id)
+    .bind(runbook_id)
+    .fetch_one(&world.pool)
+    .await?;
+    let rb_fix: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AutoRemediationSuggestion" (
+               version, "projectId", "incidentId", "suggestionType", status,
+               "executionMode", "aiRunId", "runbookId", "runbookExecutionId"
+           )
+           VALUES (1, $1, $2, 'Runbook', 'Planning', 'FullAuto', $3, $4, $5)
+           RETURNING "_id""#,
+    )
+    .bind(world.project_id)
+    .bind(world.incident_id)
+    .bind(run_rb)
+    .bind(runbook_id)
+    .bind(runbook_exec_id)
+    .fetch_one(&world.pool)
+    .await?;
+
+    let (st, _, round_body) = server
+        .post(
+            "/api/auto-remediation/round",
+            json!({ "suggestionId": rb_fix }),
+            &member,
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK, "{round_body}");
+    assert_eq!(
+        round_body["appliedSteps"],
+        json!({ "commandCount": 0, "changeCount": 0, "isRunbookStarted": true }),
+        "{round_body}"
+    );
+    assert_eq!(round_body["mayTryAgain"], json!(false));
+
+    let (st, _, retry_body) = server
+        .post(
+            "/api/auto-remediation/round-try-again",
+            json!({ "suggestionId": rb_fix }),
+            &member,
+        )
+        .await?;
+    assert_eq!(
+        (st, retry_body["message"].clone()),
+        (StatusCode::BAD_REQUEST, partly_applied_msg),
+        "{retry_body}"
+    );
+
+    // 4. Clean failed round with 0 applied steps and real AIRunEvents:
+    //    /round populates checks, otherCheckCount, structured explanation, sanitized events;
+    //    /round-try-again succeeds atomically and creates a new Queued AIRun.
+    let run_clean = insert_run("Error").await?;
+    let clean_fix: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AutoRemediationSuggestion" (
+               version, "projectId", "incidentId", "suggestionType", status,
+               "executionMode", "aiRunId", "rationaleMarkdown"
+           )
+           VALUES (1, $1, $2, 'CommandPlan', 'NoneApplicable', 'Suggest', $3, 'raw fallback markdown')
+           RETURNING "_id""#,
+    )
+    .bind(world.project_id)
+    .bind(world.incident_id)
+    .bind(run_clean)
+    .fetch_one(&world.pool)
+    .await?;
+
+    type TestRunEvent<'a> = (i32, &'a str, Option<&'a str>, Option<Value>, Option<Value>);
+    let events_to_insert: Vec<TestRunEvent<'_>> = vec![
+        (
+            1,
+            "RunStarted",
+            None,
+            Some(json!({"secretPrompt": "must-not-leak"})),
+            None,
+        ),
+        (
+            2,
+            "ToolCallStarted",
+            Some("run_kubectl"),
+            Some(
+                json!({"command": "kubectl get pods -n shop", "rationale": "Check crashing pods"}),
+            ),
+            None,
+        ),
+        (
+            3,
+            "ToolCallCompleted",
+            Some("run_kubectl"),
+            None,
+            Some(json!({"rowCount": 1})),
+        ),
+        (
+            4,
+            "ToolCallStarted",
+            Some("call_mcp_tool"),
+            Some(
+                json!({"server": "Datadog", "tool": "get_monitors", "rationale": "Check monitors", "arguments": {"apiKey": "leaked-arg"}}),
+            ),
+            None,
+        ),
+        (
+            5,
+            "ToolCallCompleted",
+            Some("call_mcp_tool"),
+            None,
+            Some(json!({"rowCount": 1, "citationLabel": "Datadog · get_monitors"})),
+        ),
+        (
+            6,
+            "ToolCallCompleted",
+            Some("search_logs"),
+            Some(json!({"query": "OOMKilled"})),
+            Some(json!({"rowCount": 12})),
+        ),
+        (
+            7,
+            "ToolCallCompleted",
+            Some("explain_no_fix"),
+            Some(json!({
+                "reason": "Memory limit is pinned by Helm values; pod restart alone loops.",
+                "ruledOutFixes": [{
+                    "fix": "Restart checkout deployment",
+                    "commands": ["kubectl rollout restart deployment/checkout -n shop"],
+                    "whyNot": "Pods immediately OOMKill again under current traffic."
+                }]
+            })),
+            Some(json!({"rowCount": 1})),
+        ),
+        (
+            8,
+            "RunFailed",
+            Some("internal_tool"),
+            Some(json!({"secret": "do-not-expose"})),
+            Some(json!({
+                "attemptEnd": {"outcome": "TimedOut"},
+                "errorMessage": "Model timed out",
+                "debugTrace": "strip-this"
+            })),
+        ),
+    ];
+    for (seq, event_type, tool_name, tool_args, result_summary) in events_to_insert {
+        sqlx::query(
+            r#"INSERT INTO "AIRunEvent" (
+                   version, "projectId", "aiRunId", sequence, "eventType",
+                   "toolName", "toolArguments", "resultSummary"
+               )
+               VALUES (1, $1, $2, $3, $4, $5, $6, $7)"#,
+        )
+        .bind(world.project_id)
+        .bind(run_clean)
+        .bind(seq)
+        .bind(event_type)
+        .bind(tool_name)
+        .bind(tool_args)
+        .bind(result_summary)
+        .execute(&world.pool)
+        .await?;
+    }
+
+    let (st, _, round_body) = server
+        .post(
+            "/api/auto-remediation/round",
+            json!({ "suggestionId": clean_fix }),
+            &member,
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK, "{round_body}");
+    assert_eq!(
+        round_body["appliedSteps"],
+        json!({ "commandCount": 0, "changeCount": 0, "isRunbookStarted": false })
+    );
+    assert_eq!(round_body["mayTryAgain"], json!(true), "{round_body}");
+    assert_eq!(round_body["otherCheckCount"], json!(1), "{round_body}");
+    assert_eq!(
+        round_body["checks"].as_array().map(Vec::len),
+        Some(2),
+        "{round_body}"
+    );
+    assert_eq!(
+        round_body["checks"][0]["command"],
+        json!("kubectl get pods -n shop")
+    );
+    assert_eq!(round_body["checks"][0]["status"], json!("ran"));
+    assert_eq!(
+        round_body["checks"][1]["mcpTool"],
+        json!({ "server": "Datadog", "tool": "get_monitors" })
+    );
+    assert_eq!(round_body["checks"][1]["status"], json!("ran"));
+    assert_eq!(
+        round_body["explanation"],
+        json!({
+            "reason": "Memory limit is pinned by Helm values; pod restart alone loops.",
+            "ruledOutFixes": [{
+                "fix": "Restart checkout deployment",
+                "commands": ["kubectl rollout restart deployment/checkout -n shop"],
+                "whyNot": "Pods immediately OOMKill again under current traffic."
+            }]
+        })
+    );
+    // Lifecycle events only, with zero raw toolArguments or non-allowlisted fields leaked.
+    let serialized_round = serde_json::to_string(&round_body)?;
+    for secret in [
+        "must-not-leak",
+        "leaked-arg",
+        "do-not-expose",
+        "strip-this",
+        "llmProviderId",
+    ] {
+        assert!(
+            !serialized_round.contains(secret),
+            "round payload leaked '{secret}': {serialized_round}"
+        );
+    }
+    assert_eq!(round_body["events"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        round_body["events"][1]["resultSummary"],
+        json!({
+            "attemptEnd": { "outcome": "TimedOut" },
+            "errorMessage": "Model timed out"
+        })
+    );
+
+    // Clean failed round retries cleanly and atomically updates status -> Planning + new aiRunId.
+    let before_clean_retry = runs(&world).await?;
+    let (st, _, retry_body) = server
+        .post(
+            "/api/auto-remediation/round-try-again",
+            json!({ "suggestionId": clean_fix }),
+            &member,
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK, "{retry_body}");
+    let new_run_id = retry_body["runId"]
+        .as_str()
+        .ok_or("missing runId in round-try-again response")?;
+    assert_ne!(new_run_id, run_clean.to_string());
+    assert_eq!(runs(&world).await?, before_clean_retry + 1);
+    let updated_fix = world.fix(clean_fix).await?;
+    assert_eq!(updated_fix["status"], json!("Planning"));
+    assert_eq!(updated_fix["aiRunId"], json!(new_run_id));
+
+    // Pressing Try again immediately while the new run is Queued MUST be refused (`StillWorking`).
+    let (st, _, second_retry) = server
+        .post(
+            "/api/auto-remediation/round-try-again",
+            json!({ "suggestionId": clean_fix }),
+            &member,
+        )
+        .await?;
+    assert_eq!(
+        (st, second_retry["message"].clone()),
+        (
+            StatusCode::BAD_REQUEST,
+            json!("OneUptime AI is still working on this fix.")
+        )
+    );
+
     Ok(())
 }

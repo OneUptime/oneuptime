@@ -480,6 +480,15 @@ impl AiPipelineStore for PgAiPipelinesStore {
     ) -> Result<Option<CodeFixExceptionDetails>, DbError> {
         self.pg_get_telemetry_exception_details(exception_id).await
     }
+    async fn agent_holds_active_code_fix_run(
+        &self,
+        agent_id: &str,
+        project_id: &str,
+        exception_id: Option<&str>,
+    ) -> Result<bool, DbError> {
+        self.pg_agent_holds_active_code_fix_run(agent_id, project_id, exception_id)
+            .await
+    }
     async fn list_project_code_repositories(
         &self,
         project_id: &str,

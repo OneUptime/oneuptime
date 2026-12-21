@@ -945,7 +945,188 @@ pub fn matches_webhook_subscription(
     )
 }
 
-/// Replaces PEM private key blocks (`-----BEGIN ... PRIVATE KEY-----...-----END ... PRIVATE KEY-----`).
+/// Returns true when `b` is a standard PEM base64 character (`A-Z`, `a-z`, `0-9`, `+`, `/`, `=`).
+fn is_pem_base64_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')
+}
+
+/// Returns true when `trimmed` is an RFC 1421 PEM encapsulation header line that can precede the
+/// base64 body of an encrypted private key (e.g. `Proc-Type: 4,ENCRYPTED`, `DEK-Info: ...`).
+fn is_pem_encapsulation_header_line(trimmed: &str) -> bool {
+    let Some((name, value)) = trimmed.split_once(':') else {
+        return false;
+    };
+    let name = name.trim();
+    !name.is_empty()
+        && !value.trim().is_empty()
+        && (name.eq_ignore_ascii_case("Proc-Type")
+            || name.eq_ignore_ascii_case("DEK-Info")
+            || name.eq_ignore_ascii_case("Content-Domain")
+            || name.eq_ignore_ascii_case("Originator-Certificate")
+            || name.eq_ignore_ascii_case("Issuer-Certificate")
+            || name.eq_ignore_ascii_case("MIC-Info")
+            || name.eq_ignore_ascii_case("Key-Info"))
+}
+
+/// Returns true when `trimmed` is a single multi-line PEM base64 payload line (optionally cut
+/// off with `...` or `…`) or a partial/truncated `-----END...` footer marker.
+fn is_pem_body_or_partial_end_line(trimmed: &str) -> bool {
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with("-----END") || trimmed.starts_with("----") {
+        return trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | ' '));
+    }
+    let body = trimmed
+        .strip_suffix("...")
+        .or_else(|| trimmed.strip_suffix('…'))
+        .unwrap_or(trimmed);
+    !body.is_empty() && body.bytes().all(is_pem_base64_char)
+}
+
+/// Scans forward from `header_end` (immediately after `-----BEGIN ... PRIVATE KEY-----`) when no
+/// matching `-----END ...-----` marker is present, returning the byte index where the truncated
+/// private key payload ends.
+fn find_truncated_private_key_end(text: &str, header_end: usize) -> usize {
+    let rest = &text[header_end..];
+    let first_nl = rest.find('\n');
+    let first_line_raw = match first_nl {
+        Some(idx) => &rest[..idx],
+        None => rest,
+    };
+    let first_line_trimmed = first_line_raw.trim_end_matches('\r').trim();
+    if !first_line_trimmed.is_empty() {
+        // Inline single-line or JSON-escaped (`\n`) payload immediately after the header.
+        let bytes = rest.as_bytes();
+        let mut end = 0usize;
+        let mut cursor = 0usize;
+        while cursor < bytes.len() {
+            if bytes[cursor] == b'\n' || bytes[cursor] == b'\r' {
+                break;
+            }
+            if bytes[cursor] == b' ' || bytes[cursor] == b'\t' {
+                cursor += 1;
+                continue;
+            }
+            if bytes[cursor] == b'\\'
+                && bytes
+                    .get(cursor + 1)
+                    .is_some_and(|n| matches!(*n, b'n' | b'r'))
+            {
+                cursor += 2;
+                end = cursor;
+                continue;
+            }
+            if rest[cursor..].starts_with("-----END") {
+                cursor += "-----END".len();
+                while cursor < bytes.len()
+                    && (bytes[cursor].is_ascii_alphanumeric()
+                        || matches!(bytes[cursor], b'-' | b' '))
+                {
+                    cursor += 1;
+                }
+                end = cursor;
+                continue;
+            }
+            if rest[cursor..].starts_with("...") && end > 0 {
+                cursor += 3;
+                end = cursor;
+                break;
+            }
+            if rest[cursor..].starts_with('…') && end > 0 {
+                cursor += '…'.len_utf8();
+                end = cursor;
+                break;
+            }
+            if is_pem_base64_char(bytes[cursor]) {
+                let tok_start = cursor;
+                while cursor < bytes.len() && is_pem_base64_char(bytes[cursor]) {
+                    cursor += 1;
+                }
+                let token = &rest[tok_start..cursor];
+                let looks_like_b64 = end == 0
+                    || token.len() >= 16
+                    || token
+                        .bytes()
+                        .any(|b| matches!(b, b'+' | b'/' | b'=' | b'0'..=b'9'));
+                if looks_like_b64 {
+                    end = cursor;
+                    continue;
+                }
+                break;
+            }
+            break;
+        }
+        if first_nl.is_none() || end < first_line_raw.len() {
+            return header_end + end;
+        }
+    }
+
+    let mut consumed_end = header_end;
+    let mut pos = match first_nl {
+        Some(idx) => header_end + idx + 1,
+        None => return consumed_end,
+    };
+
+    while pos < text.len() {
+        let line_start = pos;
+        let line_end = match text[pos..].find('\n') {
+            Some(rel) => pos + rel,
+            None => text.len(),
+        };
+        let next_pos = if line_end < text.len() {
+            line_end + 1
+        } else {
+            line_end
+        };
+        let trimmed = text[line_start..line_end].trim_end_matches('\r').trim();
+
+        if trimmed.is_empty() {
+            // Encrypted PEM (RFC 1421) places a blank line between headers (`DEK-Info:`) and
+            // the base64 body. Only continue across a blank line if the next non-empty line is
+            // unmistakably PEM base64 material or a partial `-----END` footer.
+            let mut peek = next_pos;
+            let mut next_is_pem_body = false;
+            while peek < text.len() {
+                let p_end = match text[peek..].find('\n') {
+                    Some(rel) => peek + rel,
+                    None => text.len(),
+                };
+                let p_trimmed = text[peek..p_end].trim_end_matches('\r').trim();
+                if !p_trimmed.is_empty() {
+                    next_is_pem_body = is_pem_body_or_partial_end_line(p_trimmed)
+                        && (p_trimmed.starts_with("-----END")
+                            || p_trimmed.len() >= 16
+                            || p_trimmed
+                                .bytes()
+                                .any(|b| matches!(b, b'+' | b'/' | b'=' | b'0'..=b'9')));
+                    break;
+                }
+                peek = if p_end < text.len() { p_end + 1 } else { p_end };
+            }
+            if next_is_pem_body {
+                pos = next_pos;
+                continue;
+            }
+            break;
+        }
+
+        if is_pem_encapsulation_header_line(trimmed) || is_pem_body_or_partial_end_line(trimmed) {
+            consumed_end = line_end;
+            pos = next_pos;
+            continue;
+        }
+
+        break;
+    }
+
+    consumed_end
+}
+
+/// Replaces PEM private key blocks (`-----BEGIN ... PRIVATE KEY-----...-----END ... PRIVATE KEY-----`),
+/// including truncated blocks whose closing `-----END ...-----` marker was cut off.
 fn replace_private_key_blocks(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;
@@ -962,7 +1143,11 @@ fn replace_private_key_blocks(text: &str) -> String {
         };
         let label = &text[after_begin..after_begin + header_end_rel];
         let header_end = after_begin + header_end_rel + "-----".len();
-        if label.to_ascii_uppercase().contains("PRIVATE KEY") {
+        if !label.contains('\n')
+            && !label.contains('\r')
+            && label.len() <= 64
+            && label.to_ascii_uppercase().contains("PRIVATE KEY")
+        {
             let end_marker = format!("-----END {label}-----");
             if let Some(end_rel) = text[header_end..].find(&end_marker) {
                 out.push_str(&text[cursor..begin_idx]);
@@ -970,6 +1155,11 @@ fn replace_private_key_blocks(text: &str) -> String {
                 cursor = header_end + end_rel + end_marker.len();
                 continue;
             }
+            let truncated_end = find_truncated_private_key_end(text, header_end);
+            out.push_str(&text[cursor..begin_idx]);
+            out.push_str(MCP_EVENT_REDACTED_PLACEHOLDER);
+            cursor = truncated_end;
+            continue;
         }
         out.push_str(&text[cursor..header_end]);
         cursor = header_end;
@@ -1642,4 +1832,134 @@ pub fn format_sse_comment(comment: &str) -> String {
 pub fn format_sse_retry(retry_ms: u64) -> String {
     let clamped = retry_ms.clamp(1_000, 300_000);
     format!("retry: {clamped}\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample_event(summary: &str, detail_error: &str) -> McpClosedLoopEvent {
+        let mut details = Map::new();
+        details.insert("error".to_string(), json!(detail_error));
+        McpClosedLoopEvent {
+            event_id: "evt-pem-1".to_string(),
+            event_type: McpClosedLoopEventType::FixRegressed,
+            timestamp: "2026-12-21T00:00:00.000Z".to_string(),
+            project_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            service_id: None,
+            service_name: Some("auth-service".to_string()),
+            code_repository_id: None,
+            repository_full_name: None,
+            pull_request_number: None,
+            pull_request_url: None,
+            severity: Some(McpClosedLoopEventSeverity::Critical),
+            summary: summary.to_string(),
+            details,
+            deep_link_url: "https://oneuptime.example/dashboard/proj/incidents/1".to_string(),
+            is_private_record: false,
+        }
+    }
+
+    #[test]
+    fn redacts_complete_and_truncated_pem_private_keys_across_formats() {
+        let cases = [
+            (
+                "complete RSA",
+                "before -----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAsecretRsaBody12345==\n-----END RSA PRIVATE KEY----- after",
+                "before [REDACTED] after",
+                "secretRsaBody",
+            ),
+            (
+                "truncated RSA at EOF",
+                "load failed: -----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAsecretRsaChunk1\nMIIEpAIBAAKCAQEAsecretRsaChunk2",
+                "load failed: [REDACTED]",
+                "secretRsaChunk",
+            ),
+            (
+                "truncated EC with ellipsis",
+                "tls error:\n-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIPsecretEcKeyMaterial1234567890...",
+                "tls error:\n[REDACTED]",
+                "secretEcKeyMaterial",
+            ),
+            (
+                "truncated PKCS8 with unicode ellipsis",
+                "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKsecretPkcs8…",
+                "[REDACTED]",
+                "secretPkcs8",
+            ),
+            (
+                "truncated OPENSSH mid-footer",
+                "ssh auth failed: -----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUsecretSsh\n-----END OPENSSH PRI",
+                "ssh auth failed: [REDACTED]",
+                "secretSsh",
+            ),
+            (
+                "truncated EC followed by blank line and non-PEM text",
+                "err:\n-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIPsecretEcLineOne123456==\nMHcCAQEEIPsecretEcLineTwo789012==\n\nNext event: service restarted cleanly",
+                "err:\n[REDACTED]\n\nNext event: service restarted cleanly",
+                "secretEcLine",
+            ),
+            (
+                "truncated encrypted RFC 1421 RSA with blank line after DEK-Info",
+                "err:\n-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\nMIIEpAIBAAKCAQEAsecretEncryptedBody12345==\n\nTrailing diagnostic note",
+                "err:\n[REDACTED]\n\nTrailing diagnostic note",
+                "secretEncryptedBody",
+            ),
+            (
+                "truncated JSON-escaped single-line PKCS8",
+                r#"payload={"key":"-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCsecretJson"}"#,
+                r#"payload={"key":"[REDACTED]"}"#,
+                "secretJson",
+            ),
+            (
+                "truncated bare header only",
+                "prefix -----BEGIN ENCRYPTED PRIVATE KEY-----",
+                "prefix [REDACTED]",
+                "PRIVATE KEY",
+            ),
+        ];
+
+        for (label, input, expected, forbidden) in cases {
+            let scrubbed = scrub_secrets_from_text(input);
+            assert_eq!(scrubbed, expected, "case: {label}");
+            assert!(
+                !scrubbed.contains(forbidden),
+                "case {label} leaked secret substring: {scrubbed}"
+            );
+        }
+    }
+
+    #[test]
+    fn preserves_non_private_pem_certificates() {
+        let cert = "-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n-----END CERTIFICATE-----";
+        assert_eq!(scrub_secrets_from_text(cert), cert);
+    }
+
+    #[test]
+    fn sse_and_webhook_sanitization_never_emit_truncated_private_keys() {
+        let truncated_rsa =
+            "Crash loading key:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAsuperSecretLeak999\nMIIEpAIBAAKCAQEAsecondSecretLine888";
+        let truncated_openssh =
+            "Deploy key error:\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUleak777\n\nRetry scheduled";
+        let event = sample_event(truncated_rsa, truncated_openssh);
+
+        let sanitized_for_webhook = sanitize_event_for_delivery(&event);
+        let webhook_json = serde_json::to_string(&sanitized_for_webhook).unwrap_or_default();
+        assert!(!webhook_json.contains("superSecretLeak999"));
+        assert!(!webhook_json.contains("secondSecretLine888"));
+        assert!(!webhook_json.contains("G5vbmUleak777"));
+        assert!(!webhook_json.contains("BEGIN RSA PRIVATE KEY"));
+        assert!(!webhook_json.contains("BEGIN OPENSSH PRIVATE KEY"));
+        assert!(webhook_json.contains(MCP_EVENT_REDACTED_PLACEHOLDER));
+        assert!(webhook_json.contains("Retry scheduled"));
+
+        let sse_frame = format_sse_event(&event);
+        assert!(!sse_frame.contains("superSecretLeak999"));
+        assert!(!sse_frame.contains("secondSecretLine888"));
+        assert!(!sse_frame.contains("G5vbmUleak777"));
+        assert!(!sse_frame.contains("BEGIN RSA PRIVATE KEY"));
+        assert!(!sse_frame.contains("BEGIN OPENSSH PRIVATE KEY"));
+        assert!(sse_frame.contains(MCP_EVENT_REDACTED_PLACEHOLDER));
+    }
 }

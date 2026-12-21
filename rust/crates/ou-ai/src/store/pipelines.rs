@@ -511,6 +511,8 @@ pub struct AutoRemediationSuggestionRecord {
     pub runbook_id: Option<String>,
     /// Optional runbook name snapshot (`varchar(100)`).
     pub runbook_name_snapshot: Option<String>,
+    /// Optional started runbook execution UUID (`AutoRemediationSuggestion.runbookExecutionId`).
+    pub runbook_execution_id: Option<String>,
     /// Status (`"Planning"`, `"Suggested"`, `"Approved"`, `"AutoExecuted"`, `"Dismissed"`, `"NoneApplicable"`).
     pub status: String,
     /// Execution mode (`"Suggest"`, `"FullAuto"`).
@@ -557,6 +559,7 @@ impl AutoRemediationSuggestionRecord {
             rule_name_snapshot: None,
             runbook_id: None,
             runbook_name_snapshot: None,
+            runbook_execution_id: None,
             status: status.into(),
             execution_mode: "Suggest".to_string(),
             suggestion_type: "Runbook".to_string(),
@@ -1483,6 +1486,18 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
     ) -> Result<Option<CodeFixExceptionDetails>, DbError> {
         let _ = exception_id;
         Ok(None)
+    }
+
+    /// Whether `agent_id` currently holds an active (`Running`) `CodeFix` run in `project_id`
+    /// (optionally bound to `exception_id`), mirroring Node's `AIAgentDataAPI.holdsRunOfProject`.
+    async fn agent_holds_active_code_fix_run(
+        &self,
+        agent_id: &str,
+        project_id: &str,
+        exception_id: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let _ = (agent_id, project_id, exception_id);
+        Ok(false)
     }
 
     /// Lists non-deleted `"CodeRepository"` rows for `project_id`.

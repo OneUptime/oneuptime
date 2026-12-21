@@ -489,13 +489,27 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
 
     // 3b. A run nobody has claimed is no worker's: a worker of its project is handed nothing of
     //     it - neither its exception nor its repository's token - before it claims it.
-    for (route, extra) in [
-        ("/api/ai-agent-data/get-exception-details", json!({})),
+    //     Data routes answer generic "Exception not found" / "Task not found" (400) so probing
+    //     keys cannot distinguish missing vs unauthorized runs across tenants.
+    for (route, extra, expected_status, expected_msg) in [
+        (
+            "/api/ai-agent-data/get-exception-details",
+            json!({}),
+            StatusCode::BAD_REQUEST,
+            Some("Exception not found"),
+        ),
         (
             "/api/ai-agent-data/get-repository-token",
             json!({ "codeRepositoryId": repo_id }),
+            StatusCode::FORBIDDEN,
+            None,
         ),
-        ("/api/ai-agent-data/get-code-repositories", json!({})),
+        (
+            "/api/ai-agent-data/get-code-repositories",
+            json!({}),
+            StatusCode::BAD_REQUEST,
+            Some("Task not found"),
+        ),
     ] {
         let mut request = json!({
             "aiAgentId": project_runner_id,
@@ -506,7 +520,10 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
             request.extend(extra.clone());
         }
         let (st, body) = post_json(&app, route, request).await?;
-        assert_eq!(st, StatusCode::FORBIDDEN, "{route}: {body}");
+        assert_eq!(st, expected_status, "{route}: {body}");
+        if let Some(msg) = expected_msg {
+            assert_eq!(body["message"], json!(msg), "{route}: {body}");
+        }
     }
 
     // 4. Global Runner claims the pending task.
@@ -525,7 +542,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert_eq!(body["task"]["exceptionId"], json!(exc_id));
 
     // 5. Another Runner in the SAME project CANNOT read or mutate this claimed run (run ownership!).
-    let (st, _) = post_json(
+    let (st, body) = post_json(
         &app,
         "/api/ai-agent-data/get-exception-details",
         json!({
@@ -535,7 +552,8 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         }),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["message"], json!("Exception not found"));
 
     let (st, _) = post_json(
         &app,
@@ -955,7 +973,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert_eq!(body["status"], json!("Completed"));
 
     // After terminal Completed, Work endpoints reject further data reads on that run!
-    let (st, _) = post_json(
+    let (st, body) = post_json(
         &app,
         "/api/ai-agent-data/get-exception-details",
         json!({
@@ -965,7 +983,8 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         }),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["message"], json!("Exception not found"));
 
     // Verify a Project Runner DOES receive repository setup/build/test commands - of the run it
     // claimed.
@@ -3021,13 +3040,15 @@ async fn a_coding_agents_failed_model_call_names_the_kind_of_failure() -> TestRe
         assert_eq!(body["failureKind"], json!(kind), "{body}");
     }
     // A refusal whose words tell no kind says so: the Runner reads its status.
+    // Missing, cross-tenant, and unauthorized runs all answer generic 400 "Task not found".
     let (st, body) = post_json(
         &app,
         "/api/ai-agent-data/llm-completion",
         call(&Uuid::new_v4().to_string()),
     )
     .await?;
-    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["message"], json!("Task not found"), "{body}");
     assert_eq!(body["failureKind"], json!("Other"), "{body}");
     Ok(())
 }
@@ -3140,5 +3161,443 @@ async fn too_many_different_wrong_keys_for_an_agent_are_refused_on_the_code_fix_
         let (status, _, _) = post_from(&app, "198.51.100.80", alive, pair(id, key)).await?;
         assert_eq!(status, StatusCode::OK, "{id}");
     }
+    Ok(())
+}
+
+/// Regression test for #16080 (`AI-P0-1`): `/api/ai-agent-data/{llm-completion,
+/// get-exception-details,get-code-repositories}` must unconditionally enforce `taskId` and
+/// claimed-run ownership (including `deniesAccessToException`) with opaque cross-tenant errors
+/// against live PostgreSQL.
+#[tokio::test]
+async fn pg_code_fix_data_routes_require_claimed_run_and_block_cross_tenant_probes() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let enc_secret = "unit-test-encryption-secret-16080";
+
+    let project_a = Uuid::new_v4();
+    let project_b = Uuid::new_v4();
+    for (pid, name) in [(project_a, "Tenant A"), (project_b, "Tenant B")] {
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "aiCurrentBalanceInUSDCents")
+               VALUES ($1, 1, $2, $3, true, 10000)"#,
+        )
+        .bind(pid)
+        .bind(name)
+        .bind(format!("tenant-{pid}"))
+        .execute(&pool)
+        .await?;
+    }
+
+    let svc_a = Uuid::new_v4();
+    let svc_b = Uuid::new_v4();
+    for (sid, pid, name) in [
+        (svc_a, project_a, "checkout-a"),
+        (svc_b, project_b, "billing-b"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "serviceLanguage")
+               VALUES ($1, 1, $2, $3, $4, 'Rust')"#,
+        )
+        .bind(sid)
+        .bind(pid)
+        .bind(name)
+        .bind(format!("svc-{sid}"))
+        .execute(&pool)
+        .await?;
+    }
+
+    let exc_a1 = Uuid::new_v4();
+    let exc_a2 = Uuid::new_v4();
+    let exc_b = Uuid::new_v4();
+    for (eid, pid, sid, msg, fp) in [
+        (exc_a1, project_a, svc_a, "tenant A exception 1", "fp-a1"),
+        (exc_a2, project_a, svc_a, "tenant A exception 2", "fp-a2"),
+        (exc_b, project_b, svc_b, "tenant B secret exception", "fp-b"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "message", "stackTrace", "exceptionType", "fingerprint")
+               VALUES ($1, 1, $2, $3, $4, 'app.rs:10', 'Panic', $5)"#,
+        )
+        .bind(eid)
+        .bind(pid)
+        .bind(sid)
+        .bind(msg)
+        .bind(fp)
+        .execute(&pool)
+        .await?;
+    }
+
+    let global_runner_id = Uuid::new_v4();
+    let global_runner_key = "global-runner-key-16080-0123456789abcdef";
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "name", "slug", "key", "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes")
+           VALUES ($1, 1, 'Global Runner', $2, $3, true, false, true, true)"#,
+    )
+    .bind(global_runner_id)
+    .bind(format!("global-runner-{global_runner_id}"))
+    .bind(encrypt(global_runner_key, enc_secret))
+    .execute(&pool)
+    .await?;
+
+    let proj_a_runner_id = Uuid::new_v4();
+    let proj_a_runner_key = "proj-a-runner-key-16080-0123456789abcdef";
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes")
+           VALUES ($1, 1, $2, 'Tenant A Runner', $3, $4, false, true, true, true)"#,
+    )
+    .bind(proj_a_runner_id)
+    .bind(project_a)
+    .bind(format!("proj-a-runner-{proj_a_runner_id}"))
+    .bind(encrypt(proj_a_runner_key, enc_secret))
+    .execute(&pool)
+    .await?;
+
+    let repo_a = Uuid::new_v4();
+    let repo_b = Uuid::new_v4();
+    for (rid, pid, org, name, runner_opt) in [
+        (
+            repo_a,
+            project_a,
+            "acme-a",
+            "checkout",
+            Some(proj_a_runner_id),
+        ),
+        (repo_b, project_b, "victim-b", "secret-billing", None),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName", "setupCommand", "runnerId")
+               VALUES ($1, 1, $2, $4, $5, 'GitHub', $3, $4, 'main', 'npm ci', $6)"#,
+        )
+        .bind(rid)
+        .bind(pid)
+        .bind(org)
+        .bind(name)
+        .bind(format!("repo-{rid}"))
+        .bind(runner_opt)
+        .execute(&pool)
+        .await?;
+    }
+
+    let store =
+        Arc::new(PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(enc_secret, None));
+
+    // Seed runs:
+    // - run_global_a1: Running CodeFix claimed by global_runner for exc_a1 in project_a
+    // - run_queued_b: Queued (unclaimed) CodeFix for exc_b in project_b
+    // - run_investigation_a: Running Investigation (NOT CodeFix) in project_a with global_runner id
+    // - run_proj_a2: Running CodeFix claimed by proj_a_runner for exc_a2 in project_a
+    let run_global_a1 = Uuid::new_v4();
+    let mut r1 = AiRunRecord::new(
+        run_global_a1.to_string(),
+        project_a.to_string(),
+        "CodeFix",
+        "Running",
+    );
+    r1.code_fix_task_type = Some("FixException".to_string());
+    r1.triggered_by_telemetry_exception_id = Some(exc_a1.to_string());
+    r1.ai_agent_id = Some(global_runner_id.to_string());
+    r1.started_at = Some(chrono::Utc::now());
+    store.create_run(r1).await?;
+
+    let run_queued_b = Uuid::new_v4();
+    let mut r2 = AiRunRecord::new(
+        run_queued_b.to_string(),
+        project_b.to_string(),
+        "CodeFix",
+        "Queued",
+    );
+    r2.code_fix_task_type = Some("FixException".to_string());
+    r2.triggered_by_telemetry_exception_id = Some(exc_b.to_string());
+    store.create_run(r2).await?;
+
+    let run_investigation_a = Uuid::new_v4();
+    let mut r3 = AiRunRecord::new(
+        run_investigation_a.to_string(),
+        project_a.to_string(),
+        "Investigation",
+        "Running",
+    );
+    r3.ai_agent_id = Some(global_runner_id.to_string());
+    store.create_run(r3).await?;
+
+    let llm = Arc::new(RecordingLlm::default());
+    let cache = Arc::new(LocalCacheBackend::new(64));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    billing.upsert_project(ProjectBillingState::enabled(project_a.to_string(), 10_000));
+    billing.upsert_project(ProjectBillingState::enabled(project_b.to_string(), 10_000));
+    let state = Arc::new(AiState::with_pipeline_store(
+        default_provider(),
+        billing,
+        llm.clone(),
+        store.clone(),
+    ));
+    let app = build_app_pipelines_router(state);
+
+    // 1. llm-completion MUST reject missing taskId for BOTH Global Runner and Project Runner.
+    for (id, key, pid) in [
+        (global_runner_id, global_runner_key, project_b),
+        (proj_a_runner_id, proj_a_runner_key, project_a),
+    ] {
+        let (st, body) = post_json(
+            &app,
+            "/api/ai-agent-data/llm-completion",
+            json!({
+                "aiAgentId": id,
+                "aiAgentKey": key,
+                "projectId": pid,
+                "messages": [{ "role": "user", "content": "burn victim credits" }],
+            }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["message"], json!("taskId is required"), "{body}");
+    }
+    assert!(llm.seen_tools.lock().is_empty(), "LLM must not be invoked");
+
+    // 2. llm-completion MUST answer identical 400 "Task not found" for missing, unclaimed,
+    //    other-tenant, other-owner, and non-CodeFix runs.
+    for (id, key, bad_task_id) in [
+        (global_runner_id, global_runner_key, Uuid::new_v4()),
+        (global_runner_id, global_runner_key, run_queued_b),
+        (global_runner_id, global_runner_key, run_investigation_a),
+        (proj_a_runner_id, proj_a_runner_key, run_global_a1),
+        (proj_a_runner_id, proj_a_runner_key, run_queued_b),
+    ] {
+        let (st, body) = post_json(
+            &app,
+            "/api/ai-agent-data/llm-completion",
+            json!({
+                "aiAgentId": id,
+                "aiAgentKey": key,
+                "taskId": bad_task_id,
+                "messages": [{ "role": "user", "content": "hijack" }],
+            }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad_task_id}: {body}");
+        assert_eq!(
+            body["message"],
+            json!("Task not found"),
+            "{bad_task_id}: {body}"
+        );
+    }
+    assert!(llm.seen_tools.lock().is_empty(), "LLM must not be invoked");
+
+    // 3. Global Runner with its own claimed Running CodeFix run succeeds and receives `limits`.
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/llm-completion",
+        json!({
+            "aiAgentId": global_runner_id,
+            "aiAgentKey": global_runner_key,
+            "taskId": run_global_a1,
+            "messages": [{ "role": "user", "content": "legit fix" }],
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        body.get("limits").is_some(),
+        "CodeRunHold limits must be attached: {body}"
+    );
+
+    // 4. get-exception-details: Global Runner CANNOT omit taskId (cross-tenant or same-tenant),
+    //    and CANNOT pass a claimed taskId for exc_a1 to read exc_a2 or exc_b!
+    for req in [
+        json!({
+            "aiAgentId": global_runner_id,
+            "aiAgentKey": global_runner_key,
+            "exceptionId": exc_b,
+        }),
+        json!({
+            "aiAgentId": global_runner_id,
+            "aiAgentKey": global_runner_key,
+            "exceptionId": exc_a1,
+        }),
+        json!({
+            "aiAgentId": global_runner_id,
+            "aiAgentKey": global_runner_key,
+            "taskId": run_global_a1,
+            "exceptionId": exc_a2,
+        }),
+        json!({
+            "aiAgentId": global_runner_id,
+            "aiAgentKey": global_runner_key,
+            "taskId": run_global_a1,
+            "exceptionId": exc_b,
+        }),
+    ] {
+        let (st, body) = post_json(&app, "/api/ai-agent-data/get-exception-details", req).await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["message"], json!("Exception not found"), "{body}");
+    }
+
+    // Legitimate claimed run + matching exceptionId (and taskId-only) succeeds.
+    for req in [
+        json!({
+            "aiAgentId": global_runner_id,
+            "aiAgentKey": global_runner_key,
+            "taskId": run_global_a1,
+        }),
+        json!({
+            "aiAgentId": global_runner_id,
+            "aiAgentKey": global_runner_key,
+            "taskId": run_global_a1,
+            "exceptionId": exc_a1,
+        }),
+    ] {
+        let (st, body) = post_json(&app, "/api/ai-agent-data/get-exception-details", req).await?;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert_eq!(body["exception"]["id"], json!(exc_a1.to_string()));
+    }
+
+    // 5. get-code-repositories: Global Runner CANNOT enumerate victim project repos without a
+    //    claimed run, nor via victim exceptionId without holding a run for it.
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-code-repositories",
+        json!({
+            "aiAgentId": global_runner_id,
+            "aiAgentKey": global_runner_key,
+            "projectId": project_b,
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["message"],
+        json!("taskId or exceptionId is required"),
+        "{body}"
+    );
+
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-code-repositories",
+        json!({
+            "aiAgentId": global_runner_id,
+            "aiAgentKey": global_runner_key,
+            "exceptionId": exc_b,
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["message"], json!("Exception not found"), "{body}");
+
+    // Claimed taskId returns tenant A repos with commands zeroed for Global Runner.
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-code-repositories",
+        json!({
+            "aiAgentId": global_runner_id,
+            "aiAgentKey": global_runner_key,
+            "taskId": run_global_a1,
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["repositories"][0]["id"], json!(repo_a.to_string()));
+    assert_eq!(body["repositories"][0]["setupCommand"], Value::Null);
+
+    // 6. Legacy Project Runner without taskId: refused while idle, allowed ONLY for the
+    //    specific exception/project of an active Running CodeFix run it holds!
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-exception-details",
+        json!({
+            "aiAgentId": proj_a_runner_id,
+            "aiAgentKey": proj_a_runner_key,
+            "exceptionId": exc_a2,
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["message"], json!("Exception not found"), "{body}");
+
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-code-repositories",
+        json!({
+            "aiAgentId": proj_a_runner_id,
+            "aiAgentKey": proj_a_runner_key,
+            "projectId": project_a,
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["message"], json!("Task not found"), "{body}");
+
+    // Now give proj_a_runner an active Running CodeFix run for exc_a2.
+    let run_proj_a2 = Uuid::new_v4();
+    let mut r4 = AiRunRecord::new(
+        run_proj_a2.to_string(),
+        project_a.to_string(),
+        "CodeFix",
+        "Running",
+    );
+    r4.code_fix_task_type = Some("FixException".to_string());
+    r4.triggered_by_telemetry_exception_id = Some(exc_a2.to_string());
+    r4.ai_agent_id = Some(proj_a_runner_id.to_string());
+    store.create_run(r4).await?;
+
+    // Legacy call without taskId now succeeds for exc_a2, still denied for exc_a1 and exc_b!
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-exception-details",
+        json!({
+            "aiAgentId": proj_a_runner_id,
+            "aiAgentKey": proj_a_runner_key,
+            "exceptionId": exc_a2,
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["exception"]["id"], json!(exc_a2.to_string()));
+
+    for forbidden_exc in [exc_a1, exc_b] {
+        let (st, body) = post_json(
+            &app,
+            "/api/ai-agent-data/get-exception-details",
+            json!({
+                "aiAgentId": proj_a_runner_id,
+                "aiAgentKey": proj_a_runner_key,
+                "exceptionId": forbidden_exc,
+            }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{forbidden_exc}: {body}");
+        assert_eq!(
+            body["message"],
+            json!("Exception not found"),
+            "{forbidden_exc}: {body}"
+        );
+    }
+
+    // Legacy get-code-repositories without taskId succeeds for project_a while holding run_proj_a2,
+    // and is still denied for project_b.
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-code-repositories",
+        json!({
+            "aiAgentId": proj_a_runner_id,
+            "aiAgentKey": proj_a_runner_key,
+            "projectId": project_a,
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["repositories"][0]["setupCommand"], json!("npm ci"));
+
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-code-repositories",
+        json!({
+            "aiAgentId": proj_a_runner_id,
+            "aiAgentKey": proj_a_runner_key,
+            "projectId": project_b,
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["message"], json!("Task not found"), "{body}");
+
     Ok(())
 }
