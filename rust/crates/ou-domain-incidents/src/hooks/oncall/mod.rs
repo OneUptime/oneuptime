@@ -1215,71 +1215,76 @@ impl ModelHooks for EscalationRuleHooks {
             read_misc_id_list(misc, "onCallSchedules", "on-call schedule").unwrap_or_default();
         let next_in_rotation = next_in_rotation_schedule_ids(misc).unwrap_or_default();
 
-        let root = InteractionProps::root();
+        let caller_props = &on_create.create_by.props;
         let actor_id = on_create.create_by.props.user_id.as_deref();
 
         if !users.is_empty() {
-            if let Ok(tbl) = table("OnCallDutyPolicyEscalationRuleUser") {
-                for user_id in users {
-                    let mut data = object([
-                        ("projectId", json!(project_id)),
-                        ("onCallDutyPolicyId", json!(policy_id)),
-                        ("onCallDutyPolicyEscalationRuleId", json!(rule_id)),
-                        ("userId", json!(user_id)),
-                    ]);
-                    if let Some(uid) = actor_id {
-                        data.insert("createdByUserId".to_string(), json!(uid));
-                    }
-                    let _ = ctx.service.create(tbl, data, &root, Vec::new()).await;
+            let tbl = table("OnCallDutyPolicyEscalationRuleUser")?;
+            for user_id in users {
+                let mut data = object([
+                    ("projectId", json!(project_id)),
+                    ("onCallDutyPolicyId", json!(policy_id)),
+                    ("onCallDutyPolicyEscalationRuleId", json!(rule_id)),
+                    ("userId", json!(user_id)),
+                ]);
+                if let Some(uid) = actor_id {
+                    data.insert("createdByUserId".to_string(), json!(uid));
                 }
+                ctx.service
+                    .create(tbl, data, caller_props, Vec::new())
+                    .await?;
             }
         }
 
         if !teams.is_empty() {
-            if let Ok(tbl) = table("OnCallDutyPolicyEscalationRuleTeam") {
-                for team_id in teams {
-                    let mut data = object([
-                        ("projectId", json!(project_id)),
-                        ("onCallDutyPolicyId", json!(policy_id)),
-                        ("onCallDutyPolicyEscalationRuleId", json!(rule_id)),
-                        ("teamId", json!(team_id)),
-                    ]);
-                    if let Some(uid) = actor_id {
-                        data.insert("createdByUserId".to_string(), json!(uid));
-                    }
-                    let _ = ctx.service.create(tbl, data, &root, Vec::new()).await;
+            let tbl = table("OnCallDutyPolicyEscalationRuleTeam")?;
+            for team_id in teams {
+                let mut data = object([
+                    ("projectId", json!(project_id)),
+                    ("onCallDutyPolicyId", json!(policy_id)),
+                    ("onCallDutyPolicyEscalationRuleId", json!(rule_id)),
+                    ("teamId", json!(team_id)),
+                ]);
+                if let Some(uid) = actor_id {
+                    data.insert("createdByUserId".to_string(), json!(uid));
                 }
+                ctx.service
+                    .create(tbl, data, caller_props, Vec::new())
+                    .await?;
             }
         }
 
         if !schedules.is_empty() || !next_in_rotation.is_empty() {
-            if let Ok(tbl) = table("OnCallDutyPolicyEscalationRuleSchedule") {
-                for schedule_id in schedules {
-                    let mut data = object([
-                        ("projectId", json!(project_id)),
-                        ("onCallDutyPolicyId", json!(policy_id)),
-                        ("onCallDutyPolicyEscalationRuleId", json!(rule_id)),
-                        ("onCallDutyPolicyScheduleId", json!(schedule_id)),
-                        ("pageNextInRotation", json!(false)),
-                    ]);
-                    if let Some(uid) = actor_id {
-                        data.insert("createdByUserId".to_string(), json!(uid));
-                    }
-                    let _ = ctx.service.create(tbl, data, &root, Vec::new()).await;
+            let tbl = table("OnCallDutyPolicyEscalationRuleSchedule")?;
+            for schedule_id in schedules {
+                let mut data = object([
+                    ("projectId", json!(project_id)),
+                    ("onCallDutyPolicyId", json!(policy_id)),
+                    ("onCallDutyPolicyEscalationRuleId", json!(rule_id)),
+                    ("onCallDutyPolicyScheduleId", json!(schedule_id)),
+                    ("pageNextInRotation", json!(false)),
+                ]);
+                if let Some(uid) = actor_id {
+                    data.insert("createdByUserId".to_string(), json!(uid));
                 }
-                for schedule_id in next_in_rotation {
-                    let mut data = object([
-                        ("projectId", json!(project_id)),
-                        ("onCallDutyPolicyId", json!(policy_id)),
-                        ("onCallDutyPolicyEscalationRuleId", json!(rule_id)),
-                        ("onCallDutyPolicyScheduleId", json!(schedule_id)),
-                        ("pageNextInRotation", json!(true)),
-                    ]);
-                    if let Some(uid) = actor_id {
-                        data.insert("createdByUserId".to_string(), json!(uid));
-                    }
-                    let _ = ctx.service.create(tbl, data, &root, Vec::new()).await;
+                ctx.service
+                    .create(tbl, data, caller_props, Vec::new())
+                    .await?;
+            }
+            for schedule_id in next_in_rotation {
+                let mut data = object([
+                    ("projectId", json!(project_id)),
+                    ("onCallDutyPolicyId", json!(policy_id)),
+                    ("onCallDutyPolicyEscalationRuleId", json!(rule_id)),
+                    ("onCallDutyPolicyScheduleId", json!(schedule_id)),
+                    ("pageNextInRotation", json!(true)),
+                ]);
+                if let Some(uid) = actor_id {
+                    data.insert("createdByUserId".to_string(), json!(uid));
                 }
+                ctx.service
+                    .create(tbl, data, caller_props, Vec::new())
+                    .await?;
             }
         }
 

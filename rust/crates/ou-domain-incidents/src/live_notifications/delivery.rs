@@ -447,10 +447,6 @@ impl LiveNotificationDispatcher {
             },
             TwimlStep::Hangup,
         ];
-        // NOTE: Pass `None` as the 5th arg (`voice`) to `ChannelDispatcher::make_call`
-        // until `ou-workers/src/user_notifications` fixes passing `voice`
-        // into Twilio's 6th parameter (`voicemail_callback_url`). The voice is carried
-        // inside `keypad_token` so gather callbacks speak in the chosen voice.
         let out = ctx
             .channel_dispatcher
             .make_call(
@@ -458,7 +454,7 @@ impl LiveNotificationDispatcher {
                 &spoken,
                 &steps,
                 &content.user_language,
-                None,
+                content.call_voice.as_deref(),
                 &ctx.about,
             )
             .await;

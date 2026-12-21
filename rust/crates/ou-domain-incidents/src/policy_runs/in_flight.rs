@@ -33,6 +33,18 @@ pub const PAGES_AGAIN_IN_FLIGHT_KEY: &str = "claims";
 /// Where the escalation levels in flight are kept, one key a run: its id.
 pub const LEVELS_IN_FLIGHT_NAMESPACE: &str = "on-call-levels-in-flight";
 
+/// Where the escalation move-ons in flight are kept, one key a run: its id (`OnCallMoveOnsInFlight`).
+pub const MOVE_ONS_IN_FLIGHT_NAMESPACE: &str = "on-call-move-ons-in-flight";
+
+/// How long after its claim a move-on is left to finish before being given back (`GIVE_BACK_AFTER_MS`).
+pub const MOVE_ON_GIVE_BACK_AFTER_MS: i64 = 2 * 60 * 1000;
+
+/// Tick cadence slack subtracted from [`MOVE_ON_GIVE_BACK_AFTER_MS`] (`TICK_SLACK_MS`, issue #8515).
+pub const MOVE_ON_TICK_SLACK_MS: i64 = 30 * 1000;
+
+/// How long an escalation level in flight may show no heartbeat before being resumed (`RESUME_AFTER_MS`).
+pub const LEVEL_RESUME_AFTER_MS: i64 = 2 * 60 * 1000;
+
 /// Where the runs whose "started" feed entry is pending are kept, one key a run: its id.
 pub const STARTED_FEEDS_PENDING_NAMESPACE: &str = "on-call-run-started-feed-pending";
 
@@ -408,6 +420,135 @@ impl LevelInFlight {
             page_start,
             page_again,
         })
+    }
+
+    /// Whether a level in flight never finished paging and should be resumed now
+    /// (`OnCallLevels.isToResume`): stopped, or no heartbeat for [`LEVEL_RESUME_AFTER_MS`].
+    pub fn is_to_resume(&self, now: DateTime<Utc>) -> bool {
+        self.stopped
+            || now.timestamp_millis() - self.heartbeat_at.timestamp_millis()
+                >= LEVEL_RESUME_AFTER_MS
+    }
+}
+
+/// An escalation move-on claim while it is under way (`OnCallMoveOnInFlight`, issue #8410).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveOnInFlight {
+    /// The moment the claim wrote on `lastEscalationRuleExecutedAt`.
+    pub claimed_at: DateTime<Utc>,
+    /// What `lastEscalationRuleExecutedAt` held before the claim, restored on give-back.
+    pub previous_last_escalation_rule_executed_at: Option<DateTime<Utc>>,
+    /// The escalation rule the run was on when the claim was taken.
+    pub last_executed_escalation_rule_id: Option<String>,
+    /// The run's repeat pass count when the claim was taken (`onCallPolicyExecutionRepeatCount`).
+    pub on_call_policy_execution_repeat_count: Option<i64>,
+    /// Whether the claim passes an empty level at once (`passesEmptyLevel`, issue #8515).
+    pub passes_empty_level: bool,
+}
+
+impl MoveOnInFlight {
+    /// Whether this move-on claim has timed out and should be given back now
+    /// (`OnCallMoveOns.isToGiveBack`).
+    pub fn is_to_give_back(&self, now: DateTime<Utc>) -> bool {
+        now.timestamp_millis() - self.claimed_at.timestamp_millis()
+            >= MOVE_ON_GIVE_BACK_AFTER_MS - MOVE_ON_TICK_SLACK_MS
+    }
+
+    /// The JSON Node keeps the move-on as (`OnCallMoveOns.toCacheValue`).
+    pub fn to_cache_value(&self) -> String {
+        let mut kept = Map::new();
+        kept.insert(
+            "claimedAt".into(),
+            json!(self.claimed_at.timestamp_millis()),
+        );
+        kept.insert(
+            "previousLastEscalationRuleExecutedAt".into(),
+            match self.previous_last_escalation_rule_executed_at {
+                Some(dt) => json!(dt.timestamp_millis()),
+                None => Value::Null,
+            },
+        );
+        kept.insert(
+            "lastExecutedEscalationRuleId".into(),
+            match &self.last_executed_escalation_rule_id {
+                Some(id) => json!(id),
+                None => Value::Null,
+            },
+        );
+        kept.insert(
+            "onCallPolicyExecutionRepeatCount".into(),
+            match self.on_call_policy_execution_repeat_count {
+                Some(n) => json!(n),
+                None => Value::Null,
+            },
+        );
+        if self.passes_empty_level {
+            kept.insert("passesEmptyLevel".into(), json!(true));
+        }
+        Value::Object(kept).to_string()
+    }
+
+    /// Parses the JSON Node keeps (`OnCallMoveOns.fromCacheValue`); `None` for invalid values.
+    pub fn from_cache_value(value: &str) -> Option<Self> {
+        let parsed = serde_json::from_str::<Value>(value).ok()?;
+        let kept = parsed.as_object()?;
+        let claimed_at = moment(kept.get("claimedAt"))?;
+        let previous_last_escalation_rule_executed_at =
+            match kept.get("previousLastEscalationRuleExecutedAt") {
+                Some(Value::Null) | None => None,
+                other => Some(moment(other)?),
+            };
+        let last_executed_escalation_rule_id = match kept.get("lastExecutedEscalationRuleId") {
+            Some(Value::Null) | None => None,
+            Some(Value::String(s)) => (!s.is_empty()).then(|| s.clone()),
+            Some(_) => return None,
+        };
+        let on_call_policy_execution_repeat_count =
+            match kept.get("onCallPolicyExecutionRepeatCount") {
+                Some(Value::Null) | None => None,
+                Some(v) => Some(v.as_i64().or_else(|| {
+                    let f = v.as_f64()?;
+                    f.is_finite().then_some(f.trunc() as i64)
+                })?),
+            };
+        Some(Self {
+            claimed_at,
+            previous_last_escalation_rule_executed_at,
+            last_executed_escalation_rule_id,
+            on_call_policy_execution_repeat_count,
+            passes_empty_level: kept.get("passesEmptyLevel") == Some(&Value::Bool(true)),
+        })
+    }
+}
+
+/// The move-on in flight of `run_id`, or `None` when none or unreadable (`OnCallMoveOns.read`).
+pub async fn move_on_in_flight(cache: &dyn CacheBackend, run_id: &str) -> Option<MoveOnInFlight> {
+    let key = cache_key(MOVE_ONS_IN_FLIGHT_NAMESPACE, run_id);
+    let value = read_kept(cache, &key, "the escalation move-on in flight of a run").await?;
+    MoveOnInFlight::from_cache_value(&value)
+}
+
+/// Keeps `move_on` as the run's move-on in flight (`OnCallMoveOns.keep`).
+pub async fn keep_move_on_in_flight(
+    cache: &dyn CacheBackend,
+    run_id: &str,
+    move_on: &MoveOnInFlight,
+) {
+    let key = cache_key(MOVE_ONS_IN_FLIGHT_NAMESPACE, run_id);
+    keep(
+        cache,
+        &key,
+        move_on.to_cache_value(),
+        "the escalation move-on in flight of a run",
+    )
+    .await;
+}
+
+/// Clears the run's move-on in flight once finished or given back (`OnCallMoveOns.forget`).
+pub async fn forget_move_on_in_flight(cache: &dyn CacheBackend, run_id: &str) {
+    let key = cache_key(MOVE_ONS_IN_FLIGHT_NAMESPACE, run_id);
+    if let Err(err) = cache.delete(&key).await {
+        tracing::debug!(error = %err, "Could not clear escalation move-on in flight");
     }
 }
 

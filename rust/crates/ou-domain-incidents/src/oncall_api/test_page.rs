@@ -1,6 +1,7 @@
 //! `OnCallTestPageAPI` (including Fire Drills).
 
 use super::*;
+use crate::state::ReadinessCoverageCellRecord;
 
 // ============================================================================
 // 8. OnCallTestPageAPI (incl. Fire Drills)
@@ -82,7 +83,52 @@ pub(super) fn can_acknowledge_test_page_channel(channel: &str) -> bool {
     )
 }
 
+/// Parses `recordKind` for a test page (`"Incident"` or `"Alert"`, defaulting to `"Incident"`
+/// when omitted for legacy callers).
+pub(super) fn parse_test_page_record_kind(raw: Option<&str>) -> Result<&'static str, DomainError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok("Incident");
+    };
+    if trimmed.eq_ignore_ascii_case("Incident") {
+        Ok("Incident")
+    } else if trimmed.eq_ignore_ascii_case("Alert") {
+        Ok("Alert")
+    } else {
+        Err(DomainError::BadData(
+            "recordKind must be Incident or Alert.".to_string(),
+        ))
+    }
+}
+
+/// Validates an optional `severityId` against the project's `IncidentSeverity` or `AlertSeverity`
+/// table (`OnCallTestPageService.readSeverity`).
+pub(super) async fn validate_test_page_severity(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    record_kind: &str,
+    raw_severity_id: Option<&str>,
+) -> Result<Option<String>, DomainError> {
+    let Some(raw) = raw_severity_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let sev_id = parse_uuid(raw, "Invalid severity ID.")?;
+    let found = state
+        .incidents_store
+        .find_project_severity(project_id, record_kind, &sev_id)
+        .await?;
+    if found.is_none() {
+        let msg = if record_kind.eq_ignore_ascii_case("Alert") {
+            "Pick one of this project's alert severities."
+        } else {
+            "Pick one of this project's incident severities."
+        };
+        return Err(DomainError::BadData(msg.to_string()));
+    }
+    Ok(Some(sev_id))
+}
+
 /// Builds one `OnCallTestPagePreviewPerson` JSON object (`OnCallTestPage.ts:986-1006`).
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn build_test_page_preview_person(
     state: &IncidentsDomainState,
     project_id: &str,
@@ -90,6 +136,8 @@ pub(super) async fn build_test_page_preview_person(
     include_address: bool,
     reached_through: Option<&str>,
     settings: ProjectReadinessSettings,
+    record_kind: &str,
+    severity_id: Option<&str>,
 ) -> Result<(Value, Vec<String>), DomainError> {
     let profile = state
         .oncall_store
@@ -116,12 +164,45 @@ pub(super) async fn build_test_page_preview_person(
         .as_ref()
         .map(|p| p.methods.clone())
         .unwrap_or_default();
-    let is_opted_out = profile
-        .as_ref()
-        .is_some_and(|p| !p.coverage.is_empty() && p.coverage.iter().all(|c| c.is_opt_out));
-    let has_any_rule = profile
-        .as_ref()
-        .is_some_and(|p| p.coverage.iter().any(|c| c.has_rule));
+    let pg_rules = state
+        .oncall_store
+        .list_user_paging_rules_for_severity(project_id, uid, record_kind, severity_id)
+        .await?;
+
+    let target_rule_type = if record_kind.eq_ignore_ascii_case("Alert") {
+        "When alert on-call policy is executed"
+    } else {
+        "When incident on-call policy is executed"
+    };
+    let (is_opted_out, has_any_rule) = if let Some(ref rules) = pg_rules {
+        (rules.is_opted_out, rules.has_rule)
+    } else {
+        let cells: Vec<&ReadinessCoverageCellRecord> = profile
+            .as_ref()
+            .map(|p| {
+                let narrowed: Vec<&ReadinessCoverageCellRecord> = p
+                    .coverage
+                    .iter()
+                    .filter(|c| {
+                        c.rule_type.eq_ignore_ascii_case(target_rule_type)
+                            && severity_id.is_none_or(|sev| {
+                                c.severity_id
+                                    .as_deref()
+                                    .is_some_and(|s| s.eq_ignore_ascii_case(sev))
+                            })
+                    })
+                    .collect();
+                if narrowed.is_empty() && severity_id.is_none() {
+                    p.coverage.iter().collect()
+                } else {
+                    narrowed
+                }
+            })
+            .unwrap_or_default();
+        let opted_out = !cells.is_empty() && cells.iter().all(|c| c.is_opt_out);
+        let has_rule = cells.iter().any(|c| c.has_rule);
+        (opted_out, has_rule)
+    };
     let has_no_rule = !is_opted_out && !has_any_rule;
 
     let mut preview_methods: Vec<Value> = Vec::new();
@@ -137,10 +218,43 @@ pub(super) async fn build_test_page_preview_person(
         let msg = "No on-call rule covers this severity, and project fallback is off.".to_string();
         warnings.push(msg.clone());
         warning_codes.push(json!({ "code": "NoRuleNoFallback", "message": msg }));
+    } else if let Some(ref rules) = pg_rules.filter(|r| r.has_rule) {
+        for m in &rules.methods {
+            let channel = canonical_page_channel(&m.channel).unwrap_or(m.channel.as_str());
+            if m.is_verified {
+                usable_channels.push(channel.to_string());
+            } else {
+                let msg = format!("{channel} is not verified.");
+                warnings.push(msg.clone());
+                warning_codes.push(json!({
+                    "code": "MethodNotVerified",
+                    "channel": channel,
+                    "message": msg,
+                }));
+            }
+            let mut item = serde_json::Map::new();
+            item.insert("channel".to_string(), json!(channel));
+            if include_address && !m.masked_identifier.trim().is_empty() {
+                item.insert("address".to_string(), json!(m.masked_identifier));
+            }
+            item.insert(
+                "notifyAfterMinutes".to_string(),
+                json!(m.notify_after_minutes),
+            );
+            item.insert("isVerified".to_string(), json!(m.is_verified));
+            item.insert(
+                "canAcknowledge".to_string(),
+                json!(can_acknowledge_test_page_channel(channel)),
+            );
+            preview_methods.push(Value::Object(item));
+        }
     } else {
         for m in &raw_methods {
             let channel = canonical_page_channel(&m.method_type).unwrap_or(m.method_type.as_str());
             let verified = m.is_verified || m.is_usable_unverified;
+            if has_no_rule && !verified {
+                continue;
+            }
             if verified {
                 usable_channels.push(channel.to_string());
             } else {
@@ -234,6 +348,7 @@ pub(super) fn compute_test_page_cost(channels: &[String]) -> Value {
 
 /// Builds a full `OnCallTestPagePreview` for a policy (`OnCallTestPage.ts:1045-1068`), returning
 /// `(preview_json, first_level_user_ids, compat_levels, compat_walk_levels, first_level_channels, all_walk_channels)`.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn build_policy_test_page_preview(
     state: &IncidentsDomainState,
     project_id: &str,
@@ -241,6 +356,8 @@ pub(super) async fn build_policy_test_page_preview(
     caller_id: &str,
     overrides: &[UserOverrideRecord],
     now: DateTime<Utc>,
+    record_kind: &str,
+    severity_id: Option<&str>,
 ) -> Result<
     (
         Value,
@@ -322,6 +439,8 @@ pub(super) async fn build_policy_test_page_preview(
                         uid.eq_ignore_ascii_case(caller_id),
                         None,
                         settings,
+                        record_kind,
+                        severity_id,
                     )
                     .await?;
                     level_people.push(person_val);
@@ -433,7 +552,15 @@ pub(super) async fn test_page_preview(
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
-    let _ = (&body.record_kind, &body.severity_id, body.walks_escalation);
+    let _ = body.walks_escalation;
+    let record_kind = parse_test_page_record_kind(body.record_kind.as_deref())?;
+    let severity_id = validate_test_page_severity(
+        &state,
+        &project_id,
+        record_kind,
+        body.severity_id.as_deref(),
+    )
+    .await?;
     let now = state.clock.now();
 
     if let Some(pid_raw) = body.on_call_duty_policy_id.as_deref() {
@@ -447,9 +574,17 @@ pub(super) async fn test_page_preview(
             .into_iter()
             .map(|o| o.record)
             .collect();
-        let (mut preview, _, compat_levels, _, _, _) =
-            build_policy_test_page_preview(&state, &project_id, &pol, &caller_id, &overrides, now)
-                .await?;
+        let (mut preview, _, compat_levels, _, _, _) = build_policy_test_page_preview(
+            &state,
+            &project_id,
+            &pol,
+            &caller_id,
+            &overrides,
+            now,
+            record_kind,
+            severity_id.as_deref(),
+        )
+        .await?;
         if let Some(obj) = preview.as_object_mut() {
             obj.insert("mode".to_string(), json!("policy"));
             obj.insert("policyId".to_string(), json!(pol.id));
@@ -476,8 +611,17 @@ pub(super) async fn test_page_preview(
         .await?
         .map(|p| p.methods)
         .unwrap_or_default();
-    let (person, usable_channels) =
-        build_test_page_preview_person(&state, &project_id, &uid, is_self, None, settings).await?;
+    let (person, usable_channels) = build_test_page_preview_person(
+        &state,
+        &project_id,
+        &uid,
+        is_self,
+        None,
+        settings,
+        record_kind,
+        severity_id.as_deref(),
+    )
+    .await?;
     let cost = compute_test_page_cost(&usable_channels);
     Ok(json_no_cache(&json!({
         "kind": if is_self { "Self" } else { "Member" },
@@ -517,7 +661,14 @@ pub(super) async fn test_page_person(
     state.assert_product_enabled(None, "OnCall").await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
-    let _ = (&body.record_kind, &body.severity_id);
+    let record_kind = parse_test_page_record_kind(body.record_kind.as_deref())?;
+    let severity_id = validate_test_page_severity(
+        &state,
+        &project_id,
+        record_kind,
+        body.severity_id.as_deref(),
+    )
+    .await?;
     let target_uid = match body.user_id.as_deref() {
         Some(raw) => parse_uuid(raw, "Invalid user ID.")?,
         None => caller_id.clone(),
@@ -556,6 +707,8 @@ pub(super) async fn test_page_person(
         created_at: now,
         passed_on_user_ids: Vec::new(),
         is_test_page: true,
+        test_page_record_kind: Some(record_kind.to_string()),
+        test_page_severity_id: severity_id,
         started_by_user_id: Some(caller_id.clone()),
         walks_escalation: false,
         is_observer_page: false,
@@ -664,7 +817,7 @@ pub(super) async fn test_page_person(
         } else {
             "Member"
         },
-        body.record_kind.as_deref().unwrap_or("Incident"),
+        record_kind,
     );
 
     Ok(json_no_cache(&json!({
@@ -696,12 +849,19 @@ pub(super) async fn test_page_policy(
     state.assert_product_enabled(None, "OnCall").await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
-    let _ = (&body.record_kind, &body.severity_id);
+    let record_kind = parse_test_page_record_kind(body.record_kind.as_deref())?;
+    let severity_id = validate_test_page_severity(
+        &state,
+        &project_id,
+        record_kind,
+        body.severity_id.as_deref(),
+    )
+    .await?;
     let pid = parse_uuid(&body.on_call_duty_policy_id, "Invalid policy ID.")?;
     let pol = policy_to_test(&state, &props, &project_id, &pid, TEST_POLICY_NOT_ALLOWED).await?;
     let (log, outcome) = state
         .escalation_engine
-        .start_execution_with_options(
+        .start_test_execution_with_options(
             StartExecutionRequest {
                 project_id: project_id.clone(),
                 on_call_duty_policy_id: pol.id,
@@ -713,17 +873,12 @@ pub(super) async fn test_page_policy(
                 is_test_page: true,
             },
             body.walks_escalation,
-            false,
+            Some(record_kind.to_string()),
+            severity_id,
         )
         .await?;
     let log = record_sender(&state, log, &caller_id).await?;
-    state.notify_test_page_sent(
-        &project_id,
-        &log.id,
-        &caller_id,
-        "Policy",
-        body.record_kind.as_deref().unwrap_or("Incident"),
-    );
+    state.notify_test_page_sent(&project_id, &log.id, &caller_id, "Policy", record_kind);
 
     Ok(json_no_cache(&json!({
         "executionLogId": log.id,
@@ -813,7 +968,7 @@ pub(super) async fn fire_drill_preview(
     let who_is_told = read_monitor_who_is_told(&state, &props, &project_id, &mid).await?;
     let failures = fire_drill_failures(&who_is_told);
     let failure = failure_to_preview(&failures, requested_key.as_deref())?;
-    let _severity_id = fire_drill_severity_id(failure.event)?;
+    let severity_id = fire_drill_severity_id(failure.event)?;
 
     let can_edit_policies = holds_any_permission(&props, &project_id, POLICY_EDIT_PERMS);
     let project_policies: HashMap<String, OnCallPolicyRecord> = state
@@ -857,8 +1012,17 @@ pub(super) async fn fire_drill_preview(
             continue;
         };
         let (preview, first_targets, _, compat_walk_levels, first_ch, walk_ch) =
-            build_policy_test_page_preview(&state, &project_id, pol, &caller_id, &overrides, now)
-                .await?;
+            build_policy_test_page_preview(
+                &state,
+                &project_id,
+                pol,
+                &caller_id,
+                &overrides,
+                now,
+                failure.event.kind.as_str(),
+                Some(severity_id.as_str()),
+            )
+            .await?;
         total_first_channels.extend(first_ch);
         total_walk_channels.extend(walk_ch);
         policy_previews.push(json!({
@@ -911,7 +1075,7 @@ pub(super) async fn fire_drill_start(
     let who_is_told = read_monitor_who_is_told(&state, &props, &project_id, &mid).await?;
     let failures = fire_drill_failures(&who_is_told);
     let failure = failure_to_start(&failures, &event_key)?;
-    let _severity_id = fire_drill_severity_id(failure.event)?;
+    let severity_id = fire_drill_severity_id(failure.event)?;
 
     // Every policy may be tested before any is: a drill never pages some of its policies and
     // is refused the rest.
@@ -934,7 +1098,7 @@ pub(super) async fn fire_drill_start(
     for pol in policies {
         let (log, _) = state
             .escalation_engine
-            .start_execution_with_options(
+            .start_test_execution_with_options(
                 StartExecutionRequest {
                     project_id: project_id.clone(),
                     on_call_duty_policy_id: pol.id.clone(),
@@ -944,7 +1108,8 @@ pub(super) async fn fire_drill_start(
                     is_test_page: true,
                 },
                 walks_escalation,
-                false,
+                Some(failure.event.kind.as_str().to_string()),
+                Some(severity_id.clone()),
             )
             .await?;
         let log = record_sender(&state, log, &caller_id).await?;
@@ -1392,8 +1557,22 @@ pub(super) async fn test_page_result(
     if let Some(name) = policy_name {
         result.insert("policyName".to_string(), json!(name));
     }
-    result.insert("recordKind".to_string(), json!("Incident"));
-    result.insert("severityName".to_string(), json!("Critical"));
+    let record_kind = log
+        .test_page_record_kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Incident");
+    let severity_name = match log.test_page_severity_id.as_deref() {
+        Some(sev_id) => state
+            .incidents_store
+            .find_project_severity(&project_id, record_kind, sev_id)
+            .await?
+            .unwrap_or_else(|| "Critical".to_string()),
+        None => "Critical".to_string(),
+    };
+    result.insert("recordKind".to_string(), json!(record_kind));
+    result.insert("severityName".to_string(), json!(severity_name));
     result.insert("walksEscalation".to_string(), json!(log.walks_escalation));
     result.insert("status".to_string(), json!(test_page_status_of(&log)));
     result.insert("statusMessage".to_string(), json!(log.status_message));

@@ -498,6 +498,8 @@ async fn schedule_single_candidate_policy(
             created_at: ctx.now,
             passed_on_user_ids: Vec::new(),
             is_test_page: false,
+            test_page_record_kind: None,
+            test_page_severity_id: None,
             started_by_user_id: None,
             walks_escalation: false,
             is_observer_page,

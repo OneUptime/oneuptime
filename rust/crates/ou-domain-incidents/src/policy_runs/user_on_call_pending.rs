@@ -200,6 +200,12 @@ fn rule_type_for_record(page: &LoadedPageRow) -> &'static str {
         "When alert on-call policy is executed"
     } else if page.alert_episode_id.is_some() {
         "When alert episode on-call policy is executed"
+    } else if page
+        .test_page_record_kind
+        .as_deref()
+        .is_some_and(|k| k.eq_ignore_ascii_case("Alert"))
+    {
+        "When alert on-call policy is executed"
     } else {
         "When incident on-call policy is executed"
     }
@@ -453,7 +459,11 @@ async fn load_record_title_and_severity(
             None => (None, None, false),
         };
     }
-    (None, page.test_page_severity_id, true)
+    let is_incident_sev = !page
+        .test_page_record_kind
+        .as_deref()
+        .is_some_and(|k| k.eq_ignore_ascii_case("Alert"));
+    (None, page.test_page_severity_id, is_incident_sev)
 }
 
 /// Runs `UserOnCallLog:ExecutePendingExecutions` (`#14107`) until `has_passed()`.
@@ -627,7 +637,9 @@ impl PendingLogCtx {
             alert_id: self.alert_id,
             incident_episode_id: self.incident_episode_id,
             alert_episode_id: self.alert_episode_id,
-            is_test_page: false,
+            is_test_page: self.test_page_kind.is_some()
+                || self.event_type.eq_ignore_ascii_case("Test Page"),
+            test_page_record_kind: self.test_page_kind.clone(),
             test_page_severity_id: self.test_page_sev_id,
         }
     }

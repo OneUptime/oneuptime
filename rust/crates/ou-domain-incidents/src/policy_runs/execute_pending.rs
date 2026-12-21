@@ -28,8 +28,9 @@ use crate::paging_feed::run_text::{
 use crate::paging_feed::RunFeedNews;
 use crate::policy_runs::ai_holds::{classify_ended_ai_hold, AI_HOLD_HOLDING, AI_HOLD_TIME_RAN_OUT};
 use crate::policy_runs::in_flight::{
-    forget_level_in_flight, forget_started_feed, keep_level_in_flight, level_in_flight,
-    read_started_feeds_pending, LevelInFlight, PageStart, ScheduledSend, StartedFeedPending,
+    forget_level_in_flight, forget_move_on_in_flight, forget_started_feed, keep_level_in_flight,
+    level_in_flight, move_on_in_flight, read_started_feeds_pending, LevelInFlight, MoveOnInFlight,
+    PageStart, ScheduledSend, StartedFeedPending,
 };
 use crate::policy_runs::run_message::{refresh_on_call_policy_run_message_now, RunMessageConfig};
 use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore};
@@ -50,9 +51,6 @@ pub const EXECUTE_PENDING_EXECUTIONS: &str =
 
 /// Page size for keyset pagination across `OnCallDutyPolicyExecutionLog` (`POLICY_RUN_PAGE_SIZE`).
 const PAGE_SIZE: i64 = 100;
-
-/// Freshness window for another worker's active `LevelInFlight` heartbeat.
-const IN_FLIGHT_HEARTBEAT_WINDOW_MINUTES: i64 = 2;
 
 /// Unanswered test pages (policy or direct-person) end cleanly after 15 minutes (`#14414` F4i).
 const TEST_PAGE_TIMEOUT_MINUTES: i64 = 15;
@@ -161,6 +159,7 @@ pub(crate) struct PendingRunRow {
     pub(crate) page_again_number: i32,
     pub(crate) is_observer_page: bool,
     pub(crate) triggered_by_user_id: Option<Uuid>,
+    pub(crate) triggered_by_workflow_id: Option<Uuid>,
     pub(crate) is_test_page: bool,
     pub(crate) is_acknowledged: bool,
     pub(crate) ai_hold_outcome: Option<String>,
@@ -331,6 +330,7 @@ const RUN_COLUMNS: &str = r#"SELECT e."_id", e."projectId", e."status", e."statu
        COALESCE(e."pageAgainNumber", 0) AS page_again_num,
        COALESCE(e."isObserverPage", false) AS is_observer_page,
        e."triggeredByUserId",
+       e."triggeredByWorkflowId",
        (e."testPageRecordKind" IS NOT NULL OR e."userNotificationEventType" = 'Test Page') AS is_test_page,
        e."acknowledgedAt" IS NOT NULL AS is_acknowledged,
        e."aiHoldOutcome",
@@ -419,6 +419,7 @@ fn run_of(row: &PgRow) -> Result<PendingRunRow, sqlx::Error> {
         page_again_number: row.try_get("page_again_num")?,
         is_observer_page: row.try_get("is_observer_page")?,
         triggered_by_user_id: row.try_get("triggeredByUserId")?,
+        triggered_by_workflow_id: row.try_get("triggeredByWorkflowId")?,
         is_test_page: row.try_get("is_test_page")?,
         is_acknowledged: row.try_get("is_acknowledged")?,
         ai_hold_outcome: row.try_get("aiHoldOutcome")?,
@@ -491,6 +492,7 @@ async fn stop_deleted_or_archived_policy_run(
                 }
             }
             forget_level_in_flight(deps.cache, run_id_str).await;
+            forget_move_on_in_flight(deps.cache, run_id_str).await;
             deps.oncall_store
                 .tell_run_feed(run_id_str, RunFeedNews::StatusWritten)
                 .await;
@@ -519,8 +521,9 @@ async fn check_pending_run_record_state(
     let Some((kind, record_id)) = run.record else {
         return false;
     };
-    let ended_only_by_answer =
-        run.page_again_number > 0 || run.is_observer_page || run.triggered_by_user_id.is_some();
+    let ended_only_by_answer = run.page_again_number > 0
+        || run.is_observer_page
+        || (run.triggered_by_user_id.is_some() && run.triggered_by_workflow_id.is_none());
     match read_record_lifecycle_state(deps.pool, run.project_id, kind, record_id).await {
         Ok(RecordLifecycleState::Deleted) => {
             let msg = if run.status == "Waiting" {
@@ -705,12 +708,13 @@ async fn advance_waiting_or_scheduled_run(
                 }
                 timing::run_in_page_start(
                     page_start,
-                    engine.advance_execution(run_id_str, None, true),
+                    engine.advance_execution_with_cache(run_id_str, None, true, Some(deps.cache)),
                 )
                 .await
             }
             Ok(false) => {
                 forget_level_in_flight(deps.cache, run_id_str).await;
+                forget_move_on_in_flight(deps.cache, run_id_str).await;
                 summary.skipped += 1;
                 return;
             }
@@ -728,83 +732,54 @@ async fn advance_executing_run(
     now: DateTime<Utc>,
     summary: &mut PendingRunsExecuted,
 ) {
-    let existing_in_flight = level_in_flight(deps.cache, run_id_str).await;
-    if let Some(existing) = &existing_in_flight {
-        if !existing.stopped
-            && (now - existing.heartbeat_at) < Duration::minutes(IN_FLIGHT_HEARTBEAT_WINDOW_MINUTES)
+    let mut last_rule_executed_at = run.last_rule_executed_at;
+    let mut execute_next_in_minutes = run.execute_next_in_minutes;
+
+    // 1. Settle any move-on in flight whose worker died after claiming (issue #8410).
+    if let Some(move_on) = move_on_in_flight(deps.cache, run_id_str).await {
+        if !settle_move_on_in_flight(
+            deps,
+            run,
+            run_id_str,
+            &move_on,
+            now,
+            &mut last_rule_executed_at,
+            &mut execute_next_in_minutes,
+            summary,
+        )
+        .await
         {
-            summary.skipped += 1;
             return;
         }
     }
 
-    // Wait check: skip early if the current level's escalation window has not expired yet.
-    if let Some(last_at) = run.last_rule_executed_at {
-        let wait = Duration::minutes(run.execute_next_in_minutes.max(0));
+    // 2. Resume any escalation level in flight whose paging stopped part way (issues #8406 / #8514)
+    //    BEFORE checking the level's wait window so unpaged responders are paged immediately.
+    let existing_in_flight = level_in_flight(deps.cache, run_id_str).await;
+    if let Some(level) = &existing_in_flight {
+        if handle_level_in_flight(deps, run, run_id_str, level, now, summary).await {
+            return;
+        }
+    }
+
+    // 3. Wait check: skip early if the current level's escalation window has not expired yet.
+    if let Some(last_at) = last_rule_executed_at {
+        let wait = Duration::minutes(execute_next_in_minutes.max(0));
         if now < last_at + wait {
             summary.skipped += 1;
             return;
         }
     }
 
-    let same_level_in_flight = existing_in_flight.as_ref().filter(|existing| {
-        existing.rule_id.is_empty()
-            || run
-                .last_executed_rule_id
-                .is_some_and(|r| r.to_string().eq_ignore_ascii_case(&existing.rule_id))
-    });
-    let preserved_page_start = same_level_in_flight
-        .and_then(|level| level.page_start.as_ref())
-        .and_then(|start| {
-            Some(PageStartMoment {
-                started_at: start.started_at,
-                start: PageStartKind::parse(&start.start)?,
-            })
-        });
-    let scheduled_send = if preserved_page_start.is_some() {
-        None
-    } else {
-        let preserved_send = same_level_in_flight
-            .and_then(|level| level.scheduled_send.as_ref())
-            .and_then(|send| {
-                Some(ScheduledSendMoment {
-                    due_at: send.due_at,
-                    schedule: SendSchedule::parse(&send.schedule)?,
-                })
-            });
-        Some(preserved_send.unwrap_or_else(|| {
-            let wait = Duration::minutes(run.execute_next_in_minutes.max(0));
-            let due_at = timing::get_due_moment(
-                Some(run.last_rule_executed_at.unwrap_or(run.created_at) + wait),
-                now,
-            );
-            ScheduledSendMoment {
-                due_at,
-                schedule: SendSchedule::Escalation,
-            }
-        }))
+    let wait = Duration::minutes(execute_next_in_minutes.max(0));
+    let due_at = timing::get_due_moment(
+        Some(last_rule_executed_at.unwrap_or(run.created_at) + wait),
+        now,
+    );
+    let scheduled_send = ScheduledSendMoment {
+        due_at,
+        schedule: SendSchedule::Escalation,
     };
-
-    let in_flight = LevelInFlight {
-        rule_id: run
-            .last_executed_rule_id
-            .map(|u| u.to_string())
-            .unwrap_or_default(),
-        started_at: now,
-        heartbeat_at: now,
-        stopped: false,
-        first_user_ids: Vec::new(),
-        scheduled_send: scheduled_send.map(|send| ScheduledSend {
-            due_at: send.due_at,
-            schedule: send.schedule.as_str().to_string(),
-        }),
-        page_start: preserved_page_start.map(|start| PageStart {
-            started_at: start.started_at,
-            start: start.start.as_str().to_string(),
-        }),
-        page_again: None,
-    };
-    keep_level_in_flight(deps.cache, run_id_str, &in_flight).await;
 
     // A run handed over to its escalation before Level 1 ever started (e.g. after a server stop
     // or a start failure) ensures its "started" feed entry exists before Level 1 pages
@@ -825,14 +800,225 @@ async fn advance_executing_run(
         Arc::clone(&deps.dispatcher),
         clock,
     );
-    let outcome_res = if let Some(ps) = preserved_page_start {
-        timing::run_in_page_start(ps, engine.advance_execution(run_id_str, None, false)).await
-    } else if let Some(ss) = scheduled_send {
-        timing::run_as_scheduled_send(ss, engine.advance_execution(run_id_str, None, false)).await
-    } else {
-        engine.advance_execution(run_id_str, None, false).await
+    let in_flight = LevelInFlight {
+        rule_id: run
+            .last_executed_rule_id
+            .map(|u| u.to_string())
+            .unwrap_or_default(),
+        started_at: now,
+        heartbeat_at: now,
+        stopped: false,
+        first_user_ids: Vec::new(),
+        scheduled_send: Some(ScheduledSend {
+            due_at: scheduled_send.due_at,
+            schedule: scheduled_send.schedule.as_str().to_string(),
+        }),
+        page_start: None,
+        page_again: None,
     };
+    let outcome_res = timing::run_as_scheduled_send(
+        scheduled_send,
+        engine.advance_execution_with_cache(run_id_str, None, false, Some(deps.cache)),
+    )
+    .await;
     record_advance_outcome(deps, run.id, &in_flight, now, outcome_res, summary).await;
+}
+
+/// Settles a `MoveOnInFlight` claim (`ExecutePendingExecutions.settleMoveOnInFlight`, issue #8410).
+/// Returns `true` to continue evaluating the run on this tick, or `false` to stop early.
+#[allow(clippy::too_many_arguments)]
+async fn settle_move_on_in_flight(
+    deps: &ExecutePendingDeps<'_>,
+    run: &PendingRunRow,
+    run_id_str: &str,
+    move_on: &MoveOnInFlight,
+    now: DateTime<Utc>,
+    last_rule_executed_at: &mut Option<DateTime<Utc>>,
+    execute_next_in_minutes: &mut i64,
+    summary: &mut PendingRunsExecuted,
+) -> bool {
+    if !move_on.is_to_give_back(now) {
+        let same_rule = run
+            .last_executed_rule_id
+            .map(|id| id.to_string())
+            .as_deref()
+            .zip(move_on.last_executed_escalation_rule_id.as_deref())
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+            || (run.last_executed_rule_id.is_none()
+                && move_on.last_executed_escalation_rule_id.is_none());
+        if last_rule_executed_at.map(|dt| dt.timestamp_millis())
+            == Some(move_on.claimed_at.timestamp_millis())
+            && same_rule
+        {
+            summary.skipped += 1;
+            return false;
+        }
+        return true;
+    }
+
+    let expected_rule_uuid = move_on
+        .last_executed_escalation_rule_id
+        .as_deref()
+        .and_then(|raw| Uuid::parse_str(raw).ok());
+    let expected_repeat = move_on
+        .on_call_policy_execution_repeat_count
+        .and_then(|n| i32::try_from(n).ok());
+
+    let res = sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyExecutionLog"
+           SET "lastEscalationRuleExecutedAt" = $3,
+               "executeNextEscalationRuleInMinutes" = CASE
+                   WHEN $6 THEN 0
+                   ELSE "executeNextEscalationRuleInMinutes"
+               END,
+               "updatedAt" = now(),
+               "version" = "version" + 1
+           WHERE "_id" = $1
+             AND "status" = 'Executing'
+             AND date_trunc('milliseconds', "lastEscalationRuleExecutedAt") = date_trunc('milliseconds', $2)
+             AND "lastExecutedEscalationRuleId" IS NOT DISTINCT FROM $4
+             AND ($5::int4 IS NULL OR "onCallPolicyExecutionRepeatCount" = $5)
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(run.id)
+    .bind(move_on.claimed_at)
+    .bind(move_on.previous_last_escalation_rule_executed_at)
+    .bind(expected_rule_uuid)
+    .bind(expected_repeat)
+    .bind(move_on.passes_empty_level)
+    .execute(deps.pool)
+    .await;
+
+    let given_back = match res {
+        Ok(done) => done.rows_affected() > 0,
+        Err(err) => {
+            tracing::error!(
+                run_id = %run.id,
+                error = %err,
+                "Failed giving back stale on-call move-on claim; leaving in flight for retry"
+            );
+            summary.failed += 1;
+            return false;
+        }
+    };
+
+    forget_move_on_in_flight(deps.cache, run_id_str).await;
+    if given_back {
+        tracing::warn!(
+            run_id = %run.id,
+            claimed_at = %move_on.claimed_at.to_rfc3339(),
+            "On-call execution log move-on never finished; claim given back and moving on now"
+        );
+        *last_rule_executed_at = move_on.previous_last_escalation_rule_executed_at;
+        if move_on.passes_empty_level {
+            *execute_next_in_minutes = 0;
+        }
+    }
+    true
+}
+
+/// Inspects an existing `LevelInFlight` marker (`ExecutePendingExecutions.resumeLevelInFlight`).
+/// Returns `true` when the level was handled (either actively in progress -> skipped, or resumed
+/// on this tick), or `false` when the marker was stale and forgotten so normal escalation proceeds.
+async fn handle_level_in_flight(
+    deps: &ExecutePendingDeps<'_>,
+    run: &PendingRunRow,
+    run_id_str: &str,
+    level: &LevelInFlight,
+    now: DateTime<Utc>,
+    summary: &mut PendingRunsExecuted,
+) -> bool {
+    let preserved_page_start = level.page_start.as_ref().and_then(|start| {
+        Some(PageStartMoment {
+            started_at: start.started_at,
+            start: PageStartKind::parse(&start.start)?,
+        })
+    });
+    let preserved_send = if preserved_page_start.is_some() {
+        None
+    } else {
+        level.scheduled_send.as_ref().and_then(|send| {
+            Some(ScheduledSendMoment {
+                due_at: send.due_at,
+                schedule: SendSchedule::parse(&send.schedule)?,
+            })
+        })
+    };
+
+    // Case 1: Page-again start that failed/stopped before its first rule was recorded (#8514).
+    if level.page_again.is_some() && run.last_executed_rule_id.is_none() {
+        if !level.is_to_resume(now) {
+            summary.skipped += 1;
+            return true;
+        }
+        let clock = Arc::new(ManualClock::new(now));
+        let engine = EscalationEngine::new(
+            Arc::clone(&deps.oncall_store),
+            Arc::clone(&deps.dispatcher),
+            clock,
+        );
+        let outcome_res = if let Some(ps) = preserved_page_start {
+            timing::run_in_page_start(
+                ps,
+                engine.start_handed_over_page_again(run_id_str, level, Some(deps.cache)),
+            )
+            .await
+        } else if let Some(ss) = preserved_send {
+            timing::run_as_scheduled_send(
+                ss,
+                engine.start_handed_over_page_again(run_id_str, level, Some(deps.cache)),
+            )
+            .await
+        } else {
+            engine
+                .start_handed_over_page_again(run_id_str, level, Some(deps.cache))
+                .await
+        };
+        record_advance_outcome(deps, run.id, level, now, outcome_res, summary).await;
+        return true;
+    }
+
+    // Case 2: Marker belongs to a rule the run is no longer on -> forget stale marker.
+    let matches_current_rule = run
+        .last_executed_rule_id
+        .is_some_and(|cur| cur.to_string().eq_ignore_ascii_case(&level.rule_id));
+    if !matches_current_rule {
+        forget_level_in_flight(deps.cache, run_id_str).await;
+        return false;
+    }
+
+    // Case 3: Current level is still actively paging (not stopped and heartbeat fresh) -> wait.
+    if !level.is_to_resume(now) {
+        summary.skipped += 1;
+        return true;
+    }
+
+    // Case 4: Current level stopped or heartbeat went stale -> resume paging remaining responders.
+    tracing::warn!(
+        run_id = %run.id,
+        rule_id = %level.rule_id,
+        started_at = %level.started_at.to_rfc3339(),
+        "On-call escalation level stopped part way; resuming unpaged responders"
+    );
+    let clock = Arc::new(ManualClock::new(now));
+    let engine = EscalationEngine::new(
+        Arc::clone(&deps.oncall_store),
+        Arc::clone(&deps.dispatcher),
+        clock,
+    );
+    let outcome_res = if let Some(ps) = preserved_page_start {
+        timing::run_in_page_start(ps, engine.resume_level(run_id_str, level, Some(deps.cache)))
+            .await
+    } else if let Some(ss) = preserved_send {
+        timing::run_as_scheduled_send(ss, engine.resume_level(run_id_str, level, Some(deps.cache)))
+            .await
+    } else {
+        engine
+            .resume_level(run_id_str, level, Some(deps.cache))
+            .await
+    };
+    record_advance_outcome(deps, run.id, level, now, outcome_res, summary).await;
+    true
 }
 
 async fn process_pending_run(
@@ -934,6 +1120,7 @@ async fn finish_handled_run(
     {
         Ok(true) => {
             forget_level_in_flight(deps.cache, &run_id_str).await;
+            forget_move_on_in_flight(deps.cache, &run_id_str).await;
             deps.oncall_store
                 .tell_run_feed(&run_id_str, RunFeedNews::StatusWritten)
                 .await;
@@ -1035,6 +1222,7 @@ async fn record_advance_outcome(
     match outcome_res {
         Ok(outcome) => {
             forget_level_in_flight(deps.cache, &run_id_str).await;
+            forget_move_on_in_flight(deps.cache, &run_id_str).await;
             forget_started_feed(deps.cache, &run_id_str).await;
             let _ = deps.cache.delete(&run_failure_key(run_id)).await;
             if outcome.claimed {
@@ -1108,6 +1296,7 @@ async fn record_advance_outcome(
                     }
                 }
                 forget_level_in_flight(deps.cache, &run_id_str).await;
+                forget_move_on_in_flight(deps.cache, &run_id_str).await;
                 let _ = deps.cache.delete(&fk).await;
             } else {
                 tracing::error!(
@@ -1116,10 +1305,17 @@ async fn record_advance_outcome(
                     error = %err_str,
                     "Failed to advance pending on-call policy execution; backing off for retry"
                 );
-                let mut stopped = in_flight.clone();
-                stopped.stopped = true;
-                stopped.heartbeat_at = now;
-                keep_level_in_flight(deps.cache, &run_id_str, &stopped).await;
+                let already_stopped = level_in_flight(deps.cache, &run_id_str)
+                    .await
+                    .is_some_and(|existing| existing.stopped);
+                if !already_stopped
+                    && (!in_flight.rule_id.is_empty() || in_flight.page_again.is_some())
+                {
+                    let mut stopped = in_flight.clone();
+                    stopped.stopped = true;
+                    stopped.heartbeat_at = now;
+                    keep_level_in_flight(deps.cache, &run_id_str, &stopped).await;
+                }
                 let backoff = RunStepFailureBackoff {
                     failed_tries: tries,
                     retry_at_ms: now.timestamp_millis() + run_step_backoff_minutes(tries) * 60_000,

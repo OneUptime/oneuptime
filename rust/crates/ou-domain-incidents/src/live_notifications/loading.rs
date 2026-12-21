@@ -749,7 +749,15 @@ impl LiveNotificationDispatcher {
             .flatten();
             return Ok((vec![PAGE_RULE_TYPES[3]], false, sev));
         }
-        // Test page: check all 4 page rule types (optionally narrowed by testPageSeverityId).
-        Ok((PAGE_RULE_TYPES.to_vec(), true, page.test_page_severity_id))
+        // Test page: scope by `testPageRecordKind` (`Incident` vs `Alert`) and `testPageSeverityId`.
+        match page.test_page_record_kind.as_deref() {
+            Some(kind) if kind.eq_ignore_ascii_case("Alert") => {
+                Ok((vec![PAGE_RULE_TYPES[2]], false, page.test_page_severity_id))
+            }
+            Some(kind) if kind.eq_ignore_ascii_case("Incident") => {
+                Ok((vec![PAGE_RULE_TYPES[0]], true, page.test_page_severity_id))
+            }
+            _ => Ok((PAGE_RULE_TYPES.to_vec(), true, page.test_page_severity_id)),
+        }
     }
 }

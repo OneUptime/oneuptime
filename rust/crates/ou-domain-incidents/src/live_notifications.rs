@@ -598,6 +598,7 @@ impl LiveNotificationDispatcher {
                 incident_episode_id: r.10,
                 alert_episode_id: r.11,
                 is_test_page,
+                test_page_record_kind: r.12,
                 test_page_severity_id: r.13,
             };
             (page, r.14)
@@ -745,7 +746,9 @@ impl LiveNotificationDispatcher {
         }
 
         // Zero-rule fallback via Node's `choose_fallback_methods` (#14110).
-        if !matched_any_live_rule && (page.is_test_page || !disable_fallback) {
+        // Respects `Project.disableOnCallNotificationFallback` for both live and test pages
+        // (`UserOnCallLogService.handleNoMatchingNotificationRule`).
+        if !matched_any_live_rule && !disable_fallback {
             let fallback_targets = self
                 .select_zero_rule_fallback(
                     page.project_id,
@@ -1330,6 +1333,7 @@ pub(crate) struct LoadedPageRow {
     pub(crate) incident_episode_id: Option<Uuid>,
     pub(crate) alert_episode_id: Option<Uuid>,
     pub(crate) is_test_page: bool,
+    pub(crate) test_page_record_kind: Option<String>,
     pub(crate) test_page_severity_id: Option<Uuid>,
 }
 
@@ -1467,6 +1471,7 @@ mod tests {
             incident_episode_id,
             alert_episode_id,
             is_test_page: false,
+            test_page_record_kind: None,
             test_page_severity_id: None,
         }
     }

@@ -114,10 +114,10 @@ impl PgOnCallStore {
                    "onCallPolicyExecutionRepeatCount", "pagingStartsAt", "acknowledgedByUserId",
                    "acknowledgedAt", "createdAt", "testPageRecordKind", "pageMessage",
                    "createdByUserId", "testPageWalksEscalation", "isObserverPage",
-                   "triggeredByWorkflowId", "triggeredByWorkflowName",
+                   "triggeredByWorkflowId", "triggeredByWorkflowName", "testPageSeverityId",
                    "version", "createdByActorType", "updatedAt"{column})
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                   $19, $20, $21, $22, $23, 1, '{SYSTEM_ACTOR}', now(){value})
+                   $19, $20, $21, $22, $23, $24, 1, '{SYSTEM_ACTOR}', now(){value})
                ON CONFLICT ("_id") DO UPDATE SET
                    "status" = CASE
                        WHEN "OnCallDutyPolicyExecutionLog"."acknowledgedAt" IS NOT NULL THEN "OnCallDutyPolicyExecutionLog"."status"
@@ -137,11 +137,25 @@ impl PgOnCallStore {
                    "acknowledgedByUserId" = COALESCE("OnCallDutyPolicyExecutionLog"."acknowledgedByUserId", EXCLUDED."acknowledgedByUserId"),
                    "acknowledgedAt" = COALESCE("OnCallDutyPolicyExecutionLog"."acknowledgedAt", EXCLUDED."acknowledgedAt"),
                    "createdByUserId" = EXCLUDED."createdByUserId",
+                   "testPageRecordKind" = COALESCE(EXCLUDED."testPageRecordKind", "OnCallDutyPolicyExecutionLog"."testPageRecordKind"),
+                   "testPageSeverityId" = COALESCE(EXCLUDED."testPageSeverityId", "OnCallDutyPolicyExecutionLog"."testPageSeverityId"),
                    "testPageWalksEscalation" = EXCLUDED."testPageWalksEscalation",
                    "isObserverPage" = EXCLUDED."isObserverPage",
                    "version" = "OnCallDutyPolicyExecutionLog"."version" + 1, "updatedAt" = now()
                RETURNING "status", (SELECT "status" FROM "before") AS "statusBefore""#
         );
+        let test_page_record_kind = is_test_page.then(|| {
+            log.test_page_record_kind
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Incident")
+        });
+        let test_page_severity_id = if is_test_page {
+            optional_id(log.test_page_severity_id.as_deref())?
+        } else {
+            None
+        };
         let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id_to_write(&log.id)?)
             .bind(id_to_write(&log.project_id)?)
@@ -164,7 +178,7 @@ impl PgOnCallStore {
             .bind(optional_id(log.acknowledged_by_user_id.as_deref())?)
             .bind(log.acknowledged_at)
             .bind(log.created_at)
-            .bind(is_test_page.then_some("Incident"))
+            .bind(test_page_record_kind)
             .bind(is_test_page.then(|| fit(&log.trigger_title, 500)))
             .bind(optional_id(Some(&log.record_id))?)
             .bind(optional_id(log.started_by_user_id.as_deref())?)
@@ -177,7 +191,8 @@ impl PgOnCallStore {
                     .map(str::trim)
                     .filter(|name| !name.is_empty())
                     .map(|name| fit(name, 100)),
-            );
+            )
+            .bind(test_page_severity_id);
         let written = query.fetch_one(&self.pool).await.map_err(failed)?;
         let status_before = written
             .try_get::<Option<String>, _>("statusBefore")
