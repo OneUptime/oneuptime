@@ -191,14 +191,23 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: ./Scripts/PackageManagers/windows/TestMsiUpgrade.ps1 -Arch $env:ARCH -MsiDirectory msi -LogDirectory "$env:RUNNER_TEMP/msi-logs"
 
+      # Stage the agent's logs (on C:) beside the installer and stand-in logs
+      # (on RUNNER_TEMP, which is D: on GitHub-hosted Windows runners):
+      # actions/upload-artifact cannot compute a common root across two drive
+      # letters and falls back to GITHUB_WORKSPACE, failing the upload.
+      - name: Collect the agent's logs beside the MSI logs
+        if: failure()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/msi-logs/agent" | Out-Null
+          Copy-Item -Path 'C:/ProgramData/oneuptime-infrastructure-agent/*.log' -Destination "$env:RUNNER_TEMP/msi-logs/agent" -ErrorAction SilentlyContinue
+
       - name: Keep the installer's, the stand-in's and the agent's logs
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: infrastructure-agent-msi-logs-${{ matrix.arch }}
-          path: |
-            ${{ runner.temp }}/msi-logs
-            C:/ProgramData/oneuptime-infrastructure-agent/*.log
+          path: ${{ runner.temp }}/msi-logs
           if-no-files-found: ignore
           retention-days: 7
 

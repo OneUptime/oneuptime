@@ -225,39 +225,56 @@ $server = Start-Job -ArgumentList $Port, $RequestLog -ScriptBlock {
     $listener.Prefixes.Add("http://127.0.0.1:$Port/")
     $listener.Start()
     while ($listener.IsListening) {
-        $context = $listener.GetContext()
-        $request = $context.Request
-        $buffer = [System.IO.MemoryStream]::new()
-        $request.InputStream.CopyTo($buffer)
-        $bytes = $buffer.ToArray()
-        if ($request.Headers['Content-Encoding'] -eq 'gzip') {
-            $gzip = [System.IO.Compression.GZipStream]::new(
-                [System.IO.MemoryStream]::new($bytes),
-                [System.IO.Compression.CompressionMode]::Decompress)
-            $plain = [System.IO.MemoryStream]::new()
-            $gzip.CopyTo($plain)
-            $bytes = $plain.ToArray()
-        }
-        $line = [ordered]@{
-            method       = $request.HttpMethod
-            path         = $request.Url.AbsolutePath
-            agentVersion = [string]$request.Headers['X-OneUptime-Agent-Version']
-            body         = [System.Text.Encoding]::UTF8.GetString($bytes)
-        } | ConvertTo-Json -Compress
-        # The test reads the file as this writes it: try again while it does.
-        for ($attempt = 0; $attempt -lt 40; $attempt++) {
-            try {
-                Add-Content -Path $RequestLog -Value $line -ErrorAction Stop
+        $context = $null
+        try {
+            $context = $listener.GetContext()
+            $request = $context.Request
+            $buffer = [System.IO.MemoryStream]::new()
+            $request.InputStream.CopyTo($buffer)
+            $bytes = $buffer.ToArray()
+            if ($request.Headers['Content-Encoding'] -eq 'gzip') {
+                $gzip = [System.IO.Compression.GZipStream]::new(
+                    [System.IO.MemoryStream]::new($bytes),
+                    [System.IO.Compression.CompressionMode]::Decompress)
+                $plain = [System.IO.MemoryStream]::new()
+                $gzip.CopyTo($plain)
+                $bytes = $plain.ToArray()
+            }
+            $line = [ordered]@{
+                method       = $request.HttpMethod
+                path         = $request.Url.AbsolutePath
+                agentVersion = [string]$request.Headers['X-OneUptime-Agent-Version']
+                body         = [System.Text.Encoding]::UTF8.GetString($bytes)
+            } | ConvertTo-Json -Compress
+            # The test reads the file as this writes it: try again while it does.
+            for ($attempt = 0; $attempt -lt 40; $attempt++) {
+                try {
+                    Add-Content -Path $RequestLog -Value $line -ErrorAction Stop
+                    break
+                } catch {
+                    Start-Sleep -Milliseconds 50
+                }
+            }
+            $answer = [System.Text.Encoding]::UTF8.GetBytes('{}')
+            $context.Response.StatusCode = 200
+            $context.Response.ContentType = 'application/json'
+            $context.Response.OutputStream.Write($answer, 0, $answer.Length)
+            $context.Response.Close()
+        } catch {
+            # A client that disconnects before reading the answer (such as a
+            # timed-out readiness probe) throws on Write/Close; drop only that
+            # connection and keep serving unless the listener itself stopped.
+            if ($null -ne $context) {
+                try {
+                    $context.Response.Abort()
+                } catch {
+                    # Ignore cleanup errors on an already-closed connection.
+                }
+            }
+            if (-not $listener.IsListening) {
                 break
-            } catch {
-                Start-Sleep -Milliseconds 50
             }
         }
-        $answer = [System.Text.Encoding]::UTF8.GetBytes('{}')
-        $context.Response.StatusCode = 200
-        $context.Response.ContentType = 'application/json'
-        $context.Response.OutputStream.Write($answer, 0, $answer.Length)
-        $context.Response.Close()
     }
 }
 $listening = $false
