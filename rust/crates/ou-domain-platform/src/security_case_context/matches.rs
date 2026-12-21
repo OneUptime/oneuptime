@@ -8,45 +8,27 @@
 use super::{
     bool_of, col_str, cut_text, date_of, id_of, int_of_val, iso, object,
     read_security_case_context_scope, select, table, SourceTracker, CONTEXT_READ_TIMEOUT_SECS,
-    SECURITY_FINDING_CLASS_UIDS,
-};
-use crate::security_case_connections::match_rules::{
-    get_observable_search_values, SECURITY_CONNECTION_MAX_ENTITIES,
 };
 use crate::security_case_event_evidence::build_event_snapshot;
 use crate::security_case_matches::{
-    get_detection_match_window, SECURITY_CASE_MATCHES_MAX_DETECTIONS,
-    SECURITY_CASE_MATCHES_MAX_EVENTS, SECURITY_CASE_MATCHES_MAX_WINDOW_IN_HOURS,
+    build_fallback_lookup, collect_unvouched_addresses, query_matched_event_outcomes,
+    query_matched_event_rows, try_build_rule_lookup, DetectionLookupInput, MatchLookup,
+    RuleLookupInput, SECURITY_CASE_MATCHES_MAX_DETECTIONS, SECURITY_CASE_MATCHES_MAX_EVENTS,
 };
-use crate::security_data_hooks::network_address_block::{
-    parse as parse_address_block, AddressFamily, NetworkAddressBlock,
-};
-use crate::security_event_scope::push_event_filter;
 use crate::security_rule_library::library_response_steps_for_yaml;
 use crate::security_signals::entities::read_security_entities;
-use crate::security_signals::matched_events::{
-    read_matched_events, MatchedEvents, SNAPSHOT_COLUMNS,
-};
-use crate::security_signals::SECURITY_DETECTION_TEXT_LIMIT;
+use crate::security_signals::matched_events::{read_matched_events, MatchedEvents};
 use crate::security_trusted_proxies::read_sources as read_trusted_proxy_sources;
-use crate::sigma_clickhouse::{compile as compile_sigma, field_expression};
-use crate::sigma_correlations::Correlation;
 use crate::telemetry_reads::service_filter_of;
-use crate::threat_intel::range_sql::{
-    address_family_sql, range_network_sql, RANGE_OBSERVABLE_PARAMETER,
-};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_analytics_api::AnalyticsApiError;
-use ou_db_ch::{
-    format_clickhouse_datetime64, ChParamType, ClickHouseClient, ParamOptions, QuerySettings,
-    Statement, TimeoutOverflowMode,
-};
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use ou_http_kit::SsrfPolicy;
 use ou_security::log_parsers::client_address_trust::{
-    canonical_address, get_security_address_scope, is_untrusted_proxy_address,
-    read_unvouched_forwarding, SecurityAddressScope, TrustedProxies, UnvouchedForwarding,
+    get_security_address_scope, is_untrusted_proxy_address, SecurityAddressScope, TrustedProxies,
+    UnvouchedForwarding,
 };
 use ou_security::sigma::{
     DetectionRuleDefinition, SigmaConditionNode, SigmaFieldRequirement, SigmaRule, SigmaValue,
@@ -58,6 +40,8 @@ use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 use yaml_rust2::{Yaml, YamlLoader};
+
+pub use crate::security_case_matches::SecurityCaseMatchBasis;
 
 /// Maximum `lookFor` values across a rule (`SECURITY_CASE_MATCHES_MAX_LOOK_FOR`).
 pub const SECURITY_CASE_MATCHES_MAX_LOOK_FOR: usize = 20;
@@ -75,10 +59,6 @@ const DETECTION_RULE_RESPONSE_STEPS_MAX: usize = 10;
 const DETECTION_RULE_RESPONSE_STEP_TEXT_MAX_LENGTH: usize = 300;
 /// Maximum ID length of a response step (`DETECTION_RULE_RESPONSE_STEP_ID_MAX_LENGTH`).
 const DETECTION_RULE_RESPONSE_STEP_ID_MAX_LENGTH: usize = 40;
-/// Maximum ClickHouse statement size for detection reads (`DETECTION_READ_MAX_BYTES`, 1 MB).
-const DETECTION_READ_MAX_BYTES: usize = 1024 * 1024;
-/// First-match window for Threat Intel feeds (`THREAT_INTEL_FIRST_MATCH_WINDOW_IN_MINUTES`).
-const THREAT_INTEL_FIRST_MATCH_WINDOW_IN_MINUTES: i64 = 15;
 /// Field name for Sigma keyword selections (`KEYWORD_FIELD`).
 pub const KEYWORD_FIELD: &str = "message";
 /// Minimum literal fragment length (`MIN_FRAGMENT_LENGTH`).
@@ -106,21 +86,6 @@ const CATEGORY_FIELDS: &[&str] = &[
     "requestoutcome",
 ];
 const NO_FALSE_POSITIVE_WORDS: &[&str] = &["unknown", "none", "n/a", "na", "-"];
-
-/// How a detection's events were found (`SecurityCaseMatchBasis`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SecurityCaseMatchBasis {
-    /// The rule's own condition for the detection's group.
-    RuleCondition,
-    /// A correlation's steps for the detection's group.
-    CorrelationSteps,
-    /// Events carrying a threat-intel indicator.
-    Indicator,
-    /// The recorded event of a connected product's alert.
-    RecordedEvent,
-    /// Events naming what the detection is about.
-    NamedEntities,
-}
 
 /// Source tracked in a matches response (`SecurityCaseMatchesSource`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -701,281 +666,37 @@ fn is_kept_event_past_retention(event: &Map<String, Value>, now: DateTime<Utc>) 
         .unwrap_or(false)
 }
 
-fn cut_short_detection_text_start(value: &str) -> Option<&str> {
-    if value.encode_utf16().count() == SECURITY_DETECTION_TEXT_LIMIT && value.ends_with('…') {
-        value.strip_suffix('…')
-    } else {
-        None
-    }
-}
-
-fn split_group_values(group_value: &str) -> Vec<String> {
-    group_value
-        .split(" / ")
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(String::from)
-        .collect()
-}
-
-fn observables_condition(values: &[String]) -> Statement {
-    let mut stmt = Statement::from_sql("hasAny(observables, ");
-    stmt.push_text_array_param(
-        &get_observable_search_values(values, SECURITY_CONNECTION_MAX_ENTITIES),
-        ParamOptions::read_by_index(),
-    );
-    stmt.push_sql(")");
-    stmt
-}
-
-fn array_holds_address_in_range_sql(column: &str, block: &NetworkAddressBlock) -> Statement {
-    let network = block
-        .text
-        .split_once('/')
-        .map_or(block.text.as_str(), |(addr, _)| addr);
-    let family = match block.family {
-        AddressFamily::V4 => 4,
-        AddressFamily::V6 => 6,
-    };
-    let mut stmt = Statement::from_sql(format!(
-        "arrayExists({RANGE_OBSERVABLE_PARAMETER} -> {} = {family} AND {} = ",
-        address_family_sql(RANGE_OBSERVABLE_PARAMETER),
-        range_network_sql(
-            RANGE_OBSERVABLE_PARAMETER,
-            &family.to_string(),
-            &block.prefix_length.to_string(),
-        )
-    ));
-    stmt.push_sql("IPv6CIDRToRange(toIPv6OrDefault(");
-    stmt.push_text_param(network, ParamOptions::keep_out_of_plan());
-    stmt.push_sql(&format!(
-        "), toUInt8({})).1, {column})",
-        if family == 4 {
-            96 + block.prefix_length
-        } else {
-            block.prefix_length
-        }
-    ));
-    stmt
-}
-
-fn indicator_condition(group_value: &str) -> Statement {
-    let parsed = parse_address_block(group_value);
-    let is_range = parsed.as_ref().is_some_and(|block| {
-        let max = match block.family {
-            AddressFamily::V4 => 32,
-            AddressFamily::V6 => 128,
-        };
-        block.prefix_length < max
-    });
-    let Some(block) = parsed.filter(|_| is_range) else {
-        return observables_condition(&[group_value.to_string()]);
-    };
-    let mut stmt = Statement::from_sql("(");
-    stmt.append(&observables_condition(&[group_value.to_string()]));
-    stmt.push_sql(" OR ");
-    stmt.append(&array_holds_address_in_range_sql("observables", &block));
-    stmt.push_sql(")");
-    stmt
-}
-
-struct MatchLookup {
-    basis: SecurityCaseMatchBasis,
-    condition: Statement,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-    exclude_findings: bool,
-}
-
-fn statement_fits_detection_budget(stmt: &Statement) -> bool {
-    let param_bytes: usize = stmt.params.values().map(String::len).sum();
-    stmt.sql.len().saturating_add(param_bytes) <= DETECTION_READ_MAX_BYTES
-}
-
-fn try_build_rule_lookup(
-    rule_row: &PgRow,
-    definition: &DetectionRuleDefinition,
+fn lookup_for_detection_row(
+    rule_row: Option<&PgRow>,
+    definition: Option<&DetectionRuleDefinition>,
     detection: &PgRow,
     now: DateTime<Utc>,
 ) -> Option<MatchLookup> {
-    let group_value = col_str(detection, "groupValue").trim().to_string();
-    let cut_short = cut_short_detection_text_start(&group_value);
-    let interval = int_of_val(rule_row.get("evaluationIntervalInMinutes"))
-        .unwrap_or(1)
-        .max(1);
-    let first_seen = date_of(detection, "firstSeenAt");
-    let last_seen = date_of(detection, "lastSeenAt");
-
-    let append_starts_with = |cond: &mut Statement, expr: &Statement, prefix: &str| {
-        cond.push_sql(" AND startsWith(");
-        cond.append(expr);
-        cond.push_sql(", ");
-        cond.push_text_param(prefix, ParamOptions::plain());
-        cond.push_sql(")");
-    };
-
-    let (basis, condition, start, end) = match definition {
-        DetectionRuleDefinition::Single { rule, .. } => {
-            let compiled = compile_sigma(rule).ok()?;
-            let mut cond = Statement::from_sql("(");
-            cond.append(&compiled);
-            cond.push_sql(")");
-            let group_by = col_str(rule_row, "groupByField").trim().to_string();
-            if !group_by.is_empty() {
-                if let Some(prefix) = cut_short {
-                    append_starts_with(&mut cond, &field_expression(&group_by), prefix);
-                } else if !group_value.is_empty() {
-                    cond.push_sql(" AND ");
-                    cond.append(&field_expression(&group_by));
-                    cond.push_sql(" = ");
-                    cond.push_text_param(&group_value, ParamOptions::plain());
-                }
-            }
-            let (start, end) =
-                get_detection_match_window(first_seen, last_seen, Some(interval), now)?;
-            (SecurityCaseMatchBasis::RuleCondition, cond, start, end)
-        }
-        DetectionRuleDefinition::Correlation {
-            correlation, steps, ..
-        } => {
-            if steps.is_empty() {
-                return None;
-            }
-            let corr = Correlation { correlation, steps };
-            let (base_cond, group_expr) = corr.events_read().ok()?;
-            let mut cond = Statement::from_sql("(");
-            cond.append(&base_cond);
-            cond.push_sql(")");
-            if let Some(expr) = group_expr {
-                if let Some(prefix) = cut_short {
-                    append_starts_with(&mut cond, &expr, prefix);
-                } else if !group_value.is_empty() {
-                    cond.push_sql(" AND has(");
-                    cond.push_text_array_param(&[group_value], ParamOptions::plain());
-                    cond.push_sql(", ");
-                    cond.append(&expr);
-                    cond.push_sql(")");
-                }
-            }
-            let first = first_seen?;
-            let last = last_seen.unwrap_or(first);
-            let minute = Duration::minutes(1);
-            let first_firing = first.min(last);
-            let last_firing = first.max(last);
-            let run_start = first_firing - Duration::minutes(interval);
-            let start = corr.reads_from(run_start) - minute;
-            let max_end = (start + Duration::hours(SECURITY_CASE_MATCHES_MAX_WINDOW_IN_HOURS))
-                .max(first_firing + minute);
-            let end = (last_firing + minute).min(max_end).min(now);
-            (
-                SecurityCaseMatchBasis::CorrelationSteps,
-                cond,
-                start,
-                end.max(start),
-            )
-        }
-    };
-
-    if !statement_fits_detection_budget(&condition) {
-        return None;
-    }
-
-    Some(MatchLookup {
-        basis,
-        condition,
-        start,
-        end,
-        exclude_findings: false,
-    })
-}
-
-fn build_fallback_lookup(detection: &PgRow, now: DateTime<Utc>) -> Option<MatchLookup> {
     let source = col_str(detection, "source");
-    let group_value = col_str(detection, "groupValue").trim().to_string();
-    let first_seen = date_of(detection, "firstSeenAt");
-    let last_seen = date_of(detection, "lastSeenAt");
-
-    if source == "Threat Intel" && !group_value.is_empty() {
-        let (start, end) = get_detection_match_window(
-            first_seen,
-            last_seen,
-            Some(THREAT_INTEL_FIRST_MATCH_WINDOW_IN_MINUTES),
-            now,
-        )?;
-        return Some(MatchLookup {
-            basis: SecurityCaseMatchBasis::Indicator,
-            condition: indicator_condition(&group_value),
-            start,
-            end,
-            exclude_findings: true,
-        });
-    }
-
-    let event_uid = col_str(detection, "eventUid").trim().to_string();
-    if source == "Connected Product" && !event_uid.is_empty() {
-        let (start, end) =
-            get_detection_match_window(first_seen, last_seen, Some(24 * 60 - 1), now)?;
-        let mut condition = Statement::from_sql("eventUid = ");
-        condition.push_text_param(&event_uid, ParamOptions::plain());
-        return Some(MatchLookup {
-            basis: SecurityCaseMatchBasis::RecordedEvent,
-            condition,
-            start,
-            end,
-            exclude_findings: false,
-        });
-    }
-
-    let values: Vec<String> = if !group_value.is_empty() {
-        split_group_values(&group_value)
-    } else {
-        read_security_entities(detection.get("entities"))
-            .into_iter()
-            .map(|e| e.value)
-            .collect()
+    let group_value = col_str(detection, "groupValue");
+    let entities = read_security_entities(detection.get("entities"));
+    let event_uid = col_str(detection, "eventUid");
+    let input = DetectionLookupInput {
+        source: &source,
+        group_value: &group_value,
+        entities: &entities,
+        event_uid: &event_uid,
+        first_seen_at: date_of(detection, "firstSeenAt"),
+        last_seen_at: date_of(detection, "lastSeenAt"),
     };
-    if values.is_empty() {
-        return None;
+    if let (Some(rule_row), Some(def)) = (rule_row, definition) {
+        let group_by_field = col_str(rule_row, "groupByField");
+        let rule_input = RuleLookupInput {
+            group_by_field: &group_by_field,
+            evaluation_interval_in_minutes: int_of_val(rule_row.get("evaluationIntervalInMinutes"))
+                .unwrap_or(1)
+                .max(1),
+        };
+        if let Some(lookup) = try_build_rule_lookup(&rule_input, def, &input, now) {
+            return Some(lookup);
+        }
     }
-    let (start, end) = get_detection_match_window(first_seen, last_seen, None, now)?;
-    Some(MatchLookup {
-        basis: SecurityCaseMatchBasis::NamedEntities,
-        condition: observables_condition(&values),
-        start,
-        end,
-        exclude_findings: true,
-    })
-}
-
-fn build_match_where(
-    project_id: Uuid,
-    lookup: &MatchLookup,
-    filter: &TelemetryServiceFilter,
-) -> Statement {
-    let mut stmt = Statement::from_sql("projectId = ");
-    stmt.push_param(ChParamType::String, project_id.to_string())
-        .push_sql(" AND time >= ")
-        .push_param(
-            ChParamType::DateTime64,
-            format_clickhouse_datetime64(lookup.start),
-        )
-        .push_sql(" AND time <= ")
-        .push_param(
-            ChParamType::DateTime64,
-            format_clickhouse_datetime64(lookup.end),
-        )
-        .push_sql(" AND (")
-        .append(&lookup.condition)
-        .push_sql(")");
-    if lookup.exclude_findings {
-        let excluded: Vec<String> = SECURITY_FINDING_CLASS_UIDS
-            .iter()
-            .map(i64::to_string)
-            .collect();
-        stmt.push_sql(&format!(" AND classUid NOT IN ({})", excluded.join(", ")));
-    }
-    push_event_filter(&mut stmt, filter);
-    stmt
+    build_fallback_lookup(&input, now)
 }
 
 async fn read_events_from_clickhouse(
@@ -984,59 +705,24 @@ async fn read_events_from_clickhouse(
     lookup: &MatchLookup,
     filter: &TelemetryServiceFilter,
 ) -> Result<(Vec<Value>, u64, BTreeMap<String, u64>), AnalyticsApiError> {
-    let where_events = build_match_where(project_id, lookup, filter);
-    let where_outcomes = build_match_where(project_id, lookup, filter);
-
-    let mut events_stmt = Statement::from_sql(format!(
-        "SELECT {} FROM {}.SecurityEventItemV1 WHERE ",
-        SNAPSHOT_COLUMNS.join(", "),
-        clickhouse.database()
-    ));
-    events_stmt
-        .append(&where_events)
-        .push_sql(" ORDER BY time ASC LIMIT ")
-        .push_param(
-            ChParamType::Int64,
-            SECURITY_CASE_MATCHES_MAX_EVENTS.to_string(),
-        );
-
-    let mut outcomes_stmt = Statement::from_sql(format!(
-        "SELECT requestOutcome, count() AS matched FROM {}.SecurityEventItemV1 WHERE ",
-        clickhouse.database()
-    ));
-    outcomes_stmt
-        .append(&where_outcomes)
-        .push_sql(" GROUP BY requestOutcome");
-
-    let settings = QuerySettings {
-        max_execution_time_secs: Some(CONTEXT_READ_TIMEOUT_SECS),
-        timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
-        ..QuerySettings::default()
-    };
-
-    let (event_rows, outcome_rows) = tokio::join!(
-        clickhouse.query_readonly_statement_json_values(&events_stmt, &settings),
-        clickhouse.query_readonly_statement_json_values(&outcomes_stmt, &settings),
+    let (event_rows, outcome_res) = tokio::join!(
+        query_matched_event_rows(
+            clickhouse,
+            project_id,
+            lookup,
+            Some(filter),
+            CONTEXT_READ_TIMEOUT_SECS,
+        ),
+        query_matched_event_outcomes(
+            clickhouse,
+            project_id,
+            lookup,
+            Some(filter),
+            CONTEXT_READ_TIMEOUT_SECS,
+        ),
     );
-    let event_rows = event_rows
-        .map_err(|e| AnalyticsApiError::Internal(format!("ClickHouse read failed: {e}")))?;
-    let outcome_rows = outcome_rows
-        .map_err(|e| AnalyticsApiError::Internal(format!("ClickHouse read failed: {e}")))?;
-
-    let mut outcomes: BTreeMap<String, u64> = BTreeMap::new();
-    let mut matched_event_count: u64 = 0;
-    for row in &outcome_rows {
-        let count = crate::security_case_connections::parse_clickhouse_u64(row.get("matched"));
-        let outcome = row
-            .get("requestOutcome")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        if count > 0 {
-            *outcomes.entry(outcome).or_insert(0) += count;
-            matched_event_count = matched_event_count.saturating_add(count);
-        }
-    }
+    let event_rows = event_rows.map_err(AnalyticsApiError::Internal)?;
+    let (matched_event_count, outcomes) = outcome_res.map_err(AnalyticsApiError::Internal)?;
 
     let events: Vec<Value> = event_rows
         .iter()
@@ -1178,23 +864,18 @@ pub async fn build_case_matches(
         let rule_row = id_of(detection, "detectionRuleId").and_then(|rid| rules_by_id.get(&rid));
 
         let mut match_rule = None;
-        let mut lookup = None;
+        let mut definition = None;
         if let Some(rule_row) = rule_row {
             let rule_uuid = id_of(rule_row, "_id").and_then(|s| Uuid::parse_str(&s).ok());
             let yaml = col_str(rule_row, "sigmaRuleYaml");
             let mut reader = RuleReader::new(pool, project_id);
-            let definition = match reader.parse(rule_uuid, &yaml).await {
+            definition = match reader.parse(rule_uuid, &yaml).await {
                 Ok(parsed) => reader.bind(parsed).await.ok(),
                 Err(_) => None,
             };
             match_rule = Some(to_match_rule(rule_row, definition.as_ref()));
-            if let Some(def) = definition.as_ref() {
-                lookup = try_build_rule_lookup(rule_row, def, detection, now);
-            }
         }
-        if lookup.is_none() {
-            lookup = build_fallback_lookup(detection, now);
-        }
+        let lookup = lookup_for_detection_row(rule_row, definition.as_ref(), detection, now);
 
         let mut answer = SecurityCaseMatchedDetectionJson {
             id: det_id.clone(),
@@ -1413,43 +1094,34 @@ pub fn read_case_unvouched_addresses(
     matches: &SecurityCaseMatchesJson,
     proxies: Option<&TrustedProxies>,
 ) -> Vec<SecurityCaseUnvouchedAddressJson> {
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut out = Vec::new();
-
-    for detection in &matches.detections {
-        for ev in &detection.events {
-            if out.len() >= SECURITY_CASE_MATCHES_MAX_UNVOUCHED_ADDRESSES {
-                return out;
-            }
-            let Some(obj) = ev.as_object() else {
-                continue;
-            };
+    let events = matches
+        .detections
+        .iter()
+        .flat_map(|d| d.events.iter())
+        .filter_map(|ev| {
+            let obj = ev.as_object()?;
             let principal_ip = obj
                 .get("principalIp")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let Some(address) = canonical_address(principal_ip) else {
-                continue;
-            };
-            if seen.contains(&address) {
-                continue;
-            }
-            let Some(attrs) = obj.get("attributes").and_then(Value::as_object) else {
-                continue;
-            };
-            if let Some(forwarding) = read_unvouched_forwarding(attrs, proxies) {
-                seen.insert(address.clone());
-                let reason = read_unvouched_proxy_reason(&forwarding, proxies);
-                out.push(SecurityCaseUnvouchedAddressJson {
-                    address,
-                    proxy: forwarding.hop,
-                    reason,
-                });
-            }
+            let attrs = obj.get("attributes").and_then(Value::as_object)?;
+            Some((principal_ip, attrs))
+        });
+    collect_unvouched_addresses(
+        events,
+        proxies,
+        Some(SECURITY_CASE_MATCHES_MAX_UNVOUCHED_ADDRESSES),
+    )
+    .into_iter()
+    .map(|(address, forwarding)| {
+        let reason = read_unvouched_proxy_reason(&forwarding, proxies);
+        SecurityCaseUnvouchedAddressJson {
+            address,
+            proxy: forwarding.hop,
+            reason,
         }
-    }
-
-    out
+    })
+    .collect()
 }
 
 /// Enriches `matches` with `unvouchedAddresses` using the project's current trusted proxies
