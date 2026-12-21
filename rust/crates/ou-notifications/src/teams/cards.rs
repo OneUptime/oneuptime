@@ -1,4 +1,5 @@
 use super::*;
+use crate::slack::trim_trailing_blank_lines_outside_fence;
 
 // ============================================================================
 // 4. Adaptive Card v1.5 Builder + Token Exchange + Proactive & Incoming Webhook Client
@@ -45,7 +46,7 @@ pub fn build_adaptive_card_v15(
                 ChatMarkdownPiece::Markdown(text) => {
                     body.push(json!({
                         "type": "TextBlock",
-                        "text": text,
+                        "text": trim_trailing_blank_lines_outside_fence(&text),
                         "wrap": true
                     }));
                 }

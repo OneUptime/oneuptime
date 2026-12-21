@@ -69,3 +69,23 @@ fn a_channel_the_connection_keeps_is_used_unless_it_is_another_workspaces() {
     assert_eq!(kept(Some("T2")), None);
     assert_eq!(cached_slack_channel(&misc, "dev", None), None);
 }
+
+#[test]
+fn teams_card_with_inline_image_drops_inter_paragraph_blank_lines_before_image() {
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let card = teams_card(
+        &[PostBlock::Markdown(format!(
+            "Before\n\n![chart]({png})\n\nAfter"
+        ))],
+        &[],
+        true,
+    );
+    assert_eq!(
+        card["body"],
+        json!([
+            { "type": "TextBlock", "text": "Before", "wrap": true, "markdown": true },
+            { "type": "Image", "url": png, "altText": "chart", "msTeams": { "allowExpand": true } },
+            { "type": "TextBlock", "text": "After", "wrap": true, "markdown": true }
+        ])
+    );
+}

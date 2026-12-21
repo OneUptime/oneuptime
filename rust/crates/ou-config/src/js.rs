@@ -298,15 +298,7 @@ pub fn value_to_string(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::Null => "null".to_string(),
         serde_json::Value::Bool(flag) => flag.to_string(),
-        serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                i.to_string()
-            } else if let Some(u) = n.as_u64() {
-                u.to_string()
-            } else {
-                number_to_string(n.as_f64().unwrap_or(f64::NAN))
-            }
-        }
+        serde_json::Value::Number(n) => number_to_string(n.as_f64().unwrap_or(f64::NAN)),
         serde_json::Value::String(text) => text.clone(),
         serde_json::Value::Array(items) => items
             .iter()
@@ -541,6 +533,26 @@ mod tests {
             "[object Object]"
         );
         assert_eq!(value_to_string(&serde_json::json!(1e21)), "1e+21");
+        assert_eq!(
+            value_to_string(&serde_json::json!(9_007_199_254_740_991_i64)),
+            "9007199254740991"
+        );
+        assert_eq!(
+            value_to_string(&serde_json::json!(9_007_199_254_740_993_i64)),
+            "9007199254740992"
+        );
+        assert_eq!(
+            value_to_string(&serde_json::json!(u64::MAX)),
+            "18446744073709552000"
+        );
+        assert_eq!(
+            value_to_string(&serde_json::json!(i64::MAX)),
+            "9223372036854776000"
+        );
+        assert_eq!(
+            value_to_string(&serde_json::json!(i64::MIN)),
+            "-9223372036854776000"
+        );
     }
 
     #[test]
