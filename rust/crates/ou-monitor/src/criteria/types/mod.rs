@@ -9,8 +9,8 @@
 //!   `XCP-ng`, `Ceph`, `Storage Array`, `IoT Device`).
 
 use crate::criteria::{
-    convert_to_number, filter_type, heartbeat_minutes, js_number, minutes_between, JudgedMonitor,
-    NotJudged,
+    convert_to_number, filter_type, heartbeat_minutes, js_number, judged_on_the_check,
+    minutes_between, JudgedMonitor, NotJudged,
 };
 use crate::grouping::deep_find;
 use crate::json::truthy;
@@ -265,20 +265,7 @@ pub fn judge_extended_filter(
     response: &Value,
     filter: &Map<String, Value>,
 ) -> Result<Option<String>, NotJudged> {
-    if filter.get("checkOn").and_then(Value::as_str) == Some("JavaScript Expression") {
-        return Err(NotJudged(
-            "a JavaScript expression filter runs in Node's script sandbox".to_string(),
-        ));
-    }
-    if truthy(filter.get("evaluateOverTime")) && truthy(filter.get("evaluateOverTimeOptions")) {
-        let check_on = filter
-            .get("checkOn")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        return Err(NotJudged(format!(
-            "the \"{check_on}\" filter is evaluated over time, from checks stored in ClickHouse"
-        )));
-    }
+    judged_on_the_check(filter)?;
 
     match monitor.monitor_type {
         monitor_type::CUSTOM_JS_CODE => Ok(judge_custom_code_filter(response, filter)),

@@ -3,17 +3,30 @@
 //! `Criteria/APIRequestCriteria` and `Criteria/CompareCriteria`: each filter
 //! on the check alone, the criteria in order, the first one met deciding.
 //!
-//! What Node judges with stored history (filters evaluated over time, counted
-//! over checks or compared with the previous check, and a criteria held until
-//! its own recovery condition is met), with a script (JavaScript expressions)
-//! or only in some hours is not judged here: it answers [`NotJudged`], so
-//! nothing changes on a guess.
+//! Layout of this tree:
+//! - [`criteria`](self): synchronous request/SSL/incoming-request filter evaluation,
+//!   shared comparison helpers, and top-level dispatch.
+//! - [`types`]: synchronous filter evaluators for all extended monitor types
+//!   (Synthetic, Custom JS, DNS/DNSSEC, NTP, Domain, SQL/Database, External Status Page,
+//!   Server, Incoming Email, Network Device, Probe Status, Telemetry, and Infrastructure;
+//!   re-exported at `crate::criteria_types` for backward compatibility).
+//! - `async_eval`: asynchronous evaluation adding `ou-sandbox` JavaScript expressions,
+//!   ClickHouse evaluate-over-time windows, match history, and recovery criteria.
+//! - `per_series`: per-series grouped criteria fan-out.
+//!
+//! What synchronous evaluation cannot judge on a single check alone (filters
+//! evaluated over time, counted over checks or compared with the previous check,
+//! a criteria held until its own recovery condition is met, or a JavaScript
+//! expression filter requiring async sandbox evaluation) answers [`NotJudged`],
+//! so nothing changes on a guess.
 
-use crate::active_hours::is_criteria_active;
-use crate::criteria_types::{
+pub mod types;
+
+use self::types::{
     extra_check_on, find_disk_metric, is_metric_backed_monitor_type, monitor_type,
     to_agent_disk_path,
 };
+use crate::active_hours::is_criteria_active;
 use crate::evaluation_summary::{
     MonitorEvaluationCriteriaResult, MonitorEvaluationFilterResult, MonitorEvaluationSeries,
     MonitorEvaluationSeriesRow, MonitorEvaluationSummary,
@@ -310,12 +323,12 @@ fn is_judged_over_time(filter: &Map<String, Value>) -> bool {
     truthy(filter.get("evaluateOverTime")) && truthy(filter.get("evaluateOverTimeOptions"))
 }
 
-/// What every filter needs before it is judged on the check alone.
-fn judged_on_the_check(filter: &Map<String, Value>) -> Result<(), NotJudged> {
+/// What every synchronous filter needs before it is judged on the check alone.
+pub(crate) fn judged_on_the_check(filter: &Map<String, Value>) -> Result<(), NotJudged> {
     let check_on = text_of(filter, "checkOn");
     if check_on == check_on::JAVASCRIPT_EXPRESSION {
         return Err(NotJudged(
-            "a JavaScript expression filter runs in Node's script sandbox".to_string(),
+            "a JavaScript expression filter requires async sandbox evaluation".to_string(),
         ));
     }
     if is_judged_over_time(filter) {
@@ -773,7 +786,7 @@ pub fn judge_filter(
     if monitor.monitor_type == INCOMING_REQUEST {
         return judge_incoming_request_filter(response, filter, monitor.now);
     }
-    crate::criteria_types::judge_extended_filter(monitor, response, filter)
+    self::types::judge_extended_filter(monitor, response, filter)
 }
 
 /// A criteria's filters on a check (`isMonitorInstanceCriteriaFiltersMet`):
@@ -1562,6 +1575,36 @@ mod wave4_criteria_tests {
         assert!(ctx.contains("system.cpu.utilization"), "ctx={ctx}");
         assert!(ctx.contains("92.5"), "ctx={ctx}");
         assert!(ctx.contains("web-01"), "ctx={ctx}");
+        Ok(())
+    }
+
+    #[test]
+    fn sync_javascript_expression_filter_reports_async_sandbox_requirement(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let filter_val = json!({
+            "checkOn": check_on::JAVASCRIPT_EXPRESSION,
+            "filterType": filter_type::TRUE,
+            "value": "{{responseStatusCode}} === 200"
+        });
+        let filter = filter_val.as_object().ok_or("filter object")?;
+        let expected = NotJudged(
+            "a JavaScript expression filter requires async sandbox evaluation".to_string(),
+        );
+        assert_eq!(
+            judge_request_filter(&json!({}), filter),
+            Err(expected.clone())
+        );
+        assert_eq!(
+            self::types::judge_extended_filter(
+                JudgedMonitor {
+                    monitor_type: monitor_type::DNS,
+                    now: Utc::now(),
+                },
+                &json!({}),
+                filter,
+            ),
+            Err(expected)
+        );
         Ok(())
     }
 }
