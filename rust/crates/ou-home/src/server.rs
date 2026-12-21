@@ -3602,4 +3602,49 @@ mod tests {
         assert!(printed.contains("[REDACTED]"));
         assert!(!printed.contains("super-secret-cluster-key-123"));
     }
+
+    #[tokio::test]
+    async fn resellers_and_self_hosted_link_live_aws_enterprise_listing(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const AWS_ENTERPRISE_URL: &str =
+            "https://aws.amazon.com/marketplace/pp/prodview-zbaj5q6cglvdw";
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let runtime = RuntimeState::new("home", "OneUptime", "18.7.0", "aws-listing");
+        runtime.gate().open();
+        let app = build_home_router(state, runtime);
+
+        let (status, _, resellers_html) = get_text(&app, "/resellers").await?;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            resellers_html.contains(AWS_ENTERPRISE_URL),
+            "/resellers should link the public AWS Enterprise listing"
+        );
+        assert!(
+            !resellers_html.contains("cloud-marketplace-coming-soon"),
+            "/resellers should no longer render a Coming soon badge for any marketplace listing"
+        );
+
+        let (md_status, _, resellers_md) = get_text(&app, "/resellers.md").await?;
+        assert_eq!(md_status, StatusCode::OK);
+        assert!(
+            resellers_md.contains(&format!("[OneUptime Enterprise]({AWS_ENTERPRISE_URL})")),
+            "/resellers.md should link the public AWS Enterprise listing"
+        );
+        assert!(
+            !resellers_md.contains("coming soon"),
+            "/resellers.md should not mark AWS Enterprise as coming soon"
+        );
+
+        let (sh_status, _, self_hosted_html) = get_text(&app, "/enterprise/self-hosted").await?;
+        assert_eq!(sh_status, StatusCode::OK);
+        assert!(
+            self_hosted_html.contains(AWS_ENTERPRISE_URL),
+            "/enterprise/self-hosted should link the public AWS Enterprise listing"
+        );
+        assert!(
+            self_hosted_html.contains("AWS Marketplace<span class=\"sr-only\"> (opens in a new tab)</span></a>, <a href=\"https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise\""),
+            "/enterprise/self-hosted should join AWS and Microsoft with a comma separator"
+        );
+        Ok(())
+    }
 }
