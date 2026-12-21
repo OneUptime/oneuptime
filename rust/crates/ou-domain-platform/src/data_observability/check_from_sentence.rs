@@ -6,7 +6,7 @@
 //! and their types - and the sentence, and asked for one read-only query that counts the rows
 //! that break the rule, with when to alert: above 0, for a rule that must never be broken. Its
 //! answer is read strictly ([`read_check_suggestion`]): JSON only, the query held to everything a
-//! Custom SQL check is ([`check_custom_sql`]), and nothing saved - the person reviews it, as any
+//! Custom SQL check is ([`check_custom_sql_for_dialect`]), and nothing saved - the person reviews it, as any
 //! check, before adding it. A MongoDB collection has no SQL: its check is an aggregation
 //! pipeline, held to everything a MongoDB custom check is ([`check_mongo_pipeline`]).
 //!
@@ -16,7 +16,7 @@
 
 use crate::data_observability::asset_facts::{read_data_asset_columns, DataAssetColumn};
 use crate::data_observability::check_rules::{
-    check_custom_sql, check_mongo_pipeline, DATAVERSE_NO_WITH_MESSAGE,
+    check_custom_sql_for_dialect, check_mongo_pipeline, DATAVERSE_NO_WITH_MESSAGE,
 };
 use crate::data_observability::check_sql::{quote_identifier, starts_with_with, table_reference};
 use crate::data_observability::js::{clamp_utf16, is_js_white_space, js_trim};
@@ -32,6 +32,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::response::Response;
 use ou_ai::{AiLogRequest, LLMMessage, ProjectLlm, INTERACTIVE_AI_GENERATION_TIMEOUT_MS};
+use ou_database_agent::statements::SqlReadOnlyDialect;
 use ou_db_pg::data_store_kinds::collector_engine_of_kind;
 use ou_db_pg::DbError;
 use ou_monitor::json::js_number_text;
@@ -536,7 +537,11 @@ pub fn read_check_suggestion(
     let custom_sql = if engine == Some("mongodb") {
         read_pipeline_answer(&answer)?
     } else {
-        let sql = check_custom_sql(text_field(&answer, "sql").unwrap_or_default())?;
+        let dialect = engine
+            .map(SqlReadOnlyDialect::from_engine)
+            .unwrap_or(SqlReadOnlyDialect::Generic);
+        let sql =
+            check_custom_sql_for_dialect(text_field(&answer, "sql").unwrap_or_default(), dialect)?;
         if engine == Some("dataverse") && starts_with_with(sql) {
             return Err(DATAVERSE_NO_WITH_MESSAGE.to_string());
         }

@@ -8,7 +8,7 @@
 //! with a statement timeout. For PostgreSQL and MySQL the statements are exactly those the
 //! Database Agent builds ([`ou_database_agent::statements`]).
 
-use crate::data_observability::check_rules::check_custom_sql;
+use crate::data_observability::check_rules::check_custom_sql_for_dialect;
 use ou_database_agent::check_types::{
     is_query_check_type, is_sampleable_check_type, AVERAGE, CUSTOM_SQL, DISTINCT_COUNT,
     DUPLICATE_PERCENT, FAILING_ROWS, FAILING_ROW_CHECK_TYPES, FORMAT_MISMATCH_PERCENT,
@@ -16,7 +16,7 @@ use ou_database_agent::check_types::{
     MINIMUM, NULL_PERCENT, ORPHAN_COUNT, ROW_COUNT, SUM,
 };
 use ou_database_agent::js::{utf16_len, utf16_prefix};
-use ou_database_agent::statements::js_number_text;
+use ou_database_agent::statements::{js_number_text, SqlReadOnlyDialect};
 
 /// The longest pattern a check matches.
 const MAX_PATTERN_LENGTH: usize = 500;
@@ -385,8 +385,12 @@ fn for_dataverse(target: &DataCheckTarget) -> Result<DataCheckTarget, String> {
     })
 }
 
-fn custom_query(target: &DataCheckTarget) -> Result<String, String> {
-    check_custom_sql(target.custom_sql.as_deref().unwrap_or_default()).map(str::to_string)
+fn custom_query(engine: &str, target: &DataCheckTarget) -> Result<String, String> {
+    check_custom_sql_for_dialect(
+        target.custom_sql.as_deref().unwrap_or_default(),
+        SqlReadOnlyDialect::from_engine(engine),
+    )
+    .map(str::to_string)
 }
 
 /// `buildDataCheckStatement`: the one statement a check runs on `engine`.
@@ -409,9 +413,9 @@ pub fn build_data_check_statement(
     if target.check_type == FAILING_ROWS {
         return Ok(DataCheckStatement {
             sql: format!(
-                "SELECT COUNT(*) AS {} FROM ({}){}",
+                "SELECT COUNT(*) AS {} FROM (\n{}\n){}",
                 value_alias(engine),
-                custom_query(target)?,
+                custom_query(engine, target)?,
                 alias_of(engine, "oneuptime_check")
             ),
             params,
@@ -419,11 +423,17 @@ pub fn build_data_check_statement(
         });
     }
     if target.check_type == CUSTOM_SQL {
-        let sql = custom_query(target)?;
+        let sql = custom_query(engine, target)?;
         let limited = match engine {
-            "sqlserver" => format!("SELECT TOP {MAX_SEGMENTS_PER_CHECK} * FROM ({sql}) AS oneuptime_check"),
-            "oracle" => format!("SELECT * FROM ({sql}) oneuptime_check FETCH FIRST {MAX_SEGMENTS_PER_CHECK} ROWS ONLY"),
-            _ => format!("SELECT * FROM ({sql}) AS oneuptime_check LIMIT {MAX_SEGMENTS_PER_CHECK}"),
+            "sqlserver" => {
+                format!("SELECT TOP {MAX_SEGMENTS_PER_CHECK} * FROM (\n{sql}\n) AS oneuptime_check")
+            }
+            "oracle" => format!(
+                "SELECT * FROM (\n{sql}\n) oneuptime_check FETCH FIRST {MAX_SEGMENTS_PER_CHECK} ROWS ONLY"
+            ),
+            _ => format!(
+                "SELECT * FROM (\n{sql}\n) AS oneuptime_check LIMIT {MAX_SEGMENTS_PER_CHECK}"
+            ),
         };
         return Ok(DataCheckStatement {
             sql: limited,
@@ -525,8 +535,8 @@ pub fn build_data_check_sample_statement(
                 engine,
                 "*",
                 &format!(
-                    "({}){}",
-                    custom_query(target)?,
+                    "(\n{}\n){}",
+                    custom_query(engine, target)?,
                     alias_of(engine, "oneuptime_check")
                 ),
                 None,
@@ -685,6 +695,24 @@ mod tests {
             build_freshness_statement("mysql", "", "orders", "updated_at")?,
             "SELECT MAX(`updated_at`) AS value FROM `orders`"
         );
+        // Trailing `--` comment cannot comment out `) AS oneuptime_check` in wrapped subqueries.
+        let mut with_comment = target(FAILING_ROWS);
+        with_comment.custom_sql = Some("SELECT id FROM orders -- trailing comment".to_string());
+        assert_eq!(
+            build_data_check_statement("postgresql", &with_comment)?.sql,
+            "SELECT COUNT(*) AS value FROM (\nSELECT id FROM orders -- trailing comment\n) AS oneuptime_check"
+        );
+        assert_eq!(
+            build_data_check_sample_statement("sqlserver", &with_comment)?,
+            Some((
+                "SELECT TOP 20 * FROM (\nSELECT id FROM orders -- trailing comment\n) AS oneuptime_check".to_string(),
+                Vec::new()
+            ))
+        );
+        // Subquery breakout via unbalanced `)` is refused by every engine.
+        let mut breakout = target(CUSTOM_SQL);
+        breakout.custom_sql = Some("SELECT 1) AS x UNION ALL SELECT 2 -- ".to_string());
+        assert!(build_data_check_statement("postgresql", &breakout).is_err());
         Ok(())
     }
 }

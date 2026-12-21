@@ -11,6 +11,7 @@ use crate::data_observability::asset_facts::{
     asset_kind, data_table_key, DataAssetColumn, MAX_COLUMNS_PER_DATA_ASSET,
 };
 use crate::data_observability::check_planner::CheckLimits;
+use crate::data_observability::check_rules::contains_forbidden_mongo_key;
 use crate::data_observability::collection::ApprovedHosts;
 use crate::data_observability::engines::http::EngineError;
 use crate::data_observability::engines::{
@@ -42,8 +43,6 @@ const MONGO_FIELD_SAMPLE_SIZE: i64 = 100;
 const MONGO_COLLECTION_CONCURRENCY: usize = 4;
 
 const SYSTEM_DATABASES: [&str; 3] = ["admin", "local", "config"];
-const FORBIDDEN_PIPELINE_KEYS: [&str; 5] =
-    ["$out", "$merge", "$function", "$accumulator", "$where"];
 const MONGO_NUMBER_TYPES: [&str; 6] = ["int", "long", "double", "decimal", "integer", "number"];
 const MONGO_ABSENT_TYPES: [&str; 3] = ["null", "missing", "undefined"];
 
@@ -150,21 +149,6 @@ pub struct MongoCheckStatement {
     pub empty_value: Option<f64>,
 }
 
-fn contains_forbidden_key(value: &Value, depth: usize) -> bool {
-    if depth > 50 {
-        return false;
-    }
-    match value {
-        Value::Array(items) => items
-            .iter()
-            .any(|item| contains_forbidden_key(item, depth + 1)),
-        Value::Object(map) => map.iter().any(|(k, v)| {
-            FORBIDDEN_PIPELINE_KEYS.contains(&k.as_str()) || contains_forbidden_key(v, depth + 1)
-        }),
-        _ => false,
-    }
-}
-
 /// Parses and validates a planned MongoDB check statement (`readMongoCheckStatement`).
 pub fn read_mongo_check_statement(sql: &str) -> Result<MongoCheckStatement, EngineError> {
     let parsed: Value =
@@ -178,7 +162,7 @@ pub fn read_mongo_check_statement(sql: &str) -> Result<MongoCheckStatement, Engi
     let Some(pipeline_arr) = obj.get("pipeline").and_then(Value::as_array) else {
         return Err(EngineError::plain("Not a MongoDB check."));
     };
-    if contains_forbidden_key(&Value::Array(pipeline_arr.clone()), 0) {
+    if contains_forbidden_mongo_key(&Value::Array(pipeline_arr.clone()), 0) {
         return Err(EngineError::plain("Not a MongoDB check."));
     }
     let database = obj
@@ -1009,6 +993,23 @@ mod tests {
             r#"{"database":"shop","collection":"orders","pipeline":[{"$count":"value"}],"emptyValue":0}"#
         )
         .is_ok());
+        // Fail closed when a forbidden operator is buried beyond nesting depth 50.
+        for op in ["$out", "$merge", "$function", "$accumulator", "$where"] {
+            let mut nested = json!({ op: "evil" });
+            for _ in 0..52 {
+                nested = json!({ "a": nested });
+            }
+            let stmt = json!({
+                "database": "shop",
+                "collection": "orders",
+                "pipeline": [{ "$match": nested }],
+            })
+            .to_string();
+            assert!(
+                read_mongo_check_statement(&stmt).is_err(),
+                "52-level nested {op} must be refused by read_mongo_check_statement"
+            );
+        }
     }
 
     #[test]
