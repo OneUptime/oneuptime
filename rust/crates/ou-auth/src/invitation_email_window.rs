@@ -188,6 +188,42 @@ impl InvitationEmailWindow {
 mod tests {
     use super::*;
     use crate::passkeys::InMemoryChallengeStore;
+    use crate::AuthError;
+    use async_trait::async_trait;
+
+    #[derive(Debug)]
+    struct FailingChallengeStore;
+
+    #[async_trait]
+    impl ChallengeStore for FailingChallengeStore {
+        async fn set(&self, _key: &str, _value: String, _ttl: Duration) -> Result<(), AuthError> {
+            Err(AuthError::Internal("valkey down".to_string()))
+        }
+        async fn set_nx(
+            &self,
+            _key: &str,
+            _value: String,
+            _ttl: Duration,
+        ) -> Result<bool, AuthError> {
+            Err(AuthError::Internal("valkey down".to_string()))
+        }
+        async fn get(&self, _key: &str) -> Result<Option<String>, AuthError> {
+            Err(AuthError::Internal("valkey down".to_string()))
+        }
+        async fn take(&self, _key: &str) -> Result<Option<String>, AuthError> {
+            Err(AuthError::Internal("valkey down".to_string()))
+        }
+        async fn take_if_json_matches(
+            &self,
+            _key: &str,
+            _expected: &[(&str, &str)],
+        ) -> Result<Option<String>, AuthError> {
+            Err(AuthError::Internal("valkey down".to_string()))
+        }
+        async fn take_if_equals(&self, _key: &str, _expected: &str) -> Result<bool, AuthError> {
+            Err(AuthError::Internal("valkey down".to_string()))
+        }
+    }
 
     #[tokio::test]
     async fn project_window_deduplicates_releases_and_ends_early() {
@@ -238,5 +274,37 @@ mod tests {
         )
         .await;
         assert!(after.is_claimed);
+
+        // Renew extends/sets both project and status-page windows cleanly.
+        let proj = "11111111-1111-4111-8111-111111111111";
+        let user = "22222222-2222-4222-8222-222222222222";
+        InvitationEmailWindow::renew(&store, proj, user, 3600).await;
+        assert!(
+            !InvitationEmailWindow::claim(&store, proj, user, 3600)
+                .await
+                .is_claimed
+        );
+        InvitationEmailWindow::renew_for_status_page(&store, sp, "bob@example.com", 3600).await;
+        assert!(
+            !InvitationEmailWindow::claim_for_status_page(&store, sp, "bob@example.com", 3600)
+                .await
+                .is_claimed
+        );
+
+        // Failing store fails open on claim and never errors on release/renew/end.
+        let broken = FailingChallengeStore;
+        let mut opened = InvitationEmailWindow::claim(
+            &store,
+            proj,
+            "33333333-3333-4333-8333-333333333333",
+            3600,
+        )
+        .await;
+        opened.release(&broken).await;
+        let fail_open = InvitationEmailWindow::claim(&broken, proj, user, 3600).await;
+        assert!(fail_open.is_claimed);
+        InvitationEmailWindow::renew(&broken, proj, user, 3600).await;
+        InvitationEmailWindow::end(&broken, proj, &[user]).await;
+        InvitationEmailWindow::end_for_status_page(&broken, sp, "bob@example.com").await;
     }
 }

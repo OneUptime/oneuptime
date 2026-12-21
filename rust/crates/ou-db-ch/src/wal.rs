@@ -1018,5 +1018,51 @@ mod tests {
         assert_eq!(cfg.max_total_bytes, 256 * 1024 * 1024);
         assert!(cfg.fsync_on_write);
         assert_eq!(cfg.backpressure_status, 503);
+
+        // Default directory when TELEMETRY_WAL_DIR is unset + invalid batch bytes warning path.
+        let default_env = EnvSource::from_pairs([("TELEMETRY_FANIN_MAX_BATCH_BYTES", "0")]);
+        let default_cfg = WalConfig::from_env(&default_env);
+        assert!(default_cfg.dir.ends_with("oneuptime-telemetry-wal"));
+        assert_eq!(default_cfg.max_segment_bytes, DEFAULT_WAL_MAX_SEGMENT_BYTES);
+    }
+
+    #[test]
+    fn wal_edge_cases_cover_empty_batch_rotation_rewrite_guards_and_max_total_bytes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let mut cfg = WalConfig::new(dir.path().join("wal"));
+        cfg.max_segment_bytes = 30;
+        cfg.max_total_bytes = 1024;
+        let wal = LocalDiskWal::open(cfg)?;
+        assert_eq!(wal.max_total_bytes(), 1024);
+
+        // Empty batch is a no-op returning the current active segment id.
+        let active_id = wal.append_batch_sync(&[])?;
+        assert_eq!(active_id, 1);
+
+        // Batch spanning multiple segments rotates cleanly inside append_batch_sync.
+        let r1 = WalRecord {
+            table: "LogItemV3".into(),
+            payload: b"{\"a\":1234567890}\n".to_vec(),
+        };
+        let r2 = WalRecord {
+            table: "LogItemV3".into(),
+            payload: b"{\"b\":1234567890}\n".to_vec(),
+        };
+        let seg_after = wal.append_batch_sync(&[r1.clone(), r2.clone()])?;
+        assert!(seg_after > 1);
+
+        // Rewriting an active (non-sealed) segment is refused.
+        assert!(matches!(
+            wal.rewrite_sealed_segment(seg_after, std::slice::from_ref(&r1)),
+            Err(ClickHouseError::Protocol(_))
+        ));
+
+        // Seal active segment, rewrite with empty remaining -> compacts it; compacting again returns false (NotFound).
+        let sealed_active = wal.seal_active_segment();
+        assert!(sealed_active > seg_after);
+        wal.rewrite_sealed_segment(seg_after, &[])?;
+        assert!(!wal.compact_sealed_segment(seg_after)?);
+        Ok(())
     }
 }

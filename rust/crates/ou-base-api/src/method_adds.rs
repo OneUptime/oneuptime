@@ -98,3 +98,20 @@ impl CreateGate for NotificationMethodAddLimit {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_security::{InMemoryRateLimitStore, VerificationCodeRateLimitConfig};
+
+    #[test]
+    fn debug_formats_notification_method_add_limit() {
+        let store = Arc::new(InMemoryRateLimitStore::new());
+        let limit = Arc::new(VerificationCodeRateLimit::new(
+            store,
+            VerificationCodeRateLimitConfig::default(),
+        ));
+        let gate = NotificationMethodAddLimit::new(limit, ClientIpResolver::default());
+        assert!(format!("{gate:?}").contains("NotificationMethodAddLimit"));
+    }
+}

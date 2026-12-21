@@ -197,4 +197,70 @@ mod tests {
         );
         assert_eq!(table_name("bad table;"), None);
     }
+
+    #[derive(Default)]
+    struct CapturingSink {
+        refused: Mutex<Vec<(String, &'static str, DateTime<Utc>)>>,
+        cleared: Mutex<Vec<String>>,
+    }
+
+    impl InsertRefusalSink for CapturingSink {
+        fn refused(&self, table: &str, code: &'static str, at: DateTime<Utc>) {
+            self.refused.lock().push((table.to_string(), code, at));
+        }
+
+        fn cleared(&self, table: &str) {
+            self.cleared.lock().push(table.to_string());
+        }
+    }
+
+    #[test]
+    fn installed_sink_throttles_refusals_and_clears_marked_tables() {
+        let sink = Arc::new(CapturingSink::default());
+        install(Arc::clone(&sink) as Arc<dyn InsertRefusalSink>);
+
+        let t0 = DateTime::from_timestamp(1_760_000_000, 0).unwrap_or_else(Utc::now);
+        let disk_full = ClickHouseError::Http(
+            "HTTP 507: Code: 243. DB::Exception: no space (NOT_ENOUGH_SPACE)".to_string(),
+        );
+        let parse_err = ClickHouseError::Http(
+            "HTTP 400: Code: 27. DB::Exception: bad row (CANNOT_PARSE_INPUT_ASSERTION_FAILED)"
+                .to_string(),
+        );
+
+        // Non-refusal error and invalid table name are ignored.
+        record_at("LogItemV3", &parse_err, t0);
+        record_at("bad table;", &disk_full, t0);
+        assert!(sink.refused.lock().is_empty());
+
+        // First refusal is recorded; a repeat within RECORD_INTERVAL is throttled.
+        record_at("LogItemV3", &disk_full, t0);
+        record_at("LogItemV3", &disk_full, t0 + chrono::Duration::seconds(5));
+        assert_eq!(sink.refused.lock().len(), 1);
+
+        // After RECORD_INTERVAL elapses, the refusal is reported again.
+        let t_later = t0 + chrono::Duration::seconds(11);
+        record_at("LogItemV3", &disk_full, t_later);
+        assert_eq!(sink.refused.lock().len(), 2);
+
+        // Clearing an unmarked table does nothing; clearing a marked table notifies the sink
+        // and resets throttling so a subsequent refusal reports immediately.
+        clear("NeverMarkedTable");
+        assert!(sink.cleared.lock().is_empty());
+
+        clear("LogItemV3");
+        assert_eq!(*sink.cleared.lock(), vec!["LogItemV3".to_string()]);
+
+        record_at(
+            "LogItemV3",
+            &disk_full,
+            t_later + chrono::Duration::seconds(1),
+        );
+        assert_eq!(sink.refused.lock().len(), 3);
+
+        // `record` uses current time for a distinct table.
+        record("SpanItemV3", &disk_full);
+        assert_eq!(sink.refused.lock().len(), 4);
+        assert_eq!(sink.refused.lock()[3].0, "SpanItemV3");
+    }
 }

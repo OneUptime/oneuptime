@@ -596,6 +596,33 @@ pub fn verify_expiring_invitation_token(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oidc::SsrfGuardedOidcHttpFetcher;
+    use crate::passkeys::InMemoryChallengeStore;
+    use crate::store::{InMemoryIdentityStore, InvitationRecord, SamlProviderConfig, UserRecord};
+    use crate::{AuthConfig, HttpProtocol};
+    use std::sync::Arc;
+
+    fn test_user(id: &str, email: &str, name: &str) -> UserRecord {
+        UserRecord {
+            id: id.to_string(),
+            email: email.to_string(),
+            name: name.to_string(),
+            timezone: None,
+            clock_format: None,
+            profile_pic_id: None,
+            password_hash: String::new(),
+            password_salt: None,
+            is_password_generated: false,
+            is_email_verified: false,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        }
+    }
 
     #[test]
     fn signed_expiring_invitation_token_rejects_tampering_wrong_project_and_expiry() {
@@ -644,5 +671,132 @@ mod tests {
         assert!(!verify_expiring_invitation_token(
             &other_key, token, project, exp, &sig, now
         ));
+    }
+
+    #[tokio::test]
+    async fn mint_registration_link_and_confirm_sso_outcomes_cover_every_guard(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store = Arc::new(InMemoryIdentityStore::new());
+        let challenges = Arc::new(InMemoryChallengeStore::new());
+        let fetcher = Arc::new(SsrfGuardedOidcHttpFetcher::from_env(
+            &ou_config::EnvSource::new(),
+        ));
+        let mut cfg = AuthConfig::new("oneuptime.example.com", HttpProtocol::Https, "secret");
+        cfg.is_billing_enabled = false;
+        let state_self_hosted = IdentityAppState::new(
+            cfg.clone(),
+            store.clone(),
+            challenges.clone(),
+            fetcher.clone(),
+        )?;
+
+        let uid = "11111111-1111-4111-8111-111111111111";
+        let pid = "22222222-2222-4222-8222-222222222222";
+        let link = mint_registration_link(store.as_ref(), &cfg, uid, "Ada@Example.com").await?;
+        assert!(link.contains("/accounts/register?email=ada%40example.com&token="));
+        let token = link
+            .split("token=")
+            .nth(1)
+            .ok_or("token param")?
+            .to_string();
+
+        // Self-hosted (billing disabled) -> NotNeeded.
+        assert_eq!(
+            confirm_sign_up_invitation_sso(&state_self_hosted, "ada@example.com", &token, pid)
+                .await,
+            InvitationSsoSignInOutcome::NotNeeded
+        );
+
+        // Cloud (billing enabled) checks every refusal outcome cleanly.
+        cfg.is_billing_enabled = true;
+        let state = IdentityAppState::new(cfg, store.clone(), challenges, fetcher)?;
+        assert_eq!(
+            confirm_sign_up_invitation_sso(&state, "not-an-email", &token, "not-a-uuid").await,
+            InvitationSsoSignInOutcome::NotAsked
+        );
+        assert_eq!(
+            confirm_sign_up_invitation_sso(
+                &state,
+                "ada@example.com",
+                "99999999-9999-4999-8999-999999999999",
+                pid
+            )
+            .await,
+            InvitationSsoSignInOutcome::LinkNotLive
+        );
+        assert_eq!(
+            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid).await,
+            InvitationSsoSignInOutcome::NoAccountToClaim
+        );
+
+        let mut user = test_user(uid, "ada@example.com", "Ada");
+        user.password_hash = "already-claimed".into();
+        store.upsert_user(user.clone()).await?;
+        assert_eq!(
+            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid).await,
+            InvitationSsoSignInOutcome::NoAccountToClaim
+        );
+
+        user.password_hash.clear();
+        user.is_blocked = true;
+        store.upsert_user(user.clone()).await?;
+        assert_eq!(
+            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid).await,
+            InvitationSsoSignInOutcome::Blocked
+        );
+
+        user.is_blocked = false;
+        user.is_master_admin = true;
+        store.upsert_user(user.clone()).await?;
+        assert_eq!(
+            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid).await,
+            InvitationSsoSignInOutcome::Administrator
+        );
+
+        user.is_master_admin = false;
+        store.upsert_user(user).await?;
+        assert_eq!(
+            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid).await,
+            InvitationSsoSignInOutcome::NoInvitationWaiting
+        );
+
+        store.seed_invitation(InvitationRecord {
+            token: "inv-tok-1".into(),
+            project_id: pid.into(),
+            team_id: "33333333-3333-4333-8333-333333333333".into(),
+            email: "ada@example.com".into(),
+            accepted: false,
+        });
+        assert_eq!(
+            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid).await,
+            InvitationSsoSignInOutcome::NotManagedBySso
+        );
+
+        store.seed_project_managing_sign_in_with_sso(pid);
+        assert_eq!(
+            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid).await,
+            InvitationSsoSignInOutcome::NoProjectProvider
+        );
+
+        store.seed_saml_provider(SamlProviderConfig {
+            id: "44444444-4444-4444-8444-444444444444".into(),
+            owner_id: Some(pid.into()),
+            name: "Okta".into(),
+            description: "Sign in with Okta".into(),
+            is_enabled: true,
+            sign_on_url: "https://idp.example/sso".into(),
+            sign_out_url: None,
+            sign_out_of_identity_provider: false,
+            issuer_url: "https://idp.example".into(),
+            public_certificate_pem: String::new(),
+            default_team_ids: Vec::new(),
+            disable_sign_up_with_sso: false,
+            global_attachments: Vec::new(),
+        });
+        assert_eq!(
+            confirm_sign_up_invitation_sso(&state, "ada@example.com", &token, pid).await,
+            InvitationSsoSignInOutcome::Confirmed
+        );
+        Ok(())
     }
 }

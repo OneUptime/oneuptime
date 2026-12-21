@@ -825,3 +825,270 @@ pub(super) async fn respond_to_mobile_sso_success(
     };
     found(&callback_url)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oidc::{MobileSsoHandOffRequest, SsrfGuardedOidcHttpFetcher};
+    use crate::passkeys::{ChallengeStore, InMemoryChallengeStore};
+    use crate::store::{GlobalAuthSettings, InMemoryIdentityStore, UserRecord};
+    use crate::{AuthConfig, HttpProtocol};
+    use async_trait::async_trait;
+    use http::{HeaderMap, Uri};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn test_user(id: &str, email: &str, name: &str) -> UserRecord {
+        UserRecord {
+            id: id.to_string(),
+            email: email.to_string(),
+            name: name.to_string(),
+            timezone: None,
+            clock_format: None,
+            profile_pic_id: None,
+            password_hash: String::new(),
+            password_salt: None,
+            is_password_generated: false,
+            is_email_verified: false,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        }
+    }
+
+    #[derive(Debug)]
+    struct FailSetStore;
+
+    #[async_trait]
+    impl ChallengeStore for FailSetStore {
+        async fn set(&self, _key: &str, _value: String, _ttl: Duration) -> Result<(), AuthError> {
+            Err(AuthError::Internal("set failed".to_string()))
+        }
+        async fn set_nx(
+            &self,
+            _key: &str,
+            _value: String,
+            _ttl: Duration,
+        ) -> Result<bool, AuthError> {
+            Err(AuthError::Internal("set_nx failed".to_string()))
+        }
+        async fn get(&self, _key: &str) -> Result<Option<String>, AuthError> {
+            Err(AuthError::Internal(String::new()))
+        }
+        async fn take(&self, _key: &str) -> Result<Option<String>, AuthError> {
+            Err(AuthError::Internal(String::new()))
+        }
+        async fn take_if_json_matches(
+            &self,
+            _key: &str,
+            _expected: &[(&str, &str)],
+        ) -> Result<Option<String>, AuthError> {
+            Err(AuthError::Internal(String::new()))
+        }
+        async fn take_if_equals(&self, _key: &str, _expected: &str) -> Result<bool, AuthError> {
+            Err(AuthError::Internal(String::new()))
+        }
+    }
+
+    #[derive(Debug)]
+    struct FailCreateCodeStore {
+        inner: InMemoryChallengeStore,
+    }
+
+    #[async_trait]
+    impl ChallengeStore for FailCreateCodeStore {
+        async fn set(&self, _key: &str, _value: String, _ttl: Duration) -> Result<(), AuthError> {
+            Err(AuthError::Internal(String::new()))
+        }
+        async fn set_nx(
+            &self,
+            _key: &str,
+            _value: String,
+            _ttl: Duration,
+        ) -> Result<bool, AuthError> {
+            Err(AuthError::Internal(String::new()))
+        }
+        async fn get(&self, key: &str) -> Result<Option<String>, AuthError> {
+            self.inner.get(key).await
+        }
+        async fn take(&self, key: &str) -> Result<Option<String>, AuthError> {
+            self.inner.take(key).await
+        }
+        async fn take_if_json_matches(
+            &self,
+            key: &str,
+            expected: &[(&str, &str)],
+        ) -> Result<Option<String>, AuthError> {
+            self.inner.take_if_json_matches(key, expected).await
+        }
+        async fn take_if_equals(&self, key: &str, expected: &str) -> Result<bool, AuthError> {
+            self.inner.take_if_equals(key, expected).await
+        }
+    }
+
+    #[tokio::test]
+    async fn marketplace_sign_in_and_mobile_sso_handoff_cover_all_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store = Arc::new(InMemoryIdentityStore::new());
+        let challenges = Arc::new(InMemoryChallengeStore::new());
+        let fetcher = Arc::new(SsrfGuardedOidcHttpFetcher::from_env(
+            &ou_config::EnvSource::new(),
+        ));
+        let mut cfg = AuthConfig::new("oneuptime.example.com", HttpProtocol::Https, "secret");
+        cfg.is_billing_enabled = true;
+        let state = IdentityAppState::new(
+            cfg.clone(),
+            store.clone(),
+            challenges.clone(),
+            fetcher.clone(),
+        )?;
+
+        assert!(!state.is_sso_required().await?);
+        store.set_global_settings(GlobalAuthSettings {
+            is_sso_required: true,
+            ..GlobalAuthSettings::default()
+        });
+        assert!(state.is_sso_required().await?);
+        store.set_global_settings(GlobalAuthSettings::default());
+
+        let mut blocked = test_user("u-blk", "blk@example.com", "Blocked");
+        blocked.is_blocked = true;
+        store.upsert_user(blocked).await?;
+        assert!(matches!(
+            state
+                .marketplace_account("blk@example.com", None, "Then return.")
+                .await?,
+            MarketplaceAccount::Refused { ref title, .. } if title == "Account blocked."
+        ));
+
+        let unverified = test_user("u-unv", "unv@example.com", "Unv");
+        store.upsert_user(unverified).await?;
+        assert!(matches!(
+            state
+                .marketplace_account("unv@example.com", None, "Then return.")
+                .await?,
+            MarketplaceAccount::Refused { ref title, .. } if title == "Email not verified."
+        ));
+
+        let mut verified = test_user("u-ok", "ok@example.com", "Ok");
+        verified.is_email_verified = true;
+        store.upsert_user(verified.clone()).await?;
+        assert!(matches!(
+            state
+                .marketplace_account("ok@example.com", None, "")
+                .await?,
+            MarketplaceAccount::Found(ref u) if u.id == "u-ok"
+        ));
+        assert!(!state.signs_in_with_password(&verified).await?);
+        let mut admin = verified.clone();
+        admin.is_master_admin = true;
+        assert!(state.signs_in_with_password(&admin).await?);
+
+        store.set_global_settings(GlobalAuthSettings {
+            disable_signup: true,
+            ..GlobalAuthSettings::default()
+        });
+        assert!(matches!(
+            state
+                .marketplace_account("new@example.com", Some("New"), "")
+                .await?,
+            MarketplaceAccount::Refused { ref title, .. } if title == "Sign up is disabled."
+        ));
+
+        store.set_global_settings(GlobalAuthSettings {
+            blocked_email_domains: Some("blocked.test".into()),
+            ..GlobalAuthSettings::default()
+        });
+        assert!(matches!(
+            state
+                .marketplace_account("new@blocked.test", Some("New"), "")
+                .await?,
+            MarketplaceAccount::Refused { ref title, .. } if title == DISPOSABLE_EMAIL_SIGN_IN_TITLE
+        ));
+
+        store.set_global_settings(GlobalAuthSettings::default());
+        let created = state
+            .marketplace_account("brandnew@example.com", Some("Brand New"), "")
+            .await?;
+        let MarketplaceAccount::Found(new_user) = created else {
+            return Err("expected created user".into());
+        };
+        let uri: Uri = "https://oneuptime.example/vercel/callback".parse()?;
+        let resp = state
+            .sign_in_and_redirect(
+                &new_user,
+                SignInMethod::Vercel,
+                &HeaderMap::new(),
+                &uri,
+                None,
+                "/dashboard",
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::FOUND);
+        assert!(resp.headers().get(http::header::SET_COOKIE).is_some());
+
+        let sign_in = MobileSsoSignIn {
+            access_token: "tok".into(),
+            refresh_token: "ref".into(),
+            refresh_token_expires_at: "2030-01-01T00:00:00.000Z".into(),
+            user_id: new_user.id.clone(),
+            email: new_user.email.clone(),
+            name: new_user.name.clone(),
+            is_master_admin: false,
+            global_sso_token: None,
+            sso_token: None,
+            project_id: None,
+        };
+        let expired_resp =
+            respond_to_mobile_sso_success(&state, Some("missing-flow-id"), sign_in.clone()).await?;
+        assert_eq!(expired_resp.status(), StatusCode::FOUND);
+        assert!(expired_resp
+            .headers()
+            .get(http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|loc| loc.contains(MOBILE_SSO_HAND_OFF_EXPIRED_ERROR)));
+
+        let failing_state = IdentityAppState::new(
+            cfg.clone(),
+            store.clone(),
+            Arc::new(FailSetStore),
+            fetcher.clone(),
+        )?;
+        let valid_flow_id = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let fail_take =
+            respond_to_mobile_sso_success(&failing_state, Some(valid_flow_id), sign_in.clone())
+                .await?;
+        assert!(fail_take
+            .headers()
+            .get(http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|loc| loc.contains(MOBILE_SSO_HAND_OFF_FAILED_ERROR)));
+
+        let inner_store = InMemoryChallengeStore::new();
+        let req = MobileSsoHandOffRequest {
+            code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
+            code_challenge_method: "S256".into(),
+            state: "a-sufficiently-long-pkce-state-value-for-mobile-sso-12345".into(),
+        };
+        let flow = MobileSsoHandOff::start_flow(&inner_store, &req).await?;
+        let fail_code_state = IdentityAppState::new(
+            cfg,
+            store,
+            Arc::new(FailCreateCodeStore { inner: inner_store }),
+            fetcher,
+        )?;
+        let fail_code =
+            respond_to_mobile_sso_success(&fail_code_state, Some(&flow), sign_in).await?;
+        assert!(fail_code
+            .headers()
+            .get(http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|loc| loc.contains(MOBILE_SSO_HAND_OFF_FAILED_ERROR)));
+
+        Ok(())
+    }
+}

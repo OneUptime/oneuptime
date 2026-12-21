@@ -1121,5 +1121,28 @@ mod tests {
                 .map(String::as_str),
             Some("https://***@otel.example/v1")
         );
+
+        assert_eq!(SettingRestart::Live.as_str(), "live");
+        assert_eq!(SettingRestart::Process.as_str(), "process");
+        assert_eq!(SettingRestart::Recreate.as_str(), "recreate");
+        assert_eq!(listed_values(&[]), "");
+        assert_eq!(listed_values(&["one".to_string()]), "one");
+        if let Some(base) = settings_list().first().cloned() {
+            let strict_min_def = SettingDefinition {
+                kind: SettingType::Number,
+                min: Some(0.0),
+                max: None,
+                is_min_excluded: true,
+                ..base
+            };
+            let reading = read_setting_value(&strict_min_def, Some("not-a-number"));
+            assert!(
+                reading
+                    .expected
+                    .as_deref()
+                    .is_some_and(|es| es.iter().any(|e| e.contains("more than 0"))),
+                "{reading:?}"
+            );
+        }
     }
 }

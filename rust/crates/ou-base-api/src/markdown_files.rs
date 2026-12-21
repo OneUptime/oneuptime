@@ -443,5 +443,23 @@ mod tests {
             4
         ));
         assert!(!matches_raster_image_content("image/svg+xml", b"<svg>", 5));
+        assert!(!matches_raster_image_content("image/gif", b"NOPE", 4));
+        assert_eq!(canonical_raster_image_mime("image/gif"), Some("image/gif"));
+        assert_eq!(
+            canonical_raster_image_mime("image/webp"),
+            Some("image/webp")
+        );
+        assert_eq!(
+            canonical_raster_image_mime("image/tiff"),
+            Some("image/tiff")
+        );
+        assert_eq!(
+            canonical_raster_image_mime("image/avif"),
+            Some("image/avif")
+        );
+        assert_eq!(
+            canonical_raster_image_mime("image/heic"),
+            Some("image/heic")
+        );
     }
 }

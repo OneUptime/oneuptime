@@ -546,6 +546,12 @@ mod tests {
                 .await,
             Err(BillingError::NotEnabled)
         );
+        assert_eq!(
+            provider
+                .metered_billing_start("cus_1", chrono::Utc::now())
+                .await,
+            Err(BillingError::NotEnabled)
+        );
         assert_eq!(format!("{provider:?}"), "Refusing");
     }
 }

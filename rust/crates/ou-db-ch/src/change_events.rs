@@ -985,6 +985,12 @@ pub async fn append_change_event_to_buffer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::ClickHouseConfig;
+    use crate::wal::{LocalDiskWal, WalConfig};
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     #[test]
     fn parses_github_deployment_status_and_release_into_change_event_v1_rows() {
@@ -1283,5 +1289,269 @@ mod tests {
                 Some("abcdef123456")
             );
         }
+    }
+
+    #[test]
+    fn extract_entries_service_name_and_attribute_edge_cases() {
+        // Array, events wrapper, non-array events, empty object, primitive.
+        assert_eq!(
+            extract_change_event_entries(&json!([{"title": "a"}, 42, {"title": "b"}])).len(),
+            2
+        );
+        assert_eq!(
+            extract_change_event_entries(&json!({"events": [{"title": "c"}]})).len(),
+            1
+        );
+        assert!(extract_change_event_entries(&json!({"events": "bad"})).is_empty());
+        assert!(extract_change_event_entries(&json!({})).is_empty());
+        assert!(extract_change_event_entries(&json!("scalar")).is_empty());
+
+        // Service name precedence: pinned > entry > header > empty.
+        let with_entry = json!({"serviceName": "  entry-svc  "})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            resolve_change_event_service_name(&with_entry, Some("hdr"), Some("  pinned  ")),
+            "pinned"
+        );
+        assert_eq!(
+            resolve_change_event_service_name(&with_entry, Some("hdr"), Some("   ")),
+            "entry-svc"
+        );
+        let empty_obj = Map::new();
+        assert_eq!(
+            resolve_change_event_service_name(&empty_obj, Some(" hdr-svc "), None),
+            "hdr-svc"
+        );
+        assert_eq!(
+            resolve_change_event_service_name(&empty_obj, Some("  "), None),
+            ""
+        );
+
+        // Attribute cap (MAX_CHANGE_EVENT_ATTRIBUTES), type fallback, description, non-scalar skip,
+        // and explicit attribute winning over top-level field.
+        let mut attrs = Map::new();
+        attrs.insert(" ".to_string(), json!("blank-key"));
+        attrs.insert("oneuptime.secret".to_string(), json!("stripped"));
+        attrs.insert("nested".to_string(), json!({"skip": true}));
+        attrs.insert("service.version".to_string(), json!("explicit-v1"));
+        for idx in 0..(MAX_CHANGE_EVENT_ATTRIBUTES + 5) {
+            attrs.insert(format!("z{idx:03}"), json!(format!("v{idx}")));
+        }
+        let parsed = entry(json!({
+            "type": "  CONFIG-CHANGE  ",
+            "title": "  Rotate key  ",
+            "description": "  rotated staging key  ",
+            "version": "ignored-by-explicit-attr",
+            "attributes": attrs
+        }));
+        assert!(parsed.is_some());
+        if let Some(p) = parsed {
+            assert_eq!(p.event_type, "config-change");
+            assert_eq!(p.description, "rotated staging key");
+            assert_eq!(
+                p.attributes.get("service.version").map(String::as_str),
+                Some("explicit-v1")
+            );
+            assert!(!p.attributes.contains_key("nested"));
+            assert!(!p.attributes.contains_key("oneuptime.secret"));
+            assert_eq!(p.attributes.len(), MAX_CHANGE_EVENT_ATTRIBUTES);
+        }
+
+        // Row builder with entity and system_attributes.
+        let p = entry(json!({"title": "Deploy"})).unwrap_or_else(|| ParsedChangeEventEntry {
+            time: None,
+            event_type: "deployment".into(),
+            title: "Deploy".into(),
+            description: String::new(),
+            attributes: BTreeMap::new(),
+        });
+        let entity = ChangeEventEntityRef {
+            primary_entity_id: "svc-1".into(),
+            primary_entity_type: "Service".into(),
+        };
+        let sys = BTreeMap::from([("oneuptime.change.source".to_string(), "api".to_string())]);
+        let row = build_change_event_db_row(&p, "proj-1", Some(&entity), 0, Some(&sys), Utc::now());
+        assert_eq!(row["primaryEntityId"], "svc-1");
+        assert_eq!(row["primaryEntityType"], "Service");
+        assert_eq!(row["attributes"]["oneuptime.change.source"], "api");
+    }
+
+    #[test]
+    fn github_deployment_and_release_edge_cases_cover_rollback_inactive_failure_and_pr_caps() {
+        let now = Utc::now();
+        let repo = GitHubChangeRepository {
+            organization_name: "acme".to_string(),
+            repository_name: "api".to_string(),
+        };
+
+        // Ignored actions and bad SHA.
+        assert!(parse_github_deployment_status(&json!({"action": "edited"})).is_none());
+        assert!(parse_github_deployment_status(&json!({
+            "action": "created",
+            "deployment": {"sha": "not-hex"},
+            "deployment_status": {"state": "success"}
+        }))
+        .is_none());
+        assert!(parse_github_release(&json!({"action": "created"})).is_none());
+
+        // Rollback via task name + previous_commit_sha + string IDs + >20 PRs + missing repo URL/desc.
+        let many_prs: String = (0..25).map(|n| format!(" #{n}")).collect();
+        let rollback_payload = json!({
+            "action": "created",
+            "deployment": {
+                "id": "101",
+                "sha": "abcdef1234567890",
+                "ref": "abcdef1234567890",
+                "task": "deploy:rollback",
+                "payload": {
+                    "previous_commit_sha": "1234567890abcdef"
+                }
+            },
+            "deployment_status": {
+                "id": "0",
+                "state": "success",
+                "environment_url": "https://prod.example",
+                "description": format!("foo#999 bar#0 {many_prs}")
+            }
+        });
+        let ds = parse_github_deployment_status(&rollback_payload);
+        assert!(ds.is_some());
+        if let Some(mut ds) = ds {
+            assert!(ds.is_rollback);
+            assert_eq!(ds.deployment_id, Some(101));
+            assert_eq!(ds.deployment_status_id, None);
+            assert_eq!(ds.pull_request_numbers.len(), MAX_PULL_REQUESTS_ON_CHANGE);
+
+            let e_ok = build_deployment_status_change_entry(&repo, &ds, Some(" "), now);
+            assert_eq!(e_ok.event_type, "rollback");
+            assert!(e_ok.title.starts_with("Rolled back api to "));
+            assert_eq!(
+                e_ok.attributes
+                    .get(change_event_attr::IS_ROLLBACK)
+                    .map(String::as_str),
+                Some("true")
+            );
+            assert_eq!(
+                e_ok.attributes
+                    .get(change_event_attr::PREVIOUS_COMMIT_SHA)
+                    .map(String::as_str),
+                Some("1234567890abcdef")
+            );
+            assert!(!e_ok.attributes.contains_key(change_event_attr::BRANCH));
+            assert_eq!(
+                e_ok.attributes
+                    .get(change_event_attr::REPOSITORY_URL)
+                    .map(String::as_str),
+                Some("https://github.com/acme/api")
+            );
+
+            // Inactive & failure states with no description or git_ref -> fallback short SHA + default description.
+            ds.is_rollback = false;
+            ds.description = None;
+            ds.git_ref = None;
+            ds.state = "inactive".to_string();
+            let e_inact = build_deployment_status_change_entry(&repo, &ds, None, now);
+            assert!(e_inact.title.contains("deactivated"));
+            assert!(e_inact.description.contains("GitHub deployment status"));
+            assert_eq!(
+                e_inact
+                    .attributes
+                    .get(change_event_attr::STATUS)
+                    .map(String::as_str),
+                Some("cancelled")
+            );
+
+            ds.state = "failure".to_string();
+            let e_fail = build_deployment_status_change_entry(&repo, &ds, None, now);
+            assert!(e_fail.title.contains("Deployment failed"));
+            assert_eq!(
+                e_fail
+                    .attributes
+                    .get(change_event_attr::STATUS)
+                    .map(String::as_str),
+                Some("failed")
+            );
+        }
+
+        // Release with commit SHA target_commitish, blank name (falls back to tag_name), no body, no repo URL.
+        let rel_payload = json!({
+            "action": "released",
+            "release": {
+                "id": "555",
+                "tag_name": "v1.2.3",
+                "name": "   ",
+                "target_commitish": "deadbeef1234"
+            }
+        });
+        let rel = parse_github_release(&rel_payload);
+        assert!(rel.is_some());
+        if let Some(rel) = rel {
+            assert_eq!(rel.name, "v1.2.3");
+            assert_eq!(rel.commit_sha.as_deref(), Some("deadbeef1234"));
+            assert_eq!(rel.branch, None);
+            let built = build_release_change_entry(&repo, &rel, None, now);
+            assert_eq!(
+                built
+                    .attributes
+                    .get(change_event_attr::COMMIT_SHA)
+                    .map(String::as_str),
+                Some("deadbeef1234")
+            );
+            assert!(built.description.contains("GitHub release v1.2.3"));
+        }
+    }
+
+    #[tokio::test]
+    async fn write_and_buffer_change_events_serialize_ndjson_rows(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let parsed = entry(json!({"title": "Deploy v9"})).ok_or("parsed entry")?;
+
+        // Test append_change_event_to_buffer via LocalDiskWal.
+        let dir = tempfile::tempdir()?;
+        let wal = LocalDiskWal::open(WalConfig::new(dir.path().join("wal")))?;
+        let buffered =
+            append_change_event_to_buffer(&wal, "proj-wal", &parsed, None, 30, None).await?;
+        assert_eq!(buffered["projectId"], "proj-wal");
+        let records = wal.read_all_sync()?;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].1.table, "ChangeEventV1");
+
+        // Test write_change_event_to_clickhouse against mock HTTP server.
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_clone = Arc::clone(&seen);
+        let server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut raw = Vec::new();
+                let mut buf = [0_u8; 4096];
+                while let Ok(n) = sock.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                        seen_clone
+                            .lock()
+                            .push(String::from_utf8_lossy(&raw).into_owned());
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                        break;
+                    }
+                }
+            }
+        });
+        let client = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr}")))?;
+        let written =
+            write_change_event_to_clickhouse(&client, "proj-ch", &parsed, None, 30, None).await?;
+        assert_eq!(written["projectId"], "proj-ch");
+        assert_eq!(seen.lock().len(), 1);
+        server.abort();
+        Ok(())
     }
 }

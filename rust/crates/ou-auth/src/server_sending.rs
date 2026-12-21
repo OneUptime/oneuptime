@@ -571,4 +571,298 @@ mod tests {
         };
         assert!(can_send_email_publicly(Some(&graph), &env));
     }
+
+    #[test]
+    fn env_parsing_and_missing_field_diagnostics_cover_all_providers_and_health_states() {
+        // Env aliases, invalid server type, invalid ports, transport/auth/SES auth variants.
+        for (raw, expected) in [
+            ("smtp", "Custom SMTP"),
+            ("sendgrid", "Sendgrid"),
+            ("ses", "Amazon SES"),
+            ("mailgun", "Mailgun"),
+            ("postmark", "Postmark"),
+        ] {
+            let env = EnvSource::from_pairs([
+                ("GLOBAL_EMAIL_SERVER_TYPE", raw),
+                ("GLOBAL_EMAIL_SMTP_PORT", "587"),
+                ("GLOBAL_EMAIL_SMTP_TRANSPORT", "graph"),
+                ("GLOBAL_EMAIL_SMTP_AUTH_TYPE", "oauth"),
+                ("GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE", "iam"),
+            ]);
+            let cfg = email_config_from_env(&env);
+            assert!(
+                matches!(cfg, Some(Ok(ref c)) if c.email_server_type.as_deref() == Some(expected))
+            );
+        }
+        let env_none_auth = EnvSource::from_pairs([
+            ("GLOBAL_EMAIL_SERVER_TYPE", "custom_smtp"),
+            ("GLOBAL_EMAIL_SMTP_TRANSPORT", "smtp"),
+            ("GLOBAL_EMAIL_SMTP_AUTH_TYPE", "none"),
+            ("GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE", "access_key"),
+        ]);
+        assert!(matches!(
+            email_config_from_env(&env_none_auth),
+            Some(Ok(ref c))
+                if c.smtp_transport_type.as_deref() == Some("SMTP")
+                    && c.smtp_auth_type.as_deref() == Some("None")
+                    && c.amazon_ses_authentication_type.as_deref() == Some("Access Key")
+        ));
+        let env_default_auth = EnvSource::from_pairs([
+            ("GLOBAL_EMAIL_SERVER_TYPE", "custom-smtp"),
+            ("GLOBAL_EMAIL_SMTP_AUTH_TYPE", "password"),
+        ]);
+        assert!(matches!(
+            email_config_from_env(&env_default_auth),
+            Some(Ok(ref c)) if c.smtp_auth_type.as_deref() == Some("Username and Password")
+        ));
+
+        let bad_type = EnvSource::from_pairs([("GLOBAL_EMAIL_SERVER_TYPE", "carrier-pigeon")]);
+        assert!(
+            email_setup_problem(None, &bad_type).is_some_and(|m| m.contains("unrecognized value"))
+        );
+
+        let bad_port = EnvSource::from_pairs([
+            ("GLOBAL_EMAIL_SERVER_TYPE", "smtp"),
+            ("GLOBAL_EMAIL_SMTP_PORT", "70000"),
+        ]);
+        assert!(email_setup_problem(None, &bad_port).is_some_and(|m| m.contains("65535")));
+
+        let env = empty_env();
+        // SendGrid missing each field.
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Sendgrid".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("API key")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Sendgrid".into()),
+                sendgrid_api_key: Some("k".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("From Email")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Sendgrid".into()),
+                sendgrid_api_key: Some("k".into()),
+                sendgrid_from_email: Some("a@b.com".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("From Name")));
+
+        // Amazon SES missing access key, secret, bad region, from email.
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Amazon SES".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("Access Key ID")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Amazon SES".into()),
+                amazon_ses_access_key_id: Some("AKIA".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("Secret Access Key")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Amazon SES".into()),
+                amazon_ses_access_key_id: Some("AKIA".into()),
+                amazon_ses_secret_access_key: Some("SEC".into()),
+                amazon_ses_region: Some("invalid".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("AWS Region")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Amazon SES".into()),
+                amazon_ses_access_key_id: Some("AKIA".into()),
+                amazon_ses_secret_access_key: Some("SEC".into()),
+                amazon_ses_region: Some("us-gov-west-1".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("From Email")));
+
+        // Mailgun, Postmark, Resend missing fields & invalid Mailgun domain.
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Mailgun".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("Mailgun API key")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Mailgun".into()),
+                mailgun_api_key: Some("k".into()),
+                mailgun_domain: Some("https://bad/domain".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("Mailgun domain")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Mailgun".into()),
+                mailgun_api_key: Some("k".into()),
+                mailgun_domain: Some("mg.example.com".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("Mailgun From Email")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Postmark".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("Postmark Server API Token")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Postmark".into()),
+                postmark_server_token: Some("tok".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("Postmark From Email")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Resend".into()),
+                resend_api_key: Some("re_1".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("Resend From Email")));
+
+        // Custom SMTP & Microsoft Graph missing each field.
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Custom SMTP".into()),
+                smtp_host: Some("smtp.example.com".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("SMTP From Email")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Custom SMTP".into()),
+                smtp_from_email: Some("a@b.com".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("SMTP From Name")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Custom SMTP".into()),
+                smtp_from_email: Some("a@b.com".into()),
+                smtp_from_name: Some("OU".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("SMTP Host")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Custom SMTP".into()),
+                smtp_from_email: Some("a@b.com".into()),
+                smtp_from_name: Some("OU".into()),
+                smtp_host: Some("smtp.example.com".into()),
+                smtp_port: Some(0),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("SMTP Port")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Custom SMTP".into()),
+                smtp_from_email: Some("a@b.com".into()),
+                smtp_from_name: Some("OU".into()),
+                smtp_host: Some("smtp.example.com".into()),
+                smtp_port: Some(587),
+                smtp_auth_type: Some("OAuth".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("SMTP Username")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Custom SMTP".into()),
+                smtp_transport_type: Some("Microsoft Graph".into()),
+                smtp_from_email: Some("a@b.com".into()),
+                smtp_from_name: Some("OU".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("OAuth Client ID")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Custom SMTP".into()),
+                smtp_transport_type: Some("Microsoft Graph".into()),
+                smtp_from_email: Some("a@b.com".into()),
+                smtp_from_name: Some("OU".into()),
+                smtp_client_id: Some("cid".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("OAuth Client Secret")));
+        assert!(email_setup_problem(
+            Some(&ServerEmailConfig {
+                email_server_type: Some("Custom SMTP".into()),
+                smtp_transport_type: Some("Microsoft Graph".into()),
+                smtp_from_email: Some("a@b.com".into()),
+                smtp_from_name: Some("OU".into()),
+                smtp_client_id: Some("cid".into()),
+                smtp_client_secret: Some("csec".into()),
+                ..Default::default()
+            }),
+            &env
+        )
+        .is_some_and(|m| m.contains("OAuth Token URL")));
+
+        // Working & empty-health Untested states.
+        let mut working = ServerEmailConfig {
+            email_server_type: Some("Resend".into()),
+            resend_api_key: Some("re_1".into()),
+            resend_from_email: Some("a@b.com".into()),
+            server_sending_health: Some(
+                json!({ "email": { "lastWorkedAt": "2026-12-20T00:00:00Z" } }),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            email_sending_state(Some(&working), &env),
+            (ServerSendingState::Working, true)
+        );
+        working.server_sending_health = Some(json!({ "email": {} }));
+        assert_eq!(
+            email_sending_state(Some(&working), &env),
+            (ServerSendingState::Untested, false)
+        );
+    }
 }

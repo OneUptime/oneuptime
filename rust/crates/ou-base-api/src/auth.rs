@@ -2811,7 +2811,24 @@ mod tests {
         assert_eq!(incident_ids, vec![inc1]);
 
         // Once SSO is satisfied for P2, the caller receives their full P2 permissions again.
+        assert_eq!(
+            resolver.sso_shown(U1, P1, &HeaderMap::new()).await?,
+            SsoShown::NotAsked
+        );
+        assert_eq!(
+            resolver.sso_shown(U1, P2, &HeaderMap::new()).await?,
+            SsoShown::Awaited
+        );
+        assert!(resolver.is_sso_satisfied_by(U1, P1, None).await?);
+        assert!(!resolver.is_sso_satisfied_by(U1, P2, None).await?);
+        resolver.forget_current_plan(P1).await;
+
         resolver.mark_sso_satisfied(U1, P2);
+        let shown = resolver.sso_shown(U1, P2, &HeaderMap::new()).await?;
+        assert!(matches!(shown, SsoShown::Shown(_)));
+        if let SsoShown::Shown(ev) = shown {
+            assert!(resolver.is_sso_satisfied_by(U1, P2, Some(&ev)).await?);
+        }
         let satisfied = authenticate_request(
             &resolver,
             &request(&[

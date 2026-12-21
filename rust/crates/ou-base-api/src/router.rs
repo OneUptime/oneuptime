@@ -3588,4 +3588,50 @@ mod tests {
         assert_eq!(invalid_status, StatusCode::BAD_REQUEST);
         Ok(())
     }
+
+    #[test]
+    fn parse_sanitized_body_rejects_non_object_and_error_response_maps_all_db_errors() {
+        let non_obj = parse_sanitized_body(&Bytes::from_static(b"[1, 2, 3]"));
+        assert!(matches!(non_obj, Err(DbError::BadData(_))));
+
+        for (err, want_status) in [
+            (
+                DbError::ReauthenticationRequired {
+                    message: "confirm".to_string(),
+                    purpose: "OwnSignIn".to_string(),
+                },
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                DbError::NameTaken {
+                    message: "name taken".to_string(),
+                    key_columns: vec!["name".to_string()],
+                    constraint: None,
+                    taken_by: None,
+                },
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                DbError::ValueTaken {
+                    message: "value taken".to_string(),
+                    field: Some("email".to_string()),
+                    key_columns: vec!["email".to_string()],
+                    constraint: None,
+                    taken_by: None,
+                },
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                DbError::Conflict("conflict".to_string()),
+                StatusCode::CONFLICT,
+            ),
+            (
+                DbError::Database("connection reset".to_string()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ] {
+            let resp = error_response(&err, Some("req-123"));
+            assert_eq!(resp.status(), want_status, "{err:?}");
+        }
+    }
 }

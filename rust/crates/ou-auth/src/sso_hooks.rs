@@ -1750,5 +1750,70 @@ mod tests {
             global_msg,
             r#"This change would leave the project "Alpha" with no SSO provider people can sign in with, and it requires SSO. Turn on another SSO provider for it first, or turn off Require SSO to Sign In there."#
         );
+
+        // Exercise >3 stranded projects, join_with_and, RequiredProvider, and server-wide refusal.
+        let mut many = StrandedProjects::default();
+        for (idx, name) in ["Alpha", "Beta", "Gamma", "Delta"].into_iter().enumerate() {
+            many.push(StrandedProject {
+                project_id: Uuid::new_v4(),
+                name: name.to_string(),
+                reason: if idx < 2 {
+                    StrandReason::RequiredProvider
+                } else {
+                    StrandReason::NoProvider
+                },
+                requires_sso_itself: false,
+            });
+        }
+        many.push(StrandedProject {
+            project_id: Uuid::new_v4(),
+            name: "Epsilon".to_string(),
+            reason: StrandReason::NoProvider,
+            requires_sso_itself: false,
+        });
+        many.push(StrandedProject {
+            project_id: Uuid::new_v4(),
+            name: "Zeta".to_string(),
+            reason: StrandReason::NoProvider,
+            requires_sso_itself: false,
+        });
+        assert_eq!(many.total(), 6);
+        let server_msg = format_server_rule_refusal_message(&many);
+        assert!(server_msg.contains("and 1 more"));
+        assert!(server_msg.contains("require sign-in with an SSO provider"));
+        let global_many = format_global_change_refusal_message(&many);
+        assert!(global_many.contains("This server requires SSO for everyone"));
+        assert!(global_many.contains(r#"The projects "Alpha" and "Beta" require sign-in"#));
+
+        assert_eq!(join_with_and(&[]), "");
+        assert_eq!(join_with_and(&["One".to_string()]), "One");
+        assert_eq!(capitalize(""), "");
+
+        // Wrapped JSON object values for is_blank_field, read_text_field, extract_uuid_value, extract_team_ids.
+        let mut wrapped = PgRow::new();
+        wrapped.insert("name".into(), json!({ "value": "  Entra  " }));
+        wrapped.insert("description".into(), json!({ "value": "   " }));
+        wrapped.insert("other".into(), json!(42));
+        assert!(is_blank_field(&wrapped, "description"));
+        assert!(!is_blank_field(&wrapped, "other"));
+        assert_eq!(read_text_field(&wrapped, "name").as_deref(), Some("Entra"));
+        assert_eq!(read_text_field(&wrapped, "other"), None);
+
+        let id = Uuid::new_v4();
+        assert_eq!(
+            extract_uuid_value(&json!({ "_id": id.to_string() })),
+            Some(id)
+        );
+        assert_eq!(
+            extract_uuid_value(&json!({ "id": id.to_string() })),
+            Some(id)
+        );
+        assert_eq!(
+            extract_uuid_value(&json!({ "value": id.to_string() })),
+            Some(id)
+        );
+        assert_eq!(extract_uuid_value(&json!(123)), None);
+        assert_eq!(extract_team_ids(&json!([id.to_string()])), vec![id]);
+        assert!(extract_team_ids(&json!("not-array")).is_empty());
     }
 }

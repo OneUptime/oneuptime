@@ -1,11 +1,15 @@
 use super::wal_flush::*;
 use super::*;
-use crate::settings::ClickHouseInsertSettings;
-use crate::wal::WalRecord;
+use crate::settings::{ClickHouseInsertSettings, QuerySettings};
+use crate::statement::Statement;
+use crate::wal::{LocalDiskWal, WalConfig, WalRecord};
 use ou_config::{ClickHouseReadEndpoint, EnvSource};
 use ou_runtime::app_metrics::database::{self as db_metrics};
 use parking_lot::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 
 #[test]
 fn a_batch_is_in_flight_until_it_is_finished_or_dropped() {
@@ -509,4 +513,432 @@ async fn live_clickhouse_operations_errors_and_timeouts_record_db_metrics() {
             ("reason", "max_execution_time"),
         ]) >= timeout_before + 1.0
     );
+}
+
+async fn spawn_custom_ch_server<F>(
+    responder: F,
+) -> Result<(String, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>>
+where
+    F: Fn(&str, &str) -> (&'static str, Vec<u8>) + Send + Sync + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let responder = Arc::new(responder);
+    let handle = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let responder = Arc::clone(&responder);
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut buf = [0_u8; 4096];
+                while let Ok(n) = sock.read(&mut buf).await {
+                    if n == 0 {
+                        return;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&raw[..pos]).to_string();
+                        let header = |name: &str| {
+                            head.lines()
+                                .filter_map(|l| l.split_once(':'))
+                                .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+                                .map(|(_, v)| v.trim().to_string())
+                                .unwrap_or_default()
+                        };
+                        let len: usize = header("content-length").parse().unwrap_or(0);
+                        let body_start = pos + 4;
+                        while raw.len() < body_start + len {
+                            let Ok(m) = sock.read(&mut buf).await else {
+                                break;
+                            };
+                            if m == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&buf[..m]);
+                        }
+                        let end = (body_start + len).min(raw.len());
+                        let mut body_bytes = raw[body_start..end].to_vec();
+                        if header("content-encoding") == "gzip" {
+                            if let Ok(unpacked) =
+                                crate::gzip_decompress_bounded(&body_bytes, 4 * 1024 * 1024)
+                            {
+                                body_bytes = unpacked;
+                            }
+                        }
+                        let line = head.lines().next().unwrap_or_default();
+                        let body_str = String::from_utf8_lossy(&body_bytes);
+                        let (status, resp_body) = responder(line, &body_str);
+                        let header_bytes = format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            resp_body.len()
+                        );
+                        let _ = sock.write_all(header_bytes.as_bytes()).await;
+                        let _ = sock.write_all(&resp_body).await;
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    Ok((url, handle))
+}
+
+#[test]
+fn describe_error_userinfo_decoding_multipart_collision_and_wal_helpers() {
+    // Error description covers all enum variants and ClickHouse symbolic codes.
+    assert_eq!(
+        describe_clickhouse_error(&ClickHouseError::Timeout(
+            "Code: 159. DB::Exception: slow (TIMEOUT_EXCEEDED)".into()
+        )),
+        "TIMEOUT_EXCEEDED"
+    );
+    assert_eq!(
+        describe_clickhouse_error(&ClickHouseError::Timeout("timed out".into())),
+        "RequestTimeout"
+    );
+    assert_eq!(
+        describe_clickhouse_error(&ClickHouseError::Http("bad gateway".into())),
+        "HttpError"
+    );
+    assert_eq!(
+        describe_clickhouse_error(&ClickHouseError::Backpressure {
+            status_code: 503,
+            used_bytes: 10,
+            incoming_bytes: 5,
+            max_bytes: 12,
+        }),
+        "Backpressure"
+    );
+    assert_eq!(
+        describe_clickhouse_error(&ClickHouseError::BadQuery("nope".into())),
+        "BadQuery"
+    );
+    assert_eq!(
+        describe_clickhouse_error(&ClickHouseError::Protocol("eof".into())),
+        "ProtocolError"
+    );
+    assert_eq!(
+        describe_clickhouse_error(&ClickHouseError::Schema("drift".into())),
+        "SchemaError"
+    );
+    assert_eq!(
+        describe_clickhouse_error(&ClickHouseError::Io(std::io::Error::other("disk"))),
+        "IoError"
+    );
+
+    // Invalid percent escapes and invalid UTF-8 fall back cleanly.
+    assert_eq!(percent_decode_userinfo("a%ZZb%20c"), "a%ZZb c");
+    assert_eq!(percent_decode_userinfo("%FF%FE"), "%FF%FE");
+
+    // Force a boundary collision on attempt 0 so the collision retry branch executes.
+    let next_seq = MULTIPART_BOUNDARY_COUNTER.load(Ordering::Relaxed);
+    let expected_first = format!("----ouChMultipart{next_seq:016x}");
+    let sql_with_collision = format!("SELECT '{expected_first}'");
+    let (boundary, body) = build_multipart_statement_body(&sql_with_collision, &[]);
+    assert!(boundary.ends_with("_1"), "got {boundary}");
+    assert!(body.contains(&sql_with_collision));
+
+    // WAL classification & coalescing edge cases.
+    assert!(!is_too_many_partitions_error(&ClickHouseError::Protocol(
+        "x".into()
+    )));
+    assert_eq!(extract_http_status_code("HTTP 40"), None);
+    assert!(!is_table_level_clickhouse_error(
+        &ClickHouseError::Protocol("x".into())
+    ));
+    assert!(is_table_level_clickhouse_error(&ClickHouseError::Http(
+        "insert HTTP 404 Not Found: missing".into()
+    )));
+    assert!(is_permanent_clickhouse_insert_error(
+        &ClickHouseError::Http("error: CANNOT_PARSE row".into())
+    ));
+    assert!(!is_permanent_clickhouse_insert_error(
+        &ClickHouseError::Schema("drift".into())
+    ));
+
+    // Coalescing skips empty payloads and inserts missing newline between records.
+    let coalesced = coalesce_segment_records_by_table(
+        vec![
+            WalRecord {
+                table: "LogItemV3".into(),
+                payload: Vec::new(),
+            },
+            WalRecord {
+                table: "LogItemV3".into(),
+                payload: b"{\"a\":1}".to_vec(),
+            },
+            WalRecord {
+                table: "LogItemV3".into(),
+                payload: b"{\"a\":2}\n".to_vec(),
+            },
+        ],
+        1024,
+        10,
+    );
+    assert_eq!(coalesced.len(), 1);
+    assert_eq!(coalesced[0].1[0].payload, b"{\"a\":1}\n{\"a\":2}\n");
+}
+
+#[tokio::test]
+async fn streaming_rows_observer_read_endpoint_ping_and_readonly_error_paths(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Streaming happy path (blank lines + trailing row without final newline) and mid-stream errors.
+    let mode = Arc::new(AtomicUsize::new(0));
+    let mode_srv = Arc::clone(&mode);
+    let (url, handle) = spawn_custom_ch_server(move |line, _body| {
+        if line.starts_with("GET /ping") {
+            return match mode_srv.load(Ordering::SeqCst) {
+                10 => ("503 Service Unavailable", b"down".to_vec()),
+                _ => ("200 OK", b"Ok.\n".to_vec()),
+            };
+        }
+        match mode_srv.load(Ordering::SeqCst) {
+            0 => ("200 OK", b"\n{\"id\":1}\n   \n{\"id\":2}".to_vec()),
+            1 => (
+                "200 OK",
+                b"{\"id\":1}\n{\"exception\":\"Code: 159. DB::Exception: slow (TIMEOUT_EXCEEDED)\"}\n"
+                    .to_vec(),
+            ),
+            2 => (
+                "200 OK",
+                b"{\"exception\":\"something broke\"}\n".to_vec(),
+            ),
+            3 => (
+                "200 OK",
+                b"Code: 159. DB::Exception: stream timed out (TIMEOUT_EXCEEDED)\n".to_vec(),
+            ),
+            4 => ("200 OK", b"not-json-at-all\n".to_vec()),
+            5 => (
+                "408 Request Timeout",
+                b"Code: 159. DB::Exception: timed out (TIMEOUT_EXCEEDED)".to_vec(),
+            ),
+            6 => ("500 Internal Server Error", b"server failure".to_vec()),
+            _ => ("200 OK", Vec::new()),
+        }
+    })
+    .await?;
+
+    let client = ClickHouseClient::new(ClickHouseConfig::new(url.clone()))?;
+    assert!(client.insert_settings().max_merged_batch_rows > 0);
+    let _longer = client.with_request_timeout(Duration::from_secs(120))?;
+
+    // Insert observer fires once registered; second registration returns false.
+    let observed = Arc::new(Mutex::new(Vec::<(String, usize)>::new()));
+    let obs_clone = Arc::clone(&observed);
+    assert!(client.set_insert_observer(Arc::new(move |tbl, bytes| {
+        obs_clone.lock().push((tbl.to_string(), bytes.len()));
+    })));
+    assert!(!client.set_insert_observer(Arc::new(|_, _| {})));
+    mode.store(99, Ordering::SeqCst);
+    client
+        .insert_json_each_row_bytes("LogItemV3", b"{\"x\":1}\n")
+        .await?;
+    assert_eq!(observed.lock().as_slice(), &[("LogItemV3".to_string(), 8)]);
+
+    let stmt = Statement::from_sql("SELECT id FROM t");
+    let settings = QuerySettings::interactive();
+
+    // Stream normal rows including blank lines and trailing row.
+    mode.store(0, Ordering::SeqCst);
+    let mut stream = client.stream_statement_json_rows(&stmt, &settings).await?;
+    assert_eq!(stream.next_row().await?, Some(serde_json::json!({"id": 1})));
+    assert_eq!(stream.next_row().await?, Some(serde_json::json!({"id": 2})));
+    assert_eq!(stream.next_row().await?, None);
+
+    // Mid-stream {"exception": timeout}.
+    mode.store(1, Ordering::SeqCst);
+    let mut s1 = client.stream_statement_json_rows(&stmt, &settings).await?;
+    assert!(s1.next_row().await?.is_some());
+    assert!(matches!(
+        s1.next_row().await,
+        Err(ClickHouseError::Timeout(_))
+    ));
+
+    // Mid-stream {"exception": non-timeout}.
+    mode.store(2, Ordering::SeqCst);
+    let mut s2 = client.stream_statement_json_rows(&stmt, &settings).await?;
+    assert!(matches!(s2.next_row().await, Err(ClickHouseError::Http(_))));
+
+    // Mid-stream non-JSON timeout line & non-JSON broken line.
+    mode.store(3, Ordering::SeqCst);
+    let mut s3 = client.stream_statement_json_rows(&stmt, &settings).await?;
+    assert!(matches!(
+        s3.next_row().await,
+        Err(ClickHouseError::Timeout(_))
+    ));
+
+    mode.store(4, Ordering::SeqCst);
+    let mut s4 = client.stream_statement_json_rows(&stmt, &settings).await?;
+    assert!(matches!(s4.next_row().await, Err(ClickHouseError::Http(_))));
+
+    // Non-200 stream responses and query_readonly_json_rows error paths.
+    mode.store(5, Ordering::SeqCst);
+    assert!(matches!(
+        client.stream_statement_json_rows(&stmt, &settings).await,
+        Err(ClickHouseError::Timeout(_))
+    ));
+    assert!(matches!(
+        client
+            .query_readonly_json_rows::<serde_json::Value>("SELECT 1", 5)
+            .await,
+        Err(ClickHouseError::Timeout(_))
+    ));
+
+    mode.store(6, Ordering::SeqCst);
+    assert!(matches!(
+        client.stream_statement_json_rows(&stmt, &settings).await,
+        Err(ClickHouseError::Http(_))
+    ));
+    assert!(matches!(
+        client
+            .query_readonly_json_rows::<serde_json::Value>("SELECT 1", 5)
+            .await,
+        Err(ClickHouseError::Http(_))
+    ));
+
+    // Read-endpoint ping failure wraps error with CLICKHOUSE_READ_HOST context.
+    let (primary_url, primary_handle) =
+        spawn_custom_ch_server(|_, _| ("200 OK", b"Ok.\n".to_vec())).await?;
+    let mut cfg = ClickHouseConfig::new(primary_url);
+    cfg.read_endpoint = Some(ClickHouseReadEndpoint {
+        url: url.clone(),
+        username: "default".into(),
+        password: String::new(),
+    });
+    let with_read = ClickHouseClient::new(cfg)?;
+    mode.store(10, Ordering::SeqCst);
+    assert!(matches!(
+        with_read.ping().await,
+        Err(ClickHouseError::Http(ref msg)) if msg.contains("CLICKHOUSE_READ_HOST")
+    ));
+
+    handle.abort();
+    primary_handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn wal_flush_covers_empty_segments_dlq_partial_splits_and_transient_rewrites(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Empty records & empty sealed segments are compacted cleanly.
+    let dir = tempfile::tempdir()?;
+    let wal = LocalDiskWal::open(WalConfig::new(dir.path().join("wal")))?;
+    wal.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: Vec::new(),
+    })?;
+    wal.seal_active_segment();
+    // Append to segment 2, seal it so active_segment_id becomes 3, then truncate segment 2 to 0 bytes
+    // so segment 2 is a sealed segment with zero records (exercises empty-segment compaction).
+    wal.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"tmp\":1}\n".to_vec(),
+    })?;
+    wal.seal_active_segment();
+    std::fs::write(dir.path().join("wal").join("wal-00000002.seg"), b"")?;
+    wal.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"ok\":1}\n".to_vec(),
+    })?;
+
+    let (ok_url, ok_handle) = spawn_custom_ch_server(|_, _| ("200 OK", Vec::new())).await?;
+    let ok_client = ClickHouseClient::new(ClickHouseConfig::new(ok_url))?;
+    let report = ok_client.flush_wal_detailed(&wal).await?;
+    assert_eq!(report.compacted_segments, 3);
+    assert_eq!(report.flushed_records, 1);
+    ok_handle.abort();
+
+    // 1b. Mid-split transient failure rejoins unsent chunks back into the sealed segment.
+    let dir_split = tempfile::tempdir()?;
+    let wal_split = LocalDiskWal::open(WalConfig::new(dir_split.path().join("wal")))?;
+    wal_split.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"a\":1}\n{\"b\":2}\n{\"c\":3}\n".to_vec(),
+    })?;
+    let split_calls = Arc::new(AtomicUsize::new(0));
+    let split_calls_srv = Arc::clone(&split_calls);
+    let (sp_url, sp_handle) = spawn_custom_ch_server(move |_, _| {
+        let c = split_calls_srv.fetch_add(1, Ordering::SeqCst);
+        if c == 0 {
+            // Permanent row error on full 3-row chunk forces halving into [a] and [b, c].
+            (
+                "400 Bad Request",
+                b"Code: 27. DB::Exception: bad row (CANNOT_PARSE_INPUT_ASSERTION_FAILED)".to_vec(),
+            )
+        } else {
+            // Transient error on first half while second half is still queued in pending_chunks.
+            ("503 Service Unavailable", b"busy".to_vec())
+        }
+    })
+    .await?;
+    let sp_client = ClickHouseClient::new(ClickHouseConfig::new(sp_url))?;
+    assert!(sp_client.flush_wal_detailed(&wal_split).await.is_err());
+    let kept = wal_split.read_all_sync()?;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].1.payload, b"{\"a\":1}\n{\"b\":2}\n{\"c\":3}\n");
+    sp_handle.abort();
+
+    // 2. Permanent row error splits & dead-letters poison row, setting dead_lettered_since;
+    //    when dead-letter path is a directory, dead-letter write error is logged and drain continues.
+    let dir2 = tempfile::tempdir()?;
+    let wal2 = LocalDiskWal::open(WalConfig::new(dir2.path().join("wal")))?;
+    wal2.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"good\":1}\n{\"bad\":2}\n".to_vec(),
+    })?;
+    let (dlq_url, dlq_handle) = spawn_custom_ch_server(|_, body| {
+        if body.contains("bad") {
+            (
+                "400 Bad Request",
+                b"Code: 27. DB::Exception: bad row (CANNOT_PARSE_INPUT_ASSERTION_FAILED)".to_vec(),
+            )
+        } else {
+            ("200 OK", Vec::new())
+        }
+    })
+    .await?;
+    let dlq_client = ClickHouseClient::new(ClickHouseConfig::new(dlq_url.clone()))?;
+    let r2 = dlq_client.flush_wal_detailed(&wal2).await?;
+    assert_eq!(r2.dead_lettered_records, 1);
+    assert!(r2.dead_lettered_since.is_some());
+    assert_eq!(r2.flushed_records, 1);
+
+    // Block dead-letter file by replacing it with a directory to exercise DLQ write failure branch.
+    let dlq_path = wal2.dead_letter_path();
+    let _ = std::fs::remove_file(&dlq_path);
+    std::fs::create_dir_all(&dlq_path)?;
+    wal2.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"bad\":9}\n".to_vec(),
+    })?;
+    let r2_err = dlq_client.flush_wal_detailed(&wal2).await?;
+    assert_eq!(r2_err.dead_lettered_records, 1);
+    dlq_handle.abort();
+
+    // 3. Transient error mid-batch preserves remaining batches in the rewritten sealed segment.
+    let dir3 = tempfile::tempdir()?;
+    let wal3 = LocalDiskWal::open(WalConfig::new(dir3.path().join("wal")))?;
+    wal3.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n".to_vec(),
+    })?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_srv = Arc::clone(&calls);
+    let (tr_url, tr_handle) = spawn_custom_ch_server(move |_, _| {
+        let c = calls_srv.fetch_add(1, Ordering::SeqCst);
+        if c == 0 {
+            ("200 OK", Vec::new())
+        } else {
+            ("503 Service Unavailable", b"overloaded".to_vec())
+        }
+    })
+    .await?;
+    let mut cfg3 = ClickHouseConfig::new(tr_url);
+    cfg3.insert_settings.max_merged_batch_rows = 1;
+    let client3 = ClickHouseClient::new(cfg3)?;
+    assert!(client3.flush_wal_detailed(&wal3).await.is_err());
+    // 2 remaining single-row batches were rewritten back into the sealed segment.
+    assert_eq!(wal3.read_all_sync()?.len(), 2);
+    tr_handle.abort();
+
+    Ok(())
 }

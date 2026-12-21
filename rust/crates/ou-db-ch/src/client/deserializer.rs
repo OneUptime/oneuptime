@@ -458,3 +458,342 @@ pub fn deserialize_clickhouse_json_row<T: for<'de> Deserialize<'de>>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::de::IgnoredAny;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct NumAdapters {
+        #[serde(deserialize_with = "de_u64_from_str_or_num")]
+        u: u64,
+        #[serde(deserialize_with = "de_i64_from_str_or_num")]
+        i: i64,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct NewtypeU64(u64);
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct UnitMarker;
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct PairStruct(i32, u64);
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    enum StatusEnum {
+        Active,
+        Code(u32),
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct AllPrimitives {
+        flag: bool,
+        a: i8,
+        b: i16,
+        c: i32,
+        d: i64,
+        e: i128,
+        f: u8,
+        g: u16,
+        h: u32,
+        i: u64,
+        j: u128,
+        k: f32,
+        l: f64,
+        ch: char,
+        text: String,
+        opt_some: Option<i64>,
+        opt_none: Option<i64>,
+        unit: (),
+        unit_s: UnitMarker,
+        newtype: NewtypeU64,
+        seq: Vec<u64>,
+        tuple: (i32, u64),
+        pair: PairStruct,
+        map: BTreeMap<String, u64>,
+        status: StatusEnum,
+        any_val: Value,
+    }
+
+    struct RawBytes(Vec<u8>);
+
+    impl<'de> Deserialize<'de> for RawBytes {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            struct BytesVisitor;
+            impl Visitor<'_> for BytesVisitor {
+                type Value = RawBytes;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("byte slice")
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    Ok(RawBytes(v.as_bytes().to_vec()))
+                }
+            }
+            deserializer.deserialize_bytes(BytesVisitor)
+        }
+    }
+
+    struct RawByteBuf(Vec<u8>);
+
+    impl<'de> Deserialize<'de> for RawByteBuf {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            struct ByteBufVisitor;
+            impl Visitor<'_> for ByteBufVisitor {
+                type Value = RawByteBuf;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("byte buffer")
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    Ok(RawByteBuf(v.as_bytes().to_vec()))
+                }
+            }
+            deserializer.deserialize_byte_buf(ByteBufVisitor)
+        }
+    }
+
+    struct BorrowedStrHolder(String);
+
+    impl<'de> Deserialize<'de> for BorrowedStrHolder {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            struct StrVisitor;
+            impl Visitor<'_> for StrVisitor {
+                type Value = BorrowedStrHolder;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a string")
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    Ok(BorrowedStrHolder(v.to_string()))
+                }
+            }
+            deserializer.deserialize_str(StrVisitor)
+        }
+    }
+
+    struct IdentHolder(String);
+
+    impl<'de> Deserialize<'de> for IdentHolder {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            struct IdentVisitor;
+            impl Visitor<'_> for IdentVisitor {
+                type Value = IdentHolder;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("an identifier")
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    Ok(IdentHolder(v.to_string()))
+                }
+            }
+            deserializer.deserialize_identifier(IdentVisitor)
+        }
+    }
+
+    #[test]
+    fn de_u64_and_i64_accept_numbers_and_quoted_strings_and_reject_out_of_range(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let from_nums: NumAdapters = serde_json::from_str(r#"{"u": 42, "i": -7}"#)?;
+        assert_eq!(from_nums, NumAdapters { u: 42, i: -7 });
+
+        let from_strs: NumAdapters = serde_json::from_str(
+            r#"{"u": " 18446744073709551615 ", "i": " -9223372036854775808 "}"#,
+        )?;
+        assert_eq!(
+            from_strs,
+            NumAdapters {
+                u: u64::MAX,
+                i: i64::MIN,
+            }
+        );
+
+        // Negative number hits StrOrU64::Signed -> try_from error.
+        assert!(serde_json::from_str::<NumAdapters>(r#"{"u": -1, "i": 0}"#).is_err());
+        // Out-of-i64-range u64 hits StrOrI64::Unsigned -> try_from error.
+        let huge_u64 = format!(r#"{{"u": 1, "i": {}}}"#, u64::MAX);
+        assert!(serde_json::from_str::<NumAdapters>(&huge_u64).is_err());
+        // Invalid decimal strings fail cleanly.
+        assert!(serde_json::from_str::<NumAdapters>(r#"{"u": "abc", "i": 0}"#).is_err());
+        assert!(serde_json::from_str::<NumAdapters>(r#"{"u": 0, "i": "abc"}"#).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn clickhouse_value_deserializer_handles_quoted_primitives_and_complex_types(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Quoted integers and floats + extra ignored field force fallback to ClickHouseValueDeserializer.
+        let line = json!({
+            "flag": true,
+            "a": "-8",
+            "b": "-16",
+            "c": "-32",
+            "d": "-64",
+            "e": "-128",
+            "f": "8",
+            "g": "16",
+            "h": "32",
+            "i": "64",
+            "j": "128",
+            "k": "1.5",
+            "l": "2.25",
+            "ch": "Z",
+            "text": "hello",
+            "opt_some": "99",
+            "opt_none": null,
+            "unit": null,
+            "unit_s": null,
+            "newtype": "777",
+            "seq": ["1", "2", 3],
+            "tuple": ["-5", "10"],
+            "pair": ["-9", "20"],
+            "map": { "x": "11", "y": 22 },
+            "status": "Active",
+            "any_val": { "nested": [1, "two"] },
+            "unknown_extra": { "drop": [1, 2, 3] }
+        })
+        .to_string();
+
+        let decoded: AllPrimitives = deserialize_clickhouse_json_row(&line)?;
+        assert!(decoded.flag);
+        assert_eq!(decoded.a, -8);
+        assert_eq!(decoded.b, -16);
+        assert_eq!(decoded.c, -32);
+        assert_eq!(decoded.d, -64);
+        assert_eq!(decoded.e, -128);
+        assert_eq!(decoded.f, 8);
+        assert_eq!(decoded.g, 16);
+        assert_eq!(decoded.h, 32);
+        assert_eq!(decoded.i, 64);
+        assert_eq!(decoded.j, 128);
+        assert!((decoded.k - 1.5).abs() < f32::EPSILON);
+        assert!((decoded.l - 2.25).abs() < f64::EPSILON);
+        assert_eq!(decoded.ch, 'Z');
+        assert_eq!(decoded.text, "hello");
+        assert_eq!(decoded.opt_some, Some(99));
+        assert_eq!(decoded.opt_none, None);
+        assert_eq!(decoded.newtype, NewtypeU64(777));
+        assert_eq!(decoded.seq, vec![1, 2, 3]);
+        assert_eq!(decoded.tuple, (-5, 10));
+        assert_eq!(decoded.pair, PairStruct(-9, 20));
+        assert_eq!(decoded.map.get("x"), Some(&11));
+        assert_eq!(decoded.map.get("y"), Some(&22));
+        assert_eq!(decoded.status, StatusEnum::Active);
+        assert_eq!(decoded.any_val["nested"][0], 1);
+
+        // Numeric (unquoted) fallback paths on ClickHouseValueDeserializer directly.
+        let unquoted = json!({
+            "flag": false,
+            "a": -1,
+            "b": -2,
+            "c": -3,
+            "d": -4,
+            "e": -5,
+            "f": 1,
+            "g": 2,
+            "h": 3,
+            "i": 4,
+            "j": 5,
+            "k": 0.5,
+            "l": 0.25,
+            "ch": "A",
+            "text": "ok",
+            "opt_some": 7,
+            "opt_none": null,
+            "unit": null,
+            "unit_s": null,
+            "newtype": 9,
+            "seq": [4],
+            "tuple": [1, 2],
+            "pair": [3, 4],
+            "map": { "k": 5 },
+            "status": { "Code": 200 },
+            "any_val": "raw"
+        });
+        let direct = AllPrimitives::deserialize(ClickHouseValueDeserializer(&unquoted))?;
+        assert!(!direct.flag);
+        assert_eq!(direct.status, StatusEnum::Code(200));
+        assert_eq!(direct.e, -5);
+        assert_eq!(direct.j, 5);
+
+        // Exercise str, bytes, byte_buf, identifier, and ignored_any methods directly.
+        let str_val = json!("hello-bytes");
+        assert_eq!(
+            BorrowedStrHolder::deserialize(ClickHouseValueDeserializer(&str_val))?.0,
+            "hello-bytes"
+        );
+        assert_eq!(
+            RawBytes::deserialize(ClickHouseValueDeserializer(&str_val))?.0,
+            b"hello-bytes"
+        );
+        assert_eq!(
+            RawByteBuf::deserialize(ClickHouseValueDeserializer(&str_val))?.0,
+            b"hello-bytes"
+        );
+        assert_eq!(
+            IdentHolder::deserialize(ClickHouseValueDeserializer(&str_val))?.0,
+            "hello-bytes"
+        );
+        let _ignored = IgnoredAny::deserialize(ClickHouseValueDeserializer(&str_val))?;
+        let mapped: serde_json::Error = ClickHouseValueDeserializer::map_err(
+            serde_json::from_str::<Value>("{").err().ok_or("err")?,
+        );
+        assert!(!mapped.to_string().is_empty());
+        // Exercise expecting() on error paths for the test visitors too.
+        let num_val = json!(123);
+        assert!(RawBytes::deserialize(ClickHouseValueDeserializer(&num_val)).is_err());
+        assert!(RawByteBuf::deserialize(ClickHouseValueDeserializer(&num_val)).is_err());
+        assert!(BorrowedStrHolder::deserialize(ClickHouseValueDeserializer(&num_val)).is_err());
+        assert!(IdentHolder::deserialize(ClickHouseValueDeserializer(&num_val)).is_err());
+
+        // Non-array for seq and non-object for map delegate cleanly to error.
+        let scalar = json!("not-a-container");
+        assert!(Vec::<u64>::deserialize(ClickHouseValueDeserializer(&scalar)).is_err());
+        assert!(
+            BTreeMap::<String, u64>::deserialize(ClickHouseValueDeserializer(&scalar)).is_err()
+        );
+        // Invalid numeric strings delegate cleanly to error.
+        assert!(i8::deserialize(ClickHouseValueDeserializer(&scalar)).is_err());
+        assert!(i16::deserialize(ClickHouseValueDeserializer(&scalar)).is_err());
+        assert!(i32::deserialize(ClickHouseValueDeserializer(&scalar)).is_err());
+        assert!(i64::deserialize(ClickHouseValueDeserializer(&scalar)).is_err());
+        assert!(i128::deserialize(ClickHouseValueDeserializer(&scalar)).is_err());
+        assert!(u8::deserialize(ClickHouseValueDeserializer(&scalar)).is_err());
+        assert!(u16::deserialize(ClickHouseValueDeserializer(&scalar)).is_err());
+        assert!(u32::deserialize(ClickHouseValueDeserializer(&scalar)).is_err());
+        assert!(u64::deserialize(ClickHouseValueDeserializer(&scalar)).is_err());
+        assert!(u128::deserialize(ClickHouseValueDeserializer(&scalar)).is_err());
+        assert!(f32::deserialize(ClickHouseValueDeserializer(&scalar)).is_err());
+        assert!(f64::deserialize(ClickHouseValueDeserializer(&scalar)).is_err());
+
+        // MapAccess requesting value before key returns an explicit error.
+        let obj = serde_json::Map::new();
+        let mut access = ClickHouseMapAccess {
+            iter: obj.iter(),
+            value: None,
+        };
+        let err = access
+            .next_value::<Value>()
+            .err()
+            .ok_or("expected missing-key error")?;
+        assert!(err.to_string().contains("before key"));
+
+        // Malformed JSON and direct-deserialize happy path on deserialize_clickhouse_json_row.
+        assert!(deserialize_clickhouse_json_row::<Value>("{not json").is_err());
+        let ok_row: Value = deserialize_clickhouse_json_row(r#"{"n": 1}"#)?;
+        assert_eq!(ok_row["n"], 1);
+        Ok(())
+    }
+}

@@ -395,7 +395,7 @@ mod tests {
     async fn snapshot_route_returns_global_and_project_snapshots_with_matching_hashes() -> TestResult
     {
         let (resolver, token) = resolver_with_member()?;
-        let resolver_dyn: Arc<dyn AuthResolver> = resolver;
+        let resolver_dyn: Arc<dyn AuthResolver> = resolver.clone();
         let app = Router::new().nest("/api", permission_snapshot_router(resolver_dyn));
 
         // 1. Global only (no tenantid)
@@ -508,7 +508,7 @@ mod tests {
     async fn middleware_emits_hash_headers_only_when_changed_and_skips_public_cache() -> TestResult
     {
         let (resolver, token) = resolver_with_member()?;
-        let resolver_dyn: Arc<dyn AuthResolver> = resolver;
+        let resolver_dyn: Arc<dyn AuthResolver> = resolver.clone();
         let app = Router::new()
             .nest(
                 "/api",
@@ -594,6 +594,18 @@ mod tests {
             .headers()
             .get(PROJECT_PERMISSIONS_HASH_HEADER)
             .is_none());
+
+        // Malformed bearer JWT triggers `refusal_to_response` on `GET /permission-snapshot`.
+        let snap_router = permission_snapshot_router(resolver);
+        let bad_resp = snap_router
+            .oneshot(
+                Request::builder()
+                    .uri(PERMISSION_SNAPSHOT_ROUTE)
+                    .header("authorization", "Bearer not-a-valid-jwt")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
 
         Ok(())
     }

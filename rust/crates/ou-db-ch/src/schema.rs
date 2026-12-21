@@ -1828,4 +1828,357 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn baseline_object_accessors_analytics_table_check_and_tsv_parsers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let with_proj = concat!(
+            "-- ou:statement TLocal\n",
+            "CREATE TABLE __OU_DATABASE__.TLocal\n",
+            "(\n",
+            "    `projectId` String,\n",
+            "    `severity` LowCardinality(String),\n",
+            "    INDEX idx_sev severity TYPE set(10) GRANULARITY 1,\n",
+            "    PROJECTION proj_sev\n",
+            "    (\n",
+            "        SELECT projectId, severity, count()\n",
+            "        GROUP BY projectId, severity\n",
+            "    )\n",
+            ")\n",
+            "ENGINE = ReplicatedMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}')\n",
+            "ORDER BY projectId\n",
+        );
+        let parsed = ClickHouseBaseline::parse(with_proj)?;
+        let obj = &parsed.objects()[0];
+        assert_eq!(obj.column_definitions().len(), 2);
+        assert_eq!(obj.skip_indexes().len(), 1);
+        assert_eq!(obj.skip_indexes()[0].name, "idx_sev");
+        assert_eq!(obj.projections().len(), 1);
+        assert_eq!(obj.projections()[0].name, "proj_sev");
+        assert!(obj.is_storage_table());
+        assert!(!obj.is_distributed());
+
+        assert!(is_analytics_table("LogItemV3"));
+        assert!(!is_analytics_table("LogItemV3Local"));
+        assert!(!is_analytics_table("NonExistentTable"));
+        assert!(!builtin_clickhouse_migrations().is_empty());
+
+        assert!(parse_cluster_hosts("no-tab").is_err());
+        assert!(parse_cluster_hosts("abc\t1").is_err());
+        assert!(parse_cluster_hosts("2\tbad").is_err());
+        assert!(parse_name_counts("no-tab").is_err());
+        assert!(parse_table_column_counts("only_one").is_err());
+        assert!(parse_table_column_counts("tbl\tcol_only").is_err());
+        let pairs = parse_table_pair_set("A\tidx1\nA\tidx2\n\nno_tab\n");
+        assert_eq!(pairs["A"].len(), 2);
+
+        // Uninspected cluster indexes/projections and zero-host tables return empty maps.
+        let empty = BTreeMap::new();
+        let empty_pairs = BTreeMap::new();
+        assert!(missing_indexes_across_cluster(&parsed, &empty, &empty_pairs, false).is_empty());
+        assert!(
+            missing_projections_across_cluster(&parsed, &empty, &empty_pairs, false).is_empty()
+        );
+        assert!(missing_indexes_across_cluster(&parsed, &empty, &empty_pairs, true).is_empty());
+        assert!(missing_projections_across_cluster(&parsed, &empty, &empty_pairs, true).is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn apply_baseline_reconciles_indexes_projections_migrations_and_refuses_invalid_states(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let with_proj_and_mv = concat!(
+            "-- ou:statement TLocal\n",
+            "CREATE TABLE __OU_DATABASE__.TLocal\n",
+            "(\n",
+            "    `projectId` String,\n",
+            "    `severity` String,\n",
+            "    INDEX idx_sev severity TYPE set(10) GRANULARITY 1,\n",
+            "    PROJECTION proj_sev\n",
+            "    (\n",
+            "        SELECT projectId, severity, count()\n",
+            "        GROUP BY projectId, severity\n",
+            "    )\n",
+            ")\n",
+            "ENGINE = ReplicatedMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}')\n",
+            "ORDER BY projectId\n\n",
+            "-- ou:statement T_mv\n",
+            "CREATE MATERIALIZED VIEW __OU_DATABASE__.T_mv TO __OU_DATABASE__.TLocal\n",
+            "(\n",
+            "    `projectId` String,\n",
+            "    `severity` String\n",
+            ")\n",
+            "AS SELECT projectId, severity FROM __OU_DATABASE__.TLocal\n",
+        );
+        let baseline = ClickHouseBaseline::parse(with_proj_and_mv)?;
+        let target = ClusterTarget::new("telemetry", "prod", None)?;
+
+        // 1. Multi-node cluster missing skip index & projection -> reconciled via ALTER TABLE.
+        let mock_reconcile = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "2\t1\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', system.databases)") {
+                ("200 OK", "2\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', system.tables)") {
+                ("200 OK", "TLocal\t2\nT_mv\t2\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', system.columns)") {
+                (
+                    "200 OK",
+                    "TLocal\tprojectId\t2\nTLocal\tseverity\t2\nT_mv\tprojectId\t2\nT_mv\tseverity\t2\n"
+                        .to_string(),
+                )
+            } else if sql.contains("system.data_skipping_indices") {
+                ("200 OK", "TLocal\tidx_sev\t1\n".to_string())
+            } else if sql.contains("system.projections") {
+                ("200 OK", "TLocal\tproj_sev\t1\n".to_string())
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+
+        let report = apply_clickhouse_baseline(&mock_reconcile.client, &baseline, &target).await?;
+        assert_eq!(report.added_indexes["TLocal"], ["idx_sev"]);
+        assert_eq!(report.added_projections["TLocal"], ["proj_sev"]);
+        mock_reconcile.handle.abort();
+
+        // 2. Missing column on a MaterializedView cannot be ALTERed -> returns `behind` error.
+        let mock_mv = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "1\t1\n".to_string())
+            } else if sql.contains("FROM system.databases") {
+                ("200 OK", "1\n".to_string())
+            } else if sql.contains("FROM system.tables AS t") {
+                (
+                    "200 OK",
+                    "TLocal\tprojectId\nTLocal\tseverity\nT_mv\tprojectId\n".to_string(),
+                )
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+        let mv_err = apply_clickhouse_baseline(&mock_mv.client, &baseline, &target).await;
+        assert!(matches!(mv_err, Err(ClickHouseError::Schema(ref m)) if m.contains("T_mv")));
+        mock_mv.handle.abort();
+
+        // 3. Missing cluster refuses apply cleanly.
+        let mock_no_cluster = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "0\t0\n".to_string())
+            } else {
+                ("200 OK", "0\n".to_string())
+            }
+        })
+        .await?;
+        assert!(matches!(
+            apply_clickhouse_baseline(&mock_no_cluster.client, &baseline, &target).await,
+            Err(ClickHouseError::Schema(ref m)) if m.contains("no cluster named")
+        ));
+        mock_no_cluster.handle.abort();
+
+        // 4. Cluster index/projection inspection errors fall back cleanly without failing plan.
+        let mock_partial_err = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "2\t1\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', system.databases)") {
+                ("200 OK", "0\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', system.tables)")
+                || sql.contains("clusterAllReplicas('prod', system.columns)")
+            {
+                ("200 OK", String::new())
+            } else if sql.contains("system.data_skipping_indices")
+                || sql.contains("system.projections")
+            {
+                ("500 Internal Server Error", "disabled".to_string())
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+        let plan_err_idx =
+            plan_clickhouse_baseline(&mock_partial_err.client, &baseline, &target).await?;
+        assert!(plan_err_idx.missing_indexes.is_empty());
+        assert!(plan_err_idx.missing_projections.is_empty());
+        mock_partial_err.handle.abort();
+
+        // 5. Migrations: empty slice, apply, skip already-applied, and error paths.
+        let custom = [ClickHouseSchemaMigration {
+            name: "m_001",
+            description: "test migration",
+            required_tables: &["TLocal"],
+            statements: &[
+                "ALTER TABLE __OU_DATABASE__.TLocal ON CLUSTER '__OU_CLUSTER__' COMMENT TABLE 'ok'",
+            ],
+        }];
+        let mock_mig = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.tables WHERE database") {
+                ("200 OK", "0\n".to_string())
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+        assert!(plan_clickhouse_migrations(&mock_mig.client, &target, &[])
+            .await?
+            .is_empty());
+        assert!(apply_clickhouse_migrations(&mock_mig.client, &target, &[])
+            .await?
+            .is_empty());
+        let pending = plan_clickhouse_migrations(&mock_mig.client, &target, &custom).await?;
+        assert_eq!(pending, ["m_001"]);
+        let applied = apply_clickhouse_migrations(&mock_mig.client, &target, &custom).await?;
+        assert_eq!(applied, ["m_001"]);
+        mock_mig.handle.abort();
+
+        // Migration failure on CREATE TABLE / statement / INSERT surfaces Schema error.
+        for fail_needle in ["CREATE TABLE IF NOT EXISTS", "COMMENT TABLE", "INSERT INTO"] {
+            let mock_fail = spawn_mock_schema_server(move |sql| {
+                if sql.contains(fail_needle) {
+                    ("500 Internal Server Error", "boom".to_string())
+                } else if sql.contains("FROM system.tables WHERE database") {
+                    ("200 OK", "0\n".to_string())
+                } else {
+                    ("200 OK", String::new())
+                }
+            })
+            .await?;
+            assert!(matches!(
+                apply_clickhouse_migrations(&mock_fail.client, &target, &custom).await,
+                Err(ClickHouseError::Schema(_))
+            ));
+            mock_fail.handle.abort();
+        }
+
+        // ALTER TABLE failure on column, index, and projection surfaces Schema error.
+        for (fail_ddl, mock_cols, mock_idx, mock_proj) in [
+            (
+                "ADD COLUMN",
+                "TLocal\tprojectId\n",
+                "TLocal\tidx_sev\n",
+                "TLocal\tproj_sev\n",
+            ),
+            (
+                "ADD INDEX",
+                "TLocal\tprojectId\nTLocal\tseverity\n",
+                "",
+                "TLocal\tproj_sev\n",
+            ),
+            (
+                "ADD PROJECTION",
+                "TLocal\tprojectId\nTLocal\tseverity\n",
+                "TLocal\tidx_sev\n",
+                "",
+            ),
+        ] {
+            let mock_alt_fail = spawn_mock_schema_server(move |sql| {
+                if sql.contains(fail_ddl) {
+                    ("500 Internal Server Error", "alter failed".to_string())
+                } else if sql.contains("FROM system.clusters") {
+                    ("200 OK", "1\t1\n".to_string())
+                } else if sql.contains("FROM system.databases") {
+                    ("200 OK", "1\n".to_string())
+                } else if sql.contains("FROM system.tables AS t") {
+                    (
+                        "200 OK",
+                        format!("{mock_cols}T_mv\tprojectId\nT_mv\tseverity\n"),
+                    )
+                } else if sql.contains("system.data_skipping_indices") {
+                    ("200 OK", mock_idx.to_string())
+                } else if sql.contains("system.projections") {
+                    ("200 OK", mock_proj.to_string())
+                } else {
+                    ("200 OK", String::new())
+                }
+            })
+            .await?;
+            assert!(matches!(
+                apply_clickhouse_baseline(&mock_alt_fail.client, &baseline, &target).await,
+                Err(ClickHouseError::Schema(_))
+            ));
+            mock_alt_fail.handle.abort();
+        }
+
+        // Baseline containing LogItemV3Local exercises built-in migration planning fallbacks
+        // (single-node migration lookup error, cluster migration lookup error, and clusterAllReplicas error).
+        let with_log_table = concat!(
+            "-- ou:statement LogItemV3Local\n",
+            "CREATE TABLE __OU_DATABASE__.LogItemV3Local\n",
+            "(\n",
+            "    `projectId` String\n",
+            ")\n",
+            "ENGINE = ReplicatedMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}')\n",
+            "ORDER BY projectId\n",
+        );
+        let log_baseline = ClickHouseBaseline::parse(with_log_table)?;
+        let mock_mig_err = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "1\t1\n".to_string())
+            } else if sql.contains("FROM system.databases")
+                || sql.contains("FROM system.tables WHERE database")
+            {
+                ("200 OK", "1\n".to_string())
+            } else if sql.contains("SELECT DISTINCT name FROM") {
+                ("500 Internal Server Error", "mig read failed".to_string())
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+        let plan_mig_err =
+            plan_clickhouse_baseline(&mock_mig_err.client, &log_baseline, &target).await?;
+        assert_eq!(plan_mig_err.pending_migrations.len(), 1);
+        mock_mig_err.handle.abort();
+
+        let mock_cluster_mig_err = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "2\t1\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', system.databases)") {
+                ("200 OK", "2\n".to_string())
+            } else if sql.contains("FROM system.tables WHERE database") {
+                ("200 OK", "1\n".to_string())
+            } else if sql.contains("SELECT DISTINCT name FROM") {
+                ("500 Internal Server Error", "mig read failed".to_string())
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+        let plan_cm_err =
+            plan_clickhouse_baseline(&mock_cluster_mig_err.client, &log_baseline, &target).await?;
+        assert_eq!(plan_cm_err.pending_migrations.len(), 1);
+        mock_cluster_mig_err.handle.abort();
+
+        let mock_cluster_zero_db = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "2\t1\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', system.databases)") {
+                ("200 OK", "0\n".to_string())
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+        let plan_zero_db =
+            plan_clickhouse_baseline(&mock_cluster_zero_db.client, &log_baseline, &target).await?;
+        assert_eq!(plan_zero_db.pending_migrations.len(), 1);
+        mock_cluster_zero_db.handle.abort();
+
+        let mock_cluster_denied = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "2\t1\n".to_string())
+            } else if sql.contains("clusterAllReplicas(") {
+                ("403 Forbidden", "denied".to_string())
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+        let plan_denied =
+            plan_clickhouse_baseline(&mock_cluster_denied.client, &log_baseline, &target).await?;
+        assert_eq!(plan_denied.pending_migrations.len(), 1);
+        mock_cluster_denied.handle.abort();
+
+        Ok(())
+    }
 }
