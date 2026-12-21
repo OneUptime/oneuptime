@@ -77,7 +77,6 @@ pub(super) const DEFAULT_GOOGLE_AUTHORIZE_URL: &str =
 pub(super) const DEFAULT_GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub(super) const DEFAULT_GOOGLE_REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
 pub(super) const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
-pub(super) const ACCESS_TOKEN_REFRESH_MARGIN_SECS: i64 = 120;
 pub(super) const REVOKE_ACCESS_TOKEN_MARGIN_SECS: i64 = 60;
 
 /// Supported one-click OAuth video call providers.

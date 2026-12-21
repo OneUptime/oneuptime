@@ -454,3 +454,28 @@ pub struct FireDrillRecord {
     /// Execution log IDs per policy.
     pub execution_log_ids: Vec<String>,
 }
+
+/// One resolved notification method from a user's `UserNotificationRule` rows for a test page
+/// preview (`OnCallTestPageService.getPersonPreview`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestPagePreviewRuleMethod {
+    /// Canonical channel name (`"Push"`, `"Email"`, `"SMS"`, `"Call"`, etc.).
+    pub channel: String,
+    /// Masked destination address/handle shown when previewing oneself.
+    pub masked_identifier: String,
+    /// Configured `notifyAfterMinutes` delay on the rule.
+    pub notify_after_minutes: i32,
+    /// Whether the underlying personal method is verified or usable unverified.
+    pub is_verified: bool,
+}
+
+/// Per-severity paging rules summary read for one person during a test page preview.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TestPageUserPagingRules {
+    /// Whether the person has at least one non-opt-out rule for the requested `(recordKind, severityId)`.
+    pub has_rule: bool,
+    /// Whether the person explicitly opted out for the requested `(recordKind, severityId)`.
+    pub is_opted_out: bool,
+    /// Methods matched by those rules, ordered by `(notifyAfterMinutes ASC, createdAt ASC)`.
+    pub methods: Vec<TestPagePreviewRuleMethod>,
+}

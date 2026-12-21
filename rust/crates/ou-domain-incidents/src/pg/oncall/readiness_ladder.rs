@@ -80,6 +80,154 @@ impl PgOnCallStore {
         ))
     }
 
+    pub(super) async fn list_user_paging_rules_for_severity_impl(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        record_kind: &str,
+        severity_id: Option<&str>,
+    ) -> Result<Option<TestPageUserPagingRules>, DomainError> {
+        let (Some(project_id), Some(user_id)) = (uuid_of(project_id), uuid_of(user_id)) else {
+            return Ok(Some(TestPageUserPagingRules::default()));
+        };
+        let sev_uuid = severity_id.and_then(uuid_of);
+        let is_alert = record_kind.eq_ignore_ascii_case("Alert");
+        let (rule_type, sev_col) = if is_alert {
+            ("When alert on-call policy is executed", "alertSeverityId")
+        } else {
+            (
+                "When incident on-call policy is executed",
+                "incidentSeverityId",
+            )
+        };
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COALESCE("isOptOut", false) AS is_opt_out,
+                      COALESCE("notifyAfterMinutes", 0) AS notify_after_minutes,
+                      "userEmailId", "userSmsId", "userCallId", "userPushId",
+                      "userWhatsAppId", "userTelegramId", "userSlackId",
+                      "userMicrosoftTeamsId", "userMattermostId", "userWebhookId",
+                      "customNotificationChannelId"
+               FROM "UserNotificationRule"
+               WHERE "projectId" = $1
+                 AND "userId" = $2
+                 AND "ruleType" = $3
+                 AND ($4::uuid IS NULL OR "{sev_col}" = $4)
+                 AND "deletedAt" IS NULL
+               ORDER BY COALESCE("notifyAfterMinutes", 0) ASC, "createdAt" ASC, "_id" ASC"#
+        )))
+        .bind(project_id)
+        .bind(user_id)
+        .bind(rule_type)
+        .bind(sev_uuid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+
+        let mut has_non_opt_out_rule = false;
+        let mut has_opt_out_rule = false;
+        for row in &rows {
+            if row.try_get::<bool, _>("is_opt_out").unwrap_or(false) {
+                has_opt_out_rule = true;
+            } else {
+                has_non_opt_out_rule = true;
+            }
+        }
+        if !has_non_opt_out_rule {
+            return Ok(Some(TestPageUserPagingRules {
+                has_rule: false,
+                is_opted_out: has_opt_out_rule,
+                methods: Vec::new(),
+            }));
+        }
+
+        let allow_unverified_admin_phone: bool = sqlx::query_scalar(
+            r#"SELECT "allowUnverifiedAdminPhoneNotifications"
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?
+        .unwrap_or(false);
+
+        let personal = self
+            .load_readiness_personal_methods(project_id, &[user_id])
+            .await?;
+        let mut method_index: HashMap<(String, Uuid), (String, bool)> = HashMap::new();
+        for (_, mid, channel, _, raw_ident, is_verified, is_added_by_admin, mask_kind) in personal {
+            let kind = match mask_kind.as_str() {
+                "email" => MaskedIdentifierKind::Email,
+                "phone" => MaskedIdentifierKind::Phone,
+                _ => MaskedIdentifierKind::Handle,
+            };
+            let usable = is_verified
+                || (allow_unverified_admin_phone
+                    && is_added_by_admin
+                    && matches!(channel.as_str(), "SMS" | "Call"));
+            method_index.insert(
+                (channel, mid),
+                (mask_identifier(raw_ident.as_deref(), kind), usable),
+            );
+        }
+
+        if custom_channels_are_active(self.enterprise_features.as_ref()) {
+            let custom_rows: Vec<(Uuid, String)> = sqlx::query_as(
+                r#"SELECT "_id", "name" FROM "CustomNotificationChannel"
+                   WHERE "isEnabled" = true AND "deletedAt" IS NULL"#,
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+            for (cid, cname) in custom_rows {
+                method_index.insert(("Custom Channel".to_string(), cid), (cname, true));
+            }
+        }
+
+        const RULE_METHOD_COLS: [(&str, &str); 11] = [
+            ("userPushId", "Push"),
+            ("userEmailId", "Email"),
+            ("userSlackId", "Slack"),
+            ("userMicrosoftTeamsId", "Microsoft Teams"),
+            ("userMattermostId", "Mattermost"),
+            ("customNotificationChannelId", "Custom Channel"),
+            ("userSmsId", "SMS"),
+            ("userCallId", "Call"),
+            ("userWhatsAppId", "WhatsApp"),
+            ("userTelegramId", "Telegram"),
+            ("userWebhookId", "Webhook"),
+        ];
+
+        let mut methods = Vec::new();
+        for row in &rows {
+            if row.try_get::<bool, _>("is_opt_out").unwrap_or(false) {
+                continue;
+            }
+            let notify_after = row.try_get::<i32, _>("notify_after_minutes").unwrap_or(0);
+            for (col, channel) in RULE_METHOD_COLS {
+                let Some(mid) = row.try_get::<Option<Uuid>, _>(col).ok().flatten() else {
+                    continue;
+                };
+                if let Some((masked_identifier, is_verified)) =
+                    method_index.get(&(channel.to_string(), mid))
+                {
+                    methods.push(TestPagePreviewRuleMethod {
+                        channel: channel.to_string(),
+                        masked_identifier: masked_identifier.clone(),
+                        notify_after_minutes: notify_after,
+                        is_verified: *is_verified,
+                    });
+                }
+            }
+        }
+
+        Ok(Some(TestPageUserPagingRules {
+            has_rule: true,
+            is_opted_out: false,
+            methods,
+        }))
+    }
+
     pub(super) async fn upsert_user_readiness_impl(
         &self,
         profile: UserReadinessProfile,

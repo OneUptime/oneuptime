@@ -145,8 +145,10 @@ fn build_harness() -> TestResult<TestHarness> {
         exp: None,
     })?;
 
-    let (state, _inc_store, _oncall_store, dispatcher, _transcripts, clock) =
+    let (state, inc_store, _oncall_store, dispatcher, _transcripts, clock) =
         IncidentsDomainState::in_memory(resolver, SECRET);
+    inc_store.seed_project_severity(PROJ_A, "Incident", SEV_1, "Critical");
+    inc_store.seed_project_severity(PROJ_A, "Alert", SEV_1, "Critical");
     clock.set(t0());
     let router = ou_domain_incidents::build_router(Arc::clone(&state));
     Ok(TestHarness {

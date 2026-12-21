@@ -5056,6 +5056,8 @@ async fn who_was_told_joins_on_call_execution_logs_into_dashboard_contract() -> 
             created_at: t0(),
             passed_on_user_ids: Vec::new(),
             is_test_page: false,
+            test_page_record_kind: None,
+            test_page_severity_id: None,
             started_by_user_id: None,
             walks_escalation: false,
             is_observer_page: false,

@@ -298,6 +298,14 @@ pub struct ExecutionLogRecord {
     /// Whether this execution is a test page / fire drill.
     #[serde(default)]
     pub is_test_page: bool,
+    /// Kind of record a test page stands in for (`"Incident"` or `"Alert"`,
+    /// `OnCallDutyPolicyExecutionLog.testPageRecordKind`).
+    #[serde(default)]
+    pub test_page_record_kind: Option<String>,
+    /// Optional `IncidentSeverity` or `AlertSeverity` UUID a test page stands in for
+    /// (`OnCallDutyPolicyExecutionLog.testPageSeverityId`).
+    #[serde(default)]
+    pub test_page_severity_id: Option<String>,
     /// Who started the run by hand - who sent a test page, or started a fire drill
     /// (`createdByUserId`, which `OnCallTestPageService.assertMayReadResult` reads). None for a
     /// run a record started.
