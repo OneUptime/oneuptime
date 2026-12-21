@@ -344,4 +344,77 @@ mod tests {
         }
         Ok(())
     }
+
+    #[tokio::test]
+    async fn covers_aliases_graph_fallback_global_withholding_and_blocked_project(
+    ) -> Result<(), WorkflowError> {
+        assert_eq!(normalize_cron_alias("@yearly"), "0 0 1 1 *");
+        assert_eq!(normalize_cron_alias("@annually"), "0 0 1 1 *");
+        assert_eq!(normalize_cron_alias("@monthly"), "0 0 1 * *");
+        assert_eq!(normalize_cron_alias("@weekly"), "0 0 * * 0");
+        assert_eq!(normalize_cron_alias("@daily"), "0 0 * * *");
+        assert_eq!(normalize_cron_alias("@midnight"), "0 0 * * *");
+        assert_eq!(normalize_cron_alias("@hourly"), "0 * * * *");
+
+        let store = InMemoryWorkflowStore::default();
+        let queue = InMemoryWorkflowQueue::default();
+
+        // 1. Legacy workflow whose schedule lives on the graph trigger node instead of trigger_arguments
+        let mut legacy = scheduled_wf("wf-graph", "", true, false);
+        legacy.trigger_arguments.clear();
+        legacy.graph.nodes[0]
+            .arguments
+            .insert("schedule".to_string(), json!("@hourly"));
+        store.upsert_workflow(legacy);
+
+        // 2. Empty schedule in both trigger_arguments and graph -> skipped_invalid_cron
+        let mut empty = scheduled_wf("wf-empty", "", true, false);
+        empty.trigger_arguments.clear();
+        store.upsert_workflow(empty);
+
+        // 3. Global variable resolved for Default run_as, withheld for ProjectOwner run_as
+        store.upsert_variable(WorkflowVariable {
+            id: "gv-1".to_string(),
+            project_id: "proj-1".to_string(),
+            workflow_id: None,
+            name: "global_cron".to_string(),
+            content: "@hourly".to_string(),
+            is_secret: false,
+            variable_type: WorkflowVariableType::Text,
+            oauth_access_token: None,
+            oauth_client_secret: None,
+            oauth_refresh_token: None,
+            oauth_token_expires_at: None,
+        });
+        store.upsert_workflow(scheduled_wf(
+            "wf-global-ok",
+            "{{global.variables.global_cron}}",
+            true,
+            false,
+        ));
+        let mut raised = scheduled_wf(
+            "wf-global-withheld",
+            "{{global.variables.global_cron}}",
+            true,
+            false,
+        );
+        raised.run_as = WorkflowRunAs::ProjectOwner;
+        store.upsert_workflow(raised);
+
+        // 4. Workflow in a blocked project -> failed count incremented
+        let mut blocked = scheduled_wf("wf-blocked", "@hourly", true, false);
+        blocked.project_id = "proj-blocked".to_string();
+        store.upsert_workflow(blocked);
+        store.set_project_blocked("proj-blocked", true);
+
+        let top_of_hour = Utc
+            .with_ymd_and_hms(2026, 12, 15, 11, 0, 5)
+            .single()
+            .unwrap_or_else(Utc::now);
+        let report = WorkflowScheduler::tick(&store, &queue, top_of_hour).await?;
+        assert_eq!(report.enqueued, 2);
+        assert_eq!(report.skipped_invalid_cron, 2);
+        assert_eq!(report.failed, 1);
+        Ok(())
+    }
 }

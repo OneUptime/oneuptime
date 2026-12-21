@@ -587,4 +587,80 @@ mod tests {
             .is_empty());
         assert!(deserialize_step_trace(&Value::Null).steps.is_empty());
     }
+
+    #[test]
+    fn covers_truncation_sampling_depth_waiting_error_and_legacy_deserialization() {
+        // String > MAX_TRACE_VALUE_LENGTH truncated; scalars unchanged; non-object returns empty
+        let long_str = Value::String("a".repeat(MAX_TRACE_VALUE_LENGTH + 50));
+        let trunc = truncate_trace_value(&long_str);
+        assert!(trunc
+            .as_str()
+            .is_some_and(|s| s.ends_with(TRUNCATED_VALUE_SUFFIX)));
+        assert_eq!(truncate_trace_value(&json!(true)), json!(true));
+        assert!(truncate_trace_values(&json!("not-object")).is_empty());
+        assert!(sample_trace_values(&json!(42)).is_empty());
+        assert!(sample_trace_value(&json!("scalar")).is_none());
+        assert!(sample_trace_value(&json!({"small": 1})).is_none());
+
+        // Deeply nested array + object + [REDACTED] + many keys exceeding earlier levels
+        let mut deep = json!([TRACE_REDACTED_MARKER, "long".repeat(500)]);
+        for _ in 0..10 {
+            deep = json!([deep, { "k": "v".repeat(300) }]);
+        }
+        let sampled = sample_trace_value(&deep);
+        assert!(sampled.is_some());
+
+        // Huge un-samplable object with 200 huge keys (even level 5 still > 4000 chars -> None)
+        let mut huge_keys = Map::new();
+        for i in 0..25 {
+            huge_keys.insert(format!("{}_{i}", "k".repeat(300)), json!(1));
+        }
+        assert!(sample_trace_value(&Value::Object(huge_keys)).is_none());
+
+        // Waiting with resumesAt, DryRunSimulated, empty port, errorMessage, and Error runErrorMessage
+        let now = Utc::now();
+        let mut waiting_log = sample_log(vec![WorkflowStepTraceEntry {
+            node_id: "n-sim".to_string(),
+            component_id: "unknown-comp".to_string(),
+            status: "DryRunSimulated".to_string(),
+            execute_port: String::new(),
+            arguments: json!({ "x": 1 }),
+            return_values: json!({}),
+            warnings: Vec::new(),
+            error_message: Some("note".to_string()),
+            finished_at: now,
+        }]);
+        waiting_log.workflow_status = WorkflowStatus::Waiting;
+        waiting_log.resume_at = Some(now);
+        let w_ser = serialize_step_trace(&waiting_log);
+        assert!(w_ser["resumesAt"].is_string());
+        assert_eq!(w_ser["steps"][0]["isDryRunSimulated"], true);
+        assert_eq!(w_ser["steps"][0]["executedPort"], Value::Null);
+        assert_eq!(w_ser["steps"][0]["errorMessage"], "note");
+        let w_parsed = deserialize_step_trace(&w_ser);
+        assert_eq!(w_parsed.steps[0].status, "DryRunSimulated");
+
+        let mut err_log = sample_log(Vec::new());
+        err_log.workflow_status = WorkflowStatus::Timeout;
+        err_log.logs = "line 1\nTimed out after 120s\n   ".to_string();
+        let e_ser = serialize_step_trace(&err_log);
+        assert_eq!(e_ser["runErrorMessage"], "Timed out after 120s");
+
+        // Legacy bare array and legacy nodeId inside steps wrapper
+        let legacy_entry = WorkflowStepTraceEntry {
+            node_id: "n1".to_string(),
+            component_id: "log".to_string(),
+            status: "Error".to_string(),
+            execute_port: "error".to_string(),
+            arguments: json!({}),
+            return_values: json!({}),
+            warnings: Vec::new(),
+            error_message: Some("boom".to_string()),
+            finished_at: now,
+        };
+        let bare = deserialize_step_trace(&json!([legacy_entry.clone()]));
+        assert_eq!(bare.steps.len(), 1);
+        let wrapped_legacy = deserialize_step_trace(&json!({ "steps": [legacy_entry] }));
+        assert_eq!(wrapped_legacy.steps.len(), 1);
+    }
 }

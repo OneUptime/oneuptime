@@ -261,5 +261,14 @@ mod tests {
         let parsed = parse_tolerant_json(r#"{ msg: 'say "hi" \'there\'' }"#);
         assert_eq!(parsed, Ok(json!({ "msg": "say \"hi\" 'there'" })));
         assert!(parse_tolerant_json("{ broken").is_err());
+
+        // Single-quoted escapes, line continuations, raw control chars, comments before trailing comma, & unterminated errors
+        let complex = "{\n  a: 'line1\\\nline2\\\r\nline3\\t\"q\"\n\r\t',\n  arr: [true, false, null, // comment\n  /* block */ ],\n  dq: \"esc\\\"quote\"\n}";
+        let ok = parse_tolerant_json(complex);
+        assert!(ok.is_ok(), "{ok:?}");
+        assert!(parse_tolerant_json("{ /* unterminated").is_err());
+        assert!(parse_tolerant_json("{ \"unterminated").is_err());
+        assert!(parse_tolerant_json("{ 'unterminated").is_err());
+        assert!(parse_tolerant_json("{ a: 1, /* unclosed").is_err());
     }
 }

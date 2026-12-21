@@ -1135,4 +1135,140 @@ mod tests {
             .any(|l| l.contains("has no incident severities")));
         Ok(())
     }
+
+    #[tokio::test]
+    async fn huntress_covers_platforms_indicators_titles_affected_and_iso_dates() -> TestResult {
+        for (raw, expected) in [
+            ("windows", "Windows"),
+            ("darwin", "macOS"),
+            ("linux", "Linux"),
+            ("microsoft_365", "Microsoft 365"),
+            ("google", "Google Workspace"),
+            ("email_security", "Email security"),
+            ("other", "Other"),
+            ("custom_os", "custom_os"),
+        ] {
+            assert_eq!(get_platform_title(Some(raw)).as_deref(), Some(expected));
+        }
+        assert_eq!(get_platform_title(None), None);
+
+        assert_eq!(get_affected_label(Some("microsoft_365")), "Identity");
+        assert_eq!(get_affected_label(Some("linux")), "Host");
+        assert_eq!(get_affected_label(Some("other")), "Affected");
+
+        for kind in [
+            "footholds",
+            "monitored_files",
+            "ransomware_canaries",
+            "antivirus_detections",
+            "process_detections",
+            "managed_identity",
+            "mde_detections",
+            "siem_detections",
+            "favicon_detections",
+            "behavioral_detections",
+            "email_security_detections",
+            "app_control",
+            "ai_misuse",
+            "custom_signal_type",
+            "   ",
+        ] {
+            assert!(!get_indicator_title(kind).is_empty() || kind.trim().is_empty());
+        }
+
+        // read_text truncation + read_iso_date valid/invalid + read_trigger_event null/empty
+        assert!(
+            read_text(Some(&json!("a".repeat(20))), 10).is_some_and(|s| s.ends_with('\u{2026}'))
+        );
+        assert!(read_iso_date(Some(&json!("2026-10-13T10:11:09Z"))).is_some());
+        assert!(read_iso_date(Some(&json!("   "))).is_none());
+        assert!(read_iso_date(Some(&json!("not-a-date"))).is_none());
+        assert_eq!(read_trigger_event(None), Some("created"));
+        assert_eq!(read_trigger_event(Some(&json!("  "))), Some("created"));
+        assert_eq!(read_trigger_event(Some(&json!(42))), None);
+
+        // Incident titles without subject (with org, without org, and very long subject truncation)
+        let mut harness = StepHarness::new();
+        let org_only = json!({
+            "report-id": 500,
+            "organization": "Acme Corp",
+            "organization-id": 77,
+            "platform": "google",
+            "indicator-counts": { "footholds": 2, "custom_sig": 1 },
+            "received-at": "2026-10-13T10:11:09Z"
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let o1 = run_huntress_trigger(&org_only, &mut harness.context()).await?;
+        assert_eq!(
+            o1.return_values["incident-title"],
+            "Huntress incident report 500 (Acme Corp)"
+        );
+        assert_eq!(
+            o1.return_values["report-url"],
+            "https://huntress.io/org/77/incident_reports/500"
+        );
+
+        let no_org = json!({ "report-id": "501" })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let o2 = run_huntress_trigger(&no_org, &mut harness.context()).await?;
+        assert_eq!(
+            o2.return_values["incident-title"],
+            "Huntress incident report 501"
+        );
+
+        let long_subj = json!({
+            "report-id": "502",
+            "subject": format!("CRITICAL - Incident on SRV-01 (OtherOrg) {}", "z".repeat(600))
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let o3 = run_huntress_trigger(&long_subj, &mut harness.context()).await?;
+        assert_eq!(o3.return_values["affected"], "SRV-01");
+        assert!(o3.return_values["incident-title"]
+            .as_str()
+            .is_some_and(|t| t.len() <= HUNTRESS_MAX_INCIDENT_TITLE_LENGTH + 4));
+
+        // Explicit severity match + archived-only severities edge case
+        let mut h2 = StepHarness::new();
+        h2.models.seed_record(
+            "IncidentSeverity",
+            "proj-1",
+            "sev-arch",
+            json!({ "name": "Old", "order": 1, "isArchived": true })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            false,
+        );
+        let o_arch = run_huntress_trigger(&no_org, &mut h2.context()).await?;
+        assert_eq!(o_arch.return_values["incident-severity-id"], "");
+
+        h2.models.seed_record(
+            "IncidentSeverity",
+            "proj-1",
+            "sev-exact",
+            json!({ "name": "Crit", "order": 1, "isArchived": false })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            false,
+        );
+        let picked_args = json!({
+            "report-id": "503",
+            "severity": "critical",
+            "critical-incident-severity": "sev-exact"
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let o_pick = run_huntress_trigger(&picked_args, &mut h2.context()).await?;
+        assert_eq!(o_pick.return_values["incident-severity-id"], "sev-exact");
+
+        Ok(())
+    }
 }
