@@ -1245,9 +1245,10 @@ async fn oneuptime_health_makes_the_check_and_the_admin_dashboard_reads_its_find
     );
 
     // The Admin Dashboard's answer, `GET /api/admin/health`, says the same.
+    let master_id = crate::support::seed_master_admin(&pool).await?;
     let auth = Arc::new(InMemoryAuthResolver::new("tls-health-jwt-secret"));
     let jwt = auth.sign_user_jwt(&UserSessionClaims {
-        user_id: Uuid::new_v4().to_string(),
+        user_id: master_id.to_string(),
         session_id: Some("tls-session".to_string()),
         is_master_admin: true,
         exp: Some((Utc::now() + Duration::hours(1)).timestamp()),

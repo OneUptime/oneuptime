@@ -31,7 +31,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection as _, PgPool};
 use uuid::Uuid;
 
-use crate::support::{cluster_key_gate, send, TestResult};
+use crate::support::{cluster_key_gate, seed_master_admin, send, TestResult};
 
 async fn received(pool: &PgPool, from: DateTime<Utc>, to: DateTime<Utc>) -> TestResult {
     sqlx::query(
@@ -123,9 +123,10 @@ async fn postgresql_the_clocks_and_the_receiving_record_are_checked() -> TestRes
     assert!(!coverage.would_find_key("unchecked-processes"));
 
     // The Receiving card reads the same record.
+    let master_id = seed_master_admin(&pool).await?;
     let auth = Arc::new(InMemoryAuthResolver::new("receiving-jwt-secret"));
     let jwt = auth.sign_user_jwt(&UserSessionClaims {
-        user_id: Uuid::new_v4().to_string(),
+        user_id: master_id.to_string(),
         session_id: Some("receiving-session".to_string()),
         is_master_admin: true,
         exp: Some((Utc::now() + Duration::hours(1)).timestamp()),
