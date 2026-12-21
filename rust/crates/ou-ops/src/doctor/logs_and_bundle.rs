@@ -21,6 +21,7 @@ use super::services::{
     is_error_line, is_stack_frame, readable_log_line, with_fewer_frames_of, COMMAND_TIMEOUT,
 };
 use crate::compose::{compose, words};
+use crate::files::write_bytes_atomically_private;
 use crate::http::{ask, Answer, Asked, Request};
 use crate::ingress::ingress_of;
 use crate::runner::{Command, Runner};
@@ -1704,7 +1705,7 @@ pub async fn write_support_bundle(
         }
     };
     let file = inputs.folder.join(format!("{name}.tar.gz"));
-    if let Err(err) = write_private_file(&file, &archive) {
+    if let Err(err) = write_bytes_atomically_private(&file, &archive) {
         output_lines.push(String::new());
         output_lines.push(format!("The support bundle could not be written ({err})."));
         return None;
@@ -1729,23 +1730,4 @@ pub async fn write_support_bundle(
         bytes: archive.len(),
         missing,
     })
-}
-
-fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        f.write_all(bytes)?;
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        fs::write(path, bytes)
-    }
 }
