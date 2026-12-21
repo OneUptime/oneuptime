@@ -5,6 +5,7 @@ mod datastores;
 mod migrate;
 mod ops;
 
+use axum::extract::ConnectInfo;
 use axum::Router;
 use clap::{Parser, Subcommand};
 use hyper::body::Incoming;
@@ -646,9 +647,9 @@ async fn serve_http(
     });
     let (close_tx, close_rx) = watch::channel(());
     loop {
-        let stream = tokio::select! {
+        let (stream, peer) = tokio::select! {
             accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => stream,
+                Ok((stream, peer)) => (stream, peer),
                 Err(error) => {
                     handle_accept_error(error).await;
                     continue;
@@ -656,10 +657,12 @@ async fn serve_http(
             },
             () = signal_tx.closed() => break,
         };
-        let service =
-            TowerToHyperService::new(router.clone().map_request(
-                |request: http::Request<Incoming>| request.map(axum::body::Body::new),
-            ));
+        let service = TowerToHyperService::new(router.clone().map_request(
+            move |mut request: http::Request<Incoming>| {
+                request.extensions_mut().insert(ConnectInfo(peer));
+                request.map(axum::body::Body::new)
+            },
+        ));
         let signal_tx = signal_tx.clone();
         let close_rx = close_rx.clone();
         tokio::spawn(async move {
@@ -2538,6 +2541,82 @@ mod tests {
             }),
             "expected schema wait timeout failure, got {behind_res:?}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn serve_http_preserves_connect_info_socket_addr(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let router = Router::new()
+            .route(
+                "/peer",
+                get(
+                    |ConnectInfo(peer_addr): ConnectInfo<SocketAddr>| async move {
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "present": true,
+                                "ip": peer_addr.ip().to_string(),
+                                "port": peer_addr.port(),
+                            })),
+                        )
+                    },
+                ),
+            )
+            .route(
+                "/peer-ext",
+                get(|request: Request<Body>| async move {
+                    match request.extensions().get::<ConnectInfo<SocketAddr>>() {
+                        Some(ConnectInfo(peer_addr)) => (
+                            StatusCode::OK,
+                            Json(json!({
+                                "present": true,
+                                "ip": peer_addr.ip().to_string(),
+                                "port": peer_addr.port(),
+                            })),
+                        ),
+                        None => (StatusCode::BAD_REQUEST, Json(json!({ "present": false }))),
+                    }
+                }),
+            );
+        let gate = StartupGate::new("OneUptime", "test");
+        let shutdown = ShutdownController::new();
+        let server = tokio::spawn(serve_http(
+            listener,
+            router,
+            shutdown.subscribe(),
+            Duration::from_secs(5),
+        ));
+
+        for path in ["/peer", "/peer-ext"] {
+            let mut stream = tokio::net::TcpStream::connect(addr).await?;
+            let client_addr = stream.local_addr()?;
+            stream
+                .write_all(
+                    format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await?;
+            let mut raw = Vec::new();
+            stream.read_to_end(&mut raw).await?;
+            let response = String::from_utf8(raw)?;
+            assert!(
+                response.starts_with("HTTP/1.1 200 OK"),
+                "expected 200 OK with ConnectInfo on {path}, got: {response}"
+            );
+            let (_, body) = response
+                .split_once("\r\n\r\n")
+                .ok_or("missing HTTP response body separator")?;
+            let parsed: serde_json::Value = serde_json::from_str(body)?;
+            assert_eq!(parsed["present"], json!(true));
+            assert_eq!(parsed["ip"], json!("127.0.0.1"));
+            assert_eq!(parsed["port"], json!(client_addr.port()));
+        }
+
+        shutdown.trigger(&gate);
+        tokio::time::timeout(Duration::from_secs(5), server).await??;
         Ok(())
     }
 }
