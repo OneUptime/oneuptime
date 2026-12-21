@@ -2332,5 +2332,56 @@ mod tests {
             ))
         );
         t6.abort();
+
+        // 7. QoS 2 PUBREL write timeout (fill the tiny 1-byte duplex channel right after broker sends PUBREC)
+        let (mut s7, mut c7) = tokio::io::duplex(2);
+        let t7 = tokio::spawn(async move {
+            // Drain CONNECT
+            let mut tmp = [0u8; 64];
+            let mut got = 0usize;
+            while got < 14 {
+                if let Ok(n) = s7.read(&mut tmp).await {
+                    if n == 0 {
+                        break;
+                    }
+                    got += n;
+                } else {
+                    break;
+                }
+            }
+            let _ = s7.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
+            // Drain PUBLISH QoS 2 (fixed header + topic "t" + pkt id + "{}" = 9 bytes)
+            got = 0;
+            while got < 9 {
+                if let Ok(n) = s7.read(&mut tmp).await {
+                    if n == 0 {
+                        break;
+                    }
+                    got += n;
+                } else {
+                    break;
+                }
+            }
+            // Send PUBREC (4 bytes) and stop reading so 4-byte PUBREL blocks on 2-byte duplex!
+            let _ = s7.write_all(&[0x50, 0x02, 0x00, 0x01]).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let r7 = mqtt_publish_on_stream_with_timeout(
+            &mut c7,
+            "ou",
+            &MqttChannelConfig { qos: 2, ..base_cfg },
+            "t",
+            b"{}",
+            fast,
+        )
+        .await;
+        assert_eq!(
+            r7.err(),
+            Some((
+                CustomChannelFailure::Timeout,
+                "MQTT PUBREL timed out.".to_owned()
+            ))
+        );
+        t7.abort();
     }
 }

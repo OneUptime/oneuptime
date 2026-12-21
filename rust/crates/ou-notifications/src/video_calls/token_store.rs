@@ -1544,9 +1544,11 @@ mod token_store_unit_tests {
     use super::*;
     use axum::http::StatusCode;
     use axum::routing::any;
-    use axum::{Json, Router};
+    use axum::Router;
     use ou_http_kit::ssrf::AllowlistEntry;
     use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     use tokio::net::TcpListener;
 
     #[tokio::test]
@@ -1574,8 +1576,21 @@ mod token_store_unit_tests {
         assert!(resolve_url_ips("not a url").await.is_err());
         assert!(resolve_url_ips("mailto:a@b.com").await.is_err());
 
-        // Mock token endpoint that returns HTTP 200 `{}` (missing access_token)
-        let app = Router::new().fallback(any(|| async { (StatusCode::OK, Json(json!({}))) }));
+        // Mock token endpoint that returns HTTP 200 `{}` (missing access_token) or non-JSON text
+        let return_non_json = Arc::new(AtomicBool::new(false));
+        let app = Router::new().fallback(any({
+            let return_non_json = Arc::clone(&return_non_json);
+            move || {
+                let return_non_json = Arc::clone(&return_non_json);
+                async move {
+                    if return_non_json.load(Ordering::SeqCst) {
+                        (StatusCode::OK, "not-json")
+                    } else {
+                        (StatusCode::OK, "{}")
+                    }
+                }
+            }
+        }));
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("http://{}", listener.local_addr()?);
         let srv = tokio::spawn(async move {
@@ -1732,7 +1747,8 @@ mod token_store_unit_tests {
             );
         }
 
-        // 5. Google AppCredentials legacy refresh token returning 200 {} -> InvalidResponse
+        // 5. Google AppCredentials legacy refresh token returning 200 {} -> InvalidResponse,
+        //    plus non-JSON 200 responses for Zoom/Google/Teams AppCredentials!
         let g_app_id = Uuid::new_v4();
         insert_conn(
             g_app_id,
@@ -1748,6 +1764,32 @@ mod token_store_unit_tests {
                 .await,
             Err(VideoCallTokenError::InvalidResponse(_))
         ));
+
+        return_non_json.store(true, Ordering::SeqCst);
+        for (prov, sec) in [
+            (
+                "Zoom",
+                json!({ "accountId": "acct-nj", "clientId": "cid-nj", "clientSecret": "csec-nj" }),
+            ),
+            (
+                "GoogleMeet",
+                json!({ "refreshToken": "rt-nj", "clientId": "c-nj", "clientSecret": "s-nj" }),
+            ),
+            (
+                "MicrosoftTeams",
+                json!({ "tenantId": "t-nj", "clientId": "cid-nj", "clientSecret": "csec-nj" }),
+            ),
+        ] {
+            let cid = Uuid::new_v4();
+            insert_conn(cid, prov, "AppCredentials", None, sec).await?;
+            assert!(matches!(
+                store
+                    .get_access_token(&pool, cid, Some(project_id), Utc::now())
+                    .await,
+                Err(VideoCallTokenError::InvalidResponse(_))
+            ));
+        }
+        return_non_json.store(false, Ordering::SeqCst);
 
         // 6. Teams OAuth not configured -> NotConfigured
         let unconf_endpoints = VideoCallProviderEndpoints {
@@ -1820,6 +1862,15 @@ mod token_store_unit_tests {
             .get_access_token(&pool, locked_id, Some(project_id), Utc::now())
             .await;
         assert!(matches!(net_err, Err(VideoCallTokenError::Network(_))));
+
+        // 10. Closed pool returns Database error cleanly
+        pool.close().await;
+        assert!(matches!(
+            dead_store
+                .get_access_token(&pool, locked_id, Some(project_id), Utc::now())
+                .await,
+            Err(VideoCallTokenError::Database(_))
+        ));
 
         srv.abort();
         Ok(())

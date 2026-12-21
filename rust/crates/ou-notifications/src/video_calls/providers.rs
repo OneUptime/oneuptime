@@ -654,7 +654,7 @@ pub(super) async fn create_teams_calendar_meeting(
 mod providers_unit_tests {
     use super::*;
     use axum::http::StatusCode;
-    use axum::routing::{any, delete, patch, post};
+    use axum::routing::{any, delete, post};
     use axum::{Json, Router};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -842,15 +842,6 @@ mod providers_unit_tests {
                             }
                         }
                     }
-                }),
-            )
-            .route(
-                "/v1.0/me/onlineMeetings/{id}",
-                patch(|| async {
-                    (
-                        StatusCode::FORBIDDEN,
-                        Json(json!({ "error": { "message": "patch denied" } })),
-                    )
                 }),
             )
             .route(

@@ -1727,6 +1727,9 @@ fn capitalize(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     #[test]
@@ -2322,6 +2325,128 @@ mod tests {
         .credentials(None)
         .await
         .is_err_and(|e| e.message.contains("stopped answering")));
+
+        // credential_process: relative path, writable config file, TooMuchOutput, and Killed (Unix)
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir()?;
+            let home = dir.path().to_string_lossy().into_owned();
+            let cfg_rel = dir.path().join("cfg_rel");
+            std::fs::write(&cfg_rel, "[default]\ncredential_process = relative_bin\n")?;
+            let err_rel = AwsDefaultCredentialChain::new(AwsChainOptions {
+                env: AwsEnvironment::Given(BTreeMap::from([(
+                    "AWS_CONFIG_FILE".to_owned(),
+                    cfg_rel.to_string_lossy().into_owned(),
+                )])),
+                home_directory: Some(home.clone()),
+                sources: vec![AwsCredentialSource::Profile],
+                can_write_file: Arc::new(|_| false),
+                ..AwsChainOptions::default()
+            })
+            .credentials(None)
+            .await;
+            assert!(
+                err_rel
+                    .as_ref()
+                    .is_err_and(|e| e.message.contains("without its full path")),
+                "{err_rel:?}"
+            );
+
+            let writable_script = dir.path().join("writable.sh");
+            std::fs::write(&writable_script, "#!/bin/sh\necho ok\n")?;
+            std::fs::set_permissions(&writable_script, std::fs::Permissions::from_mode(0o755))?;
+            let cfg_writable = dir.path().join("cfg_writable");
+            std::fs::write(
+                &cfg_writable,
+                format!(
+                    "[default]\ncredential_process = {}\n",
+                    writable_script.display()
+                ),
+            )?;
+            let err_writable = AwsDefaultCredentialChain::new(AwsChainOptions {
+                env: AwsEnvironment::Given(BTreeMap::from([(
+                    "AWS_CONFIG_FILE".to_owned(),
+                    cfg_writable.to_string_lossy().into_owned(),
+                )])),
+                home_directory: Some(home.clone()),
+                sources: vec![AwsCredentialSource::Profile],
+                can_write_file: Arc::new(|_| true),
+                ..AwsChainOptions::default()
+            })
+            .credentials(None)
+            .await;
+            assert!(
+                err_writable
+                    .as_ref()
+                    .is_err_and(|e| e.message.contains("read-only")),
+                "{err_writable:?}"
+            );
+
+            // Script that outputs > 64KB -> TooMuchOutput
+            let noisy_script = dir.path().join("noisy.sh");
+            std::fs::write(
+                &noisy_script,
+                "#!/bin/sh\nhead -c 70000 /dev/zero | tr '\\0' 'a'\n",
+            )?;
+            std::fs::set_permissions(&noisy_script, std::fs::Permissions::from_mode(0o755))?;
+            let cfg_noisy = dir.path().join("cfg_noisy");
+            std::fs::write(
+                &cfg_noisy,
+                format!(
+                    "[default]\ncredential_process = {}\n",
+                    noisy_script.display()
+                ),
+            )?;
+            let err_noisy = AwsDefaultCredentialChain::new(AwsChainOptions {
+                env: AwsEnvironment::Given(BTreeMap::from([(
+                    "AWS_CONFIG_FILE".to_owned(),
+                    cfg_noisy.to_string_lossy().into_owned(),
+                )])),
+                home_directory: Some(home.clone()),
+                sources: vec![AwsCredentialSource::Profile],
+                can_write_file: Arc::new(|_| false),
+                ..AwsChainOptions::default()
+            })
+            .credentials(None)
+            .await;
+            assert!(
+                err_noisy
+                    .as_ref()
+                    .is_err_and(|e| e.message.contains("printed more than")),
+                "{err_noisy:?}"
+            );
+
+            // Script that kills itself with SIGKILL -> Killed
+            let kill_script = dir.path().join("kill.sh");
+            std::fs::write(&kill_script, "#!/bin/sh\nkill -9 $$\n")?;
+            std::fs::set_permissions(&kill_script, std::fs::Permissions::from_mode(0o755))?;
+            let cfg_kill = dir.path().join("cfg_kill");
+            std::fs::write(
+                &cfg_kill,
+                format!(
+                    "[default]\ncredential_process = {}\n",
+                    kill_script.display()
+                ),
+            )?;
+            let err_kill = AwsDefaultCredentialChain::new(AwsChainOptions {
+                env: AwsEnvironment::Given(BTreeMap::from([(
+                    "AWS_CONFIG_FILE".to_owned(),
+                    cfg_kill.to_string_lossy().into_owned(),
+                )])),
+                home_directory: Some(home),
+                sources: vec![AwsCredentialSource::Profile],
+                can_write_file: Arc::new(|_| false),
+                ..AwsChainOptions::default()
+            })
+            .credentials(None)
+            .await;
+            assert!(
+                err_kill
+                    .as_ref()
+                    .is_err_and(|e| e.message.contains("was stopped by")),
+                "{err_kill:?}"
+            );
+        }
 
         Ok(())
     }

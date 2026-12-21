@@ -682,7 +682,7 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
         is_broken: false,
         json: json!({
             "shouldInviteOwnersToNewChannel": true,
-            "shouldInviteOnCallUsersToNewChannel": true,
+            "shouldAutomaticallyInviteOnCallUsersToNewChannel": true,
             "inviteTeamsToNewChannel": [team_id],
             "inviteUsersToNewChannel": [u3]
         }),
@@ -691,6 +691,23 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
     assert!(alert_invited.contains(&u1));
     assert!(alert_invited.contains(&u2));
     assert!(alert_invited.contains(&u3));
+
+    for (ev, rec_id) in [
+        (WorkspaceEventType::Incident, inc_id),
+        (WorkspaceEventType::IncidentEpisode, i_ep_id),
+        (WorkspaceEventType::AlertEpisode, Uuid::new_v4()),
+    ] {
+        let on_call_rule = ChannelRule {
+            id: Uuid::new_v4().to_string(),
+            name: "OnCall Rule".to_owned(),
+            workspace_type: WorkspaceType::Slack,
+            event_type: ev,
+            is_broken: false,
+            json: json!({ "shouldAutomaticallyInviteOnCallUsersToNewChannel": true }),
+        };
+        let wrec = WorkspaceRecord::new(project_id.to_string(), ev, rec_id.to_string());
+        let _ = invited_by(&pool, &wrec, &on_call_rule).await;
+    }
 
     let iep_rule = ChannelRule {
         id: Uuid::new_v4().to_string(),

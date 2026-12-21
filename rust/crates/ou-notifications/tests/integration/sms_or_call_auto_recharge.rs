@@ -273,6 +273,15 @@ impl BillingProvider for FakePayments {
             amount_in_usd: recharge.amount_in_usd,
             is_automatic: recharge.is_automatic,
         });
+        if let Some(words) = self.declines.lock().clone() {
+            if let Some(msg) = words.strip_prefix("BADDATA:") {
+                return Err(BillingError::BadData(msg.to_owned()));
+            }
+            return Err(BillingError::StripeApi {
+                status: 503,
+                message: words,
+            });
+        }
         Ok(Uuid::new_v4().to_string())
     }
 }
@@ -894,7 +903,7 @@ async fn auto_recharge_degraded_lock_cache_missing_project_and_error_paths() -> 
     let faulty = Arc::new(FaultyCacheAndLock {
         lock_mode: AtomicUsize::new(0),
     });
-    let failing_slack = FakeProvider::start(StatusCode::INTERNAL_SERVER_ERROR, "err").await?;
+    let failing_slack = FakeProvider::start(StatusCode::BAD_REQUEST, "err").await?;
     let ar = SmsOrCallAutoRecharge::new(
         world.pool.clone(),
         Arc::clone(&service),
@@ -945,6 +954,19 @@ async fn auto_recharge_degraded_lock_cache_missing_project_and_error_paths() -> 
     let no_pm = ar.recharge_if_balance_is_low(world.project_id).await;
     assert!(no_pm.is_err());
 
-    // 7. Marketplace failure path when marketplace returns BadData (via BillingProvider)
+    // 7. Marketplace failure paths: BadData (shows exact detail) & non-BadData (fallback words)
+    sqlx::query(
+        r#"UPDATE "Project" SET "billingMarketplace" = 'AWS', "smsOrCallCurrentBalanceInUSDCents" = 0 WHERE "_id" = $1"#,
+    )
+    .bind(world.project_id)
+    .execute(&world.pool)
+    .await?;
+    *world.payments.declines.lock() = Some("BADDATA:Marketplace entitlement inactive".to_owned());
+    let mp_bad = ar.recharge_if_balance_is_low(world.project_id).await;
+    assert!(mp_bad.is_err());
+    *world.payments.declines.lock() = Some("upstream 503".to_owned());
+    let mp_err = ar.recharge_if_balance_is_low(world.project_id).await;
+    assert!(mp_err.is_err());
+
     Ok(())
 }

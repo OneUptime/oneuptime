@@ -1022,6 +1022,49 @@ mod tests {
                 .is_err()
         );
 
+        // read_as_member NotAuthorized (tenant permissions present but empty) & unreadable_refusal non-private fallback
+        let unauth_member = ChatMember {
+            user_id,
+            project_id,
+            props: InteractionProps {
+                user_id: Some(user_id.to_string()),
+                tenant_id: Some(project_id.to_string()),
+                user_tenant_access_permission: std::collections::HashMap::from([(
+                    project_id.to_string(),
+                    ou_db_pg::UserTenantAccessPermission {
+                        is_sso_sign_in_awaited: false,
+                        permissions: Vec::new(),
+                    },
+                )]),
+                ..InteractionProps::default()
+            },
+        };
+        let err_unauth = read_as_member(
+            &svc,
+            &pool,
+            &unauth_member,
+            ChatRecordKind::Incident,
+            Uuid::new_v4(),
+            &["_id"],
+            "view this incident",
+        )
+        .await;
+        assert!(
+            matches!(err_unauth, Err(ChatRefusal::Said(msg)) if msg.contains("do not have permission"))
+        );
+        let fallback_refusal = unreadable_refusal(
+            &pool,
+            &member,
+            ChatRecordKind::Incident,
+            Uuid::new_v4(),
+            "view this incident",
+        )
+        .await;
+        assert!(matches!(
+            fallback_refusal,
+            ChatRefusal::Said(msg) if msg.contains("your access in this project does not include")
+        ));
+
         Ok(())
     }
 }

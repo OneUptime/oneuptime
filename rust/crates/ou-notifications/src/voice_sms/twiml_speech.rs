@@ -1499,9 +1499,19 @@ mod twiml_speech_unit_tests {
         let fitted_plain = build_twiml_for_call(&long_steps, "en", None);
         assert!(utf16_len(&fitted_plain) <= MAX_CALL_TWIML_LENGTH);
 
-        // Exercise build_first_spoken_twiml fallback
+        // Exercise build_first_spoken_twiml fallback (both fitting and oversized non-trimmable Dial list)
         let (twiml_fb, _opts_fb) =
             build_first_spoken_twiml(&long_steps, "en", None, &["INC".to_owned()]);
         assert!(!twiml_fb.is_empty());
+        let oversized_dials: Vec<TwimlStep> = (0..80)
+            .map(|_| TwimlStep::Dial {
+                phone_number: "+15551234567".to_owned(),
+                caller_id: Some("+15559999999".to_owned()),
+            })
+            .collect();
+        let (over_twiml, over_opts) =
+            build_first_spoken_twiml(&oversized_dials, "fr", Some("Polly.Lea-Neural"), &[]);
+        assert!(utf16_len(&over_twiml) > MAX_CALL_TWIML_LENGTH);
+        assert!(over_opts.voice.is_none());
     }
 }

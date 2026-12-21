@@ -873,36 +873,31 @@ mod tests {
                 user_name: "Jane Doe".to_owned(),
             })
         );
-        let fb = parsed.unwrap_or_else(|| TeamsAiAnswerFeedback {
-            reaction: AiAnswerFeedbackReaction::Like,
-            text: String::new(),
-            message_id: String::new(),
-            conversation_type: String::new(),
-            tenant_id: String::new(),
-            user_name: String::new(),
-        });
-        let text = ai_answer_feedback_text(&AiAnswerFeedbackNotice {
-            chat: "Microsoft Teams".to_owned(),
-            reaction: fb.reaction,
-            feedback: fb.text,
-            project_id: Some("p-1".to_owned()),
-            project_name: Some("Acme".to_owned()),
-            conversation_type: Some(fb.conversation_type),
-            user_name: Some(fb.user_name),
-            message_id: Some(fb.message_id),
-        });
-        assert!(
-            text.contains("*OneUptime AI Answer Reported 👎:*"),
-            "{text}"
-        );
-        assert!(
-            text.contains("*Where:* Microsoft Teams, group chat"),
-            "{text}"
-        );
-        assert!(text.contains("*From:* Jane Doe"), "{text}");
-        assert!(text.contains("*Message ID:* msg-42"), "{text}");
-        assert!(text.contains("*Feedback:*\n\n> Wrong metric "), "{text}");
-        assert!(!text.contains("<!channel>"), "{text}");
+        assert!(parsed.is_some());
+        if let Some(fb) = parsed {
+            let text = ai_answer_feedback_text(&AiAnswerFeedbackNotice {
+                chat: "Microsoft Teams".to_owned(),
+                reaction: fb.reaction,
+                feedback: fb.text,
+                project_id: Some("p-1".to_owned()),
+                project_name: Some("Acme".to_owned()),
+                conversation_type: Some(fb.conversation_type),
+                user_name: Some(fb.user_name),
+                message_id: Some(fb.message_id),
+            });
+            assert!(
+                text.contains("*OneUptime AI Answer Reported 👎:*"),
+                "{text}"
+            );
+            assert!(
+                text.contains("*Where:* Microsoft Teams, group chat"),
+                "{text}"
+            );
+            assert!(text.contains("*From:* Jane Doe"), "{text}");
+            assert!(text.contains("*Message ID:* msg-42"), "{text}");
+            assert!(text.contains("*Feedback:*\n\n> Wrong metric "), "{text}");
+            assert!(!text.contains("<!channel>"), "{text}");
+        }
     }
 
     #[tokio::test]

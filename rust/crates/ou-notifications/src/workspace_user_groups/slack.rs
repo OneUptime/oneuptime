@@ -656,7 +656,12 @@ fn is_same_set(a: &[String], b: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::Path;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::{Json, Router};
     use serde_json::json;
+    use tokio::net::TcpListener;
 
     #[test]
     fn slacks_error_codes_are_put_in_the_cards_words() {
@@ -707,5 +712,135 @@ mod tests {
             slack_user_group_description("Acme Status"),
             "Whoever is on call right now. Acme Status keeps this group up to date."
         );
+    }
+
+    #[tokio::test]
+    async fn slack_http_4xx_and_read_account_error_paths_map_cleanly(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new().route(
+            "/{method}",
+            any(|Path(method): Path<String>| async move {
+                match method.as_str() {
+                    "err.with.code" => (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "ok": false, "error": "invalid_auth" })),
+                    ),
+                    "err.no.code" => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false }))),
+                    "err.ok.unknown" => (StatusCode::OK, Json(json!({ "ok": false }))),
+                    "users.info" => (
+                        StatusCode::OK,
+                        Json(json!({ "ok": false, "error": "user_not_found" })),
+                    ),
+                    "users.lookupByEmail" => {
+                        (StatusCode::OK, Json(json!({ "ok": true, "user": {} })))
+                    }
+                    "users.fail" => (
+                        StatusCode::OK,
+                        Json(json!({ "ok": false, "error": "invalid_auth" })),
+                    ),
+                    _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let slack = SlackUserGroups::new(Client::new(), base);
+        let e1 = slack.call("tok", "err.with.code", &[]).await;
+        assert_eq!(
+            e1.as_ref().err().map(|e| e.problem),
+            Some(Problem::NotConnected)
+        );
+        let e2 = slack.call("tok", "err.no.code", &[]).await;
+        assert_eq!(e2.as_ref().err().map(|e| e.problem), Some(Problem::Refused));
+        assert_eq!(
+            e2.as_ref().err().and_then(|e| e.detail.as_deref()),
+            Some("HTTP 400")
+        );
+        let e3 = slack.call("tok", "err.ok.unknown", &[]).await;
+        assert_eq!(
+            e3.as_ref().err().and_then(|e| e.detail.as_deref()),
+            Some("unknown_error")
+        );
+
+        assert_eq!(
+            slack
+                .read_account("tok", "users.info", &[], &["user_not_found"])
+                .await?,
+            None
+        );
+        assert_eq!(
+            slack
+                .read_account("tok", "users.lookupByEmail", &[], &["users_not_found"])
+                .await?,
+            None
+        );
+        assert!(slack
+            .read_account("tok", "users.fail", &[], &["user_not_found"])
+            .await
+            .is_err());
+
+        // Display impl for UserGroupError (with_detail and without detail)
+        assert_eq!(
+            format!("{}", UserGroupError::with_detail(Problem::Refused, "bad")),
+            "Refused: bad"
+        );
+        assert_eq!(format!("{}", UserGroupError::new(Problem::Gone)), "Gone");
+
+        // Sync with a guest user (is_restricted: true) -> PersonLookup::LeftOut(LeftOutReason::Guest)
+        let guest_app = Router::new().route(
+            "/{method}",
+            any(|Path(method): Path<String>| async move {
+                match method.as_str() {
+                    "users.info" => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "ok": true,
+                            "user": { "id": "U_GUEST", "is_restricted": true }
+                        })),
+                    ),
+                    "usergroups.list" => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "ok": true,
+                            "usergroups": [{ "id": "S1", "name": "OnCall", "handle": "oncall", "date_delete": 0 }]
+                        })),
+                    ),
+                    "usergroups.disable" => (StatusCode::OK, Json(json!({ "ok": true }))),
+                    _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                }
+            }),
+        );
+        let gl = TcpListener::bind("127.0.0.1:0").await?;
+        let gbase = format!("http://{}", gl.local_addr()?);
+        let gsrv = tokio::spawn(async move {
+            let _ = axum::serve(gl, guest_app).await;
+        });
+        let gslack = SlackUserGroups::new(Client::new(), gbase);
+        let target = Target {
+            project_id: "p1".to_owned(),
+            auth_token: "tok".to_owned(),
+            workspace_project_id: "T1".to_owned(),
+            workspace_group_id: "S1".to_owned(),
+            workspace_team_id: None,
+            name: "OnCall".to_owned(),
+        };
+        let people = vec![Person {
+            user_id: "u-guest".to_owned(),
+            email: "guest@example.test".to_owned(),
+            connected_workspace_user_id: Some("U_GUEST".to_owned()),
+        }];
+        let mut cache = SyncCache::default();
+        let res = gslack.sync(&target, &people, None, &mut cache).await?;
+        assert!(res.is_turned_off);
+        assert_eq!(res.left_out.len(), 1);
+        assert_eq!(res.left_out[0].reason, LeftOutReason::Guest);
+        gsrv.abort();
+
+        srv.abort();
+        Ok(())
     }
 }

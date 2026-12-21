@@ -791,6 +791,74 @@ mod auth_unit_tests {
             resp_both.status() == not_auth_status || resp_both.status() == StatusCode::UNAUTHORIZED
         );
 
+        // 4. Read-only MCP delegation credential on a write-requiring route -> READ_ONLY_CREDENTIAL_REFUSAL_MESSAGE
+        let ro_mem = Arc::new(InMemoryAuthResolver::new("auth-unit-secret-ro"));
+        ro_mem.set_mcp_oauth_enabled(true);
+        ro_mem.add_project(ProjectAuthState {
+            project_id: project_id.clone(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        ro_mem.set_user_global_permissions(
+            &user_id,
+            UserGlobalAccessPermission {
+                project_ids: vec![project_id.clone()],
+                global_permissions: vec!["Public".to_owned(), "User".to_owned()],
+            },
+        );
+        ro_mem.set_user_tenant_permissions(
+            &user_id,
+            &project_id,
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: vec![UserPermission::allow("ProjectAdmin")],
+            },
+            Vec::new(),
+        );
+        ro_mem.add_mcp_token(
+            "mcp-ro-tok",
+            ou_base_api::McpDelegationClaims {
+                grant_id: Uuid::new_v4().to_string(),
+                client_id: "cli-1".to_owned(),
+                client_name: "RO Client".to_owned(),
+                user_id: user_id.clone(),
+                project_id: project_id.clone(),
+                can_write: false,
+            },
+        );
+        let ro_state = NotificationRouterState {
+            auth_resolver: Some(ro_mem),
+            ..NotificationRouterState::default()
+        };
+        let mut ro_headers = HeaderMap::new();
+        ro_headers.insert(
+            "x-oneuptime-mcp-delegation",
+            HeaderValue::from_static("mcp-ro-tok"),
+        );
+        ro_headers.insert("tenantid", HeaderValue::from_str(&project_id)?);
+        let write_non_human = ProjectRouteAccess {
+            required_permission_groups: &[],
+            record_scoped_permission_groups: &[],
+            require_write: true,
+            require_human_user: false,
+            permission_refusal: PROJECT_PERMISSION_REFUSAL_MESSAGE,
+        };
+        let Err(resp_ro) = require_authenticated_project_member(
+            &ro_state,
+            &ro_headers,
+            None,
+            &write_non_human,
+            "req-ro",
+        )
+        .await
+        else {
+            return Err("expected read-only credential refusal".into());
+        };
+        let (_st, ro_body) = read_body_json(resp_ro).await?;
+        assert_eq!(ro_body["error"], READ_ONLY_CREDENTIAL_REFUSAL_MESSAGE);
+
         Ok(())
     }
 }

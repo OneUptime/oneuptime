@@ -1430,6 +1430,31 @@ mod tests {
             .await?;
         assert!(turned_off.is_turned_off);
 
+        // Sync with no wanted members when tag was deleted in Teams and previously turned off -> stays turned off
+        mode.store(0, Ordering::SeqCst);
+        let mut cache_gone_empty = SyncCache::default();
+        let prev_off = SyncState {
+            members: Vec::new(),
+            left_out: Vec::new(),
+            is_turned_off: true,
+            problem: None,
+            problem_detail: None,
+            checked_at: String::new(),
+        };
+        let mut gone_target = make_target("team-1");
+        gone_target.workspace_group_id = "tag-deleted-in-teams".to_owned();
+        let stayed_off = tags
+            .sync(
+                &gone_target,
+                &conn_with_team,
+                &[],
+                Some(&prev_off),
+                &mut cache_gone_empty,
+                "OneUptime",
+            )
+            .await?;
+        assert!(stayed_off.is_turned_off);
+
         // Sync where add_member returns 400 Refused -> LeftOutReason::NotInTeam
         mode.store(4, Ordering::SeqCst);
         let mut cache_refused = SyncCache::default();

@@ -1410,6 +1410,46 @@ mod model_hooks_unit_tests {
         .await?;
         assert_eq!(remaining_children, 0);
 
+        // Non-integer repeatPolicyIfNoOneAnswersTimes rejected cleanly
+        let mut non_int_icp = Map::new();
+        non_int_icp.insert(
+            "repeatPolicyIfNoOneAnswersTimes".to_owned(),
+            json!("not-a-number"),
+        );
+        let icp_table = find_table("IncomingCallPolicy").ok_or("IncomingCallPolicy")?;
+        let non_int_err = IncomingCallPolicyHooks
+            .on_before_create(
+                HookContext {
+                    service: &service,
+                    table: icp_table,
+                },
+                CreateBy::new(non_int_icp, InteractionProps::root()),
+            )
+            .await;
+        assert!(non_int_err
+            .is_err_and(|e| e.to_string().contains("must be an integer between 1 and 5")));
+
+        // Seed another IncomingCallPolicyPhoneNumber and call release_twilio_numbers_for_call_sms_config
+        sqlx::query(
+            r#"INSERT INTO "IncomingCallPolicyPhoneNumber"
+               ("_id", "projectId", "incomingCallPolicyId", "projectCallSMSConfigId", "phoneNumber", "callProviderPhoneNumberId", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, $4, '+15550002222', 'PN_CHILD_2', NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(policy_id)
+        .bind(cfg_id)
+        .execute(&pool)
+        .await?;
+        release_twilio_numbers_for_call_sms_config(&pool, &service, cfg_id).await?;
+        let remaining_for_cfg: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "IncomingCallPolicyPhoneNumber" WHERE "projectCallSMSConfigId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(cfg_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(remaining_for_cfg, 0);
+
         Ok(())
     }
 }

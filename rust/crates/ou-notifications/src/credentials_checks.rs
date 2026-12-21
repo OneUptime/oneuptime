@@ -758,7 +758,7 @@ mod credentials_checks_unit_tests {
         // WhatsApp error body with code 190 & empty error message (no code) + Twilio unreachable
         let app = Router::new()
             .route(
-                "/v21.0/12345",
+                "/v23.0/12345",
                 any(|| async {
                     (
                         StatusCode::UNAUTHORIZED,

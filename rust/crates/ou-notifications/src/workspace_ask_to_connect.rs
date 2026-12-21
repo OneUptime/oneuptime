@@ -1595,6 +1595,8 @@ mod ask_to_connect_unit_tests {
             MicrosoftTeamsClient::new(crate::teams::MicrosoftTeamsCloud::Commercial, false);
         teams.sign_in_origin_override = Some(base.clone());
         teams.graph_origin_override = Some(base.clone());
+        teams.retry_base_delay = Duration::from_millis(1);
+        teams.retry_max_delay = Duration::from_millis(5);
         let ask = WorkspaceAskToConnect::new(
             pool.clone(),
             Arc::clone(&svc),
@@ -1744,7 +1746,7 @@ mod ask_to_connect_unit_tests {
                 "19:badteam@thread.tacv2": { "id": "19:badteam@thread.tacv2", "graphTeamId": "g-bad", "teamsThreadId": "19:badteam@thread.tacv2", "serviceUrl": base, "name": "Bad" },
                 "19:goodteam@thread.tacv2": { "id": "19:goodteam@thread.tacv2", "graphTeamId": "g-good", "teamsThreadId": "19:goodteam@thread.tacv2", "serviceUrl": base, "name": "Good" }
             },
-            "installedChats": {
+            "availableChats": {
                 "19:personal-alice@unq.gbl.spaces": {
                     "id": "19:personal-alice@unq.gbl.spaces",
                     "chatType": "personal",
