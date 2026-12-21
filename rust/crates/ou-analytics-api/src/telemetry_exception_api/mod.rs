@@ -6,9 +6,7 @@
 //! - `POST /telemetry-exception/merge/{id}`
 //! - `POST /telemetry-exception/unmerge/{id}`
 //! - `POST /telemetry-exception/merge-split/{id}`
-//! - `POST /telemetry-exception/dashboard-summary` (exported separately via
-//!   [`build_telemetry_exception_dashboard_summary_router`] until `ou-ai` removes its
-//!   conflicting stand-in route)
+//! - `POST /telemetry-exception/dashboard-summary`
 
 pub(super) use crate::audit_log_access::interaction_props_for_caller;
 pub(super) use crate::caller::RequestCaller;
@@ -66,7 +64,7 @@ const MAX_SIMILAR_EXCEPTIONS: usize = 5;
 /// (`SimilarExceptionsReader`).
 pub const SIMILAR_EXCEPTION_NOT_FOUND_MESSAGE: &str = "Exception not found";
 
-/// Builds the router for the 7 non-colliding `TelemetryExceptionAPI` routes mounted
+/// Builds the router for all 8 `TelemetryExceptionAPI` routes mounted
 /// directly inside [`crate::analytics_router`].
 pub fn build_telemetry_exception_router(state: Arc<AnalyticsApiState>) -> Router {
     Router::new()
@@ -89,16 +87,6 @@ pub fn build_telemetry_exception_router(state: Arc<AnalyticsApiState>) -> Router
             "/telemetry-exception/merge-split/{id}",
             post(exception_merge_split),
         )
-        .with_state(state)
-        .layer(axum::middleware::from_fn(attach_request_id))
-}
-
-/// Builds the standalone router for `POST /telemetry-exception/dashboard-summary`
-/// (pure SQL, no AI). Keep separate from [`build_telemetry_exception_router`] until
-/// `ou-ai/src/pipelines.rs` drops its conflicting `/telemetry-exception/dashboard-summary`
-/// registration.
-pub fn build_telemetry_exception_dashboard_summary_router(state: Arc<AnalyticsApiState>) -> Router {
-    Router::new()
         .route(
             "/telemetry-exception/dashboard-summary",
             post(exception_dashboard_summary),
