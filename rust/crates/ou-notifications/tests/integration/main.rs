@@ -21,6 +21,7 @@ mod call_and_sms_gateway;
 mod chat_actions_as_member;
 mod condition_match_goldens;
 mod coverage_saturation;
+mod custom_channel_video_push_and_hooks_pg;
 mod email_addresses;
 mod email_body;
 mod email_e2e;

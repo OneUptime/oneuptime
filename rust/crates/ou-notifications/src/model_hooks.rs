@@ -118,7 +118,7 @@ pub async fn release_twilio_numbers_for_policy(
     // Load policy legacy fields and all active child phone number rows.
     let policy_row = sqlx::query(
         r#"
-        SELECT "projectCallSmsConfigId", "callProviderPhoneNumberId"
+        SELECT "projectCallSMSConfigId", "callProviderPhoneNumberId"
         FROM "IncomingCallPolicy"
         WHERE "_id" = $1 AND "deletedAt" IS NULL
         "#,
@@ -130,7 +130,7 @@ pub async fn release_twilio_numbers_for_policy(
 
     let child_rows = sqlx::query(
         r#"
-        SELECT "_id", "projectCallSmsConfigId", "callProviderPhoneNumberId"
+        SELECT "_id", "projectCallSMSConfigId", "callProviderPhoneNumberId"
         FROM "IncomingCallPolicyPhoneNumber"
         WHERE "incomingCallPolicyId" = $1 AND "deletedAt" IS NULL
         "#,
@@ -145,7 +145,7 @@ pub async fn release_twilio_numbers_for_policy(
 
     let mut to_release: Vec<(Option<Uuid>, String)> = Vec::new();
     for row in &child_rows {
-        let cfg_id: Option<Uuid> = row.get("projectCallSmsConfigId");
+        let cfg_id: Option<Uuid> = row.get("projectCallSMSConfigId");
         if let Some(sid) = row
             .get::<Option<String>, _>("callProviderPhoneNumberId")
             .filter(|s| !s.trim().is_empty())
@@ -154,7 +154,7 @@ pub async fn release_twilio_numbers_for_policy(
         }
     }
     if let Some(prow) = &policy_row {
-        let cfg_id: Option<Uuid> = prow.get("projectCallSmsConfigId");
+        let cfg_id: Option<Uuid> = prow.get("projectCallSMSConfigId");
         if let Some(sid) = prow
             .get::<Option<String>, _>("callProviderPhoneNumberId")
             .filter(|s| !s.trim().is_empty())
@@ -212,7 +212,7 @@ pub async fn release_twilio_numbers_for_call_sms_config(
         r#"
         SELECT "_id", "callProviderPhoneNumberId"
         FROM "IncomingCallPolicyPhoneNumber"
-        WHERE "projectCallSmsConfigId" = $1 AND "deletedAt" IS NULL
+        WHERE "projectCallSMSConfigId" = $1 AND "deletedAt" IS NULL
         "#,
     )
     .bind(config_id)
@@ -235,7 +235,7 @@ pub async fn release_twilio_numbers_for_call_sms_config(
         r#"
         UPDATE "IncomingCallPolicyPhoneNumber"
         SET "deletedAt" = NOW(), "updatedAt" = NOW()
-        WHERE "projectCallSmsConfigId" = $1 AND "deletedAt" IS NULL
+        WHERE "projectCallSMSConfigId" = $1 AND "deletedAt" IS NULL
         "#,
     )
     .bind(config_id)
