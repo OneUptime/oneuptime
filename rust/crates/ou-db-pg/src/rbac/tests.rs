@@ -2840,3 +2840,187 @@ fn edition_write_gate_enforces_table_and_column_writes_with_tighten_only_and_bil
 
     Ok(())
 }
+
+/// Regression test for #16095: `check_sort_permission` and `check_relation_sort_columns` enforce
+/// relation read permissions on both single-hop and multi-hop nested relation sort keys.
+#[test]
+fn sort_permission_enforces_relation_permissions_single_and_multi_hop(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let ai_agent = find_table("AIAgent").ok_or("AIAgent")?;
+    let ai_agent_owner_team = find_table("AIAgentOwnerTeam").ok_or("AIAgentOwnerTeam")?;
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let alert = find_table("Alert").ok_or("Alert")?;
+    let props = user_with_perms(P1, Vec::new());
+
+    // 1. Single-hop relation sort: `AIAgent.createdByUser` requires `ProjectOwner`, while the
+    //    table allows `ReadProjectAIAgent`. Sorting by `createdByUser` (nested column, `_id`, or
+    //    bare relation key) must be refused for a `ReadProjectAIAgent`-only caller.
+    let agent_reader =
+        HeldPermissions::from_rows(&[UserPermission::allow("ReadProjectAIAgent")], &[]);
+    for sort in [
+        json!({"createdByUser": {"name": "ASC"}}),
+        json!({"createdByUser": {"_id": "ASC"}}),
+        json!({"createdByUser": "ASC"}),
+    ] {
+        let refused = rbac
+            .check_sort_permission(ai_agent, &object(sort), &props, &agent_reader)
+            .err()
+            .ok_or("expected 403 for ungranted single-hop relation sort")?;
+        assert!(matches!(refused, DbError::NotAuthorized(_)), "{refused:?}");
+        assert_eq!(refused.http_status(), 422);
+        assert!(
+            refused
+                .to_string()
+                .starts_with("You do not have permissions to sort on - createdByUser."),
+            "{refused}"
+        );
+    }
+
+    // 2. Single-hop relation sort with explicit table-wide block on the relation's permission -> 403.
+    let blocked_owner = HeldPermissions::from_rows(
+        &[
+            UserPermission::allow("ProjectOwner"),
+            UserPermission::block("ProjectOwner").with_team(T1, Some("SecOps")),
+        ],
+        &[],
+    );
+    let refused = rbac
+        .check_sort_permission(
+            ai_agent,
+            &object(json!({"createdByUser": {"name": "ASC"}})),
+            &props,
+            &blocked_owner,
+        )
+        .err()
+        .ok_or("expected 403 for blocked single-hop relation sort")?;
+    assert!(matches!(refused, DbError::NotAuthorized(_)), "{refused:?}");
+    assert_eq!(refused.http_status(), 422);
+
+    let blocked_incident_reader = HeldPermissions::from_rows(
+        &[
+            UserPermission::allow("ReadProjectIncident"),
+            UserPermission::block("ReadProjectIncident").with_team(T1, Some("SecOps")),
+        ],
+        &[],
+    );
+    let refused = rbac
+        .check_sort_permission(
+            incident,
+            &object(json!({"currentIncidentState": {"name": "ASC"}})),
+            &props,
+            &blocked_incident_reader,
+        )
+        .err()
+        .ok_or("expected 403 for blocked Incident.currentIncidentState sort")?;
+    assert!(matches!(refused, DbError::NotAuthorized(_)), "{refused:?}");
+    assert_eq!(refused.http_status(), 422);
+
+    // Permitted caller succeeds on single-hop relation sort.
+    let owner = HeldPermissions::from_rows(&[UserPermission::allow("ProjectOwner")], &[]);
+    rbac.check_sort_permission(
+        ai_agent,
+        &object(json!({"createdByUser": {"name": "ASC"}})),
+        &props,
+        &owner,
+    )?;
+
+    // 3. Multi-hop nested relation sort: `Alert -> monitor -> currentMonitorStatus`.
+    //    Caller with only `ReadAlert` can sort by `monitor.name` (label every reader of `monitor`
+    //    reads), but CANNOT traverse `Monitor.currentMonitorStatus` (requires `ReadProjectMonitor`).
+    let alert_only = HeldPermissions::from_rows(&[UserPermission::allow("ReadAlert")], &[]);
+    rbac.check_sort_permission(
+        alert,
+        &object(json!({"monitor": {"name": "ASC"}})),
+        &props,
+        &alert_only,
+    )?;
+    for nested_sort in [
+        json!({"monitor": {"currentMonitorStatus": {"name": "ASC"}}}),
+        json!({"monitor": {"currentMonitorStatus": {"_id": "ASC"}}}),
+    ] {
+        let refused = rbac
+            .check_sort_permission(alert, &object(nested_sort), &props, &alert_only)
+            .err()
+            .ok_or("expected 403 for ungranted nested relation sort")?;
+        assert!(matches!(refused, DbError::NotAuthorized(_)), "{refused:?}");
+        assert_eq!(refused.http_status(), 422);
+        assert!(
+            refused.to_string().starts_with(
+                "You do not have permissions to sort on - currentMonitorStatus of Monitor through monitor."
+            ),
+            "{refused}"
+        );
+    }
+
+    // Multi-hop nested relation sort blocked by table-wide block on inner relation's permission -> 403.
+    let blocked_monitor_reader = HeldPermissions::from_rows(
+        &[
+            UserPermission::allow("ReadAlert"),
+            UserPermission::allow("ReadProjectMonitor"),
+            UserPermission::block("ReadProjectMonitor").with_team(T1, Some("SecOps")),
+        ],
+        &[],
+    );
+    let refused = rbac
+        .check_sort_permission(
+            alert,
+            &object(json!({"monitor": {"currentMonitorStatus": {"name": "ASC"}}})),
+            &props,
+            &blocked_monitor_reader,
+        )
+        .err()
+        .ok_or("expected 403 for blocked nested relation sort")?;
+    assert!(matches!(refused, DbError::NotAuthorized(_)), "{refused:?}");
+    assert_eq!(refused.http_status(), 422);
+
+    // Permitted caller (`ReadAlert` + `ReadProjectMonitor`) succeeds on multi-hop sort.
+    let alert_and_monitor_reader = HeldPermissions::from_rows(
+        &[
+            UserPermission::allow("ReadAlert"),
+            UserPermission::allow("ReadProjectMonitor"),
+        ],
+        &[],
+    );
+    rbac.check_sort_permission(
+        alert,
+        &object(json!({"monitor": {"currentMonitorStatus": {"name": "ASC"}}})),
+        &props,
+        &alert_and_monitor_reader,
+    )?;
+
+    // 4. Multi-hop nested relation where caller can read BOTH outer and inner tables, yet lacks
+    //    the narrower read permission on the inner relation (`AIAgent.createdByUser` -> ProjectOwner).
+    let team_and_agent_reader = HeldPermissions::from_rows(
+        &[
+            UserPermission::allow("ReadAIAgentOwnerTeam"),
+            UserPermission::allow("ReadProjectAIAgent"),
+        ],
+        &[],
+    );
+    let refused = rbac
+        .check_sort_permission(
+            ai_agent_owner_team,
+            &object(json!({"aiAgent": {"createdByUser": {"name": "ASC"}}})),
+            &props,
+            &team_and_agent_reader,
+        )
+        .err()
+        .ok_or("expected 403 for narrower inner relation permission")?;
+    assert!(matches!(refused, DbError::NotAuthorized(_)), "{refused:?}");
+    assert_eq!(refused.http_status(), 422);
+    assert!(
+        refused.to_string().starts_with(
+            "You do not have permissions to sort on - createdByUser of AI Agent through aiAgent."
+        ),
+        "{refused}"
+    );
+    rbac.check_sort_permission(
+        ai_agent_owner_team,
+        &object(json!({"aiAgent": {"createdByUser": {"name": "ASC"}}})),
+        &props,
+        &owner,
+    )?;
+
+    Ok(())
+}

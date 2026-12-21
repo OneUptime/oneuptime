@@ -991,13 +991,12 @@ impl<'a> StatementGenerator<'a> {
         })
     }
 
-    /// Builds a time-bucketed or `Total` aggregate statement with UTC/IANA timezone
-    /// support, `groupByAttributeKeys` + `includeSampleAttributes`, and single-pass
-    /// `topK` window ranking with `__total_groups`.
-    pub fn to_aggregate_statement(
+    /// Validates every column name, attribute-group limit, sort column, and `topK` bound on an
+    /// `AggregateRequest` against `self.table` and [`bare_identifier`] before any SQL is emitted.
+    pub fn validate_aggregate_request(
         &self,
         req: &AggregateRequest,
-    ) -> Result<CompiledQuery, ClickHouseError> {
+    ) -> Result<(), ClickHouseError> {
         let agg_col = bare_identifier(&req.aggregate_column_name)?;
         let ts_col = bare_identifier(&req.aggregation_timestamp_column_name)?;
         if self.table.find_column(agg_col).is_none() {
@@ -1012,13 +1011,20 @@ impl<'a> StatementGenerator<'a> {
         }
 
         for g in &req.group_by {
-            if self.table.find_column(g).is_none() {
-                return Err(ClickHouseError::BadQuery(format!("Unknown column: {g}")));
+            let col = bare_identifier(g)?;
+            if self.table.find_column(col).is_none() {
+                return Err(ClickHouseError::BadQuery(format!("Unknown column: {col}")));
             }
         }
 
-        let has_attr_keys = !req.group_by_attribute_keys.is_empty();
-        if has_attr_keys {
+        for (column, _) in &req.sort {
+            if self.table.find_column(column).is_none() {
+                return Err(self.no_column_to_sort_by(column));
+            }
+            bare_identifier(column)?;
+        }
+
+        if !req.group_by_attribute_keys.is_empty() {
             if self
                 .table
                 .find_column("attributes")
@@ -1043,6 +1049,19 @@ impl<'a> StatementGenerator<'a> {
                 )));
             }
         }
+
+        Ok(())
+    }
+
+    /// Builds a time-bucketed or `Total` aggregate statement with UTC/IANA timezone
+    /// support, `groupByAttributeKeys` + `includeSampleAttributes`, and single-pass
+    /// `topK` window ranking with `__total_groups`.
+    pub fn to_aggregate_statement(
+        &self,
+        req: &AggregateRequest,
+    ) -> Result<CompiledQuery, ClickHouseError> {
+        self.validate_aggregate_request(req)?;
+        let agg_col = req.aggregate_column_name.as_str();
 
         let interval = AggregationInterval::for_window(
             req.start_timestamp,
@@ -1086,7 +1105,13 @@ impl<'a> StatementGenerator<'a> {
                     read.push(column);
                 }
             }
-            source.push_sql(&format!("(SELECT {}", read.join(", ")));
+            source.push_sql("(SELECT ");
+            for (idx, column) in read.iter().enumerate() {
+                if idx > 0 {
+                    source.push_sql(", ");
+                }
+                source.push_identifier(column);
+            }
             push_attribute_group_values(&mut source, req, "attributes");
             source.push_sql(" FROM ");
         }
@@ -1115,16 +1140,14 @@ impl<'a> StatementGenerator<'a> {
             source,
             ..
         } = shape;
+        self.validate_aggregate_request(req)?;
         let agg_col = req.aggregate_column_name.as_str();
         let ts_col = req.aggregation_timestamp_column_name.as_str();
         let has_attr_keys = !req.group_by_attribute_keys.is_empty();
 
         let mut sort_terms: Vec<(&str, SortOrder)> = Vec::with_capacity(req.sort.len());
         for (column, direction) in &req.sort {
-            if self.table.find_column(column).is_none() {
-                return Err(self.no_column_to_sort_by(column));
-            }
-            sort_terms.push((column, *direction));
+            sort_terms.push((column.as_str(), *direction));
         }
         if sort_terms.is_empty() {
             sort_terms.push((ts_col, SortOrder::Asc));
@@ -1144,7 +1167,9 @@ impl<'a> StatementGenerator<'a> {
         let mut stmt = match top_k {
             Some(top_k) => top_groups_statement(shape, top_k)?,
             None => {
-                let mut stmt = Statement::from_sql(format!("SELECT {value} as {agg_col}, "));
+                let mut stmt = Statement::from_sql(format!("SELECT {value} as "));
+                stmt.push_bare_identifier(agg_col)?;
+                stmt.push_sql(", ");
                 stmt.append(&build_bucket_timestamp_select_statement(
                     interval,
                     ts_col,
@@ -1158,12 +1183,31 @@ impl<'a> StatementGenerator<'a> {
                 push_attribute_group_map(&mut stmt, req);
                 stmt.append(source);
 
-                let by_time = (!interval.is_total()).then(|| ts_col.to_string());
-                let terms: Vec<String> = by_time.into_iter().chain(group_terms(req)).collect();
-                if terms.is_empty() {
+                let has_time_group = !interval.is_total();
+                let has_groups = has_time_group || !req.group_by.is_empty() || has_attr_keys;
+                if !has_groups {
                     stmt.push_sql(" HAVING count() > 0");
                 } else {
-                    stmt.push_sql(&format!(" GROUP BY {}", terms.join(", ")));
+                    stmt.push_sql(" GROUP BY ");
+                    let mut first = true;
+                    if has_time_group {
+                        stmt.push_bare_identifier(ts_col)?;
+                        first = false;
+                    }
+                    for column in &req.group_by {
+                        if !first {
+                            stmt.push_sql(", ");
+                        }
+                        stmt.push_identifier(column);
+                        first = false;
+                    }
+                    for idx in 0..req.group_by_attribute_keys.len() {
+                        if !first {
+                            stmt.push_sql(", ");
+                        }
+                        stmt.push_sql(&format!("__attr_grp_{idx}"));
+                        first = false;
+                    }
                 }
                 stmt
             }

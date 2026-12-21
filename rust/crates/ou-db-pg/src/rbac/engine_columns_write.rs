@@ -301,20 +301,76 @@ impl RbacEngine {
         None
     }
 
-    /// Permissions counted when reading or filtering a column of `target` through a relation
-    /// (`RelationReadersUtil.canReadRelatedColumn` / `PendingInviteeProfiles`).
-    pub(super) fn related_column_filter_permissions(
+    /// Resolves the permissions counted when reading, filtering, or ordering by a column or
+    /// relation of `target` through a relation (`RelationReadersUtil.canReadRelatedColumn` /
+    /// `PendingInviteeProfiles`).
+    fn related_read_permissions(
         target: &PgTableDescriptor,
-        col: &PgColumnDescriptor,
+        mut perms: Vec<&'static str>,
+        has_declared_access_control: bool,
     ) -> Vec<&'static str> {
-        let mut perms = effective_column_permissions(target, col, DatabaseRequestType::Read);
-        if perms.is_empty() && !col.has_declared_access_control() {
+        if perms.is_empty() && !has_declared_access_control {
             perms = target.read_permissions().to_vec();
         }
         if current_user_column(target.table_name).is_some() {
             perms.retain(|&p| p != "CurrentUser");
         }
         perms
+    }
+
+    /// Evaluates whether `held` may read a column or traverse a relation on `target` through a
+    /// relation using its effective read permission list.
+    fn can_read_related_permissions(
+        &self,
+        target: &PgTableDescriptor,
+        perms: Vec<&'static str>,
+        has_declared_access_control: bool,
+        held: &HeldPermissions,
+    ) -> bool {
+        if self.none_read_reason_sentence(target, held).is_some() {
+            return false;
+        }
+        let mut table_perms: Vec<&'static str> = target.read_permissions().to_vec();
+        if current_user_column(target.table_name).is_some() {
+            table_perms.retain(|&p| p != "CurrentUser");
+        }
+        let read_perms = Self::related_read_permissions(target, perms, has_declared_access_control);
+        if read_perms.is_empty() {
+            return false;
+        }
+        let wc = if table_perms.is_empty()
+            || !table_perms.iter().all(|perm| read_perms.contains(perm))
+        {
+            None
+        } else {
+            operational_wildcard_for(target, DatabaseRequestType::Read)
+        };
+        held.find_table_wide_block(&read_perms).is_none() && held.is_granted_any(&read_perms, wc)
+    }
+
+    /// Permissions counted when reading or filtering a column of `target` through a relation
+    /// (`RelationReadersUtil.canReadRelatedColumn` / `PendingInviteeProfiles`).
+    pub(super) fn related_column_filter_permissions(
+        target: &PgTableDescriptor,
+        col: &PgColumnDescriptor,
+    ) -> Vec<&'static str> {
+        Self::related_read_permissions(
+            target,
+            effective_column_permissions(target, col, DatabaseRequestType::Read),
+            col.has_declared_access_control(),
+        )
+    }
+
+    /// Permissions counted when traversing a nested relation on `target` in a sort.
+    fn related_relation_filter_permissions(
+        target: &PgTableDescriptor,
+        rel: &PgRelationDescriptor,
+    ) -> Vec<&'static str> {
+        Self::related_read_permissions(
+            target,
+            effective_relation_permissions(target, rel, DatabaseRequestType::Read),
+            rel.has_declared_access_control(),
+        )
     }
 
     /// Node's `RelationReadersUtil.canReadRelatedColumn`: whether `held` may read `col` of
@@ -325,28 +381,27 @@ impl RbacEngine {
         col: &PgColumnDescriptor,
         held: &HeldPermissions,
     ) -> bool {
-        if self.none_read_reason_sentence(target, held).is_some() {
-            return false;
-        }
-        let mut table_perms: Vec<&'static str> = target.read_permissions().to_vec();
-        let mut col_perms = effective_column_permissions(target, col, DatabaseRequestType::Read);
-        if col_perms.is_empty() && !col.has_declared_access_control() {
-            col_perms = table_perms.clone();
-        }
-        if current_user_column(target.table_name).is_some() {
-            table_perms.retain(|&p| p != "CurrentUser");
-            col_perms.retain(|&p| p != "CurrentUser");
-        }
-        if col_perms.is_empty() {
-            return false;
-        }
-        let wc =
-            if table_perms.is_empty() || !table_perms.iter().all(|perm| col_perms.contains(perm)) {
-                None
-            } else {
-                operational_wildcard_for(target, DatabaseRequestType::Read)
-            };
-        held.find_table_wide_block(&col_perms).is_none() && held.is_granted_any(&col_perms, wc)
+        self.can_read_related_permissions(
+            target,
+            effective_column_permissions(target, col, DatabaseRequestType::Read),
+            col.has_declared_access_control(),
+            held,
+        )
+    }
+
+    /// Whether `held` may traverse `rel` on `target` in a nested sort (`SortValidator`).
+    fn can_read_related_relation(
+        &self,
+        target: &PgTableDescriptor,
+        rel: &PgRelationDescriptor,
+        held: &HeldPermissions,
+    ) -> bool {
+        self.can_read_related_permissions(
+            target,
+            effective_relation_permissions(target, rel, DatabaseRequestType::Read),
+            rel.has_declared_access_control(),
+            held,
+        )
     }
 
     pub(super) fn check_single_query_column(
@@ -724,10 +779,22 @@ impl RbacEngine {
             if is_retired_column(table, key) {
                 continue;
             }
-            // A relation every read may name (who created the record) still holds the columns of
-            // its record to their own read, as Node's check walks into it.
+            // A sort through a relation reads the relation itself first (matching Node's
+            // `SortValidator.checkSortPermission` and `check_select_permission`), then holds
+            // the columns of the related record to their own read.
             if find_column(table, key).is_none() {
                 if let Some(rel) = find_relation(table, key) {
+                    let rel_perms =
+                        effective_relation_permissions(table, rel, DatabaseRequestType::Read);
+                    let rel_wc = column_wildcard_for(table, DatabaseRequestType::Read, &rel_perms);
+                    if rel_perms.is_empty()
+                        || held.find_table_wide_block(&rel_perms).is_some()
+                        || !held.is_granted_any(&rel_perms, rel_wc)
+                    {
+                        return Err(
+                            self.deny(props, column_sort_refusal(rel.property_name, &rel_perms))
+                        );
+                    }
                     if let (Some(target), Some(fields), "many-to-one") =
                         (target_table_of(rel), order.as_object(), rel.relation_type)
                     {
@@ -781,6 +848,20 @@ impl RbacEngine {
                 continue;
             }
             if let Some(rel) = find_relation(target, field) {
+                if !self.can_read_related_relation(target, rel, held) {
+                    let why = self.none_read_reason_sentence(target, held);
+                    let perms = Self::related_relation_filter_permissions(target, rel);
+                    return Err(self.deny(
+                        props,
+                        relation_sort_refusal(
+                            rel.property_name,
+                            target.singular_name,
+                            relation_path,
+                            &perms,
+                            why.as_deref(),
+                        ),
+                    ));
+                }
                 if let (Some(inner), Some(deeper), "many-to-one") =
                     (target_table_of(rel), order.as_object(), rel.relation_type)
                 {
