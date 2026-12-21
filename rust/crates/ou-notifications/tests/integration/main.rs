@@ -110,6 +110,7 @@ mod twiml_builder;
 mod twiml_ssml_and_smpp_snpp;
 mod user_notification_rule_defaults;
 mod user_notification_rule_engine;
+mod user_routes_phone_email_and_aws_pg;
 mod video_calls_pg;
 mod voice_sms_e2e;
 mod web_and_unified_push;
