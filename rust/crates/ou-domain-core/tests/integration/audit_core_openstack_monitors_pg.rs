@@ -1,0 +1,3522 @@
+//! Live PostgreSQL + ClickHouse integration tests for `#16209` (`CORE-P2-2`):
+//! - OpenStack: all 20 `OPENSTACK_CLOUD_ACTIONS`, all 4 `OPENSTACK_RESOURCE_ACTIONS`,
+//!   all 7 `OPENSTACK_NOTICE_CLOUD_ACTIONS`, notice preview/turn-on/turn-off,
+//!   `openstack_reach::{blast_radius, alert_context_full, maintenance_reach}`,
+//!   `openstack_across_products::get_reach_of_part`
+//! - Monitor templates: sync/link/unlink + `resolve_criteria_replaced_records` auto-resolving
+//!   open Incidents & Alerts + `MonitorTemplateChange` start/get/active/stop/retry
+//! - Network inventory: `devices_and_sites` routes (tree/breadcrumb/map/search/summary/empty-sites),
+//!   `network_alert_policy_engine` (`MonitorPlanCheck` + `PolicyEngine` full lifecycle),
+//!   `network_import::auto_import` (`AutoImporter::process_scan` + `run_rule`),
+//!   `infra_hooks::vmware_overrides` (`VMwareHealthRuleOverrideHooks` create/update/validation)
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use axum::Router;
+use chrono::{Duration as ChronoDuration, Utc};
+use http_body_util::BodyExt;
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_billing::SubscriptionPlans;
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
+use ou_crypto::encrypt as encrypt_secret_value;
+use ou_db_ch::testing::fresh_clickhouse;
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::{
+    AccessChangeRelay, CreateBy, HookContext, InteractionProps, ModelHooks, PermissionRefreshRelay,
+    PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+};
+use ou_domain_core::hooks::{register_model_hooks_with_billing, ProjectBillingConfig};
+use ou_domain_core::infra_hooks::vmware_overrides::VMwareHealthRuleOverrideHooks;
+use ou_domain_core::network_alert_policy_engine::{
+    policies_to_sync, MonitorPlanCheck, PolicyEngine, PolicyRunContext,
+};
+use ou_domain_core::network_controller::matching::DeviceAddVerdict;
+use ou_domain_core::network_controller::meraki::ControllerDevice;
+use ou_domain_core::network_controller_device_add::{
+    ask as ask_controller_device_add, assert_may_add, device_add_columns_left_out_reason,
+    device_base_name, device_name_choices, is_probe_attachable, plan_device_add, plan_device_names,
+    plan_sites, role_key_of, DeviceAddRequest, DeviceAddState,
+};
+use ou_domain_core::network_endpoints::{read_walk, vendor_of_mac, write_walk, Walk};
+use ou_domain_core::network_import::auto_import::{AutoImporter, RunRefusal};
+use ou_domain_core::openstack_across_products::{get_reach_of_part, ReachOfPartInput};
+use ou_domain_core::openstack_reach::{
+    alert_context_full, blast_radius, maintenance_reach, ReachPart,
+};
+use ou_domain_core::pg_store::PgCoreStore;
+use ou_domain_core::{
+    build_router, CoreDomainConfig, CoreDomainState, InMemoryCoreStore, NetworkDeviceRecord,
+    NetworkSiteRecord, OpenStackNoticeRecord, ProjectRecord,
+};
+use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_openstack::maintenance_part::{MaintenancePart, MaintenancePartKind};
+use ou_testkit::or_skip;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+const JWT_SECRET: &str = "audit-openstack-monitors-jwt-secret";
+const ENC_SECRET: &str = "audit-openstack-monitors-enc-secret";
+
+async fn insert_user(pool: &PgPool, email: &str, name: &str) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "isMasterAdmin", "isBlocked")
+           VALUES ($1, 1, $2, $3, $4, true, false)"#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(email)
+    .bind(format!("u-{}", id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn insert_project(pool: &PgPool, name: &str) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "planName")
+           VALUES ($1, 1, $2, $3, 'Growth')"#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(format!("p-{}", id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn req_json(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    token: &str,
+    tenant_id: Option<&str>,
+    body: Option<Value>,
+) -> TestResult<(StatusCode, Value)> {
+    let full_uri = if uri.starts_with("/api") {
+        uri.to_string()
+    } else {
+        format!("/api{uri}")
+    };
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(&full_uri)
+        .header("authorization", format!("Bearer {token}"));
+    if let Some(tid) = tenant_id {
+        builder = builder.header(HEADER_PROJECT_ID, tid);
+    }
+    let req = if let Some(v) = body {
+        builder
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&v)?))?
+    } else {
+        builder.body(Body::empty())?
+    };
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let json_val = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes) }))
+    };
+    Ok((status, json_val))
+}
+
+fn setup_auth(user_id: Uuid, project_id: Uuid) -> TestResult<(Arc<InMemoryAuthResolver>, String)> {
+    let auth = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
+    let tok = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: user_id.to_string(),
+        is_master_admin: true,
+        session_id: None,
+        exp: None,
+    })?;
+    let pid = project_id.to_string();
+    auth.set_user_global_permissions(
+        user_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![pid.clone()],
+            global_permissions: Vec::new(),
+        },
+    );
+    auth.set_user_tenant_permissions(
+        user_id.to_string(),
+        pid.clone(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    auth.add_project(ProjectAuthState {
+        project_id: pid,
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        is_blocked: false,
+        requires_sso: false,
+    });
+    Ok((auth, tok))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_os_resource(
+    pool: &PgPool,
+    project_id: Uuid,
+    cloud_id: Uuid,
+    kind: &str,
+    external_id: &str,
+    name: Option<&str>,
+    region: Option<&str>,
+    az: Option<&str>,
+    hypervisor: Option<&str>,
+    os_project: Option<&str>,
+    status: Option<&str>,
+    admin_state: Option<&str>,
+    vcpu_cap: Option<i32>,
+    vcpu_alloc: Option<i32>,
+    mem_cap: Option<i64>,
+    mem_alloc: Option<i64>,
+    disk_cap: Option<i64>,
+    disk_alloc: Option<i64>,
+    facts: Value,
+) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OpenStackResource" (
+               "_id", "version", "projectId", "openStackCloudId", "kind", "externalId",
+               "name", "regionName", "availabilityZone", "hypervisorName", "openStackProjectId",
+               "status", "adminState", "vcpuCapacity", "vcpuAllocated",
+               "memoryCapacityBytes", "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes",
+               "facts", "lastSeenAt"
+           ) VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, NOW())"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(cloud_id)
+    .bind(kind)
+    .bind(external_id)
+    .bind(name)
+    .bind(region)
+    .bind(az)
+    .bind(hypervisor)
+    .bind(os_project)
+    .bind(status)
+    .bind(admin_state)
+    .bind(vcpu_cap)
+    .bind(vcpu_alloc)
+    .bind(mem_cap)
+    .bind(mem_alloc)
+    .bind(disk_cap)
+    .bind(disk_alloc)
+    .bind(facts)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn seed_openstack_cloud(pool: &PgPool, project_id: Uuid, name: &str) -> TestResult<Uuid> {
+    let cloud_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OpenStackCloud" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, $3, $4)"#,
+    )
+    .bind(cloud_id)
+    .bind(project_id)
+    .bind(name)
+    .bind(format!("os-{}", cloud_id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(cloud_id)
+}
+
+#[tokio::test]
+async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let pool = &pool;
+
+    let user_id = insert_user(pool, "os-owner@acme.test", "OS Owner").await?;
+    let project_id = insert_project(pool, "OpenStack Audit Proj").await?;
+    let pid_str = project_id.to_string();
+    let cloud_id = seed_openstack_cloud(pool, project_id, "ProdCloud").await?;
+    let cid_str = cloud_id.to_string();
+
+    // Seed rich OpenStackResource inventory across every kind
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Region",
+        "RegionOne",
+        Some("RegionOne"),
+        Some("RegionOne"),
+        None,
+        None,
+        None,
+        Some("active"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "AvailabilityZone",
+        "nova-az1",
+        Some("nova-az1"),
+        Some("RegionOne"),
+        Some("nova-az1"),
+        None,
+        None,
+        Some("available"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Project",
+        "os-proj-alpha",
+        Some("Alpha Team"),
+        Some("RegionOne"),
+        None,
+        None,
+        None,
+        Some("active"),
+        Some("enabled"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "domainId": "dom-eng" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Project",
+        "os-proj-beta",
+        Some("Beta Team"),
+        Some("RegionOne"),
+        None,
+        None,
+        None,
+        Some("active"),
+        Some("disabled"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "domainId": "dom-ops" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Hypervisor",
+        "hv-01",
+        Some("compute-01.corp"),
+        Some("RegionOne"),
+        Some("nova-az1"),
+        Some("compute-01.corp"),
+        None,
+        Some("up"),
+        Some("enabled"),
+        Some(64),
+        Some(24),
+        Some(256_000_000_000),
+        Some(64_000_000_000),
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Hypervisor",
+        "hv-02",
+        Some("compute-02.corp"),
+        Some("RegionOne"),
+        Some("nova-az1"),
+        Some("compute-02.corp"),
+        None,
+        Some("down"),
+        Some("disabled"),
+        Some(64),
+        Some(8),
+        Some(256_000_000_000),
+        Some(16_000_000_000),
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Instance",
+        "inst-01",
+        Some("k8s-prod-minion-0"),
+        Some("RegionOne"),
+        Some("nova-az1"),
+        Some("compute-01.corp"),
+        Some("os-proj-alpha"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Instance",
+        "inst-02",
+        Some("billing-worker-1"),
+        Some("RegionOne"),
+        Some("nova-az1"),
+        Some("compute-02.corp"),
+        Some("os-proj-alpha"),
+        Some("ERROR"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Volume",
+        "vol-01",
+        Some("alpha-db-vol"),
+        Some("RegionOne"),
+        Some("nova-az1"),
+        None,
+        Some("os-proj-alpha"),
+        Some("in-use"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(500_000_000_000),
+        Some(200_000_000_000),
+        json!({ "pool": "ceph-ssd", "attachedToInstance": "inst-01" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Network",
+        "net-01",
+        Some("alpha-net"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-proj-alpha"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Router",
+        "rtr-01",
+        Some("alpha-rtr"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-proj-alpha"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "networkId": "net-01" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "FloatingIp",
+        "fip-01",
+        Some("203.0.113.10"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-proj-alpha"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "routerId": "rtr-01" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Service",
+        "svc-nova-1",
+        Some("nova-compute"),
+        Some("RegionOne"),
+        Some("nova-az1"),
+        Some("compute-01.corp"),
+        None,
+        Some("down"),
+        Some("enabled"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "host": "compute-01" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Api",
+        "api-compute",
+        Some("compute"),
+        Some("RegionOne"),
+        None,
+        None,
+        None,
+        Some("up"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "StoragePool",
+        "pool-ceph-ssd",
+        Some("ceph-ssd"),
+        Some("RegionOne"),
+        None,
+        None,
+        None,
+        Some("up"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(10_000_000_000_000),
+        Some(4_000_000_000_000),
+        json!({ "cephPoolName": "volumes", "pool": "ceph-ssd" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "BareMetalNode",
+        "bm-01",
+        Some("ironic-01"),
+        Some("RegionOne"),
+        None,
+        None,
+        None,
+        Some("available"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "resourceClass": "baremetal.large" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "BareMetalNode",
+        "bm-02",
+        Some("ironic-02"),
+        Some("RegionOne"),
+        None,
+        None,
+        None,
+        Some("active"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "resourceClass": "baremetal.large" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "BareMetalNode",
+        "bm-03",
+        Some("ironic-03"),
+        Some("RegionOne"),
+        None,
+        None,
+        None,
+        Some("deploy failed"),
+        Some("maintenance"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "resourceClass": "baremetal.large", "maintenance": true }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "ContainerCluster",
+        "magnum-01",
+        Some("k8s-prod"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-proj-alpha"),
+        Some("CREATE_COMPLETE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "stackId": "stack-01" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Stack",
+        "stack-01",
+        Some("k8s-prod"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-proj-alpha"),
+        Some("CREATE_COMPLETE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "LoadBalancer",
+        "lb-01",
+        Some("alpha-lb"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-proj-alpha"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "DatabaseInstance",
+        "db-01",
+        Some("alpha-db"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-proj-alpha"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Share",
+        "sh-01",
+        Some("alpha-share"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-proj-alpha"),
+        Some("available"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "DnsZone",
+        "dns-01",
+        Some("alpha.example."),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-proj-alpha"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "ObjectContainer",
+        "obj-01",
+        Some("alpha-bucket"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-proj-alpha"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+
+    // Cross-product records: Host, KubernetesCluster, CephCluster, Service, ScheduledMaintenance, OpenStack Monitor
+    let host_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier")
+           VALUES ($1, 1, $2, 'k8s-prod-minion-0', $3, 'inst-01')"#,
+    )
+    .bind(host_id)
+    .bind(project_id)
+    .bind(format!("h-{}", host_id.simple()))
+    .execute(pool)
+    .await?;
+    let hv_host_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier")
+           VALUES ($1, 1, $2, 'compute-01.corp', $3, 'compute-01.corp')"#,
+    )
+    .bind(hv_host_id)
+    .bind(project_id)
+    .bind(format!("h-{}", hv_host_id.simple()))
+    .execute(pool)
+    .await?;
+    let k8s_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "slug", "clusterIdentifier")
+           VALUES ($1, 1, $2, 'k8s-prod', $3, 'k8s-prod')"#,
+    )
+    .bind(k8s_id)
+    .bind(project_id)
+    .bind(format!("k-{}", k8s_id.simple()))
+    .execute(pool)
+    .await?;
+    let ceph_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CephCluster" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'CephPrimary', $3)"#,
+    )
+    .bind(ceph_id)
+    .bind(project_id)
+    .bind(format!("ceph-{}", ceph_id.simple()))
+    .execute(pool)
+    .await?;
+    let svc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'billing', $3)"#,
+    )
+    .bind(svc_id)
+    .bind(project_id)
+    .bind(format!("svc-{}", svc_id.simple()))
+    .execute(pool)
+    .await?;
+    let sm_state = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isScheduledState")
+           VALUES ($1, 1, $2, 'Scheduled', 'scheduled', '#0000ff', 1, true)"#,
+    )
+    .bind(sm_state)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenance" ("_id", "version", "projectId", "title", "slug", "currentScheduledMaintenanceStateId", "startsAt", "endsAt", "scheduledMaintenanceNumber", "scheduledMaintenanceNumberWithPrefix")
+           VALUES ($1, 1, $2, 'Patch compute-01.corp kernel', 'sm-os-1', $3, NOW(), NOW() + interval '2 hours', 1, 'SM-1')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(sm_state)
+    .execute(pool)
+    .await?;
+    let mon_status = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority")
+           VALUES ($1, 1, $2, 'Operational', 'operational', '#00ff00', 1)"#,
+    )
+    .bind(mon_status)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+           VALUES ($1, 1, $2, 'ProdCloud - RegionOne - compute', 'os-mon-1', 'OpenStack', $3)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(mon_status)
+    .execute(pool)
+    .await?;
+
+    // OpenStack project notices (email + encrypted webhook)
+    let notice_email_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OpenStackProjectNotice" ("_id", "version", "projectId", "openStackCloudId", "openStackProjectId", "email", "isEnabled")
+           VALUES ($1, 1, $2, $3, 'os-proj-alpha', 'alpha-team@acme.test', false)"#,
+    )
+    .bind(notice_email_id)
+    .bind(project_id)
+    .bind(cloud_id)
+    .execute(pool)
+    .await?;
+    let notice_wh_id = Uuid::new_v4();
+    let enc_wh = encrypt_secret_value("https://hooks.example.com/os-alpha", ENC_SECRET);
+    sqlx::query(
+        r#"INSERT INTO "OpenStackProjectNotice" ("_id", "version", "projectId", "openStackCloudId", "openStackProjectId", "webhookUrl", "isEnabled")
+           VALUES ($1, 1, $2, $3, 'os-proj-beta', $4, false)"#,
+    )
+    .bind(notice_wh_id)
+    .bind(project_id)
+    .bind(cloud_id)
+    .bind(&enc_wh)
+    .execute(pool)
+    .await?;
+
+    let (auth, tok) = setup_auth(user_id, project_id)?;
+    let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENC_SECRET));
+    let state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: ENC_SECRET.to_string(),
+            ..CoreDomainConfig::default()
+        },
+        auth.clone(),
+        store,
+    );
+    let app = build_router(Arc::new(state));
+
+    // Exercise ALL 20 OPENSTACK_CLOUD_ACTIONS
+    let (st, inv) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/inventory-summary/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "inventory-summary: {inv}");
+    assert_eq!(inv["instanceCount"], json!(2));
+    assert_eq!(inv["activeInstanceCount"], json!(1));
+    assert_eq!(inv["downServiceCount"], json!(1));
+
+    let (st, bmc) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/bare-metal-classes/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(bmc["classes"][0]["failedCount"], json!(1));
+
+    let (st, bmf) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/bare-metal-failed-nodes/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "resourceClass": "baremetal.large" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(bmf["rows"].as_array().map(Vec::len), Some(1));
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/bare-metal-failed-nodes/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "resourceClass": 42 })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, att) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/needs-attention/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(att["rows"].as_array().map(Vec::len).unwrap_or(0) >= 3);
+
+    let (st, regs) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/region-summaries/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(regs["regions"][0]["regionName"], json!("RegionOne"));
+
+    let (st, top) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/top-consumers/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(top["projectsByInstances"][0]["count"], json!(2));
+
+    for (kind, ext) in [
+        ("Hypervisor", "hv-01"),
+        ("AvailabilityZone", "nova-az1"),
+        ("Region", "RegionOne"),
+        ("Project", "os-proj-alpha"),
+        ("Instance", "inst-01"),
+        ("Network", "net-01"),
+        ("StoragePool", "pool-ceph-ssd"),
+        ("Service", "svc-nova-1"),
+    ] {
+        let (st, br) = req_json(
+            &app,
+            Method::POST,
+            &format!("/openstack-resource/blast-radius/{cid_str}"),
+            &tok,
+            Some(&pid_str),
+            Some(json!({ "kind": kind, "externalId": ext })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "blast-radius {kind}: {br}");
+    }
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/blast-radius/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "kind": "BogusKind", "externalId": "x" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, svcs) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/services/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "search": "nova" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(svcs["workers"].as_array().map(Vec::len), Some(1));
+
+    let (st, rows_p1) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/rows/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "kind": "Instance", "limit": 1 })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(rows_p1["nextExternalId"], json!("inst-01"));
+    let (st, rows_p2) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/rows/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "kind": "Instance", "afterExternalId": "inst-01", "status": "ERROR" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(rows_p2["rows"].as_array().map(Vec::len), Some(1));
+
+    for by in [
+        "status",
+        "regionName",
+        "availabilityZone",
+        "adminState",
+        "openStackProjectId",
+        "hypervisorName",
+    ] {
+        let (st, cnt) = req_json(
+            &app,
+            Method::POST,
+            &format!("/openstack-resource/counts/{cid_str}"),
+            &tok,
+            Some(&pid_str),
+            Some(json!({ "kind": "Instance", "by": by })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "counts by {by}: {cnt}");
+    }
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/counts/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "kind": "Instance", "by": "invalid" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, ps) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/project-summaries/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "projectIds": ["os-proj-alpha"] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ps["summaries"][0]["instanceCount"], json!(2));
+
+    let (st, po) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/project-overview/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "projectId": "os-proj-alpha" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(po["hostsDown"].as_array().map(Vec::len), Some(1));
+
+    let (st, ds) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/domain-summaries/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ds["summaries"].as_array().map(Vec::len), Some(2));
+
+    let (st, dp) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/domain-projects/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "domainId": "dom-eng" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(dp["projectIds"], json!(["os-proj-alpha"]));
+
+    let (st, topo) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/topology/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "regionName": "RegionOne" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(topo["hypervisors"].as_array().map(Vec::len), Some(2));
+
+    let (st, roi) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/reach-of-instance/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "instanceId": "inst-01" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(roi["hostCount"], json!(1));
+
+    let (st, hom) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/host-of-machine/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "machineName": "compute-01.corp" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(hom["host"]["_id"], json!(hv_host_id.to_string()));
+
+    let (st, k8s_mag) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/kubernetes-cluster-of-magnum-cluster/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "externalId": "magnum-01" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        k8s_mag["link"]["kubernetesClusterId"],
+        json!(k8s_id.to_string())
+    );
+
+    // storage-pool-ceph + storage-pool-ceph-confirm (link -> read -> isNotCeph -> read -> forget -> read -> bad payload)
+    let (st, spc0) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/storage-pool-ceph/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "externalId": "pool-ceph-ssd" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(spc0["link"]["state"], json!("unlinked"));
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/storage-pool-ceph-confirm/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "externalId": "pool-ceph-ssd", "cephClusterId": ceph_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, spc1) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/storage-pool-ceph/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "externalId": "pool-ceph-ssd" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(spc1["link"]["state"], json!("linked"));
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/storage-pool-ceph-confirm/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "externalId": "pool-ceph-ssd", "isNotCeph": true })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, spc2) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/storage-pool-ceph/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "externalId": "pool-ceph-ssd" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(spc2["link"]["state"], json!("not-ceph"));
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/storage-pool-ceph-confirm/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "externalId": "pool-ceph-ssd", "forget": true })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/storage-pool-ceph-confirm/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "externalId": "pool-ceph-ssd" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Exercise ALL 4 OPENSTACK_RESOURCE_ACTIONS
+    let (st, ph) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/placement-of-host/{host_id}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ph["placement"]["externalId"], json!("inst-01"));
+
+    let (st, psvc) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/placement-of-service/{svc_id}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(psvc["placements"].as_array().map(Vec::len), Some(1));
+
+    let (st, pkn) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/placement-of-kubernetes-node/{k8s_id}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "nodeName": "k8s-prod-minion-0" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pkn["placement"]["externalId"], json!("inst-01"));
+
+    let (st, mck) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-resource/magnum-cluster-of-kubernetes-cluster/{k8s_id}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(mck["link"]["externalId"], json!("magnum-01"));
+
+    // Exercise OpenStack Notice preview / turn-on (refusal + ok) / turn-off + ALL 7 notice cloud actions
+    let (st, prev) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-project-notice/preview/{notice_email_id}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "notice preview: {prev}");
+    let prev_tok = prev["previewToken"]
+        .as_str()
+        .ok_or("previewToken")?
+        .to_string();
+    assert_eq!(prev["channel"], json!("Email"));
+    assert_eq!(prev["instanceCount"], json!(2));
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-project-notice/turn-on/{notice_email_id}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "previewToken": "wrong-token" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-project-notice/turn-on/{notice_email_id}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "previewToken": prev_tok })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Also preview + turn-on webhook notice
+    let (st, prev_wh) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-project-notice/preview/{notice_wh_id}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let wh_tok = prev_wh["previewToken"]
+        .as_str()
+        .ok_or("wh previewToken")?
+        .to_string();
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-project-notice/turn-on/{notice_wh_id}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "previewToken": wh_tok })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Cloud-level notice actions
+    let (st, sp_plan) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-project-notice/status-page-plan/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let plan_key = sp_plan["planKey"].as_str().ok_or("planKey")?.to_string();
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-project-notice/make-status-page/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "planKey": "stale" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, sp_made) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-project-notice/make-status-page/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "planKey": plan_key, "isPublic": false })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "make-status-page: {sp_made}");
+    assert!(sp_made["statusPageId"].as_str().is_some());
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-project-notice/make-objectives/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "planKey": "stale" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, obj_made) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-project-notice/make-objectives/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "planKey": plan_key })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(obj_made["objectivesLeft"].as_u64().unwrap_or(0) >= 1);
+
+    let (st, pp_plan) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-project-notice/project-page-plan/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "openStackProjectId": "os-proj-alpha" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pp_plan["isProjectInCloud"], json!(true));
+    let (st, pp_made) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-project-notice/make-project-page/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "openStackProjectId": "os-proj-alpha" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(pp_made["statusPageId"].as_str().is_some());
+
+    // who-would-be-told by kind+externalId AND by parts!
+    let (st, wwt1) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-project-notice/who-would-be-told/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "kind": "Hypervisor", "externalId": "hv-01" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "who-would-be-told part: {wwt1}");
+    assert_eq!(wwt1["isReachKnown"], json!(true));
+    assert_eq!(wwt1["told"].as_array().map(Vec::len), Some(1));
+    let (st, wwt2) = req_json(&app, Method::POST, &format!("/openstack-project-notice/who-would-be-told/{cid_str}"), &tok, Some(&pid_str), Some(json!({
+        "parts": [{ "openStackCloudId": cid_str, "kind": "AvailabilityZone", "name": "nova-az1", "regionName": "RegionOne" }]
+    }))).await?;
+    assert_eq!(st, StatusCode::OK, "who-would-be-told parts: {wwt2}");
+    assert_eq!(wwt2["isReachKnown"], json!(true));
+
+    let (st, mc) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-project-notice/maintenance-covering/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "hostName": "compute-01.corp" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(mc["events"].as_array().map(Vec::len), Some(1));
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/openstack-project-notice/turn-off/{notice_email_id}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Exercise in-memory store fallbacks for OpenStack actions & notices
+    let mem_store = Arc::new(InMemoryCoreStore::new());
+    mem_store.insert_project(ProjectRecord::new(pid_str.clone(), "MemOS"));
+    let mem_nid = Uuid::new_v4().to_string();
+    mem_store.insert_openstack_notice(OpenStackNoticeRecord {
+        id: mem_nid.clone(),
+        project_id: pid_str.clone(),
+        cloud_id: cid_str.clone(),
+        title: "MemNotice".to_string(),
+        enabled: false,
+    });
+    let mut mem_state =
+        CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), auth, mem_store);
+    mem_state.cache = Some(Arc::new(LocalCacheBackend::new(100)));
+    let mem_app = build_router(Arc::new(mem_state));
+    for action in [
+        "inventory-summary",
+        "rows",
+        "counts",
+        "project-summaries",
+        "blast-radius",
+        "needs-attention",
+    ] {
+        let (st, _) = req_json(
+            &mem_app,
+            Method::POST,
+            &format!("/openstack-resource/{action}/{cid_str}"),
+            &tok,
+            Some(&pid_str),
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "mem {action}");
+    }
+    let (st, _) = req_json(
+        &mem_app,
+        Method::POST,
+        &format!("/openstack-resource/storage-pool-ceph-confirm/{cid_str}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = req_json(
+        &mem_app,
+        Method::POST,
+        &format!("/openstack-resource/placement-of-host/{host_id}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, mp) = req_json(
+        &mem_app,
+        Method::POST,
+        &format!("/openstack-project-notice/preview/{mem_nid}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let mtok = mp["previewToken"].as_str().ok_or("mem previewToken")?;
+    let (st, _) = req_json(
+        &mem_app,
+        Method::POST,
+        &format!("/openstack-project-notice/turn-on/{mem_nid}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "previewToken": mtok })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = req_json(
+        &mem_app,
+        Method::POST,
+        &format!("/openstack-project-notice/turn-off/{mem_nid}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn openstack_reach_and_across_products_cover_every_kind_alert_context_and_links() -> TestResult
+{
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let pool = &pool;
+
+    let project_id = insert_project(pool, "OpenStack Reach Proj").await?;
+    let cloud_id = seed_openstack_cloud(pool, project_id, "ReachCloud").await?;
+    let other_cloud_id = seed_openstack_cloud(pool, project_id, "OtherCloud").await?;
+
+    let inst_uuid = Uuid::new_v4().to_string();
+    let shared_inst_uuid = Uuid::new_v4().to_string();
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Project",
+        "os-p1",
+        Some("Core Apps"),
+        Some("RegionOne"),
+        None,
+        None,
+        None,
+        Some("active"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "domainId": "dom-core" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Hypervisor",
+        "hv-1",
+        Some("compute-01.example.internal"),
+        Some("RegionOne"),
+        Some("az-1"),
+        Some("compute-01.example.internal"),
+        None,
+        Some("up"),
+        None,
+        Some(64),
+        Some(32),
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Instance",
+        &inst_uuid,
+        Some("magnum-stk-node-0"),
+        Some("RegionOne"),
+        Some("az-1"),
+        Some("compute-01.example.internal"),
+        Some("os-p1"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Instance",
+        &shared_inst_uuid,
+        Some("dup-inst"),
+        Some("RegionOne"),
+        Some("az-1"),
+        Some("compute-01.example.internal"),
+        Some("os-p1"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    // Duplicate UUID in another active cloud -> filtered out by read_instance_ids_in_another_cloud
+    insert_os_resource(
+        pool,
+        project_id,
+        other_cloud_id,
+        "Instance",
+        &shared_inst_uuid,
+        Some("dup-inst"),
+        Some("RegionOne"),
+        Some("az-1"),
+        Some("other-hv"),
+        Some("os-p1"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Amphora",
+        "amp-1",
+        Some("amp-1"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("octavia"),
+        Some("ALLOCATED"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "computeId": inst_uuid, "loadBalancerId": "lb-1" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "LoadBalancer",
+        "lb-1",
+        Some("api-lb"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-p1"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Stack",
+        "stk-1",
+        Some("magnum-stk"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-p1"),
+        Some("CREATE_COMPLETE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "ownedInstanceIds": [inst_uuid], "ownedVolumeIds": ["vol-1"] }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "ContainerCluster",
+        "cc-1",
+        Some("prod-k8s"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-p1"),
+        Some("CREATE_COMPLETE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "stackId": "stk-1" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Volume",
+        "vol-1",
+        Some("db-vol"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-p1"),
+        Some("in-use"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "pool": "fast-ssd", "attachedToInstance": inst_uuid }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Router",
+        "rtr-stranded",
+        Some("rtr-1"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-p1"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "l3Agents": { "agent-1": { "isAlive": false, "isAdminUp": true } } }),
+    )
+    .await?;
+    insert_os_resource(pool, project_id, cloud_id, "Router", "rtr-ha", Some("rtr-2"), Some("RegionOne"), None, None, Some("os-p1"), Some("ACTIVE"), None, None, None, None, None, None, None, json!({ "l3Agents": { "agent-1": { "isAlive": false, "isAdminUp": true }, "agent-2": { "isAlive": true, "isAdminUp": true } } })).await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "FloatingIp",
+        "fip-1",
+        Some("198.51.100.5"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-p1"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "routerId": "rtr-stranded" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Service",
+        "svc-nc",
+        Some("nova-compute"),
+        Some("RegionOne"),
+        None,
+        Some("compute-01.example.internal"),
+        None,
+        Some("down"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "host": "compute-01" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Service",
+        "svc-l3",
+        Some("neutron-l3-agent"),
+        Some("RegionOne"),
+        None,
+        None,
+        None,
+        Some("down"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "agentId": "agent-1" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "ControlPlane",
+        "cp-rmq",
+        Some("rabbitmq"),
+        Some("RegionOne"),
+        None,
+        None,
+        None,
+        Some("down"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({ "component": "rabbitmq" }),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "Share",
+        "sh-1",
+        Some("sh-1"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-p1"),
+        Some("available"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "DatabaseInstance",
+        "db-1",
+        Some("db-1"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-p1"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "ObjectContainer",
+        "oc-1",
+        Some("oc-1"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-p1"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "DnsZone",
+        "dz-1",
+        Some("dz-1"),
+        Some("RegionOne"),
+        None,
+        None,
+        Some("os-p1"),
+        Some("ACTIVE"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+    insert_os_resource(
+        pool,
+        project_id,
+        cloud_id,
+        "BareMetalNode",
+        "bm-1",
+        Some("bm-1"),
+        Some("RegionOne"),
+        None,
+        None,
+        None,
+        Some("active"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json!({}),
+    )
+    .await?;
+
+    // OpenStackCloudCheck row for check_findings
+    sqlx::query(
+        r#"INSERT INTO "OpenStackCloudCheck" ("_id", "version", "projectId", "openStackCloudId", "apiCheckResult", "lifecycleRecords")
+           VALUES ($1, 1, $2, $3, $4, $5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(cloud_id)
+    .bind(json!({ "checkedAt": Utc::now().to_rfc3339(), "services": [{ "service": "compute", "region": "RegionOne", "ok": false, "error": "503 Service Unavailable" }] }))
+    .bind(json!([{ "step": "boot", "ok": false, "error": "timeout" }]))
+    .execute(pool)
+    .await?;
+
+    // Cross-product Host + KubernetesCluster + Service for get_reach_of_part
+    let hv_host = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier", "openStackCloudId")
+           VALUES ($1, 1, $2, 'compute-01.example.internal', $3, 'compute-01.example.internal', $4)"#,
+    )
+    .bind(hv_host)
+    .bind(project_id)
+    .bind(format!("hv-{}", hv_host.simple()))
+    .bind(cloud_id)
+    .execute(pool)
+    .await?;
+    let guest_host = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier", "hostId")
+           VALUES ($1, 1, $2, 'guest-1', $3, 'guest-1.local', $4)"#,
+    )
+    .bind(guest_host)
+    .bind(project_id)
+    .bind(format!("g-{}", guest_host.simple()))
+    .bind(&inst_uuid)
+    .execute(pool)
+    .await?;
+
+    // 1. blast_radius across EVERY supported kind + unknown
+    let br_hv = blast_radius(
+        pool,
+        project_id,
+        cloud_id,
+        &ReachPart {
+            kind: "Hypervisor".to_string(),
+            name: Some("compute-01.example.internal".to_string()),
+            region_name: Some("RegionOne".to_string()),
+            hypervisor_name: Some("compute-01.example.internal".to_string()),
+            external_id: Some("hv-1".to_string()),
+            facts: None,
+        },
+        true,
+    )
+    .await?;
+    assert!(br_hv.is_known);
+    assert_eq!(br_hv.amphorae.as_ref().map(Vec::len), Some(1));
+    assert_eq!(br_hv.load_balancers.as_ref().map(Vec::len), Some(1));
+
+    let br_inst = blast_radius(
+        pool,
+        project_id,
+        cloud_id,
+        &ReachPart {
+            kind: "Instance".to_string(),
+            name: Some("magnum-stk-node-0".to_string()),
+            region_name: Some("RegionOne".to_string()),
+            external_id: Some(inst_uuid.clone()),
+            ..ReachPart::default()
+        },
+        true,
+    )
+    .await?;
+    assert!(!br_inst.belongs_to.unwrap_or_default().is_empty());
+
+    let br_vol = blast_radius(
+        pool,
+        project_id,
+        cloud_id,
+        &ReachPart {
+            kind: "Volume".to_string(),
+            external_id: Some("vol-1".to_string()),
+            ..ReachPart::default()
+        },
+        true,
+    )
+    .await?;
+    assert_eq!(br_vol.belongs_to.unwrap_or_default().len(), 1);
+
+    let br_nc = blast_radius(
+        pool,
+        project_id,
+        cloud_id,
+        &ReachPart {
+            kind: "Service".to_string(),
+            name: Some("nova-compute".to_string()),
+            region_name: Some("RegionOne".to_string()),
+            facts: Some(json!({ "host": "compute-01" })),
+            ..ReachPart::default()
+        },
+        true,
+    )
+    .await?;
+    assert!(br_nc.is_known);
+
+    let br_l3 = blast_radius(
+        pool,
+        project_id,
+        cloud_id,
+        &ReachPart {
+            kind: "Service".to_string(),
+            name: Some("neutron-l3-agent".to_string()),
+            region_name: Some("RegionOne".to_string()),
+            facts: Some(json!({ "agentId": "agent-1" })),
+            ..ReachPart::default()
+        },
+        true,
+    )
+    .await?;
+    assert!(br_l3.is_known);
+
+    let br_l3_missing = blast_radius(
+        pool,
+        project_id,
+        cloud_id,
+        &ReachPart {
+            kind: "Service".to_string(),
+            name: Some("neutron-l3-agent".to_string()),
+            ..ReachPart::default()
+        },
+        true,
+    )
+    .await?;
+    assert!(!br_l3_missing.is_known);
+
+    for part in [
+        ReachPart {
+            kind: "Router".to_string(),
+            external_id: Some("rtr-stranded".to_string()),
+            ..ReachPart::default()
+        },
+        ReachPart {
+            kind: "BareMetalNode".to_string(),
+            external_id: Some("bm-1".to_string()),
+            ..ReachPart::default()
+        },
+        ReachPart {
+            kind: "StoragePool".to_string(),
+            name: Some("fast-ssd".to_string()),
+            region_name: Some("RegionOne".to_string()),
+            ..ReachPart::default()
+        },
+        ReachPart {
+            kind: "StoragePool".to_string(),
+            name: Some("empty-pool".to_string()),
+            region_name: Some("RegionOne".to_string()),
+            ..ReachPart::default()
+        },
+        ReachPart {
+            kind: "Stack".to_string(),
+            external_id: Some("stk-1".to_string()),
+            ..ReachPart::default()
+        },
+        ReachPart {
+            kind: "ContainerCluster".to_string(),
+            external_id: Some("cc-1".to_string()),
+            facts: Some(json!({ "stackId": "stk-1" })),
+            ..ReachPart::default()
+        },
+        ReachPart {
+            kind: "Unknown".to_string(),
+            ..ReachPart::default()
+        },
+    ] {
+        let _ = blast_radius(pool, project_id, cloud_id, &part, true).await?;
+    }
+
+    for api_svc in [
+        "compute",
+        "identity",
+        "volume",
+        "network",
+        "orchestration",
+        "container-infra",
+        "sharev2",
+        "load-balancer",
+        "database",
+        "object-store",
+        "dns",
+        "unknown-svc",
+    ] {
+        let _ = blast_radius(
+            pool,
+            project_id,
+            cloud_id,
+            &ReachPart {
+                kind: "Api".to_string(),
+                name: Some(api_svc.to_string()),
+                region_name: Some("RegionOne".to_string()),
+                ..ReachPart::default()
+            },
+            true,
+        )
+        .await?;
+    }
+
+    // 2. Insert real ClickHouse MetricItemV3 row for busiest_instances + call alert_context_full!
+    let now = Utc::now();
+    let ch_row = json!({
+        "projectId": project_id.to_string(),
+        "serviceId": "",
+        "name": "openstack.instance.cpu.utilization",
+        "time": now.format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
+        "timeUnixNano": now.timestamp_nanos_opt().unwrap_or(0),
+        "retentionDate": (now + ChronoDuration::days(7)).format("%Y-%m-%d %H:%M:%S").to_string(),
+        "value": 92.5,
+        "attributes": {
+            "resource.openstack.cloud.name": "ReachCloud",
+            "openstack.hypervisor.name": "compute-01.example.internal",
+            "openstack.instance.id": inst_uuid,
+        }
+    });
+    let mut ch_line = serde_json::to_vec(&ch_row)?;
+    ch_line.push(b'\n');
+    let _ = clickhouse
+        .insert_json_each_row_bytes("MetricItemV3", &ch_line)
+        .await;
+
+    let mut hv_labels = Map::new();
+    hv_labels.insert("hypervisor".to_string(), json!("hv-1"));
+    hv_labels.insert(
+        "openstack.hypervisor.name".to_string(),
+        json!("compute-01.example.internal"),
+    );
+    hv_labels.insert("openstack.region.name".to_string(), json!("RegionOne"));
+    let ctx_hv = alert_context_full(
+        pool,
+        Some(&clickhouse),
+        project_id,
+        cloud_id,
+        Some(&hv_labels),
+        &["openstack.hypervisor.cpu.utilization".to_string()],
+        now,
+    )
+    .await?;
+    let _md = ctx_hv.to_markdown();
+    let _reached = ctx_hv.projects_reached();
+
+    // Check-monitor alert_context_full branch
+    let mut chk_labels = Map::new();
+    chk_labels.insert("service".to_string(), json!("compute"));
+    chk_labels.insert("region".to_string(), json!("RegionOne"));
+    let _ctx_chk = alert_context_full(
+        pool,
+        None,
+        project_id,
+        cloud_id,
+        Some(&chk_labels),
+        &["openstack_check_api_up".to_string()],
+        now,
+    )
+    .await?;
+
+    // Service alert_context_full (probable causes + cross-product reach)
+    let mut svc_labels = Map::new();
+    svc_labels.insert("service".to_string(), json!("nova-compute"));
+    svc_labels.insert("hostname".to_string(), json!("compute-01"));
+    svc_labels.insert("region".to_string(), json!("RegionOne"));
+    let _ctx_svc = alert_context_full(
+        pool,
+        None,
+        project_id,
+        cloud_id,
+        Some(&svc_labels),
+        &["openstack.service.up".to_string()],
+        now,
+    )
+    .await?;
+
+    // maintenance_reach across AvailabilityZone + Hypervisor
+    let mr = maintenance_reach(
+        pool,
+        project_id,
+        cloud_id,
+        &[
+            MaintenancePart {
+                open_stack_cloud_id: cloud_id.to_string(),
+                kind: MaintenancePartKind::AvailabilityZone,
+                name: "az-1".to_string(),
+                region_name: Some("RegionOne".to_string()),
+            },
+            MaintenancePart {
+                open_stack_cloud_id: cloud_id.to_string(),
+                kind: MaintenancePartKind::Hypervisor,
+                name: "compute-01.example.internal".to_string(),
+                region_name: Some("RegionOne".to_string()),
+            },
+        ],
+    )
+    .await?;
+    assert!(mr.is_known);
+
+    // 3. openstack_across_products::get_reach_of_part (Hypervisor + nova-compute + non-matching kind)
+    let reach_hv = get_reach_of_part(
+        pool,
+        project_id,
+        cloud_id,
+        &ReachOfPartInput {
+            kind: "Hypervisor",
+            name: Some("compute-01.example.internal"),
+            region_name: Some("RegionOne"),
+            hypervisor_name: Some("compute-01.example.internal"),
+            facts: None,
+        },
+        now,
+    )
+    .await?;
+    assert!(reach_hv.as_ref().is_some_and(|r| r.host_count >= 1));
+
+    let reach_nc = get_reach_of_part(
+        pool,
+        project_id,
+        cloud_id,
+        &ReachOfPartInput {
+            kind: "Service",
+            name: Some("nova-compute"),
+            region_name: Some("RegionOne"),
+            hypervisor_name: None,
+            facts: Some(&json!({ "host": "compute-01" })),
+        },
+        now,
+    )
+    .await?;
+    assert!(reach_nc.is_some());
+
+    let reach_none = get_reach_of_part(
+        pool,
+        project_id,
+        cloud_id,
+        &ReachOfPartInput {
+            kind: "Volume",
+            name: Some("vol-1"),
+            ..ReachOfPartInput::default()
+        },
+        now,
+    )
+    .await?;
+    assert!(reach_none.is_none());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn monitors_templates_and_criteria_replaced_cover_pg_sync_link_unlink_and_changes(
+) -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let pool = &pool;
+
+    let user_id = insert_user(pool, "tpl-owner@acme.test", "Tpl Owner").await?;
+    let project_id = insert_project(pool, "Monitor Templates Proj").await?;
+    let pid_str = project_id.to_string();
+
+    let mon_status = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState")
+           VALUES ($1, 1, $2, 'Operational', 'operational', '#00ff00', 1, true)"#,
+    )
+    .bind(mon_status)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+
+    let inc_open = Uuid::new_v4();
+    let inc_resolved = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ($1, 1, $3, 'Investigating', 'inv', '#ff0000', 1, true, false),
+                  ($2, 1, $3, 'Resolved', 'res', '#00ff00', 2, false, true)"#,
+    )
+    .bind(inc_open)
+    .bind(inc_resolved)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+
+    let al_open = Uuid::new_v4();
+    let al_resolved = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ($1, 1, $3, 'Triggered', '#ff0000', 1, true, false),
+                  ($2, 1, $3, 'Resolved', '#00ff00', 2, false, true)"#,
+    )
+    .bind(al_open)
+    .bind(al_resolved)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+
+    let old_steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "monitorDestination": "https://api.acme.test/health",
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [{
+                                "_type": "MonitorCriteriaInstance",
+                                "value": {
+                                    "id": "crit-old",
+                                    "incidents": [{ "id": "inc-tpl-1", "autoResolveIncident": true }],
+                                    "alerts": [{ "id": "al-tpl-1", "autoResolveAlert": true }]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        }
+    });
+    let new_tpl_steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "monitorDestination": "https://template.acme.test/health",
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [{
+                                "_type": "MonitorCriteriaInstance",
+                                "value": {
+                                    "id": "crit-new",
+                                    "incidents": [],
+                                    "alerts": []
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        }
+    });
+
+    let tpl_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorTemplate" ("_id", "version", "projectId", "templateName", "slug", "monitorType", "monitorSteps", "monitoringInterval")
+           VALUES ($1, 1, $2, 'HTTP Health Tpl', $3, 'API', $4, '* * * * *')"#,
+    )
+    .bind(tpl_id)
+    .bind(project_id)
+    .bind(format!("tpl-{}", tpl_id.simple()))
+    .bind(&new_tpl_steps)
+    .execute(pool)
+    .await?;
+
+    let mon_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorSteps", "monitoringInterval")
+           VALUES ($1, 1, $2, 'API Prod', $3, 'API', $4, $5, '* * * * *')"#,
+    )
+    .bind(mon_id)
+    .bind(project_id)
+    .bind(format!("mon-{}", mon_id.simple()))
+    .bind(mon_status)
+    .bind(&old_steps)
+    .execute(pool)
+    .await?;
+
+    // Open Incident & Open Alert created by crit-old (must be auto-resolved when linked to template replacing crit-old!)
+    let inc_sev = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let inc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "incidentNumberWithPrefix", "createdCriteriaId", "createdIncidentTemplateId")
+           VALUES ($1, 1, $2, 'API Down', 'inc-tpl-test', $3, $4, 1, 'INC-1', 'crit-old', 'inc-tpl-1')"#,
+    )
+    .bind(inc_id)
+    .bind(project_id)
+    .bind(inc_open)
+    .bind(inc_sev)
+    .execute(pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+        .bind(inc_id)
+        .bind(mon_id)
+        .execute(pool)
+        .await?;
+
+    let al_sev = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', 'al-sev1', '#ff0000', 1)"#,
+    )
+    .bind(al_sev)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let al_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "currentAlertStateId", "alertSeverityId", "monitorId", "alertNumber", "alertNumberWithPrefix", "createdCriteriaId")
+           VALUES ($1, 1, $2, 'API Alert', $3, $4, $5, 1, 'ALT-1', 'crit-old')"#,
+    )
+    .bind(al_id)
+    .bind(project_id)
+    .bind(al_open)
+    .bind(al_sev)
+    .bind(mon_id)
+    .execute(pool)
+    .await?;
+
+    let (auth, tok) = setup_auth(user_id, project_id)?;
+    let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENC_SECRET));
+    let state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: ENC_SECRET.to_string(),
+            ..CoreDomainConfig::default()
+        },
+        auth,
+        store,
+    );
+    let app = build_router(Arc::new(state));
+
+    // 1. Link monitor to template with syncNow=true -> auto-resolves open Incident and Alert!
+    let (st, link_res) = req_json(
+        &app,
+        Method::POST,
+        &format!("/monitor-template/{tpl_id}/link-monitor/{mon_id}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "applyTemplateSettings": true })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "link-monitor: {link_res}");
+
+    let inc_state_after: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(inc_id)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(
+        inc_state_after, inc_resolved,
+        "open incident must be auto-resolved"
+    );
+    let al_state_after: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(al_id)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(
+        al_state_after, al_resolved,
+        "open alert must be auto-resolved"
+    );
+
+    // 2. sync-to-monitor + sync-to-linked-monitors
+    let (st, s1) = req_json(
+        &app,
+        Method::POST,
+        &format!("/monitor-template/{tpl_id}/sync-to-monitor/{mon_id}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "sync-to-monitor: {s1}");
+
+    let (st, sall) = req_json(
+        &app,
+        Method::POST,
+        &format!("/monitor-template/{tpl_id}/sync-to-linked-monitors"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "sync-to-linked: {sall}");
+
+    // 3. MonitorTemplateChange start -> get -> active-for-template -> active-for-project -> stop -> retry
+    let (st, start_res) = req_json(
+        &app,
+        Method::POST,
+        "/monitor-template-change/start",
+        &tok,
+        Some(&pid_str),
+        Some(json!({
+            "kind": "link",
+            "monitorTemplateId": tpl_id.to_string(),
+            "monitorIds": [mon_id.to_string()],
+            "settings": { "applyTemplateSettings": true }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "change start: {start_res}");
+    let change_id = start_res["change"]["id"]
+        .as_str()
+        .or_else(|| start_res["change"]["_id"].as_str())
+        .or_else(|| start_res["_id"].as_str())
+        .ok_or("changeId")?
+        .to_string();
+
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        &format!("/monitor-template-change/change/{change_id}"),
+        &tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        &format!("/monitor-template-change/template/{tpl_id}/active"),
+        &tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        "/monitor-template-change/project/active",
+        &tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/monitor-template-change/change/{change_id}/stop"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/monitor-template-change/change/{change_id}/retry"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert!(st == StatusCode::OK || st == StatusCode::BAD_REQUEST);
+
+    // 4. Unlink monitor with clearTemplateSettings=true
+    let (st, unlink_res) = req_json(
+        &app,
+        Method::POST,
+        &format!("/monitor-template/{tpl_id}/unlink-monitor/{mon_id}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "clearTemplateSettings": true })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "unlink-monitor: {unlink_res}");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn network_inventory_devices_sites_alert_policies_auto_import_and_vmware_overrides_pg(
+) -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let pool = &pool;
+
+    let user_id = insert_user(pool, "net-owner@acme.test", "Net Owner").await?;
+    let project_id = insert_project(pool, "Network Audit Proj").await?;
+    let pid_str = project_id.to_string();
+
+    let op_status = Uuid::new_v4();
+    let down_status = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState")
+           VALUES ($1, 1, $3, 'Operational', 'net-op', '#00ff00', 1, true),
+                  ($2, 1, $3, 'Offline', 'net-off', '#ff0000', 2, false)"#,
+    )
+    .bind(op_status)
+    .bind(down_status)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+
+    // Hierarchy of NetworkSites (placed + unplaced + child + empty) + link
+    let root_site = Uuid::new_v4();
+    let child_site = Uuid::new_v4();
+    let sibling_site = Uuid::new_v4();
+    let empty_site = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug", "siteType", "depth", "latitude", "longitude", "currentMonitorStatusId")
+           VALUES ($1, 1, $5, 'HQ Campus', 'hq-campus', 'Campus', 0, 37.7749, -122.4194, $6),
+                  ($2, 1, $5, 'Building A', 'bldg-a', 'Building', 1, 37.7751, -122.4190, $6),
+                  ($3, 1, $5, 'Building B', 'bldg-b', 'Building', 1, 37.7760, -122.4180, $7),
+                  ($4, 1, $5, 'Empty Closet', 'empty-closet', 'Room', 1, NULL, NULL, NULL)"#,
+    )
+    .bind(root_site)
+    .bind(child_site)
+    .bind(sibling_site)
+    .bind(empty_site)
+    .bind(project_id)
+    .bind(op_status)
+    .bind(down_status)
+    .execute(pool)
+    .await?;
+    sqlx::query(r#"UPDATE "NetworkSite" SET "parentSiteId" = $1 WHERE "_id" IN ($2, $3, $4)"#)
+        .bind(root_site)
+        .bind(child_site)
+        .bind(sibling_site)
+        .bind(empty_site)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkSiteLink" ("_id", "version", "projectId", "name", "fromSiteId", "toSiteId")
+           VALUES ($1, 1, $2, 'Fiber Ring', $3, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(child_site)
+    .bind(sibling_site)
+    .execute(pool)
+    .await?;
+
+    // Probe + NetworkDevices
+    let probe_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "shouldAutoEnableProbeOnNewMonitors")
+           VALUES ($1, 1, $2, 'Edge Probe', 'edge-probe', 'probe-key-1', '18.8.0', false, true)"#,
+    )
+    .bind(probe_id)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let dev_up = Uuid::new_v4();
+    let dev_down = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname", "siteId", "probeId", "deviceRole", "isReachable", "currentMonitorStatusId")
+           VALUES ($1, 1, $3, 'core-sw-01', 'core-sw-01', '10.10.0.1', $4, $6, 'Switch', true, $7),
+                  ($2, 1, $3, 'edge-fw-01', 'edge-fw-01', '10.10.0.2', $5, $6, 'Firewall', false, $8)"#,
+    )
+    .bind(dev_up)
+    .bind(dev_down)
+    .bind(project_id)
+    .bind(child_site)
+    .bind(sibling_site)
+    .bind(probe_id)
+    .bind(op_status)
+    .bind(down_status)
+    .execute(pool)
+    .await?;
+
+    let (auth, tok) = setup_auth(user_id, project_id)?;
+    let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENC_SECRET));
+    let state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: ENC_SECRET.to_string(),
+            ..CoreDomainConfig::default()
+        },
+        auth.clone(),
+        store,
+    );
+    let app = build_router(Arc::new(state));
+
+    // 1. All NetworkDevice & NetworkSite PG routes
+    for (path, payload) in [
+        (format!("/network-device/{dev_up}/refresh"), json!({})),
+        (
+            format!("/network-device/{dev_up}/untied-monitors"),
+            json!({}),
+        ),
+        (
+            format!("/network-device/{dev_up}/watching-monitors"),
+            json!({}),
+        ),
+        ("/network-device/topology".to_string(), json!({})),
+        ("/network-device/latency-matrix".to_string(), json!({})),
+        ("/network-device/summary".to_string(), json!({})),
+        ("/network-device/overview".to_string(), json!({})),
+        ("/network-site/children".to_string(), json!({})),
+        (
+            "/network-site/children".to_string(),
+            json!({ "siteId": root_site.to_string() }),
+        ),
+        (
+            "/network-site/children".to_string(),
+            json!({ "siteId": child_site.to_string() }),
+        ),
+        ("/network-site/map".to_string(), json!({ "mode": "sites" })),
+        (
+            "/network-site/search".to_string(),
+            json!({ "query": "Building" }),
+        ),
+        (
+            "/network-site/maintenance-windows".to_string(),
+            json!({ "siteIds": [child_site.to_string()] }),
+        ),
+        ("/network-site/summary".to_string(), json!({})),
+        (
+            "/network-site/device-counts".to_string(),
+            json!({ "siteIds": [root_site.to_string(), child_site.to_string()] }),
+        ),
+        ("/network-site/empty-sites".to_string(), json!({})),
+        (
+            "/network-site/delete-empty-sites".to_string(),
+            json!({ "siteIds": [empty_site.to_string()] }),
+        ),
+    ] {
+        let (st, body) = req_json(
+            &app,
+            Method::POST,
+            &path,
+            &tok,
+            Some(&pid_str),
+            Some(payload),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "route {path}: {body}");
+    }
+
+    // In-memory store fallbacks for devices_and_sites
+    let mem_store = Arc::new(InMemoryCoreStore::new());
+    mem_store.insert_project(ProjectRecord::new(pid_str.clone(), "MemNet"));
+    mem_store.insert_network_site(NetworkSiteRecord {
+        id: root_site.to_string(),
+        project_id: pid_str.clone(),
+        name: "MemSite".to_string(),
+        parent_site_id: None,
+        latitude: Some(37.77),
+        longitude: Some(-122.41),
+        active_maintenance_windows: 0,
+    });
+    mem_store.insert_network_device(NetworkDeviceRecord {
+        id: dev_up.to_string(),
+        project_id: pid_str.clone(),
+        name: "MemDev".to_string(),
+        ip_address: "10.0.0.1".to_string(),
+        serial_number: None,
+        site_id: Some(root_site.to_string()),
+        status: "Up".to_string(),
+        latency_ms: 2.5,
+        neighbor_device_ids: Vec::new(),
+    });
+    let mem_app = build_router(Arc::new(CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig::default(),
+        auth,
+        mem_store,
+    )));
+    for path in [
+        "/network-device/summary",
+        "/network-device/overview",
+        "/network-site/children",
+        "/network-site/map",
+        "/network-site/summary",
+    ] {
+        let (st, _) = req_json(
+            &mem_app,
+            Method::POST,
+            path,
+            &tok,
+            Some(&pid_str),
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "mem {path}");
+    }
+
+    // 2. MonitorPlanCheck & NetworkAlertPolicyEngine full lifecycle
+    let plans = SubscriptionPlans::from_env(vec![
+        (
+            "SUBSCRIPTION_PLAN_FREE".to_string(),
+            "Free,plan_free_m,plan_free_y,0,0,1".to_string(),
+        ),
+        (
+            "SUBSCRIPTION_PLAN_GROWTH".to_string(),
+            "Growth,plan_growth_m,plan_growth_y,99,990,2".to_string(),
+        ),
+    ]);
+    let check_off = MonitorPlanCheck::off();
+    assert!(!check_off.is_billing_enabled());
+    assert!(check_off.refusal(pool, project_id).await?.is_none());
+    let _check_env = MonitorPlanCheck::from_env(&EnvSource::default(), false);
+
+    let check_on = MonitorPlanCheck::new(true, plans, 1);
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderPlanId" = 'plan_free_m', "paymentProviderSubscriptionStatus" = 'unpaid' WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    assert!(check_on.refusal(pool, project_id).await?.is_some());
+    assert!(check_on.limit_refusal(pool, project_id).await?.is_none());
+    assert!(check_on
+        .assert_create_allowed(pool, project_id)
+        .await
+        .is_err());
+
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderSubscriptionStatus" = 'active', "activeMonitorsLimit" = 1 WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    assert!(check_on
+        .assert_create_allowed(pool, project_id)
+        .await
+        .is_ok());
+    let guard = check_on.lock_and_assert_room(pool, project_id, 1).await?;
+    assert!(guard.is_some());
+    if let Some(g) = guard {
+        g.release().await;
+    }
+
+    // PolicyEngine sync_policy: create monitors -> disable -> pause -> delete_monitors_of_policy
+    let nd_tpl_id = Uuid::new_v4();
+    let nd_tpl_steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "nd-step-1",
+                    "networkDeviceMonitor": { "networkDeviceId": "" }
+                }
+            }]
+        }
+    });
+    sqlx::query(
+        r#"INSERT INTO "MonitorTemplate" ("_id", "version", "projectId", "templateName", "slug", "monitorType", "monitorSteps", "monitoringInterval")
+           VALUES ($1, 1, $2, 'Switch Health', 'switch-health', 'Network Device', $3, '* * * * *')"#,
+    )
+    .bind(nd_tpl_id)
+    .bind(project_id)
+    .bind(&nd_tpl_steps)
+    .execute(pool)
+    .await?;
+
+    let policy_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkAlertPolicy" ("_id", "version", "projectId", "name", "isEnabled", "monitorTemplateId", "scope")
+           VALUES ($1, 1, $2, 'Switch Policy', true, $3, $4)"#,
+    )
+    .bind(policy_id)
+    .bind(project_id)
+    .bind(nd_tpl_id)
+    .bind(json!({ "siteIds": [child_site.to_string()] }))
+    .execute(pool)
+    .await?;
+
+    let mut registry = PgHookRegistry::new();
+    register_model_hooks(
+        &mut registry,
+        &ModelHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    register_model_hooks_with_billing(
+        &mut registry,
+        PermissionRefreshRelay::new(),
+        AccessChangeRelay::new(),
+        ProjectBillingConfig::default(),
+    )?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: registry,
+            ..PgServiceConfig::default()
+        },
+    );
+    let engine = PolicyEngine::new(&service, pool, &check_off);
+    let pending_policies = policies_to_sync(pool).await?;
+    assert!(pending_policies.iter().any(|(pid, _)| *pid == policy_id));
+
+    let mut run_ctx = PolicyRunContext::new(project_id);
+    let res1 = engine
+        .sync_policy(policy_id, &mut run_ctx)
+        .await?
+        .ok_or("policy sync 1")?;
+    assert_eq!(res1.covered_devices, 1);
+    assert_eq!(res1.monitors_created, 1, "policy error: {:?}", res1.error);
+
+    let _dev_ctx = engine.sync_devices(project_id, &[dev_up]).await;
+
+    // Disable policy -> pauses owned monitor
+    sqlx::query(r#"UPDATE "NetworkAlertPolicy" SET "isEnabled" = false WHERE "_id" = $1"#)
+        .bind(policy_id)
+        .execute(pool)
+        .await?;
+    let mut run_ctx2 = PolicyRunContext::with_budget(project_id, 50);
+    let res2 = engine
+        .sync_policy(policy_id, &mut run_ctx2)
+        .await?
+        .ok_or("policy sync 2")?;
+    assert_eq!(res2.monitors_updated, 1);
+
+    let deleted_cnt = engine.delete_monitors_of_policy(policy_id).await;
+    assert_eq!(deleted_cnt, 1);
+
+    // 3. AutoImporter::process_scan + run_rule (dry run + live + exclusion + disabled refusal)
+    let import_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceAutoImportRule" ("_id", "version", "projectId", "name", "isEnabled", "isExclusion", "includePingOnlyHosts", "ipMatchTarget", "monitorTemplateId")
+           VALUES ($1, 1, $2, 'Import 10.20', true, false, true, '10.20.0.0/24', $3)"#,
+    )
+    .bind(import_rule_id)
+    .bind(project_id)
+    .bind(nd_tpl_id)
+    .execute(pool)
+    .await?;
+    let excl_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceAutoImportRule" ("_id", "version", "projectId", "name", "isEnabled", "isExclusion", "includePingOnlyHosts", "ipMatchTarget")
+           VALUES ($1, 1, $2, 'Exclude .99', true, true, true, '10.20.0.99')"#,
+    )
+    .bind(excl_rule_id)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+
+    let scan_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceDiscoveryScan" ("_id", "version", "projectId", "probeId", "cidr", "status", "completedAt", "discoveredDevices", "autoImportProcessedAt")
+           VALUES ($1, 1, $2, $3, '10.20.0.0/24', 'Completed', NOW(), $4, NULL)"#,
+    )
+    .bind(scan_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(json!([
+        { "ipAddress": "10.20.0.10", "sysName": "leaf-sw-10", "snmpReachable": true, "pingReachable": true },
+        { "ipAddress": "10.20.0.99", "sysName": "printer-99", "snmpReachable": false, "pingReachable": true }
+    ]))
+    .execute(pool)
+    .await?;
+
+    let importer = AutoImporter {
+        service: &service,
+        pool,
+        plans: &check_off,
+    };
+    // Exclusion rule refused when run directly
+    assert!(matches!(
+        importer
+            .run_rule(
+                project_id,
+                excl_rule_id,
+                None,
+                false,
+                &InteractionProps::root()
+            )
+            .await,
+        Err(RunRefusal::Refused(_))
+    ));
+    // Mismatched expected template refused
+    assert!(matches!(
+        importer
+            .run_rule(
+                project_id,
+                import_rule_id,
+                None,
+                true,
+                &InteractionProps::root()
+            )
+            .await,
+        Err(RunRefusal::Refused(_))
+    ));
+    // Dry run reports what would be made without creating devices
+    let dry = importer
+        .run_rule(
+            project_id,
+            import_rule_id,
+            Some(nd_tpl_id),
+            true,
+            &InteractionProps::root(),
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(dry.is_dry_run);
+    assert_eq!(dry.hosts_matched, 1);
+    assert_eq!(dry.hosts_excluded, 1);
+    assert_eq!(dry.devices_created, 0);
+    let _ = dry.to_json();
+
+    // Live process_scan imports 10.20.0.10 and creates its monitor
+    let mut tried = HashMap::new();
+    let live = importer
+        .process_scan(scan_id, &mut tried, Utc::now())
+        .await?;
+    let live_res = live.ok_or("expected AutoImportResult")?;
+    assert_eq!(live_res.devices_created, 1);
+    assert_eq!(live_res.hosts_excluded, 1);
+
+    // 4. VMwareHealthRuleOverrideHooks (create VCenter + Cluster + duplicate refusal + update)
+    let vc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "VMwareVCenter" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'vCenter Prod', $3)"#,
+    )
+    .bind(vc_id)
+    .bind(project_id)
+    .bind(format!("vc-{}", vc_id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "VMwareResource" ("_id", "version", "projectId", "vmwareVCenterId", "kind", "externalId", "name", "datacenterName", "lastSeenAt")
+           VALUES ($1, 1, $2, $3, 'Cluster', 'domain-c1', 'ComputeClusterA', 'DC1', NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(vc_id)
+    .execute(pool)
+    .await?;
+
+    let hooks = VMwareHealthRuleOverrideHooks;
+    let ov_table =
+        find_table("VMwareHealthRuleOverride").ok_or("VMwareHealthRuleOverride table")?;
+    let hctx = HookContext {
+        service: &service,
+        table: ov_table,
+    };
+    // Invalid scope refused
+    assert!(hooks
+        .on_before_create(
+            hctx,
+            CreateBy::new(
+                json!({ "projectId": pid_str, "vmwareVCenterId": vc_id.to_string(), "scope": "Bogus" })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                InteractionProps::root(),
+            ),
+        )
+        .await
+        .is_err());
+
+    // Valid VCenter override
+    let vc_create = hooks
+        .on_before_create(
+            hctx,
+            CreateBy::new(
+                json!({
+                    "projectId": pid_str,
+                    "vmwareVCenterId": vc_id.to_string(),
+                    "scope": "VCenter",
+                    "rules": { "hostCpuWarningPercent": 88, "datastoreWarningPercent": null }
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    assert_eq!(vc_create.create_by.data["resourceExternalId"], Value::Null);
+    let ov_vc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "VMwareHealthRuleOverride" ("_id", "version", "projectId", "vmwareVCenterId", "scope", "rules")
+           VALUES ($1, 1, $2, $3, 'VCenter', $4)"#,
+    )
+    .bind(ov_vc_id)
+    .bind(project_id)
+    .bind(vc_id)
+    .bind(&vc_create.create_by.data["rules"])
+    .execute(pool)
+    .await?;
+
+    // Duplicate VCenter override refused
+    assert!(hooks
+        .on_before_create(
+            hctx,
+            CreateBy::new(
+                json!({
+                    "projectId": pid_str,
+                    "vmwareVCenterId": vc_id.to_string(),
+                    "scope": "VCenter",
+                    "rules": { "hostCpuWarningPercent": 80 }
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+                InteractionProps::root(),
+            ),
+        )
+        .await
+        .is_err());
+
+    // Valid Cluster override populates clusterName/datacenterName from VMwareResource
+    let cl_create = hooks
+        .on_before_create(
+            hctx,
+            CreateBy::new(
+                json!({
+                    "projectId": pid_str,
+                    "vmwareVCenterId": vc_id.to_string(),
+                    "scope": "Cluster",
+                    "resourceExternalId": "domain-c1",
+                    "rules": { "hostMemoryWarningPercent": 90 }
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    assert_eq!(
+        cl_create.create_by.data["clusterName"],
+        json!("ComputeClusterA")
+    );
+    assert_eq!(cl_create.create_by.data["datacenterName"], json!("DC1"));
+
+    // on_before_update validates rules against existing scope
+    let upd_ok = hooks
+        .on_before_update(
+            hctx,
+            UpdateBy::new(
+                json!({ "_id": ov_vc_id.to_string() })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                json!({ "rules": { "hostCpuWarningPercent": 92 } })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    assert_eq!(
+        upd_ok.update_by.data["rules"]["hostCpuWarningPercent"],
+        json!(92)
+    );
+    assert!(hooks
+        .on_before_update(
+            hctx,
+            UpdateBy::new(
+                json!({ "_id": ov_vc_id.to_string() })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                json!({ "rules": { "hostEvaluationMinutes": 999 } })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                InteractionProps::root(),
+            ),
+        )
+        .await
+        .is_err());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn network_endpoints_walk_and_controller_device_add_cover_pg_and_planning() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let pool = &pool;
+
+    let user_id = insert_user(pool, "ep-owner@acme.test", "EP Owner").await?;
+    let project_id = insert_project(pool, "Endpoints & DeviceAdd Proj").await?;
+    let probe_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "shouldAutoEnableProbeOnNewMonitors")
+           VALUES ($1, 1, $2, 'EP Probe', 'ep-probe', 'ep-key', '18.8.0', false, true)"#,
+    )
+    .bind(probe_id)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let site_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Branch 1', 'branch-1')"#,
+    )
+    .bind(site_id)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    let dev_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname", "siteId", "probeId")
+           VALUES ($1, 1, $2, 'sw-branch-1', 'sw-branch-1', '10.30.0.1', $3, $4)"#,
+    )
+    .bind(dev_id)
+    .bind(project_id)
+    .bind(site_id)
+    .bind(probe_id)
+    .execute(pool)
+    .await?;
+
+    // 1. network_endpoints: vendor_of_mac + read_walk + write_walk (insert + update on PG!)
+    let _ = vendor_of_mac("00:50:56:aa:bb:cc");
+    assert_eq!(vendor_of_mac("not-a-mac"), None);
+    let snmp = json!({
+        "interfaces": [
+            { "index": 1, "name": "Gi0/1", "macAddress": "aa:bb:cc:00:00:01" },
+            { "index": 2, "name": "Gi0/2", "macAddress": "aa:bb:cc:00:00:02" },
+            { "index": 24, "name": "Uplink", "macAddress": "aa:bb:cc:00:00:24" }
+        ],
+        "fdbEntries": [
+            { "macAddress": "00:50:56:11:22:33", "interfaceIndex": 1, "vlanId": 10, "bridgePort": 1, "status": "learned" },
+            { "macAddress": "00:50:56:11:22:33", "interfaceIndex": 2, "vlanId": 20, "bridgePort": 2, "status": "learned" },
+            { "macAddress": "ff:ff:ff:ff:ff:ff", "interfaceIndex": 1, "status": "learned" },
+            { "macAddress": "00:50:56:99:99:99", "interfaceIndex": 24, "status": "learned" }
+        ],
+        "arpEntries": [
+            { "macAddress": "00:50:56:11:22:33", "ipAddress": "10.30.0.50", "interfaceIndex": 1, "entryType": "dynamic" },
+            { "macAddress": "00:50:56:11:22:44", "ipAddress": "10.30.0.51", "interfaceIndex": 2, "entryType": "invalid" }
+        ]
+    });
+    let lldp = json!([{ "localInterfaceIndex": 24 }]);
+    let seen = read_walk(Walk {
+        snmp: &snmp,
+        lldp: Some(&lldp),
+        cdp: None,
+    });
+    assert_eq!(seen.attachments.len(), 1);
+    assert_eq!(seen.addresses.len(), 1);
+
+    let now = Utc::now();
+    let c1 = write_walk(pool, project_id, dev_id, Some(site_id), &seen, now).await?;
+    assert_eq!(c1.written, 1);
+    // Second walk 25h later updates existing endpoint row!
+    let c2 = write_walk(
+        pool,
+        project_id,
+        dev_id,
+        Some(site_id),
+        &seen,
+        now + ChronoDuration::hours(25),
+    )
+    .await?;
+    assert_eq!(c2.written, 1);
+
+    // 2. network_controller_device_add: planning + permissions + PG ask & is_probe_attachable
+    assert!(!device_add_columns_left_out_reason(&["name".to_string()]).is_empty());
+    assert!(DeviceAddRequest::read(&json!({})).is_err());
+    let req = DeviceAddRequest::read(&json!({
+        "productTypes": ["switch", "appliance"],
+        "probeId": probe_id.to_string(),
+        "groupBySite": true
+    }))
+    .map_err(|e| e.to_string())?;
+    let st_queued = DeviceAddState::queued(req.clone(), &user_id.to_string(), now);
+    let st_json = st_queued.to_json();
+    let st_back = DeviceAddState::read(Some(&st_json)).ok_or("read DeviceAddState")?;
+    assert!(st_back.is_under_way(now));
+
+    for (pt, expected) in [
+        ("appliance", Some("firewall")),
+        ("switch", Some("switch")),
+        ("wireless", Some("wirelessAccessPoint")),
+        ("camera", Some("camera")),
+        ("cellularGateway", Some("router")),
+        ("other", None),
+    ] {
+        assert_eq!(role_key_of(pt), expected);
+    }
+
+    let d1 = ControllerDevice {
+        serial: "Q2HP-0001".to_string(),
+        name: "HQ Core".to_string(),
+        model: "MS225".to_string(),
+        product_type: "switch".to_string(),
+        controller_network_id: "N_1".to_string(),
+        network_name: "HQ".to_string(),
+        lan_ip: "10.30.0.10".to_string(),
+        address: "100 Main St".to_string(),
+        ..ControllerDevice::default()
+    };
+    let d2 = ControllerDevice {
+        serial: "Q2HP-0002".to_string(),
+        name: String::new(),
+        model: "MX68".to_string(),
+        product_type: "appliance".to_string(),
+        controller_network_id: "N_1".to_string(),
+        network_name: "HQ".to_string(),
+        lan_ip: String::new(),
+        address: String::new(),
+        ..ControllerDevice::default()
+    };
+    let d3 = ControllerDevice {
+        serial: "Q2HP-0003".to_string(),
+        name: "HQ Core".to_string(),
+        model: "MS225".to_string(),
+        product_type: "switch".to_string(),
+        controller_network_id: "N_2".to_string(),
+        network_name: "Branch".to_string(),
+        lan_ip: "10.30.0.11".to_string(),
+        address: "200 Oak Ave".to_string(),
+        ..ControllerDevice::default()
+    };
+    assert_eq!(device_base_name(&d2), "MX68 Q2HP-0002");
+    assert!(device_name_choices(&d1).len() >= 2);
+    let mut verdicts = HashMap::new();
+    verdicts.insert("Q2HP-0001".to_string(), DeviceAddVerdict::Addable);
+    verdicts.insert("Q2HP-0002".to_string(), DeviceAddVerdict::WithoutAddress);
+    verdicts.insert("Q2HP-0003".to_string(), DeviceAddVerdict::Addable);
+    let plan = plan_device_add(
+        &[d1.clone(), d2.clone(), d3.clone()],
+        &verdicts,
+        &["switch".to_string(), "appliance".to_string()],
+        1,
+    );
+    assert_eq!(plan.to_add.len(), 1);
+    assert_eq!(plan.without_address, 1);
+    assert_eq!(plan.remaining, 1);
+
+    let names = plan_device_names(
+        &[d1.clone(), d3.clone()],
+        &std::collections::HashSet::from(["HQ Core".to_string()]),
+    );
+    assert!(names.get("Q2HP-0001").is_some_and(|n| n.contains("HQ")));
+    let (site_by_serial, to_create) = plan_sites(
+        &[d1, d2, d3],
+        &std::collections::HashSet::from(["HQ".to_string()]),
+    );
+    assert_eq!(
+        site_by_serial.get("Q2HP-0001").map(String::as_str),
+        Some("HQ")
+    );
+    assert_eq!(to_create.len(), 1);
+
+    assert!(assert_may_add(&InteractionProps::root(), &req).is_ok());
+    assert!(assert_may_add(&InteractionProps::default(), &req).is_err());
+
+    assert!(is_probe_attachable(pool, &probe_id.to_string(), project_id).await?);
+    assert!(!is_probe_attachable(pool, "not-a-uuid", project_id).await?);
+
+    // ask on missing connection returns BadData refusal
+    let missing_conn = Uuid::new_v4();
+    let ask_res = ask_controller_device_add(
+        pool,
+        project_id,
+        missing_conn,
+        &user_id.to_string(),
+        req,
+        now,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    assert!(ask_res.is_err());
+
+    Ok(())
+}
