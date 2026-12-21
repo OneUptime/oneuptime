@@ -114,7 +114,8 @@ impl PingProgram {
         };
         let reply_wait = reply_wait_secs.to_string();
         let count = PING_PACKET_COUNT.to_string();
-        let run = tokio::process::Command::new(program)
+        let mut command = tokio::process::Command::new(program);
+        command
             .args([
                 "-n",
                 "-W",
@@ -124,7 +125,11 @@ impl PingProgram {
                 "-s",
                 PING_PACKET_SIZE,
             ])
-            .args(["-i", PING_PACKET_SPACING, &target.address])
+            .args(["-i", PING_PACKET_SPACING]);
+        #[cfg(target_os = "linux")]
+        command.arg("--");
+        let run = command
+            .arg(&target.address)
             .env("LANG", "C")
             .kill_on_drop(true)
             .output();
@@ -153,7 +158,8 @@ pub(crate) struct PingTarget {
 impl PingTarget {
     /// `host` trimmed, without URL brackets round an IPv6 address, and without a trailing
     /// `:port` (`HostAddressUtil.stripBrackets`, `PingMonitor.getPingTarget`); `None` when
-    /// nothing is left.
+    /// nothing is left or when the target starts with `-` or contains whitespace/control
+    /// characters (blocking CLI option injection into `ping`).
     pub(crate) fn new(host: &str) -> Option<Self> {
         let trimmed = host.trim_matches(is_js_space);
         let stripped = if let Some((bracketed, rest)) =
@@ -181,7 +187,15 @@ impl PingTarget {
         } else {
             trimmed
         };
-        (!stripped.is_empty()).then(|| Self {
+        if stripped.is_empty()
+            || stripped.starts_with('-')
+            || stripped
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || is_js_space(c))
+        {
+            return None;
+        }
+        Some(Self {
             is_ipv6: stripped.parse::<Ipv6Addr>().is_ok(),
             address: stripped.to_string(),
         })
@@ -873,9 +887,13 @@ mod tests {
         fake_ping(dir.path(), "ping", ANSWERED, 0)?;
         let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
         let res = bounded(ping(&target(" 127.0.0.1 ")?, check(&program, 3))).await?;
+        #[cfg(target_os = "linux")]
+        let expected_args = "-n -W 2 -c 5 -s 56 -i 0.2 -- 127.0.0.1 LANG=C\n";
+        #[cfg(not(target_os = "linux"))]
+        let expected_args = "-n -W 2 -c 5 -s 56 -i 0.2 127.0.0.1 LANG=C\n";
         assert_eq!(
             std::fs::read_to_string(dir.path().join("ping.args"))?,
-            "-n -W 2 -c 5 -s 56 -i 0.2 127.0.0.1 LANG=C\n"
+            expected_args
         );
         assert!(res.is_online);
         assert_eq!(res.is_timeout, None);
@@ -920,9 +938,13 @@ mod tests {
         };
         let res = bounded(ping(&target("[::1]")?, check)).await?;
         assert!(res.is_online);
+        #[cfg(target_os = "linux")]
+        let expected_args = "-n -W 1 -c 5 -s 56 -i 0.2 -- ::1 LANG=C\n";
+        #[cfg(not(target_os = "linux"))]
+        let expected_args = "-n -W 1 -c 5 -s 56 -i 0.2 ::1 LANG=C\n";
         assert_eq!(
             std::fs::read_to_string(dir.path().join("ping6.args"))?,
-            "-n -W 1 -c 5 -s 56 -i 0.2 ::1 LANG=C\n"
+            expected_args
         );
         Ok(())
     }
@@ -946,6 +968,45 @@ mod tests {
         );
         assert_eq!(address(" \t"), None);
         assert_eq!(address("[]"), Some(("[]".into(), false)));
+    }
+
+    #[tokio::test]
+    async fn option_like_and_whitespace_ping_targets_are_rejected_without_spawning_ping(
+    ) -> TestResult {
+        let dir = tempfile::tempdir()?;
+        fake_ping(dir.path(), "ping", ANSWERED, 0)?;
+        let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
+
+        for bad in [
+            "-f",
+            "-c999999",
+            "--version",
+            " -Ieth0",
+            "-Ieth0:80",
+            "1.1.1.1 -f",
+            "example.com\t-f",
+            "example.com\n-f",
+            "example.com\x00evil",
+            "127.0.0.1\u{00a0}-f",
+        ] {
+            assert_eq!(
+                PingTarget::new(bad),
+                None,
+                "expected PingTarget::new({bad:?}) to reject option/whitespace/control input"
+            );
+            assert!(
+                !ping_reference_site(program.clone(), bad.to_string(), DEFAULT_PING_TIMEOUT, 0)
+                    .await,
+                "expected ping_reference_site({bad:?}) to fail without spawning ping"
+            );
+        }
+
+        // Proof that `ping` was never executed for any rejected target.
+        assert!(
+            !dir.path().join("ping.args").exists(),
+            "ping executable must not be spawned for rejected targets"
+        );
+        Ok(())
     }
 
     #[tokio::test]
