@@ -1288,3 +1288,132 @@ pub async fn write_rows_http(
         .await
         .map_err(|err| map_wire_codec_error(WireCodecError::Buffer(err)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::HeaderValue;
+
+    #[tokio::test]
+    async fn wire_compression_body_limits_protobuf_reader_and_error_responses_cover_edges() {
+        // zstd_bounded invalid payload & decode_http_body encoding dispatch
+        assert!(matches!(
+            zstd_bounded(b"not-zstd", 64),
+            Err(WireCodecError::Decompression(_))
+        ));
+        let mut h = HeaderMap::new();
+        h.insert("content-encoding", HeaderValue::from_static("zstd"));
+        assert!(decode_http_body(&h, b"bad", 64, 64, false).is_err());
+        h.insert("content-encoding", HeaderValue::from_static("br"));
+        assert!(decode_http_body(&h, b"bad", 64, 64, false).is_err());
+        h.insert("content-encoding", HeaderValue::from_static("deflate"));
+        assert!(decode_http_body(&h, b"bad", 64, 64, false).is_err());
+        h.insert("content-encoding", HeaderValue::from_static("snappy"));
+        assert!(matches!(
+            decode_http_body(&h, b"bad", 64, 64, false),
+            Err(WireCodecError::UnsupportedEncoding(_))
+        ));
+        assert!(matches!(
+            decode_http_body(&HeaderMap::new(), &[0u8; 10], 5, 10, false),
+            Err(WireCodecError::TooLarge { max_bytes: 5 })
+        ));
+        assert!(matches!(
+            decode_http_body(&HeaderMap::new(), &[0u8; 10], 20, 5, false),
+            Err(WireCodecError::TooLarge { max_bytes: 5 })
+        ));
+
+        // read_body_within declared content-length refusal and streaming overflow
+        let mut big_h = HeaderMap::new();
+        big_h.insert("content-length", HeaderValue::from_static("100"));
+        assert_eq!(
+            read_body_within(&big_h, Body::from("hi"), 10).await,
+            Err(BodyReadRefusal::TooLarge)
+        );
+        assert_eq!(
+            read_body_within(&HeaderMap::new(), Body::from("0123456789abcdef"), 8).await,
+            Err(BodyReadRefusal::TooLarge)
+        );
+        assert_eq!(
+            read_body_within(&HeaderMap::new(), Body::from("ok"), 8).await,
+            Ok(axum::body::Bytes::from_static(b"ok"))
+        );
+
+        // ProtoReader packed sint64, sint32, f64, f32, fixed64, fixed32, skip_field, errors
+        let mut w = ProtoWriter::new();
+        // field 1: packed sint64 [-1, 2] -> zigzag [1, 4]
+        let mut p_s64 = ProtoWriter::new();
+        p_s64.write_raw_varint(1);
+        p_s64.write_raw_varint(4);
+        w.write_bytes_field(1, &p_s64.into_bytes());
+        // field 2: packed sint32 [-2, 3] -> zigzag [3, 6]
+        let mut p_s32 = ProtoWriter::new();
+        p_s32.write_raw_varint(3);
+        p_s32.write_raw_varint(6);
+        w.write_bytes_field(2, &p_s32.into_bytes());
+        // field 3: packed f64 [1.25, -2.5]
+        let mut p_f64 = Vec::new();
+        p_f64.extend_from_slice(&1.25f64.to_le_bytes());
+        p_f64.extend_from_slice(&(-2.5f64).to_le_bytes());
+        w.write_bytes_field(3, &p_f64);
+        // field 4: f32 (wire type 5)
+        w.write_tag(4, 5);
+        w.buf.extend_from_slice(&3.5f32.to_le_bytes());
+        // field 5: fixed64 (wire type 1)
+        w.write_tag(5, 1);
+        w.buf
+            .extend_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+        // field 6: fixed32 (wire type 5)
+        w.write_tag(6, 5);
+        w.buf.extend_from_slice(&0xdead_beefu32.to_le_bytes());
+        // unknown fields to skip (wire types 0, 1, 2, 5)
+        w.write_varint_field(7, 99);
+        w.write_f64_field(8, 1.0);
+        w.write_string_field(9, "skip");
+        w.write_tag(10, 5);
+        w.buf.extend_from_slice(&0u32.to_le_bytes());
+
+        let bytes = w.into_bytes();
+        let mut r = ProtoReader::new(&bytes);
+        assert_eq!(r.read_tag().ok(), Some((1, 2)));
+        assert_eq!(r.read_packed_sint64().ok(), Some(vec![-1, 2]));
+        assert_eq!(r.read_tag().ok(), Some((2, 2)));
+        assert_eq!(r.read_packed_sint32().ok(), Some(vec![-2, 3]));
+        assert_eq!(r.read_tag().ok(), Some((3, 2)));
+        assert_eq!(r.read_packed_f64().ok(), Some(vec![1.25, -2.5]));
+        assert_eq!(r.read_tag().ok(), Some((4, 5)));
+        assert_eq!(r.read_f32().ok(), Some(3.5));
+        assert_eq!(r.read_tag().ok(), Some((5, 1)));
+        assert_eq!(r.read_fixed64().ok(), Some(0x1122_3344_5566_7788));
+        assert_eq!(r.read_tag().ok(), Some((6, 5)));
+        assert_eq!(r.read_fixed32().ok(), Some(0xdead_beef));
+        for expected in [(7, 0), (8, 1), (9, 2), (10, 5)] {
+            let (f, wt) = r.read_tag().unwrap_or((0, 99));
+            assert_eq!((f, wt), expected);
+            assert!(r.skip_field(wt).is_ok());
+        }
+        assert!(r.skip_field(3).is_err());
+
+        // Error helpers: unexplained_error_response, unexplained_refusal_response, map_wire_codec_error
+        let r1 = unexplained_error_response(Some("req-123"));
+        assert_eq!(r1.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let r2 = unexplained_error_response(None);
+        assert_eq!(r2.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let r3 = unexplained_refusal_response(Some("req-456"));
+        assert_eq!(r3.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let r4 = unexplained_refusal_response(None);
+        assert_eq!(r4.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            map_wire_codec_error(WireCodecError::TooLarge { max_bytes: 10 }).status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(
+            map_wire_codec_error(WireCodecError::UnsupportedEncoding("lz4".to_string())).status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        assert_eq!(
+            map_wire_codec_error(WireCodecError::InvalidProtobuf("bad".to_string())).status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+}

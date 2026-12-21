@@ -611,3 +611,159 @@ pub(super) struct SessionReplayRuntimeMemo {
     /// scrub rules (`SessionReplayFormFields`, #11563).
     pub(super) rule_form_fields: HashMap<String, ReplayFormFieldNames>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn replay_scrub_urls_segments_inline_secrets_and_rrweb_events_cover_all_branches() {
+        // Segment detectors edge cases
+        assert!(!is_uuid_segment("12345678_1234-1234-1234-1234567890ab"));
+        assert!(!is_uuid_segment("12345678-1234-1234-1234-1234567890az"));
+        assert!(!is_email_segment("@example.com"));
+        assert!(!is_email_segment("user@nodot"));
+        assert!(is_email_segment("alice@example.com"));
+        assert!(!is_jwt_segment("eyJshort.b"));
+        assert!(!is_jwt_segment("eyJ12345678"));
+        assert!(!is_jwt_segment("eyJ12345678.a.b.c.d.e"));
+        assert!(is_jwt_segment("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"));
+        assert!(is_opaque_token_segment(
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345=="
+        ));
+        assert!(is_object_id_segment("507f1f77bcf86cd799439011"));
+        assert!(is_long_digit_segment("1234567890"));
+        assert!(!is_sensitive_field_name("   "));
+        assert!(is_sensitive_field_name("credit_card_number"));
+
+        // scrub_replay_url: empty, relative, hash route, custom scheme with/without host, mailto
+        assert_eq!(scrub_replay_url("   "), "");
+        assert_eq!(
+            scrub_replay_url("/users/507f1f77bcf86cd799439011?q=1#!/items/123456789"),
+            "/users/[redacted]#!/items/[redacted]"
+        );
+        assert_eq!(
+            scrub_replay_url("ftp://files.example.com:2121/alice@example.com"),
+            "ftp://files.example.com:2121/[redacted]"
+        );
+        assert_eq!(
+            scrub_replay_url("mailto:alice@example.com"),
+            "mailto:[redacted]"
+        );
+        assert_eq!(
+            scrub_replay_url("file:///tmp/123456789"),
+            "file:/tmp/[redacted]"
+        );
+
+        // scrub_inline_sensitive_text: bearer, credit card, SSN, JWT, normal
+        assert_eq!(
+            scrub_inline_sensitive_text("Bearer secret_token_12345 ok"),
+            "Bearer [redacted] ok"
+        );
+        assert_eq!(scrub_inline_sensitive_text("4111-1111-1111-1111"), "***");
+        assert_eq!(scrub_inline_sensitive_text("123-45-6789"), "***-**-****");
+        assert_eq!(
+            scrub_inline_sensitive_text("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"),
+            "[redacted]"
+        );
+        assert_eq!(scrub_inline_sensitive_text("hello world"), "hello world");
+        assert_eq!(mask_value_text(""), "");
+
+        // scrub_rrweb_events across MaskAllText and Default modes: FullSnapshot, Incremental mutations + texts + attrs + inputs, Meta, Custom network/route
+        let mut sensitive = HashSet::new();
+        let mut events = vec![
+            json!("non-object"),
+            json!({
+                "type": 2,
+                "data": {
+                    "node": {
+                        "type": 2,
+                        "id": 1,
+                        "tagName": "form",
+                        "childNodes": [
+                            { "type": 3, "id": 2, "textContent": "Hello world" },
+                            {
+                                "type": 2,
+                                "id": 10,
+                                "tagName": "input",
+                                "attributes": { "type": "password", "value": "mysecret" }
+                            }
+                        ]
+                    }
+                }
+            }),
+            json!({
+                "type": 3,
+                "data": {
+                    "source": 0,
+                    "adds": [{ "node": { "type": 2, "id": 11, "tagName": "textarea", "attributes": { "name": "email", "value": "a@b.com" } } }],
+                    "texts": [{ "id": 2, "value": "Updated text" }],
+                    "attributes": [{ "id": 10, "attributes": { "value": "changed-secret" } }]
+                }
+            }),
+            json!({
+                "type": 3,
+                "data": { "source": 5, "id": 10, "text": "typed-secret" }
+            }),
+            json!({
+                "type": 4,
+                "data": { "href": "https://app.example.com/u/alice@example.com?tok=1" }
+            }),
+            json!({
+                "type": 5,
+                "data": {
+                    "tag": "oneuptime.network",
+                    "payload": { "url": "https://api.example.com/123456789?k=v" }
+                }
+            }),
+            json!({
+                "type": 5,
+                "data": {
+                    "tag": "oneuptime.route",
+                    "payload": {
+                        "from": "https://app.example.com/a/123456789",
+                        "to": "https://app.example.com/b/alice@example.com"
+                    }
+                }
+            }),
+        ];
+        scrub_rrweb_events(&mut events, "MaskAllText", &mut sensitive);
+        assert!(sensitive.contains(&10));
+        assert!(sensitive.contains(&11));
+        assert_eq!(
+            events[1]["data"]["node"]["childNodes"][0]["textContent"],
+            "***********"
+        );
+        assert_eq!(events[2]["data"]["texts"][0]["value"], "************");
+        assert_eq!(
+            events[2]["data"]["attributes"][0]["attributes"]["value"],
+            "**************"
+        );
+        assert_eq!(events[3]["data"]["text"], "************");
+        assert_eq!(
+            events[4]["data"]["href"],
+            "https://app.example.com/u/[redacted]"
+        );
+        assert_eq!(
+            events[5]["data"]["payload"]["url"],
+            "https://api.example.com/[redacted]"
+        );
+        assert_eq!(
+            events[6]["data"]["payload"]["from"],
+            "https://app.example.com/a/[redacted]"
+        );
+        assert_eq!(
+            events[6]["data"]["payload"]["to"],
+            "https://app.example.com/b/[redacted]"
+        );
+
+        // Non-sensitive input under Default mode still runs inline secret scrubber
+        let mut default_events = vec![json!({
+            "type": 3,
+            "data": { "source": 5, "id": 999, "text": "123-45-6789" }
+        })];
+        scrub_rrweb_events(&mut default_events, "MaskSensitiveInputs", &mut sensitive);
+        assert_eq!(default_events[0]["data"]["text"], "***-**-****");
+    }
+}

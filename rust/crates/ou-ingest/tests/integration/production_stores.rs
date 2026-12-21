@@ -1915,5 +1915,260 @@ async fn pipeline_feeds_learn_schedules_clear_circuit_breaker_and_emit_metrics()
         ab_err.as_deref(),
         Some("rate limited (transient_error, source)")
     );
+
+    // 6. dbt artifacts matched against watched catalog tables: writes DataAsset metadata &
+    //    lineage, creates DataQualityCheck + DataQualityCheckResult (fail then pass), and
+    //    emits dbt test metrics.
+    let dbt_tables = insert_watched_store(
+        &pool,
+        project_id,
+        "DbtWarehouse",
+        "PostgreSQL",
+        json!({ "databaseName": "analytics_dw", "host": "dw-dbt" }),
+        &[
+            ("public", "raw_orders", None),
+            ("public", "fct_orders", Some("human description")),
+        ],
+    )
+    .await?;
+    let raw_orders_id = dbt_tables[0];
+    let fct_orders_id = dbt_tables[1];
+
+    let before_dbt = buffer.rows_for_table("MetricItemV3").len();
+    let dbt_manifest = json!({
+        "metadata": { "project_name": "shop_dbt", "adapter_type": "postgres" },
+        "sources": {
+            "source.shop.raw.raw_orders": {
+                "unique_id": "source.shop.raw.raw_orders",
+                "resource_type": "source",
+                "name": "raw_orders",
+                "database": "analytics_dw",
+                "schema": "public",
+                "identifier": "raw_orders",
+                "description": "Raw orders source"
+            }
+        },
+        "nodes": {
+            "model.shop.fct_orders": {
+                "unique_id": "model.shop.fct_orders",
+                "resource_type": "model",
+                "name": "fct_orders",
+                "database": "analytics_dw",
+                "schema": "public",
+                "alias": "fct_orders",
+                "description": "dbt description should not overwrite human description",
+                "depends_on": { "nodes": ["source.shop.raw.raw_orders"] },
+                "tags": ["finance"]
+            },
+            "test.shop.not_null_fct_orders_id": {
+                "unique_id": "test.shop.not_null_fct_orders_id",
+                "resource_type": "test",
+                "name": "not_null_fct_orders_id",
+                "column_name": "id",
+                "attached_node": "model.shop.fct_orders",
+                "depends_on": { "nodes": ["model.shop.fct_orders"] },
+                "test_metadata": { "name": "not_null" }
+            }
+        }
+    });
+    let fail_upload = json!({
+        "project": "shop_dbt",
+        "manifest": dbt_manifest,
+        "run_results": {
+            "metadata": { "invocation_id": Uuid::new_v4().to_string(), "generated_at": Utc::now().to_rfc3339() },
+            "elapsed_time": 4.2,
+            "results": [
+                { "unique_id": "model.shop.fct_orders", "status": "success", "execution_time": 2.0 },
+                {
+                    "unique_id": "test.shop.not_null_fct_orders_id",
+                    "status": "fail",
+                    "failures": 3,
+                    "execution_time": 0.4,
+                    "message": "Got 3 results, configured to fail if != 0"
+                }
+            ]
+        }
+    });
+    let r_dbt_fail = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/telemetry/dbt/v1/artifacts")
+                .header("x-oneuptime-token", secret)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(fail_upload.to_string()))?,
+        )
+        .await?;
+    assert_eq!(r_dbt_fail.status(), StatusCode::OK);
+    let fail_summary = response_json(r_dbt_fail).await?;
+    assert_eq!(fail_summary["tables"], 2);
+    assert_eq!(fail_summary["tests"], 1);
+    assert_eq!(fail_summary["testResults"], 1);
+
+    // Second upload updates existing DataQualityCheck to Passed.
+    let pass_upload = json!({
+        "project": "shop_dbt",
+        "manifest": dbt_manifest,
+        "run_results": {
+            "metadata": { "invocation_id": Uuid::new_v4().to_string(), "generated_at": Utc::now().to_rfc3339() },
+            "elapsed_time": 3.1,
+            "results": [
+                { "unique_id": "model.shop.fct_orders", "status": "success", "execution_time": 1.5 },
+                { "unique_id": "test.shop.not_null_fct_orders_id", "status": "pass", "failures": 0, "execution_time": 0.2 }
+            ]
+        }
+    });
+    let r_dbt_pass = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/telemetry/dbt/v1/artifacts")
+                .header("x-oneuptime-token", secret)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(pass_upload.to_string()))?,
+        )
+        .await?;
+    assert_eq!(r_dbt_pass.status(), StatusCode::OK);
+
+    // Verify lineage edge raw_orders -> fct_orders, preserved human description, and 2 check results.
+    let dbt_edge: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "upstreamDataAssetId" FROM "DataAssetLineage"
+           WHERE "projectId" = $1 AND "downstreamDataAssetId" = $2 AND "upstreamDataAssetId" = $3"#,
+    )
+    .bind(project_id)
+    .bind(fct_orders_id)
+    .bind(raw_orders_id)
+    .fetch_optional(&pool)
+    .await?;
+    assert_eq!(dbt_edge, Some(raw_orders_id));
+
+    let kept_desc: Option<String> =
+        sqlx::query_scalar(r#"SELECT "description" FROM "DataAsset" WHERE "_id" = $1"#)
+            .bind(fct_orders_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(kept_desc.as_deref(), Some("human description"));
+
+    let check_status: Option<String> = sqlx::query_scalar(
+        r#"SELECT "lastRunStatus" FROM "DataCheck" WHERE "projectId" = $1 LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(&pool)
+    .await?;
+    assert_eq!(check_status.as_deref(), Some("Passed"));
+    assert!(buffer.rows_for_table("MetricItemV3").len() > before_dbt);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sentry_envelope_live_pg_writes_traces_logs_and_telemetry_exceptions() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = insert_project(&pool, false).await?;
+    let project_str = project_id.to_string();
+
+    let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
+    let mut pol = TelemetryKeyPolicy::server(
+        Uuid::new_v4().to_string(),
+        project_str.clone(),
+        "sentry-pg-secret",
+    );
+    pol.pinned_service_name = Some("sentry-pinned-svc".to_string());
+    key_store.upsert_key(pol);
+
+    let buffer = Arc::new(MemoryIngestBuffer::new());
+    let state = TelemetryState::postgres(
+        key_store,
+        buffer.clone(),
+        pool.clone(),
+        None,
+        Arc::new(BasicJwtOidcVerifier::new()),
+        Arc::new(SheddingController::new()),
+    );
+    let app = ou_ingest::compatible::router(state);
+
+    let tx_item = json!({
+        "type": "transaction",
+        "event_id": "11111111111111111111111111111111",
+        "transaction": "GET /checkout",
+        "start_timestamp": 1_700_000_000.0,
+        "timestamp": 1_700_000_001.5,
+        "contexts": {
+            "trace": {
+                "trace_id": "22222222222222222222222222222222",
+                "span_id": "3333333333333333",
+                "status": "internal_error"
+            }
+        },
+        "exception": {
+            "values": [{
+                "type": "CheckoutError",
+                "value": "payment declined",
+                "stacktrace": {
+                    "frames": [{ "filename": "checkout.ts", "function": "charge", "lineno": 42 }]
+                }
+            }]
+        }
+    });
+    let err_event = json!({
+        "event_id": "44444444444444444444444444444444",
+        "level": "error",
+        "timestamp": 1_700_000_002.0,
+        "message": "Unhandled database error",
+        "exception": {
+            "values": [{
+                "type": "PgTimeout",
+                "value": "statement timed out",
+                "stacktrace": {
+                    "frames": [{ "filename": "db.ts", "function": "query", "lineno": 19 }]
+                }
+            }]
+        }
+    });
+    let log_item = json!({
+        "items": [{
+            "timestamp": 1_700_000_003.0,
+            "level": "error",
+            "body": "sentry structured log",
+            "attributes": { "env": { "value": "prod" } }
+        }]
+    });
+    let envelope = format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        json!({"event_id": "11111111111111111111111111111111", "dsn": "https://sentry-pg-secret@o1.ingest.sentry.io/1"}),
+        json!({"type": "transaction"}),
+        tx_item,
+        json!({"type": "event"}),
+        err_event,
+        json!({"type": "log"}),
+        log_item,
+    );
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/sentry/api/1/envelope/")
+                .header(
+                    "x-sentry-auth",
+                    "Sentry sentry_version=7, sentry_key=sentry-pg-secret",
+                )
+                .header(header::CONTENT_TYPE, "application/x-sentry-envelope")
+                .body(Body::from(envelope))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(!buffer.rows_for_table("SpanItemV3").is_empty());
+    assert!(!buffer.rows_for_table("LogItemV3").is_empty());
+    assert!(!buffer.rows_for_table("ExceptionItemV3").is_empty());
+
+    let exc_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::BIGINT FROM "TelemetryException" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(exc_count >= 1);
     Ok(())
 }

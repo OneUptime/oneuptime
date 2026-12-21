@@ -1263,4 +1263,93 @@ mod tests {
         assert!(!is_stored_apple_symbols("oneuptime-apple-symbols 1\n-1"));
         assert!(!is_stored_apple_symbols("not a table"));
     }
+
+    #[tokio::test]
+    async fn dsym_validation_backend_upload_and_refusals_cover_edge_cases() {
+        let valid_symbols = "oneuptime-apple-symbols 1\n2000\n1000 main".to_string();
+        let valid_id = "11111111-2222-3333-4444-555555555555";
+        let make = |debug_id: &str, bin: &str, arch: &str, syms: String| StoredAppleSymbolFile {
+            debug_id: debug_id.to_string(),
+            binary_name: bin.to_string(),
+            architecture: arch.to_string(),
+            symbols: syms,
+            symbol_count: 1,
+        };
+
+        assert!(
+            validate_symbol_file_for_storage(&make("bad", "", "arm64", valid_symbols.clone()))
+                .is_err()
+        );
+        assert!(validate_symbol_file_for_storage(&make(
+            "bad",
+            "MyApp",
+            "arm64",
+            valid_symbols.clone()
+        ))
+        .is_err());
+        assert!(
+            validate_symbol_file_for_storage(&make(valid_id, "MyApp", "arm64", "junk".into()))
+                .is_err()
+        );
+        assert!(validate_symbol_file_for_storage(&make(
+            valid_id,
+            "   ",
+            "arm64",
+            valid_symbols.clone()
+        ))
+        .is_err());
+        assert!(validate_symbol_file_for_storage(&make(
+            valid_id,
+            "MyApp",
+            "  ",
+            valid_symbols.clone()
+        ))
+        .is_err());
+
+        let file = make(valid_id, "MyApp", "arm64", valid_symbols.clone());
+        let store = DsymStore::new();
+        let backend: &dyn DsymStoreBackend = &store;
+        assert!(backend
+            .replace_symbol_file("p1", &file, Some("App"))
+            .await
+            .is_ok());
+        assert!(backend.find("p1", valid_id).await.ok().flatten().is_some());
+        let tables = backend.find_symbol_tables("p1", &[valid_id]).await.ok();
+        assert_eq!(tables.map(|m| m.len()), Some(1));
+
+        // upload_dsyms refuses pinned keys and handles JSON upload
+        let mut pol = TelemetryKeyPolicy {
+            id: "k1".to_string(),
+            project_id: "p1".to_string(),
+            secret_key: "sec".to_string(),
+            key_type: crate::auth::KeyType::Server,
+            enabled: true,
+            expired: false,
+            allowed_origins: vec![],
+            pinned_service_name: Some("pinned".to_string()),
+            requests_per_minute_limit: None,
+            vercel_webhook_secret: None,
+        };
+        let upload = DsymUpload::Json(json!({
+            "appName": "MyApp",
+            "symbolFiles": [{
+                "debugId": valid_id,
+                "binaryName": "MyApp",
+                "architecture": "arm64",
+                "symbols": valid_symbols,
+                "symbolCount": 1
+            }]
+        }));
+        assert_eq!(
+            upload_dsyms(&store, &pol, &upload).err().map(|r| r.status),
+            Some(StatusCode::UNPROCESSABLE_ENTITY)
+        );
+        pol.pinned_service_name = None;
+        let ok = upload_dsyms(&store, &pol, &upload);
+        assert!(ok.is_ok());
+
+        let _ = DsymStoreError::from(sqlx::Error::RowNotFound);
+        let _ = DsymRefusal::server_error("oops").into_response();
+        let _ = DsymUploadWorker::default();
+    }
 }

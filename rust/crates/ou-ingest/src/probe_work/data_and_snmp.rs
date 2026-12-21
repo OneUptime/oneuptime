@@ -849,3 +849,170 @@ pub(super) fn openstack_check_key(check_id: Uuid) -> String {
     let full = hex::encode(digest);
     full.chars().take(12).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snmp_carrier_resolution_data_security_helpers_and_openstack_credentials_work() {
+        let proj = Uuid::new_v4();
+        let other_proj = Uuid::new_v4();
+        let prof_dev = Uuid::new_v4();
+        let prof_site = Uuid::new_v4();
+        let prof_other = Uuid::new_v4();
+        let site_child = Uuid::new_v4();
+        let site_parent = Uuid::new_v4();
+        let site_cycle = Uuid::new_v4();
+
+        let usable = SnmpCredentialCarrier {
+            snmp_version: Some("v2c".to_string()),
+            snmp_community_string: Some("public".to_string()),
+            ..SnmpCredentialCarrier::default()
+        };
+        let empty = SnmpCredentialCarrier::default();
+
+        let mut profiles = HashMap::new();
+        profiles.insert(prof_dev, (proj, usable.clone()));
+        profiles.insert(prof_site, (proj, usable.clone()));
+        profiles.insert(prof_other, (other_proj, usable.clone()));
+
+        let mut sites = HashMap::new();
+        sites.insert(site_child, (proj, Some(site_parent), None));
+        sites.insert(site_parent, (proj, None, Some(prof_site)));
+        sites.insert(site_cycle, (proj, Some(site_cycle), None));
+
+        // 1. Device profile match
+        assert!(
+            resolve_snmp_carrier(proj, Some(prof_dev), &empty, None, &sites, &profiles).is_some()
+        );
+        // 2. Cross-project device profile ignored, falls back to inline
+        assert!(
+            resolve_snmp_carrier(proj, Some(prof_other), &usable, None, &sites, &profiles)
+                .is_some()
+        );
+        // 3. Site hierarchy traversal finds parent's profile
+        assert!(
+            resolve_snmp_carrier(proj, None, &empty, Some(site_child), &sites, &profiles).is_some()
+        );
+        // 4. Site cycle terminates cleanly with None
+        assert!(
+            resolve_snmp_carrier(proj, None, &empty, Some(site_cycle), &sites, &profiles).is_none()
+        );
+        // 5. Cross-project site stops traversal
+        assert!(resolve_snmp_carrier(
+            other_proj,
+            None,
+            &empty,
+            Some(site_child),
+            &sites,
+            &profiles
+        )
+        .is_none());
+
+        // Data security helpers
+        let store_id = Uuid::new_v4();
+        let prop_id = Uuid::new_v4();
+        let cfg = DataSecurityProjectConfig {
+            max_rows_per_table: 100,
+            max_tables: 10,
+            max_bytes_total: 1024,
+            disabled_data_type_ids: vec![],
+            allowed_values: vec![],
+            find_names_and_addresses: false,
+            custom_data_types: vec![],
+            proving_proposals: vec![(
+                prop_id,
+                json!({
+                    "fields": [{ "dataStoreId": store_id.to_string() }],
+                    "draft": { "pattern": "foo", "ignoreCase": true, "keywords": ["k"], "nameHints": ["h"], "validator": "Luhn" },
+                    "narrowed": { "pattern": "" }
+                }),
+            )],
+        };
+        let drafts = cfg.shadow_drafts_for_store(store_id);
+        assert_eq!(drafts.len(), 1);
+        assert!(cfg.shadow_drafts_for_store(Uuid::new_v4()).is_empty());
+        assert_eq!(data_security_claimable_kinds(false).len(), 7);
+        assert_eq!(data_security_claimable_kinds(true).len(), 9);
+        assert_eq!(
+            data_security_engine_of_kind(Some("PostgreSQL")),
+            Some("postgresql")
+        );
+        assert_eq!(data_security_engine_of_kind(Some("MariaDB")), Some("mysql"));
+        assert_eq!(
+            data_security_engine_of_kind(Some("MSSQL")),
+            Some("sqlserver")
+        );
+        assert_eq!(
+            data_security_engine_of_kind(Some("OpenSearch")),
+            Some("search")
+        );
+        assert_eq!(data_security_engine_of_kind(Some("Other")), None);
+        assert_eq!(
+            read_model_resume_at(Some(&json!({ "model": { "resumeAt": "tbl.col" } }))).as_deref(),
+            Some("tbl.col")
+        );
+        assert_eq!(
+            read_model_resume_at(Some(&json!({ "model": { "resumeAt": "" } }))),
+            None
+        );
+
+        // OpenStack credentials & job options & check key
+        let app_cred = build_openstack_credential(
+            Some("applicationCredential"),
+            Some("id-1"),
+            None,
+            Some("sec"),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            app_cred.as_ref().and_then(|v| v["kind"].as_str()),
+            Some("applicationCredential")
+        );
+        let pw_cred = build_openstack_credential(
+            Some("password"),
+            None,
+            Some("admin"),
+            Some("pw"),
+            None,
+            Some("proj"),
+            Some("CustomDom"),
+        );
+        assert_eq!(
+            pw_cred.as_ref().and_then(|v| v["userDomainName"].as_str()),
+            Some("Default")
+        );
+        assert_eq!(
+            pw_cred
+                .as_ref()
+                .and_then(|v| v["projectDomainName"].as_str()),
+            Some("CustomDom")
+        );
+        assert!(build_openstack_credential(
+            Some("unknown"),
+            None,
+            None,
+            Some("s"),
+            None,
+            None,
+            None
+        )
+        .is_none());
+
+        let merged = merge_openstack_job_options(
+            Some(&json!({ "regions": ["RegionOne"] })),
+            Some(&json!({ "mode": "selected", "projectIds": ["p1"] })),
+        );
+        assert_eq!(
+            merged
+                .as_ref()
+                .and_then(|v| v["instanceSeriesMode"].as_str()),
+            Some("selected")
+        );
+        assert!(merge_openstack_job_options(None, None).is_none());
+        assert_eq!(openstack_check_key(store_id).len(), 12);
+    }
+}

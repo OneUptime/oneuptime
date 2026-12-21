@@ -1352,3 +1352,131 @@ fn bundle_path_from_filename(filename: &str) -> String {
 fn js_megabytes(bytes: usize) -> String {
     (bytes as f64 / 1_048_576.0).to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::{InMemoryTelemetryKeyStore, KeyType, TelemetryKeyPolicy};
+    use axum::body::Body;
+    use axum::http::{Method, Request};
+    use ou_blob::BlobBackendConfig;
+    use tower::ServiceExt;
+
+    #[derive(Debug)]
+    struct FailingSourceMapsStore {
+        fail_stage: u8,
+        existing_paths: Vec<String>,
+    }
+
+    #[async_trait]
+    impl SourceMapsStore for FailingSourceMapsStore {
+        async fn resolve_or_create_service(
+            &self,
+            _project_id: &str,
+            _service_name: &str,
+        ) -> Result<String, SourceMapStoreError> {
+            if self.fail_stage == 1 {
+                return Err(SourceMapStoreError::Database("svc err".to_string()));
+            }
+            Ok("svc-1".to_string())
+        }
+        async fn list_release_bundle_paths(
+            &self,
+            _project_id: &str,
+            _service_id: &str,
+            _service_version: &str,
+        ) -> Result<Vec<String>, SourceMapStoreError> {
+            if self.fail_stage == 2 {
+                return Err(SourceMapStoreError::Database("list err".to_string()));
+            }
+            Ok(self.existing_paths.clone())
+        }
+        async fn replace_source_map(
+            &self,
+            _project_id: &str,
+            _service_id: &str,
+            _service_name: &str,
+            _service_version: &str,
+            _bundle_path: &str,
+            _content: &str,
+            _blob_key: &str,
+        ) -> Result<StoredSourceMapRecord, SourceMapStoreError> {
+            Err(SourceMapStoreError::Database("replace err".to_string()))
+        }
+        async fn load_release_bundles(
+            &self,
+            _project_id: &str,
+            _service_id: &str,
+            _service_version: &str,
+        ) -> Result<Vec<SourceMapBundle>, SourceMapStoreError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn source_maps_upload_store_errors_and_release_limit(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let keys = Arc::new(InMemoryTelemetryKeyStore::new());
+        keys.upsert_key(TelemetryKeyPolicy {
+            id: "k-sm".to_string(),
+            project_id: "p-sm".to_string(),
+            secret_key: "sm-secret".to_string(),
+            key_type: KeyType::Server,
+            enabled: true,
+            expired: false,
+            pinned_service_name: None,
+            allowed_origins: vec![],
+            requests_per_minute_limit: None,
+            vercel_webhook_secret: None,
+        });
+
+        let boundary = "----ou-test-sm-boundary";
+        let payload = format!(
+            "--{boundary}\r\n\
+             Content-Disposition: form-data; name=\"serviceName\"\r\n\r\n\
+             web\r\n\
+             --{boundary}\r\n\
+             Content-Disposition: form-data; name=\"serviceVersion\"\r\n\r\n\
+             1.0.0\r\n\
+             --{boundary}\r\n\
+             Content-Disposition: form-data; name=\"files\"; filename=\"app.js.map\"\r\n\
+             Content-Type: application/json\r\n\r\n\
+             {{\"version\":3,\"sources\":[\"a.ts\"],\"names\":[],\"mappings\":\"AAAA\"}}\r\n\
+             --{boundary}--\r\n"
+        );
+
+        let dir = tempfile::tempdir()?;
+        let blob = BlobStore::from_config(&BlobBackendConfig::LocalFs {
+            root_dir: dir.path().to_path_buf(),
+        })?;
+        for (stage, existing, max_maps, expected) in [
+            (1u8, vec![], 10usize, StatusCode::SERVICE_UNAVAILABLE),
+            (2, vec![], 10, StatusCode::SERVICE_UNAVAILABLE),
+            (0, vec!["other.js".to_string()], 1, StatusCode::BAD_REQUEST),
+            (3, vec![], 10, StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            let store = Arc::new(FailingSourceMapsStore {
+                fail_stage: stage,
+                existing_paths: existing,
+            });
+            let mut st = SourceMapState::with_store(keys.clone(), blob.clone(), store);
+            st.max_maps_per_release = max_maps;
+            let app = router(st);
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/telemetry/source-maps/v1/upload")
+                .header("x-oneuptime-token", "sm-secret")
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(payload.clone()))?;
+            let resp = app.oneshot(req).await?;
+            assert_eq!(resp.status(), expected, "stage={stage}");
+        }
+        assert_eq!(bundle_path_from_filename("app.js.MAP "), "app.js");
+        assert_eq!(bundle_path_from_filename("app.js"), "app.js");
+        assert_eq!(js_megabytes(1_048_576), "1");
+        Ok(())
+    }
+}

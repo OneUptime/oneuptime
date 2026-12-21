@@ -1058,3 +1058,343 @@ fn read_datadog_idx_tracer_payload(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::ProtoWriter;
+    use serde_json::json;
+
+    #[test]
+    fn datadog_tags_series_proto_and_sketches_proto_cover_all_fields() {
+        let tags = vec![
+            "env:prod".to_string(),
+            "env:prod".to_string(),
+            "env:us".to_string(),
+            "bare_one".to_string(),
+            "bare_one".to_string(),
+            "bare_two".to_string(),
+            ":empty_key".to_string(),
+            "  ".to_string(),
+        ];
+        let kvs = datadog_tags_to_key_values(&tags, Some("web-1"));
+        assert!(kvs.iter().any(|kv| kv.key == "host.name"));
+        assert!(kvs.iter().any(|kv| kv.key == "env"));
+        assert!(kvs.iter().any(|kv| kv.key == "datadog.tags"));
+
+        // Explicit datadog.tags suppresses bare aggregation
+        let kvs2 = datadog_tags_to_key_values(
+            &["datadog.tags:custom".to_string(), "bare".to_string()],
+            None,
+        );
+        assert_eq!(kvs2.len(), 1);
+
+        // MetricPayload protobuf: series with host+device resources, counter(1) & gauge(3), NaN skipped, empty metric skipped, unknown field skipped
+        let mut payload = ProtoWriter::new();
+        // Series 1: counter
+        let mut s1 = ProtoWriter::new();
+        let mut r_host = ProtoWriter::new();
+        r_host.write_string_field(1, "host");
+        r_host.write_string_field(2, "srv-1");
+        r_host.write_varint_field(99, 1);
+        s1.write_bytes_field(1, &r_host.into_bytes());
+        let mut r_dev = ProtoWriter::new();
+        r_dev.write_string_field(1, "device");
+        r_dev.write_string_field(2, "eth0");
+        s1.write_bytes_field(1, &r_dev.into_bytes());
+        s1.write_string_field(2, "net.rx.bytes");
+        s1.write_string_field(3, "env:prod");
+        let mut p1 = ProtoWriter::new();
+        p1.write_f64_field(1, 512.0);
+        p1.write_varint_field(2, 1_700_000_000);
+        p1.write_varint_field(99, 0);
+        s1.write_bytes_field(4, &p1.into_bytes());
+        let mut p2 = ProtoWriter::new();
+        p2.write_f64_field(1, 128.0);
+        p2.write_varint_field(2, 0); // falls back to now_ns
+        s1.write_bytes_field(4, &p2.into_bytes());
+        s1.write_varint_field(5, 1); // Count -> Delta Sum
+        s1.write_string_field(6, "By");
+        s1.write_varint_field(99, 0);
+        payload.write_bytes_field(1, &s1.into_bytes());
+
+        // Series 2: gauge with only NaN -> skipped
+        let mut s2 = ProtoWriter::new();
+        s2.write_string_field(2, "nan.metric");
+        let mut p_nan = ProtoWriter::new();
+        p_nan.write_f64_field(1, f64::NAN);
+        s2.write_bytes_field(4, &p_nan.into_bytes());
+        payload.write_bytes_field(1, &s2.into_bytes());
+
+        // Series 3: empty name -> skipped
+        let mut s3 = ProtoWriter::new();
+        s3.write_string_field(2, "   ");
+        payload.write_bytes_field(1, &s3.into_bytes());
+
+        // Unknown top-level field skipped
+        payload.write_varint_field(9, 123);
+
+        let now = Utc::now();
+        let res = decode_datadog_series_proto(&payload.into_bytes(), now).ok();
+        assert!(res.is_some());
+        if let Some(m) = res {
+            assert_eq!(m.resource_metrics.len(), 1);
+            let metrics = &m.resource_metrics[0].scope_metrics[0].metrics;
+            assert_eq!(metrics.len(), 1);
+            assert_eq!(metrics[0].name, "net.rx.bytes");
+            assert_eq!(metrics[0].unit, "By");
+        }
+
+        // SketchPayload protobuf: Distribution(3) + Dogsketch(7) + zero-cnt skipped + empty skipped
+        let mut spayload = ProtoWriter::new();
+        let mut sk1 = ProtoWriter::new();
+        sk1.write_string_field(1, "http.latency");
+        sk1.write_string_field(2, "web-2");
+        sk1.write_string_field(4, "route:/home");
+        let mut d1 = ProtoWriter::new();
+        d1.write_varint_field(1, 1_700_000_000);
+        d1.write_varint_field(2, 4);
+        d1.write_f64_field(3, 1.0);
+        d1.write_f64_field(4, 9.0);
+        d1.write_f64_field(5, 4.5);
+        d1.write_f64_field(6, 18.0);
+        d1.write_varint_field(99, 0);
+        sk1.write_bytes_field(7, &d1.into_bytes());
+        let mut d2 = ProtoWriter::new();
+        d2.write_varint_field(1, 0); // falls back to now_ns
+        d2.write_varint_field(2, 1);
+        d2.write_f64_field(6, f64::NAN);
+        sk1.write_bytes_field(3, &d2.into_bytes());
+        sk1.write_varint_field(99, 0);
+        spayload.write_bytes_field(1, &sk1.into_bytes());
+
+        let mut sk_empty = ProtoWriter::new();
+        sk_empty.write_string_field(1, "empty.sketch");
+        spayload.write_bytes_field(1, &sk_empty.into_bytes());
+        spayload.write_varint_field(8, 1);
+
+        let sk_res = decode_datadog_sketches_proto(&spayload.into_bytes(), now).ok();
+        assert!(sk_res.is_some());
+        if let Some(m) = sk_res {
+            assert_eq!(m.resource_metrics.len(), 1);
+        }
+        assert!(
+            wrap_single_resource_metrics(Vec::new(), "s", Some("svc".to_string()))
+                .resource_metrics
+                .is_empty()
+        );
+        let wrapped = wrap_single_resource_metrics(
+            vec![OtlpMetric {
+                name: "x".to_string(),
+                description: String::new(),
+                unit: String::new(),
+                data: OtlpMetricData::Gauge(Vec::new()),
+            }],
+            "s",
+            Some("my-svc".to_string()),
+        );
+        assert!(wrapped.resource_metrics[0].resource.is_some());
+    }
+
+    #[test]
+    fn datadog_traces_json_msgpack_v04_v05_and_proto_v02_idx_cover_all_formats() {
+        let now = Utc::now();
+        assert!(
+            decode_datadog_traces_payload("application/json", b"", false, false, now)
+                .resource_spans
+                .is_empty()
+        );
+
+        // 1. JSON with tracerPayloads/chunks/spans, string/hex IDs, _dd.p.tid, all span kinds, exception meta
+        let json_payload = json!({
+            "tracerPayloads": [{
+                "chunks": [{
+                    "spans": [
+                        {
+                            "service": "checkout",
+                            "name": "http.request",
+                            "resource": "POST /pay",
+                            "trace_id": "123456789",
+                            "span_id": "abcdef01",
+                            "parent_id": "100",
+                            "start": 1_700_000_000_000_000_000u64,
+                            "duration": 5_000_000u64,
+                            "error": 1,
+                            "type": "web",
+                            "meta": {
+                                "_dd.p.tid": "0011223344556677",
+                                "env": "prod",
+                                "span.kind": "server",
+                                "error.type": "PaymentError",
+                                "error.message": "card declined",
+                                "error.stack": "at pay.rs:10",
+                                "num_meta": 42
+                            },
+                            "metrics": { "retry_count": 2.0 }
+                        },
+                        {
+                            "service": "",
+                            "name": "",
+                            "resource": "",
+                            "traceId": "0123456789abcdef0123456789abcdef",
+                            "spanId": 0,
+                            "parentId": "0",
+                            "type": "sql",
+                            "meta": { "span.kind": "client" }
+                        },
+                        { "name": "q", "type": "queue", "meta": { "span.kind": "producer" } },
+                        { "name": "c", "type": "worker", "meta": { "span.kind": "consumer" } },
+                        { "name": "i", "type": "custom", "meta": { "span.kind": "internal" } },
+                        { "name": "o", "type": "web", "meta": { "span.kind": "other" } },
+                        { "name": "d", "type": "db" },
+                        { "name": "w", "type": "worker" },
+                        { "name": "x", "type": "unknown" }
+                    ]
+                }]
+            }]
+        });
+        let json_bytes = serde_json::to_vec(&json_payload).unwrap_or_default();
+        let tr_json =
+            decode_datadog_traces_payload("application/json", &json_bytes, false, false, now);
+        assert!(!tr_json.resource_spans.is_empty());
+
+        // Single object JSON fallback (no content-type json)
+        let single =
+            br#"{"spans":[{"service":"s","name":"op","trace_id":1,"span_id":2,"parent_id":3}]}"#;
+        let tr_single = decode_datadog_traces_payload("text/plain", single, false, false, now);
+        assert!(!tr_single.resource_spans.is_empty());
+
+        // 2. MessagePack v0.4 (array of span maps)
+        let mut mp4 = vec![0x91, 0x91, 0x86];
+        for (k, v) in [
+            ("service", "mp4svc"),
+            ("name", "mp4op"),
+            ("resource", "GET /"),
+        ] {
+            mp4.push(0xa0 | (k.len() as u8));
+            mp4.extend_from_slice(k.as_bytes());
+            mp4.push(0xa0 | (v.len() as u8));
+            mp4.extend_from_slice(v.as_bytes());
+        }
+        // meta: {"env": "stage"}
+        mp4.push(0xa4);
+        mp4.extend_from_slice(b"meta");
+        mp4.push(0x81);
+        mp4.push(0xa3);
+        mp4.extend_from_slice(b"env");
+        mp4.push(0xa5);
+        mp4.extend_from_slice(b"stage");
+        // metrics: {"cost": 1}
+        mp4.push(0xa7);
+        mp4.extend_from_slice(b"metrics");
+        mp4.push(0x81);
+        mp4.push(0xa4);
+        mp4.extend_from_slice(b"cost");
+        mp4.push(1);
+        // type: "web"
+        mp4.push(0xa4);
+        mp4.extend_from_slice(b"type");
+        mp4.push(0xa3);
+        mp4.extend_from_slice(b"web");
+        let tr_mp4 = decode_datadog_traces_payload("application/msgpack", &mp4, false, false, now);
+        assert_eq!(tr_mp4.resource_spans.len(), 1);
+
+        // 3. MessagePack v0.5 ([dict, traces])
+        // dict = ["svc5", "op5", "res5", "k1", "v1", "m1", "web"]
+        let mut mp5 = vec![0x92, 0x97];
+        for s in ["svc5", "op5", "res5", "k1", "v1", "m1", "web"] {
+            mp5.push(0xa0 | (s.len() as u8));
+            mp5.extend_from_slice(s.as_bytes());
+        }
+        // traces = [ [ [0,1,2, 10,20,30, 100,50, 0, {3:4}, {5: 2}, 6] ] ]
+        mp5.extend_from_slice(&[
+            0x91, 0x91, 0x9c, 0, 1, 2, 10, 20, 30, 100, 50, 0, 0x81, 3, 4, 0x81, 5, 2, 6,
+        ]);
+        let tr_mp5 = decode_datadog_traces_payload("application/msgpack", &mp5, false, true, now);
+        assert_eq!(tr_mp5.resource_spans.len(), 1);
+
+        // 4. Protobuf AgentPayload (TracerPayload + IdxTracerPayload)
+        let mut agent = ProtoWriter::new();
+        agent.write_string_field(1, "agent-host");
+        agent.write_string_field(2, "agent-env");
+        // TracerPayload (field 5)
+        let mut tp = ProtoWriter::new();
+        tp.write_string_field(8, "tp-env");
+        tp.write_string_field(9, "tp-host");
+        let mut chunk = ProtoWriter::new();
+        let mut pspan = ProtoWriter::new();
+        pspan.write_string_field(1, "proto-svc");
+        pspan.write_string_field(2, "proto.op");
+        pspan.write_string_field(3, "GET /p");
+        pspan.write_varint_field(4, 111);
+        pspan.write_varint_field(5, 222);
+        pspan.write_varint_field(6, 333);
+        pspan.write_varint_field(7, 1_000_000);
+        pspan.write_varint_field(8, 500);
+        pspan.write_varint_field(9, 1);
+        let mut meta_kv = ProtoWriter::new();
+        meta_kv.write_string_field(1, "error.msg");
+        meta_kv.write_string_field(2, "fail");
+        pspan.write_bytes_field(10, &meta_kv.into_bytes());
+        let mut met_kv = ProtoWriter::new();
+        met_kv.write_string_field(1, "score");
+        met_kv.write_f64_field(2, 9.5);
+        pspan.write_bytes_field(11, &met_kv.into_bytes());
+        pspan.write_string_field(12, "web");
+        chunk.write_bytes_field(3, &pspan.into_bytes());
+        chunk.write_varint_field(99, 0);
+        tp.write_bytes_field(6, &chunk.into_bytes());
+        tp.write_varint_field(99, 0);
+        agent.write_bytes_field(5, &tp.into_bytes());
+
+        // IdxTracerPayload (field 11)
+        let mut idx = ProtoWriter::new();
+        for s in [
+            "", "idx-env", "idx-host", "idx-svc", "idx.op", "idx.res", "http",
+        ] {
+            idx.write_string_field(1, s);
+        }
+        idx.write_varint_field(7, 1);
+        idx.write_varint_field(8, 2);
+        let mut ichunk = ProtoWriter::new();
+        ichunk.write_bytes_field(6, &[0xaa; 16]);
+        let mut ispan = ProtoWriter::new();
+        ispan.write_varint_field(1, 3);
+        ispan.write_varint_field(2, 4);
+        ispan.write_varint_field(3, 5);
+        ispan.write_f64_field(4, f64::from_bits(444));
+        ispan.write_varint_field(5, 555);
+        ispan.write_f64_field(6, f64::from_bits(2_000_000));
+        ispan.write_varint_field(7, 700);
+        ispan.write_varint_field(8, 1);
+        ispan.write_varint_field(10, 6);
+        ispan.write_varint_field(13, 1);
+        ispan.write_varint_field(99, 0);
+        ichunk.write_bytes_field(4, &ispan.into_bytes());
+        ichunk.write_varint_field(99, 0);
+        idx.write_bytes_field(11, &ichunk.into_bytes());
+        idx.write_varint_field(99, 0);
+        agent.write_bytes_field(11, &idx.into_bytes());
+        agent.write_varint_field(99, 0);
+
+        let tr_proto = decode_datadog_traces_payload(
+            "application/x-protobuf",
+            &agent.into_bytes(),
+            true,
+            false,
+            now,
+        );
+        assert_eq!(tr_proto.resource_spans.len(), 2);
+
+        // Unparseable body returns empty
+        assert!(decode_datadog_traces_payload(
+            "application/octet-stream",
+            &[0xc1],
+            false,
+            false,
+            now
+        )
+        .resource_spans
+        .is_empty());
+    }
+}

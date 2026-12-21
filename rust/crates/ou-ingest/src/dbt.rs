@@ -1424,6 +1424,25 @@ mod tests {
             dbt_node_json(source, "w", None, completed)["materialized"],
             Value::Null
         );
+
+        // Non-object manifest / nodes values exercise every ManifestVisitor & KeysVisitor fallback arm
+        for raw in [
+            r#"{"manifest": null}"#,
+            r#"{"manifest": true}"#,
+            r#"{"manifest": -5}"#,
+            r#"{"manifest": 5}"#,
+            r#"{"manifest": 1.5}"#,
+            r#"{"manifest": "text"}"#,
+            r#"{"manifest": [1, 2]}"#,
+            r#"{"manifest": {"nodes": null, "sources": true, "extra": 1}}"#,
+            r#"{"manifest": {"nodes": -1, "sources": 2}}"#,
+            r#"{"manifest": {"nodes": 1.5, "sources": "s"}}"#,
+            r#"{"manifest": {"nodes": [1], "sources": {"s1": {}}}}"#,
+            r#"{"other": 1, "manifest": {"nodes": {"n1": {}}}}"#,
+        ] {
+            let order = read_dbt_node_order(raw.as_bytes());
+            assert!(order.nodes.len() <= 1);
+        }
         Ok(())
     }
 }

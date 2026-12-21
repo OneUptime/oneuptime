@@ -927,3 +927,374 @@ impl SessionReplayChunkStorage {
         )))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::MemoryIngestBuffer;
+    use crate::replay_policy::{
+        frustration_signals_config, normalize_frustration_settings, SessionReplayPageRules,
+    };
+    use crate::replay_valkey::{ChargeError, ReplayCounter, ReplayValkey, ValkeyError};
+    use async_trait::async_trait;
+    use ou_blob::{BlobBackendConfig, BlobStore};
+    use std::sync::Mutex as StdMutex;
+
+    #[derive(Debug)]
+    struct StubReplayValkey {
+        charge_result: StdMutex<Result<Option<usize>, ChargeError>>,
+    }
+
+    impl StubReplayValkey {
+        fn new(res: Result<Option<usize>, ChargeError>) -> Self {
+            Self {
+                charge_result: StdMutex::new(res),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl ReplayValkey for StubReplayValkey {
+        async fn get(&self, _key: &str) -> Result<Option<String>, ValkeyError> {
+            Ok(None)
+        }
+        async fn set_if_absent(
+            &self,
+            _key: &str,
+            _value: &str,
+            _seconds: u64,
+        ) -> Result<bool, ValkeyError> {
+            Ok(true)
+        }
+        async fn delete(&self, _key: &str) -> Result<u64, ValkeyError> {
+            Ok(0)
+        }
+        async fn is_member(&self, _key: &str, _member: &str) -> Result<bool, ValkeyError> {
+            Ok(false)
+        }
+        async fn charge(&self, _counters: &[ReplayCounter]) -> Result<Option<usize>, ChargeError> {
+            let guard = self.charge_result.lock().map_err(|_| ChargeError {
+                place: 0,
+                error: "poisoned".to_string(),
+            })?;
+            match &*guard {
+                Ok(v) => Ok(*v),
+                Err(e) => Err(ChargeError {
+                    place: e.place,
+                    error: e.error.clone(),
+                }),
+            }
+        }
+        async fn increment(&self, _key: &str, by: i64, _seconds: u64) -> Result<i64, ValkeyError> {
+            Ok(by)
+        }
+        async fn add_members(
+            &self,
+            _key: &str,
+            members: &[String],
+            _seconds: u64,
+        ) -> Result<Vec<bool>, ValkeyError> {
+            Ok(vec![true; members.len()])
+        }
+    }
+
+    fn base_policy() -> SessionReplayGatePolicy {
+        SessionReplayGatePolicy {
+            project_id: "p1".to_string(),
+            rum_application_id: "app-1".to_string(),
+            allowed_origins: Vec::new(),
+            masking_mode: "MaskSensitiveInputsOnly",
+            consent_mode: "NotRequired",
+            capture_trigger: "Always",
+            sample_percentage: 100.0,
+            mask_selectors: Vec::new(),
+            block_selectors: Vec::new(),
+            page_rules: SessionReplayPageRules {
+                record_only: Vec::new(),
+                never_record: Vec::new(),
+            },
+            readable_event_property_keys: Vec::new(),
+            record_canvas: false,
+            capture_user_identity: true,
+            capture_geo: false,
+            retention_in_days: 7,
+            monthly_budget_in_gb: Some(2.0),
+            ignore_error_patterns: Vec::new(),
+            trace_propagation_origins: Vec::new(),
+            same_origin_trace_propagation: false,
+            lcp_budget_ms: 0.0,
+            long_task_budget_ms: 0.0,
+            slow_request_budget_ms: 0.0,
+            frustration_signals: frustration_signals_config(&normalize_frustration_settings(None)),
+            custom_signal_ids: BTreeMap::new(),
+            is_product_analytics_enabled: false,
+            product_analytics_user_property_keys: Vec::new(),
+            config_epoch: 3,
+        }
+    }
+
+    #[tokio::test]
+    async fn consume_chunk_limits_and_chunk_payload_paths() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let blob = BlobStore::from_config(&BlobBackendConfig::LocalFs {
+            root_dir: dir.path().to_path_buf(),
+        })?;
+        let storage = SessionReplayChunkStorage::new(
+            blob.clone(),
+            Arc::new(MemoryIngestBuffer::default()),
+            false,
+        )
+        .with_threshold(1024)
+        .with_max_chunks_per_minute(100);
+        let policy = base_policy();
+        let now = Utc::now();
+
+        // No Valkey -> StorageUnavailable
+        let err_none = storage
+            .consume_chunk_limits(None, "p1", &policy, 1, 512, 10_000, now)
+            .await;
+        assert!(matches!(
+            err_none,
+            Err(GateDecision {
+                outcome: GateOutcome::StorageUnavailable,
+                reason: "rate-counter-unavailable",
+                ..
+            })
+        ));
+
+        // Allowed
+        let ok_vk = StubReplayValkey::new(Ok(None));
+        assert!(storage
+            .consume_chunk_limits(Some(&ok_vk), "p1", &policy, 1, 512, 10_000, now)
+            .await
+            .is_ok());
+
+        // Rate limited (place 0)
+        let rl_vk = StubReplayValkey::new(Ok(Some(0)));
+        assert!(matches!(
+            storage
+                .consume_chunk_limits(Some(&rl_vk), "p1", &policy, 1, 512, 10_000, now)
+                .await,
+            Err(GateDecision {
+                outcome: GateOutcome::RateLimited,
+                reason: "rate-limited",
+                ..
+            })
+        ));
+
+        // Daily budget exhausted (place 1)
+        let daily_vk = StubReplayValkey::new(Ok(Some(1)));
+        assert!(matches!(
+            storage
+                .consume_chunk_limits(Some(&daily_vk), "p1", &policy, 1, 512, 10_000, now)
+                .await,
+            Err(GateDecision {
+                reason: BUDGET_EXHAUSTED_DISABLED_REASON,
+                ..
+            })
+        ));
+
+        // Monthly app budget exhausted (place 2)
+        let monthly_vk = StubReplayValkey::new(Ok(Some(2)));
+        assert!(matches!(
+            storage
+                .consume_chunk_limits(Some(&monthly_vk), "p1", &policy, 1, 512, 10_000, now)
+                .await,
+            Err(GateDecision {
+                reason: "app-monthly-budget-exhausted",
+                ..
+            })
+        ));
+
+        // Budget counter error (place 1)
+        let err_vk = StubReplayValkey::new(Err(ChargeError {
+            place: 1,
+            error: "valkey down".to_string(),
+        }));
+        assert!(matches!(
+            storage
+                .consume_chunk_limits(Some(&err_vk), "p1", &policy, 1, 512, 10_000, now)
+                .await,
+            Err(GateDecision {
+                outcome: GateOutcome::StorageUnavailable,
+                reason: "budget-counter-unavailable",
+                ..
+            })
+        ));
+
+        // read_chunk_payload: blob present, blob missing -> legacy base64, invalid base64, neither -> NotFound
+        let key = session_replay_blob_key("p1", "s1", "t1", 0);
+        blob.put(&key, Bytes::from_static(b"hello-blob")).await?;
+        let rec_blob = StoredChunkRecord {
+            project_id: "p1".to_string(),
+            session_id: "s1".to_string(),
+            tab_id: "t1".to_string(),
+            chunk_index: 0,
+            payload_encoding: "identity".to_string(),
+            payload_bytes: 10,
+            blob_key: Some(key),
+            legacy_payload_base64: None,
+        };
+        assert_eq!(storage.read_chunk_payload(&rec_blob).await?, b"hello-blob");
+
+        let rec_fallback = StoredChunkRecord {
+            blob_key: Some("session-replay/missing/key".to_string()),
+            legacy_payload_base64: Some(BASE64_STD.encode(b"legacy-bytes")),
+            ..rec_blob.clone()
+        };
+        assert_eq!(
+            storage.read_chunk_payload(&rec_fallback).await?,
+            b"legacy-bytes"
+        );
+
+        let rec_bad_b64 = StoredChunkRecord {
+            blob_key: None,
+            legacy_payload_base64: Some("!!!not-base64!!!".to_string()),
+            ..rec_blob.clone()
+        };
+        assert!(storage.read_chunk_payload(&rec_bad_b64).await.is_err());
+
+        let rec_empty = StoredChunkRecord {
+            blob_key: None,
+            legacy_payload_base64: None,
+            ..rec_blob
+        };
+        assert!(matches!(
+            storage.read_chunk_payload(&rec_empty).await,
+            Err(BlobError::NotFound(_))
+        ));
+
+        // build_and_update_provisional_header user identity switching, trait clearing, and capabilities
+        let mut env = SessionReplayChunkEnvelope {
+            v: 1,
+            schema_version: 1,
+            app_identifier: "app-1".to_string(),
+            session_id: "sess-id-switch".to_string(),
+            tab_id: "tab-1".to_string(),
+            chunk_index: 0,
+            session_start_unix_ms: u64::try_from(now.timestamp_millis()).unwrap_or(0),
+            client_send_unix_ms: u64::try_from(now.timestamp_millis()).unwrap_or(0),
+            chunk_start_offset_ms: 0,
+            chunk_end_offset_ms: 500,
+            event_count: 1,
+            has_full_snapshot: true,
+            is_final: false,
+            url: "https://example.com/start".to_string(),
+            routes: vec!["/start".to_string()],
+            trigger_reason: "sampled".to_string(),
+            payload_encoding: "identity".to_string(),
+            payload_bytes: 2,
+            masking_mode: "MaskSensitiveInputsOnly".to_string(),
+            consent_state: "NotRequired".to_string(),
+            recorder_kind: "rrweb".to_string(),
+            recorder_version: "1.0.0".to_string(),
+            rrweb_version: "2.0.0".to_string(),
+            snapshot_part_index: 0,
+            snapshot_part_total: 0,
+            capabilities: vec!["canvas".to_string()],
+            trace_ids: vec!["trace-1".to_string()],
+            fidelity_notices: vec!["notice-1".to_string()],
+            signals: SessionReplaySignalCounts::default(),
+            meta: Some(SessionReplayChunkMeta {
+                entry_url: "https://example.com/entry?token=secret".to_string(),
+                browser_name: "Chrome".to_string(),
+                browser_version: "120".to_string(),
+                os_name: "Linux".to_string(),
+                device_type: "desktop".to_string(),
+                viewport_width: 1440,
+                viewport_height: 900,
+                app_version: Some("2.1.0".to_string()),
+                visitor_id: Some("vis-1".to_string()),
+                tags: BTreeMap::from([("env".to_string(), "prod".to_string())]),
+                identified_user_ref: Some("alice@example.com".to_string()),
+                identified_user_traits: BTreeMap::from([("plan".to_string(), "pro".to_string())]),
+            }),
+        };
+        let h1 = storage.build_and_update_provisional_header(
+            "p1",
+            "app-1",
+            None,
+            true,
+            100.0,
+            "sec",
+            "US",
+            &env,
+            "https://example.com/start",
+            &["/start".to_string()],
+            now,
+            now,
+            0,
+            "2026-05-01 00:00:00",
+            "2026-05-08 00:00:00",
+            1,
+        );
+        assert_eq!(
+            h1.get("identifiedUserLabel"),
+            Some(&json!("alice@example.com"))
+        );
+        assert!(h1
+            .get("attributes")
+            .and_then(|a| a.get("recorder.capabilities"))
+            .is_some());
+
+        // Same user updates traits without repeating ref
+        if let Some(ref mut meta) = env.meta {
+            meta.identified_user_ref = None;
+            meta.identified_user_traits =
+                BTreeMap::from([("tier".to_string(), "gold".to_string())]);
+        }
+        let h2 = storage.build_and_update_provisional_header(
+            "p1",
+            "app-1",
+            None,
+            true,
+            100.0,
+            "sec",
+            "US",
+            &env,
+            "https://example.com/next",
+            &[],
+            now,
+            now,
+            0,
+            "2026-05-01 00:00:00",
+            "2026-05-08 00:00:00",
+            2,
+        );
+        assert_eq!(
+            h2.get("identifiedUserTraits"),
+            Some(&json!({"tier": "gold"}))
+        );
+
+        // Switching to a different user with empty traits clears prior user's traits
+        if let Some(ref mut meta) = env.meta {
+            meta.identified_user_ref = Some("bob@example.com".to_string());
+            meta.identified_user_traits.clear();
+        }
+        let h3 = storage.build_and_update_provisional_header(
+            "p1",
+            "app-1",
+            None,
+            true,
+            100.0,
+            "sec",
+            "US",
+            &env,
+            "https://example.com/bob",
+            &[],
+            now,
+            now,
+            0,
+            "2026-05-01 00:00:00",
+            "2026-05-08 00:00:00",
+            3,
+        );
+        assert_eq!(
+            h3.get("identifiedUserLabel"),
+            Some(&json!("bob@example.com"))
+        );
+        assert_eq!(h3.get("identifiedUserTraits"), Some(&json!({})));
+        Ok(())
+    }
+}

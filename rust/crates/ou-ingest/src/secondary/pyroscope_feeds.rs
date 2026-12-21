@@ -1380,3 +1380,282 @@ pub(super) async fn android_agent_log_sessions(
     )
         .into_response())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::{KeyType, TelemetryKeyPolicy};
+    use crate::secondary_stores::{
+        DbtIngestOutcome, FeedStoreError, PipelineIngestOutcome, SecondaryFeedStore,
+    };
+    use async_trait::async_trait;
+    use axum::http::HeaderValue;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_ch::WalConfig;
+    use ou_telemetry::auth::{
+        InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter,
+        TelemetryIngestionSwitch,
+    };
+    use ou_telemetry::otlp_http::{InMemoryPipelineConfigProvider, OtlpIngestService};
+    use ou_telemetry::pipelines::InMemoryScrubRuleStore;
+    use ou_telemetry::service_resolution::{
+        ServiceResolution, ServiceResolutionError, TelemetryServiceResolver, TelemetryServiceStore,
+    };
+    use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct FailingFeedStore {
+        bad_data_dbt: bool,
+    }
+
+    #[async_trait]
+    impl SecondaryFeedStore for FailingFeedStore {
+        async fn record_openlineage(
+            &self,
+            _project_id: &str,
+            _events: &[Value],
+        ) -> Result<PipelineIngestOutcome, FeedStoreError> {
+            Err(FeedStoreError::Database("ol down".to_string()))
+        }
+        async fn record_dbt_artifacts(
+            &self,
+            _project_id: &str,
+            _project_name: Option<&str>,
+            _manifest: Option<&Map<String, Value>>,
+            _node_order: &DbtNodeOrder,
+            _run_results: Option<&Map<String, Value>>,
+        ) -> Result<DbtIngestOutcome, FeedStoreError> {
+            if self.bad_data_dbt {
+                Err(FeedStoreError::BadData("bad dbt payload".to_string()))
+            } else {
+                Err(FeedStoreError::Database("dbt down".to_string()))
+            }
+        }
+        async fn record_fivetran_webhook(
+            &self,
+            _project_id: &str,
+            _payload: &Value,
+        ) -> Result<PipelineIngestOutcome, FeedStoreError> {
+            Err(FeedStoreError::Database("fivetran down".to_string()))
+        }
+        async fn record_airbyte_webhook(
+            &self,
+            _project_id: &str,
+            _payload: &Value,
+        ) -> Result<PipelineIngestOutcome, FeedStoreError> {
+            Err(FeedStoreError::Database("airbyte down".to_string()))
+        }
+        async fn exchange_opamp(
+            &self,
+            _project_id: &str,
+            _message: &host_collector::opamp::AgentToServer,
+        ) -> Result<host_collector::opamp::ServerToAgent, FeedStoreError> {
+            Err(FeedStoreError::Database("opamp down".to_string()))
+        }
+        async fn exchange_android_log_sessions(
+            &self,
+            _project_id: &str,
+            _host_name: &str,
+            _body: &Value,
+        ) -> Result<Value, FeedStoreError> {
+            Err(FeedStoreError::Database("android down".to_string()))
+        }
+    }
+
+    struct StubSvcStore;
+
+    #[async_trait]
+    impl TelemetryServiceStore for StubSvcStore {
+        async fn find_service(
+            &self,
+            _project_id: &str,
+            _service_name: &str,
+        ) -> Result<Option<ServiceResolution>, ServiceResolutionError> {
+            Ok(Some(ServiceResolution {
+                service_id: "00000000-0000-0000-0000-0000000000bb".to_string(),
+                retain_telemetry_data_for_days: Some(21),
+                telemetry_retention_config: None,
+            }))
+        }
+        async fn create_service(
+            &self,
+            project_id: &str,
+            service_name: &str,
+        ) -> Result<ServiceResolution, ServiceResolutionError> {
+            Ok(self
+                .find_service(project_id, service_name)
+                .await?
+                .unwrap_or(ServiceResolution {
+                    service_id: "00000000-0000-0000-0000-0000000000bb".to_string(),
+                    retain_telemetry_data_for_days: Some(21),
+                    telemetry_retention_config: None,
+                }))
+        }
+    }
+
+    #[tokio::test]
+    async fn pyroscope_feeds_error_and_otlp_catalog_paths() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (mut state, keys, _, _, _) = TelemetryState::in_memory();
+        let policy = TelemetryKeyPolicy {
+            id: "k-feed".to_string(),
+            project_id: "00000000-0000-0000-0000-000000000001".to_string(),
+            secret_key: "feed-secret".to_string(),
+            key_type: KeyType::Server,
+            enabled: true,
+            expired: false,
+            pinned_service_name: None,
+            allowed_origins: vec![],
+            requests_per_minute_limit: None,
+            vercel_webhook_secret: None,
+        };
+        keys.upsert_key(policy.clone());
+
+        // change_event_service without otlp_service -> 500
+        assert_eq!(
+            change_event_service(&state, &policy.project_id, "api")
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+
+        // Attach OtlpIngestService & test change_event_service + metric catalog indexing
+        let dir = tempfile::tempdir()?;
+        let wal = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(
+            WalConfig::new(dir.path().to_path_buf()),
+        ))?);
+        let otlp = Arc::new(OtlpIngestService {
+            switch: Arc::new(TelemetryIngestionSwitch::new(false)),
+            key_lookup: Arc::new(InMemoryKeyStore::default()),
+            rpm_limiter: Arc::new(InMemoryRpmLimiter::new()),
+            shedder: Arc::new(InMemoryQueueShedder::new()),
+            budget_gate: Arc::new(InMemoryBudgetGate::new()),
+            scrub_store: Arc::new(InMemoryScrubRuleStore::new()),
+            pipeline_config: Arc::new(InMemoryPipelineConfigProvider::new()),
+            wal_writer: wal,
+            encryption_secret: "feed-sec".to_string(),
+            max_wire_bytes: 16 * 1024 * 1024,
+            max_decompressed_bytes: 64 * 1024 * 1024,
+            service_resolver: Arc::new(TelemetryServiceResolver::new(
+                Arc::new(StubSvcStore),
+                Arc::new(LocalCacheBackend::new(100)),
+            )),
+        });
+        state = state.with_otlp_service(otlp);
+
+        let (entity, days) = change_event_service(&state, &policy.project_id, "api")
+            .await
+            .map_err(|_| "change_event_service failed")?;
+        assert_eq!(entity.primary_entity_type, "Service");
+        assert!(days > 0);
+
+        let metric_row =
+            json!({"_id": "m1", "projectId": policy.project_id, "name": "oneuptime.data.check"});
+        assert!(write_dbt_test_metric_rows(
+            &state,
+            &policy.project_id,
+            std::slice::from_ref(&metric_row)
+        )
+        .await
+        .is_ok());
+        assert!(
+            write_data_pipeline_metric_rows(&state, &policy.project_id, &[metric_row])
+                .await
+                .is_ok()
+        );
+
+        // dbt without feed_store and missing project name -> 400
+        let mut headers = HeaderMap::new();
+        headers.insert("x-oneuptime-token", HeaderValue::from_static("feed-secret"));
+        let res_no_proj = dbt_artifacts_ingest(
+            State(state.clone()),
+            headers.clone(),
+            Bytes::from_static(br#"{"run_results":{"results":[]}}"#),
+        )
+        .await;
+        assert_eq!(
+            res_no_proj.err().map(|r| r.status()),
+            Some(StatusCode::BAD_REQUEST)
+        );
+
+        // Failing feed store covers 500 & 400 BadData error branches on all 6 endpoints
+        let mut bad_dbt_state = state.clone();
+        bad_dbt_state.feed_store = Some(Arc::new(FailingFeedStore { bad_data_dbt: true }));
+        let res_bad = dbt_artifacts_ingest(
+            State(bad_dbt_state),
+            headers.clone(),
+            Bytes::from_static(br#"{"project":"p","run_results":{"results":[]}}"#),
+        )
+        .await;
+        assert_eq!(
+            res_bad.err().map(|r| r.status()),
+            Some(StatusCode::BAD_REQUEST)
+        );
+
+        let mut err_state = state;
+        err_state.feed_store = Some(Arc::new(FailingFeedStore {
+            bad_data_dbt: false,
+        }));
+        assert_eq!(
+            openlineage_ingest(
+                State(err_state.clone()),
+                headers.clone(),
+                Bytes::from_static(br#"{"job":{"namespace":"ns","name":"j"}}"#),
+            )
+            .await
+            .err()
+            .map(|r| r.status()),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+        assert_eq!(
+            dbt_artifacts_ingest(
+                State(err_state.clone()),
+                headers.clone(),
+                Bytes::from_static(br#"{"project":"p","run_results":{"results":[]}}"#),
+            )
+            .await
+            .err()
+            .map(|r| r.status()),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+        assert_eq!(
+            airbyte_webhook_ingest(
+                State(err_state.clone()),
+                Path("feed-secret".to_string()),
+                HeaderMap::new(),
+                Bytes::from_static(br#"{"data":{}}"#),
+            )
+            .await
+            .err()
+            .map(|r| r.status()),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+        assert_eq!(
+            android_agent_log_sessions(
+                State(err_state.clone()),
+                headers.clone(),
+                Bytes::from_static(br#"{"hostName":"dev-1"}"#),
+            )
+            .await
+            .err()
+            .map(|r| r.status()),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+        let mut opamp_hdrs = headers;
+        opamp_hdrs.insert(
+            "content-type",
+            HeaderValue::from_static("application/x-protobuf"),
+        );
+        let valid_opamp = Bytes::from_static(&[0x0a, 0x04, 1, 2, 3, 4]);
+        assert_eq!(
+            opamp_ingest(State(err_state), opamp_hdrs, valid_opamp)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+        Ok(())
+    }
+}

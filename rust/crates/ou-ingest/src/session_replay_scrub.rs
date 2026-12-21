@@ -721,4 +721,49 @@ mod tests {
         assert_eq!(result.skipped_oversized_strings, 1);
         assert!(result.skipped_structural_strings >= 2);
     }
+
+    #[test]
+    fn tag_markers_numeric_fields_form_field_names_and_attribute_mutations_scrub() {
+        let mut fields = ReplayFormFieldNames::default();
+        assert!(fields.is_empty());
+        assert_eq!(fields.len(), 0);
+        fields.remember(42, vec!["email".to_string()]);
+        assert!(!fields.is_empty());
+        assert_eq!(fields.len(), 1);
+        assert!(format!("{fields:?}").contains("ReplayFormFieldNames"));
+
+        let compiled = compile_scrub_rules(vec![
+            rule("email", ScrubPatternType::Email),
+            rule("phone", ScrubPatternType::PhoneNumber),
+        ]);
+        let mut events = vec![
+            json!({
+                "type": 5,
+                "data": { "tag": "oneuptime.tags", "payload": { "tags": { "owner": "alice@example.com", "env": "prod" } } }
+            }),
+            json!({
+                "type": 5,
+                "data": { "tag": "oneuptime.tags", "payload": { "owner": "bob@example.com" } }
+            }),
+            json!({
+                "type": 5,
+                "data": { "tag": "oneuptime.custom", "payload": { "phone": 2012345678_i64 } }
+            }),
+            json!({
+                "type": 3,
+                "data": {
+                    "source": 0,
+                    "attributes": [{ "id": 42, "attributes": { "value": "carol@example.com", "name": "contact" } }]
+                }
+            }),
+        ];
+        let result = scrubbed(&mut events, &compiled, &mut fields);
+        assert!(result.is_complete);
+        assert_eq!(events[0]["data"]["payload"]["tags"]["owner"], "[REDACTED]");
+        assert_eq!(events[1]["data"]["payload"]["owner"], "[REDACTED]");
+        assert_eq!(
+            events[3]["data"]["attributes"][0]["attributes"]["value"],
+            "[REDACTED]"
+        );
+    }
 }

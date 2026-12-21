@@ -887,3 +887,64 @@ pub(super) async fn handle_datadog_traces(
 
     Ok(route.taken())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::{KeyType, TelemetryKeyPolicy};
+    use axum::http::HeaderValue;
+
+    #[tokio::test]
+    async fn datadog_logs_and_helpers_cover_timestamps_trace_ids_and_extra_fields(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (state, keys, buffer, _, _) = TelemetryState::in_memory();
+        keys.upsert_key(TelemetryKeyPolicy {
+            id: "k-dd".to_string(),
+            project_id: "p-dd".to_string(),
+            secret_key: "dd-secret".to_string(),
+            key_type: KeyType::Server,
+            enabled: true,
+            expired: false,
+            pinned_service_name: None,
+            allowed_origins: vec![],
+            requests_per_minute_limit: None,
+            vercel_webhook_secret: None,
+        });
+        let logs = json!([
+            {
+                "message": "order failed",
+                "status": "unknown-level",
+                "timestamp": "2026-05-01T12:00:00Z",
+                "service": "checkout",
+                "hostname": "web-1",
+                "ddtags": "env:prod,tier:api",
+                "ddsource": "nodejs",
+                "dd": {
+                    "trace_id": "0123456789abcdef0123456789abcdef",
+                    "span_id": "0123456789abcdef"
+                },
+                "http_status": 502,
+                "region": "us-east-1",
+                "ignored_null": null
+            },
+            {
+                "message": "second entry",
+                "date": 1_700_000_000_000i64,
+                "service": "checkout"
+            }
+        ]);
+        let mut headers = HeaderMap::new();
+        headers.insert("dd-api-key", HeaderValue::from_static("dd-secret"));
+        headers.insert("content-type", HeaderValue::from_static("application/json"));
+        let resp = datadog_logs(State(state), headers, Bytes::from(logs.to_string()))
+            .await
+            .map_err(|_| "datadog_logs failed")?;
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        let rows = buffer.rows_for_table("LogItemV3");
+        assert_eq!(rows.len(), 2);
+        assert!(rows
+            .iter()
+            .any(|r| r.get("traceId") == Some(&json!("0123456789abcdef0123456789abcdef"))));
+        Ok(())
+    }
+}

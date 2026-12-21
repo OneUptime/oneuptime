@@ -1275,4 +1275,69 @@ mod tests {
         assert_eq!(buffer.rows_for_table("SpanItemV3").len(), 4);
         Ok(())
     }
+
+    #[test]
+    fn decode_prometheus_write_request_and_loki_proto_and_json_cover_decoders() {
+        use crate::wire::ProtoWriter;
+
+        // Prometheus WriteRequest via decode_prometheus_write_request
+        let mut pw = ProtoWriter::new();
+        let mut ts = ProtoWriter::new();
+        let mut l1 = ProtoWriter::new();
+        l1.write_string_field(1, "__name__");
+        l1.write_string_field(2, "jobs_total");
+        ts.write_bytes_field(1, &l1.into_bytes());
+        let mut s1 = ProtoWriter::new();
+        s1.write_f64_field(1, 5.0);
+        s1.write_varint_field(2, 1_700_000_000_000);
+        ts.write_bytes_field(2, &s1.into_bytes());
+        pw.write_bytes_field(1, &ts.into_bytes());
+
+        let parsed = decode_prometheus_write_request("proj-1", &pw.into_bytes());
+        assert!(parsed.is_ok());
+        if let Ok(res) = parsed {
+            assert_eq!(res.samples_written(), 1);
+            assert_eq!(res.histograms_written(), 0);
+            assert!(res.refusal_text().is_none());
+            assert_eq!(res.rows.len(), 1);
+        }
+
+        // Loki protobuf logproto.PushRequest with timestamp + line + structured_metadata + skip fields
+        let mut lp = ProtoWriter::new();
+        let mut stream = ProtoWriter::new();
+        stream.write_string_field(1, r#"{service="api", level="error"}"#);
+        let mut entry = ProtoWriter::new();
+        let mut ts_pb = ProtoWriter::new();
+        ts_pb.write_varint_field(1, 1_700_000_000);
+        ts_pb.write_varint_field(2, 500_000);
+        ts_pb.write_varint_field(99, 0);
+        entry.write_bytes_field(1, &ts_pb.into_bytes());
+        entry.write_string_field(2, "request failed");
+        let mut meta = ProtoWriter::new();
+        meta.write_string_field(1, "trace_id");
+        meta.write_string_field(2, "0123456789abcdef0123456789abcdef");
+        meta.write_varint_field(99, 0);
+        entry.write_bytes_field(3, &meta.into_bytes());
+        entry.write_varint_field(99, 0);
+        stream.write_bytes_field(2, &entry.into_bytes());
+        stream.write_varint_field(99, 0);
+        lp.write_bytes_field(1, &stream.into_bytes());
+        lp.write_varint_field(99, 0);
+
+        let loki_rows = decode_loki_proto("proj-1", &lp.into_bytes());
+        assert!(loki_rows.is_ok());
+        assert_eq!(loki_rows.map(|r| r.len()).ok(), Some(1));
+        assert!(decode_loki_proto(
+            "proj-1",
+            &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+        )
+        .is_err());
+
+        // Loki JSON edge cases: invalid JSON, missing streams, structured metadata array
+        assert!(decode_loki_json_to_otlp(b"not-json").is_err());
+        assert!(decode_loki_json_to_otlp(b"{}").is_err());
+        let ok_json = br#"{"streams":[{"stream":{"app":"web"},"values":[["1700000000000000000","hi",{"req":"1"}]]}]}"#;
+        let otlp = decode_loki_json_to_otlp(ok_json);
+        assert!(otlp.is_ok());
+    }
 }
