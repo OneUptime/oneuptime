@@ -1,5 +1,5 @@
 import CronTab, { CronExpressionFields, CronPreset } from "../../Utils/CronTab";
-import cronParser from "cron-parser";
+import { CronExpressionParser } from "cron-parser";
 
 /**
  * These tests cross-check our dependency-free CronTab engine against
@@ -16,7 +16,7 @@ function cronParserNextTimes(
 ): Array<number> {
   const interval: {
     next: () => { toDate: () => Date };
-  } = cronParser.parseExpression(expression, {
+  } = CronExpressionParser.parse(expression, {
     currentDate: from,
     tz: "UTC",
   }) as unknown as { next: () => { toDate: () => Date } };
@@ -114,7 +114,7 @@ describe("CronTab", () => {
       expect(CronTab.getHumanReadableDescription(value)).toBeTruthy();
       // cron-parser must also accept it (guards against BullMQ rejecting).
       expect(() => {
-        return cronParser.parseExpression(value, { tz: "UTC" });
+        return CronExpressionParser.parse(value, { tz: "UTC" });
       }).not.toThrow();
     });
   });

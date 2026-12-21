@@ -28,20 +28,17 @@ const path = require("path");
 const sharedProjectConfig = {
   setupFilesAfterEnv: [path.join(__dirname, "src/__tests__/setup.ts")],
   /*
-   * react-native-marked's parser is ESM-only. Metro handles those modules
-   * natively; Jest needs the same Babel transform allowlist or it tries to
-   * execute their `import`/`export` syntax as CommonJS before renderer tests
-   * can run.
+   * react-native-marked's parser (`marked`, `github-slugger`) and the patched
+   * `plist` v5 / `parse5` v8 packages are ESM-only. Metro and Node 26 handle
+   * those modules natively; Jest's CJS VM needs the same Babel transform
+   * allowlist or it fails on their `import`/`export` syntax before tests run.
    */
   transformIgnorePatterns: [
-    "/node_modules/(?!(.pnpm|react-native|@react-native|@react-native-community|expo|@expo|@expo-google-fonts|react-navigation|@react-navigation|@sentry/react-native|native-base|standard-navigation|marked|github-slugger))",
+    "/node_modules/(?!(.pnpm|react-native|@react-native|@react-native-community|expo|@expo|@expo-google-fonts|react-navigation|@react-navigation|@sentry/react-native|native-base|standard-navigation|marked|github-slugger|plist|parse5))",
     "/node_modules/react-native-reanimated/plugin/",
     "/node_modules/@react-native/babel-preset/",
   ],
-  testMatch: [
-    "<rootDir>/src/**/*.test.ts",
-    "<rootDir>/src/**/*.test.tsx",
-  ],
+  testMatch: ["<rootDir>/src/**/*.test.ts", "<rootDir>/src/**/*.test.tsx"],
   /*
    * A suite that holds the app's copy of the server's words to Common's
    * imports the Common module (sessionEnded, clientRenewAhead and
