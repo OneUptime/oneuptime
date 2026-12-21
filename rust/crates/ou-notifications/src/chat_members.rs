@@ -769,6 +769,7 @@ pub async fn find_readable(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn a_refusal_names_the_workspace_to_connect() {
@@ -834,5 +835,193 @@ mod tests {
                     .to_owned()
             )
         );
+    }
+
+    #[tokio::test]
+    async fn chat_members_record_kinds_blocked_states_missing_table_and_payment_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // ChatRecordKind metadata across all variants
+        for kind in [
+            ChatRecordKind::Incident,
+            ChatRecordKind::Alert,
+            ChatRecordKind::IncidentEpisode,
+            ChatRecordKind::AlertEpisode,
+            ChatRecordKind::ScheduledMaintenance,
+            ChatRecordKind::SecurityCase,
+        ] {
+            assert!(!kind.table().is_empty());
+            assert!(!kind.noun().is_empty());
+            assert!(!kind.key().is_empty());
+            assert!(!kind.project_sql().is_empty());
+            let _ = kind.is_private_sql();
+        }
+
+        // write_refusal PaymentRequired + missing_table
+        assert_eq!(
+            write_refusal(DbError::PaymentRequired("Upgrade plan.".to_owned()), "ack"),
+            ChatRefusal::Said("Upgrade plan.".to_owned())
+        );
+        assert!(missing_table("NoSuchTable", "ack")
+            .text(ChatWorkspace::Slack("T1"))
+            .contains("Could not ack"));
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let svc = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+
+        // Blank workspace / user IDs return empty / None / NotConnected
+        assert!(connected_projects(&pool, ChatWorkspace::Slack("   "))
+            .await
+            .map_err(|r| r.text(ChatWorkspace::Slack("T1")))?
+            .is_empty());
+        assert!(
+            connected_account(&pool, ChatWorkspace::Slack("T1"), Uuid::new_v4(), "   ")
+                .await
+                .map_err(|r| r.text(ChatWorkspace::Slack("T1")))?
+                .is_none()
+        );
+        assert!(matches!(
+            member_in_workspace(&pool, None, ChatWorkspace::Slack("T1"), "   ").await,
+            Err(ChatRefusal::NotConnected)
+        ));
+
+        // Blocked project & blocked user checks via member_props
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "isBlocked", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'Blocked Proj', $2, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(project_id)
+        .bind(format!("bp-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "name", "email", "slug", "isBlocked", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'Blocked User', 'b@cm.test', $2, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(user_id)
+        .bind(format!("u-{}", user_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Ops', $3, NOW(), NOW(), 1)"#,
+        )
+        .bind(team_id)
+        .bind(project_id)
+        .bind(format!("t-{}", team_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+
+        assert_eq!(
+            member_props(&pool, None, project_id, user_id).await.err(),
+            Some(ChatRefusal::said(PROJECT_BLOCKED_MESSAGE))
+        );
+        assert_eq!(
+            member_props(&pool, None, Uuid::new_v4(), user_id)
+                .await
+                .err(),
+            Some(ChatRefusal::said(NOT_A_PROJECT_MEMBER_MESSAGE))
+        );
+
+        sqlx::query(r#"UPDATE "Project" SET "isBlocked" = FALSE WHERE "_id" = $1"#)
+            .bind(project_id)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            member_props(&pool, None, project_id, user_id).await.err(),
+            Some(ChatRefusal::said(USER_BLOCKED_MESSAGE))
+        );
+        assert_eq!(
+            member_props(&pool, None, project_id, Uuid::new_v4())
+                .await
+                .err(),
+            Some(ChatRefusal::said(NOT_A_PROJECT_MEMBER_MESSAGE))
+        );
+        sqlx::query(r#"UPDATE "User" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+            .bind(user_id)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            member_props(&pool, None, project_id, user_id).await.err(),
+            Some(ChatRefusal::said(NOT_A_PROJECT_MEMBER_MESSAGE))
+        );
+        sqlx::query(r#"UPDATE "Project" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+            .bind(project_id)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            member_props(&pool, None, project_id, user_id).await.err(),
+            Some(ChatRefusal::said(NOT_A_PROJECT_MEMBER_MESSAGE))
+        );
+
+        // Missing record across IncidentEpisode, AlertEpisode, SecurityCase
+        for kind in [
+            ChatRecordKind::IncidentEpisode,
+            ChatRecordKind::AlertEpisode,
+            ChatRecordKind::SecurityCase,
+        ] {
+            let res = member_for_record(
+                &pool,
+                None,
+                ChatWorkspace::Slack("T1"),
+                "U1",
+                kind,
+                Uuid::new_v4(),
+                "open",
+            )
+            .await;
+            assert!(res.is_err());
+        }
+
+        // count_readable, find_readable, create_as_member, assert_may_create with nonexistent table
+        let member = ChatMember {
+            user_id,
+            project_id,
+            props: InteractionProps::default(),
+        };
+        assert_eq!(
+            count_readable(&svc, &member, "NoSuchTable", Map::new()).await,
+            0
+        );
+        assert!(find_readable(
+            &svc,
+            &member,
+            "NoSuchTable",
+            Map::new(),
+            &select_of(&["_id"]),
+            &Map::new(),
+            5,
+        )
+        .await
+        .is_empty());
+        assert!(
+            create_as_member(&svc, &member, "NoSuchTable", Map::new(), Map::new(), "crt")
+                .await
+                .is_err()
+        );
+        assert!(
+            assert_may_create(&svc, &member, "NoSuchTable", Map::new(), "crt")
+                .await
+                .is_err()
+        );
+
+        Ok(())
     }
 }

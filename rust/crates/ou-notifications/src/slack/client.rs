@@ -1520,3 +1520,173 @@ impl SlackClient {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod slack_client_unit_tests {
+    use super::*;
+    use axum::extract::Path;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::{Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn slack_client_edge_cases_thread_fallback_errors_and_response_url(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(sanitize_slack_channel_name("!!!"), "oneuptime-channel");
+        let msg = slack_channel_message(&json!({
+            "ts": "1700.1",
+            "user": "U1",
+            "text": "",
+            "attachments": [{ "text": "att text", "fallback": "att fb" }]
+        }));
+        assert!(msg.is_some_and(|m| m.text.contains("att text")));
+
+        let mode = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/api/{method}",
+                any({
+                    let mode = Arc::clone(&mode);
+                    move |Path(method): Path<String>, body: String| {
+                        let mode = Arc::clone(&mode);
+                        async move {
+                            let m = mode.load(Ordering::SeqCst);
+                            match method.as_str() {
+                                "auth.test" => (
+                                    StatusCode::OK,
+                                    Json(json!({ "ok": true, "team_id": "T1" })),
+                                ),
+                                "chat.postMessage" => {
+                                    if body.contains("thread_ts") && m == 0 {
+                                        (
+                                            StatusCode::OK,
+                                            Json(json!({ "ok": false, "error": "thread_not_found" })),
+                                        )
+                                    } else {
+                                        (
+                                            StatusCode::OK,
+                                            Json(json!({ "ok": true, "ts": "1700.1", "channel": "C1" })),
+                                        )
+                                    }
+                                }
+                                "conversations.invite" => (
+                                    StatusCode::OK,
+                                    Json(json!({ "ok": false, "error": "cant_invite_self" })),
+                                ),
+                                "conversations.history"
+                                | "conversations.replies"
+                                | "conversations.setTopic"
+                                | "conversations.archive"
+                                | "users.info"
+                                | "users.lookupByEmail" => (
+                                    StatusCode::OK,
+                                    Json(json!({ "ok": false, "error": "channel_not_found" })),
+                                ),
+                                _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/resp-fail",
+                any(|| async { (StatusCode::BAD_GATEWAY, "upstream err") }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = SlackClient::new(format!("{base}/api"), false);
+        assert_eq!(client.auth_test("xoxb").await?["team_id"], "T1");
+
+        // chat_post with is_broadcast: true and thread_not_found retry via chat_post_thread_text
+        let built = build_slack_blocks(
+            &[SlackBlockInput::Markdown("hi".to_owned())],
+            &HashMap::new(),
+            false,
+        );
+        let posted = client
+            .chat_post(
+                "xoxb",
+                "C1",
+                "hi",
+                &built,
+                Some(SlackReply {
+                    ts: "1700.0",
+                    is_broadcast: true,
+                }),
+            )
+            .await?;
+        assert_eq!(posted.ts, "1700.1");
+        let thread_posted = client
+            .chat_post_thread_text("xoxb", "C1", "1700.0", "reply")
+            .await?;
+        assert_eq!(thread_posted, "1700.1");
+
+        // conversations_invite empty & error returning all users in failed
+        assert!(client
+            .conversations_invite("xoxb", "C1", &[])
+            .await?
+            .is_empty());
+        let failed = client
+            .conversations_invite("xoxb", "C1", &["U1".to_owned(), "U2".to_owned()])
+            .await?;
+        assert_eq!(failed, vec!["U1", "U2"]);
+
+        // Error paths on channel_messages (with oldest), conversations_replies, conversations_history_single,
+        // conversations_history_raw, set_topic, archive, users_info_name, users_lookup_by_email
+        assert!(client
+            .channel_messages("xoxb", "C1", 5, Some(chrono::Utc::now()))
+            .await
+            .is_err());
+        assert!(client
+            .conversations_history_single("xoxb", "C1", "1700.0")
+            .await
+            .is_err());
+        assert!(client
+            .conversations_replies("xoxb", "C1", "1700.0", 5)
+            .await
+            .is_err());
+        assert!(client
+            .conversations_history_raw("xoxb", "C1", 5)
+            .await
+            .is_err());
+        assert!(client
+            .conversations_set_topic("xoxb", "C1", "topic")
+            .await
+            .is_err());
+        assert!(client.conversations_archive("xoxb", "C1").await.is_err());
+        assert!(client.users_info_name("xoxb", "U1").await.is_err());
+        assert!(client
+            .users_lookup_by_email("xoxb", "a@b.test")
+            .await
+            .is_err());
+
+        // post_response_url: invalid URL, non-slack host (when enforce=true), HTTP 502, transport error
+        let strict = SlackClient::new("https://slack.com/api", true);
+        assert!(strict
+            .post_response_url("not a url", &json!({ "text": "x" }))
+            .await
+            .is_err());
+        assert!(strict
+            .post_response_url("https://evil.example/hook", &json!({ "text": "x" }))
+            .await
+            .is_err());
+        assert!(client
+            .post_response_url(&format!("{base}/resp-fail"), &json!({ "text": "x" }))
+            .await
+            .is_err());
+        assert!(client
+            .post_response_url("http://127.0.0.1:1/hook", &json!({ "text": "x" }))
+            .await
+            .is_err());
+
+        srv.abort();
+        Ok(())
+    }
+}

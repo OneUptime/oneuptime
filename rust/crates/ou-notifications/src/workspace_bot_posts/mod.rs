@@ -1540,3 +1540,486 @@ impl WorkspaceBotPosts {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+mod workspace_bot_posts_unit_tests {
+    use super::*;
+    use axum::extract::Path;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::{Json, Router};
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn bot_posts_renderers_errors_and_live_mock_channel_and_post_edges(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Pure error / message / renderer helpers
+        assert!(cannot_post_as_bot_reason(WorkspaceType::Slack, true).contains("reconnect"));
+        assert!(cannot_post_as_bot_reason(WorkspaceType::Matrix, false).contains("not connected"));
+        assert!(
+            mattermost_matrix::bot_not_in_team_message("ops", Some("private"))
+                .contains("private channel")
+        );
+        assert!(mattermost_matrix::bot_not_in_team_message("ops", None).contains("Manage team"));
+        assert!(mattermost_matrix::roster_rejection_message(
+            "ops",
+            Some("private"),
+            InstallState::PermissionDenied,
+            &TeamsError::Transport("403".to_owned()),
+        )
+        .contains("private channel"));
+        assert!(mattermost_matrix::roster_rejection_message(
+            "ops",
+            None,
+            InstallState::PermissionDenied,
+            &TeamsError::Transport("403".to_owned()),
+        )
+        .contains("admin consent"));
+
+        let srv_err = ServerError::unanswered("timed out".to_owned());
+        let msg_nu = MessageNotUpdated::from(srv_err);
+        assert_eq!(msg_nu.reason, "timed out");
+        assert!(!msg_nu.is_gone);
+        let np = NotPosted::from("denied".to_owned());
+        assert_eq!(np.reason, "denied");
+
+        // Header + Context + LinkButton in Slack & Matrix block renderers + except_channel_ids
+        let blocks = vec![
+            PostBlock::Header("Head".to_owned()),
+            PostBlock::Markdown("Body".to_owned()),
+            PostBlock::Context("Ctx".to_owned()),
+            PostBlock::LinkButton {
+                title: "Open".to_owned(),
+                action_id: "act".to_owned(),
+                url: "https://app.test/1".to_owned(),
+            },
+        ];
+        let slack_blocks = slack_blocks_of(&blocks);
+        assert_eq!(slack_blocks.len(), 4);
+        let matrix_body = matrix_message(&blocks, &[], None);
+        assert!(matrix_body.is_object());
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let mode = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/slack/{method}",
+                any({
+                    let mode = Arc::clone(&mode);
+                    move |Path(method): Path<String>| {
+                        let mode = Arc::clone(&mode);
+                        async move {
+                            let m = mode.load(Ordering::SeqCst);
+                            match method.as_str() {
+                                "conversations.create" => match m {
+                                    1 => (
+                                        StatusCode::OK,
+                                        Json(json!({ "ok": false, "error": "team_access_not_granted" })),
+                                    ),
+                                    _ => (StatusCode::OK, Json(json!({ "ok": true, "channel": {} }))),
+                                },
+                                "conversations.invite" => (
+                                    StatusCode::OK,
+                                    Json(json!({ "ok": false, "error": "cant_invite_self" })),
+                                ),
+                                "conversations.info" => match m {
+                                    1 => (
+                                        StatusCode::OK,
+                                        Json(json!({ "ok": false, "error": "channel_not_found" })),
+                                    ),
+                                    _ => (
+                                        StatusCode::OK,
+                                        Json(json!({ "ok": false, "error": "fatal_error" })),
+                                    ),
+                                },
+                                "users.info" | "users.lookupByEmail" | "conversations.setTopic"
+                                | "conversations.archive" => (
+                                    StatusCode::OK,
+                                    Json(json!({ "ok": false, "error": "invalid_auth" })),
+                                ),
+                                _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/{tenant}/oauth2/v2.0/token",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "access_token": "graph.tok.jwt", "expires_in": 3600 })),
+                    )
+                }),
+            )
+            .route(
+                "/v1.0/teams/{team}/channels",
+                any(|| async { (StatusCode::CREATED, Json(json!({ "displayName": "no-id" }))) }),
+            )
+            .route(
+                "/v1.0/teams/{team}/installedApps",
+                any({
+                    let mode = Arc::clone(&mode);
+                    move || {
+                        let mode = Arc::clone(&mode);
+                        async move {
+                            match mode.load(Ordering::SeqCst) {
+                                0 => (StatusCode::OK, Json(json!({ "value": [] }))),
+                                1 => (
+                                    StatusCode::FORBIDDEN,
+                                    Json(json!({ "error": { "code": "Authorization_RequestDenied", "message": "denied" } })),
+                                ),
+                                2 => (
+                                    StatusCode::OK,
+                                    Json(json!({ "value": [], "@odata.nextLink": "https://evil.example/next" })),
+                                ),
+                                _ => (
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    Json(json!({ "error": { "message": "boom" } })),
+                                ),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api/v4/channels",
+                any(|| async { (StatusCode::CREATED, Json(json!({ "name": "no-id" }))) }),
+            )
+            .route(
+                "/api/v4/channels/{cid}",
+                any(|| async { (StatusCode::OK, Json(json!({ "name": "no-id" }))) }),
+            )
+            .route(
+                "/api/v4/teams/{tid}/channels/name/{name}",
+                any(|| async { (StatusCode::FORBIDDEN, Json(json!({ "message": "forbidden" }))) }),
+            )
+            .route(
+                "/api/v4/users/me/teams",
+                any(|| async { (StatusCode::OK, Json(json!([{ "id": "other-team" }]))) }),
+            )
+            .route(
+                "/api/v4/posts",
+                any({
+                    let mode = Arc::clone(&mode);
+                    move || {
+                        let mode = Arc::clone(&mode);
+                        async move {
+                            if mode.load(Ordering::SeqCst) == 1 {
+                                (StatusCode::FORBIDDEN, Json(json!({ "message": "not in channel" })))
+                            } else {
+                                (StatusCode::CREATED, Json(json!({ "message": "no-id" })))
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/_matrix/client/v3/createRoom",
+                any(|| async { (StatusCode::OK, Json(json!({}))) }),
+            )
+            .route(
+                "/_matrix/client/v3/rooms/{room}/invite",
+                any({
+                    let mode = Arc::clone(&mode);
+                    move || {
+                        let mode = Arc::clone(&mode);
+                        async move {
+                            if mode.load(Ordering::SeqCst) == 1 {
+                                (
+                                    StatusCode::FORBIDDEN,
+                                    Json(json!({ "errcode": "M_FORBIDDEN", "error": "User is already in the room" })),
+                                )
+                            } else {
+                                (
+                                    StatusCode::FORBIDDEN,
+                                    Json(json!({ "errcode": "M_FORBIDDEN", "error": "no permission" })),
+                                )
+                            }
+                        }
+                    }
+                }),
+            )
+            .fallback(any(|| async {
+                (StatusCode::NOT_FOUND, Json(json!({ "errcode": "M_NOT_FOUND", "error": "not found" })))
+            }));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let secret = "0123456789abcdef0123456789abcdef";
+        let svc = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                encryption_secret: secret.to_owned(),
+                ..PgServiceConfig::default()
+            },
+        ));
+        let mut teams = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+        teams.graph_origin_override = Some(base.clone());
+        teams.sign_in_origin_override = Some(base.clone());
+        let ssrf = SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: AllowlistEntry::parse("127.0.0.1")
+                .into_iter()
+                .chain(AllowlistEntry::parse("localhost"))
+                .collect(),
+            ..SsrfPolicy::default()
+        };
+        let posts = WorkspaceBotPosts::new(pool.clone(), Arc::clone(&svc))
+            .with_slack_client(SlackClient::new(format!("{base}/slack"), false))
+            .with_teams_client(teams)
+            .with_teams_app(TeamsAppCredentials {
+                client_id: Some("cid".to_owned()),
+                client_secret: Some("csec".to_owned()),
+                tenant_id: Some("t1".to_owned()),
+            })
+            .with_ssrf_policy(ssrf);
+
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'BP WaveE2', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project_id)
+        .bind(format!("bp-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // 1. Unconnected project -> post returns not_sent, does_channel_exist returns Err
+        let mut slack_post = BotPost::new(WorkspaceType::Slack, &blocks);
+        let ch_names = vec!["general".to_owned()];
+        slack_post.channel_names = &ch_names;
+        let not_sent = posts.post(project_id, &slack_post).await;
+        assert!(not_sent
+            .not_sent_reason
+            .as_deref()
+            .is_some_and(|r| r.to_lowercase().contains("not connected")));
+        assert!(posts
+            .does_channel_exist(project_id, WorkspaceType::Slack, "general", None)
+            .await
+            .is_err());
+
+        // 2. Slack create_channel: org with empty workspaces (blank & named enterprise), team_access_not_granted, missing id
+        let org_empty_auth = ProjectAuth {
+            id: Some(Uuid::new_v4()),
+            auth_token: "xoxb-1".to_owned(),
+            auth_token_expires_at: None,
+            workspace_project_id: "E1".to_owned(),
+            misc_data: json!({
+                "isEnterpriseInstall": true,
+                "enterpriseId": "E1",
+                "enterpriseName": "",
+                "workspacesReadAt": chrono::Utc::now().to_rfc3339(),
+                "workspaces": []
+            }),
+            is_broken: false,
+        };
+        assert!(posts
+            .create_channel(
+                project_id,
+                WorkspaceType::Slack,
+                &org_empty_auth,
+                "inc-1",
+                true,
+                None
+            )
+            .await
+            .is_err_and(|e| e.is_workspace_not_added));
+
+        let org_with_ws = ProjectAuth {
+            misc_data: json!({
+                "isEnterpriseInstall": true,
+                "enterpriseId": "E1",
+                "enterpriseName": "AcmeOrg",
+                "defaultWorkspaceId": "T1",
+                "workspacesReadAt": chrono::Utc::now().to_rfc3339(),
+                "workspaces": [{ "id": "T1", "name": "Eng" }]
+            }),
+            ..org_empty_auth.clone()
+        };
+        mode.store(1, Ordering::SeqCst);
+        assert!(posts
+            .create_channel(
+                project_id,
+                WorkspaceType::Slack,
+                &org_with_ws,
+                "inc-1",
+                true,
+                Some("T1")
+            )
+            .await
+            .is_err());
+        mode.store(0, Ordering::SeqCst);
+        assert!(posts
+            .create_channel(
+                project_id,
+                WorkspaceType::Slack,
+                &org_with_ws,
+                "inc-1",
+                false,
+                Some("T1")
+            )
+            .await
+            .is_err_and(|e| e.reason.contains("did not say which channel")));
+
+        // Slack invite / info / user / topic / archive errors
+        assert!(posts
+            .invite(WorkspaceType::Slack, &org_with_ws, "C1", "U1")
+            .await
+            .is_err());
+        assert!(posts
+            .account_by_email(WorkspaceType::Slack, &org_with_ws, "a@b.test")
+            .await
+            .is_err());
+        assert!(posts
+            .name_of_account(project_id, WorkspaceType::Slack, &org_with_ws, "U1")
+            .await
+            .is_err());
+        mode.store(1, Ordering::SeqCst);
+        assert!(posts
+            .topic(WorkspaceType::Slack, &org_with_ws, "C1")
+            .await?
+            .is_none());
+        mode.store(0, Ordering::SeqCst);
+        assert!(posts
+            .topic(WorkspaceType::Slack, &org_with_ws, "C1")
+            .await
+            .is_err());
+        assert!(posts
+            .set_topic(WorkspaceType::Slack, &org_with_ws, "C1", "t")
+            .await
+            .is_err());
+        assert!(posts
+            .archive_channel(WorkspaceType::Slack, &org_with_ws, "C1")
+            .await
+            .is_err());
+
+        // 3. Teams create_channel missing id & is_app_installed_in_team (NotInstalled, PermissionDenied, Unknown nextLink, Unknown 500)
+        let teams_auth = ProjectAuth {
+            id: Some(Uuid::new_v4()),
+            auth_token: "graph.tok.jwt".to_owned(),
+            auth_token_expires_at: Some(chrono::Utc::now() + chrono::Duration::hours(1)),
+            workspace_project_id: "t1".to_owned(),
+            misc_data: json!({ "tenantId": "t1", "botId": "bot-1" }),
+            is_broken: false,
+        };
+        assert!(posts
+            .create_channel(
+                project_id,
+                WorkspaceType::MicrosoftTeams,
+                &teams_auth,
+                "inc-1",
+                false,
+                Some("team-1")
+            )
+            .await
+            .is_err_and(|e| e.reason.contains("did not say which channel")));
+        for (m, expected) in [
+            (0, InstallState::NotInstalled),
+            (1, InstallState::PermissionDenied),
+            (2, InstallState::Unknown),
+            (3, InstallState::Unknown),
+        ] {
+            mode.store(m, Ordering::SeqCst);
+            assert_eq!(
+                posts
+                    .is_app_installed_in_team(project_id, &teams_auth, "team-1")
+                    .await,
+                expected
+            );
+        }
+
+        // 4. Mattermost create_channel unreadable + bot not in team (named & default) + unreadable channel + DNS localhost!
+        let mm_auth = ProjectAuth {
+            id: Some(Uuid::new_v4()),
+            auth_token: "mm-tok".to_owned(),
+            auth_token_expires_at: None,
+            workspace_project_id: "mm-t1".to_owned(),
+            misc_data: json!({
+                "serverUrl": base.replace("127.0.0.1", "localhost"),
+                "teamId": "mm-t1"
+            }),
+            is_broken: false,
+        };
+        assert!(posts
+            .create_channel(
+                project_id,
+                WorkspaceType::Mattermost,
+                &mm_auth,
+                "inc-1",
+                false,
+                Some("mm-t1")
+            )
+            .await
+            .is_err_and(|e| e.reason.contains("could not read")));
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceProjectAuthToken" ("_id", "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Mattermost', 'mm-t1', $3, $4, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(ou_crypto::encrypt("mm-tok", secret))
+        .bind(mm_auth.misc_data.clone())
+        .execute(&pool)
+        .await?;
+        let mut mm_post = BotPost::new(WorkspaceType::Mattermost, &blocks);
+        let mm_cids = vec!["c-bad".to_owned()];
+        let mm_cnames = vec!["ops".to_owned()];
+        mm_post.channel_ids = &mm_cids;
+        mm_post.channel_names = &mm_cnames;
+        mm_post.team_id = Some("mm-t1");
+        let mm_resp = posts.post(project_id, &mm_post).await;
+        assert!(!mm_resp.errors.is_empty());
+
+        // 5. Matrix create_channel missing room_id, invite already-in-room vs 403, empty room name!
+        let mx_auth = ProjectAuth {
+            id: Some(Uuid::new_v4()),
+            auth_token: "mx-tok".to_owned(),
+            auth_token_expires_at: None,
+            workspace_project_id: "matrix.test".to_owned(),
+            misc_data: json!({ "homeserverUrl": base }),
+            is_broken: false,
+        };
+        assert!(posts
+            .create_channel(
+                project_id,
+                WorkspaceType::Matrix,
+                &mx_auth,
+                "inc-1",
+                true,
+                None
+            )
+            .await
+            .is_err_and(|e| e.reason.contains("did not say which room")));
+        mode.store(1, Ordering::SeqCst);
+        posts
+            .invite(
+                WorkspaceType::Matrix,
+                &mx_auth,
+                "!r:matrix.test",
+                "@u:matrix.test",
+            )
+            .await?;
+        mode.store(0, Ordering::SeqCst);
+        assert!(posts
+            .invite(
+                WorkspaceType::Matrix,
+                &mx_auth,
+                "!r:matrix.test",
+                "@u:matrix.test"
+            )
+            .await
+            .is_err());
+
+        srv.abort();
+        Ok(())
+    }
+}

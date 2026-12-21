@@ -12,18 +12,21 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::router_support::{router, send};
 use async_trait::async_trait;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::{KeyPair as _, RsaKeyPair, RSA_PKCS1_SHA256};
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use chrono::Utc;
+use ou_notifications::router::NotificationRouterState;
 use ou_notifications::teams::{
     BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
@@ -386,5 +389,65 @@ async fn the_bot_says_why_it_refused_a_token_the_bot_framework_signed() -> TestR
     ] {
         assert_eq!(verifier.read_refusal(&bearer, channel, NOW).await, None);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn bot_endpoint_refused_token_tells_outcome_with_activity_tenant_id() -> TestResult {
+    let _turn = REGISTRY.lock().await;
+    let collected = Arc::new(Collected::default());
+    register(Some(collected.clone()));
+
+    let public = Signer::new("public-key")?;
+    let government = Signer::new("government-key")?;
+    let base = identities(&public, &government).await?;
+    let mut verifier = BotFrameworkTokenVerifier::new(
+        MicrosoftTeamsCloud::Commercial,
+        APP_ID,
+        Some(format!("{base}/public/openid")),
+    );
+    verifier.other_cloud_openid_metadata_url = format!("{base}/government/openid");
+    let app = router(NotificationRouterState {
+        bot_verifier: Some(Arc::new(verifier)),
+        ..NotificationRouterState::default()
+    });
+
+    let now = Utc::now().timestamp();
+    let live_claims = json!({
+        "iss": PUBLIC_ISSUER,
+        "aud": OTHER_APP_ID,
+        "exp": now + 600,
+        "nbf": now - 60,
+        "serviceurl": SERVICE_URL,
+    });
+    let bearer = public.bearer(&live_claims)?;
+    let activity = json!({
+        "type": "message",
+        "channelId": "msteams",
+        "conversation": {"id": "19:conv", "tenantId": "tenant-from-conv"},
+        "text": "hi"
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/microsoft-bot/messages")
+        .header("content-type", "application/json")
+        .header("authorization", bearer)
+        .body(Body::from(activity.to_string()))?;
+    let reply = send(&app, req).await?;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+
+    let told = collected.after(1).await;
+    register(None);
+    assert_eq!(told.len(), 1);
+    assert!(matches!(
+        &told[0],
+        WorkspaceAppOutcome::MicrosoftTeamsIncoming {
+            outcome: MicrosoftTeamsIncomingOutcome::Refused {
+                problem: WorkspaceAppProblem::BotAppIdMismatch,
+                ..
+            },
+            tenant_id: Some(t),
+        } if t == "tenant-from-conv"
+    ));
     Ok(())
 }

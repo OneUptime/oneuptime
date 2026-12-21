@@ -904,4 +904,146 @@ mod tests {
         assert!(text.contains("*Feedback:*\n\n> Wrong metric "), "{text}");
         assert!(!text.contains("<!channel>"), "{text}");
     }
+
+    #[tokio::test]
+    async fn operator_slack_feedback_variants_attribution_chunking_and_failed_webhook() {
+        // Object feedback (non-string), unknown reaction, missing actionName, like reaction with empty conversation_type
+        assert!(read_teams_ai_feedback(&json!({ "value": { "actionName": "other" } })).is_none());
+        assert!(read_teams_ai_feedback(&json!({
+            "value": { "actionName": "feedback", "actionValue": { "reaction": "meh" } }
+        }))
+        .is_none());
+        let obj_fb = read_teams_ai_feedback(&json!({
+            "type": "invoke",
+            "name": "message/submitAction",
+            "value": {
+                "actionName": "feedback",
+                "actionValue": {
+                    "reaction": "like",
+                    "feedback": { "feedbackText": "  Great answer!  " }
+                }
+            }
+        }));
+        assert_eq!(
+            obj_fb.as_ref().map(|f| (f.reaction, f.text.as_str())),
+            Some((AiAnswerFeedbackReaction::Like, "Great answer!"))
+        );
+        let no_fb = read_teams_ai_feedback(&json!({
+            "type": "invoke",
+            "name": "message/submitAction",
+            "value": {
+                "actionName": "feedback",
+                "actionValue": { "reaction": "like", "feedback": 42 }
+            }
+        }));
+        assert_eq!(no_fb.as_ref().map(|f| f.text.as_str()), Some(""));
+
+        let like_notice = ai_answer_feedback_text(&AiAnswerFeedbackNotice {
+            chat: "Slack".to_owned(),
+            reaction: AiAnswerFeedbackReaction::Like,
+            feedback: String::new(),
+            project_id: None,
+            project_name: None,
+            conversation_type: None,
+            user_name: None,
+            message_id: None,
+        });
+        assert!(like_notice.contains("*Where:* Slack"), "{like_notice}");
+
+        // Attribution helpers: GOOGLE_ADS via gbraid/wbraid, custom platform, bool/number truthy, name_or_email variants
+        let mut clicks = Map::new();
+        clicks.insert("gbraid".to_owned(), json!(true));
+        let u_google = user_created_text(&UserCreatedNotice {
+            email: Some("only@email.test".to_owned()),
+            name: None,
+            company_phone_number: None,
+            company_name: None,
+            utm_source: None,
+            utm_medium: None,
+            utm_campaign: None,
+            gad_source: None,
+            gad_campaign_id: None,
+            click_ids: Some(clicks),
+        });
+        assert!(u_google.contains(GOOGLE_ADS), "{u_google}");
+
+        let mut num_clicks = Map::new();
+        num_clicks.insert("ttclid".to_owned(), json!(1));
+        let u_other = user_created_text(&UserCreatedNotice {
+            email: None,
+            name: Some("Name Only".to_owned()),
+            company_phone_number: None,
+            company_name: None,
+            utm_source: Some("newsletter".to_owned()),
+            utm_medium: None,
+            utm_campaign: None,
+            gad_source: None,
+            gad_campaign_id: None,
+            click_ids: Some(num_clicks),
+        });
+        assert!(u_other.contains("Name Only"), "{u_other}");
+
+        // Line break splitting (`\r\n`, `\r`, `\n`), UTF-16 truncation + empty webhook no-ops + failed webhook error logging
+        let lines: Vec<&str> = split_line_breaks("a\r\nb\rc\nd").collect();
+        assert_eq!(lines, vec!["a", "b", "c", "d"]);
+        assert!(!cut_to_utf16_prefix(&"x".repeat(4000), 100).is_empty());
+        let long_fb = ai_answer_feedback_text(&AiAnswerFeedbackNotice {
+            chat: "Slack".to_owned(),
+            reaction: AiAnswerFeedbackReaction::Dislike,
+            feedback: "w ".repeat(2000),
+            project_id: None,
+            project_name: None,
+            conversation_type: None,
+            user_name: None,
+            message_id: None,
+        });
+        assert!(!long_fb.is_empty());
+
+        let empty_hooks = OperatorSlackWebhooks::default();
+        empty_hooks.notify_user_created(
+            &UserCreatedNotice {
+                email: Some("a@b.test".to_owned()),
+                name: None,
+                company_phone_number: None,
+                company_name: None,
+                utm_source: None,
+                utm_medium: None,
+                utm_campaign: None,
+                gad_source: None,
+                gad_campaign_id: None,
+                click_ids: None,
+            },
+            None,
+        );
+        empty_hooks.notify_project_created(&ProjectCreatedNotice {
+            project_name: Some("P".to_owned()),
+            project_id: Some("p1".to_owned()),
+            created_owner_name: None,
+            created_owner_email: None,
+            plan_name: None,
+            subscription_status: None,
+            is_billing_enabled: false,
+        });
+        empty_hooks.notify_project_deleted(&ProjectDeletedNotice {
+            project_name: Some("P".to_owned()),
+            project_id: Some("p1".to_owned()),
+            created_at: None,
+            plan_name: None,
+            subscription_status: None,
+            created_by_name: None,
+            created_by_email: None,
+            deletion_reason: None,
+        });
+
+        let client = SlackClient::new("http://127.0.0.1:1/api", false);
+        post_operator_slack(
+            &client,
+            "http://127.0.0.1:1/hook",
+            "hello",
+            "test notice",
+            Some("p1"),
+            Some("u1"),
+        )
+        .await;
+    }
 }

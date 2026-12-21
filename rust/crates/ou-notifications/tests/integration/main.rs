@@ -134,3 +134,4 @@ mod workspace_record_channels_video_and_messaging_sweep_pg;
 mod workspace_rule_updates_pg;
 mod workspace_user_groups;
 mod workspace_wave_e1_pg;
+mod workspace_wave_e2_pg;

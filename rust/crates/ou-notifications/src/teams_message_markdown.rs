@@ -1068,4 +1068,39 @@ mod tests {
         assert!(!note.contains('<') && note.starts_with("see a "), "{note}");
         assert_eq!(html("<attachment id=\"1\">still here"), "still here");
     }
+
+    #[test]
+    fn html_entities_unquoted_attrs_tables_images_code_and_attachments_edges() {
+        // Entities: &amp; &quot; &apos; &nbsp; &#65; &#x42; &#0; &unknown; bare &
+        let entities =
+            html("<p>A &amp; &quot;B&quot; &apos;C&apos;&nbsp;&#65;&#x42;&#0;&nope; & end</p>");
+        assert!(entities.contains("A & \"B\" 'C' AB"), "{entities}");
+
+        // Unquoted attributes + malformed attr + bare domain link + table + header/cell + pre with div/p + empty alt img
+        let rich = concat!(
+            "<p><a href=https://example.com/path target=_blank>link</a> <a =>bad</a></p>",
+            "<table><tr><th>H1</th><th>H2</th></tr><tr><td>C1</td><td>C2</td></tr></table>",
+            "<pre><div>line1</div><p>line2</p></pre>",
+            "<p><img src=\"https://cdn.test/pic.png\" alt=\"\"></p>",
+            "<p>   <span>  spaced  </span>   </p>",
+        );
+        let out = html(rich);
+        assert!(out.contains("H1 | H2"), "{out}");
+        assert!(out.contains("C1 | C2"), "{out}");
+        assert!(out.contains("line1\nline2"), "{out}");
+        assert!(out.contains("https://example.com/path"), "{out}");
+
+        // Attachments with empty name, contentUrl, and messagePreview
+        let with_att = to_markdown(
+            &json!({
+                "body": { "contentType": "text", "content": "  hello  " },
+                "attachments": [
+                    { "id": "a1", "contentType": "reference", "name": "", "contentUrl": "https://files.test/doc" },
+                    { "id": "a2", "contentType": "text/html", "name": "note.txt" }
+                ]
+            }),
+            false,
+        );
+        assert!(with_att.contains("hello"), "{with_att}");
+    }
 }
