@@ -840,3 +840,333 @@ pub fn validate_compiled_schema() -> Result<(), Vec<SchemaValidationIssue>> {
         Err(issues)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::{
+        OrderedJsonObject, SchemaIrChColumn, SchemaIrPgColumn, SchemaIrPgIndex, SchemaIrPgRelation,
+    };
+    use std::fs;
+    use tempfile::tempdir;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn base_pg_model() -> SchemaIrPgModel {
+        SchemaIrPgModel {
+            class_name: "Demo".to_string(),
+            table_name: "Demo".to_string(),
+            singular_name: "Demo".to_string(),
+            plural_name: "Demos".to_string(),
+            crud_api_path: Some("/demo".to_string()),
+            primary_keys: vec!["_id".to_string()],
+            columns: vec![SchemaIrPgColumn {
+                name: "_id".to_string(),
+                sql_type: "uuid".to_string(),
+                column_type: Some("Object ID".to_string()),
+                primary: true,
+                ..SchemaIrPgColumn::default()
+            }],
+            ..SchemaIrPgModel::default()
+        }
+    }
+
+    fn base_ch_model() -> SchemaIrChModel {
+        SchemaIrChModel {
+            class_name: "DemoLog".to_string(),
+            table_name: "DemoLog".to_string(),
+            singular_name: "Demo Log".to_string(),
+            plural_name: "Demo Logs".to_string(),
+            table_engine: "MergeTree".to_string(),
+            crud_api_path: Some("/demo-log".to_string()),
+            primary_keys: vec!["projectId".to_string()],
+            sort_keys: vec!["projectId".to_string()],
+            default_sort_column: "projectId".to_string(),
+            is_exported: true,
+            columns: vec![SchemaIrChColumn {
+                key: "projectId".to_string(),
+                column_type: "Object ID".to_string(),
+                clickhouse_type: "String".to_string(),
+                required: true,
+                is_tenant_id: true,
+                ..SchemaIrChColumn::default()
+            }],
+            ..SchemaIrChModel::default()
+        }
+    }
+
+    fn base_document() -> Result<SchemaIrDocument, SchemaIrError> {
+        let mut doc = SchemaIrDocument {
+            schema_version: CANONICAL_SCHEMA_VERSION,
+            sha256: String::new(),
+            postgres_count: 1,
+            clickhouse_count: 1,
+            clickhouse_exported_count: 1,
+            postgres_models: vec![base_pg_model()],
+            clickhouse_models: vec![base_ch_model()],
+            permission_titles: BTreeMap::from([(
+                "ProjectOwner".to_string(),
+                "Project Owner".to_string(),
+            )]),
+        };
+        doc.canonicalize()?;
+        Ok(doc)
+    }
+
+    #[test]
+    fn clickhouse_column_type_validation_covers_unknown_aggregate_and_simple_aggregate_errors() {
+        assert_eq!(expected_clickhouse_base_type("NotAType"), None);
+
+        assert!(validate_clickhouse_column_type(
+            "AggregateFunction",
+            "AggregateFunction(sum, Float64)",
+            true,
+            false
+        )
+        .is_ok());
+        assert!(
+            validate_clickhouse_column_type("AggregateFunction", "String", true, false)
+                .is_err_and(|e| e.contains("AggregateFunction(...)"))
+        );
+
+        assert!(
+            validate_clickhouse_column_type("UnknownType", "String", true, false)
+                .is_err_and(|e| e.contains("unknown ClickHouse columnType"))
+        );
+
+        assert!(validate_clickhouse_column_type(
+            "Number",
+            "SimpleAggregateFunction(max, Int32)",
+            true,
+            false
+        )
+        .is_ok());
+        assert!(validate_clickhouse_column_type(
+            "Number",
+            "SimpleAggregateFunction(max, Float64)",
+            true,
+            false
+        )
+        .is_err_and(|e| e.contains("does not match base type")));
+        assert!(validate_clickhouse_column_type(
+            "Number",
+            "SimpleAggregateFunction(malformed)",
+            true,
+            false
+        )
+        .is_err_and(|e| e.contains("does not match base type")));
+    }
+
+    #[test]
+    fn validate_document_reports_every_document_postgres_and_clickhouse_invariant_violation(
+    ) -> TestResult {
+        // 1. Document-level violations + empty permissionTitles key/title + >25 issue truncation.
+        let mut doc = base_document()?;
+        doc.schema_version = 99;
+        doc.postgres_count = 999;
+        doc.clickhouse_count = 999;
+        doc.clickhouse_exported_count = 999;
+        doc.sha256 = "not-hex".to_string();
+        doc.permission_titles
+            .insert("   ".to_string(), "Valid".to_string());
+        doc.permission_titles
+            .insert("EmptyTitle".to_string(), "  ".to_string());
+
+        // 2. Postgres model violations: empty names, duplicate & case-colliding className,
+        // empty columns/pks, duplicate column, empty/duplicate relation, bad relation/index/fieldOrder.
+        let pg_empty = SchemaIrPgModel {
+            crud_api_path: Some("no-leading-slash".to_string()),
+            ..SchemaIrPgModel::default()
+        };
+
+        let mut pg_dup = base_pg_model();
+        pg_dup.columns.push(SchemaIrPgColumn {
+            name: "".to_string(),
+            sql_type: "".to_string(),
+            relation_readers: Some("bad-readers".to_string()),
+            server_owned: Some("bad-owner".to_string()),
+            many_to_one_relation_column: Some("missingFk".to_string()),
+            ..SchemaIrPgColumn::default()
+        });
+        pg_dup.columns.push(SchemaIrPgColumn {
+            name: "_id".to_string(),
+            sql_type: "uuid".to_string(),
+            ..SchemaIrPgColumn::default()
+        });
+        pg_dup.relations.push(SchemaIrPgRelation {
+            property_name: "".to_string(),
+            relation_type: "invalid-rel".to_string(),
+            target_table: "NoSuchTable".to_string(),
+            join_column: Some("missingJoin".to_string()),
+            many_to_one_relation_column: Some("missingM2o".to_string()),
+            ..SchemaIrPgRelation::default()
+        });
+        pg_dup.relations.push(SchemaIrPgRelation {
+            property_name: "owner".to_string(),
+            relation_type: "many-to-one".to_string(),
+            target_table: "Demo".to_string(),
+            ..SchemaIrPgRelation::default()
+        });
+        pg_dup.relations.push(SchemaIrPgRelation {
+            property_name: "owner".to_string(),
+            relation_type: "many-to-one".to_string(),
+            target_table: "Demo".to_string(),
+            ..SchemaIrPgRelation::default()
+        });
+        pg_dup.relations.push(SchemaIrPgRelation {
+            property_name: "_id".to_string(),
+            relation_type: "many-to-one".to_string(),
+            target_table: "Demo".to_string(),
+            ..SchemaIrPgRelation::default()
+        });
+        pg_dup.primary_keys.push("missingPk".to_string());
+        pg_dup.tenant_column = Some("missingTenant".to_string());
+        pg_dup.access_control_column = Some("missingAcl".to_string());
+        pg_dup.indexes.push(SchemaIrPgIndex::default());
+        pg_dup.indexes.push(SchemaIrPgIndex {
+            name: Some("idx_bad".to_string()),
+            columns: vec!["missingIdxCol".to_string()],
+            ..SchemaIrPgIndex::default()
+        });
+        pg_dup.field_order = vec![
+            "_id".to_string(),
+            "_id".to_string(),
+            "notAField".to_string(),
+        ];
+
+        let mut pg_case_collide = base_pg_model();
+        pg_case_collide.table_name = "DemoTwo".to_string();
+        pg_case_collide.class_name = "demo".to_string();
+        pg_case_collide.crud_api_path = Some("/demo-two".to_string());
+
+        doc.postgres_models.push(pg_empty);
+        doc.postgres_models.push(pg_dup);
+        doc.postgres_models.push(pg_case_collide);
+
+        // 3. ClickHouse model violations: empty names, duplicate & case-colliding className,
+        // invalid engine, bad crud path, empty columns/keys/types/pks, nullable pk, missing sortKey/defaultSort.
+        let ch_empty = SchemaIrChModel {
+            table_engine: "Memory".to_string(),
+            crud_api_path: Some("no-slash".to_string()),
+            ..SchemaIrChModel::default()
+        };
+
+        let mut ch_dup = base_ch_model();
+        ch_dup.columns.push(SchemaIrChColumn {
+            key: "".to_string(),
+            column_type: "".to_string(),
+            clickhouse_type: "".to_string(),
+            ..SchemaIrChColumn::default()
+        });
+        ch_dup.columns.push(SchemaIrChColumn {
+            key: "projectId".to_string(),
+            column_type: "UnknownCol".to_string(),
+            clickhouse_type: "String".to_string(),
+            required: false,
+            ..SchemaIrChColumn::default()
+        });
+        ch_dup.primary_keys.push("missingChPk".to_string());
+        ch_dup.sort_keys.push("missingSortKey".to_string());
+        ch_dup.default_sort_column = "missingDefaultSort".to_string();
+
+        let mut ch_case_collide = base_ch_model();
+        ch_case_collide.table_name = "DemoLogTwo".to_string();
+        ch_case_collide.class_name = "demolog".to_string();
+        ch_case_collide.crud_api_path = Some("/demo-log-two".to_string());
+
+        doc.clickhouse_models.push(ch_empty);
+        doc.clickhouse_models.push(ch_dup);
+        doc.clickhouse_models.push(ch_case_collide);
+
+        let err = validate_document_or_err(&doc)
+            .err()
+            .ok_or("expected validation failure")?;
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains("... and "),
+            "expected >25 issue truncation: {rendered}"
+        );
+
+        let issues = validate_document(&doc).err().ok_or("expected issue list")?;
+        let messages: Vec<String> = issues.iter().map(ToString::to_string).collect();
+        for expected in [
+            "unsupported schemaVersion 99",
+            "permissionTitles entry",
+            "tableName must not be empty",
+            "className must not be empty",
+            "duplicate Postgres className",
+            "collides case-insensitively with",
+            "singularName and pluralName must not be empty",
+            "Postgres model must declare at least one column",
+            "column name must not be empty",
+            "duplicate column",
+            "relation propertyName must not be empty",
+            "duplicate relation",
+            "Postgres model must declare at least one primary key",
+            "duplicate ClickHouse className",
+            "ClickHouse model must declare at least one column",
+            "ClickHouse column key must not be empty",
+            "duplicate ClickHouse column",
+            "must have non-empty columnType and clickhouseType",
+            "ClickHouse model must declare at least one primaryKey",
+        ] {
+            assert!(
+                messages.iter().any(|m| m.contains(expected)),
+                "missing expected validation issue {expected:?} in {messages:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn document_io_json_symlink_and_unpacked_directory_edge_cases() -> TestResult {
+        // OrderedJsonObject rejects non-object JSON with its visitor expectation message.
+        let non_obj_err = serde_json::from_str::<OrderedJsonObject>("42")
+            .err()
+            .ok_or("expected deserialize error")?;
+        assert!(non_obj_err.to_string().contains("a JSON object"));
+
+        // Io and Json error paths in SchemaIrDocument::from_path.
+        let dir = tempdir()?;
+        let missing = dir.path().join("does-not-exist.json");
+        assert!(matches!(
+            SchemaIrDocument::from_path(&missing),
+            Err(SchemaIrError::Io { .. })
+        ));
+        let bad_json = dir.path().join("bad.json");
+        fs::write(&bad_json, "{not json")?;
+        assert!(matches!(
+            SchemaIrDocument::from_path(&bad_json),
+            Err(SchemaIrError::Json { .. })
+        ));
+
+        // Symlink refusal on unix.
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("sym.json");
+            std::os::unix::fs::symlink(&bad_json, &link)?;
+            assert!(matches!(
+                SchemaIrDocument::from_path(&link),
+                Err(SchemaIrError::SymlinkRefused(_))
+            ));
+        }
+
+        // Unpack with permission titles, then re-unpack with empty titles (removes stale file),
+        // and pack with a non-.json file ignored & no permission-titles.json present.
+        let mut doc = base_document()?;
+        let unpacked = dir.path().join("unpacked");
+        doc.unpack_to_directory(&unpacked)?;
+        assert!(unpacked.join("permission-titles.json").is_file());
+
+        doc.permission_titles.clear();
+        doc.canonicalize()?;
+        doc.unpack_to_directory(&unpacked)?;
+        assert!(!unpacked.join("permission-titles.json").exists());
+
+        fs::write(unpacked.join("postgres/README.txt"), "ignored")?;
+        let repacked = SchemaIrDocument::pack_from_directory(&unpacked)?;
+        assert!(repacked.permission_titles.is_empty());
+        assert_eq!(repacked.postgres_models.len(), 1);
+        Ok(())
+    }
+}

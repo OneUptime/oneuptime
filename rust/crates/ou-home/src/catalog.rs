@@ -1043,6 +1043,18 @@ mod tests {
         assert!(alt_cat
             .mcp_manifest("https://custom.local", false)
             .is_object());
+        alt_cat.ai_discovery.mcp_manifest = json!({
+            "authentication": {
+                "oauth2": { "enabled": true },
+                "instructions": "Custom instructions without API key delimiter."
+            }
+        });
+        let fallback_mcp = alt_cat.mcp_manifest("https://custom.local/", false);
+        assert_eq!(fallback_mcp["authentication"]["type"], "apiKey");
+        assert!(fallback_mcp["authentication"]["instructions"]
+            .as_str()
+            .is_some_and(|s| s.contains("https://custom.local/docs/ai/mcp-server")));
+
         alt_cat.ai_discovery.mcp_manifest = Value::Null;
         assert_eq!(
             alt_cat.mcp_manifest("https://custom.local", false),

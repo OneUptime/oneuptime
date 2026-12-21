@@ -1310,5 +1310,85 @@ async fn unified_categories_and_rfc9110_accept_encoding_and_etag() -> TestResult
         .await?;
     assert_eq!(mismatch.status(), StatusCode::OK);
 
+    // Explicit ?version=3.0 succeeds and unknown ?version=9.9 returns 400 Bad Request.
+    let v30 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/openapi/spec?group=cloud-costs&version=3.0")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(v30.status(), StatusCode::OK);
+
+    let bad_ver = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/openapi/spec?version=9.9")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(bad_ver.status(), StatusCode::BAD_REQUEST);
+    let bad_body = String::from_utf8(bad_ver.into_body().collect().await?.to_bytes().to_vec())?;
+    assert!(bad_body.contains("Unsupported OpenAPI version '9.9'"));
+
+    Ok(())
+}
+
+#[test]
+fn openapi_helper_edge_cases_cover_fallbacks_defaults_and_relation_filters() -> TestResult {
+    assert_eq!(api_singular_name("CustomTable", ""), "CustomTable");
+
+    let base_table = ou_schema_ir::find_pg_table("Monitor").ok_or("Monitor table")?;
+    let sample_col = base_table.columns().first().ok_or("Monitor column")?;
+
+    let mut bool_bad = *sample_col;
+    bool_bad.default_on_create = true;
+    bool_bad.column_type = Some("Boolean");
+    bool_bad.default_value = Some("maybe");
+    assert_eq!(column_default_json(&bool_bad), None);
+
+    let mut float_default = *sample_col;
+    float_default.default_on_create = true;
+    float_default.column_type = Some("Number");
+    float_default.default_value = Some("2.5");
+    assert_eq!(column_default_json(&float_default), Some(json!(2.5)));
+
+    float_default.default_value = Some("not-a-number");
+    assert_eq!(column_default_json(&float_default), None);
+
+    let mut date_default = *sample_col;
+    date_default.default_on_create = true;
+    date_default.column_type = Some("Date");
+    date_default.default_value = Some("2026-01-01");
+    assert_eq!(column_default_json(&date_default), None);
+
+    let mut entity_col = *sample_col;
+    entity_col.column_type = Some("Entity");
+    assert!(!is_read_on_relation_query(base_table, &entity_col));
+    entity_col.column_type = Some("Entity Array");
+    assert!(!is_read_on_relation_query(base_table, &entity_col));
+    assert_eq!(
+        pg_query_filter_ref(&entity_col),
+        "#/components/schemas/QueryFilterEntityArray"
+    );
+
+    let mut common_col = *sample_col;
+    common_col.column_type = Some("Port");
+    assert_eq!(
+        pg_query_filter_ref(&common_col),
+        "#/components/schemas/QueryFilterCommon"
+    );
+
+    // Non-existent target table yields None for relation select & sort schemas.
+    let mut schemas = BTreeMap::new();
+    assert_eq!(
+        ensure_relation_select_schema("NoSuchTable", &mut schemas),
+        None
+    );
+    assert_eq!(
+        ensure_relation_sort_schema("NoSuchTable", &mut schemas),
+        None
+    );
     Ok(())
 }

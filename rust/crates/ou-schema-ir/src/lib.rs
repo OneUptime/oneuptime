@@ -2000,4 +2000,24 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn rule_emptied_limits_column_has_no_effective_create_or_update_permissions(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut checked = 0usize;
+        for table in pg_tables() {
+            if let Some(col) = table.find_column(RULE_EMPTIED_LIMITS_COLUMN) {
+                if is_rule_model(table) {
+                    assert!(effective_pg_column_create_permissions(table, col).is_empty());
+                    assert!(effective_pg_column_update_permissions(table, col).is_empty());
+                    checked += 1;
+                }
+            }
+        }
+        assert!(
+            checked > 0,
+            "expected at least one rule model with emptiedLimits"
+        );
+        Ok(())
+    }
 }
