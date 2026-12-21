@@ -136,6 +136,46 @@ impl SecurityConnectionKind {
             Self::InventoryItem => "InventoryItem",
         }
     }
+
+    /// How one record of this kind is called in a sentence (`SECURITY_CONNECTION_KIND_NOUNS`).
+    pub const fn noun(self) -> &'static str {
+        match self {
+            Self::Host => "Host",
+            Self::DockerHost => "Docker host",
+            Self::PodmanHost => "Podman host",
+            Self::KubernetesCluster => "Kubernetes cluster",
+            Self::OpenStackCloud => "OpenStack cloud",
+            Self::NetworkDevice => "Network device",
+            Self::CloudResource => "Cloud resource",
+            Self::ServerlessFunction => "Serverless function",
+            Self::Service => "Service",
+            Self::Monitor => "Monitor",
+            Self::User => "Member",
+            Self::InventoryItem => "Inventory item",
+        }
+    }
+
+    /// Relation column on `Incident` and `Alert` Affected Resources (`RECORD_RELATION_COLUMNS`),
+    /// or `None` for kinds that are never linked onto incidents/alerts.
+    pub const fn affected_resource_relation(self) -> Option<&'static str> {
+        match self {
+            Self::Host => Some("hosts"),
+            Self::DockerHost => Some("dockerHosts"),
+            Self::PodmanHost => Some("podmanHosts"),
+            Self::KubernetesCluster => Some("kubernetesClusters"),
+            Self::OpenStackCloud => Some("openStackClouds"),
+            Self::NetworkDevice => Some("networkDevices"),
+            Self::CloudResource => Some("cloudResources"),
+            Self::Service => Some("services"),
+            Self::ServerlessFunction | Self::Monitor | Self::User | Self::InventoryItem => None,
+        }
+    }
+
+    /// Whether `Incident` and `Alert` Affected Resources list this kind
+    /// (`CONNECTION_KIND_AFFECTED_RESOURCES`).
+    pub const fn is_affected_resource(self) -> bool {
+        self.affected_resource_relation().is_some()
+    }
 }
 
 /// How sure OneUptime is of a connection (`SecurityConnectionCertainty`).

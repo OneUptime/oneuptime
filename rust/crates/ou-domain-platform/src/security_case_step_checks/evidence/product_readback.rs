@@ -16,6 +16,7 @@ use crate::security_data_hooks::common::{id_of, select, table, text_of};
 use chrono::{DateTime, Utc};
 use ou_db_pg::{InteractionProps, PgRow, PgService};
 use ou_domain_core::cloud_savings::clouds::Clouds;
+use ou_http_kit::encode_uri_component;
 use ou_security_connectors::containment::entra_id::{
     entra_id_user_url, EntraIdResponseClient, ENTRA_ID_MFA_METHOD_TYPES,
 };
@@ -30,7 +31,6 @@ use ou_security_connectors::containment::{
 };
 use ou_security_connectors::settings::parse_json_object;
 use ou_security_connectors::{setting_text, ConnectorSettings, ConnectorTransport, Provider};
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -62,17 +62,6 @@ const HOST_STATE_PROVIDERS: [Provider; 2] =
     [Provider::CrowdStrikeFalcon, Provider::MicrosoftDefenderXdr];
 
 const OKTA_GONE_STATUSES: [&str; 2] = ["DEPROVISIONED", "SUSPENDED"];
-
-const JS_ENCODE_URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'!')
-    .remove(b'~')
-    .remove(b'*')
-    .remove(b'\'')
-    .remove(b'(')
-    .remove(b')');
 
 struct EnabledConnection {
     id: String,
@@ -787,7 +776,7 @@ async fn read_account_change_in_google_workspace(
 
     let url = Some(format!(
         "https://admin.google.com/ac/users/{}",
-        utf8_percent_encode(&user.id, JS_ENCODE_URI_COMPONENT)
+        encode_uri_component(&user.id)
     ));
     let facts = |state: AccountChangeState| make_facts(provider, state, url.clone());
 

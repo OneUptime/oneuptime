@@ -19,6 +19,7 @@ use crate::transport::{ConnectorTransport, HttpRequest, HttpResponse};
 use crate::{iso, ConnectorError, FetchWindow};
 use chrono::Utc;
 use http::Method;
+use ou_http_kit::encode_uri_component;
 use ou_log_redaction::redact_error_body;
 use ou_security::log_parsers::helpers::{read_string, value_as_number};
 use ou_security::log_parsers::js::{js_number_to_string, js_string_to_number, js_trim};
@@ -139,19 +140,6 @@ impl fmt::Debug for SecOpsClient {
 
 fn error(step: &str, what: &str) -> ConnectorError {
     ConnectorError::new(format!("Google SecOps {step} {what}"))
-}
-
-/// `encodeURIComponent`: every byte but the letters, digits and `-_.!~*'()` escaped.
-fn encode_uri_component(text: &str) -> String {
-    let mut encoded = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    encoded
 }
 
 /// An object, written as JSON with what reads as a secret taken out of its members

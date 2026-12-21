@@ -13,6 +13,7 @@ pub mod ssrf;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod tls;
+pub mod uri;
 mod user_agent;
 pub mod webhook;
 
@@ -43,6 +44,7 @@ pub use tls::{
     trusting_process_roots, CertificateCheck, CertificateProblem, NameMismatch,
     PresentedCertificate, PresentedCertificates, TlsOptions, TrustRoots,
 };
+pub use uri::encode_uri_component;
 pub use user_agent::outbound_user_agent;
 pub use webhook::{
     is_within_timestamp_tolerance, sign_oneuptime_webhook, sign_timestamped_v1,
