@@ -7,15 +7,20 @@ use crate::execution::{DeadlineReason, JobDeadline};
 use crate::executors::incident_custom_fields::IncidentCustomField;
 use crate::executors::support::ExecutorDeps;
 use crate::test_helpers::{capture_mail_service, seed_row, test_deps};
+use axum::body::Bytes;
+use axum::extract::{Path as AxumPath, State as AxumState};
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{Datelike, Duration as ChronoDuration, TimeZone, Timelike};
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
+use ou_db_pg::{find_table, InteractionProps};
 use ou_i18n::ServerTranslator;
 use ou_notifications::email_settings::EmailServer;
 use ou_notifications::email_templates::render_email_template;
+use ou_notifications::slack::SlackClient;
+use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use serde_json::json;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
@@ -4205,4 +4210,442 @@ async fn subscriber_mod_helpers_cover_colors_markdown_templates_domains_and_slot
         "https://status.acme.test/unsub",
     );
     assert_eq!(sm_wh["data"]["note"], json!("Halfway done"));
+}
+
+/// Regression test for #16304: when status page subscriber delivery fails for
+/// `IncidentPublicNote` (`IncidentNoteCreated`) or `IncidentStateTimeline`
+/// (`IncidentStateChanged`), the failed-delivery `IncidentFeed` row is written
+/// AND posted to the incident's workspace channels via `RecordFeeds::write` +
+/// `.posted()`. Successful note sends and failed `IncidentCreated` sends write
+/// the `IncidentFeed` row without posting to workspace channels (Node parity).
+#[tokio::test]
+async fn live_pg_failed_note_and_state_subscriber_delivery_posts_workspace_notification(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+
+    // Start a mock Slack API server that captures every `chat.postMessage` call.
+    type SlackPosts = Arc<TokioMutex<Vec<(String, String)>>>;
+    let slack_posts: SlackPosts = Arc::new(TokioMutex::new(Vec::new()));
+    let slack_app = Router::new()
+        .route(
+            "/api/{method}",
+            post(
+                |AxumPath(method): AxumPath<String>,
+                 AxumState(posts): AxumState<SlackPosts>,
+                 body: Bytes| async move {
+                    let sent: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    match method.as_str() {
+                        "chat.postMessage" => {
+                            let channel = sent["channel"].as_str().unwrap_or_default().to_string();
+                            posts.lock().await.push((channel, sent.to_string()));
+                            Json(json!({
+                                "ok": true,
+                                "channel": sent["channel"],
+                                "ts": "1700000000.000100",
+                            }))
+                        }
+                        "conversations.members" => {
+                            Json(json!({ "ok": true, "members": ["U_BOT"] }))
+                        }
+                        "conversations.list" => Json(json!({
+                            "ok": true,
+                            "channels": [{ "id": "C_INC", "name": "c_inc" }],
+                        })),
+                        _ => Json(json!({ "ok": true })),
+                    }
+                },
+            ),
+        )
+        .with_state(Arc::clone(&slack_posts));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let slack_addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, slack_app).await;
+    });
+    let slack_url = format!("http://{slack_addr}/api");
+
+    let base_deps = test_deps(pool.clone());
+    let live_messaging = Arc::new(
+        LiveWorkspaceMessaging::new(
+            pool.clone(),
+            Arc::clone(&base_deps.service),
+            "https://oneuptime.test",
+        )
+        .with_slack_client(SlackClient::new(slack_url, false)),
+    );
+
+    let (failing_mail, _failed_sent) = capture_mail_service(&pool, true);
+    let (ok_mail, ok_sent) = capture_mail_service(&pool, false);
+    let failing_deps = base_deps
+        .clone()
+        .with_mail_service(failing_mail)
+        .with_workspace_messaging(Arc::clone(&live_messaging)
+            as Arc<dyn ou_db_pg::workspace_messaging::WorkspaceMessaging>);
+    let ok_deps = base_deps
+        .with_mail_service(ok_mail)
+        .with_workspace_messaging(live_messaging);
+
+    // Seed project, Slack workspace auth token, and Incident notification rule.
+    let project_id = Uuid::new_v4();
+    let project_str = project_id.to_string();
+    seed_row(
+        &pool,
+        &project_str,
+        "Project",
+        json!({ "_id": project_id, "name": "WsNotif Co", "slug": format!("ws-{}", project_id.simple()) }),
+    )
+    .await?;
+    let auth_token = json!({
+        "projectId": project_id.to_string(),
+        "workspaceType": "Slack",
+        "workspaceProjectId": "T_WS",
+        "authToken": "xoxb-ws",
+        "miscData": { "botUserId": "U_BOT" },
+    });
+    failing_deps
+        .service
+        .create(
+            find_table("WorkspaceProjectAuthToken").ok_or("WorkspaceProjectAuthToken")?,
+            auth_token.as_object().cloned().unwrap_or_default(),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceNotificationRule"
+             ("_id", "projectId", "name", "eventType", "workspaceType", "notificationRule", "version")
+           VALUES ($1, $2, 'All Incidents', 'Incident', 'Slack', $3, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(json!({
+        "shouldPostToExistingChannel": true,
+        "existingChannelNames": "c_inc",
+    }))
+    .execute(&pool)
+    .await?;
+
+    // Seed monitor, status page, status page resource, and confirmed email subscriber.
+    let mon_status = Uuid::new_v4();
+    seed_row(
+        &pool,
+        &project_str,
+        "MonitorStatus",
+        json!({
+            "_id": mon_status,
+            "projectId": project_id,
+            "name": "Operational",
+            "slug": format!("op-{}", mon_status.simple()),
+            "color": "#2ab57d",
+            "priority": 1,
+            "isOperationalState": true
+        }),
+    )
+    .await?;
+    let monitor_id = Uuid::new_v4();
+    seed_row(
+        &pool,
+        &project_str,
+        "Monitor",
+        json!({
+            "_id": monitor_id,
+            "projectId": project_id,
+            "name": "Checkout API",
+            "slug": format!("mon-{}", monitor_id.simple()),
+            "monitorType": "Manual",
+            "currentMonitorStatusId": mon_status
+        }),
+    )
+    .await?;
+    let page_id = Uuid::new_v4();
+    seed_row(
+        &pool,
+        &project_str,
+        "StatusPage",
+        json!({
+            "_id": page_id,
+            "projectId": project_id,
+            "name": "Acme Status",
+            "slug": format!("sp-{}", page_id.simple()),
+            "isPublicStatusPage": true,
+            "enableEmailSubscribers": true,
+            "sendSubscriberNotifications": true,
+            "showIncidentsOnStatusPage": true
+        }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &project_str,
+        "StatusPageResource",
+        json!({
+            "_id": Uuid::new_v4(),
+            "projectId": project_id,
+            "statusPageId": page_id,
+            "monitorId": monitor_id,
+            "displayName": "Checkout API",
+            "order": 1
+        }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &project_str,
+        "StatusPageSubscriber",
+        json!({
+            "_id": Uuid::new_v4(),
+            "projectId": project_id,
+            "statusPageId": page_id,
+            "subscriberEmail": "reader@acme.test",
+            "isSubscriptionConfirmed": true,
+            "isUnsubscribed": false,
+            "sendYouHaveSubscribedMessage": false
+        }),
+    )
+    .await?;
+
+    let sev_id = Uuid::new_v4();
+    seed_row(
+        &pool,
+        &project_str,
+        "IncidentSeverity",
+        json!({
+            "_id": sev_id,
+            "projectId": project_id,
+            "name": "Critical",
+            "slug": format!("crit-{}", sev_id.simple()),
+            "color": "#ef4444",
+            "order": 1
+        }),
+    )
+    .await?;
+    let state_id = Uuid::new_v4();
+    seed_row(
+        &pool,
+        &project_str,
+        "IncidentState",
+        json!({
+            "_id": state_id,
+            "projectId": project_id,
+            "name": "Investigating",
+            "slug": format!("inv-{}", state_id.simple()),
+            "color": "#f59e0b",
+            "order": 1,
+            "isCreatedState": true
+        }),
+    )
+    .await?;
+    let incident_id = Uuid::new_v4();
+    seed_row(
+        &pool,
+        &project_str,
+        "Incident",
+        json!({
+            "_id": incident_id,
+            "projectId": project_id,
+            "title": "Checkout 500s",
+            "description": "Elevated 500 errors",
+            "incidentNumber": 42,
+            "incidentNumberWithPrefix": "INC-42",
+            "currentIncidentStateId": state_id,
+            "incidentSeverityId": sev_id,
+            "isVisibleOnStatusPage": true,
+            "subscriberNotificationStatusOnIncidentCreated": "Success"
+        }),
+    )
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+        .bind(incident_id)
+        .bind(monitor_id)
+        .execute(&pool)
+        .await?;
+
+    // 1. IncidentPublicNote with failing email transport -> IncidentFeed (red) + Slack workspace post!
+    let fail_note_id = Uuid::new_v4();
+    seed_row(
+        &pool,
+        &project_str,
+        "IncidentPublicNote",
+        json!({
+            "_id": fail_note_id,
+            "projectId": project_id,
+            "incidentId": incident_id,
+            "note": "Mitigation underway",
+            "postedAt": Utc::now(),
+            "shouldStatusPageSubscribersBeNotifiedOnNoteCreated": true,
+            "subscriberNotificationStatusOnNoteCreated": "Pending"
+        }),
+    )
+    .await?;
+    let processed_note_fail = run_subscriber_notification_job(
+        &failing_deps,
+        &JobDeadline::none(),
+        SubscriberNotificationJobKind::IncidentNoteCreated,
+    )
+    .await?;
+    assert_eq!(processed_note_fail, 1);
+
+    let note_status: String = sqlx::query_scalar(
+        r#"SELECT "subscriberNotificationStatusOnNoteCreated" FROM "IncidentPublicNote" WHERE "_id" = $1"#,
+    )
+    .bind(fail_note_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(note_status, "Failed");
+
+    let note_feeds: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "displayColor", "feedInfoInMarkdown" FROM "IncidentFeed"
+           WHERE "incidentId" = $1 AND "incidentFeedEventType" = 'SubscriberNotificationSent'
+           ORDER BY "createdAt" ASC"#,
+    )
+    .bind(incident_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(note_feeds.len(), 1);
+    assert_eq!(note_feeds[0].0, "#ef4444");
+    assert!(
+        note_feeds[0].1.contains("1 failed"),
+        "expected failure summary in feed, got: {}",
+        note_feeds[0].1
+    );
+    {
+        let posts = slack_posts.lock().await;
+        assert_eq!(
+            posts.len(),
+            1,
+            "failed IncidentPublicNote delivery must post workspace notification"
+        );
+        assert_eq!(posts[0].0, "C_INC");
+        assert!(
+            posts[0].1.contains("1 failed"),
+            "workspace post must carry failed-delivery feed text: {}",
+            posts[0].1
+        );
+    }
+
+    // 2. IncidentStateTimeline with failing email transport -> IncidentFeed (red) + Slack workspace post!
+    let fail_tl_id = Uuid::new_v4();
+    seed_row(
+        &pool,
+        &project_str,
+        "IncidentStateTimeline",
+        json!({
+            "_id": fail_tl_id,
+            "projectId": project_id,
+            "incidentId": incident_id,
+            "incidentStateId": state_id,
+            "startsAt": Utc::now(),
+            "shouldStatusPageSubscribersBeNotified": true,
+            "subscriberNotificationStatus": "Pending"
+        }),
+    )
+    .await?;
+    let processed_tl_fail = run_subscriber_notification_job(
+        &failing_deps,
+        &JobDeadline::none(),
+        SubscriberNotificationJobKind::IncidentStateChanged,
+    )
+    .await?;
+    assert_eq!(processed_tl_fail, 1);
+
+    let tl_status: String = sqlx::query_scalar(
+        r#"SELECT "subscriberNotificationStatus" FROM "IncidentStateTimeline" WHERE "_id" = $1"#,
+    )
+    .bind(fail_tl_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(tl_status, "Failed");
+    {
+        let posts = slack_posts.lock().await;
+        assert_eq!(
+            posts.len(),
+            2,
+            "failed IncidentStateTimeline delivery must post workspace notification"
+        );
+        assert_eq!(posts[1].0, "C_INC");
+        assert!(posts[1].1.contains("1 failed"));
+    }
+
+    // 3. IncidentPublicNote with succeeding email transport -> IncidentFeed (blue), NO workspace post!
+    let ok_note_id = Uuid::new_v4();
+    seed_row(
+        &pool,
+        &project_str,
+        "IncidentPublicNote",
+        json!({
+            "_id": ok_note_id,
+            "projectId": project_id,
+            "incidentId": incident_id,
+            "note": "All systems recovered",
+            "postedAt": Utc::now(),
+            "shouldStatusPageSubscribersBeNotifiedOnNoteCreated": true,
+            "subscriberNotificationStatusOnNoteCreated": "Pending"
+        }),
+    )
+    .await?;
+    let processed_note_ok = run_subscriber_notification_job(
+        &ok_deps,
+        &JobDeadline::none(),
+        SubscriberNotificationJobKind::IncidentNoteCreated,
+    )
+    .await?;
+    assert_eq!(processed_note_ok, 1);
+    assert_eq!(ok_sent.lock().await.len(), 1);
+    assert_eq!(
+        slack_posts.lock().await.len(),
+        2,
+        "successful IncidentPublicNote delivery must NOT post workspace notification"
+    );
+
+    // 4. IncidentCreated with failing email transport -> IncidentFeed (red), NO workspace post (Node parity)!
+    let incident2_id = Uuid::new_v4();
+    seed_row(
+        &pool,
+        &project_str,
+        "Incident",
+        json!({
+            "_id": incident2_id,
+            "projectId": project_id,
+            "title": "Latency spike",
+            "description": "P99 elevated",
+            "incidentNumber": 43,
+            "incidentNumberWithPrefix": "INC-43",
+            "currentIncidentStateId": state_id,
+            "incidentSeverityId": sev_id,
+            "isVisibleOnStatusPage": true,
+            "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated": true,
+            "subscriberNotificationStatusOnIncidentCreated": "Pending"
+        }),
+    )
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+        .bind(incident2_id)
+        .bind(monitor_id)
+        .execute(&pool)
+        .await?;
+    let processed_inc_fail = run_subscriber_notification_job(
+        &failing_deps,
+        &JobDeadline::none(),
+        SubscriberNotificationJobKind::IncidentCreated,
+    )
+    .await?;
+    assert_eq!(processed_inc_fail, 1);
+
+    let inc2_feed_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentFeed"
+           WHERE "incidentId" = $1 AND "incidentFeedEventType" = 'SubscriberNotificationSent' AND "displayColor" = '#ef4444'"#,
+    )
+    .bind(incident2_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(inc2_feed_count, 1);
+    assert_eq!(
+        slack_posts.lock().await.len(),
+        2,
+        "failed IncidentCreated delivery must NOT post workspace notification"
+    );
+
+    Ok(())
 }

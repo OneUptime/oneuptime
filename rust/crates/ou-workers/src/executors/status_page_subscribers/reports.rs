@@ -165,7 +165,14 @@ pub async fn send_scheduled_maintenance_subscriber_reminders(
                 ),
                 Err(e) => ("Failed", format!("Reminder failed: {e}")),
             };
-            write_subscriber_notification_feed(&deps.pool, &payload, st, &msg).await;
+            write_subscriber_notification_feed(
+                deps,
+                SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
+                &payload,
+                st,
+                &msg,
+            )
+            .await;
         }
     }
     Ok(processed)
