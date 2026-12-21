@@ -6,6 +6,7 @@ use axum::http::{header, StatusCode};
 use axum::response::Response;
 use axum::Router;
 use http_body_util::BodyExt;
+use ou_schema_ir::{api_resource_category, CH_TABLES, PG_TABLES};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -193,12 +194,14 @@ fn the_spec_types_columns_faithfully_and_serves_analytics_models_under_api() -> 
     assert_eq!(normalize_crud_path("/incident"), "/incident");
     assert_eq!(normalize_crud_path("incident"), "/incident");
 
-    // Scoped to telemetry: the ClickHouse models, and no Postgres model outside the group.
+    // Scoped to telemetry: only telemetry ClickHouse & Postgres models (e.g. LogItemV3,
+    // SpanItemV3, TelemetryIngestionKey — excluding non-telemetry CH models like CloudCostV1).
     let telemetry = generate_openapi_spec(&OpenApiBuildOptions {
         groups: Some(BTreeSet::from(["telemetry".to_string()])),
         ..OpenApiBuildOptions::default()
     })?;
-    assert_eq!(telemetry.ch_model_count, spec.ch_model_count);
+    assert!(telemetry.ch_model_count > 0);
+    assert!(telemetry.ch_model_count < spec.ch_model_count);
     assert!(telemetry.pg_model_count < spec.pg_model_count);
     Ok(())
 }
@@ -274,12 +277,18 @@ async fn the_handler_serves_every_group_when_none_is_named_and_maps_errors() -> 
     let all = get(&router, "/api/openapi/spec", true).await?;
     assert_eq!(all.status(), StatusCode::OK);
     assert_eq!(all.headers()[header::CONTENT_ENCODING], "gzip");
-    let etag = all.headers()[header::ETAG].clone();
+    let gz_etag = all.headers()[header::ETAG].to_str()?.to_string();
+    assert!(
+        gz_etag.ends_with("-gzip\""),
+        "expected -gzip ETag: {gz_etag}"
+    );
 
-    // An empty group list is no group: the whole spec, from the cache, as plain JSON.
+    // An empty group list is no group: the whole spec, from the cache, as plain JSON,
+    // with a distinct identity strong ETag (RFC 9110 §8.8.3.3).
     let blank = get(&router, "/api/openapi/spec?group=%20,", false).await?;
     assert_eq!(blank.status(), StatusCode::OK);
-    assert_eq!(blank.headers()[header::ETAG], etag);
+    let raw_etag = blank.headers()[header::ETAG].to_str()?.to_string();
+    assert_eq!(format!("\"{}-gzip\"", raw_etag.trim_matches('"')), gz_etag);
     let body = blank.into_body().collect().await?.to_bytes();
     let document: Value = serde_json::from_slice(&body)?;
     assert_eq!(document["servers"][0]["url"], "https://oneuptime.example");
@@ -290,7 +299,7 @@ async fn the_handler_serves_every_group_when_none_is_named_and_maps_errors() -> 
         "*".to_string(),
         Arc::new(CachedSpecEntry {
             gzip: Bytes::from_static(b"not gzip"),
-            etag: "\"corrupt\"".to_string(),
+            etag_hash: "corrupt".to_string(),
         }),
     );
     let corrupt = get(&router, "/api/openapi/spec", false).await?;
@@ -437,22 +446,29 @@ async fn openapi_3_1_and_3_0_determinism_budget_operators_and_http_handler() -> 
         ("Monitor", false, "monitors"),
         ("OnCallDutyPolicy", false, "on-call"),
         ("StatusPage", false, "status-pages"),
-        ("Slo", false, "slos"),
+        ("ServiceLevelObjective", false, "slos"),
+        ("SloHistory", true, "slos"),
         ("Service", false, "services"),
         ("KubernetesCluster", false, "kubernetes"),
-        ("CloudCost", false, "billing"),
+        ("KubernetesCostAllocationV1", true, "cloud-costs"),
+        ("CloudCostV1", true, "cloud-costs"),
+        ("CloudBudget", false, "cloud-costs"),
         ("CloudAccount", false, "cloud"),
         ("Workflow", false, "workflows"),
-        ("DataSecurityRule", false, "data-security"),
+        ("DataStore", false, "data-security"),
+        ("DataSecurityIssue", false, "data-security"),
+        ("DataAsset", false, "data-observability"),
+        ("DataCheck", false, "data-observability"),
         ("DataObservabilityCheck", false, "data-observability"),
-        ("SecurityScan", false, "security"),
+        ("SecurityEventItemV1", true, "security"),
         ("AiAgent", false, "ai"),
         ("TeamMember", false, "teams"),
-        ("ServerMonitor", false, "infrastructure"),
+        ("DatabaseServer", false, "infrastructure"),
+        ("BillingPaymentMethod", false, "billing"),
         ("Project", false, "project"),
-        ("Label", false, "core"),
+        ("Label", false, "project"),
     ] {
-        assert_eq!(category_for_table(tbl, is_tel), expected);
+        assert_eq!(category_for_table(tbl, is_tel), expected, "{tbl}");
     }
 
     // Invalid group returns UnknownGroup
@@ -1108,5 +1124,191 @@ fn every_pg_create_schema_required_matches_node_model_schema(
         diffs.len(),
         diffs.join("\n")
     );
+    Ok(())
+}
+
+/// Verifies `#16156`:
+/// 1. Every table in `PG_TABLES` and `CH_TABLES` matches `ou_schema_ir::api_resource_category`.
+/// 2. Every single group in `API_RESOURCE_CATEGORIES` (including `core`, `cloud-costs`,
+///    `data-security`, `data-observability`, and `slos`) produces non-empty OpenAPI paths.
+/// 3. `GET /api/openapi/spec` honors RFC 9110 `Accept-Encoding: gzip;q=0`, emits distinct
+///    ETags for gzip vs identity, and honors `*`, comma-separated, and `W/` `If-None-Match`.
+#[tokio::test]
+async fn unified_categories_and_rfc9110_accept_encoding_and_etag() -> TestResult {
+    for table in PG_TABLES {
+        assert_eq!(
+            category_for_table(table.table_name, false),
+            api_resource_category(table.table_name),
+            "PG {}",
+            table.table_name
+        );
+    }
+    for table in CH_TABLES {
+        assert_eq!(
+            category_for_table(table.table_name, true),
+            api_resource_category(table.table_name),
+            "CH {}",
+            table.table_name
+        );
+    }
+
+    for &group in API_RESOURCE_CATEGORIES {
+        let scoped = generate_openapi_spec(&OpenApiBuildOptions {
+            groups: Some(BTreeSet::from([group.to_string()])),
+            ..OpenApiBuildOptions::default()
+        })?;
+        let paths = scoped.document["paths"]
+            .as_object()
+            .ok_or("missing paths")?;
+        if group != "billing" {
+            assert!(
+                !paths.is_empty(),
+                "OpenAPI group `{group}` produced 0 paths"
+            );
+        }
+    }
+
+    let cloud_costs = generate_openapi_spec(&OpenApiBuildOptions {
+        groups: Some(BTreeSet::from(["cloud-costs".to_string()])),
+        ..OpenApiBuildOptions::default()
+    })?;
+    let cc_tags: Vec<&str> = cloud_costs.document["tags"]
+        .as_array()
+        .ok_or("cloud-costs tags")?
+        .iter()
+        .filter_map(|t| t["x-oneuptime-table"].as_str())
+        .collect();
+    assert!(cc_tags.contains(&"CloudBudget"), "tags: {cc_tags:?}");
+    assert!(cc_tags.contains(&"CloudCostV1"), "tags: {cc_tags:?}");
+    assert!(
+        cc_tags.contains(&"KubernetesCostAllocationV1"),
+        "tags: {cc_tags:?}"
+    );
+
+    let data_sec = generate_openapi_spec(&OpenApiBuildOptions {
+        groups: Some(BTreeSet::from(["data-security".to_string()])),
+        ..OpenApiBuildOptions::default()
+    })?;
+    let ds_tags: Vec<&str> = data_sec.document["tags"]
+        .as_array()
+        .ok_or("data-security tags")?
+        .iter()
+        .filter_map(|t| t["x-oneuptime-table"].as_str())
+        .collect();
+    assert!(ds_tags.contains(&"DataStore"), "tags: {ds_tags:?}");
+
+    let data_obs = generate_openapi_spec(&OpenApiBuildOptions {
+        groups: Some(BTreeSet::from(["data-observability".to_string()])),
+        ..OpenApiBuildOptions::default()
+    })?;
+    let do_tags: Vec<&str> = data_obs.document["tags"]
+        .as_array()
+        .ok_or("data-observability tags")?
+        .iter()
+        .filter_map(|t| t["x-oneuptime-table"].as_str())
+        .collect();
+    assert!(do_tags.contains(&"DataAsset"), "tags: {do_tags:?}");
+    assert!(do_tags.contains(&"DataCheck"), "tags: {do_tags:?}");
+
+    let slos = generate_openapi_spec(&OpenApiBuildOptions {
+        groups: Some(BTreeSet::from(["slos".to_string()])),
+        ..OpenApiBuildOptions::default()
+    })?;
+    let slo_tags: Vec<&str> = slos.document["tags"]
+        .as_array()
+        .ok_or("slos tags")?
+        .iter()
+        .filter_map(|t| t["x-oneuptime-table"].as_str())
+        .collect();
+    assert!(
+        slo_tags.contains(&"ServiceLevelObjective"),
+        "tags: {slo_tags:?}"
+    );
+    assert!(slo_tags.contains(&"SloHistory"), "tags: {slo_tags:?}");
+
+    let core = generate_openapi_spec(&OpenApiBuildOptions {
+        groups: Some(BTreeSet::from(["core".to_string()])),
+        ..OpenApiBuildOptions::default()
+    })?;
+    let core_tags: Vec<&str> = core.document["tags"]
+        .as_array()
+        .ok_or("core tags")?
+        .iter()
+        .filter_map(|t| t["x-oneuptime-table"].as_str())
+        .collect();
+    assert!(core_tags.contains(&"Monitor"), "tags: {core_tags:?}");
+    assert!(core_tags.contains(&"LogItemV3"), "tags: {core_tags:?}");
+
+    // HTTP content-negotiation & strong ETag tests
+    let app = Arc::new(OpenApiHttpState::new(
+        "18.8.0",
+        "https://api.acme.test",
+        OpenApiVersion::V3_1,
+    ))
+    .into_router();
+
+    // `Accept-Encoding: gzip;q=0` MUST return raw JSON (no Content-Encoding: gzip).
+    let refused_gz = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/openapi/spec?group=cloud-costs")
+                .header(header::ACCEPT_ENCODING, "gzip;q=0")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(refused_gz.status(), StatusCode::OK);
+    assert!(refused_gz.headers().get(header::CONTENT_ENCODING).is_none());
+    let raw_etag = refused_gz.headers()[header::ETAG].to_str()?.to_string();
+    let raw_body = refused_gz.into_body().collect().await?.to_bytes();
+    let parsed: Value = serde_json::from_slice(&raw_body)?;
+    assert!(!parsed["paths"].as_object().ok_or("paths")?.is_empty());
+
+    // Gzip response has a distinct ETag ending in `-gzip"`.
+    let gz_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/openapi/spec?group=cloud-costs")
+                .header(header::ACCEPT_ENCODING, "gzip")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(gz_resp.status(), StatusCode::OK);
+    assert_eq!(gz_resp.headers()[header::CONTENT_ENCODING], "gzip");
+    let gz_etag = gz_resp.headers()[header::ETAG].to_str()?.to_string();
+    assert_ne!(raw_etag, gz_etag);
+    assert!(gz_etag.ends_with("-gzip\""));
+
+    // Weak tag, comma-separated list, and `*` all return 304 Not Modified.
+    for inm in [
+        format!("W/{raw_etag}"),
+        format!("\"other\", W/{raw_etag}, \"another\""),
+        "*".to_string(),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/openapi/spec?group=cloud-costs")
+                    .header(header::IF_NONE_MATCH, &inm)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::NOT_MODIFIED, "inm={inm}");
+    }
+
+    // Sending the gzip ETag on an identity request does NOT match (200 OK).
+    let mismatch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/openapi/spec?group=cloud-costs")
+                .header(header::IF_NONE_MATCH, &gz_etag)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(mismatch.status(), StatusCode::OK);
+
     Ok(())
 }

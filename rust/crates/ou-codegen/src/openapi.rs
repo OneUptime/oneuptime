@@ -35,30 +35,9 @@ pub const OPENAPI_SPEC_CACHE_MAX_ENTRIES: u64 = 64;
 /// Server URL placeholder substituted at request time by `GET /api/openapi/spec`.
 pub const SERVER_URL_PLACEHOLDER: &str = "__ONEUPTIME_SERVER_URL__";
 
-/// All 20 valid API resource categories + `"core"` accepted by `GET /api/openapi/spec?group=`.
-pub const API_RESOURCE_CATEGORIES: &[&str] = &[
-    "core",
-    "project",
-    "incidents",
-    "alerts",
-    "monitors",
-    "on-call",
-    "status-pages",
-    "telemetry",
-    "slos",
-    "services",
-    "infrastructure",
-    "kubernetes",
-    "cloud",
-    "cloud-costs",
-    "workflows",
-    "security",
-    "data-security",
-    "data-observability",
-    "ai",
-    "teams",
-    "billing",
-];
+/// All 20 valid API resource categories + `"core"` accepted by `GET /api/openapi/spec?group=`,
+/// re-exported from the single source of truth in `ou-schema-ir`.
+pub use ou_schema_ir::OPENAPI_SPEC_GROUPS as API_RESOURCE_CATEGORIES;
 
 /// OpenAPI target specification version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -216,60 +195,10 @@ pub fn should_exclude_api_for_permissions(permissions: &[&str]) -> bool {
     is_api_excluded_permissions(permissions)
 }
 
-/// Maps a model's table name to its deterministic API resource category (`?group=`).
-pub fn category_for_table(table_name: &str, is_telemetry: bool) -> &'static str {
-    if is_telemetry {
-        return "telemetry";
-    }
-    let lc = table_name.to_ascii_lowercase();
-    if lc.contains("incident") || lc.contains("postmortem") {
-        "incidents"
-    } else if lc.contains("alert") {
-        "alerts"
-    } else if lc.contains("statuspage") || lc.contains("scheduledmaintenance") {
-        "status-pages"
-    } else if lc.contains("host") || lc.contains("server") || lc.contains("network") {
-        "infrastructure"
-    } else if lc.contains("monitor") || lc.contains("probe") {
-        "monitors"
-    } else if lc.contains("oncall") || lc.contains("schedule") {
-        "on-call"
-    } else if lc.contains("slo") {
-        "slos"
-    } else if lc.contains("service") {
-        "services"
-    } else if lc.contains("kubernetes") {
-        "kubernetes"
-    } else if lc.contains("cloudcost") || lc.contains("billing") || lc.contains("invoice") {
-        "billing"
-    } else if lc.contains("cloud") {
-        "cloud"
-    } else if lc.contains("workflow") || lc.contains("runbook") {
-        "workflows"
-    } else if lc.contains("datasecurity") {
-        "data-security"
-    } else if lc.contains("dataobservability") {
-        "data-observability"
-    } else if lc.contains("security") || lc.contains("vulnerability") {
-        "security"
-    } else if lc.starts_with("ai")
-        || table_name.contains("Ai")
-        || table_name.contains("AI")
-        || lc.contains("copilot")
-        || lc.contains("llm")
-    {
-        "ai"
-    } else if lc.contains("team")
-        || lc.contains("user")
-        || lc.contains("role")
-        || lc.contains("scim")
-    {
-        "teams"
-    } else if lc.contains("project") {
-        "project"
-    } else {
-        "core"
-    }
+/// Maps a model's table name to its deterministic API resource category (`?group=`),
+/// delegating to the single source of truth in `ou_schema_ir::api_resource_category`.
+pub fn category_for_table(table_name: &str, _is_telemetry: bool) -> &'static str {
+    ou_schema_ir::api_resource_category(table_name)
 }
 
 /// Deterministically compresses `data` with gzip (`mtime = 0`, Unix OS byte `3`, level 6),
