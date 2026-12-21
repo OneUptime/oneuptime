@@ -1142,4 +1142,24 @@ mod tests {
             assert_eq!(text(&row, "snmpTrap.engineId"), None, "{engine_id}");
         }
     }
+
+    #[tokio::test]
+    async fn enrich_trap_interface_name_reads_rmon_alarm_variable_oid() {
+        if let Ok(closed_pool) = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/nonexistent")
+        {
+            closed_pool.close().await;
+            let mut trap = json!({
+                "sourceIpAddress": "10.0.0.1",
+                "trapOid": "1.3.6.1.2.1.16.0.1",
+                "varbinds": [
+                    { "oid": "1.3.6.1.2.1.16.3.1.1.3.1", "value": "1.3.6.1.2.1.2.2.1.14.7" }
+                ]
+            });
+            enrich_trap_interface_name(&closed_pool, Uuid::new_v4(), &mut trap).await;
+            // Closed pool returns Err, so interfaceName stays unset without failing.
+            assert!(trap.get("interfaceName").is_none());
+        }
+    }
 }

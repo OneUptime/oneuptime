@@ -901,5 +901,34 @@ mod tests {
             },
             None
         ));
+
+        // attribute_from_source with missing project index attributes directly by source address.
+        let pid = Uuid::new_v4();
+        let dev = TrapCandidateDevice {
+            id: Uuid::new_v4(),
+            project_id: pid,
+            name: "edge-1".to_string(),
+            hostname: "10.0.0.1".to_string(),
+            other_addresses: None,
+            snmp_v3_context_name: None,
+            snmp_engine_id: None,
+            vendor: None,
+            sys_object_id: None,
+            sys_descr: None,
+        };
+        let attr = attribute_from_source(
+            std::slice::from_ref(&dev),
+            Some(pid),
+            "10.0.0.1",
+            &identity(),
+            Some("edge-1"),
+            &|_| None,
+        );
+        assert_eq!(attr.devices.len(), 1);
+        assert_eq!(attr.devices[0].device.id, dev.id);
+        assert_eq!(
+            attr.devices[0].matched_by,
+            SyslogDeviceMatchKind::SourceAddress
+        );
     }
 }

@@ -149,6 +149,7 @@ mod tests {
     use crate::test_step_context::StepHarness;
     use async_trait::async_trait;
     use serde_json::json;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -236,6 +237,100 @@ mod tests {
         let error = "runbook-run is not reachable.";
         assert_eq!(ran, ("error".to_string(), json!({ "error": error })));
         assert_eq!(harness.logs, vec![format!("runbook-run failed: {error}")]);
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct FlakyBackend {
+        attempts: AtomicU32,
+        succeed_on: u32,
+        err_msg: &'static str,
+    }
+
+    #[async_trait]
+    impl IntegrationBackend for FlakyBackend {
+        async fn execute_integration(
+            &self,
+            _component_id: &str,
+            _project_id: &str,
+            _args: &Map<String, Value>,
+        ) -> Result<Value, WorkflowError> {
+            let n = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            if n >= self.succeed_on {
+                Ok(json!({ "delivered": true, "attempt": n }))
+            } else {
+                Err(WorkflowError::ServiceUnavailable(self.err_msg.to_string()))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn retry_settings_backoff_non_retryable_and_short_budget_paths() -> TestResult {
+        // read_step_retry_settings parsing & clamping
+        let clamped = read_step_retry_settings(
+            json!({ "retry-count": "99", "retry-delay-ms": "999999" })
+                .as_object()
+                .ok_or("obj")?,
+        );
+        assert_eq!(clamped.max_retries, MAX_STEP_RETRY_COUNT);
+        assert_eq!(clamped.initial_delay_ms, MAX_STEP_RETRY_DELAY_MS);
+        let blanks = read_step_retry_settings(
+            json!({ "retry-count": "   ", "retry-delay-ms": -5 })
+                .as_object()
+                .ok_or("obj")?,
+        );
+        assert_eq!(blanks.max_retries, 0);
+        assert_eq!(blanks.initial_delay_ms, DEFAULT_STEP_RETRY_DELAY_MS);
+
+        // Retryable error succeeds on attempt 3 with zero/small delay
+        let flaky = Arc::new(FlakyBackend {
+            attempts: AtomicU32::new(0),
+            succeed_on: 3,
+            err_msg: "HTTP 503 temporarily unavailable",
+        });
+        let mut harness = StepHarness::new();
+        harness.backend = flaky.clone();
+        let args = json!({ "retry-count": 3, "retry-delay-ms": 1 })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let out = run_integration_step("send-webhook", &args, &mut harness.context()).await?;
+        assert_eq!(out.execute_port, "success");
+        assert_eq!(flaky.attempts.load(Ordering::SeqCst), 3);
+
+        // Non-retryable 4xx error stops immediately on attempt 1
+        let bad_req = Arc::new(FlakyBackend {
+            attempts: AtomicU32::new(0),
+            succeed_on: 99,
+            err_msg: "HTTP 400 Bad Request: field is required",
+        });
+        let mut h2 = StepHarness::new();
+        h2.backend = bad_req.clone();
+        let out2 = run_integration_step("send-webhook", &args, &mut h2.context()).await?;
+        assert_eq!(out2.execute_port, "error");
+        assert_eq!(bad_req.attempts.load(Ordering::SeqCst), 1);
+
+        // Remaining workflow time shorter than delay skips retry cleanly
+        let timed = Arc::new(FlakyBackend {
+            attempts: AtomicU32::new(0),
+            succeed_on: 99,
+            err_msg: "HTTP 502 connection reset",
+        });
+        let mut h3 = StepHarness::new();
+        h3.backend = timed.clone();
+        let slow_args = json!({ "retry-count": 2, "retry-delay-ms": 5000 })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let mut ctx3 = h3.context();
+        ctx3.remaining_workflow_ms = 500;
+        let out3 = run_integration_step("send-webhook", &slow_args, &mut ctx3).await?;
+        assert_eq!(out3.execute_port, "error");
+        assert_eq!(timed.attempts.load(Ordering::SeqCst), 1);
+        assert!(h3
+            .logs
+            .iter()
+            .any(|line| line.contains("skipping retry 1/2")));
         Ok(())
     }
 }

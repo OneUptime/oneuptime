@@ -19,6 +19,8 @@ mod code_fix_pipeline_tests;
 mod code_fix_task_tests;
 mod code_host_pull_request_tests;
 mod command_policy_tests;
+mod coverage_pg_server_and_runtime;
+mod coverage_tools_git_and_vars;
 mod deleted_agents_pg_tests;
 mod enable_ai_and_mcp_proxy_pg_tests;
 mod engine_and_server_tests;

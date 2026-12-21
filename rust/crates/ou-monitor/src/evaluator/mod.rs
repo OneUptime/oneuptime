@@ -1352,4 +1352,22 @@ mod silent_window_tests {
         // Independent probe is unaffected.
         assert!(!tracker.is_superseded(monitor_id, probe_b, 500).await);
     }
+
+    #[test]
+    fn is_silent_infrastructure_window_checks_series_breakdown_data() {
+        assert!(!is_silent_infrastructure_window(
+            monitor_type::KUBERNETES,
+            &json!({
+                "metricResult": [],
+                "seriesBreakdown": [{ "aggregatedResults": [{ "data": [{ "value": 1.0 }] }] }]
+            })
+        ));
+        assert!(is_silent_infrastructure_window(
+            monitor_type::KUBERNETES,
+            &json!({
+                "metricResult": [],
+                "seriesBreakdown": [{ "aggregatedResults": [{ "data": [] }] }]
+            })
+        ));
+    }
 }

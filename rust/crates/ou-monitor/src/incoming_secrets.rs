@@ -878,3 +878,36 @@ impl SecretGate {
         }
     }
 }
+
+#[cfg(test)]
+mod signing_values_cache_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn keep_signing_values_evicts_oldest_projects_and_clears_when_cap_zero() {
+        let Ok(pool) = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/nonexistent")
+        else {
+            return;
+        };
+        pool.close().await;
+
+        let secrets = KeySecrets::new("test-secret", None);
+        let mut gate_zero = SecretGate::new(pool.clone(), secrets.clone(), None);
+        gate_zero.signing_values_max_projects = 0;
+        gate_zero.keep_signing_values(Uuid::new_v4(), HashMap::new());
+        assert!(gate_zero.signing_values.lock().is_empty());
+
+        let mut gate = SecretGate::new(pool, secrets, None);
+        gate.signing_values_max_projects = 1;
+        let p1 = Uuid::new_v4();
+        let p2 = Uuid::new_v4();
+        gate.keep_signing_values(p1, HashMap::new());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        gate.keep_signing_values(p2, HashMap::new());
+        let kept = gate.signing_values.lock();
+        assert_eq!(kept.len(), 1);
+        assert!(kept.contains_key(&p2));
+    }
+}

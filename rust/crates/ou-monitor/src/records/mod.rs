@@ -894,4 +894,22 @@ mod tests {
             rendered.text
         );
     }
+
+    #[tokio::test]
+    async fn prefetch_series_tolerates_closed_pool_error() {
+        if let Ok(closed_pool) = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/nonexistent")
+        {
+            closed_pool.close().await;
+            let resources = MonitorRecordResources::for_evaluation(None);
+            let mut labels = Map::new();
+            labels.insert("resource.host.name".to_string(), json!("web-1"));
+            resources
+                .resolve_series(&closed_pool, Uuid::new_v4(), "Server", &[&labels])
+                .await;
+            assert!(!resources.is_series_resolved(&labels));
+            assert!(resources.is_series_resolved(&Map::new()));
+        }
+    }
 }

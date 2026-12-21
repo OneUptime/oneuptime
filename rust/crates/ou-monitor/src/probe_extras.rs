@@ -1251,4 +1251,63 @@ mod tests {
         assert_eq!(view["dispatchLagSeconds"]["p95"], 90.0);
         assert_eq!(view["refusalEpisodes"], json!([]));
     }
+
+    #[tokio::test]
+    async fn local_auth_and_pending_work_caches_evict_expired_and_oversized_entries() {
+        let past = Instant::now() - Duration::from_secs(5);
+        let auth = ProbeAuthCache::new(None);
+        {
+            let mut g = auth.local.lock();
+            g.insert("expired-p".to_string(), (past, LocalAuthState::Revoked));
+        }
+        assert!(auth.get_verified("expired-p", "k").await.is_none());
+        {
+            let mut g = auth.local.lock();
+            let future = Instant::now() + Duration::from_secs(60);
+            for i in 0..MAX_LOCAL_CACHE_ENTRIES {
+                g.insert(format!("p-{i}"), (future, LocalAuthState::Revoked));
+            }
+        }
+        auth.set_local("overflow", LocalAuthState::Revoked, Instant::now());
+        assert_eq!(auth.local.lock().len(), 1);
+
+        let hints = ProbePendingWorkHints::new(None);
+        {
+            let mut g = hints.local.lock();
+            g.insert("exp-h".to_string(), (past, None));
+        }
+        assert!(hints.get_hints("exp-h").await.is_none());
+        {
+            let mut g = hints.local.lock();
+            let future = Instant::now() + Duration::from_secs(60);
+            for i in 0..MAX_LOCAL_CACHE_ENTRIES {
+                g.insert(format!("h-{i}"), (future, None));
+            }
+        }
+        hints.set_local("overflow-h", None, Instant::now());
+        assert_eq!(hints.local.lock().len(), 1);
+    }
+
+    #[test]
+    fn scheduling_metrics_ensure_publishing_handles_no_runtime_and_no_publisher() {
+        let no_pub = ProbeSchedulingMetrics::new("rep-none");
+        no_pub.ensure_publishing();
+
+        let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(64));
+        let with_pub = ProbeSchedulingMetrics::new("rep-sync").with_publisher(cache);
+        // Outside a Tokio runtime, ensure_publishing resets is_publishing to false and returns.
+        with_pub.ensure_publishing();
+        assert!(!with_pub.is_publishing.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn scheduling_metrics_ensure_publishing_spawns_background_task_once() {
+        let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(64));
+        let metrics = ProbeSchedulingMetrics::new("rep-async").with_publisher(cache);
+        metrics.ensure_publishing();
+        assert!(metrics.is_publishing.load(Ordering::Acquire));
+        // Second call is a no-op.
+        metrics.ensure_publishing();
+        tokio::task::yield_now().await;
+    }
 }

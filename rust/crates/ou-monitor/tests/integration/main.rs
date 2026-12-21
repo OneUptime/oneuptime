@@ -2,6 +2,13 @@
 
 mod claimed_monitor;
 mod complete_monitoring;
+mod coverage_criteria_and_telemetry;
+mod coverage_evaluator_incoming_tail;
+mod coverage_evaluator_records_incoming;
+mod coverage_final_push;
+mod coverage_history_infra_formula;
+mod coverage_precision_push;
+mod coverage_snmp_and_probes;
 mod criteria;
 mod edge;
 mod evaluator;

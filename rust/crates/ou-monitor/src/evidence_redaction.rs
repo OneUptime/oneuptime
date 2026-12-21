@@ -1038,4 +1038,25 @@ mod tests {
         assert!(omitted.get("responseHeaders").is_none());
         assert_eq!(omitted["isResponseContentOmitted"], true);
     }
+
+    #[test]
+    fn close_markers_depth_limit_urls_and_value_coercion_cover_edge_branches() {
+        assert_eq!(close_markers_once("a", "x[REDACTED]]y"), "x[REDACTED]y");
+        assert_eq!(close_markers_once("a]", "x[REDACTED]]y"), "x[REDACTED]]y");
+        assert_eq!(redact_json_depth(&json!("hi"), MAX_DEPTH + 1), Value::Null);
+        let plain_url =
+            redact_urls_in_text("visit https://example.com/path and http://u:p@host.io/x");
+        assert!(plain_url.contains("https://example.com/path"));
+        assert!(!plain_url.contains("u:p"));
+        let hidden = hide_secret_values(
+            &json!({
+                "num": 987654,
+                "typed": { "_type": "Secret", "value": "topsecret99" },
+                "flag": true,
+                "nested": [{ "a": "topsecret99" }]
+            }),
+            &["topsecret99".to_string()],
+        );
+        assert!(!hidden.to_string().contains("topsecret99"));
+    }
 }

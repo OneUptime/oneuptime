@@ -2035,4 +2035,129 @@ mod tests {
         .await?;
         Ok(())
     }
+
+    #[tokio::test]
+    async fn fred_value_helpers_and_blank_keys_cover_edge_branches() {
+        assert_eq!(fred_value_to_string(&FredValue::Null), None);
+        assert_eq!(fred_value_to_string(&FredValue::Boolean(false)), None);
+        assert_eq!(
+            fred_value_to_string(&FredValue::String("hi".into())).as_deref(),
+            Some("hi")
+        );
+        assert_eq!(
+            fred_value_to_string(&FredValue::Bytes(b"by".to_vec().into())).as_deref(),
+            Some("by")
+        );
+        assert_eq!(
+            fred_value_to_string(&FredValue::Integer(42)).as_deref(),
+            Some("42")
+        );
+        assert_eq!(
+            fred_value_to_string(&FredValue::Double(3.5)).as_deref(),
+            Some("3.5")
+        );
+        assert_eq!(fred_value_to_string(&FredValue::Array(Vec::new())), None);
+
+        assert_eq!(fred_value_to_i64(&FredValue::Integer(7)), Some(7));
+        assert_eq!(fred_value_to_i64(&FredValue::Double(9.2)), Some(9));
+        assert_eq!(fred_value_to_i64(&FredValue::Double(f64::NAN)), None);
+        assert_eq!(
+            fred_value_to_i64(&FredValue::String(" 11 ".into())),
+            Some(11)
+        );
+        assert_eq!(
+            fred_value_to_i64(&FredValue::Bytes(b" 13 ".to_vec().into())),
+            Some(13)
+        );
+        assert_eq!(fred_value_to_i64(&FredValue::Null), None);
+        assert_eq!(fred_value_to_count(Some(&FredValue::Integer(-5))), 0);
+        assert_eq!(fred_value_to_count(Some(&FredValue::Integer(5))), 5);
+
+        let mem = IncomingRequestReceivedAtStore::in_memory();
+        let now = Utc::now();
+        assert!(IncomingRequestReceivedAtStore::key_hash("   ").is_none());
+        mem.advance_if_tracked("   ", now).await;
+        assert!(!mem.is_tracked("   ").await);
+        assert_eq!(
+            mem.track(None, now).await,
+            DateTime::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now)
+        );
+        let batch = mem.track_batch(&[(None, now)]).await;
+        assert_eq!(batch.len(), 1);
+
+        let pend = IncomingRequestPendingStore::in_memory(PendingRequestLimits::default());
+        let h = IncomingRequestPendingStore::get_secret_key_hash("k-rm");
+        let _ = pend.push("k-rm", "id1", &json!({"a":1}), None).await;
+        let _ = pend.push("k-rm", "id2", &json!({"a":2}), None).await;
+        let _ = pend.count_failure(&h, "id2").await;
+        let _ = pend.remove(&h, "id2").await;
+        let _ = pend.remove_through(&h, "missing").await;
+
+        // Expired in-memory entries on ReceivedAtStore
+        if let ReceivedAtBackend::Memory(ref state) = mem.backend {
+            let mut g = state.lock();
+            let past = Instant::now() - Duration::from_secs(5);
+            let k = IncomingRequestReceivedAtStore::redis_key("exp-k").unwrap_or_default();
+            g.entries.insert(
+                k,
+                MemoryReceivedAtEntry {
+                    value_ms: now.timestamp_millis() - 5_000,
+                    expires_at: past,
+                },
+            );
+            g.keeping_since = Some(MemoryReceivedAtEntry {
+                value_ms: now.timestamp_millis() - 5_000,
+                expires_at: past,
+            });
+        }
+        mem.advance_if_tracked("exp-k", now).await;
+        if let ReceivedAtBackend::Memory(ref state) = mem.backend {
+            let mut g = state.lock();
+            let past = Instant::now() - Duration::from_secs(5);
+            let k = IncomingRequestReceivedAtStore::redis_key("exp-k2").unwrap_or_default();
+            g.entries.insert(
+                k,
+                MemoryReceivedAtEntry {
+                    value_ms: now.timestamp_millis() - 5_000,
+                    expires_at: past,
+                },
+            );
+        }
+        assert!(!mem.is_tracked("exp-k2").await);
+        assert!(mem.get_keeping_since(now).await.is_some());
+
+        // Disconnected Valkey client exercises all fail-open `!client.is_connected()` branches
+        let disc = Client::new(fred::prelude::Config::default(), None, None, None);
+        let vk_rec = IncomingRequestReceivedAtStore::valkey(disc.clone());
+        vk_rec.advance_if_tracked("k1", now).await;
+        assert!(!vk_rec.is_tracked("k1").await);
+        let _ = vk_rec.track(Some("k1"), now).await;
+        let _ = vk_rec.track_batch(&[(Some("k1".to_string()), now)]).await;
+        assert!(vk_rec.get_keeping_since(now).await.is_none());
+
+        let vk_lat = IncomingRequestLatestPayloadStore::valkey(disc.clone());
+        assert!(vk_lat.store("k1", "id1", &json!({})).await.is_err());
+        assert!(vk_lat.get_latest("k1").await.is_err());
+        assert!(!vk_lat.clear_if_unchanged("k1", "id1").await);
+
+        let vk_pend = IncomingRequestPendingStore::valkey(disc, PendingRequestLimits::default());
+        assert!(vk_pend.push("k1", "id1", &json!({}), None).await.is_err());
+        assert!(vk_pend.peek_oldest("h1").await.is_err());
+        assert!(vk_pend.peek_newest("h1").await.is_err());
+        assert!(vk_pend.remove("h1", "id1").await.is_err());
+        assert!(vk_pend.skip_after_failures("h1", "id1").await.is_err());
+        assert!(vk_pend.remove_through("h1", "id1").await.is_err());
+        assert!(vk_pend.count_failure("h1", "id1").await.is_err());
+        assert!(vk_pend.has_pending("h1").await.is_err());
+        vk_pend
+            .acknowledge_skipped(
+                "h1",
+                &SkippedIncomingRequests {
+                    over_limit: 1,
+                    after_failures: 1,
+                    ..SkippedIncomingRequests::default()
+                },
+            )
+            .await;
+    }
 }

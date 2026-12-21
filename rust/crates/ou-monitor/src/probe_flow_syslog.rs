@@ -745,3 +745,36 @@ pub async fn insert_syslog_rows_clickhouse(
         .map_err(|e| e.to_string())?;
     Ok(rows.len())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn non_public_ip_and_canonical_address_names_cover_ipv4_ipv6_and_invalid() {
+        assert!(!is_non_public_ip("not-an-ip"));
+        assert!(!is_non_public_ip("8.8.8.8"));
+        assert!(is_non_public_ip("10.0.0.1"));
+        assert!(is_non_public_ip("127.0.0.1"));
+        assert!(is_non_public_ip("169.254.1.1"));
+        assert!(is_non_public_ip("0.0.0.0"));
+        assert!(is_non_public_ip("255.255.255.255"));
+        assert!(is_non_public_ip("224.0.0.1"));
+        assert!(is_non_public_ip("::1"));
+        assert!(is_non_public_ip("::"));
+        assert!(is_non_public_ip("ff02::1"));
+        assert!(is_non_public_ip("fc00::1"));
+        assert!(is_non_public_ip("fe80::1"));
+        assert!(!is_non_public_ip("2001:4860:4860::8888"));
+
+        let names = canonical_address_names(Some(&json!({
+            "10.0.0.1": "  core-sw  ",
+            "": "ignored",
+            "10.0.0.2": "   "
+        })));
+        assert_eq!(names.get("10.0.0.1").map(String::as_str), Some("core-sw"));
+        assert_eq!(names.len(), 1);
+        assert!(canonical_address_names(None).is_empty());
+    }
+}

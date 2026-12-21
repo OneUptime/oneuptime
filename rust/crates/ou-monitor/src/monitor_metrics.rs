@@ -1075,4 +1075,75 @@ mod tests {
             Some("true")
         );
     }
+
+    #[test]
+    fn server_online_custom_attr_types_and_execution_time_cover_branches() {
+        let pid = Uuid::new_v4();
+        let mid = Uuid::new_v4();
+        let now = Utc::now();
+        // Server monitor with onlyCheckRequestReceivedAt & no basicInfrastructureMetrics -> returns early
+        let skip = extract_monitor_metric_points(
+            "Server",
+            pid,
+            mid,
+            None,
+            None,
+            None,
+            None,
+            &json!({ "onlyCheckRequestReceivedAt": true }),
+            now,
+            7,
+        );
+        assert!(skip.is_empty());
+        // Server monitor with basicInfrastructureMetrics -> emits ONLINE Sum + cpu/mem
+        let srv = extract_monitor_metric_points(
+            "Server",
+            pid,
+            mid,
+            None,
+            None,
+            None,
+            None,
+            &json!({
+                "isOnline": true,
+                "basicInfrastructureMetrics": {
+                    "cpuMetrics": { "percentUsed": 45.0 },
+                    "memoryMetrics": { "percentUsed": 60.0 }
+                }
+            }),
+            now,
+            7,
+        );
+        assert!(srv.iter().any(|p| p.name == names::ONLINE));
+
+        // Synthetic/Custom JS executionTime + custom metric with bool/number/null attrs
+        let js = extract_monitor_metric_points(
+            "Custom JavaScript Code",
+            pid,
+            mid,
+            None,
+            None,
+            None,
+            None,
+            &json!({
+                "customCodeMonitorResponse": {
+                    "executionTimeInMS": 150.0,
+                    "capturedMetrics": [{
+                        "name": "m1",
+                        "value": 5,
+                        "attributes": { "flag": true, "num": 42, "skip": null }
+                    }]
+                }
+            }),
+            now,
+            7,
+        );
+        assert!(js.iter().any(|p| p.name == names::EXECUTION_TIME));
+        assert!(js
+            .iter()
+            .any(|p| p.attributes.get("flag").map(String::as_str) == Some("true")));
+        assert!(js
+            .iter()
+            .any(|p| p.attributes.get("num").map(String::as_str) == Some("42")));
+    }
 }

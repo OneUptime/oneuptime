@@ -839,4 +839,27 @@ mod tests {
         assert_eq!(schedules.known.lock().len(), MAX_KNOWN_SCHEDULES);
         assert_eq!(schedules.unreadable.lock().len(), MAX_KNOWN_SCHEDULES);
     }
+
+    #[test]
+    fn next_cron_fire_after_advances_across_months_and_december_year_rollover() {
+        let dec = Utc
+            .with_ymd_and_hms(2026, 12, 15, 10, 0, 0)
+            .single()
+            .unwrap_or_else(Utc::now);
+        let next_jan = next_execution("0 0 L 1 *", dec);
+        assert_eq!(
+            next_jan,
+            Utc.with_ymd_and_hms(2027, 1, 31, 0, 0, 0).single()
+        );
+
+        let feb = Utc
+            .with_ymd_and_hms(2026, 2, 15, 10, 0, 0)
+            .single()
+            .unwrap_or_else(Utc::now);
+        let next_apr = next_execution("0 0 L 4 *", feb);
+        assert_eq!(
+            next_apr,
+            Utc.with_ymd_and_hms(2026, 4, 30, 0, 0, 0).single()
+        );
+    }
 }

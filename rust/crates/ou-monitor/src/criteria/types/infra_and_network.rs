@@ -1220,3 +1220,81 @@ pub(super) fn judge_probe_status_filter(
     };
     cmp_num(check_on, val, threshold, ft)
 }
+
+#[cfg(test)]
+mod infra_and_network_unit_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unknown_check_on_over_time_window_and_raw_table_cells_cover_edge_branches() {
+        let mut f = Map::new();
+        f.insert("checkOn".to_string(), json!("Unknown Server Field"));
+        f.insert("filterType".to_string(), json!("True"));
+        f.insert(
+            "evaluateOverTimeOptions".to_string(),
+            json!({ "timeValueInMinutes": 10 }),
+        );
+        assert!(judge_server_filter(&json!({}), &f, Utc::now()).is_none());
+        assert!(judge_network_device_filter(&json!({}), &f).is_none());
+        assert!(judge_probe_status_filter(&json!({}), &f).is_none());
+
+        // Probe status behind count fallback from `probes` array when `behindProbeCount` absent
+        let mut ps_f = Map::new();
+        ps_f.insert("checkOn".to_string(), json!(extra_check_on::PROBES_BEHIND));
+        ps_f.insert("filterType".to_string(), json!(filter_type::EQUAL_TO));
+        ps_f.insert("value".to_string(), json!(1));
+        let ps_res = judge_probe_status_filter(
+            &json!({
+                "probes": [
+                    { "isConnected": true, "isBehind": true },
+                    { "isConnected": false, "isBehind": true }
+                ]
+            }),
+            &ps_f,
+        );
+        assert!(ps_res.is_some());
+
+        // SNMP table cell with `{ "raw": 42 }`
+        assert!(cmp_table_cell(
+            "c1",
+            &json!({ "raw": 42 }),
+            Some(&json!(10)),
+            filter_type::GREATER_THAN
+        )
+        .is_some());
+        assert!(cmp_table_cell(
+            "c1",
+            &json!(42),
+            Some(&json!(10)),
+            filter_type::GREATER_THAN
+        )
+        .is_some());
+        assert!(cmp_table_cell(
+            "c1",
+            &json!({ "raw": "ok", "display": "OK" }),
+            Some(&json!("ok")),
+            filter_type::EQUAL_TO
+        )
+        .is_some());
+
+        // Server Is Online with evaluateOverTimeOptions.timeValueInMinutes
+        let now = Utc::now();
+        let old = now - chrono::Duration::minutes(10);
+        let srv_filter = json!({
+            "checkOn": "Is Online",
+            "filterType": "False",
+            "evaluateOverTime": true,
+            "evaluateOverTimeOptions": { "timeValueInMinutes": 5 }
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        assert!(judge_server_filter(
+            &json!({ "requestReceivedAt": old.to_rfc3339(), "timeNow": now.to_rfc3339() }),
+            &srv_filter,
+            now
+        )
+        .is_some());
+    }
+}

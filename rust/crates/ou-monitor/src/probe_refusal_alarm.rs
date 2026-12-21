@@ -505,5 +505,23 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("Now 32 requests are running and 7 waiting for its 32 slots."));
+
+        // Exercise lane_priority and alarm text across all lanes + log_refusal_notice
+        assert!(lane_priority("work") < lane_priority("monitor-tests"));
+        let _ = lane_priority("network-devices");
+        let _ = lane_priority("other");
+        for lane in ["network-devices", "monitor-tests"] {
+            let n = RefusalNotice {
+                kind: RefusalNoticeKind::Raised,
+                lane: lane.to_string(),
+                since_ms: START,
+                until_ms: START + 3 * MINUTE_MS,
+                asked: 20,
+                refused: 18,
+            };
+            let t = refusal_alarm_text(&n, 16, 4, 16);
+            assert!(!t.is_empty());
+            log_refusal_notice(&n, 16, 4, 16);
+        }
     }
 }

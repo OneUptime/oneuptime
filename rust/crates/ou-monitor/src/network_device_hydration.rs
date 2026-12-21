@@ -515,5 +515,27 @@ mod tests {
         assert_eq!(cfg3["snmpV3Auth"]["username"], "netops");
         assert_eq!(cfg3["snmpV3Auth"]["contextName"], "vlan-10");
         assert_eq!(cfg3["monitorInterfaces"], false);
+
+        // Legacy snmpV3Auth fallback & Debug redaction & default version/port
+        let legacy_v3 = SnmpCredentialCarrier {
+            snmp_version: Some("3".to_string()),
+            snmp_port: Some(0),
+            legacy_snmp_v3_auth: Some(
+                json!({ "username": "legacy-user", "securityLevel": "noAuthNoPriv" }),
+            ),
+            ..Default::default()
+        };
+        let _ = format!("{legacy_v3:?}");
+        assert!(legacy_v3.has_usable_credentials());
+        assert!(build_snmp_v3_auth(&legacy_v3).is_some());
+        let empty_ver = SnmpCredentialCarrier {
+            snmp_version: Some("   ".to_string()),
+            snmp_port: Some(0),
+            ..Default::default()
+        };
+        assert!(!empty_ver.has_usable_credentials());
+        let cfg_def = build_snmp_monitor_config("edge-rtr", &empty_ver, vec![], false, None);
+        assert_eq!(cfg_def["snmpVersion"], "V2c");
+        assert_eq!(cfg_def["port"], 161);
     }
 }

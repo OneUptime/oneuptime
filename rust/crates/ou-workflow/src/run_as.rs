@@ -868,7 +868,6 @@ async fn resolve_api_key_giver(
         "_id": true,
         "permission": true,
         "isBlockPermission": true,
-        "scope": true,
         "labels": { "_id": true },
     }));
     let perm_rows = find_all(service, "ApiKeyPermission", &perm_query, &perm_select)

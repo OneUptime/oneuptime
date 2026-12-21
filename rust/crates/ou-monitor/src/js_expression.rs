@@ -1246,4 +1246,58 @@ mod tests {
             .is_some()
         );
     }
+
+    #[tokio::test]
+    async fn storage_map_sql_database_helpers_and_regex_escaping_cover_edge_branches() {
+        let sql_map = build_expression_storage_map(
+            "SQL Query",
+            &json!({
+                "sqlResponse": {
+                    "rowCount": 5,
+                    "scalarValue": 42,
+                    "firstRow": { "id": 1 },
+                    "executionTimeInMs": 12.5,
+                    "queryError": null
+                }
+            }),
+        );
+        assert_eq!(sql_map["rowCount"].as_f64(), Some(5.0));
+        assert_eq!(sql_map["executionTimeInMs"].as_f64(), Some(12.5));
+
+        let db_map = build_expression_storage_map(
+            "Database",
+            &json!({
+                "databaseResponse": {
+                    "engineVersion": "16.2",
+                    "connectionError": null,
+                    "collectedGroups": ["basic"],
+                    "unavailableGroups": [],
+                    "metrics": { "connections": 4 }
+                }
+            }),
+        );
+        assert_eq!(db_map["engineVersion"], json!("16.2"));
+
+        assert_eq!(parse_json_if_string(&json!(123)), json!(123));
+        let j_all = Json::Object(vec![
+            ("n".to_string(), Json::Null),
+            ("b".to_string(), Json::Bool(true)),
+            ("num".to_string(), Json::Number(3.5)),
+            ("s".to_string(), Json::String("hi".to_string())),
+            ("arr".to_string(), Json::Array(vec![Json::Number(1.0)])),
+        ]);
+        assert!(!json_to_serde_map(&j_all).is_empty());
+        assert!(json_to_serde_map(&Json::Null).is_empty());
+        assert!(!is_safe_js_binding_ident(""));
+        assert!(!is_safe_js_binding_ident("return"));
+        assert!(!is_safe_js_binding_ident("1bad"));
+        assert!(is_safe_js_binding_ident("valid_ident_1"));
+        assert!(
+            evaluate_javascript_expression("API", &json!({}), "   ", false)
+                .await
+                .is_none()
+        );
+        let esc = escape_js_regex_fragment("a/b]c\nd\re\0\u{2028}\u{2029}", true);
+        assert!(esc.contains("\\/") && esc.contains("\\]") && esc.contains("\\n"));
+    }
 }

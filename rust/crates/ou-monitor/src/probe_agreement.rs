@@ -771,3 +771,21 @@ pub async fn check_probe_agreement(
         status_agreement: winning_status,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_winner_with_no_buckets_respects_required_count() {
+        let empty_buckets: HashMap<String, VoteBucket> = HashMap::new();
+        let zero = pick_winner(&[], &empty_buckets, 0);
+        assert!(zero.has_agreement);
+        assert_eq!(zero.agreement_count, 0);
+        assert!(zero.agreed_criteria_id.is_none());
+
+        let need_one = pick_winner(&[], &empty_buckets, 1);
+        assert!(!need_one.has_agreement);
+        assert_eq!(need_one.agreement_count, 0);
+    }
+}

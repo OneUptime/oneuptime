@@ -829,4 +829,36 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn a_running_runner_with_otlp_self_telemetry_wires_collector_and_signs_off(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (url, mut calls) = fake_oneuptime().await?;
+        let temp = tempfile::TempDir::new()?;
+        let mut env = runner_env(&url, &free_port()?, &temp);
+        env.set("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT", &url);
+        env.set(
+            "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",
+            "x-oneuptime-token=test-otlp-token",
+        );
+        let (tx, rx) = watch::channel(false);
+        let stop_once_connected = async {
+            let first = calls.recv().await;
+            let _ = tx.send(true);
+            first
+        };
+        let (out, first) = tokio::time::timeout(Duration::from_secs(60), async {
+            tokio::join!(
+                run_runner_cli_async(["oneuptime-runner"], &env, rx),
+                stop_once_connected
+            )
+        })
+        .await?;
+        assert!(first.is_some());
+        assert_eq!(
+            out?,
+            r#"{"binary":"oneuptime-runner","status":"disconnected"}"#
+        );
+        Ok(())
+    }
 }

@@ -598,3 +598,146 @@ pub(super) fn populate_summary_events_with_series(
         });
     }
 }
+
+#[cfg(test)]
+mod helpers_unit_tests {
+    use super::*;
+    use crate::probe_agreement::{ProbeAgreementResult, VerdictAgreement};
+
+    #[test]
+    fn agreed_verdict_and_evaluation_details_cover_fallback_branches() {
+        assert!(is_sent_from_outside(INCOMING_REQUEST));
+        assert!(is_sent_from_outside(monitor_type::INCOMING_EMAIL));
+        assert!(is_sent_from_outside(monitor_type::SERVER));
+        assert!(!is_sent_from_outside("Website"));
+        assert!(is_own_sweep_check(
+            &json!({ "onlyCheckForIncomingRequestReceivedAt": true })
+        ));
+        assert!(is_own_sweep_check(
+            &json!({ "onlyCheckForIncomingEmailReceivedAt": true })
+        ));
+        assert!(is_own_sweep_check(
+            &json!({ "onlyCheckRequestReceivedAt": true })
+        ));
+        assert!(!is_own_sweep_check(&json!({})));
+        assert!(
+            parse_payload_timestamp(Some(&json!({ "value": "2026-06-15T12:00:00Z" }))).is_some()
+        );
+
+        let mut c1 = Map::new();
+        c1.insert("id".to_string(), json!("c1"));
+        let mut c2 = Map::new();
+        c2.insert("id".to_string(), json!("c2"));
+        let rep = StepVerdict {
+            first_met: Some(MetCriteria {
+                criteria_id: "c1".to_string(),
+                criteria: c1,
+                root_cause: "rc1".to_string(),
+            }),
+            status_met: Some(MetCriteria {
+                criteria_id: "c2".to_string(),
+                criteria: c2,
+                root_cause: "rc2".to_string(),
+            }),
+            ..StepVerdict::default()
+        };
+        let ag = ProbeAgreementResult {
+            has_agreement: true,
+            agreement_count: 2,
+            required_count: 2,
+            total_active_probes: 2,
+            agreed_criteria_id: Some("c1".to_string()),
+            agreed_root_cause: Some(String::new()),
+            agreed_probe_names: vec!["P1".to_string(), "P2".to_string()],
+            status_agreement: VerdictAgreement {
+                has_agreement: true,
+                agreement_count: 2,
+                agreed_criteria_id: Some("c2".to_string()),
+                agreed_root_cause: Some(String::new()),
+                agreed_probe_names: vec!["P1".to_string(), "P2".to_string()],
+            },
+        };
+        let v = build_agreed_verdict(&json!({}), &rep, &ag);
+        assert!(v.first_met.is_some());
+        assert!(v.status_met.is_some());
+
+        let ag_no_status = ProbeAgreementResult {
+            status_agreement: VerdictAgreement {
+                has_agreement: false,
+                ..ag.status_agreement.clone()
+            },
+            ..ag
+        };
+        assert!(build_agreed_verdict(&json!({}), &rep, &ag_no_status)
+            .status_met
+            .is_none());
+
+        // Exercise raw filters (>20 truncated), numeric/string/wrapped ports, destination vs URL
+        let mut raw_filters = Vec::new();
+        for i in 0..22 {
+            raw_filters.push(json!({
+                "checkOn": format!("Check{i}"),
+                "filterType": "Equal To",
+                "value": if i % 3 == 0 { json!("val") } else if i % 3 == 1 { json!(i) } else { json!(true) }
+            }));
+        }
+        raw_filters.push(json!({ "noCheckOn": true }));
+        let mut crit = Map::new();
+        crit.insert("id".to_string(), json!("c-raw"));
+        crit.insert("name".to_string(), json!("Raw"));
+        crit.insert("filterCondition".to_string(), json!("Any"));
+        crit.insert("filters".to_string(), Value::Array(raw_filters));
+
+        let monitor = CheckedMonitor {
+            project_id: Uuid::new_v4(),
+            identity: MonitorIdentity {
+                id: Uuid::new_v4().to_string(),
+                name: Some("M".to_string()),
+                description: None,
+                slug: None,
+                monitor_type: "Port".to_string(),
+            },
+            current_status: None,
+            steps: json!({}),
+            minimum_probe_agreement: None,
+            keep_response_content: true,
+            refusal: None,
+            pause_reason: None,
+            stored_key: None,
+            first_measured_at: None,
+            monitoring_interval: None,
+        };
+        for (port_val, dest) in [
+            (json!(443), Some("https://u:p@example.com/a")),
+            (json!({ "value": 8443 }), Some("db.internal")),
+            (json!({ "value": "9443" }), None),
+        ] {
+            let mut step = Map::new();
+            step.insert("requestType".to_string(), json!("GET"));
+            step.insert("monitorDestinationPort".to_string(), port_val);
+            let check = json!({ "responseCode": 503, "responseTimeInMs": 120.5, "failureCause": "timeout" });
+            let judged = Judged {
+                monitor: &monitor,
+                monitor_id: Uuid::new_v4(),
+                probe_name: Some("US-East".to_string()),
+                configured_destination: dest.map(ToString::to_string),
+                step_number: 2,
+                step_count: 3,
+                step: &step,
+                check: &check,
+                now: Utc::now(),
+                criteria: HashMap::new(),
+                criteria_list: Vec::new(),
+                templates: AutoResolveTemplates::default(),
+                current: None,
+                default_status: None,
+                hold_status: false,
+                resources: MonitorRecordResources::for_evaluation(None),
+                is_event: false,
+            };
+            let summary = MonitorEvaluationSummary::new(Utc::now());
+            let details = build_evaluation_details(&judged, &crit, &summary);
+            assert!(details.is_some());
+        }
+    }
+}

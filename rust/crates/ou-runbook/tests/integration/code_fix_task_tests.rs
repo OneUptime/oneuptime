@@ -1212,3 +1212,668 @@ fn a_review_without_a_json_block_is_all_text() {
     assert_eq!(body, "Text\n```json\nnot json\n```");
     assert!(comments.is_empty());
 }
+
+#[tokio::test]
+async fn github_issue_fix_covers_no_fix_long_comments_branch_only_and_missing_fields() -> TestResult
+{
+    let root = TempDir::new()?;
+    let bare = bare_repo(root.path(), "a", None)?;
+
+    // 1. Details HTTP 500 -> Error
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    pending(&mock, "GitHubIssueFix");
+    mock.answer(
+        "/api/ai-agent-data/get-github-task-details",
+        500,
+        json!({ "message": "github down" }),
+    );
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Error");
+
+    // 2. Missing repository -> Error; missing issue -> Error
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    pending(&mock, "GitHubIssueFix");
+    mock.answer(
+        "/api/ai-agent-data/get-github-task-details",
+        200,
+        json!({ "issue": { "number": 1, "title": "t" } }),
+    );
+    assert_eq!(run_once(&mock, temp.path()).await?.reported_status, "Error");
+
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    pending(&mock, "GitHubIssueFix");
+    mock.answer(
+        "/api/ai-agent-data/get-github-task-details",
+        200,
+        json!({ "repository": repository(REPO_A, None) }),
+    );
+    assert_eq!(run_once(&mock, temp.path()).await?.reported_status, "Error");
+
+    // 3. Issue fix with empty summary & no changes -> Completed (no fix), plus >MAX_PROMPT_COMMENTS & long comment truncation
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "GitHubIssueFix");
+    let comments: Vec<Value> = (0..15)
+        .map(|i| {
+            json!({
+                "authorLogin": format!("user{i}"),
+                "isBot": false,
+                "body": format!("comment {i} {}", "x".repeat(2_500))
+            })
+        })
+        .collect();
+    mock.answer(
+        "/api/ai-agent-data/get-github-task-details",
+        200,
+        json!({
+            "repository": repository(REPO_A, None),
+            "issue": { "number": 77, "title": "Question?", "body": "", "labels": [{ "name": "question" }] },
+            "comments": comments,
+            "memoryBrief": "Always guard divisors."
+        }),
+    );
+    mock.llm
+        .lock()
+        .push_back(json!({ "content": "   ", "toolCalls": [] }));
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "NoFixFound");
+    let status = final_status(&mock);
+    assert!(status["statusMessage"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("did not find a change"));
+    let prompt = mock.calls_to("/api/ai-agent-data/llm-completion")[0]["messages"].to_string();
+    assert!(prompt.contains("…(truncated)"));
+    assert!(prompt.contains("Always guard divisors."));
+
+    // 4. Issue fix on plain Git host (hasPullRequests: false) -> pushes branch without opening PR!
+    let temp = TempDir::new()?;
+    let mock = Mock {
+        serves_local_repositories: true,
+        ..Default::default()
+    };
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "GitHubIssueFix");
+    mock.answer(
+        "/api/ai-agent-data/get-github-task-details",
+        200,
+        json!({
+            "repository": repository(REPO_A, None),
+            "issue": { "number": 88, "title": "Plain git fix", "body": "Fix it." }
+        }),
+    );
+    mock.answer(
+        "/api/ai-agent-data/get-repository-token",
+        200,
+        json!({
+            "token": "git_tok",
+            "repositoryUrl": format!("file://{}", bare.display()),
+            "organizationName": "acme",
+            "repositoryName": REPO_A,
+            "codeHost": {
+                "type": "Git",
+                "hostUrl": "https://git.example.com",
+                "hasPullRequests": false,
+                "isPrivateNetworkAllowed": true
+            }
+        }),
+    );
+    {
+        let mut llm = mock.llm.lock();
+        llm.push_back(edit_divide());
+        llm.push_back(json!({ "content": "Fixed on branch.", "toolCalls": [] }));
+    }
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Completed", "{}", mock.timeline());
+    assert!(mock
+        .calls_to("/api/ai-agent-data/open-pull-request")
+        .is_empty());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn github_pr_revision_and_review_cover_ci_repair_forks_deleted_branch_and_huge_diffs(
+) -> TestResult {
+    let root = TempDir::new()?;
+    let bare = bare_repo(
+        root.path(),
+        "a",
+        Some(("feature/ci", "src/cart.rs", "pub fn total() -> i32 { 1 }\n")),
+    )?;
+
+    // 1. Revision errors: missing PR, fork PR, CI repair head==base, deleted remote branch
+    for details in [
+        json!({ "repository": repository(REPO_A, None) }),
+        json!({
+            "repository": repository(REPO_A, None),
+            "pullRequest": { "number": 9, "title": "Fork", "headRefName": "fork-branch", "baseRefName": "main", "isFromFork": true }
+        }),
+        json!({
+            "repository": repository(REPO_A, None),
+            "pullRequest": { "number": 9, "title": "Same", "headRefName": "main", "baseRefName": "main" },
+            "ciRepair": { "attemptNumber": 1, "maxAttempts": 2, "failingCheckNames": ["lint"], "failureSummary": "err" }
+        }),
+        json!({
+            "repository": repository(REPO_A, None),
+            "pullRequest": { "number": 9, "title": "Deleted", "headRefName": "branch-gone", "baseRefName": "main" }
+        }),
+    ] {
+        let temp = TempDir::new()?;
+        let mock = Mock::default();
+        mock.repo_urls
+            .lock()
+            .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+        pending(&mock, "GitHubPullRequestRevision");
+        mock.answer("/api/ai-agent-data/get-github-task-details", 200, details);
+        assert_eq!(run_once(&mock, temp.path()).await?.reported_status, "Error");
+    }
+
+    // 2. CI repair with no changes (empty summary) -> no_fix message for CI repair
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "GitHubPullRequestRevision");
+    mock.answer(
+        "/api/ai-agent-data/get-github-task-details",
+        200,
+        json!({
+            "repository": repository(REPO_A, None),
+            "pullRequest": { "number": 11, "title": "CI Fix", "body": "", "head": { "ref": "feature/ci" }, "base": { "ref": "main" }, "changed_files": 2 },
+            "files": [
+                { "filename": "bin.dat", "status": "added", "additions": 0, "deletions": 0, "patch": null },
+                { "filename": "huge.rs", "status": "modified", "additions": 500, "deletions": 0, "patch": "+".repeat(35_000) }
+            ],
+            "filesTruncated": true,
+            "ciRepair": { "attemptNumber": 1, "maxAttempts": 3, "failingCheckNames": [], "failureSummary": "" }
+        }),
+    );
+    mock.llm
+        .lock()
+        .push_back(json!({ "content": "   ", "toolCalls": [] }));
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "NoFixFound");
+    assert!(final_status(&mock)["statusMessage"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("failing CI checks"));
+
+    // 3. CI repair making a real commit on feature/ci
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "GitHubPullRequestRevision");
+    mock.answer(
+        "/api/ai-agent-data/get-github-task-details",
+        200,
+        json!({
+            "repository": repository(REPO_A, None),
+            "pullRequest": { "number": 11, "title": "CI Fix", "headRefName": "feature/ci", "baseRefName": "main" },
+            "ciRepair": { "attemptNumber": 2, "maxAttempts": 3, "failingCheckNames": ["clippy", "test"], "failureSummary": "expected 3" }
+        }),
+    );
+    {
+        let mut llm = mock.llm.lock();
+        llm.push_back(json!({
+            "content": "Repairing CI.",
+            "toolCalls": [{ "id": "c1", "name": "edit_file", "arguments": { "path": "src/cart.rs", "old_text": "{ 1 }", "new_text": "{ 3 }" } }]
+        }));
+        llm.push_back(json!({ "content": "Fixed failing test.", "toolCalls": [] }));
+    }
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Completed", "{}", mock.timeline());
+    assert!(final_status(&mock)["statusMessage"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("Pushed a CI repair to pull request #11"));
+
+    // 4. Fork PR review + agent accidentally modifying a file (discarded) + empty review -> no_fix
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "GitHubPullRequestReview");
+    mock.answer(
+        "/api/ai-agent-data/get-github-task-details",
+        200,
+        json!({
+            "repository": repository(REPO_A, None),
+            "pullRequest": { "number": 12, "title": "Fork PR", "headRefName": "fork-branch", "baseRefName": "main", "isFromFork": true }
+        }),
+    );
+    {
+        let mut llm = mock.llm.lock();
+        llm.push_back(edit_divide());
+        llm.push_back(json!({ "content": "   ", "toolCalls": [] }));
+    }
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "NoFixFound");
+    assert!(final_status(&mock)["statusMessage"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("without producing a review"));
+    assert!(mock
+        .log_lines()
+        .iter()
+        .any(|l| l.contains("discarding them")));
+    let prompt = mock.calls_to("/api/ai-agent-data/llm-completion")[0]["messages"].to_string();
+    assert!(prompt.contains("comes from a fork"));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn code_request_covers_telemetry_origin_conversation_existing_pr_plain_git_and_missing_branches(
+) -> TestResult {
+    let root = TempDir::new()?;
+    let bare = bare_repo(
+        root.path(),
+        "a",
+        Some((
+            "oneuptime/code-req-1",
+            "src/cart.rs",
+            "pub fn total() -> i32 { 1 }\n",
+        )),
+    )?;
+
+    // 1. Missing repository / missing message / missing workingBranch / missing baseBranch -> Error
+    for details in [
+        json!({ "message": "hello" }),
+        json!({ "repository": repository(REPO_A, None) }),
+        json!({
+            "repository": repository(REPO_A, None),
+            "message": "continue",
+            "workingBranch": "no-such-working-branch"
+        }),
+        json!({
+            "repository": repository(REPO_A, None),
+            "message": "start from gone",
+            "baseBranch": "no-such-base-branch"
+        }),
+    ] {
+        let temp = TempDir::new()?;
+        let mock = Mock::default();
+        mock.repo_urls
+            .lock()
+            .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+        pending(&mock, "CodeRequest");
+        mock.answer("/api/ai-agent-data/get-code-task-details", 200, details);
+        assert_eq!(run_once(&mock, temp.path()).await?.reported_status, "Error");
+    }
+
+    // 2. Telemetry-started CodeRequest with full conversation, all context kinds, and reply without edits
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "CodeRequest");
+    mock.answer(
+        "/api/ai-agent-data/get-code-task-details",
+        200,
+        json!({
+            "repository": repository(REPO_A, None),
+            "taskNumber": 42,
+            "taskTitle": "Investigate divide by zero",
+            "taskUrl": "https://oneuptime.test/tasks/42",
+            "startedBy": {
+                "finding": "ZeroDivisionError spike in checkout",
+                "findingUrl": "https://oneuptime.test/exceptions/(42)"
+            },
+            "omittedTurns": 2,
+            "conversation": [
+                { "role": "user", "author": "Ada", "text": "Why did it crash?", "context": [{ "path": "src/lib.rs" }, { "url": "https://docs.test" }] },
+                { "role": "ai", "text": "Checking divide()." }
+            ],
+            "request": {
+                "message": "Explain whether divide() needs a guard.",
+                "context": [
+                    { "type": "File", "path": "src/lib.rs", "label": "lib" },
+                    { "type": "Link", "url": "https://status.test", "label": "status" },
+                    { "type": "Note", "content": "Happens only on empty baskets" },
+                    { "type": "Trace", "label": "Span 1", "content": "status=ERROR" }
+                ]
+            }
+        }),
+    );
+    mock.llm
+        .lock()
+        .push_back(json!({ "content": "   ", "toolCalls": [] }));
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Completed");
+    assert_eq!(
+        final_status(&mock)["statusMessage"],
+        json!("Replied without changing any files.")
+    );
+    let prompt = mock.calls_to("/api/ai-agent-data/llm-completion")[0]["messages"].to_string();
+    assert!(prompt.contains("ZeroDivisionError spike in checkout"));
+    assert!(prompt.contains("2 earlier turn(s) are left out"));
+    assert!(prompt.contains("Happens only on empty baskets"));
+
+    // 3. Follow-up push onto existing workingBranch + open pullRequest (updates PR, no new PR opened)
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "CodeRequest");
+    mock.answer(
+        "/api/ai-agent-data/get-code-task-details",
+        200,
+        json!({
+            "repository": repository(REPO_A, None),
+            "requestedBy": "Ada",
+            "taskNumber": 42,
+            "workingBranch": "oneuptime/code-req-1",
+            "pullRequest": { "number": 15, "url": "https://github.com/acme/a/pull/15" },
+            "message": "Update total() to 9"
+        }),
+    );
+    {
+        let mut llm = mock.llm.lock();
+        llm.push_back(json!({
+            "content": "Updating total().",
+            "toolCalls": [{ "id": "c1", "name": "edit_file", "arguments": { "path": "src/cart.rs", "old_text": "{ 1 }", "new_text": "{ 9 }" } }]
+        }));
+        llm.push_back(json!({ "content": "Updated total() to 9.", "toolCalls": [] }));
+    }
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Completed", "{}", mock.timeline());
+    assert!(final_status(&mock)["statusMessage"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("Updated pull request #15"));
+    assert!(mock
+        .calls_to("/api/ai-agent-data/open-pull-request")
+        .is_empty());
+
+    // 4. New CodeRequest on plain Git host (hasPullRequests: false) -> pushes branch & describes it
+    let temp = TempDir::new()?;
+    let mock = Mock {
+        serves_local_repositories: true,
+        ..Default::default()
+    };
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "CodeRequest");
+    mock.answer(
+        "/api/ai-agent-data/get-code-task-details",
+        200,
+        json!({
+            "repository": repository(REPO_A, None),
+            "startedBy": {
+                "finding": "Panic in divide()",
+                "findingUrl": "https://oneuptime.test/f/1"
+            },
+            "taskNumber": 99,
+            "taskUrl": "https://oneuptime.test/tasks/99",
+            "message": "Guard divide()"
+        }),
+    );
+    mock.answer(
+        "/api/ai-agent-data/get-repository-token",
+        200,
+        json!({
+            "token": "git_tok",
+            "repositoryUrl": format!("file://{}", bare.display()),
+            "organizationName": "acme",
+            "repositoryName": REPO_A,
+            "codeHost": {
+                "type": "Git",
+                "hostUrl": "https://git.example.com",
+                "hasPullRequests": false,
+                "isPrivateNetworkAllowed": true
+            }
+        }),
+    );
+    {
+        let mut llm = mock.llm.lock();
+        llm.push_back(edit_divide());
+        llm.push_back(json!({ "content": "Guarded divide().", "toolCalls": [] }));
+    }
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Completed", "{}", mock.timeline());
+    assert!(final_status(&mock)["statusMessage"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("Its Git server takes no pull requests from OneUptime."));
+
+    // 5. New CodeRequest opening a fresh PR with telemetry startedBy section + taskUrl
+    let temp = TempDir::new()?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "CodeRequest");
+    mock.answer(
+        "/api/ai-agent-data/get-code-task-details",
+        200,
+        json!({
+            "repository": repository(REPO_A, None),
+            "requestedBy": "Grace",
+            "startedBy": {
+                "finding": "Division error",
+                "findingUrl": "https://oneuptime.test/f/(2)"
+            },
+            "taskNumber": 100,
+            "taskUrl": "https://oneuptime.test/tasks/100",
+            "newBranchName": "fix/divide-guard-100",
+            "message": "Guard divide() against zero"
+        }),
+    );
+    {
+        let mut llm = mock.llm.lock();
+        llm.push_back(edit_divide());
+        llm.push_back(json!({ "content": "Added zero guard.", "toolCalls": [] }));
+    }
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Completed", "{}", mock.timeline());
+    let prs = mock.calls_to("/api/ai-agent-data/open-pull-request");
+    assert_eq!(prs.len(), 1);
+    let pr_body = prs[0]["body"].as_str().unwrap_or_default();
+    assert!(pr_body.contains("Why this pull request"));
+    assert!(pr_body.contains("open the task"));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn fix_exception_covers_plain_git_branches_existing_pr_open_errors_and_no_fix() -> TestResult
+{
+    // 1. Plain Git host (hasPullRequests: false) -> PushedChange::Branch, describe_changes, pushed_branches_outcome!
+    let temp = TempDir::new()?;
+    let bare = bare_repo(temp.path(), "origin", None)?;
+    let mock = Mock {
+        serves_local_repositories: true,
+        ..Default::default()
+    };
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "FixException");
+    mock.answer(
+        "/api/ai-agent-data/get-exception-details",
+        200,
+        json!({
+            "exception": { "message": "Division by zero in cart", "stackTrace": "at src/cart.rs:1" },
+            "repositories": [repository(REPO_A, None)]
+        }),
+    );
+    mock.answer(
+        "/api/ai-agent-data/get-repository-token",
+        200,
+        json!({
+            "token": "git_tok",
+            "repositoryUrl": format!("file://{}", bare.display()),
+            "organizationName": "acme",
+            "repositoryName": REPO_A,
+            "serverOpensPullRequest": false,
+            "codeHost": {
+                "type": "Git",
+                "hostUrl": "https://git.example.com",
+                "webUrl": "https://git.example.com/acme/a",
+                "hasPullRequests": false,
+                "isPrivateNetworkAllowed": true
+            }
+        }),
+    );
+    {
+        let mut llm = mock.llm.lock();
+        llm.push_back(edit_divide());
+        llm.push_back(json!({ "content": "Guarded divide().", "toolCalls": [] }));
+    }
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Completed", "{}", mock.timeline());
+    let msg = final_status(&mock)["statusMessage"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(msg.contains("Pushed 1 branch(es)"));
+
+    // 2. Existing PR (`isNew: false`) on FixException + fallback get-code-repositories + second repo failing -> partial error message!
+    let temp = TempDir::new()?;
+    let bare = bare_repo(temp.path(), "origin", None)?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "FixException");
+    mock.answer(
+        "/api/ai-agent-data/get-exception-details",
+        200,
+        json!({ "exception": { "message": "Zero div" } }),
+    );
+    mock.answer(
+        "/api/ai-agent-data/get-code-repositories",
+        200,
+        json!({
+            "repositories": [
+                repository(REPO_A, None),
+                repository("missing-repo-id", None)
+            ]
+        }),
+    );
+    mock.answer(
+        "/api/ai-agent-data/open-pull-request",
+        200,
+        json!({
+            "pullRequestUrl": "https://github.com/acme/a/pull/9",
+            "pullRequestNumber": 9,
+            "isNew": false
+        }),
+    );
+    {
+        let mut llm = mock.llm.lock();
+        llm.push_back(edit_divide());
+        llm.push_back(json!({ "content": "Fixed divide().", "toolCalls": [] }));
+    }
+    let outcome2 = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome2.reported_status, "Completed", "{}", mock.timeline());
+    assert!(final_status(&mock)["statusMessage"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("Not done:"));
+
+    // 3. No fix proposed -> NoFixFound status with agent summary
+    let temp = TempDir::new()?;
+    let bare = bare_repo(temp.path(), "origin", None)?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "FixException");
+    mock.answer(
+        "/api/ai-agent-data/get-exception-details",
+        200,
+        json!({
+            "exception": { "message": "Transient error" },
+            "repositories": [repository(REPO_A, None)]
+        }),
+    );
+    mock.llm
+        .lock()
+        .push_back(json!({ "content": "No code change required.", "toolCalls": [] }));
+    let outcome3 = run_once(&mock, temp.path()).await?;
+    assert_eq!(
+        outcome3.reported_status,
+        "NoFixFound",
+        "{}",
+        mock.timeline()
+    );
+
+    // 4. `open-pull-request` returns empty URL -> Error status with clear failure message
+    let temp = TempDir::new()?;
+    let bare = bare_repo(temp.path(), "origin", None)?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "FixException");
+    mock.answer(
+        "/api/ai-agent-data/get-exception-details",
+        200,
+        json!({
+            "exception": { "message": "Missing PR URL" },
+            "repositories": [repository(REPO_A, None)]
+        }),
+    );
+    mock.answer("/api/ai-agent-data/open-pull-request", 200, json!({}));
+    {
+        let mut llm = mock.llm.lock();
+        llm.push_back(edit_divide());
+        llm.push_back(json!({ "content": "Fixed.", "toolCalls": [] }));
+    }
+    let outcome4 = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome4.reported_status, "Error", "{}", mock.timeline());
+
+    // 5. `serverOpensPullRequest: false` with `codeHost: null` -> runner refuses opening GitHub PR itself
+    let temp = TempDir::new()?;
+    let bare = bare_repo(temp.path(), "origin", None)?;
+    let mock = Mock::default();
+    mock.repo_urls
+        .lock()
+        .insert(REPO_A.to_string(), format!("file://{}", bare.display()));
+    pending(&mock, "FixException");
+    mock.answer(
+        "/api/ai-agent-data/get-exception-details",
+        200,
+        json!({
+            "exception": { "message": "No server open" },
+            "repositories": [repository(REPO_A, None)]
+        }),
+    );
+    mock.answer(
+        "/api/ai-agent-data/get-repository-token",
+        200,
+        json!({
+            "token": "ghs_tok",
+            "repositoryUrl": format!("file://{}", bare.display()),
+            "organizationName": "acme",
+            "repositoryName": REPO_A,
+            "serverOpensPullRequest": false
+        }),
+    );
+    {
+        let mut llm = mock.llm.lock();
+        llm.push_back(edit_divide());
+        llm.push_back(json!({ "content": "Fixed.", "toolCalls": [] }));
+    }
+    let outcome5 = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome5.reported_status, "Error", "{}", mock.timeline());
+
+    Ok(())
+}

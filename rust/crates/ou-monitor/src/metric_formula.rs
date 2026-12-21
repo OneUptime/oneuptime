@@ -1278,71 +1278,74 @@ fn eval_prom_expr<'a>(
                 Ok(out)
             }
             PromExpr::RangeFunc { func, selector } => {
-                if let PromExpr::Selector {
-                    metric_name,
-                    matchers,
-                    range_secs,
-                } = selector.as_ref()
-                {
-                    let range = range_secs.unwrap_or(300).max(1);
-                    let raw = fetch_selector_series(
-                        client,
-                        project_id,
-                        service_ids,
-                        metric_name.as_deref(),
+                let is_instant_scalar_func =
+                    matches!(func.as_str(), "abs" | "ceil" | "floor" | "round" | "sqrt");
+                if !is_instant_scalar_func {
+                    if let PromExpr::Selector {
+                        metric_name,
                         matchers,
-                        eval_timestamps,
-                        range,
-                    )
-                    .await?;
-                    let mut out = Vec::new();
-                    for (labels, samples) in raw {
-                        let mut points = Vec::new();
-                        for &eval_ms in eval_timestamps {
-                            let win_start = eval_ms - range * 1000;
-                            let in_win: Vec<(i64, f64)> = samples
-                                .iter()
-                                .copied()
-                                .filter(|&(ts_ms, _)| ts_ms >= win_start && ts_ms <= eval_ms)
-                                .collect();
-                            if let Some(val) = compute_range_func(func, &in_win, range) {
-                                points.push(MetricPoint {
-                                    timestamp: ms_to_rfc3339(eval_ms),
-                                    value: val,
-                                    attributes: labels.clone(),
-                                });
+                        range_secs,
+                    } = selector.as_ref()
+                    {
+                        let range = range_secs.unwrap_or(300).max(1);
+                        let raw = fetch_selector_series(
+                            client,
+                            project_id,
+                            service_ids,
+                            metric_name.as_deref(),
+                            matchers,
+                            eval_timestamps,
+                            range,
+                        )
+                        .await?;
+                        let mut out = Vec::new();
+                        for (labels, samples) in raw {
+                            let mut points = Vec::new();
+                            for &eval_ms in eval_timestamps {
+                                let win_start = eval_ms - range * 1000;
+                                let in_win: Vec<(i64, f64)> = samples
+                                    .iter()
+                                    .copied()
+                                    .filter(|&(ts_ms, _)| ts_ms >= win_start && ts_ms <= eval_ms)
+                                    .collect();
+                                if let Some(val) = compute_range_func(func, &in_win, range) {
+                                    points.push(MetricPoint {
+                                        timestamp: ms_to_rfc3339(eval_ms),
+                                        value: val,
+                                        attributes: labels.clone(),
+                                    });
+                                }
+                            }
+                            if !points.is_empty() {
+                                out.push(PromQLSeriesOutput { labels, points });
                             }
                         }
-                        if !points.is_empty() {
-                            out.push(PromQLSeriesOutput { labels, points });
-                        }
+                        return Ok(out);
                     }
-                    Ok(out)
-                } else {
-                    // Scalar/instant function like abs(), ceil(), floor(), round()
-                    let inner_series =
-                        eval_prom_expr(client, project_id, service_ids, selector, eval_timestamps)
-                            .await?;
-                    let out = inner_series
-                        .into_iter()
-                        .map(|mut s| {
-                            for pt in &mut s.points {
-                                pt.value = match func.as_str() {
-                                    "abs" => pt.value.abs(),
-                                    "ceil" => pt.value.ceil(),
-                                    "floor" => pt.value.floor(),
-                                    "round" => pt.value.round(),
-                                    "sqrt" => pt.value.sqrt(),
-                                    _ => pt.value,
-                                };
-                            }
-                            s.points.retain(|p| p.value.is_finite());
-                            s
-                        })
-                        .filter(|s| !s.points.is_empty())
-                        .collect();
-                    Ok(out)
                 }
+                // Scalar/instant function like abs(), ceil(), floor(), round(), sqrt()
+                let inner_series =
+                    eval_prom_expr(client, project_id, service_ids, selector, eval_timestamps)
+                        .await?;
+                let out = inner_series
+                    .into_iter()
+                    .map(|mut s| {
+                        for pt in &mut s.points {
+                            pt.value = match func.as_str() {
+                                "abs" => pt.value.abs(),
+                                "ceil" => pt.value.ceil(),
+                                "floor" => pt.value.floor(),
+                                "round" => pt.value.round(),
+                                "sqrt" => pt.value.sqrt(),
+                                _ => pt.value,
+                            };
+                        }
+                        s.points.retain(|p| p.value.is_finite());
+                        s
+                    })
+                    .filter(|s| !s.points.is_empty())
+                    .collect();
+                Ok(out)
             }
             PromExpr::Aggregation {
                 op,
@@ -2049,5 +2052,93 @@ mod tests {
                 "match(attributes['empty'], '^(?:)$')".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn formula_and_promql_error_and_edge_cases_are_handled_cleanly() {
+        for bad in [
+            "1.2.3", "$", "1e+", "((1 + 2)", "1 + 2)", "1 +", "+", "1 2", "()", "1 @ 2",
+        ] {
+            assert!(
+                evaluate_metric_formula(bad, &[]).is_err(),
+                "expected error: {bad}"
+            );
+        }
+        // Division / modulo by zero yields empty output (non-finite filtered out)
+        let div0 = evaluate_metric_formula("1 / 0", &[]).unwrap_or_default();
+        assert!(div0.is_empty());
+        let mod0 = evaluate_metric_formula("1 % 0", &[]).unwrap_or_default();
+        assert!(mod0.is_empty());
+        // Scientific notation & unary plus/minus
+        let sci = evaluate_metric_formula("+1.5e2 + -2e-1", &[]).unwrap_or_default();
+        assert_eq!(sci.len(), 1);
+
+        // PromQL parser errors
+        for bad_pql in [
+            "",
+            "metric{a=\"unterminated",
+            "metric{a??\"b\"}",
+            "metric[bad]",
+            "metric[0s]",
+            "sum by (a) (",
+            "rate()",
+            "(metric",
+            "metric + ",
+            "{a=}",
+        ] {
+            assert!(
+                parse_whole(bad_pql).is_err(),
+                "expected PromQL error: {bad_pql}"
+            );
+        }
+        // Range function helpers
+        let w = vec![(1_000, 10.0), (2_000, 5.0), (3_000, 20.0)];
+        for f in [
+            "rate",
+            "irate",
+            "increase",
+            "avg_over_time",
+            "sum_over_time",
+            "min_over_time",
+            "max_over_time",
+            "count_over_time",
+            "last_over_time",
+            "delta",
+            "changes",
+        ] {
+            assert!(
+                compute_range_func(f, &w, 60).is_some(),
+                "range func failed: {f}"
+            );
+        }
+        assert!(compute_range_func("unknown_fn", &w, 60).is_none());
+        assert!(compute_range_func("rate", &[], 60).is_none());
+        assert!(compute_range_func("rate", &[(1_000, 10.0)], 60).is_none());
+
+        // Additional PromQL parser syntax/escape branches & RPN edge branches
+        assert!(parse_whole("m{a=\"x\\ry\"}").is_ok());
+        assert!(parse_whole("sum(m) without (a)").is_ok());
+        assert!(parse_whole("sum by (a) m").is_ok());
+        for bad in [
+            "1.2.3",
+            "sum(x",
+            "rate(x[5m]",
+            "sum by x (m)",
+            "sum by (1) (m)",
+            "sum by (a",
+            "sum without x (m)",
+            "rate(m[bad])",
+            "m[5m",
+            "m{a=\"x\"",
+            "m{1=\"x\"}",
+            "sum()",
+            "absent(",
+        ] {
+            assert!(parse_whole(bad).is_err(), "expected error for {bad}");
+        }
+        assert!(eval_rpn(&[Token::LeftParen], &HashMap::new()).is_none());
+        assert!(eval_rpn(&[Token::Operator(Op::UnaryMinus)], &HashMap::new()).is_none());
+        assert!(eval_rpn(&[Token::Operator(Op::Add)], &HashMap::new()).is_none());
+        assert!(to_rpn("   ").is_ok_and(|v| v.is_empty()));
     }
 }

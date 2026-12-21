@@ -968,4 +968,223 @@ mod tests {
         assert!(!due.contains(&m1));
         assert!(due.contains(&m2));
     }
+
+    #[tokio::test]
+    async fn failing_cache_and_local_expiry_fail_open_cleanly() {
+        struct FailingCache;
+        #[async_trait::async_trait]
+        impl CacheBackend for FailingCache {
+            async fn get(&self, _key: &str) -> Result<Option<String>, ou_cache::CacheError> {
+                Err(ou_cache::CacheError::Backend("down".to_string()))
+            }
+            async fn set(
+                &self,
+                _key: &str,
+                _value: String,
+                _ttl: Duration,
+            ) -> Result<(), ou_cache::CacheError> {
+                Err(ou_cache::CacheError::Backend("down".to_string()))
+            }
+            async fn delete(&self, _key: &str) -> Result<(), ou_cache::CacheError> {
+                Err(ou_cache::CacheError::Backend("down".to_string()))
+            }
+        }
+
+        let failing = MonitorHeartbeatState::with_cache(Arc::new(FailingCache));
+        let m1 = Uuid::new_v4();
+        let now = Utc::now();
+        assert!(
+            failing
+                .is_write_due(m1, HeartbeatWrite::ServerReport, None)
+                .await
+        );
+        failing
+            .mark_written(m1, HeartbeatWrite::ServerReport, None, 10)
+            .await;
+        failing.record_server_report(m1, now).await;
+        failing.record_incoming_request(m1, now).await;
+        let _ = failing
+            .get_writes_due_batch(&[m1], HeartbeatWrite::ServerReport)
+            .await;
+        failing
+            .mark_written_batch(&[m1], HeartbeatWrite::ServerReport, 10)
+            .await;
+        let _ = failing
+            .get_latest_arrivals(HeartbeatArrivalKind::ServerReport, &[m1])
+            .await;
+        let steps = json!({});
+        let eval = HeartbeatEvaluation {
+            kind: HeartbeatKind::IncomingRequest,
+            monitor_id: m1,
+            received_at: Some(now),
+            monitor_steps: &steps,
+            monitor_status_id: Some("st"),
+        };
+        failing.mark_evaluated(&eval).await;
+        let _ = failing
+            .can_skip_evaluation_batch(HeartbeatKind::IncomingRequest, &[(eval, now)])
+            .await;
+
+        // Local monotonic guard & expired entry cleanup
+        let local = MonitorHeartbeatState::default();
+        local.record_server_report(m1, now).await;
+        local
+            .record_server_report(m1, now - ChronoDuration::seconds(10))
+            .await;
+        {
+            let mut f = local.local_fences.lock();
+            f.insert(
+                MonitorHeartbeatState::write_key(HeartbeatWrite::ServerReport, m1),
+                LocalEntry {
+                    value: "v".to_string(),
+                    expires_at: Instant::now() - Duration::from_secs(1),
+                },
+            );
+        }
+        assert!(
+            local
+                .is_write_due(m1, HeartbeatWrite::ServerReport, None)
+                .await
+        );
+
+        // Expired arrival, fence batch, evaluation, and MAX_LOCAL_ENTRIES eviction across all 3 local maps
+        let past = Instant::now() - Duration::from_secs(5);
+        let future = Instant::now() + Duration::from_secs(60);
+        {
+            let mut a = local.local_arrivals.lock();
+            a.insert(
+                MonitorHeartbeatState::arrival_key(HeartbeatArrivalKind::ServerReport, m1),
+                LocalEntry {
+                    value: now.timestamp_millis(),
+                    expires_at: past,
+                },
+            );
+        }
+        assert!(local.get_server_report_received_at(m1).await.is_none());
+        assert!(local
+            .get_latest_arrivals(HeartbeatArrivalKind::ServerReport, &[])
+            .await
+            .is_empty());
+        assert!(local
+            .get_writes_due_batch(&[], HeartbeatWrite::ServerReport)
+            .await
+            .is_empty());
+        local
+            .mark_written_batch(&[], HeartbeatWrite::ServerReport, 300)
+            .await;
+
+        {
+            let mut f = local.local_fences.lock();
+            f.insert(
+                MonitorHeartbeatState::write_key(HeartbeatWrite::ServerReport, m1),
+                LocalEntry {
+                    value: "1".to_string(),
+                    expires_at: past,
+                },
+            );
+        }
+        let due = local
+            .get_writes_due_batch(&[m1], HeartbeatWrite::ServerReport)
+            .await;
+        assert!(due.contains(&m1));
+
+        {
+            let mut f = local.local_fences.lock();
+            for i in 0..MAX_LOCAL_ENTRIES {
+                f.insert(
+                    format!("f-{i}"),
+                    LocalEntry {
+                        value: "1".to_string(),
+                        expires_at: future,
+                    },
+                );
+            }
+        }
+        local
+            .mark_written(m1, HeartbeatWrite::ServerReport, None, 60)
+            .await;
+        assert_eq!(local.local_fences.lock().len(), 1);
+
+        {
+            let mut a = local.local_arrivals.lock();
+            for i in 0..MAX_LOCAL_ENTRIES {
+                a.insert(
+                    format!("a-{i}"),
+                    LocalEntry {
+                        value: 1,
+                        expires_at: future,
+                    },
+                );
+            }
+        }
+        local.record_server_report(m1, now).await;
+        assert_eq!(local.local_arrivals.lock().len(), 1);
+
+        {
+            let mut e = local.local_evaluations.lock();
+            e.insert(
+                MonitorHeartbeatState::evaluated_key(HeartbeatKind::IncomingRequest, m1),
+                LocalEntry {
+                    value: "v".to_string(),
+                    expires_at: past,
+                },
+            );
+        }
+        let ir_steps = json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "_type": "MonitorStep",
+                    "value": {
+                        "id": "s1",
+                        "monitorCriteria": {
+                            "_type": "MonitorCriteria",
+                            "value": {
+                                "monitorCriteriaInstanceArray": [{
+                                    "_type": "MonitorCriteriaInstance",
+                                    "value": {
+                                        "id": "c1",
+                                        "filters": [{ "checkOn": "Incoming Request", "filterType": "Not Recieved In Minutes", "value": 10 }]
+                                    }
+                                }]
+                            }
+                        }
+                    }
+                }]
+            }
+        });
+        let eval_ev = HeartbeatEvaluation {
+            kind: HeartbeatKind::IncomingRequest,
+            monitor_id: m1,
+            received_at: Some(now - ChronoDuration::seconds(10)),
+            monitor_steps: &ir_steps,
+            monitor_status_id: Some("st"),
+        };
+        assert!(local
+            .can_skip_evaluation_batch(HeartbeatKind::IncomingRequest, &[(eval_ev, now)])
+            .await
+            .is_empty());
+
+        {
+            let mut e = local.local_evaluations.lock();
+            for i in 0..MAX_LOCAL_ENTRIES {
+                e.insert(
+                    format!("e-{i}"),
+                    LocalEntry {
+                        value: "v".to_string(),
+                        expires_at: future,
+                    },
+                );
+            }
+        }
+        let eval_ev2 = HeartbeatEvaluation {
+            kind: HeartbeatKind::IncomingRequest,
+            monitor_id: m1,
+            received_at: Some(now - ChronoDuration::seconds(10)),
+            monitor_steps: &ir_steps,
+            monitor_status_id: Some("st"),
+        };
+        local.mark_evaluated(&eval_ev2).await;
+        assert_eq!(local.local_evaluations.lock().len(), 1);
+    }
 }
