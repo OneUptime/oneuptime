@@ -1,10 +1,11 @@
 use super::*;
 
 pub(super) async fn create_meeting_with_loaded_connection(
-    service: &PgService,
+    pool: &PgPool,
     endpoints: &VideoCallProviderEndpoints,
-    account_locks: &parking_lot::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    token_store: &UnifiedVideoCallTokenStore,
     connection_id: Uuid,
+    project_id: Option<Uuid>,
     conn: &LoadedConnection,
     request: &VideoCallMeetingRequest,
 ) -> Result<CreatedVideoCall, String> {
@@ -26,31 +27,15 @@ pub(super) async fn create_meeting_with_loaded_connection(
     }
 
     let client = http_client()?;
-    let resolved = if conn.is_oauth {
-        resolve_oauth_token(
-            service,
-            endpoints,
-            account_locks,
-            connection_id,
-            conn,
-            &client,
-        )
-        .await?
-    } else {
-        fetch_app_credentials_token(
-            &client,
-            endpoints,
-            &conn.provider,
-            &conn.config,
-            &conn.secrets,
-        )
-        .await?
-    };
+    let resolved = token_store
+        .get_access_token(pool, connection_id, project_id, Utc::now())
+        .await
+        .map_err(|err| err.to_meeting_string())?;
 
     match conn.provider.as_str() {
         "Zoom" => {
             let base = resolved
-                .api_base
+                .api_base_url
                 .as_deref()
                 .unwrap_or(&endpoints.zoom_api_base_url)
                 .trim_end_matches('/');
@@ -270,17 +255,29 @@ pub async fn create_meeting_for_connection(
     pool: &PgPool,
     service: &PgService,
     endpoints: &VideoCallProviderEndpoints,
-    account_locks: &parking_lot::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    locks: Option<&Semaphore>,
     connection_id: Uuid,
     project_id: Option<Uuid>,
     request: &VideoCallMeetingRequest,
 ) -> Result<CreatedVideoCall, String> {
     let conn = load_connection(service, connection_id, project_id).await?;
+    let previous_secret = std::env::var("PREVIOUS_ENCRYPTION_SECRET")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let mut token_store = UnifiedVideoCallTokenStore::new(
+        endpoints.clone(),
+        service.encryption_secret(),
+        previous_secret,
+    );
+    if let Some(sem) = locks {
+        token_store = token_store.with_locks(sem.clone());
+    }
     match create_meeting_with_loaded_connection(
-        service,
+        pool,
         endpoints,
-        account_locks,
+        &token_store,
         connection_id,
+        project_id,
         &conn,
         request,
     )
@@ -523,7 +520,7 @@ pub(super) const VIDEO_CALL_PROVIDERS: [&str; 5] = [
 #[derive(Debug, Clone)]
 pub struct VideoCallCreateHooks {
     pub(super) endpoints: VideoCallProviderEndpoints,
-    pub(super) account_locks: Arc<parking_lot::Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    pub(super) locks: Option<Semaphore>,
     pub(super) is_incident: bool,
 }
 
@@ -532,7 +529,7 @@ impl VideoCallCreateHooks {
     pub fn for_incidents() -> Self {
         Self {
             endpoints: VideoCallProviderEndpoints::from_env(),
-            account_locks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            locks: None,
             is_incident: true,
         }
     }
@@ -541,7 +538,7 @@ impl VideoCallCreateHooks {
     pub fn for_alerts() -> Self {
         Self {
             endpoints: VideoCallProviderEndpoints::from_env(),
-            account_locks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            locks: None,
             is_incident: false,
         }
     }
@@ -550,9 +547,15 @@ impl VideoCallCreateHooks {
     pub fn with_endpoints(endpoints: VideoCallProviderEndpoints, is_incident: bool) -> Self {
         Self {
             endpoints,
-            account_locks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            locks: None,
             is_incident,
         }
+    }
+
+    /// Wires a distributed Valkey [`Semaphore`] to serialize per-account OAuth token refreshes.
+    pub fn with_locks(mut self, locks: Semaphore) -> Self {
+        self.locks = Some(locks);
+        self
     }
 
     /// The table of the record a call is of.
@@ -685,7 +688,7 @@ impl VideoCallCreateHooks {
             pool,
             ctx.service,
             &self.endpoints,
-            &self.account_locks,
+            self.locks.as_ref(),
             conn_id,
             Some(event.project_id),
             &meeting_request,

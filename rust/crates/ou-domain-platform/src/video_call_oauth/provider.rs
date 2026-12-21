@@ -11,9 +11,10 @@ use axum::body::Bytes;
 use axum::http::{header, HeaderMap, Method};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
+use ou_notifications::video_calls::has_fresh_access_token;
 use serde_json::{json, Value};
 use url::Url;
 use uuid::Uuid;
@@ -718,139 +719,6 @@ impl LiveVideoCallOAuthProvider {
                 let body = form_urlencoded_body(&[("token", &access_token)]);
                 self.post_allow_empty(&self.config.zoom_revoke_url, hdrs, body)
                     .await
-            }
-        }
-    }
-
-    /// Acquires an access token for a project's own app credentials (`authMethod = 'AppCredentials'`,
-    /// `#14449` Finding 5): Zoom Server-to-Server OAuth or Microsoft Entra `client_credentials`.
-    pub async fn fetch_app_credentials_token(
-        &self,
-        provider: VideoCallOAuthProviderKind,
-        config: &Value,
-        secrets: &Value,
-        now: DateTime<Utc>,
-    ) -> Result<VideoCallOAuthTokens, String> {
-        let read_str = |v: &Value, key: &str| {
-            v.get(key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-        };
-        match provider {
-            VideoCallOAuthProviderKind::Zoom => {
-                let account_id = read_str(config, "accountId")
-                    .or_else(|| read_str(secrets, "accountId"))
-                    .ok_or_else(|| "Zoom Server-to-Server app is missing accountId.".to_string())?;
-                let client_id = read_str(config, "clientId")
-                    .or_else(|| read_str(secrets, "clientId"))
-                    .ok_or_else(|| "Zoom Server-to-Server app is missing clientId.".to_string())?;
-                let client_secret = read_str(secrets, "clientSecret").ok_or_else(|| {
-                    "Zoom Server-to-Server app is missing clientSecret.".to_string()
-                })?;
-                let basic = BASE64_STANDARD.encode(format!("{client_id}:{client_secret}"));
-                let mut hdrs = HeaderMap::new();
-                insert_header(&mut hdrs, header::AUTHORIZATION, &format!("Basic {basic}"));
-                insert_header(
-                    &mut hdrs,
-                    header::CONTENT_TYPE,
-                    "application/x-www-form-urlencoded",
-                );
-                insert_header(&mut hdrs, header::ACCEPT, "application/json");
-                let body = form_urlencoded_body(&[
-                    ("grant_type", "account_credentials"),
-                    ("account_id", &account_id),
-                ]);
-                let token_json = self
-                    .post_json(&self.config.zoom_token_url, hdrs, body)
-                    .await
-                    .map_err(|err| format!("{err:?}"))?;
-                let mut tokens = parse_token_response_with_fallback(&token_json, Some(""), now)
-                    .map_err(|err| format!("{err:?}"))?;
-                tokens.api_base_url = Some(resolve_zoom_api_base(
-                    token_json.get("api_url").and_then(Value::as_str),
-                    &self.config.zoom_api_base_url,
-                ));
-                Ok(tokens)
-            }
-            VideoCallOAuthProviderKind::MicrosoftTeams => {
-                let tenant_id = read_str(config, "tenantId")
-                    .or_else(|| read_str(secrets, "tenantId"))
-                    .ok_or_else(|| "Microsoft Teams app is missing tenantId.".to_string())?;
-                let client_id = read_str(config, "clientId")
-                    .or_else(|| read_str(secrets, "clientId"))
-                    .ok_or_else(|| "Microsoft Teams app is missing clientId.".to_string())?;
-                let client_secret = read_str(secrets, "clientSecret")
-                    .ok_or_else(|| "Microsoft Teams app is missing clientSecret.".to_string())?;
-                let origin = self.config.microsoft_sign_in_origin.trim_end_matches('/');
-                let graph = self.config.microsoft_graph_origin.trim_end_matches('/');
-                let token_url = format!("{origin}/{tenant_id}/oauth2/v2.0/token");
-                let scope = format!("{graph}/.default");
-                let mut hdrs = HeaderMap::new();
-                insert_header(
-                    &mut hdrs,
-                    header::CONTENT_TYPE,
-                    "application/x-www-form-urlencoded",
-                );
-                insert_header(&mut hdrs, header::ACCEPT, "application/json");
-                let body = form_urlencoded_body(&[
-                    ("grant_type", "client_credentials"),
-                    ("client_id", &client_id),
-                    ("client_secret", &client_secret),
-                    ("scope", &scope),
-                ]);
-                let token_json = self
-                    .post_json(&token_url, hdrs, body)
-                    .await
-                    .map_err(|err| format!("{err:?}"))?;
-                parse_token_response_with_fallback(&token_json, Some(""), now)
-                    .map_err(|err| format!("{err:?}"))
-            }
-            VideoCallOAuthProviderKind::GoogleMeet => {
-                if let Some(refresh_token) = read_str(secrets, "refreshToken") {
-                    let client_id = read_str(config, "clientId")
-                        .or_else(|| read_str(secrets, "clientId"))
-                        .ok_or_else(|| "Google Meet app is missing clientId.".to_string())?;
-                    let client_secret = read_str(secrets, "clientSecret")
-                        .ok_or_else(|| "Google Meet app is missing clientSecret.".to_string())?;
-                    let mut hdrs = HeaderMap::new();
-                    insert_header(
-                        &mut hdrs,
-                        header::CONTENT_TYPE,
-                        "application/x-www-form-urlencoded",
-                    );
-                    insert_header(&mut hdrs, header::ACCEPT, "application/json");
-                    let body = form_urlencoded_body(&[
-                        ("grant_type", "refresh_token"),
-                        ("refresh_token", &refresh_token),
-                        ("client_id", &client_id),
-                        ("client_secret", &client_secret),
-                    ]);
-                    let token_json = self
-                        .post_json(&self.config.google_token_url, hdrs, body)
-                        .await
-                        .map_err(|err| format!("{err:?}"))?;
-                    return parse_token_response_with_fallback(
-                        &token_json,
-                        Some(&refresh_token),
-                        now,
-                    )
-                    .map_err(|err| format!("{err:?}"));
-                }
-                if let Some(access_token) = read_str(secrets, "accessToken") {
-                    return Ok(VideoCallOAuthTokens {
-                        access_token,
-                        access_token_expires_at: now + ChronoDuration::hours(1),
-                        refresh_token: String::new(),
-                        scope: None,
-                        api_base_url: None,
-                    });
-                }
-                Err(
-                    "Google Meet connection has no OAuth refresh token or access token configured."
-                        .to_string(),
-                )
             }
         }
     }

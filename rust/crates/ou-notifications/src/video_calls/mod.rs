@@ -3,8 +3,6 @@
 //! `AlertVideoCall` model hooks (`EventVideoCall.prepare`), and error formatting/recording
 //! (`VideoCallConnectionService.startMeeting`, `#14449`, `#14888`, `#15695`).
 
-pub(super) use std::collections::HashMap;
-pub(super) use std::sync::Arc;
 pub(super) use std::time::Duration;
 
 pub(super) use async_trait::async_trait;
@@ -13,16 +11,16 @@ pub(super) use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 pub(super) use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD};
 pub(super) use base64::Engine as _;
 pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+pub(super) use ou_cache::redis_semaphore::Semaphore;
 pub(super) use ou_db_pg::{
     find_table, relation_id, CreateBy, DbError, HookContext, InteractionProps, ModelHooks,
-    OnCreate, PgService, UpdateBy,
+    OnCreate, PgService,
 };
 pub(super) use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 pub(super) use ou_model_hooks::DashboardUrl;
 pub(super) use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row};
-pub(super) use tokio::sync::Mutex;
 pub(super) use url::Url;
 pub(super) use uuid::Uuid;
 
@@ -32,9 +30,11 @@ mod hooks;
 mod providers;
 #[cfg(test)]
 mod tests;
+mod token_store;
 
 pub use hooks::*;
 use providers::*;
+pub use token_store::*;
 
 /// Table name for incident video calls.
 pub const INCIDENT_VIDEO_CALL_TABLE: &str = "IncidentVideoCall";
@@ -55,7 +55,6 @@ const MICROSOFT_TEAMS_CALENDAR_PERMISSION: &str = "Calendars.ReadWrite";
 const MICROSOFT_TEAMS_TRANSCRIPT_PERMISSION: &str = "OnlineMeetingTranscript.Read.All";
 
 const VIDEO_CALL_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
-const TOKEN_REFRESH_MARGIN_SECS: i64 = 120;
 const GOOGLE_JWT_LIFETIME_SECS: i64 = 3600;
 const GOOGLE_JWT_CLOCK_SKEW_SECS: i64 = 60;
 const ZOOM_TOPIC_MAX_LENGTH: usize = 200;
@@ -422,7 +421,10 @@ pub fn zoom_api_base_url(api_url: Option<&str>, default_base: &str) -> String {
     if parsed.scheme() != "https"
         || !parsed.username().is_empty()
         || parsed.password().is_some()
-        || !(lower == "zoom.us" || lower.ends_with(".zoom.us"))
+        || !(lower == "zoom.us"
+            || lower.ends_with(".zoom.us")
+            || lower == "zoomgov.com"
+            || lower.ends_with(".zoomgov.com"))
     {
         return default_base.to_owned();
     }
@@ -675,21 +677,6 @@ fn parse_json_obj(val: Option<&Value>) -> Map<String, Value> {
     }
 }
 
-fn has_fresh_token(secrets: &Map<String, Value>, now: DateTime<Utc>) -> Option<String> {
-    let token = secrets
-        .get("accessToken")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    let exp_str = secrets
-        .get("accessTokenExpiresAt")
-        .and_then(Value::as_str)?;
-    let exp = DateTime::parse_from_rfc3339(exp_str)
-        .ok()?
-        .with_timezone(&Utc);
-    (exp > now + ChronoDuration::seconds(TOKEN_REFRESH_MARGIN_SECS)).then(|| token.to_owned())
-}
-
 fn http_client() -> Result<reqwest::Client, String> {
     ou_http_kit::trusting_process_roots(reqwest::Client::builder())
         .redirect(reqwest::redirect::Policy::none())
@@ -855,7 +842,5 @@ struct LoadedConnection {
     name: Option<String>,
     is_oauth: bool,
     connected_account: Option<String>,
-    connected_account_id: Option<String>,
     config: Map<String, Value>,
-    secrets: Map<String, Value>,
 }
