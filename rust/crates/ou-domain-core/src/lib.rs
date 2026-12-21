@@ -49,6 +49,7 @@ pub mod network_rule_matching;
 pub mod network_rules;
 pub mod network_site_assignment;
 pub mod network_site_rollup;
+#[cfg(any(test, feature = "testkit"))]
 pub mod not_served;
 pub mod openstack_across_products;
 pub mod openstack_notice_writer;
@@ -90,6 +91,7 @@ pub use github::{
     LiveGitHubClient, VerifiedCodeHostDelivery, WorkspaceOAuthFlow, BROWSER_BINDING_COOKIE_NAME,
 };
 pub use live_clients::{LiveCloudConnectionClient, LiveControllerProber};
+#[cfg(any(test, feature = "testkit"))]
 pub use not_served::NotServed;
 pub use pg_store::PgCoreStore;
 #[cfg(any(test, feature = "testkit"))]

@@ -28,6 +28,7 @@ use crate::custom_domain_certificates::CustomDomainServices;
 use crate::custom_domains::LiveDomainVerifier;
 use crate::github::LiveGitHubClient;
 use crate::live_clients::{LiveCloudConnectionClient, LiveControllerProber};
+#[cfg(any(test, feature = "testkit"))]
 use crate::not_served::NotServed;
 #[cfg(any(test, feature = "testkit"))]
 use crate::reauthentication::InMemoryReauthenticationStore;
@@ -575,9 +576,10 @@ impl CoreDomainState {
     /// replica, or before a restart, is answered on another. The attempt
     /// limits and the proxy hops a client's address is read through are the
     /// ones `env` sets (`IDENTITY_LOGIN_RATE_LIMIT` and its kin,
-    /// `TRUSTED_PROXY_HOPS`). What
-    /// it has no port of yet refuses ([`NotServed`]), and account mail is
-    /// not sent ([`UndeliveredAccountMailer`]).
+    /// `TRUSTED_PROXY_HOPS`). Wires live domain, monitor-refresh, GitHub,
+    /// controller, and cloud providers where their dependencies are configured,
+    /// and refuses unconfigured optional providers until the host wires them
+    /// (for example `ai_converter` and `account_mailer`).
     pub fn with_refusing_providers<C>(
         config: CoreDomainConfig,
         auth: Arc<dyn AuthResolver>,
@@ -588,7 +590,10 @@ impl CoreDomainState {
     where
         C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
     {
+        #[cfg(any(test, feature = "testkit"))]
         let not_served = Arc::new(NotServed);
+        #[cfg(not(any(test, feature = "testkit")))]
+        let not_served = Arc::new(UnconfiguredProviders);
         let plan_vars: Vec<(&str, String)> = [
             "SUBSCRIPTION_PLAN_FREE",
             "SUBSCRIPTION_PLAN_BASIC",
@@ -787,6 +792,95 @@ impl CoreDomainState {
     /// Helper returning an empty JSON map for optional request payloads.
     pub fn empty_object() -> Map<String, Value> {
         Map::new()
+    }
+}
+
+#[cfg(not(any(test, feature = "testkit")))]
+#[derive(Debug, Clone, Copy, Default)]
+struct UnconfiguredProviders;
+
+#[cfg(not(any(test, feature = "testkit")))]
+#[async_trait]
+impl AiQueryConverter for UnconfiguredProviders {
+    async fn convert_query(
+        &self,
+        _project_id: &str,
+        _user_id: Option<&str>,
+        _body: &Value,
+        _is_for_monitor: bool,
+    ) -> Result<Value, DomainError> {
+        Err(DomainError::BadData(
+            "OneUptime AI query conversion is not configured on this server.".to_string(),
+        ))
+    }
+}
+
+#[cfg(not(any(test, feature = "testkit")))]
+#[async_trait]
+impl ControllerProber for UnconfiguredProviders {
+    async fn test_connection(
+        &self,
+        _ctx: &ConnectionTestContext,
+        _payload: &Value,
+    ) -> Result<Value, DomainError> {
+        Err(DomainError::BadData(
+            "Network controller probing requires a configured PostgreSQL store.".to_string(),
+        ))
+    }
+
+    async fn read_now(
+        &self,
+        _project_id: &str,
+        _connection_id: &str,
+    ) -> Result<Value, DomainError> {
+        Err(DomainError::BadData(
+            "Reading a network controller requires a configured PostgreSQL store.".to_string(),
+        ))
+    }
+}
+
+#[cfg(not(any(test, feature = "testkit")))]
+#[async_trait]
+impl CloudConnectionClient for UnconfiguredProviders {
+    async fn test_connection(
+        &self,
+        _ctx: &ConnectionTestContext,
+        _payload: &Value,
+    ) -> Result<Value, DomainError> {
+        Err(DomainError::BadData(
+            "Cloud connection testing requires a configured PostgreSQL store.".to_string(),
+        ))
+    }
+
+    async fn read_now(
+        &self,
+        _project_id: &str,
+        _connection_id: &str,
+    ) -> Result<Value, DomainError> {
+        Err(DomainError::BadData(
+            "Reading a cloud connection requires a configured PostgreSQL store.".to_string(),
+        ))
+    }
+
+    async fn run_ai_access_test(
+        &self,
+        _project_id: &str,
+        _resource_type: &str,
+        _resource_id: &str,
+    ) -> Result<Vec<Value>, DomainError> {
+        Err(DomainError::BadData(
+            "Testing resource AI access requires a configured PostgreSQL store.".to_string(),
+        ))
+    }
+}
+
+#[cfg(not(any(test, feature = "testkit")))]
+#[async_trait]
+impl GitHubClient for UnconfiguredProviders {
+    async fn list_installation_choices(&self, _user_id: &str) -> Result<Vec<Value>, DomainError> {
+        Err(DomainError::BadData(
+            "GitHub App integration is not configured on this server.".to_string(),
+        ))
     }
 }
 

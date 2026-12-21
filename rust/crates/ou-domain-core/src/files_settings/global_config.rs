@@ -6,12 +6,11 @@ use super::*;
 
 /// Anybody's, signed in or not (Node's `GlobalConfigAPI.buildVarsResponse`):
 /// the switches the pages follow, and whether the server can send email, or
-/// SMS and calls. Never the version the server runs: Node tells it to master
-/// admins alone, since it says which published security issues the server
-/// still has. The crate keeps no record of failed sends, so a channel that
-/// is set up counts as one that can send (Node also says no for one that has
-/// failed ever since it was set up). Projects choose their call voice only
-/// on a self-hosted server whose master admin let them
+/// SMS and calls (combining stored channel configuration with
+/// `serverSendingHealth` read by `PgCoreStore::get_global_config`). Never the
+/// version the server runs: Node tells it to master admins alone, since it
+/// says which published security issues the server still has. Projects choose
+/// their call voice only on a self-hosted server whose master admin let them
 /// (`ProjectCallVoice.areOffered`).
 pub(super) async fn global_config_vars(
     State(state): State<Arc<CoreDomainState>>,
@@ -602,9 +601,6 @@ pub(super) async fn global_config_email_environment(
     Ok(Json(json!({ "configured": cfg.email_configured })))
 }
 
-/// Whether this server should be upgraded is for master admins only, as
-/// Node's; this server does not check for updates yet, and says so rather
-/// than that it is up to date.
 /// `GET /global-config/update-status` (Node's `GlobalConfigAPI`): whether,
 /// and why, this installation should be upgraded, from what the daily update
 /// check (`InstanceUpdate:CheckForNewVersion`) stored - master admins only.
