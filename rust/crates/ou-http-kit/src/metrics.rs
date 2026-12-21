@@ -217,6 +217,35 @@ mod tests {
         assert!(!hosts.contains("localhost"));
         assert!(!hosts.contains("127.0.0.1"));
         assert!(!hosts.contains("ignored.example.com"));
+
+        assert_eq!(normalize_host("   "), None);
+        assert_eq!(
+            normalize_host("[2001:db8::1]"),
+            Some("2001:db8::1".to_string())
+        );
+        assert!(is_loopback_host("api.localhost"));
+        assert!(!is_internal_host("   "));
+
+        let mut custom = BTreeSet::new();
+        custom.insert("https://internal.svc.local:8443/health".to_string());
+        custom.insert("localhost".to_string());
+        configure_internal_hosts(custom);
+        assert_eq!(
+            classify_target("https://internal.svc.local/api"),
+            ClientTarget::Internal
+        );
+        assert_eq!(
+            classify_target("https://outside.example.com/api"),
+            ClientTarget::External
+        );
+
+        configure_internal_hosts_from_pairs([
+            ("ONEUPTIME_URL", "https://oneuptime.internal"),
+            ("HOST", "127.0.0.1"),
+        ]);
+        assert!(is_internal_host("https://oneuptime.internal/status"));
+        assert!(!is_internal_host("https://internal.svc.local/api"));
+        configure_internal_hosts(BTreeSet::new());
     }
 
     #[tokio::test]

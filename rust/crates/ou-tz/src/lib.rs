@@ -425,4 +425,25 @@ mod tests {
         let offset = unknown.offset_at(1_800_000_000);
         assert_eq!((offset.fix(), offset.abbreviation()), (Utc.fix(), "UTC"));
     }
+
+    #[test]
+    fn skipped_calendar_day_and_display_helpers() -> TestResult {
+        // Samoa skipped 2011-12-30 entirely when jumping across the International Date Line.
+        let apia: Tz = "Pacific/Apia".parse()?;
+        let skipped = NaiveDate::from_ymd_opt(2011, 12, 30).ok_or("valid date")?;
+        assert_eq!(apia.offset_from_local_date(&skipped), LocalResult::None);
+
+        // Normal day + UTC date + Default / Display / Debug / ParseError formatting.
+        let regular = NaiveDate::from_ymd_opt(2026, 7, 1).ok_or("valid date")?;
+        let offset = apia.offset_from_utc_date(&regular);
+        assert_eq!(Tz::from_offset(&offset), apia);
+        assert_eq!(offset.tz(), apia);
+        assert_eq!(Tz::default(), Tz::UTC);
+        assert_eq!(format!("{apia}"), "Pacific/Apia");
+        assert_eq!(format!("{apia:?}"), "Pacific/Apia");
+        assert_eq!(format!("{offset:?}"), format!("{offset}"));
+        let err = "No/Such_Zone".parse::<Tz>().err().ok_or("expected err")?;
+        assert_eq!(err.to_string(), "failed to parse timezone");
+        Ok(())
+    }
 }

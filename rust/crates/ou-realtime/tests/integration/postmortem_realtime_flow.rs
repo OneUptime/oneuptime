@@ -4,6 +4,7 @@
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use chrono::Utc;
 use futures::{SinkExt as _, StreamExt as _};
 use ou_cache::{CacheError, PubSubBackend};
 use ou_realtime::collaborative_document::node_type;
@@ -745,4 +746,128 @@ fn default_postmortem_write_back_timings_match_node() {
     assert_eq!(timings.session_idle, Duration::from_millis(120_000));
     assert_eq!(timings.session_grace, Duration::from_millis(1_000));
     assert_eq!(timings.settle_sweep_interval, Some(Duration::from_secs(60)));
+}
+
+#[tokio::test]
+async fn server_write_back_settle_due_and_note_written_elsewhere_pg_paths() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    let state_id = Uuid::new_v4();
+    let severity_id = Uuid::new_v4();
+    let incident_id = Uuid::new_v4();
+    let missing_incident = Uuid::new_v4();
+    let author_id = Uuid::new_v4();
+    let project_str = project_id.to_string();
+    let incident_str = incident_id.to_string();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'RT Cov Proj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("rt-cov-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1, 1, $2, 'Open', 'open', '#000000', 1)"#,
+    )
+    .bind(state_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
+    )
+    .bind(severity_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "postmortemNote")
+           VALUES ($1, 1, $2, 'RT Cov Incident', $3, $4, $5, 99, 'Initial line.')"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .bind(format!("rt-inc-{}", incident_id.simple()))
+    .bind(state_id)
+    .bind(severity_id)
+    .execute(&pool)
+    .await?;
+
+    let store = Arc::new(PgPostmortemDocumentStore::new(pool.clone()));
+    // Non-joined incident returns false/None cleanly for compact and close_editing_session.
+    assert!(!store.compact(missing_incident).await?);
+    assert!(store
+        .close_editing_session(missing_incident, Utc::now())
+        .await?
+        .is_none());
+
+    let server = RealtimeServerBuilder::new(
+        Arc::new(TokenAuthProvider),
+        store.clone(),
+        RealtimeBus::in_memory(),
+    )
+    .postmortem_timings(PostmortemWriteBackTimings {
+        quiet_delay: Duration::from_millis(10),
+        max_wait: Duration::from_millis(10),
+        session_idle: Duration::from_millis(10),
+        session_grace: Duration::from_millis(10),
+        settle_sweep_interval: None,
+    })
+    .start()
+    .await?;
+
+    // Open document row, apply an edit, then exercise write_back, on_postmortem_note_written_elsewhere, settle, compact, and settle_due.
+    let opened = store
+        .open_document_for_page(&project_str, &incident_str, &[])
+        .await?;
+    let doc = create_ydoc_from_state(&STANDARD.decode(&opened.update)?)?;
+    let before = doc.transact().state_vector();
+    apply_markdown_to_ydoc(&doc, "Initial line.\n\nEdited line.");
+    let diff = doc.transact().encode_state_as_update_v1(&before);
+    assert!(
+        store
+            .apply_update(
+                &project_str,
+                &incident_str,
+                &diff,
+                Some(&author_id.to_string())
+            )
+            .await?
+    );
+
+    // Same note written elsewhere is a no-op (returns false); changed note merges and returns true.
+    assert!(
+        !server
+            .on_postmortem_note_written_elsewhere(&project_str, &incident_str, "Initial line.")
+            .await?
+    );
+    assert!(
+        server
+            .on_postmortem_note_written_elsewhere(
+                &project_str,
+                &incident_str,
+                "Initial line.\n\nExternal note."
+            )
+            .await?
+    );
+    assert!(
+        !server
+            .on_postmortem_note_written_elsewhere(
+                &project_str,
+                &missing_incident.to_string(),
+                "Anything"
+            )
+            .await?
+    );
+
+    let wb = server.write_back_postmortem(&incident_str).await?;
+    assert_eq!(wb.project_id.as_deref(), Some(project_str.as_str()));
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    let settled = server.settle_postmortem(&incident_str).await?;
+    assert!(settled.closed_session.is_some());
+    let _ = server.settle_due_postmortems().await;
+    let _ = store.compact(incident_id).await?;
+    Ok(())
 }

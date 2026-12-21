@@ -269,4 +269,35 @@ mod tests {
             assert_eq!(write_digits("GMT+0330", language), "GMT+0330");
         }
     }
+
+    #[test]
+    fn clock_constructor_and_localized_pattern_edge_cases() -> Result<(), Box<dyn std::error::Error>>
+    {
+        assert_eq!(Clock::twelve_hour(true), Clock::TwelveHour);
+        assert_eq!(Clock::twelve_hour(false), Clock::TwentyFourHour);
+
+        let at: NaiveDateTime = "2026-12-04T05:07:00".parse()?;
+        // Zero-padded `{dd}` and malformed unclosed placeholder handling.
+        let mut custom: Patterns = serde_json::from_str(&serde_json::to_string(
+            &serde_json::from_str::<HashMap<String, serde_json::Value>>(include_str!("intl.json"))?
+                ["de"],
+        )?)?;
+        custom
+            .dates
+            .shapes
+            .insert("date".to_string(), "{dd} {m0} {y}".to_string());
+        assert_eq!(
+            write_localized(at, DateShape::DAY, &custom),
+            Some("04 Dez. 2026".to_string())
+        );
+        custom
+            .dates
+            .shapes
+            .insert("date".to_string(), "{d}{unclosed".to_string());
+        assert_eq!(
+            write_localized(at, DateShape::DAY, &custom),
+            Some("4{unclosed".to_string())
+        );
+        Ok(())
+    }
 }

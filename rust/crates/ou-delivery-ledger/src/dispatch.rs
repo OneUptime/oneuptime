@@ -655,5 +655,43 @@ mod tests {
             DeliveryStatus::NotAnswered.outcome(),
             DeliveryOutcome::NotAnswered
         );
+        assert_eq!(DeliveryStatus::Undelivered.as_str(), "undelivered");
+        assert_eq!(
+            DeliveryStatus::Undelivered.outcome(),
+            DeliveryOutcome::Undelivered
+        );
+        assert_eq!(DeliveryStatus::Answered.as_str(), "answered");
+        assert_eq!(
+            DeliveryStatus::Answered.outcome(),
+            DeliveryOutcome::Answered
+        );
+    }
+
+    #[test]
+    fn setters_untimed_end_custom_channel_name_and_complaints_cover_all_paths() {
+        let mut dispatch = DeliveryDispatch::start(DeliveryChannel::CustomChannel)
+            .to_custom_channel(CustomChannelIdentity::of("custom-42", Some("Ops Bridge")));
+        dispatch.set_project(Some(""));
+        dispatch.set_project(Some("6f9619ff-8b86-d011-b42d-00c04fc964ff"));
+        dispatch.set_config(DeliveryConfig::Project);
+        dispatch.set_on_project_settings(false);
+        dispatch.set_on_project_settings(true);
+        dispatch.mark_failed();
+        assert_eq!(dispatch.outcome(), Some(DeliveryOutcome::Failed));
+        dispatch.end_untimed(DeliveryOutcome::Sent);
+        assert!(dispatch.is_ended());
+
+        // Ending with a non-send outcome skips notification.send.* metrics cleanly.
+        let mut non_send = DeliveryDispatch::start(DeliveryChannel::Email);
+        non_send.end(DeliveryOutcome::Delivered);
+        assert!(non_send.is_ended());
+
+        // Complaint helper executes cleanly even when no ledger is installed.
+        count_complaint(
+            DeliveryChannel::Email,
+            DeliveryConfig::Server,
+            false,
+            Some("6f9619ff-8b86-d011-b42d-00c04fc964ff".to_string()),
+        );
     }
 }

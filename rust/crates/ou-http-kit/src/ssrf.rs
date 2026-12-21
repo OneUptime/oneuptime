@@ -548,3 +548,25 @@ impl Resolve for PinnedDnsResolver {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn k8s_service_host_matches_ipv4_and_ipv4_mapped_ipv6_symmetrically() {
+        let v4 = IpAddr::V4(Ipv4Addr::new(10, 96, 0, 1));
+        let mapped = IpAddr::V6(Ipv4Addr::new(10, 96, 0, 1).to_ipv6_mapped());
+        let other_v6 = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1));
+
+        assert!(matches_kubernetes_service_host(mapped, Some(v4)));
+        assert!(matches_kubernetes_service_host(v4, Some(mapped)));
+        assert!(!matches_kubernetes_service_host(other_v6, Some(v4)));
+        assert!(!matches_kubernetes_service_host(v4, None));
+        assert_eq!(
+            classify_ip_with_k8s_host(mapped, Some(v4)),
+            AddressTier::Forbidden
+        );
+    }
+}

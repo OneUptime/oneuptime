@@ -174,3 +174,194 @@ fn fit_iterative_scale_down_and_escape_edge_cases() {
     let chat = neutralize_chat_control_sequences("Hello <@U1> & *bold* > quote");
     assert!(!chat.is_empty());
 }
+
+#[test]
+fn markdown_data_urls_blocks_inline_and_chat_media_edge_cases() {
+    let data_img = EmailLogo::data_url();
+    let long_alt = "alt ".repeat(80);
+    let md = format!(
+        concat!(
+            "<!-->\n",
+            "<!--->\n",
+            "<!-- multi\nline comment -->\n",
+            "<?xml\nversion=\"1.0\"?>\n",
+            "<!DOCTYPE\nhtml>\n",
+            "<![CDATA[\nraw\n]]>\n",
+            "<script>\nvar x = '![ignored]({img})';\n</script>\n",
+            "<pre>\n![ignored]({img})\n</pre>\n",
+            "<style>\nbody {{}}\n</style>\n",
+            "<textarea>\n![ignored]({img})\n</textarea>\n",
+            "<span disabled data-x=unquoted />\n\n",
+            "</span>\n\n",
+            "Setext Heading\n===\n\n",
+            "Setext Sub\n---\n\n",
+            "### ATX Heading ###   \n",
+            "### ###\n",
+            "***\n",
+            "___\n",
+            "---\n\n",
+            "    indented code ![no]({img})\n\n",
+            "```info`with`backtick is not a fence\n",
+            "![in_para]({img} \"title with \\\"quote\\\" and \\a\")\n\n",
+            "| Col 1 | Col 2 |\n",
+            "| :--- | ---: |\n",
+            "| a\\|b | ![table_img](<{img}>) |\n\n",
+            "1) ordered one\n",
+            "2) ordered two\n",
+            "- [x] ![task_img]({img})\n",
+            "- \n",
+            "  -     deeply padded\n\n",
+            "Paragraph line\n",
+            "2. does not interrupt\n",
+            "1.no-space\n",
+            "-   \n\n",
+            "[empty]() [outer [inner](https://example.com) tail]({img})\n",
+            "[<b>bold</b> <https://example.com> <user@example.com> <user@bad-.com> <http://bad space>]({img})\n",
+            "![{long_alt}]({img})\n",
+            "[ref\\]esc][bad [nested] [ref\\]esc][]\n\n",
+            "[ref\\]esc]: <{img}> 'single title'\n",
+            "[paren-ref]: {img} (paren title)\n",
+            "[dup]: https://a.test (one)\n",
+            "[use-paren][paren-ref]\n",
+        ),
+        img = data_img,
+        long_alt = long_alt,
+    );
+
+    let uses = MarkdownDataUrls::find(&md).uses;
+    assert!(
+        uses.len() >= 5,
+        "expected data URLs across blocks, tables, tasks, links, and refs, got {}",
+        uses.len()
+    );
+
+    // ChatInlineImages with CRLF, trailing spaces before hard break, leading blank lines, and multi-line alt.
+    let chat_md = format!(
+        "\r\n  \r\nIntro line  \\\r\n\r\n![line one\r\nline two]({data_img})\r\n\r\nMiddle text\r\n\r\nTail text\r\n"
+    );
+    let chat_out = ChatInlineImages::split(&chat_md);
+    assert!(
+        chat_out
+            .pieces
+            .iter()
+            .any(|p| matches!(p, ChatMarkdownPiece::Image(_))),
+        "expected extracted chat image piece"
+    );
+    assert!(
+        chat_out
+            .pieces
+            .iter()
+            .any(|p| matches!(p, ChatMarkdownPiece::Markdown(_))),
+        "expected markdown pieces around chat image"
+    );
+}
+
+#[test]
+fn over_long_text_and_slow_markdown_complex_constructs() {
+    let filler = "a".repeat(70_000);
+    // Autolinks, broken autolinks, empty inline links, raw dest escapes/parens, angle dest,
+    // titles with ", ', (, backtick code spans of varying lengths, and bare URLs near cuts.
+    let mut rich = String::new();
+    rich.push_str("<https://ok.test> <http://bad space> <1:x> <a!b:> []() ");
+    rich.push_str("[t](https://ex.test/a\\ b(c) \"ti\\\"tle\" ) ");
+    rich.push_str("[t2](<https://ex.test/a\\>b> 'ti\\'tle' ) ");
+    rich.push_str("[t3](<bad<angle>) [t4](https://ex.test/u (paren title) ) ");
+    rich.push_str("`unclosed ``double`` ```triple``` `still-open ");
+    rich.push_str(&filler);
+    rich.push_str(" [ref-label][ref-id] ");
+    rich.push_str("https://tail.example.com/");
+    rich.push_str(&"p".repeat(1200));
+
+    for parser in [OverLongTextParser::Remark, OverLongTextParser::Marked] {
+        let mut count = 0usize;
+        let out = hold_back_over_long_text_for(
+            &rich,
+            |middle| {
+                count += 1;
+                format!("<H{count}:{}>", middle.len())
+            },
+            parser,
+        );
+        assert!(
+            count >= 1,
+            "expected over-long middle to be held for {parser:?}"
+        );
+        assert!(out.len() < rich.len());
+    }
+
+    // Reference link & code span crossing middle_end, plus backslash right at cut boundary.
+    let ref_across_end = format!(
+        "{}[reference text crossing end {}][ref]{}",
+        "x".repeat(69_500),
+        "y".repeat(400),
+        "z".repeat(800)
+    );
+    let (out_ref, held_ref) = hold_back(&ref_across_end);
+    assert!(!held_ref.is_empty());
+    assert!(out_ref.len() < ref_across_end.len());
+
+    let code_across_end = format!(
+        "{}``code crossing {}``{}",
+        "m".repeat(69_700),
+        "n".repeat(400),
+        "k".repeat(800)
+    );
+    let (out_code, held_code) = hold_back(&code_across_end);
+    assert!(!held_code.is_empty());
+    assert!(out_code.len() < code_across_end.len());
+
+    // Slow markdown HTML blocks (kinds 1-5), non-matching <scriptfoo> & <!123>, fenced code block at EOF,
+    // and non-closing fence line with info string.
+    let slow_blocks = concat!(
+        "<script>\n",
+        "```not-a-fence\n",
+        "var a = 1;\n",
+        "</script>\n\n",
+        "<scriptfoo>\n",
+        "<!123>\n\n",
+        "<!--\ncomment line\n-->\n\n",
+        "<?\npi line\n?>\n\n",
+        "<![CDATA[\ncdata line\n]]>\n\n",
+        "<!DOCTYPE\nhtml>\n\n",
+        "```\n",
+        "code line\n",
+        "```not-closing-info\n",
+        "more code\n",
+        "```\n\n",
+        "~~~\n",
+        "unclosed fence ending with newline\n",
+    );
+    let hold = |s: &str| format!("[HELD:{}]", s.len());
+    let slow_out = hold_back_slow_markdown(slow_blocks, VIEWER_SLOW_MARKDOWN_LIMITS, hold, hold);
+    assert!(slow_out.contains("unclosed fence ending with newline"));
+
+    // Untrusted markdown lexer & diagram word breaking edge cases.
+    assert_eq!(
+        ou_markdown::escape::break_diagram_words("plain text without fences"),
+        "plain text without fences"
+    );
+    let broken = ou_markdown::escape::break_diagram_words("```mermaid\ngraph TD;\n```");
+    assert_ne!(broken, "```mermaid\ngraph TD;\n```");
+    let untrusted = concat!(
+        "![`code` ``two``](https://evil.test/img.png)\n",
+        "![angle](<https://evil.test/a\\>b.png>)\n",
+        "1) ordered paren\n",
+        "1234567890. too many digits\n",
+        "1.nospace\n\n",
+        "[esc\\]label]:\n",
+        "  https://evil.test/ref.png\n\n",
+        "> [quoted-ref]:\n",
+        ">   https://evil.test/q.png\n\n",
+        "![use][esc\\]label]\n",
+        "![use2][quoted-ref]\n\n",
+        "```mermaid\ngraph TD;\n```\n",
+    );
+    let neutralized = neutralize_untrusted_markdown(untrusted);
+    assert!(
+        neutralized.contains("https://evil.test/img.png"),
+        "{neutralized}"
+    );
+    assert!(neutralized.contains("\\![use]"), "{neutralized}");
+    assert!(neutralized.contains("```text"), "{neutralized}");
+    assert!(!neutralized.contains("```mermaid"), "{neutralized}");
+}

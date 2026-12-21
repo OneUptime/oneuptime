@@ -1379,6 +1379,18 @@ async fn analytics_model_events_deliver_by_service_scope_without_clickhouse_read
         lookups_after_first
     );
 
+    // Malformed NDJSON lines, blank lines, missing fields, invalid UTF-8, and blank args are safely ignored.
+    emitter.emit_analytics_creates_from_ndjson("ExceptionItemV3", b"");
+    emitter.emit_analytics_creates_from_ndjson("ExceptionItemV3", &[0xff, 0xfe]);
+    emitter.emit_analytics_creates_from_ndjson(
+        "ExceptionItemV3",
+        b"\n   \nnot-json\n{}\n{\"projectId\":\"p1\"}\n{\"_id\":\"r1\"}\n",
+    );
+    emitter.emit_analytics_create("ExceptionItemV3", "  ", "r1", None);
+    emitter.emit_analytics_create("ExceptionItemV3", &project, "  ", None);
+    emitter.emit_analytics_create("LogItemV3", &project, "r1", None);
+    heard_nothing_in(&mut ws_wide, &room).await?;
+
     serving.abort();
     Ok(())
 }

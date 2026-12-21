@@ -7,8 +7,8 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_realtime::collaborative_document::{
-    add_mark, escape_inline_text, escape_line_start, mark_type, node_type, write_inline,
-    write_inline_code,
+    add_mark, escape_inline_text, escape_line_start, get_boolean_attribute, get_number_attribute,
+    get_string_attribute, mark_type, node_type, write_inline, write_inline_code,
 };
 use ou_realtime::*;
 use serde_json::{json, Map, Value};
@@ -989,5 +989,286 @@ fn known_state_distinguishes_rejoined_deletions_from_real_edits() -> TestResult 
     let second_only = page3.transact().encode_state_as_update_v1(&after_first);
     assert!(adds_content(&second_only, &stored3)?);
 
+    Ok(())
+}
+
+#[test]
+fn collaborative_document_attributes_markdown_yjs_and_merge_edge_cases() -> TestResult {
+    // 1. Attribute accessors across String, Number, Bool, empty, and non-matching types.
+    let mut attrs = Map::new();
+    attrs.insert("str".to_string(), json!("hello"));
+    attrs.insert("num".to_string(), json!(42));
+    attrs.insert("num_str".to_string(), json!(" 3.5 "));
+    attrs.insert("blank_str".to_string(), json!("   "));
+    attrs.insert("bad_num".to_string(), json!("nan-text"));
+    attrs.insert("flag_bool".to_string(), json!(true));
+    attrs.insert("flag_str".to_string(), json!("true"));
+    attrs.insert("flag_false".to_string(), json!("false"));
+    attrs.insert("obj".to_string(), json!({"k": 1}));
+
+    assert_eq!(
+        get_string_attribute(&attrs, "str").as_deref(),
+        Some("hello")
+    );
+    assert_eq!(get_string_attribute(&attrs, "num").as_deref(), Some("42"));
+    assert_eq!(get_string_attribute(&attrs, "flag_bool"), None);
+
+    assert_eq!(get_number_attribute(&attrs, "num"), Some(42.0));
+    assert_eq!(get_number_attribute(&attrs, "num_str"), Some(3.5));
+    assert_eq!(get_number_attribute(&attrs, "blank_str"), None);
+    assert_eq!(get_number_attribute(&attrs, "bad_num"), None);
+    assert_eq!(get_number_attribute(&attrs, "flag_bool"), None);
+
+    assert!(get_boolean_attribute(&attrs, "flag_bool"));
+    assert!(get_boolean_attribute(&attrs, "flag_str"));
+    assert!(!get_boolean_attribute(&attrs, "flag_false"));
+    assert!(!get_boolean_attribute(&attrs, "obj"));
+
+    // 2. Plain text & emptiness helpers across HardBreak, Mention (id fallback), Image, HR, Table.
+    let mut id_only_mention = Map::new();
+    id_only_mention.insert("id".to_string(), json!("user-99"));
+    let mut img_attrs = Map::new();
+    img_attrs.insert("src".to_string(), json!("https://example.com/a.png"));
+    img_attrs.insert("alt".to_string(), json!("Latency Chart"));
+    img_attrs.insert("title".to_string(), json!("P99"));
+    let rich_doc = create_document(vec![
+        para(vec![
+            text("Line 1"),
+            DocumentNode::new(node_type::HARD_BREAK),
+            DocumentNode::with_attrs_and_content(node_type::MENTION, id_only_mention, Vec::new()),
+            text(" "),
+            DocumentNode::with_attrs_and_content(node_type::IMAGE, img_attrs.clone(), Vec::new()),
+        ]),
+        DocumentNode::new(node_type::HORIZONTAL_RULE),
+    ]);
+    let plain = get_document_plain_text(&rich_doc);
+    assert!(plain.contains("Line 1\n@user-99 Latency Chart"), "{plain}");
+    assert!(!is_document_empty(&rich_doc));
+    assert!(is_document_empty(&create_document(vec![para(vec![text(
+        "   "
+    )])])));
+    assert!(!is_document_empty(&create_document(vec![
+        DocumentNode::new(node_type::HORIZONTAL_RULE)
+    ])));
+    assert!(!is_document_empty(&create_document(vec![
+        DocumentNode::new(node_type::TABLE)
+    ])));
+    assert!(!is_document_empty(&create_document(vec![para(vec![
+        DocumentNode::with_attrs_and_content(node_type::IMAGE, img_attrs, Vec::new())
+    ])])));
+
+    // 3. Markdown -> Document -> Markdown across bare URLs, inline/block HTML, mixed task lists,
+    // headings H1-H6, indented code, empty blockquote, CRLF/CR, and image alt code/breaks.
+    let complex_md = concat!(
+        "# H1\r\n",
+        "## H2\r",
+        "### H3\n",
+        "#### H4\n",
+        "##### H5\n",
+        "###### H6\n\n",
+        "Visit https://example.com/path(1)) and http://plain.test?!.,:*_~'\" and foohttps://skip.test and https:///nohost.\n\n",
+        "<u>underlined</u> <br> <br/> <br /> <span>raw</span>\n\n",
+        "<div>\nhtml block\n</div>\n\n",
+        "![alt `code` <b>tag</b>\nsoft  \nhard](https://example.com/pic.png \"Photo\")\n\n",
+        "- [x] checked item\n- plain item\n- [ ] unchecked item\n\n",
+        "5. fifth\n6. sixth\n\n",
+        ">\n\n",
+        "    indented code\n\n",
+        "````rust\n```nested```\n````\n",
+    );
+    let parsed = markdown_to_document(complex_md);
+    let roundtrip = document_to_markdown(&parsed);
+    assert!(
+        roundtrip.contains("https://example.com/path(1)"),
+        "{roundtrip}"
+    );
+    assert!(roundtrip.contains("http://plain.test"), "{roundtrip}");
+    assert!(roundtrip.contains("<u>underlined</u>"), "{roundtrip}");
+    assert!(roundtrip.contains("5. fifth"), "{roundtrip}");
+    assert!(roundtrip.contains("````rust"), "{roundtrip}");
+
+    // 4. document_to_markdown edge cases: non-doc root, unknown inline & block nodes, heading in table,
+    // empty heading, empty task/list items, tight sublist/code inside list item, empty table, newline in text,
+    // leading/trailing spaces inside marked runs.
+    let single_para = para(vec![
+        marked(" bold ", vec![DocumentMark::simple(mark_type::BOLD)]),
+        text("mid\nline"),
+        DocumentNode::with_content("customInline", vec![text("fallback")]),
+    ]);
+    let single_md = document_to_markdown(&single_para);
+    assert!(single_md.contains("**bold**"), "{single_md}");
+    assert!(single_md.contains("fallback"), "{single_md}");
+
+    let edge_doc = create_document(vec![
+        DocumentNode::with_attrs_and_content(node_type::HEADING, Map::new(), Vec::new()),
+        DocumentNode::with_content(
+            node_type::TASK_LIST,
+            vec![DocumentNode::with_attrs_and_content(
+                node_type::TASK_ITEM,
+                Map::new(),
+                Vec::new(),
+            )],
+        ),
+        DocumentNode::with_content(
+            node_type::BULLET_LIST,
+            vec![
+                DocumentNode::with_content(node_type::LIST_ITEM, Vec::new()),
+                DocumentNode::with_content(
+                    node_type::LIST_ITEM,
+                    vec![
+                        para(vec![text("parent")]),
+                        DocumentNode::with_content(node_type::CODE_BLOCK, vec![text("echo hi")]),
+                    ],
+                ),
+            ],
+        ),
+        DocumentNode::with_content(
+            node_type::BLOCKQUOTE,
+            vec![para(vec![text("q1")]), para(vec![text("q2")])],
+        ),
+        DocumentNode::with_content(node_type::TABLE, Vec::new()),
+        DocumentNode::with_content(
+            node_type::TABLE,
+            vec![DocumentNode::with_content(
+                node_type::TABLE_ROW,
+                vec![DocumentNode::with_content(
+                    node_type::TABLE_CELL,
+                    vec![DocumentNode::with_attrs_and_content(
+                        node_type::HEADING,
+                        Map::new(),
+                        vec![text("CellHeading")],
+                    )],
+                )],
+            )],
+        ),
+        DocumentNode::with_content("customBlock", vec![para(vec![text("nested")])]),
+        DocumentNode::with_content("customInlineWrap", vec![text("inline-wrap")]),
+    ]);
+    let edge_md = document_to_markdown(&edge_doc);
+    assert!(edge_md.contains("- [ ]"), "{edge_md}");
+    assert!(edge_md.contains("| CellHeading |"), "{edge_md}");
+    assert!(edge_md.contains("nested"), "{edge_md}");
+    assert!(edge_md.contains("inline-wrap"), "{edge_md}");
+
+    // 5. Yjs Any conversions (Null, Float, u64 > i64::MAX, Array, Map, Buffer, ychange skip, Bool(false) mark, top-level XmlText).
+    let ydoc = Doc::new();
+    {
+        let frag = ydoc.get_or_insert_xml_fragment(COLLABORATIVE_DOCUMENT_FIELD);
+        let mut txn = ydoc.transact_mut();
+        let el = frag.insert(&mut txn, 0, XmlElementPrelim::empty(node_type::PARAGRAPH));
+        el.insert_attribute(&mut txn, "ychange", Any::String("skip-me".into()));
+        el.insert_attribute(&mut txn, "nullAttr", Any::Null);
+        el.insert_attribute(&mut txn, "floatAttr", Any::Number(2.5.into()));
+        el.insert_attribute(
+            &mut txn,
+            "arrAttr",
+            Any::Array(vec![Any::Null, Any::Bool(true), Any::from(7i64)].into()),
+        );
+        let mut inner_map = HashMap::new();
+        inner_map.insert("nested".to_string(), Any::String("v".into()));
+        el.insert_attribute(&mut txn, "mapAttr", Any::Map(inner_map.into()));
+        el.insert_attribute(&mut txn, "bufAttr", Any::Buffer(vec![1u8, 2].into()));
+        let t = el.insert(&mut txn, 0, XmlTextPrelim::new(""));
+        let mut a = Attrs::new();
+        a.insert("bold".into(), Any::Bool(false));
+        a.insert("italic".into(), Any::Bool(true));
+        t.insert_with_attributes(&mut txn, 0, "hello", a);
+        let _top_text = frag.insert(&mut txn, 1, XmlTextPrelim::new("top-level-text"));
+    }
+    let from_y = ydoc_to_document(&ydoc);
+    assert_eq!(from_y.content.len(), 2);
+    assert!(!from_y.content[0].attrs.contains_key("ychange"));
+    assert!(!from_y.content[0].attrs.contains_key("bufAttr"));
+    assert_eq!(from_y.content[0].attrs.get("floatAttr"), Some(&json!(2.5)));
+
+    // Write back node carrying u64 > i64::MAX, float, array, nested object, and null attrs.
+    let mut big_attrs = Map::new();
+    big_attrs.insert("u64max".to_string(), json!(u64::MAX));
+    big_attrs.insert("flt".to_string(), json!(1.25));
+    big_attrs.insert("arr".to_string(), json!([1, null, "x"]));
+    big_attrs.insert("obj".to_string(), json!({"a": 1, "b": null}));
+    big_attrs.insert("nul".to_string(), Value::Null);
+    let big_doc = create_document(vec![DocumentNode::with_attrs_and_content(
+        node_type::PARAGRAPH,
+        big_attrs,
+        vec![text("ok")],
+    )]);
+    let ydoc2 = Doc::new();
+    assert!(apply_document_to_y_fragment(&ydoc2, &big_doc));
+    // Re-applying identical doc is a no-op (returns false).
+    assert!(!apply_document_to_y_fragment(&ydoc2, &big_doc));
+
+    // Exceeding MAX_BLOCK_COMPARISONS falls back to full replacement cleanly.
+    let many_a: Vec<DocumentNode> = (0..180)
+        .map(|i| para(vec![text(&format!("a-{i}"))]))
+        .collect();
+    let many_b: Vec<DocumentNode> = (0..180)
+        .map(|i| para(vec![text(&format!("b-{i}"))]))
+        .collect();
+    let big_ydoc = Doc::new();
+    assert!(apply_document_to_y_fragment(
+        &big_ydoc,
+        &create_document(many_a)
+    ));
+    assert!(apply_document_to_y_fragment(
+        &big_ydoc,
+        &create_document(many_b)
+    ));
+    assert!(ydoc_to_markdown(&big_ydoc).contains("b-179"));
+
+    // 6. Three-way merge edge cases: unchanged, delete-all leaves empty paragraph, concurrent delete of same block,
+    // merge_note_into_state unchanged vs changed, rebase_editing_started_markdown None vs Some,
+    // to_mentioned_by_user_ids_json & get_mention_context edge cases.
+    let d_merge = create_ydoc_from_markdown("One\n\nTwo\n\nThree");
+    assert!(!merge_markdown_into_y_fragment(
+        &d_merge,
+        Some("One\n\nTwo\n\nThree"),
+        Some("One\n\nTwo\n\nThree")
+    ));
+    // Local deleted "Two", remote also deleted "Two" and inserted "TwoB" after it.
+    apply_markdown_to_ydoc(&d_merge, "One\n\nThree");
+    assert!(merge_markdown_into_y_fragment(
+        &d_merge,
+        Some("One\n\nTwo\n\nThree"),
+        Some("One\n\nTwoB\n\nThree")
+    ));
+    assert!(ydoc_to_markdown(&d_merge).contains("TwoB"));
+    // Deleting every block leaves a valid empty paragraph.
+    let d_all = create_ydoc_from_markdown("Solo");
+    assert!(merge_markdown_into_y_fragment(
+        &d_all,
+        Some("Solo"),
+        Some("")
+    ));
+    assert_eq!(ydoc_to_markdown(&d_all), "");
+
+    let base_state = encode_ydoc_state(&create_ydoc_from_markdown("Alpha"));
+    assert_eq!(
+        merge_note_into_state(&base_state, Some("Alpha"), "Alpha")?,
+        None
+    );
+    let merged = merge_note_into_state(&base_state, Some("Alpha"), "Alpha\n\nBeta")?;
+    assert!(merged.is_some());
+    assert_eq!(rebase_editing_started_markdown(None, Some("A"), "B"), None);
+    assert_eq!(
+        rebase_editing_started_markdown(Some("A\n\nLocal"), Some("A"), "A\n\nRemote").as_deref(),
+        Some("A\n\nRemote\n\nLocal")
+    );
+    assert_eq!(
+        to_mentioned_by_user_ids_json(&[], Some(uuid::Uuid::new_v4())),
+        None
+    );
+    assert_eq!(
+        to_mentioned_by_user_ids_json(&["a".to_string()], None),
+        None
+    );
+    assert_eq!(get_mention_context(b"bad-state", &["a".to_string()]), "");
+    assert_eq!(
+        get_mention_context(
+            &base_state,
+            &["11111111-1111-1111-1111-111111111111".to_string()]
+        ),
+        ""
+    );
     Ok(())
 }

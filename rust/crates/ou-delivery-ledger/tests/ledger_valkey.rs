@@ -9,11 +9,13 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use fred::interfaces::KeysInterface;
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_delivery_ledger::timing::{remember_run_page_start, take_run_page_start, PageStartMoment};
 use ou_delivery_ledger::{
-    count_delivery, count_not_sent, count_policy_run_not_started, install, DeliveryChannel,
-    DeliveryConfig, DeliveryDispatch, DeliveryLedger, DeliveryOutcome, DeliveryProvider,
-    DeliveryReport, DeliveryStatus, LedgerKey, LedgerRead, LedgerRecord, HOUR_MS,
+    count_delivery, count_not_sent, count_policy_run_not_started, install, installed,
+    DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryLedger, DeliveryOutcome,
+    DeliveryProvider, DeliveryReport, DeliveryStatus, LedgerKey, LedgerRead, LedgerRecord, HOUR_MS,
 };
+use ou_runtime::app_metrics::notification::PageStartKind;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -262,5 +264,61 @@ async fn pipelined_write_sets_ttl_and_prunes_stale_failed_projects() -> TestResu
         zset_ttl > 0,
         "failed projects zset should have TTL set: {zset_ttl}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn read_last_hour_installed_and_valkey_atomic_timing_take_work() -> TestResult {
+    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let prefix = format!("ou-delivery-ledger-last-hour:{}:", Uuid::new_v4());
+    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+    install(ledger.clone());
+    assert!(installed().is_some());
+
+    let now = Utc::now();
+    let key = LedgerKey {
+        channel: DeliveryChannel::Email,
+        config: DeliveryConfig::Server,
+        is_on_call_page: false,
+        outcome: DeliveryOutcome::Sent,
+        reason: String::new(),
+    };
+    ledger
+        .write(&LedgerRecord {
+            key,
+            project_id: None,
+            at: Some(now),
+        })
+        .await?;
+
+    let minutes = ledger.read_last_hour(now).await;
+    clean(&valkey, &ledger, now).await?;
+    let minutes = minutes?;
+    assert_eq!(
+        minutes
+            .iter()
+            .filter(|m| m.key.to_field() == "email|server|0|sent|")
+            .map(|m| m.count)
+            .sum::<u64>(),
+        1
+    );
+
+    // Exercise atomic Valkey `take` path in `timing::take_run_page_start`.
+    let run_id = format!("valkey-run-{}", Uuid::new_v4());
+    let moment = PageStartMoment {
+        started_at: now,
+        start: PageStartKind::RecordCreated,
+    };
+    remember_run_page_start(valkey.as_ref(), &run_id, moment).await;
+    let first = take_run_page_start(valkey.as_ref(), &run_id).await;
+    let second = take_run_page_start(valkey.as_ref(), &run_id).await;
+    assert_eq!(
+        first.map(|m| (m.start, m.started_at.timestamp_millis())),
+        Some((PageStartKind::RecordCreated, now.timestamp_millis()))
+    );
+    assert_eq!(second, None);
     Ok(())
 }

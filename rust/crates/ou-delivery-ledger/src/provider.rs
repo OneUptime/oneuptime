@@ -180,6 +180,14 @@ mod tests {
             "sms_and_call_gateway"
         );
         assert_eq!(DeliveryProvider::AmazonSes.as_str(), "amazon_ses");
+        assert_eq!(
+            DeliveryDestination::IncomingWebhook.as_str(),
+            "incoming_webhook"
+        );
+        assert_eq!(
+            DeliveryDestination::StatusPageSubscriber.as_str(),
+            "status_page_subscriber"
+        );
     }
 
     #[test]

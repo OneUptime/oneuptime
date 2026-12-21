@@ -201,6 +201,12 @@ mod tests {
             convert_to_plain_text("line one\r\nline two"),
             "line one\nline two"
         );
+        assert_eq!(
+            convert_to_plain_text(
+                "```\nonly code\n```\n\n| Col A | Col B |\n| --- | --- |\n| one | two |"
+            ),
+            "Col A Col B\none two"
+        );
     }
 
     #[test]
