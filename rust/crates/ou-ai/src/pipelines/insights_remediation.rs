@@ -21,6 +21,9 @@ use crate::remediation::{
 use crate::store::{
     AiInsightAction, AiRunRecord, AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate,
 };
+use crate::unified_approval::auto_remediation::{
+    dismiss_suggestion_cas_pg, dismissal_markdown_for_fields,
+};
 use crate::viewer::{Signal, Viewer};
 use crate::AiError;
 use axum::extract::{Path, State};
@@ -502,6 +505,33 @@ pub(super) fn require_suggestion_id(body: &Map<String, Value>) -> Result<&str, A
         .ok_or_else(|| AiError::BadData("suggestionId is required.".to_string()))
 }
 
+/// Enforces `ServerProducts` (`Incidents`, `Alerts`, and `Runbooks` on runbook approvals),
+/// matching `unified_approval::auto_remediation::assert_products_are_on` (`#16119`).
+async fn assert_remediation_products_enabled(
+    state: &AiState,
+    has_incident: bool,
+    has_alert: bool,
+    suggestion_type: Option<&str>,
+    is_approve: bool,
+) -> Result<(), AiError> {
+    let Some(products) = state.server_products() else {
+        return Ok(());
+    };
+    if has_incident {
+        products.assert_product_is_on(ProductKey::Incidents).await?;
+    } else if has_alert {
+        products.assert_product_is_on(ProductKey::Alerts).await?;
+    }
+    let runs_a_runbook = suggestion_type
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none_or(|t| t == "Runbook");
+    if is_approve && runs_a_runbook {
+        products.assert_product_is_on(ProductKey::Runbooks).await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn auto_remediation_approve(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -524,6 +554,28 @@ pub(super) async fn auto_remediation_approve(
         Uuid::parse_str(&project_id),
         Uuid::parse_str(suggestion_id_str),
     ) {
+        if state.server_products().is_some() {
+            let meta: Option<(Option<Uuid>, Option<Uuid>, Option<String>)> = sqlx::query_as(
+                r#"SELECT "incidentId", "alertId", "suggestionType"
+                   FROM "AutoRemediationSuggestion"
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(suggestion_uuid)
+            .bind(project_uuid)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| AiError::Internal(format!("failed to load remediation metadata: {e}")))?;
+            if let Some((incident_id, alert_id, suggestion_type)) = meta {
+                assert_remediation_products_enabled(
+                    &state,
+                    incident_id.is_some(),
+                    alert_id.is_some(),
+                    suggestion_type.as_deref(),
+                    true,
+                )
+                .await?;
+            }
+        }
         let service = match caller {
             Some(_) => Some(permissions_service(&state)?),
             None => None,
@@ -589,6 +641,14 @@ pub(super) async fn auto_remediation_approve(
         &existing.project_id,
         PipelineAccess::Write,
     )?;
+    assert_remediation_products_enabled(
+        &state,
+        existing.incident_id.is_some(),
+        existing.alert_id.is_some(),
+        Some(existing.suggestion_type.as_str()),
+        true,
+    )
+    .await?;
     if existing.status != "Suggested" {
         return Err(AiError::BadData(format!(
             "Only suggestions in 'Suggested' status can be approved (current status: '{}').",
@@ -914,6 +974,14 @@ pub(super) async fn auto_remediation_dismiss(
             .assert_may_decide(Decision::Dismiss, project, fix, subject)
             .await?;
     }
+    assert_remediation_products_enabled(
+        &state,
+        existing.incident_id.is_some(),
+        existing.alert_id.is_some(),
+        Some(existing.suggestion_type.as_str()),
+        false,
+    )
+    .await?;
     if !matches!(existing.status.as_str(), "Suggested" | "Planning") {
         return Err(AiError::BadData(format!(
             "Only 'Suggested' or 'Planning' remediations can be dismissed (current status: '{}').",
@@ -933,23 +1001,43 @@ pub(super) async fn auto_remediation_dismiss(
     }
 
     let now = Utc::now();
-    let updated = state
-        .pipeline_store
-        .update_remediation_suggestion(
-            suggestion_id,
-            AutoRemediationSuggestionUpdate {
-                status: Some("Dismissed".to_string()),
-                dismissed_by_user_id: acting_user,
-                dismissed_at: Some(now),
-                ..AutoRemediationSuggestionUpdate::default()
-            },
-        )
-        .await?
-        .ok_or_else(|| {
-            AiError::NotFound(format!(
-                "Auto-remediation suggestion '{suggestion_id}' not found."
-            ))
-        })?;
+    let updated = if let (Some(pool), Ok(pid), Ok(sid)) = (
+        state.pipeline_store.pg_pool(),
+        Uuid::parse_str(&existing.project_id),
+        Uuid::parse_str(suggestion_id),
+    ) {
+        let user_uuid = acting_user.as_deref().and_then(|s| Uuid::parse_str(s).ok());
+        match dismiss_suggestion_cas_pg(pool, pid, sid, user_uuid, now)
+            .await
+            .map_err(|e| AiError::Internal(format!("failed to dismiss remediation: {e}")))?
+        {
+            Ok(()) => existing,
+            Err(current_status) => {
+                return Err(AiError::BadData(format!(
+                    "Only 'Suggested' or 'Planning' remediations can be dismissed (current status: '{}').",
+                    current_status.unwrap_or_default()
+                )));
+            }
+        }
+    } else {
+        state
+            .pipeline_store
+            .update_remediation_suggestion(
+                suggestion_id,
+                AutoRemediationSuggestionUpdate {
+                    status: Some("Dismissed".to_string()),
+                    dismissed_by_user_id: acting_user,
+                    dismissed_at: Some(now),
+                    ..AutoRemediationSuggestionUpdate::default()
+                },
+            )
+            .await?
+            .ok_or_else(|| {
+                AiError::NotFound(format!(
+                    "Auto-remediation suggestion '{suggestion_id}' not found."
+                ))
+            })?
+    };
 
     if let (Some(pool), Ok(pid)) = (state.pipeline_store.pg_pool(), Uuid::parse_str(&project_id)) {
         let inc_uuid = updated
@@ -964,16 +1052,14 @@ pub(super) async fn auto_remediation_dismiss(
             .ai_run_id
             .as_deref()
             .and_then(|s| Uuid::parse_str(s).ok());
-        post_remediation_feed(
-            pool,
-            pid,
-            inc_uuid,
-            al_uuid,
-            run_uuid,
-            "**Auto-remediation suggestion dismissed.**",
-            now,
-        )
-        .await;
+        let feed_markdown = dismissal_markdown_for_fields(
+            &updated.suggestion_type,
+            updated.command_plan.as_ref(),
+            updated.mcp_tool_call_plan.as_ref(),
+            updated.runbook_name_snapshot.as_deref(),
+            opt_str(&body, "from"),
+        );
+        post_remediation_feed(pool, pid, inc_uuid, al_uuid, run_uuid, &feed_markdown, now).await;
         if let (Some(messaging), Ok(sid)) = (
             state.workspace_messaging.as_deref(),
             Uuid::parse_str(suggestion_id),

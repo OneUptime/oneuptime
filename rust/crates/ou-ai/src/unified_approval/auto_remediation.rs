@@ -160,23 +160,26 @@ impl AutoRemediationApprovals {
         Ok(found.rows)
     }
 
-    /// Whether the project asks two people to approve a riskier fix (`readTwoApprovalsRule`):
-    /// no when it cannot be read.
-    async fn two_approvals_rule(&self, project_id: &str) -> bool {
-        let Ok(project_uuid) = Uuid::parse_str(project_id) else {
-            return false;
-        };
-        sqlx::query_scalar::<_, Option<bool>>(
+    /// Whether the project asks two people to approve a riskier fix (`readTwoApprovalsRule`).
+    /// Propagates PostgreSQL errors instead of silently returning `false` (`#16119`).
+    async fn two_approvals_rule(&self, project_id: &str) -> Result<bool, ApprovalError> {
+        let project_uuid = Uuid::parse_str(project_id)
+            .map_err(|_| ApprovalError::bad_data("Invalid projectId"))?;
+        let flag = sqlx::query_scalar::<_, Option<bool>>(
             r#"SELECT "requireTwoApprovalsForRiskierFixes" FROM "Project"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(project_uuid)
         .fetch_optional(&self.pool)
         .await
-        .ok()
+        .map_err(|error| {
+            AiError::Internal(format!(
+                "Could not read project two-approval policy: {error}"
+            ))
+        })?
         .flatten()
-        .flatten()
-        .unwrap_or(false)
+        .unwrap_or(false);
+        Ok(flag)
     }
 
     /// A fix decided only while the product of its incident or alert is on, and approved only
@@ -269,34 +272,18 @@ impl AutoRemediationApprovals {
             .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
         let user_uuid = Uuid::parse_str(&context.user_id).ok();
         let now = Utc::now();
-        // Suggested, or still Planning: a dismissal cancels the proposal either way.
-        let dismissed = sqlx::query(
-            r#"UPDATE "AutoRemediationSuggestion"
-               SET "status" = 'Dismissed', "dismissedByUserId" = $1, "dismissedAt" = $2,
-                   "updatedAt" = $2, "version" = "version" + 1
-               WHERE "_id" = $3 AND "projectId" = $4
-                 AND "status" IN ('Suggested', 'Planning') AND "deletedAt" IS NULL
-               RETURNING "status""#,
-        )
-        .bind(user_uuid)
-        .bind(now)
-        .bind(suggestion_id)
-        .bind(project_uuid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|error| AiError::Internal(error.to_string()))?;
-        if dismissed.is_none() {
-            let status: Option<String> = sqlx::query_scalar(
-                r#"SELECT "status" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
-            )
-            .bind(suggestion_id)
-            .fetch_optional(&self.pool)
+        // Suggested, or still Planning: atomic CAS dismissal cancels the proposal cleanly (`#16119`).
+        match dismiss_suggestion_cas_pg(&self.pool, project_uuid, suggestion_id, user_uuid, now)
             .await
-            .map_err(|error| AiError::Internal(error.to_string()))?;
-            return Err(ApprovalError::bad_data(format!(
-                "Only suggested or planning remediations can be dismissed — this one is {}.",
-                status.unwrap_or_default()
-            )));
+            .map_err(|error| AiError::Internal(error.to_string()))?
+        {
+            Ok(()) => {}
+            Err(current_status) => {
+                return Err(ApprovalError::bad_data(format!(
+                    "Only suggested or planning remediations can be dismissed — this one is {}.",
+                    current_status.unwrap_or_default()
+                )));
+            }
         }
         let uuid_of = |key: &str| row_text(&row, key).and_then(|id| Uuid::parse_str(&id).ok());
         post_remediation_feed(
@@ -485,11 +472,56 @@ fn count_of(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// What the incident's or alert's feed says of a dismissed fix (`RemediationApproval.dismiss`).
-fn dismissal_markdown(row: &Map<String, Value>, from: Option<&str>) -> String {
-    let suggestion_type = row_text(row, "suggestionType").unwrap_or_default();
-    let command_plan = row.get("commandPlan").filter(|plan| !plan.is_null());
-    let mcp_plan = row.get("mcpToolCallPlan").filter(|plan| !plan.is_null());
+/// Atomically transitions a `Suggested` or `Planning` remediation suggestion to `Dismissed`
+/// (`#16119`), shared between `unified_approval::auto_remediation` and
+/// `pipelines::insights_remediation`. Returns `Ok(Ok(()))` on success or `Ok(Err(current_status))`
+/// when a concurrent transition already moved the suggestion out of `Suggested`/`Planning`.
+pub(crate) async fn dismiss_suggestion_cas_pg(
+    pool: &PgPool,
+    project_id: Uuid,
+    suggestion_id: Uuid,
+    dismissed_by_user_id: Option<Uuid>,
+    now: chrono::DateTime<Utc>,
+) -> Result<Result<(), Option<String>>, sqlx::Error> {
+    let dismissed = sqlx::query(
+        r#"UPDATE "AutoRemediationSuggestion"
+           SET "status" = 'Dismissed', "dismissedByUserId" = $1, "dismissedAt" = $2,
+               "updatedAt" = $2, "version" = "version" + 1
+           WHERE "_id" = $3 AND "projectId" = $4
+             AND "status" IN ('Suggested', 'Planning') AND "deletedAt" IS NULL
+           RETURNING "status""#,
+    )
+    .bind(dismissed_by_user_id)
+    .bind(now)
+    .bind(suggestion_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+    if dismissed.is_some() {
+        return Ok(Ok(()));
+    }
+    let current_status: Option<String> = sqlx::query_scalar(
+        r#"SELECT "status" FROM "AutoRemediationSuggestion"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(suggestion_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(Err(current_status))
+}
+
+/// What the incident's or alert's feed says of a dismissed fix (`RemediationApproval.dismiss`),
+/// shared by unified approval inbox and `/api/ai/auto-remediation/dismiss` (`#16119`).
+pub(crate) fn dismissal_markdown_for_fields(
+    suggestion_type: &str,
+    command_plan: Option<&Value>,
+    mcp_plan: Option<&Value>,
+    runbook_name_snapshot: Option<&str>,
+    from: Option<&str>,
+) -> String {
+    let command_plan = command_plan.filter(|plan| !plan.is_null());
+    let mcp_plan = mcp_plan.filter(|plan| !plan.is_null());
     let is_command_plan = suggestion_type == "CommandPlan";
     let is_mcp = suggestion_type == "McpToolCalls";
     let executed_commands = if is_command_plan {
@@ -526,14 +558,27 @@ fn dismissal_markdown(row: &Map<String, Value>, from: Option<&str>) -> String {
             "⚡ Dismissed the **auto-remediation suggestion**{place}: the AI-composed command plan will not be run."
         )
     } else {
-        let runbook = row_text(row, "runbookNameSnapshot").map_or_else(
-            || "(not yet picked)".to_string(),
-            |name| escape_markdown_inline(&name),
-        );
+        let runbook = runbook_name_snapshot
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map_or_else(|| "(not yet picked)".to_string(), escape_markdown_inline);
         format!(
             "⚡ Dismissed the **auto-remediation suggestion**{place}: runbook \"{runbook}\" will not be run."
         )
     }
+}
+
+/// What the incident's or alert's feed says of a dismissed fix (`RemediationApproval.dismiss`).
+fn dismissal_markdown(row: &Map<String, Value>, from: Option<&str>) -> String {
+    let suggestion_type = row_text(row, "suggestionType").unwrap_or_default();
+    let runbook_name = row_text(row, "runbookNameSnapshot");
+    dismissal_markdown_for_fields(
+        &suggestion_type,
+        row.get("commandPlan"),
+        row.get("mcpToolCallPlan"),
+        runbook_name.as_deref(),
+        from,
+    )
 }
 
 /// A suggestion as the inbox shows it (`normalizeSuggestion`).
@@ -721,7 +766,7 @@ impl ApprovalSource for AutoRemediationApprovals {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let two_approvals_rule = self.two_approvals_rule(&context.project_id).await;
+        let two_approvals_rule = self.two_approvals_rule(&context.project_id).await?;
         Ok(rows
             .iter()
             .filter_map(|row| normalize(row, two_approvals_rule, context))
@@ -742,7 +787,7 @@ impl ApprovalSource for AutoRemediationApprovals {
         if row_text(&row, "status").as_deref() != Some("Suggested") {
             return Ok(None);
         }
-        let two_approvals_rule = self.two_approvals_rule(&context.project_id).await;
+        let two_approvals_rule = self.two_approvals_rule(&context.project_id).await?;
         Ok(normalize(&row, two_approvals_rule, context))
     }
 

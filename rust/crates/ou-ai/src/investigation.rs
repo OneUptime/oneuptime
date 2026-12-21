@@ -108,7 +108,7 @@ pub async fn resolve_project_llm_provider_config(
            FROM "LlmProvider"
            WHERE "deletedAt" IS NULL
              AND (
-                 ($2::uuid IS NOT NULL AND "_id" = $2 AND ("projectId" = $1 OR "projectId" IS NULL))
+                 ($2::uuid IS NOT NULL AND "_id" = $2 AND ("projectId" = $1 OR ("projectId" IS NULL AND COALESCE("isGlobalLlm", FALSE) = TRUE)))
                  OR "projectId" = $1
                  OR ("projectId" IS NULL AND COALESCE("isGlobalLlm", FALSE) = TRUE)
              )
@@ -330,37 +330,28 @@ pub(crate) struct Attempt {
 }
 
 impl Attempt {
-    pub(crate) async fn load(pool: &PgPool, run_id: Uuid) -> Self {
-        let read = async {
-            let row = sqlx::query(
-                r#"SELECT COALESCE("attemptCount", 0) AS "number",
-                          COALESCE("handedBackCount", 0) AS "handedBack",
-                          (SELECT MAX("sequence") FROM "AIRunEvent"
-                            WHERE "aiRunId" = $1 AND "deletedAt" IS NULL) AS "lastEvent"
-                     FROM "AIRun" WHERE "_id" = $1"#,
-            )
-            .bind(run_id)
-            .fetch_one(pool)
-            .await?;
-            let last_event: Option<i32> = row.try_get("lastEvent")?;
-            Ok::<_, sqlx::Error>(Self {
-                run_id,
-                number: row.try_get("number")?,
-                handed_back: row.try_get("handedBack")?,
-                first_event: last_event.map_or(0, |last| {
-                    (last / ATTEMPT_SEQUENCE_STRIDE)
-                        .checked_add(1)
-                        .and_then(|block| block.checked_mul(ATTEMPT_SEQUENCE_STRIDE))
-                        .unwrap_or_else(|| last.saturating_add(1))
-                }),
-            })
-        };
-        read.await.unwrap_or_else(|error| {
-            tracing::error!(%run_id, "AI: could not read which attempt of a run this is: {error}");
-            Self {
-                run_id,
-                ..Self::default()
-            }
+    pub(crate) async fn load(pool: &PgPool, run_id: Uuid) -> Result<Self, sqlx::Error> {
+        let row = sqlx::query(
+            r#"SELECT COALESCE("attemptCount", 0) AS "number",
+                      COALESCE("handedBackCount", 0) AS "handedBack",
+                      (SELECT MAX("sequence") FROM "AIRunEvent"
+                        WHERE "aiRunId" = $1 AND "deletedAt" IS NULL) AS "lastEvent"
+                 FROM "AIRun" WHERE "_id" = $1"#,
+        )
+        .bind(run_id)
+        .fetch_one(pool)
+        .await?;
+        let last_event: Option<i32> = row.try_get("lastEvent")?;
+        Ok(Self {
+            run_id,
+            number: row.try_get("number")?,
+            handed_back: row.try_get("handedBack")?,
+            first_event: last_event.map_or(0, |last| {
+                (last / ATTEMPT_SEQUENCE_STRIDE)
+                    .checked_add(1)
+                    .and_then(|block| block.checked_mul(ATTEMPT_SEQUENCE_STRIDE))
+                    .unwrap_or_else(|| last.saturating_add(1))
+            }),
         })
     }
 
@@ -615,7 +606,10 @@ pub async fn run_agentic_investigation(
         subject_id,
         ..
     } = run;
-    let attempt = Attempt::load(pool, run_id).await;
+    let attempt = Attempt::load(pool, run_id).await.map_err(|error| {
+        tracing::error!(%run_id, "AI: could not read which attempt of a run this is: {error}");
+        format!("could not read which attempt of run {run_id} this is: {error}")
+    })?;
     let activity = Arc::new(RunActivity::new(
         pool.clone(),
         project_id,
@@ -1160,10 +1154,17 @@ pub(crate) const FIXES_NOT_WORKED_OUT: &str =
 
 /// Ends a claimed run that cannot be run, for good, with why.
 pub(crate) async fn refuse_run(pool: &PgPool, project_id: Uuid, run_id: Uuid, why: &str) -> String {
-    let attempt = Attempt::load(pool, run_id).await;
-    let activity = RunActivity::new(pool.clone(), project_id, run_id, attempt.first_event);
-    attempt.fail(pool, &activity, why, true).await;
-    why.to_string()
+    match Attempt::load(pool, run_id).await {
+        Ok(attempt) => {
+            let activity = RunActivity::new(pool.clone(), project_id, run_id, attempt.first_event);
+            attempt.fail(pool, &activity, why, true).await;
+            why.to_string()
+        }
+        Err(error) => {
+            tracing::error!(%run_id, "AI: could not read run attempt while refusing run: {error}");
+            format!("could not read which attempt of run {run_id} this is: {error}")
+        }
+    }
 }
 
 /// What the queue's worker runs an investigation with.
@@ -1876,4 +1877,49 @@ pub async fn release_first_responder_holds_in_pg_with_feed(
         .await;
     }
     Ok(started)
+}
+
+#[cfg(test)]
+mod attempt_load_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn attempt_load_propagates_db_errors_and_reads_seeded_attempt(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        // Missing AIRun must return Err(RowNotFound) rather than silently falling back to attempt 0.
+        let missing = Attempt::load(&pool, Uuid::new_v4()).await;
+        assert!(
+            matches!(missing, Err(sqlx::Error::RowNotFound)),
+            "expected RowNotFound, got {missing:?}"
+        );
+
+        let project_id = Uuid::new_v4();
+        let run_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", version, name, slug) VALUES ($1, 1, 'AttemptProj', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("attempt-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AIRun" ("_id", version, "projectId", "runType", status, "attemptCount", "handedBackCount")
+               VALUES ($1, 1, $2, 'IncidentInvestigation', 'Running', 2, 1)"#,
+        )
+        .bind(run_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let loaded = Attempt::load(&pool, run_id).await?;
+        assert_eq!(loaded.number, 2);
+        assert_eq!(loaded.handed_back, 1);
+        assert_eq!(loaded.first_event, 0);
+
+        // Closed pool must propagate a pool error rather than returning a fake zeroed Attempt.
+        pool.close().await;
+        assert!(Attempt::load(&pool, run_id).await.is_err());
+        Ok(())
+    }
 }

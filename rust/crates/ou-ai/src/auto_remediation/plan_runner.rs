@@ -225,7 +225,10 @@ pub(crate) async fn execute_plan(
     preferred_provider: Option<Uuid>,
 ) -> Result<ExecutedInvestigationResult, String> {
     let pool = &services.pool;
-    let attempt = Attempt::load(pool, run_id).await;
+    let attempt = Attempt::load(pool, run_id).await.map_err(|error| {
+        tracing::error!(%run_id, "AI: could not read which attempt of a remediation plan run this is: {error}");
+        format!("could not read which attempt of run {run_id} this is: {error}")
+    })?;
     let suggestion_id: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT "triggeredByAutoRemediationSuggestionId" FROM "AIRun" WHERE "_id" = $1"#,
     )
