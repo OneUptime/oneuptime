@@ -2,9 +2,12 @@
 
 use super::evaluator::*;
 use super::*;
+use crate::data_security::content_scan::model_files::{
+    model_rereads_read_async, server_model_rereads_for_setup,
+};
 use crate::data_security::content_scan::setup::ScanSetup;
 use crate::data_security::telemetry::occurrences::{
-    build_occurrence_matcher, plan_occurrence_read, OccurrenceRead,
+    build_occurrence_matcher_with_model, plan_occurrence_read, OccurrenceRead,
 };
 use crate::data_security::telemetry::sample_record::read_finding_sample_records;
 use crate::data_security::telemetry::scanner::{
@@ -14,6 +17,7 @@ use crate::data_security::telemetry_scrub_target::{ScrubRuleSignal, ScrubTarget}
 use crate::drop_filter_impact::{security_events_sources, Signal};
 use chrono::{DateTime, Utc};
 use ou_data_classifier::custom_data_type_detector::CUSTOM_DATA_TYPE_ID_PREFIX;
+use ou_data_classifier::field_classifier::ModelRecognitions;
 use ou_database_agent::js::{is_js_uuid, js_trim};
 use ou_db_ch::ClickHouseClient;
 use ou_telemetry::otlp_codec::{MetricItemV3, ScalarEntityKeys};
@@ -132,6 +136,7 @@ pub async fn prove_metric_scrub_rule(
         service_id,
         proof,
         now,
+        None,
         |row| {
             let attributes: BTreeMap<String, String> =
                 read_pairs(row.get("readAttributes")).into_iter().collect();
@@ -234,7 +239,8 @@ pub async fn read_scrub_place_values(
     setup: &ScanSetup,
     now: DateTime<Utc>,
 ) -> Option<(Vec<String>, Vec<String>)> {
-    if finding.is_found_by_model {
+    let mut model = server_model_rereads_for_setup(finding.is_found_by_model, setup).await;
+    if model.as_ref().is_some_and(|m| !m.is_available()) {
         return None;
     }
     let plan = plan_occurrence_read(Some(finding.kind), Some(finding.location))?;
@@ -244,16 +250,29 @@ pub async fn read_scrub_place_values(
         clickhouse, &mut cache, project_id, &plan, owner_id, finding, caps, now,
     )
     .await?;
-    let holds_the_data = build_occurrence_matcher(finding.data_type_id, finding.location, setup);
+    let mut all_values = Vec::new();
+    for row in &loaded.rows {
+        all_values.extend(values_at(row, plan.source, caps, finding.location));
+    }
+    if let Some(m) = model.take() {
+        model = Some(model_rereads_read_async(m, all_values.clone()).await);
+    }
+    let holds_the_data = build_occurrence_matcher_with_model(
+        finding.data_type_id,
+        finding.location,
+        setup,
+        model.as_ref().map(|m| m as &dyn ModelRecognitions),
+    );
     let mut holding = Vec::new();
     let mut others = Vec::new();
-    for row in &loaded.rows {
-        for value in values_at(row, plan.source, caps, finding.location) {
-            if holds_the_data(&value).is_some() {
-                holding.push(value);
-            } else {
-                others.push(value);
-            }
+    for value in all_values {
+        if !is_judged(model.as_ref(), Some(value.as_str())) {
+            continue;
+        }
+        if holds_the_data(&value).is_some() {
+            holding.push(value);
+        } else {
+            others.push(value);
         }
     }
     if holding.is_empty() && others.is_empty() {
@@ -396,6 +415,7 @@ pub async fn plan_proven_scrub_rule_with_candidates(
     let mut tried = Vec::new();
     let mut cannot_prove = true;
     let mut cache = ProofRowCache::default();
+    let mut shared_model = server_model_rereads_for_setup(finding.is_found_by_model, setup).await;
     let proof_finding = ScrubProofFinding {
         finding_id: Some(&finding.finding_id),
         kind: &finding.kind,
@@ -407,7 +427,7 @@ pub async fn plan_proven_scrub_rule_with_candidates(
     };
 
     for candidate in candidates {
-        let outcome = prove_scrub_rule(
+        let outcome = prove_scrub_rule_with_model(
             ch,
             &mut cache,
             project_id,
@@ -425,6 +445,7 @@ pub async fn plan_proven_scrub_rule_with_candidates(
             owner_id,
             encryption_secret,
             now,
+            Some(&mut shared_model),
         )
         .await;
         let overreach = get_scrub_overreach(outcome.overreach);

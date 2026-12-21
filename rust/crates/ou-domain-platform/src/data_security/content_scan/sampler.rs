@@ -8,6 +8,7 @@
 //! was found, how much, and masked samples - never a value. Columns that cannot hold readable
 //! data (bytes, flags, ids, shapes) are skipped, and so is what the store's exclusions name.
 
+use super::model_files::recognize_fields_async;
 use super::setup::ScanSetup;
 use super::sql_server::SqlServerSession;
 use crate::data_observability::collection::ApprovedHosts;
@@ -18,9 +19,14 @@ use chrono::Utc;
 use ou_data_classifier::content_fields::{
     classify_collected_fields, DataStoreLocationKind, FieldsScan, LocationFindings,
 };
+use ou_data_classifier::field_classifier::ModelRecognitions;
 use ou_data_classifier::field_collector::CollectedField;
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::js::JsString;
+use ou_data_classifier::ner_model::{
+    get_model_warnings, read_model_resume_at, rotate_for_model, with_model_resume_at,
+    ModelTurnTracker, CONTENT_STORE_KEY,
+};
 use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
 use ou_data_classifier::unplaced_fields::{UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN};
 use ou_data_classifier::FieldValue;
@@ -428,6 +434,7 @@ pub async fn sample_database(
     connection_string: &str,
     approved: &ApprovedHosts,
     exclusions: &[String],
+    previous_state: Option<&Map<String, Value>>,
     setup: &ScanSetup,
 ) -> Result<ContentScanResult, String> {
     let secrets = connection_secrets(connection_string);
@@ -459,6 +466,7 @@ pub async fn sample_database(
                 &mut session,
                 listed,
                 &excluded,
+                previous_state,
                 setup,
                 &secrets,
                 &mut result,
@@ -481,12 +489,26 @@ async fn sample_tables(
     session: &mut Session,
     listed: Vec<Table>,
     excluded: &Exclusions,
+    previous_state: Option<&Map<String, Value>>,
     setup: &ScanSetup,
     secrets: &[String],
     result: &mut ContentScanResult,
 ) {
     let limits = setup.limits;
-    let (chosen, eligible) = choose_tables(listed, excluded, limits.max_tables);
+    let (mut chosen, eligible) = choose_tables(listed, excluded, limits.max_tables);
+    let prev_val = previous_state.cloned().map(Value::Object);
+    let resume_at = read_model_resume_at(prev_val.as_ref());
+    let mut turn = ModelTurnTracker::new(setup.model.as_ref(), resume_at.clone());
+    if turn.is_turning() {
+        let names: Vec<String> = chosen.iter().map(Table::qualified).collect();
+        let indexed: Vec<(usize, String)> = names.into_iter().enumerate().collect();
+        let rotated = rotate_for_model(&indexed, |(_, name)| name.as_str(), resume_at.as_deref());
+        let original = chosen;
+        chosen = rotated
+            .into_iter()
+            .filter_map(|(i, _)| original.get(i).cloned())
+            .collect();
+    }
     if eligible > chosen.len() {
         result.is_complete = false;
         warn(
@@ -501,7 +523,8 @@ async fn sample_tables(
     let mut fingerprints = FingerprintAccumulator::new(&setup.fingerprint_key);
     let mut estimated_records = 0.0;
     let mut consecutive_failures = 0;
-    for table in &chosen {
+    let table_names: Vec<String> = chosen.iter().map(Table::qualified).collect();
+    for (idx, table) in chosen.iter().enumerate() {
         let stopped = if Utc::now() >= limits.deadline {
             Some(format!(
                 "The scan reached its time limit after {} of {} tables.",
@@ -523,17 +546,35 @@ async fn sample_tables(
             None
         };
         if let Some(why) = stopped {
+            turn.not_reached(&table_names[idx]);
             result.is_complete = false;
             warn(&mut result.warnings, why);
             break;
         }
+        let next_name = if table_names.len() > 1 {
+            table_names
+                .get((idx + 1) % table_names.len())
+                .map(String::as_str)
+        } else {
+            None
+        };
         match read_table(session, table, excluded, limits.max_rows_per_table).await {
             Ok(read) => {
                 consecutive_failures = 0;
                 let Some((columns, rows)) = read else {
                     continue;
                 };
-                let records = note_table(table, &columns, &rows, setup, &mut fingerprints, result);
+                let records = note_table(
+                    table,
+                    next_name,
+                    &columns,
+                    &rows,
+                    setup,
+                    &mut turn,
+                    &mut fingerprints,
+                    result,
+                )
+                .await;
                 estimated_records += records;
             }
             Err(error) => {
@@ -548,6 +589,15 @@ async fn sample_tables(
                     ),
                 );
             }
+        }
+    }
+    for warning in get_model_warnings(setup.model.as_ref(), CONTENT_STORE_KEY) {
+        warn(&mut result.warnings, warning);
+    }
+    if turn.is_turning() || previous_state.is_some() {
+        let next_val = with_model_resume_at(prev_val.as_ref(), turn.next_resume_at().as_deref());
+        if let Value::Object(map) = next_val {
+            result.next_state = Some(map);
         }
     }
     result.fingerprints = fingerprints.fingerprints();
@@ -583,11 +633,14 @@ async fn read_table(
 
 /// Takes in a table's sample: what was read of it, and what its columns hold. Returns how many of
 /// its rows hold sensitive data, scaled from the sample to the table.
-fn note_table(
+#[allow(clippy::too_many_arguments)]
+async fn note_table(
     table: &Table,
+    next_table: Option<&str>,
     columns: &[Column],
     rows: &SampledRows,
     setup: &ScanSetup,
+    turn: &mut ModelTurnTracker,
     fingerprints: &mut FingerprintAccumulator,
     result: &mut ContentScanResult,
 ) -> f64 {
@@ -617,7 +670,21 @@ fn note_table(
     if rows.is_empty() {
         return 0.0;
     }
+    let recognitions = if setup.model.is_some() {
+        turn.begin();
+        let owned_fields: Vec<(String, Vec<FieldValue>, bool)> = fields
+            .iter()
+            .map(|f| (f.path.to_string(), f.values.clone(), false))
+            .collect();
+        let found =
+            recognize_fields_async(setup.model.as_ref(), CONTENT_STORE_KEY, owned_fields).await;
+        turn.end(&name, next_table);
+        found
+    } else {
+        None
+    };
     let mut scan = FieldsScan::new(&setup.scanner, DataStoreLocationKind::Column);
+    scan.recognitions = recognitions.as_ref().map(|r| r as &dyn ModelRecognitions);
     scan.shadow_detectors = &setup.shadow_detectors;
     let classified = classify_collected_fields(&fields, &scan, fingerprints);
     result.locations.extend(classified.locations);

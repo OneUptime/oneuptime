@@ -4,6 +4,7 @@
 //! Strictly HTTP GET only. Every request is held to [`DatabaseHostGuard`] and dials only the
 //! DNS-approved socket addresses.
 
+use super::model_files::recognize_fields_async;
 use super::sampler::ContentScanResult;
 use super::setup::ScanSetup;
 use crate::data_observability::collection::DatabaseHostGuard;
@@ -15,10 +16,16 @@ use chrono::{SecondsFormat, Utc};
 use ou_data_classifier::content_fields::{
     classify_collected_fields, DataStoreLocationKind, FieldsScan, LocationFindings,
 };
+use ou_data_classifier::field_classifier::ModelRecognitions;
 use ou_data_classifier::field_collector::{FieldCollector, FieldCollectorLimits};
+use ou_data_classifier::field_value::FieldValue;
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::json::JsonValue;
+use ou_data_classifier::ner_model::{
+    get_model_warnings, read_model_resume_at, rotate_for_model, with_model_resume_at,
+    ModelTurnTracker, CONTENT_STORE_KEY,
+};
 use ou_data_classifier::path_pattern::to_path_pattern;
 use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
 use ou_data_classifier::unplaced_fields::{
@@ -980,9 +987,12 @@ fn is_search_field_excluded(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sample_single_search_group(
     ctx: &SearchGroupSampleCtx<'_>,
     group: &IndexGroup,
+    next_group: Option<&str>,
+    turn: &mut ModelTurnTracker,
     result: &mut ContentScanResult,
     warnings: &mut Vec<String>,
     is_complete: &mut bool,
@@ -1165,7 +1175,21 @@ async fn sample_single_search_group(
         .filter(|f| !is_search_field_excluded(group, &f.path.to_string(), ctx.exclusion_lines))
         .cloned()
         .collect();
+    let recognitions = if ctx.setup.model.is_some() {
+        turn.begin();
+        let owned_fields: Vec<(String, Vec<FieldValue>, bool)> = filtered
+            .iter()
+            .map(|f| (f.path.to_string(), f.values.clone(), false))
+            .collect();
+        let found =
+            recognize_fields_async(ctx.setup.model.as_ref(), CONTENT_STORE_KEY, owned_fields).await;
+        turn.end(&group.name, next_group);
+        found
+    } else {
+        None
+    };
     let mut fields_scan = FieldsScan::new(&ctx.setup.scanner, DataStoreLocationKind::Field);
+    fields_scan.recognitions = recognitions.as_ref().map(|r| r as &dyn ModelRecognitions);
     fields_scan.shadow_detectors = &ctx.setup.shadow_detectors;
     let classified = classify_collected_fields(&filtered, &fields_scan, &mut acc.fingerprints);
     let prefix = format!("{}{LOCATION_SEPARATOR}", group.name);
@@ -1203,6 +1227,7 @@ pub async fn sample_search_store(
     guard: &dyn DatabaseHostGuard,
     read_from: &str,
     exclusions: &[String],
+    previous_state: Option<&Map<String, Value>>,
     setup: &ScanSetup,
 ) -> Result<ContentScanResult, String> {
     let connection = read_search_connection(connection_string)
@@ -1269,7 +1294,13 @@ pub async fn sample_search_store(
         .collect();
     let eligible_count = eligible.len();
     eligible.sort_by_key(|g| i32::from(g.documents == 0));
-    let chosen: Vec<IndexGroup> = eligible.into_iter().take(setup.limits.max_tables).collect();
+    let mut chosen: Vec<IndexGroup> = eligible.into_iter().take(setup.limits.max_tables).collect();
+    let prev_val = previous_state.cloned().map(Value::Object);
+    let resume_at = read_model_resume_at(prev_val.as_ref());
+    let mut turn = ModelTurnTracker::new(setup.model.as_ref(), resume_at.clone());
+    if turn.is_turning() {
+        chosen = rotate_for_model(&chosen, |g| g.name.as_str(), resume_at.as_deref());
+    }
     if eligible_count > chosen.len() {
         is_complete = false;
         push_warning(
@@ -1300,8 +1331,9 @@ pub async fn sample_search_store(
     };
     let total_chosen = chosen.len();
 
-    for group in &chosen {
+    for (idx, group) in chosen.iter().enumerate() {
         if Utc::now() >= setup.limits.deadline {
+            turn.not_reached(&group.name);
             is_complete = false;
             push_warning(
                 &mut warnings,
@@ -1313,6 +1345,7 @@ pub async fn sample_search_store(
             break;
         }
         if result.bytes_read >= setup.limits.max_bytes_total {
+            turn.not_reached(&group.name);
             is_complete = false;
             push_warning(
                 &mut warnings,
@@ -1324,6 +1357,7 @@ pub async fn sample_search_store(
             break;
         }
         if acc.consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
+            turn.not_reached(&group.name);
             is_complete = false;
             push_warning(
                 &mut warnings,
@@ -1337,15 +1371,34 @@ pub async fn sample_search_store(
             acc.consecutive_failures = 0;
             continue;
         }
+        let next_group = if total_chosen > 1 {
+            chosen
+                .get((idx + 1) % total_chosen)
+                .map(|g| g.name.as_str())
+        } else {
+            None
+        };
         sample_single_search_group(
             &sample_ctx,
             group,
+            next_group,
+            &mut turn,
             &mut result,
             &mut warnings,
             &mut is_complete,
             &mut acc,
         )
         .await;
+    }
+
+    for warning in get_model_warnings(setup.model.as_ref(), CONTENT_STORE_KEY) {
+        push_warning(&mut warnings, warning);
+    }
+    if turn.is_turning() || previous_state.is_some() {
+        let next_val = with_model_resume_at(prev_val.as_ref(), turn.next_resume_at().as_deref());
+        if let Value::Object(map) = next_val {
+            result.next_state = Some(map);
+        }
     }
 
     result.locations = acc.locations;

@@ -7,7 +7,7 @@ use super::super::kinds::{kind, kind_info, provider};
 use super::bigquery::{parse_bigquery_target, sample_bigquery_dataset};
 use super::claim::{claim_due_stores, is_scannable_by_workers, STORES_CLAIMED_PER_RUN};
 use super::findings::{record_content_scan, record_failed_scan, ScanOf, FAILED, SKIPPED};
-use super::model_files::{model_directory, server_model_unavailable_warning};
+use super::model_files::create_server_model_context;
 use super::object_store::{
     list_azure_blob_containers, sample_object_store, sample_storage_account,
     AwsS3ObjectStoreReader, AzureBlobObjectStoreReader, GcsObjectStoreReader, ObjectStoreReader,
@@ -20,6 +20,7 @@ use crate::data_observability::collection::{
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_config::EnvSource;
+use ou_data_classifier::ner_model::BudgetScope;
 use ou_db_pg::trial_features::{TrialFeatureGate, TrialHeldBackFeature};
 use ou_db_pg::PgService;
 use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
@@ -243,6 +244,7 @@ async fn sample_store(
                 ctx.guard,
                 read_from,
                 &store.exclusions,
+                store.previous_state.as_ref(),
                 setup,
             )
             .await
@@ -264,6 +266,7 @@ async fn sample_store(
             &connection_string,
             &approved,
             &store.exclusions,
+            store.previous_state.as_ref(),
             setup,
         )
         .await
@@ -371,8 +374,15 @@ async fn sample_store(
                 Some(&store.cloud_account_number),
                 &store.name,
             );
-            match sample_bigquery_dataset(&clouds, &settings, &gcp_project, &dataset_id, setup)
-                .await
+            match sample_bigquery_dataset(
+                &clouds,
+                &settings,
+                &gcp_project,
+                &dataset_id,
+                store.previous_state.as_ref(),
+                setup,
+            )
+            .await
             {
                 Ok(result) => Sampled::Read(Box::new(result)),
                 Err(err) => not(FAILED, err, false),
@@ -422,17 +432,15 @@ pub async fn scan_store(
     setup.shadow_detectors =
         get_shadow_detectors_for_store(ctx.pool, project_id, data_store_id, &setup.allowed_values)
             .await;
+    setup.model =
+        create_server_model_context(setup.wants_model, BudgetScope::Content, ctx.env).await;
     let sampled = sample_store(ctx, project_id, &store, &setup).await;
     if !is_scannable().await.map_err(failed)? {
         return Ok(ScanOutcome::NotScanned);
     }
     let now = Utc::now();
     match sampled {
-        Sampled::Read(mut result) => {
-            if setup.wants_model && result.rows_read > 0 {
-                let dir = model_directory(ctx.env);
-                result.warnings.push(server_model_unavailable_warning(&dir));
-            }
+        Sampled::Read(result) => {
             let findings =
                 record_content_scan(ctx.service, ctx.pool, scan, &setup, &result, now).await?;
             queue_evaluation(ctx.pool, project_id).await;

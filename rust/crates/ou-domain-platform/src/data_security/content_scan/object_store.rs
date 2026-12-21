@@ -1,16 +1,20 @@
 //! Cloud object store content sampler (Node's `Content/ObjectStoreSampler.ts`,
 //! `DataSecurityRunner.sampleStorageAccount`, and the S3, Azure Blob, and GCS readers).
 
+use super::model_files::classify_content_with_model_async;
 use super::sampler::ContentScanResult;
 use super::setup::{ScanLimits, ScanSetup};
 use crate::data_security::response::aws::{is_aws_region, is_s3_bucket_name};
 use crate::data_security::response::gcp::assert_gcs_bucket_name;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use ou_data_classifier::content_classifier::{classify_content, ContentScan};
 use ou_data_classifier::content_fields::{DataStoreLocationKind, LocationFindings};
 use ou_data_classifier::finding_tally::{MAX_COUNTED_DISTINCT_VALUES, MAX_MASKED_SAMPLES};
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
+use ou_data_classifier::ner_model::{
+    get_model_warnings, read_model_resume_at, rotate_for_model, with_model_resume_at,
+    ModelTurnTracker, CONTENT_STORE_KEY,
+};
 use ou_data_classifier::path_pattern::{object_extension, to_path_pattern};
 use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
 use ou_data_classifier::unplaced_fields::{
@@ -149,6 +153,7 @@ pub trait ObjectStoreReader: Send + Sync {
 struct StateEntry {
     etag: String,
     read_at_ms: i64,
+    model_pending: bool,
 }
 
 fn read_previous_etags(state: Option<&Map<String, Value>>) -> HashMap<String, StateEntry> {
@@ -167,6 +172,7 @@ fn read_previous_etags(state: Option<&Map<String, Value>>) -> HashMap<String, St
                     StateEntry {
                         etag: etag.clone(),
                         read_at_ms: 0,
+                        model_pending: false,
                     },
                 );
             }
@@ -177,11 +183,16 @@ fn read_previous_etags(state: Option<&Map<String, Value>>) -> HashMap<String, St
                         .and_then(Value::as_str)
                         .and_then(js_date_parse)
                         .unwrap_or(0);
+                    let model_pending = obj
+                        .get("modelPending")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     out.insert(
                         key.clone(),
                         StateEntry {
                             etag: etag.to_string(),
                             read_at_ms,
+                            model_pending,
                         },
                     );
                 }
@@ -494,9 +505,27 @@ fn pick_round_robin_samples(
     max_objects: usize,
     now_ms: i64,
     reread_ms: i64,
+    has_model: bool,
 ) -> (Vec<(usize, ObjectStoreObject)>, HashSet<String>) {
     let mut picks: Vec<(usize, ObjectStoreObject)> = Vec::new();
+    let mut picked_keys: HashSet<String> = HashSet::new();
     let mut unchanged_keys: HashSet<String> = HashSet::new();
+
+    if has_model {
+        for (group_idx, group) in ordered.iter_mut().enumerate() {
+            for object in &group.objects {
+                if picks.len() >= max_objects {
+                    break;
+                }
+                if previous.get(&object.key).is_some_and(|e| e.model_pending) {
+                    picks.push((group_idx, object.clone()));
+                    picked_keys.insert(object.key.clone());
+                    group.picked += 1;
+                }
+            }
+        }
+    }
+
     for _ in 0..SAMPLES_PER_PATTERN {
         let mut picked_this_round = false;
         for (group_idx, group) in ordered.iter_mut().enumerate() {
@@ -506,9 +535,14 @@ fn pick_round_robin_samples(
             while group.cursor < group.objects.len() {
                 let object = group.objects[group.cursor].clone();
                 group.cursor += 1;
+                if picked_keys.contains(&object.key) {
+                    continue;
+                }
                 let is_unchanged = object.etag.as_deref().is_some_and(|etag| {
                     previous.get(&object.key).is_some_and(|last| {
-                        last.etag == etag && now_ms.saturating_sub(last.read_at_ms) < reread_ms
+                        !last.model_pending
+                            && last.etag == etag
+                            && now_ms.saturating_sub(last.read_at_ms) < reread_ms
                     })
                 });
                 if is_unchanged {
@@ -534,6 +568,16 @@ pub async fn sample_object_store(
     exclusions: &[String],
     previous_state: Option<&Map<String, Value>>,
     setup: &ScanSetup,
+) -> ContentScanResult {
+    sample_object_store_inner(reader, exclusions, previous_state, setup, true).await
+}
+
+async fn sample_object_store_inner(
+    reader: &dyn ObjectStoreReader,
+    exclusions: &[String],
+    previous_state: Option<&Map<String, Value>>,
+    setup: &ScanSetup,
+    emit_model_warnings: bool,
 ) -> ContentScanResult {
     let mut result = ContentScanResult {
         is_complete: true,
@@ -570,8 +614,14 @@ pub async fn sample_object_store(
 
     // 2. Round-robin picks across patterns (SAMPLES_PER_PATTERN rounds).
     let max_objects = limits.max_objects;
-    let (picks, unchanged_keys) =
-        pick_round_robin_samples(&mut ordered, &previous, max_objects, now_ms, reread_ms);
+    let (picks, unchanged_keys) = pick_round_robin_samples(
+        &mut ordered,
+        &previous,
+        max_objects,
+        now_ms,
+        reread_ms,
+        setup.model.is_some(),
+    );
 
     let unsampled = ordered
         .iter()
@@ -593,6 +643,11 @@ pub async fn sample_object_store(
     let mut shadow_counts = ShadowCounts::new();
     let mut read_now: HashMap<String, StateEntry> = HashMap::new();
     let total_picks = picks.len();
+    let model_budget = setup
+        .model
+        .as_ref()
+        .map(|m| m.budget.for_store(CONTENT_STORE_KEY));
+    let mut has_model_started = false;
 
     for (group_idx, object) in picks {
         if Utc::now() >= deadline {
@@ -655,21 +710,40 @@ pub async fn sample_object_store(
                     StateEntry {
                         etag: etag.clone(),
                         read_at_ms: Utc::now().timestamp_millis(),
+                        model_pending: false,
                     },
                 );
             }
         }
 
         let is_truncated = object.size_in_bytes > bytes.len() as u64;
-        let mut content_scan = ContentScan::new(&setup.scanner);
-        content_scan.shadow_detectors = &setup.shadow_detectors;
-        let classification = classify_content(
+        let model_before = model_budget
+            .as_ref()
+            .map(|b| (b.values_read(), b.values_to_read()));
+        let classification = classify_content_with_model_async(
             &object.key,
             &bytes,
             is_truncated,
-            &content_scan,
+            &setup.scanner,
+            &setup.shadow_detectors,
+            setup.model.as_ref(),
             &mut fingerprints,
-        );
+        )
+        .await;
+        if let (Some(budget), Some((read_before, to_read_before))) = (&model_budget, model_before) {
+            if budget.unavailable_reason().is_none() {
+                let handed = budget.values_to_read().saturating_sub(to_read_before);
+                let read = budget.values_read().saturating_sub(read_before);
+                if handed > 0 {
+                    if read < handed && has_model_started {
+                        if let Some(entry) = read_now.get_mut(&object.key) {
+                            entry.model_pending = true;
+                        }
+                    }
+                    has_model_started = true;
+                }
+            }
+        }
         let pattern = &ordered[group_idx].pattern;
         for w in classification.warnings {
             warn(format!("{pattern}: {w}"));
@@ -717,6 +791,12 @@ pub async fn sample_object_store(
         if read_count > 0 {
             let group_total = ordered[group_idx].objects.len().max(1) as f64;
             estimated_records += sensitive_records * (group_total / (read_count as f64));
+        }
+    }
+
+    if emit_model_warnings {
+        for warning in get_model_warnings(setup.model.as_ref(), CONTENT_STORE_KEY) {
+            warn(warning);
         }
     }
 
@@ -771,7 +851,13 @@ fn build_next_state(
         let iso = DateTime::from_timestamp_millis(entry.read_at_ms)
             .unwrap_or_else(Utc::now)
             .to_rfc3339_opts(SecondsFormat::Millis, true);
-        etags.insert(key, json!({ "etag": entry.etag, "readAt": iso }));
+        let mut obj = Map::new();
+        obj.insert("etag".to_string(), json!(entry.etag));
+        obj.insert("readAt".to_string(), json!(iso));
+        if entry.model_pending {
+            obj.insert("modelPending".to_string(), json!(true));
+        }
+        etags.insert(key, Value::Object(obj));
     }
     let mut out = Map::new();
     out.insert("etags".to_string(), Value::Object(etags));
@@ -806,20 +892,45 @@ pub async fn sample_storage_account(
     let prev_containers = previous_state
         .and_then(|s| s.get(CONTAINER_STATES_KEY))
         .and_then(Value::as_object);
-    let sampled: Vec<&String> = containers.iter().take(MAX_CONTAINERS_PER_ACCOUNT).collect();
+    let prev_val = previous_state.cloned().map(Value::Object);
+    let resume_at = read_model_resume_at(prev_val.as_ref());
+    let mut turn = ModelTurnTracker::new(setup.model.as_ref(), resume_at.clone());
+    let mut sampled: Vec<String> = containers
+        .iter()
+        .take(MAX_CONTAINERS_PER_ACCOUNT)
+        .cloned()
+        .collect();
+    if turn.is_turning() {
+        sampled = rotate_for_model(&sampled, |name| name.as_str(), resume_at.as_deref());
+    }
     let entries_per_container = (MAX_STATE_ENTRIES / sampled.len().max(1)).max(1);
     let mut next_containers = Map::new();
 
-    for container in &sampled {
+    for (idx, container) in sampled.iter().enumerate() {
         let reader = make_reader(container)?;
         let container_prev = prev_containers
             .and_then(|m| m.get(container.as_str()))
             .and_then(Value::as_object);
-        let part = sample_object_store(reader.as_ref(), exclusions, container_prev, setup).await;
+        turn.begin();
+        let part =
+            sample_object_store_inner(reader.as_ref(), exclusions, container_prev, setup, false)
+                .await;
+        let next_container = if sampled.len() > 1 {
+            sampled.get((idx + 1) % sampled.len()).map(String::as_str)
+        } else {
+            None
+        };
+        turn.end(container, next_container);
         let prefix = format!("{container}/");
         merge_into(&mut merged, &part, &prefix);
         if let Some(capped) = cap_object_store_state(part.next_state, entries_per_container) {
-            next_containers.insert((*container).clone(), capped);
+            next_containers.insert(container.clone(), capped);
+        }
+    }
+
+    for warning in get_model_warnings(setup.model.as_ref(), CONTENT_STORE_KEY) {
+        if merged.warnings.len() < MAX_WARNINGS && !merged.warnings.contains(&warning) {
+            merged.warnings.push(warning);
         }
     }
 
@@ -830,7 +941,13 @@ pub async fn sample_storage_account(
             CONTAINER_STATES_KEY.to_string(),
             Value::Object(next_containers),
         );
-        merged.next_state = Some(state);
+        let state_val = with_model_resume_at(
+            Some(&Value::Object(state)),
+            turn.next_resume_at().as_deref(),
+        );
+        if let Value::Object(map) = state_val {
+            merged.next_state = Some(map);
+        }
     }
     Ok(merged)
 }

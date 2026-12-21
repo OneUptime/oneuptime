@@ -21,18 +21,23 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::data_security::content_scan::model_files::{
+    model_rereads_read_async, server_model_rereads_for_setup,
+};
 use crate::data_security::content_scan::setup::ScanSetup;
 use crate::data_security::kinds::kind;
 use crate::data_security::telemetry::occurrences::{
-    append_record_version, build_occurrence_matcher, build_telemetry_occurrence_statement,
-    get_occurrence_prefilter, get_occurrence_read_limit, occurrence_query_settings,
-    plan_occurrence_read, OccurrenceStatementInput,
+    append_record_version, build_occurrence_matcher_with_model,
+    build_telemetry_occurrence_statement, get_occurrence_prefilter, get_occurrence_read_limit,
+    occurrence_query_settings, plan_occurrence_read, read_values_at_location,
+    OccurrenceStatementInput,
 };
 use crate::data_security::telemetry::scanner::{
     append_owners_in, append_where, read_telemetry_record_values, TelemetryReadWindow,
     TelemetrySampleCaps, TelemetrySampleSource,
 };
 use crate::data_security::telemetry::scrub_it::METRIC_REDACT_REPLACEMENT;
+use ou_data_classifier::field_classifier::ModelRecognitions;
 
 /// How long a count of a store's records may run, in seconds (`LEAK_RECORD_COUNT_SECONDS`).
 pub const LEAK_RECORD_COUNT_SECONDS: u32 = 30;
@@ -515,18 +520,20 @@ pub async fn find_data_at_places(
         let Some(plan) = plan_occurrence_read(Some(store_kind), Some(&place.location)) else {
             continue;
         };
-        if place.is_found_by_model {
-            // Only the local NER model can re-identify model-found places; fail cleanly so the
-            // fix is never falsely verified when the ONNX model is unavailable.
+        let mut model = server_model_rereads_for_setup(place.is_found_by_model, setup).await;
+        if let Some(reason) = model.as_ref().filter(|m| !m.is_available()).map(|m| {
+            m.unavailable_reason()
+                .unwrap_or("the model could not start on this server")
+        }) {
             return Err(format!(
-                "The names-and-addresses model cannot read the records at {}: model unavailable.",
+                "The names-and-addresses model cannot read the records at {}: {reason}.",
                 place.location
             ));
         }
 
         let caps = TelemetrySampleCaps::for_source(plan.source, None);
         let redacted_as = place.redacted_as.as_deref().unwrap_or_default();
-        let prefilter = if !redacted_as.is_empty() {
+        let prefilter = if model.is_some() || !redacted_as.is_empty() {
             None
         } else {
             get_occurrence_prefilter(&place.data_type_id, &place.location, setup)
@@ -550,14 +557,39 @@ pub async fn find_data_at_places(
             .query_statement_json_values(&statement, &settings)
             .await
             .map_err(|e| e.to_string())?;
-        let matcher = build_occurrence_matcher(&place.data_type_id, &place.location, setup);
+        let rows: Vec<Map<String, Value>> = raw_rows
+            .into_iter()
+            .filter_map(|v| match v {
+                Value::Object(map) => Some(map),
+                _ => None,
+            })
+            .collect();
 
-        for raw in raw_rows {
-            let Value::Object(row) = raw else {
-                continue;
-            };
-            found.records_read += 1;
+        if let Some(m) = model.take() {
+            let values = read_values_at_location(plan.source, &rows, &place.location, caps);
+            model = Some(model_rereads_read_async(m, values).await);
+        }
+
+        let matcher = build_occurrence_matcher_with_model(
+            &place.data_type_id,
+            &place.location,
+            setup,
+            model.as_ref().map(|m| m as &dyn ModelRecognitions),
+        );
+
+        for row in rows {
             let values = read_telemetry_record_values(plan.source, &row, caps);
+            // A record whose value there the model had no time for is not counted.
+            if model.as_ref().is_some_and(|m| {
+                values.iter().any(|val| {
+                    val.location == place.location
+                        && !val.value.trim().is_empty()
+                        && !m.is_read(&val.value)
+                })
+            }) {
+                continue;
+            }
+            found.records_read += 1;
             let holds_data = values.iter().any(|val| {
                 val.location == place.location
                     && ((!redacted_as.is_empty() && val.value == redacted_as)
