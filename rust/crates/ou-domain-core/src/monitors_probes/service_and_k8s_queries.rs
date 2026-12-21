@@ -703,7 +703,8 @@ fn step_watches_service(step: &Value, subject: &HostServiceMonitorSubject) -> Op
                 .and_then(|v| v.get("queryConfigs"))
                 .and_then(Value::as_array);
             (configs, false)
-        } else if let Some(metric_monitor) = data.get("metricMonitor").and_then(Value::as_object) {
+        } else {
+            let metric_monitor = data.get("metricMonitor").and_then(Value::as_object)?;
             if metric_monitor.get("queryLanguage").and_then(Value::as_str) == Some("PromQL") {
                 let expr = metric_monitor
                     .get("promQLQuery")
@@ -716,8 +717,6 @@ fn step_watches_service(step: &Value, subject: &HostServiceMonitorSubject) -> Op
                 .and_then(|v| v.get("queryConfigs"))
                 .and_then(Value::as_array);
             (configs, true)
-        } else {
-            return None;
         };
 
     let mut found: Option<StepWatch> = None;
