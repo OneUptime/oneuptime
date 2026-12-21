@@ -62,10 +62,7 @@ const RUST_CLUSTER_KEY_SENDERS = [
   "rust/crates/ou-ops/src/report.rs",
 ];
 
-const RUST_CLUSTER_KEY_REDACTORS = [
-  "rust/crates/ou-log-redaction/src/lib.rs",
-  "rust/crates/ou-mcp/src/closed_loop_events.rs",
-];
+const RUST_CLUSTER_KEY_REDACTORS = ["rust/crates/ou-log-redaction/src/lib.rs"];
 
 function relative(filePath) {
   return path.relative(REPO_ROOT, filePath).split(path.sep).join("/");

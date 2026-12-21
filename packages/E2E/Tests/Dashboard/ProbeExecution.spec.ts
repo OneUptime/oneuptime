@@ -24,25 +24,17 @@ import {
  * The probe leg: a probe claiming work, opening a real socket, and its result
  * surviving the whole way back into the database.
  *
- * MonitorIncidentOnCall.spec.ts used to carry this, incidentally, by pointing
- * a Website monitor at the stack's own URL. Since 78b19735bd that cannot work:
- * every address which reaches this stack is loopback or RFC1918, an HTTP
- * monitor runs DataSourceEgressGuard over the RESOLVED address before opening
- * a socket, and a probe holding a REGISTER_PROBE_KEY refuses both tiers by
- * default: loopback always, RFC1918 unless its operator opted in with
- * PROBE_ALLOW_PRIVATE_NETWORK_MONITORS (issue #3879), which this stack leaves
- * off. Worse, a refusal is indistinguishable from an outage, so that spec's
- * outage half passed for entirely the wrong reason while its recovery half
- * could never complete. It is now driven by a heartbeat monitor and involves
- * no probe.
- *
- * This spec restores the probe coverage honestly, using the one probeable
- * monitor type that does NOT go through the HTTP egress guard: PortMonitor
- * opens a TCP connection and never calls assertUrlAllowed, so it can check the
- * ingress this stack publishes. That is a real, current boundary, pinned by
- * Probe/Tests/Utils/Monitors/MonitorTypes/PortMonitorEgressBoundary.test.ts -
- * if a future change puts Port monitors behind the guard, both files should be
- * updated deliberately rather than this one reverted.
+ * Since #16106 (#16258), Port monitors go through the same SSRF egress guard
+ * (`validate_target_host`) as HTTP/Website monitors: loopback (127.0.0.1) is
+ * refused unconditionally, and RFC-1918 private addresses are refused unless
+ * PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true (which is ignored on a global
+ * billing-enabled SaaS probe). Consequently, when HOST is a local address
+ * (such as localhost in CI), this spec points the Port monitor at a public
+ * anycast TCP endpoint (1.1.1.1:443 by default, overridable via
+ * E2E_PROBE_PORT_HOST / E2E_PROBE_PORT_PORT) so both SaaS and self-hosted
+ * probes execute a real TCP connect allowed by the strict egress guard, while
+ * the second test verifies that an always-blocked address (240.0.0.1) is
+ * refused without opening a socket.
  *
  * A separate file on purpose: the alerting spec runs serially, so a failure
  * there skips everything after it, and probe coverage must not evaporate with
@@ -57,17 +49,30 @@ import {
 const bareHost: string = HOST.split(":")[0] || "localhost";
 const hostPort: string = HOST.includes(":") ? HOST.split(":")[1] || "" : "";
 
+const LOCAL_OR_PRIVATE_HOST_PATTERN: RegExp =
+  /^(?:localhost|127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.0\.0\.0|\[?::1\]?$)/i;
+
+const isLocalHost: boolean = LOCAL_OR_PRIVATE_HOST_PATTERN.test(bareHost);
+
 /*
- * Dial the IP literal, not the name: "localhost" can resolve to ::1 first
- * while compose publishes on 0.0.0.0, and it costs a DNS round trip either
- * way.
+ * Dial a public IP literal when HOST is local/private so both SaaS and
+ * self-hosted probes (which enforce the SSRF guard on Port monitors since
+ * #16106) can complete a real TCP handshake without DNS flakiness.
  */
 const PROBE_TCP_HOST: string =
-  bareHost === "localhost" ? "127.0.0.1" : bareHost;
+  process.env["E2E_PROBE_PORT_HOST"] || (isLocalHost ? "1.1.1.1" : bareHost);
 
-/* The port nginx publishes (docker-compose.base.yml). */
 const PROBE_TCP_PORT: number =
-  Number(hostPort) || (HTTP_PROTOCOL === Protocol.HTTPS ? 443 : 80);
+  Number(process.env["E2E_PROBE_PORT_PORT"]) ||
+  (isLocalHost
+    ? 443
+    : Number(hostPort) || (HTTP_PROTOCOL === Protocol.HTTPS ? 443 : 80));
+
+const IPV4_LITERAL_PATTERN: RegExp = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+const PROBE_TCP_DESTINATION: JSONish = IPV4_LITERAL_PATTERN.test(PROBE_TCP_HOST)
+  ? { _type: "IP", value: PROBE_TCP_HOST }
+  : { _type: "Hostname", value: PROBE_TCP_HOST };
 
 /*
  * 240.0.0.0/4 is "reserved address" in the guard's ALWAYS_BLOCKED tier, so it
@@ -287,7 +292,7 @@ test.describe("Probe executes checks and reports them", () => {
         monitorSteps: buildInertProbeStep({
           ids: ctx.portStepIds,
           monitorName: portMonitorName,
-          destination: { _type: "IP", value: PROBE_TCP_HOST },
+          destination: PROBE_TCP_DESTINATION,
           extra: {
             monitorDestinationPort: { _type: "Port", value: PROBE_TCP_PORT },
           },
@@ -390,7 +395,7 @@ test.describe("Probe executes checks and reports them", () => {
      */
     expect(
       entry.isOnline,
-      `A probe should have reached the ingress at ${PROBE_TCP_HOST}:${PROBE_TCP_PORT}`,
+      `A probe should have reached ${PROBE_TCP_HOST}:${PROBE_TCP_PORT} (failureCause=${String(entry.failureCause || "")})`,
     ).toBe(true);
   });
 
