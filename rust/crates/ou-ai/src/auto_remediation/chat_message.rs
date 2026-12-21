@@ -1342,6 +1342,7 @@ mod tests {
     use super::*;
     use crate::auto_remediation::command_plan::{PolicyVerdict, DEFAULT_COMMAND_TIMEOUT_MS};
     use crate::auto_remediation::resource_type::AiResourceType;
+    use serde_json::json;
 
     fn sample_command_fix() -> RemediationChatFix {
         let cmd = PlanCommand {
@@ -1494,5 +1495,319 @@ mod tests {
             })
             .unwrap_or("");
         assert_eq!(note, "✅ **Alice** approved this fix.");
+    }
+
+    #[test]
+    fn covers_dry_run_openstack_reach_two_approvals_mcp_runbook_and_teams_variants() {
+        // 1. describe_dry_run across all statuses
+        assert!(describe_dry_run(&json!({ "status": "WouldRun" }))
+            .map(MarkdownText::into_string)
+            .unwrap_or_default()
+            .contains("would run"));
+        assert!(describe_dry_run(
+            &json!({ "status": "WouldBeRefused", "summary": "Denied by RBAC" })
+        )
+        .map(MarkdownText::into_string)
+        .unwrap_or_default()
+        .contains("Denied by RBAC"));
+        assert!(describe_dry_run(&json!({ "status": "WouldBeRefused" }))
+            .map(MarkdownText::into_string)
+            .unwrap_or_default()
+            .contains("would refuse"));
+        assert!(describe_dry_run(&json!({ "status": "Failed" }))
+            .map(MarkdownText::into_string)
+            .unwrap_or_default()
+            .contains("could not finish"));
+        assert!(describe_dry_run(&json!({ "status": "Pending" }))
+            .map(MarkdownText::into_string)
+            .unwrap_or_default()
+            .contains("being checked now"));
+        assert!(describe_dry_run(&json!({})).is_none());
+
+        // 2. describe_reach across changes (truncation + leftBehindCount), leavesUnchanged, and fallback
+        let reach_changes = json!({
+            "kind": "changes",
+            "instanceCount": 6,
+            "leftBehindCount": 2,
+            "projects": [
+                { "id": "p1", "name": "Payments", "instanceCount": 4 },
+                { "id": "p2", "instanceCount": 2 }
+            ],
+            "instances": [
+                { "id": "i1", "name": "vm-1" },
+                { "id": "i2", "name": "vm-2" },
+                { "id": "i3", "name": "vm-3" },
+                { "id": "i4", "name": "vm-4" },
+                { "id": "i5", "name": "vm-5" }
+            ]
+        });
+        let reach_md = describe_reach(&reach_changes)
+            .map(MarkdownText::into_string)
+            .unwrap_or_default();
+        assert!(reach_md.contains("Touches 6 instances in 2 projects."));
+        assert!(reach_md.contains("Payments (4)"));
+        assert!(reach_md.contains("and 2 more.") || reach_md.contains("and 1 more."));
+        assert!(reach_md.contains("It leaves 2 more on that host"));
+
+        let reach_single = json!({
+            "kind": "changes",
+            "instanceCount": 1,
+            "projects": [{ "id": "p1", "name": "Core", "instanceCount": 1 }],
+            "instances": [{ "id": "i1", "name": "vm-only" }]
+        });
+        let single_md = describe_reach(&reach_single)
+            .map(MarkdownText::into_string)
+            .unwrap_or_default();
+        assert!(single_md.contains("Touches 1 instance in 1 project."));
+        assert!(single_md.contains("Instances: vm-only."));
+
+        let reach_unchanged =
+            json!({ "kind": "leavesUnchanged", "instanceCount": 0, "projects": [] });
+        assert!(describe_reach(&reach_unchanged)
+            .map(MarkdownText::into_string)
+            .unwrap_or_default()
+            .contains("Touches 0 running instances."));
+
+        let reach_other = json!({ "kind": "unknown", "instanceCount": 2, "projects": [{ "id": "p1", "name": "A", "instanceCount": 2 }] });
+        assert!(describe_reach(&reach_other)
+            .map(MarkdownText::into_string)
+            .unwrap_or_default()
+            .contains("Touches 2 instances in 1 project."));
+
+        // 3. CommandPlan with dry_run + reach + Teams workspace + 2-approvals states
+        let mut cmd_fix = sample_command_fix();
+        cmd_fix.approvals_needed = 2;
+        if let Some(plan) = cmd_fix.command_plan.as_mut() {
+            if let Some(cmd) = plan.commands.first_mut() {
+                cmd.dry_run = Some(json!({ "status": "WouldRun" }));
+                cmd.reach = Some(reach_changes);
+            }
+        }
+        let first_approved = get_approval_blocks(
+            &cmd_fix,
+            &RemediationFixMessageState::FirstApproved {
+                first_approver_name: Some("Alice".to_owned()),
+            },
+            Some("https://oneuptime.example"),
+            "OneUptime",
+        );
+        assert!(first_approved.iter().any(|b| matches!(
+            b,
+            WorkspaceMessageBlocks::Markdown { text, workspaces }
+                if workspaces.contains(&WorkspaceType::MicrosoftTeams) && text.contains("Touches 6 instances")
+        )));
+        let two_approved = get_approval_blocks(
+            &cmd_fix,
+            &RemediationFixMessageState::Approved {
+                approver_name: Some("Bob".to_owned()),
+                first_approver_name: Some("Alice".to_owned()),
+            },
+            Some("https://oneuptime.example"),
+            "OneUptime",
+        );
+        assert!(two_approved.iter().any(|b| matches!(
+            b,
+            WorkspaceMessageBlocks::Context { text, .. }
+                if text.contains("Alice") && text.contains("Bob")
+        )));
+        let dismissed = get_approval_blocks(
+            &cmd_fix,
+            &RemediationFixMessageState::Dismissed {
+                dismisser_name: Some("Carol".to_owned()),
+            },
+            None,
+            "OneUptime",
+        );
+        assert!(dismissed.iter().any(|b| matches!(
+            b,
+            WorkspaceMessageBlocks::Context { text, .. } if text.contains("Carol")
+        )));
+        let dismissed_anon = get_approval_blocks(
+            &cmd_fix,
+            &RemediationFixMessageState::Dismissed {
+                dismisser_name: None,
+            },
+            None,
+            "OneUptime",
+        );
+        assert!(!dismissed_anon.is_empty());
+
+        // 4. describe_approval_parts for CommandPlan, McpToolCalls, and Runbook with track record
+        let watched = FeedMarkdown::as_markdown("Watched.");
+        assert!(describe_what_approving_does(
+            Some(&RemediationChatApprovals {
+                needed: 2,
+                has_first_approval: false,
+                first_approver_name: None,
+                step: RemediationApprovalStep::First,
+            }),
+            &watched
+        )
+        .into_string()
+        .contains("two people must approve"));
+        assert!(describe_what_approving_does(
+            Some(&RemediationChatApprovals {
+                needed: 2,
+                has_first_approval: true,
+                first_approver_name: Some("Alice".to_owned()),
+                step: RemediationApprovalStep::Second {
+                    first_approved_by_user_id: Uuid::new_v4().to_string(),
+                },
+            }),
+            &watched
+        )
+        .into_string()
+        .contains("Alice"));
+        assert!(describe_what_approving_does(
+            Some(&RemediationChatApprovals {
+                needed: 2,
+                has_first_approval: true,
+                first_approver_name: None,
+                step: RemediationApprovalStep::Second {
+                    first_approved_by_user_id: Uuid::new_v4().to_string(),
+                },
+            }),
+            &watched
+        )
+        .into_string()
+        .contains("Someone else approved"));
+
+        let cmd_parts = describe_approval_parts(
+            &cmd_fix,
+            "INC-7",
+            Some("High latency"),
+            WorkspaceType::MicrosoftTeams,
+            Some("https://oneuptime.example"),
+            Some(&RemediationChatApprovals {
+                needed: 2,
+                has_first_approval: true,
+                first_approver_name: Some("Alice".to_owned()),
+                step: RemediationApprovalStep::Second {
+                    first_approved_by_user_id: Uuid::new_v4().to_string(),
+                },
+            }),
+            "OneUptime",
+        );
+        assert!(cmd_parts.len() >= 3);
+        assert!(cmd_parts
+            .iter()
+            .any(|p| p.as_str().contains("Dry run: this change would run")));
+
+        let mcp_json = json!({
+            "calls": [{
+                "sequence": 1,
+                "serverId": Uuid::new_v4().to_string(),
+                "serverNameSnapshot": "PagerDuty MCP",
+                "toolName": "restart_worker",
+                "arguments": { "cluster": "prod" },
+                "status": "Proposed"
+            }]
+        });
+        let mcp_fix = RemediationChatFix {
+            suggestion_id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            incident_id: None,
+            alert_id: Some(Uuid::new_v4()),
+            suggestion_type: SuggestionType::McpToolCalls,
+            command_plan: None,
+            raw_command_plan: None,
+            mcp_tool_call_plan: McpCallPlan::parse(Some(&mcp_json)),
+            raw_mcp_tool_call_plan: Some(mcp_json),
+            runbook_id: None,
+            runbook_name: None,
+            runbook_track_record: None,
+            verification_window_minutes: Some(10),
+            approvals_needed: 1,
+        };
+        let mcp_parts = describe_approval_parts(
+            &mcp_fix,
+            "ALT-3",
+            None,
+            WorkspaceType::Slack,
+            Some("https://oneuptime.example"),
+            None,
+            "OneUptime",
+        );
+        assert!(mcp_parts
+            .iter()
+            .any(|p| p.as_str().contains("restart_worker")));
+
+        let runbook_fix = RemediationChatFix {
+            suggestion_id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            incident_id: Some(Uuid::new_v4()),
+            alert_id: None,
+            suggestion_type: SuggestionType::Runbook,
+            command_plan: None,
+            raw_command_plan: None,
+            mcp_tool_call_plan: None,
+            raw_mcp_tool_call_plan: None,
+            runbook_id: Some(Uuid::new_v4()),
+            runbook_name: Some("Flush Redis Cache".to_owned()),
+            runbook_track_record: Some(TrackRecord {
+                worked_count: 3,
+                did_not_work_count: 1,
+                runs: vec![crate::auto_remediation::track_record::TrackRecordRun {
+                    subject: Subject::Incident(Uuid::new_v4()),
+                    subject_number: Some("INC-1".to_owned()),
+                    ran_at: "2026-01-01T00:00:00Z".to_owned(),
+                    outcome: crate::auto_remediation::track_record::TrackRecordOutcome::Worked,
+                }],
+            }),
+            verification_window_minutes: None,
+            approvals_needed: 1,
+        };
+        let rb_parts = describe_approval_parts(
+            &runbook_fix,
+            "INC-8",
+            Some("Cache stall"),
+            WorkspaceType::Slack,
+            Some("https://oneuptime.example"),
+            None,
+            "OneUptime",
+        );
+        assert!(rb_parts
+            .iter()
+            .any(|p| p.as_str().contains("Flush Redis Cache")));
+
+        // 5. member_display_name edge cases & approval_step_changed_message
+        assert_eq!(
+            member_display_name(Some("Alice"), Some("a@b.com")).as_deref(),
+            Some("Alice")
+        );
+        assert_eq!(
+            member_display_name(Some("alice@b.com"), Some("alice@b.com")).as_deref(),
+            Some("alice")
+        );
+        assert_eq!(
+            member_display_name(None, Some("\"ops\"@example.com")).as_deref(),
+            Some("ops")
+        );
+        assert_eq!(member_display_name(None, Some("not-an-email")), None);
+
+        assert!(approval_step_changed_message(
+            &RemediationApprovalStep::Second {
+                first_approved_by_user_id: Uuid::new_v4().to_string(),
+            },
+            Some("Maya"),
+        )
+        .contains("Maya approved this fix"));
+        assert!(approval_step_changed_message(
+            &RemediationApprovalStep::Second {
+                first_approved_by_user_id: Uuid::new_v4().to_string(),
+            },
+            Some("   "),
+        )
+        .contains("Someone else approved this fix"));
+        assert!(
+            approval_step_changed_message(&RemediationApprovalStep::First, None)
+                .contains("needs two people")
+        );
+        assert!(
+            approval_step_changed_message(&RemediationApprovalStep::Only, None)
+                .contains("One approval now runs")
+        );
+        assert!(RemediationApprovalStep::decode("second:").is_none());
+        assert!(RemediationApprovalStep::decode("second:not valid!").is_none());
     }
 }

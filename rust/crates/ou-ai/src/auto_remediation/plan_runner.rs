@@ -1272,6 +1272,119 @@ async fn start_picked_runbook(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auto_remediation::suggestion::SuggestionType;
+    use crate::external_mcp::check::ExternalMcpSettings;
+    use crate::external_mcp::store::{
+        ExternalMcpServerStore, McpProxyJob, McpProxyRunner, RunnerJobState, StoredMcpServer,
+    };
+    use crate::external_mcp::toolkit::ExternalMcpAccess;
+    use crate::run_limits::PgAiRunLimitsReader;
+    use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
+    use crate::store::{LlmLogRecord, LlmLogStatus};
+    use async_trait::async_trait;
+    use ou_db_pg::testing::RecordedChannels;
+    use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+    use serde_json::Map;
+    use std::sync::Mutex;
+
+    #[derive(Debug)]
+    struct EmptyMcpStore;
+
+    #[async_trait]
+    impl ExternalMcpServerStore for EmptyMcpStore {
+        async fn server_to_test(
+            &self,
+            _id: Uuid,
+            _props: &InteractionProps,
+        ) -> Result<Option<StoredMcpServer>, DbError> {
+            Ok(None)
+        }
+        async fn record_connection(
+            &self,
+            _id: Uuid,
+            _data: Map<String, Value>,
+        ) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn servers_for_run(
+            &self,
+            _project_id: Uuid,
+        ) -> Result<Vec<(StoredMcpServer, Option<String>)>, String> {
+            Ok(Vec::new())
+        }
+        async fn is_ai_on(&self, _project_id: Uuid) -> Result<bool, String> {
+            Ok(true)
+        }
+        async fn find_runner(&self, _runner_id: Uuid) -> Result<Option<McpProxyRunner>, String> {
+            Ok(None)
+        }
+        async fn insert_mcp_proxy_job(&self, _job: &McpProxyJob) -> Result<(), String> {
+            Ok(())
+        }
+        async fn read_runner_job(&self, _job_id: Uuid) -> Result<Option<RunnerJobState>, String> {
+            Ok(None)
+        }
+        async fn time_out_runner_job(
+            &self,
+            _job_id: Uuid,
+            _message: &str,
+        ) -> Result<Option<RunnerJobState>, String> {
+            Ok(None)
+        }
+    }
+
+    #[derive(Debug)]
+    struct ScriptLlm {
+        reply: Mutex<String>,
+    }
+
+    #[async_trait]
+    impl ProjectLlm for ScriptLlm {
+        async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn execute_with_logging(
+            &self,
+            request: AiLogRequest,
+        ) -> Result<AiLogResponse, DbError> {
+            let content = self.reply.lock().map(|g| g.clone()).unwrap_or_default();
+            Ok(AiLogResponse {
+                content,
+                tool_calls: None,
+                stop_reason: None,
+                reasoning: None,
+                llm_log_id: Uuid::new_v4(),
+                llm_log: LlmLogRecord {
+                    project_id: request.project_id,
+                    llm_provider_id: None,
+                    llm_provider_name: Some("Test".to_string()),
+                    llm_type: Some("OpenAI".to_string()),
+                    model_name: Some("gpt-test".to_string()),
+                    is_global_provider: false,
+                    cost_in_usd_cents: 0,
+                    cost_per_million_tokens_in_usd_cents: None,
+                    was_billed: false,
+                    status: LlmLogStatus::Success,
+                    status_message: None,
+                    feature: Some(request.feature),
+                    request_prompt: None,
+                    response_preview: None,
+                    incident_id: request.incident_id,
+                    alert_id: request.alert_id,
+                    scheduled_maintenance_id: None,
+                    user_id: None,
+                    ai_run_id: request.ai_run_id,
+                    request_started_at: None,
+                    request_completed_at: None,
+                    duration_ms: Some(10),
+                    total_tokens: 20,
+                    completion_tokens: 10,
+                    cached_input_tokens: 0,
+                    cache_creation_tokens: 0,
+                },
+            })
+        }
+    }
 
     #[test]
     fn the_framing_says_whether_the_pick_starts_or_is_proposed() {
@@ -1281,6 +1394,8 @@ mod tests {
         assert!(proposed.contains("When you pick none, call explain_no_fix once"));
         let started = planning_framing(true);
         assert!(started.contains("will be STARTED right away"));
+        assert!(breaker_note().contains("most runbooks"));
+        assert!(redact_and_cap("hello world", 5).contains("[truncated]"));
     }
 
     #[test]
@@ -1320,5 +1435,378 @@ mod tests {
         let upper = format!("SelectedRunbook: {}", picked.to_string().to_uppercase());
         assert_eq!(parse_selected_runbook(&upper, &candidates), Some(picked));
         assert_eq!(parse_selected_runbook("No pick.", &candidates), None);
+    }
+
+    #[tokio::test]
+    async fn execute_plan_covers_guards_deleted_rule_no_candidates_fallback_and_full_auto_start(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        let other_project_id = Uuid::new_v4();
+        let inc_state_id = Uuid::new_v4();
+        let inc_sev_id = Uuid::new_v4();
+        let incident_id = Uuid::new_v4();
+
+        for (pid, name) in [(project_id, "PlanRunner"), (other_project_id, "OtherProj")] {
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", version, name, slug, "enableAi") VALUES ($1, 1, $2, $3, TRUE)"#,
+            )
+            .bind(pid)
+            .bind(name)
+            .bind(format!("pr-{}", pid.simple()))
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", version, "projectId", name, slug, "order", "isCreatedState", "isAcknowledgedState", "isResolvedState", color)
+               VALUES ($1, 1, $2, 'Open', 'open', 1, TRUE, FALSE, FALSE, '#ff0000')"#,
+        )
+        .bind(inc_state_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", version, "projectId", name, slug, "order", color)
+               VALUES ($1, 1, $2, 'Sev1', 'sev1', 1, '#ff0000')"#,
+        )
+        .bind(inc_sev_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", version, "projectId", title, slug, description, "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "incidentNumberWithPrefix", "declaredAt")
+               VALUES ($1, 1, $2, 'Redis OOM', 'redis-oom', 'memory full', $3, $4, 1, 'INC-1', NOW())"#,
+        )
+        .bind(incident_id)
+        .bind(project_id)
+        .bind(inc_state_id)
+        .bind(inc_sev_id)
+        .execute(&pool)
+        .await?;
+
+        let llm = Arc::new(ScriptLlm {
+            reply: Mutex::new("No fix".to_string()),
+        });
+        let db = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let remediation =
+            RemediationServices::new(pool.clone(), db, Arc::new(RecordedChannels::default()))
+                .with_dashboard_url(Some("https://oneuptime.example".to_string()));
+        let services = QueuedRunServices {
+            pool: pool.clone(),
+            clickhouse: None,
+            project_llm: llm.clone(),
+            run_limits: Arc::new(PgAiRunLimitsReader::new(pool.clone())),
+            external_mcp: None,
+            model_service: None,
+            remediation: Some(remediation.clone()),
+            recording_sample_percent: 0,
+        };
+
+        let mk_run = |sug: Option<Uuid>| {
+            let pool = pool.clone();
+            async move {
+                let rid = Uuid::new_v4();
+                sqlx::query(
+                    r#"INSERT INTO "AIRun" ("_id", version, "projectId", "runType", status, "attemptCount", "triggeredByAutoRemediationSuggestionId")
+                       VALUES ($1, 1, $2, 'RemediationPlan', 'Running', 1, $3)"#,
+                )
+                .bind(rid)
+                .bind(project_id)
+                .bind(sug)
+                .execute(&pool)
+                .await?;
+                Ok::<Uuid, sqlx::Error>(rid)
+            }
+        };
+
+        // 1. Missing suggestion id on AIRun
+        let r_no_sug = mk_run(None).await?;
+        assert!(
+            execute_plan(&services, &remediation, r_no_sug, project_id, None)
+                .await
+                .is_err()
+        );
+
+        // 2. Deleted / non-existent suggestion
+        let r_missing = mk_run(Some(Uuid::new_v4())).await?;
+        assert!(
+            execute_plan(&services, &remediation, r_missing, project_id, None)
+                .await
+                .is_err()
+        );
+
+        // 3. Cross-project suggestion mismatch
+        let sug_other = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationSuggestion" ("_id", version, "projectId", status, "executionMode", "suggestionType")
+               VALUES ($1, 1, $2, 'Planning', 'Suggest', 'Runbook')"#,
+        )
+        .bind(sug_other)
+        .bind(other_project_id)
+        .execute(&pool)
+        .await?;
+        let r_other = mk_run(Some(sug_other)).await?;
+        assert!(
+            execute_plan(&services, &remediation, r_other, project_id, None)
+                .await
+                .is_err()
+        );
+
+        // 4. Non-Planning status completes quietly
+        let sug_done = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationSuggestion" ("_id", version, "projectId", "incidentId", status, "executionMode", "suggestionType")
+               VALUES ($1, 1, $2, $3, 'Suggested', 'Suggest', 'Runbook')"#,
+        )
+        .bind(sug_done)
+        .bind(project_id)
+        .bind(incident_id)
+        .execute(&pool)
+        .await?;
+        let r_done = mk_run(Some(sug_done)).await?;
+        assert_eq!(
+            execute_plan(&services, &remediation, r_done, project_id, None)
+                .await?
+                .run_id,
+            r_done
+        );
+
+        // 5. Missing subject (no incidentId or alertId) -> Error
+        let sug_no_sub = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationSuggestion" ("_id", version, "projectId", status, "executionMode", "suggestionType")
+               VALUES ($1, 1, $2, 'Planning', 'Suggest', 'Runbook')"#,
+        )
+        .bind(sug_no_sub)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        let r_no_sub = mk_run(Some(sug_no_sub)).await?;
+        assert!(
+            execute_plan(&services, &remediation, r_no_sub, project_id, None)
+                .await
+                .is_err()
+        );
+
+        // 6. Deleted rule -> NoneApplicable
+        let del_rule = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationRule" ("_id", version, "projectId", name, "triggerEntityType", "deletedAt")
+               VALUES ($1, 1, $2, 'Gone', 'Incident', NOW())"#,
+        )
+        .bind(del_rule)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        let sug_del_rule = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationSuggestion" ("_id", version, "projectId", "incidentId", "autoRemediationRuleId", status, "executionMode", "suggestionType")
+               VALUES ($1, 1, $2, $3, $4, 'Planning', 'Suggest', 'Runbook')"#,
+        )
+        .bind(sug_del_rule)
+        .bind(project_id)
+        .bind(incident_id)
+        .bind(del_rule)
+        .execute(&pool)
+        .await?;
+        let r_del_rule = mk_run(Some(sug_del_rule)).await?;
+        execute_plan(&services, &remediation, r_del_rule, project_id, None).await?;
+        let st: String = sqlx::query_scalar(
+            r#"SELECT status FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
+        )
+        .bind(sug_del_rule)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st, "NoneApplicable");
+
+        // 7. Zero enabled runbooks -> NoneApplicable
+        let sug_no_rb = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationSuggestion" ("_id", version, "projectId", "incidentId", status, "executionMode", "suggestionType")
+               VALUES ($1, 1, $2, $3, 'Planning', 'Suggest', 'Runbook')"#,
+        )
+        .bind(sug_no_rb)
+        .bind(project_id)
+        .bind(incident_id)
+        .execute(&pool)
+        .await?;
+        let r_no_rb = mk_run(Some(sug_no_rb)).await?;
+        execute_plan(&services, &remediation, r_no_rb, project_id, None).await?;
+        let st: String = sqlx::query_scalar(
+            r#"SELECT status FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
+        )
+        .bind(sug_no_rb)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st, "NoneApplicable");
+
+        // 8. FullAuto pick of runbook with NO steps -> falls back to Suggested with NOT_STARTED_NOTE!
+        let rb_empty = Uuid::new_v4();
+        let rb_good = Uuid::new_v4();
+        let auto_rule = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Runbook" ("_id", version, "projectId", name, slug, "isEnabled", steps)
+               VALUES ($1, 1, $3, 'Empty RB', 'empty-rb', TRUE, '[]'::jsonb),
+                      ($2, 1, $3, 'Flush Cache', 'flush-cache', TRUE, '[{"id":"s1","name":"Flush","type":"Shell","script":"echo ok"}]'::jsonb)"#,
+        )
+        .bind(rb_empty)
+        .bind(rb_good)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationRule" ("_id", version, "projectId", name, "triggerEntityType", "isEnabled", fixes, "remediationAction", "aiComposesCommands", "aiSelectsRunbook", "executionMode", "aiContext")
+               VALUES ($1, 1, $2, 'FullAuto RB Rule', 'Incident', TRUE, TRUE, 'OneUptimeAI', FALSE, FALSE, 'FullAuto', 'Always check Redis memory before restarting workers.')"#,
+        )
+        .bind(auto_rule)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        for rbid in [rb_empty, rb_good] {
+            sqlx::query(r#"INSERT INTO "AutoRemediationRuleRunbook" ("autoRemediationRuleId", "runbookId") VALUES ($1, $2)"#)
+                .bind(auto_rule)
+                .bind(rbid)
+                .execute(&pool)
+                .await?;
+        }
+
+        if let Ok(mut g) = llm.reply.lock() {
+            *g = format!("Cache is full.\nSelectedRunbook: {rb_empty}");
+        }
+        let sug_fb = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationSuggestion" ("_id", version, "projectId", "incidentId", "autoRemediationRuleId", status, "executionMode", "suggestionType")
+               VALUES ($1, 1, $2, $3, $4, 'Planning', 'FullAuto', 'Runbook')"#,
+        )
+        .bind(sug_fb)
+        .bind(project_id)
+        .bind(incident_id)
+        .bind(auto_rule)
+        .execute(&pool)
+        .await?;
+        let r_fb = mk_run(Some(sug_fb)).await?;
+        execute_plan(&services, &remediation, r_fb, project_id, None).await?;
+        let st_fb: String = sqlx::query_scalar(
+            r#"SELECT status FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
+        )
+        .bind(sug_fb)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st_fb, "Suggested");
+
+        // 9. FullAuto pick of runbook WITH steps -> AutoExecuted + runbookExecutionId recorded!
+        if let Ok(mut g) = llm.reply.lock() {
+            *g = format!("Flushing cache fixes OOM.\nSelectedRunbook: {rb_good}");
+        }
+        let sug_auto = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationSuggestion" ("_id", version, "projectId", "incidentId", "autoRemediationRuleId", status, "executionMode", "suggestionType")
+               VALUES ($1, 1, $2, $3, $4, 'Planning', 'FullAuto', 'Runbook')"#,
+        )
+        .bind(sug_auto)
+        .bind(project_id)
+        .bind(incident_id)
+        .bind(auto_rule)
+        .execute(&pool)
+        .await?;
+        let r_auto = mk_run(Some(sug_auto)).await?;
+        execute_plan(&services, &remediation, r_auto, project_id, None).await?;
+        let row_auto = sqlx::query(r#"SELECT status, "runbookExecutionId" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#)
+            .bind(sug_auto).fetch_one(&pool).await?;
+        assert_eq!(row_auto.try_get::<String, _>("status")?, "AutoExecuted");
+        assert!(row_auto
+            .try_get::<Option<Uuid>, _>("runbookExecutionId")?
+            .is_some());
+
+        // 10. Cover mcp_servers (both rule_id=None, rule_id=Some(existing), rule_id=Some(deleted))
+        //     plus feed markdown variants (no-rule proposed w/ & w/o note, no-rule started, rule none-applies).
+        let mcp_access = ExternalMcpAccess {
+            store: Arc::new(EmptyMcpStore),
+            settings: ExternalMcpSettings::default(),
+        };
+        let mut services_with_mcp = services.clone();
+        services_with_mcp.external_mcp = Some(mcp_access);
+        assert!(mcp_servers(&services_with_mcp, project_id, None)
+            .await
+            .is_none());
+        assert!(mcp_servers(&services_with_mcp, project_id, Some(auto_rule))
+            .await
+            .is_none());
+        assert!(
+            mcp_servers(&services_with_mcp, project_id, Some(Uuid::new_v4()))
+                .await
+                .is_none()
+        );
+
+        let mut plain_fix = Suggestion {
+            id: sug_auto,
+            project_id,
+            incident_id: Some(incident_id),
+            alert_id: None,
+            ai_run_id: None,
+            auto_remediation_rule_id: None,
+            rule_name_snapshot: Some("Rule X".to_string()),
+            suggestion_type: SuggestionType::Runbook,
+            command_plan: None,
+            mcp_tool_call_plan: None,
+            verification_window_minutes: Some(15),
+            resource_type: None,
+            resource_id: None,
+            kubernetes_cluster_id: None,
+            created_at: None,
+            updated_at: None,
+            approved_at: None,
+            runbook_id: None,
+            runbook_name_snapshot: None,
+            runbook_execution_id: None,
+            runbook_track_record: None,
+            verification_deadline_at: None,
+            verification_note: None,
+            auto_resolve_on_recovery: false,
+        };
+        assert!(proposed_feed_markdown(&plain_fix, "Flush Cache", Some("Held.")).contains("Held."));
+        assert!(proposed_feed_markdown(&plain_fix, "Flush Cache", None).contains("Flush Cache"));
+        assert!(started_feed_markdown(&plain_fix, "Flush Cache")
+            .contains("OneUptime AI started runbook"));
+        plain_fix.auto_remediation_rule_id = Some(auto_rule);
+        assert!(none_applies_feed_markdown(&plain_fix).contains("AI rule"));
+        assert!(proposed_feed_markdown(&plain_fix, "Flush Cache", None).contains("AI rule"));
+
+        // 11. Suggest mode with LLM returning no selection -> NoneApplicable + rule none-applies note
+        if let Ok(mut g) = llm.reply.lock() {
+            *g = "None of the candidate runbooks fit this incident.".to_string();
+        }
+        let sug_none_llm = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationSuggestion" ("_id", version, "projectId", "incidentId", "autoRemediationRuleId", "ruleNameSnapshot", status, "executionMode", "suggestionType")
+               VALUES ($1, 1, $2, $3, $4, 'FullAuto RB Rule', 'Planning', 'Suggest', 'Runbook')"#,
+        )
+        .bind(sug_none_llm)
+        .bind(project_id)
+        .bind(incident_id)
+        .bind(auto_rule)
+        .execute(&pool)
+        .await?;
+        let r_none_llm = mk_run(Some(sug_none_llm)).await?;
+        execute_plan(
+            &services_with_mcp,
+            &remediation,
+            r_none_llm,
+            project_id,
+            None,
+        )
+        .await?;
+        let st_none: String = sqlx::query_scalar(
+            r#"SELECT status FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
+        )
+        .bind(sug_none_llm)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st_none, "NoneApplicable");
+
+        Ok(())
     }
 }
