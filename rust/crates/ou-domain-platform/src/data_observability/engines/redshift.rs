@@ -9,7 +9,9 @@
 
 use crate::data_observability::asset_facts::{asset_kind, data_table_key};
 use crate::data_observability::check_planner::CheckLimits;
-use crate::data_observability::collection::ApprovedHosts;
+use crate::data_observability::collection::{
+    database_connection_hosts, resolve_postgres_approved_addresses, ApprovedHosts,
+};
 use crate::data_observability::engines::http::EngineError;
 use crate::data_observability::engines::{
     read_column_row, read_count_cell, read_lineage_rows, read_lookback, read_text_cell,
@@ -155,17 +157,14 @@ impl RedshiftCatalog {
         connection_string: &str,
         approved: &ApprovedHosts,
     ) -> Result<Self, EngineError> {
+        database_connection_hosts("redshift", connection_string).map_err(EngineError::plain)?;
         let normalized = normalize_redshift_connection_string(connection_string);
         let options = PgConnectOptions::from_str(&normalized)
             .map_err(|e| EngineError::plain(e.to_string()))?
             .application_name(APPLICATION_NAME);
-        let host = options.get_host().to_string();
-        let addresses = approved
-            .addresses_of(&host)
-            .filter(|a| !a.is_empty())
-            .ok_or_else(|| {
-                EngineError::plain(format!("Database host {host} could not be reached."))
-            })?;
+        let addresses =
+            resolve_postgres_approved_addresses("redshift", connection_string, &options, approved)
+                .map_err(EngineError::plain)?;
 
         let mut last_error: Option<String> = None;
         for &address in addresses {
@@ -470,5 +469,40 @@ mod tests {
             Some(asset_kind::VIEW)
         );
         assert_eq!(read_redshift_size(&Cell::Int(4)), Some(4 * 1024 * 1024));
+    }
+
+    #[tokio::test]
+    async fn redshift_open_refuses_file_params_and_unapproved_hostaddr() {
+        let mut approved = ApprovedHosts::default();
+        approved.approve(
+            "cluster.example.com",
+            vec![std::net::IpAddr::from([198, 51, 100, 1])],
+        );
+
+        let file_err = RedshiftCatalog::open(
+            "host=cluster.example.com sslrootcert=/etc/passwd dbname=dev",
+            &approved,
+        )
+        .await
+        .err()
+        .map(EngineError::into_message)
+        .unwrap_or_default();
+        assert!(
+            file_err.contains("sslrootcert"),
+            "expected file-param refusal, got: {file_err}"
+        );
+
+        let hostaddr_err = RedshiftCatalog::open(
+            "host=cluster.example.com hostaddr=169.254.169.254 dbname=dev",
+            &approved,
+        )
+        .await
+        .err()
+        .map(EngineError::into_message)
+        .unwrap_or_default();
+        assert_eq!(
+            hostaddr_err,
+            "Database host 169.254.169.254 could not be reached."
+        );
     }
 }

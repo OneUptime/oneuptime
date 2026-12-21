@@ -378,9 +378,10 @@ impl ApprovedHosts {
 
 const SOCKET_PATH_REFUSAL: &str = "A database reached through a local socket cannot be connected from OneUptime's servers. Connect it through a probe.";
 
-/// The query parameters sqlx reads as a certificate or a key, from a file on the machine that
-/// connects. On a probe that machine is the customer's own; on OneUptime's servers it is
-/// OneUptime's, so here each is refused before the driver connects.
+/// The query or conninfo parameters sqlx/libpq reads as local files (certificates, keys,
+/// CRLs, password/service files) on the machine that connects. On a probe that machine is the
+/// customer's own; on OneUptime's servers it is OneUptime's, so here each is refused before the
+/// driver connects.
 const POSTGRES_FILE_PARAMETERS: &[&str] = &[
     "sslrootcert",
     "ssl-root-cert",
@@ -389,9 +390,18 @@ const POSTGRES_FILE_PARAMETERS: &[&str] = &[
     "ssl-cert",
     "sslkey",
     "ssl-key",
+    "sslcrl",
+    "sslcrldir",
+    "sslpassword",
+    "passfile",
+    "pgpassfile",
+    "service",
+    "servicefile",
 ];
 
 const POSTGRES_FILE_REFUSAL: &str = "sslrootcert, sslcert and sslkey name files on the machine that connects, so OneUptime's servers cannot use them. Use sslmode=verify-full to check the server against public certificate authorities, or connect it through a probe.";
+
+const POSTGRES_OPTIONS_REFUSAL: &str = "The PostgreSQL options parameter cannot override server session settings on OneUptime's servers. Connect the database through a probe if custom startup options are required.";
 
 const MYSQL_FILE_PARAMETERS: &[&str] = &[
     "sslca", "ssl-ca", "sslcert", "ssl-cert", "sslkey", "ssl-key",
@@ -408,6 +418,158 @@ const MONGO_FILE_PARAMETERS: &[&str] = &[
 
 const MONGO_FILE_REFUSAL: &str = "tlsCAFile and tlsCertificateKeyFile name files on the machine that connects, so OneUptime's servers cannot use them. Connect through a probe to use local certificate files.";
 
+/// Strictly parses libpq `key=value` / `key = 'escaped\'value'` conninfo strings, preserving
+/// every occurrence of every key (lowercased) so repeated `host=`, `hostaddr=`, or file-reading
+/// parameters cannot slip past validation. Returns `Err` on malformed syntax (unterminated quote,
+/// unterminated escape, or stray token without `=`).
+pub fn parse_libpq_pairs(value: &str) -> Result<Vec<(String, String)>, String> {
+    let chars: Vec<char> = value.chars().collect();
+    let mut pairs = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i >= chars.len() {
+            break;
+        }
+        let key_start = i;
+        while i < chars.len() && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '_' | '-'))
+        {
+            i += 1;
+        }
+        if i == key_start {
+            return Err("Malformed PostgreSQL connection string.".to_string());
+        }
+        let key: String = chars[key_start..i]
+            .iter()
+            .collect::<String>()
+            .to_ascii_lowercase();
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if chars.get(i) != Some(&'=') {
+            return Err("Malformed PostgreSQL connection string.".to_string());
+        }
+        i += 1;
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        let mut val = String::new();
+        if chars.get(i) == Some(&'\'') {
+            i += 1;
+            let mut closed = false;
+            while i < chars.len() {
+                if chars[i] == '\\' {
+                    if i + 1 >= chars.len() {
+                        return Err(
+                            "Malformed PostgreSQL connection string: unterminated escape."
+                                .to_string(),
+                        );
+                    }
+                    val.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                if chars[i] == '\'' {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                val.push(chars[i]);
+                i += 1;
+            }
+            if !closed {
+                return Err(
+                    "Malformed PostgreSQL connection string: unterminated quoted value."
+                        .to_string(),
+                );
+            }
+        } else {
+            while i < chars.len() && !chars[i].is_whitespace() {
+                if chars[i] == '\\' {
+                    if i + 1 >= chars.len() {
+                        return Err(
+                            "Malformed PostgreSQL connection string: unterminated escape."
+                                .to_string(),
+                        );
+                    }
+                    val.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                val.push(chars[i]);
+                i += 1;
+            }
+        }
+        pairs.push((key, val));
+    }
+    Ok(pairs)
+}
+
+/// Whether a PostgreSQL `options` parameter carries `-c` or `--` GUC/session-override flags
+/// (allowing benign router tags such as Neon's `endpoint=ep-...`).
+fn has_unsafe_postgres_options(options_value: &str) -> bool {
+    options_value.split_whitespace().any(|token| {
+        token == "-c"
+            || token.starts_with("-c")
+            || token.starts_with("--")
+            || token.eq_ignore_ascii_case("-W")
+    })
+}
+
+/// Returns the effective (last) explicit `hostaddr` in a PostgreSQL/Redshift connection string,
+/// if any, so callers can enforce that `PgConnectOptions::hostaddr` is only ever populated from
+/// guard-approved addresses.
+pub(crate) fn last_postgres_hostaddr(connection_string: &str) -> Result<Option<String>, String> {
+    let value = connection_string.trim();
+    if value.contains("://") {
+        let url = url::Url::parse(value).map_err(|e| e.to_string())?;
+        Ok(named_hosts(&url, &["hostaddr"])
+            .into_iter()
+            .flat_map(|v| v.split(',').map(str::to_string).collect::<Vec<_>>())
+            .filter(|v| !v.is_empty())
+            .next_back())
+    } else {
+        let pairs = parse_libpq_pairs(value)?;
+        Ok(pairs
+            .into_iter()
+            .filter(|(k, _)| k == "hostaddr")
+            .flat_map(|(_, v)| v.split(',').map(str::to_string).collect::<Vec<_>>())
+            .filter(|v| !v.is_empty())
+            .next_back())
+    }
+}
+
+/// Validates a PostgreSQL/Redshift connection string (refusing file-reading parameters, socket
+/// paths, and unsafe `options=`) and resolves the guard-approved IP addresses for dialing while
+/// ensuring any explicit `hostaddr` and every host named in the connection string was approved.
+pub(crate) fn resolve_postgres_approved_addresses<'a>(
+    engine: &str,
+    connection_string: &str,
+    options: &sqlx::postgres::PgConnectOptions,
+    approved: &'a ApprovedHosts,
+) -> Result<&'a [IpAddr], String> {
+    let hosts = database_connection_hosts(engine, connection_string)?;
+    if let Some(addr) = last_postgres_hostaddr(connection_string)? {
+        let addresses = approved
+            .addresses_of(&addr)
+            .filter(|addrs| !addrs.is_empty())
+            .ok_or_else(|| format!("Database host {addr} could not be reached."))?;
+        for host in &hosts {
+            if approved.addresses_of(host).is_none_or(<[IpAddr]>::is_empty) {
+                return Err(format!("Database host {host} could not be reached."));
+            }
+        }
+        return Ok(addresses);
+    }
+    let host = options.get_host();
+    approved
+        .addresses_of(host)
+        .filter(|addrs| !addrs.is_empty())
+        .ok_or_else(|| format!("Database host {host} could not be reached."))
+}
+
 /// Whether a connection string sets any of these parameters, in any case: the driver reads each
 /// as it connects.
 fn names_any(url: &url::Url, names: &[&str]) -> bool {
@@ -416,16 +578,16 @@ fn names_any(url: &url::Url, names: &[&str]) -> bool {
 }
 
 /// The query parameters of a connection string that name where its driver connects: each of them,
-/// repeated or not, since the driver takes the last.
+/// repeated or not, in any ASCII case, since the driver takes the last.
 fn named_hosts(url: &url::Url, names: &[&str]) -> Vec<String> {
     url.query_pairs()
-        .filter(|(key, _)| names.contains(&key.as_ref()))
+        .filter(|(key, _)| names.iter().any(|name| key.eq_ignore_ascii_case(name)))
         .map(|(_, host)| host.into_owned())
         .collect()
 }
 
 /// `getDatabaseConnectionHosts`: every host a connection string can reach, as its driver reads
-/// it - query-string overrides and host lists included.
+/// it - query-string overrides, libpq `key=value` parameters, and host lists included.
 pub fn database_connection_hosts(
     engine: &str,
     connection_string: &str,
@@ -437,6 +599,11 @@ pub fn database_connection_hosts(
                 let url = url::Url::parse(value).map_err(|e| e.to_string())?;
                 if names_any(&url, POSTGRES_FILE_PARAMETERS) {
                     return Err(POSTGRES_FILE_REFUSAL.to_string());
+                }
+                if url.query_pairs().any(|(k, v)| {
+                    k.eq_ignore_ascii_case("options") && has_unsafe_postgres_options(&v)
+                }) {
+                    return Err(POSTGRES_OPTIONS_REFUSAL.to_string());
                 }
                 // The driver connects to hostaddr, whatever host says, and to the URL's own host
                 // only when no host is named after it.
@@ -452,21 +619,48 @@ pub fn database_connection_hosts(
                 hosts.extend(after);
                 hosts
             } else {
-                vec![value
-                    .split_whitespace()
-                    .find_map(|pair| pair.strip_prefix("host="))
-                    .unwrap_or_default()
-                    .trim_matches('\'')
-                    .to_string()]
+                let pairs = parse_libpq_pairs(value)?;
+                if pairs.iter().any(|(key, _)| {
+                    POSTGRES_FILE_PARAMETERS
+                        .iter()
+                        .any(|param| key.eq_ignore_ascii_case(param))
+                }) {
+                    return Err(POSTGRES_FILE_REFUSAL.to_string());
+                }
+                if pairs
+                    .iter()
+                    .any(|(key, val)| key == "options" && has_unsafe_postgres_options(val))
+                {
+                    return Err(POSTGRES_OPTIONS_REFUSAL.to_string());
+                }
+                let mut hosts: Vec<String> = pairs
+                    .iter()
+                    .filter(|(key, _)| key == "hostaddr")
+                    .map(|(_, val)| val.clone())
+                    .collect();
+                hosts.extend(
+                    pairs
+                        .iter()
+                        .filter(|(key, _)| key == "host")
+                        .map(|(_, val)| val.clone()),
+                );
+                if hosts.is_empty() {
+                    hosts.push(String::new());
+                }
+                hosts
             };
-            if hosts.iter().any(|host| host.starts_with('/')) {
-                return Err(SOCKET_PATH_REFUSAL.to_string());
-            }
-            Ok(hosts
+            let split_hosts: Vec<String> = hosts
                 .iter()
                 .flat_map(|host| host.split(','))
                 .map(str::to_string)
-                .collect())
+                .collect();
+            if split_hosts
+                .iter()
+                .any(|host| host.trim_start().starts_with('/'))
+            {
+                return Err(SOCKET_PATH_REFUSAL.to_string());
+            }
+            Ok(split_hosts)
         }
         "mysql" => {
             let normalized = match value.get(..8) {
@@ -493,7 +687,11 @@ pub fn database_connection_hosts(
         }
         "oracle" => {
             let attrs = read_oracle_connection(value).map_err(|e| e.into_message())?;
-            Ok(read_oracle_hosts(&attrs.connect_string))
+            let hosts = read_oracle_hosts(&attrs.connect_string);
+            if hosts.is_empty() {
+                return Ok(vec![String::new()]);
+            }
+            Ok(hosts)
         }
         "mongodb" => {
             if let Some((_, query_part)) = value.split_once('?') {
@@ -508,9 +706,19 @@ pub fn database_connection_hosts(
                     }
                 }
             }
-            Ok(read_mongo_uri(value)
-                .map(|u| u.hosts.into_iter().map(|h| h.host).collect())
-                .unwrap_or_default())
+            let Some(uri) = read_mongo_uri(value) else {
+                return Err("Not a valid MongoDB connection string.".to_string());
+            };
+            let hosts: Vec<String> = uri.hosts.into_iter().map(|h| h.host).collect();
+            for host in &hosts {
+                let decoded = percent_encoding::percent_decode_str(host)
+                    .decode_utf8_lossy()
+                    .into_owned();
+                if decoded.starts_with('/') || decoded.to_ascii_lowercase().ends_with(".sock") {
+                    return Err(SOCKET_PATH_REFUSAL.to_string());
+                }
+            }
+            Ok(hosts)
         }
         "dataverse" => {
             let conn = read_dataverse_connection(value).map_err(|e| e.into_message())?;
@@ -555,6 +763,9 @@ pub async fn database_connection_approval(
     let mut approved = ApprovedHosts::default();
     for host in hosts {
         let addresses = guard.approved_addresses(&host).await?;
+        if addresses.is_empty() {
+            return Err(format!("Database host {host} could not be reached."));
+        }
         approved.approve(&host, addresses);
     }
     Ok(approved)
@@ -1193,5 +1404,136 @@ mod tests {
         hosts.approve("[::1]", vec![IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1])]);
         assert!(hosts.addresses_of("::1").is_some());
         assert!(hosts.addresses_of("DB.example.com").is_none());
+    }
+
+    #[test]
+    fn postgres_keyword_value_file_params_hostaddr_and_socket_bypasses_are_refused() {
+        // File-reading parameters in libpq keyword=value form (any case, spacing, or quoting).
+        for conn in [
+            "host=db.example.com sslrootcert=/etc/passwd sslmode=verify-ca",
+            "host=db.example.com sslkey=/proc/self/environ",
+            "host=db.example.com SSLROOTCERT='/etc/passwd'",
+            "host=db.example.com sslcert=/tmp/client.crt",
+            "host=db.example.com sslcrl=/tmp/crl.pem",
+            "host=db.example.com sslcrldir=/tmp",
+            "host=db.example.com sslpassword=secret",
+            "host=db.example.com passfile=/etc/shadow",
+            "host=db.example.com pgpassfile=/etc/shadow",
+            "host=db.example.com service=prod",
+            "host=db.example.com servicefile=/etc/pg_service.conf",
+            "host=db.example.com ssl-root-cert=/etc/passwd",
+            // Repeated key where a later benign/empty occurrence tries to hide an earlier one.
+            "host=db.example.com sslrootcert=/etc/passwd sslrootcert=''",
+            "postgres://u:p@db.example.com/db?sslcrl=/etc/passwd",
+            "postgres://u:p@db.example.com/db?service=prod",
+            "postgres://u:p@db.example.com/db?pgpassfile=/etc/passwd",
+        ] {
+            for engine in ["postgresql", "redshift"] {
+                assert_eq!(
+                    database_connection_hosts(engine, conn),
+                    Err(POSTGRES_FILE_REFUSAL.to_string()),
+                    "{engine}: {conn}"
+                );
+            }
+        }
+
+        // Unsafe PostgreSQL options GUC overrides are refused, while benign router tags pass.
+        for bad_opt in [
+            "host=db.example.com options='-c default_transaction_read_only=off'",
+            "host=db.example.com options='--default_transaction_read_only=off'",
+            "postgres://u:p@db.example.com/db?options=-c%20local_preload_libraries%3D/tmp/x.so",
+        ] {
+            assert_eq!(
+                database_connection_hosts("postgresql", bad_opt),
+                Err(POSTGRES_OPTIONS_REFUSAL.to_string()),
+                "{bad_opt}"
+            );
+        }
+        assert_eq!(
+            database_connection_hosts(
+                "postgresql",
+                "postgres://u:p@ep-cool.us-east-2.aws.neon.tech/db?options=endpoint%3Dep-cool"
+            ),
+            Ok(vec!["ep-cool.us-east-2.aws.neon.tech".to_string()])
+        );
+
+        // Every host= and hostaddr= (including uppercase, spaces around `=`, quotes, repeated keys).
+        assert_eq!(
+            database_connection_hosts("postgresql", "host=db.example.com hostaddr=169.254.169.254"),
+            Ok(vec![
+                "169.254.169.254".to_string(),
+                "db.example.com".to_string(),
+            ])
+        );
+        assert_eq!(
+            database_connection_hosts("postgresql", "host=db.example.com host=127.0.0.1"),
+            Ok(vec!["db.example.com".to_string(), "127.0.0.1".to_string()])
+        );
+        assert_eq!(
+            database_connection_hosts("postgresql", "HOST=127.0.0.1"),
+            Ok(vec!["127.0.0.1".to_string()])
+        );
+        assert_eq!(
+            database_connection_hosts(
+                "postgresql",
+                "host = '127.0.0.1' HOSTADDR = '169.254.169.254'"
+            ),
+            Ok(vec!["169.254.169.254".to_string(), "127.0.0.1".to_string()])
+        );
+        assert_eq!(
+            database_connection_hosts(
+                "postgresql",
+                "postgres://u:p@db.example.com/db?HOSTADDR=169.254.169.254"
+            ),
+            Ok(vec![
+                "169.254.169.254".to_string(),
+                "db.example.com".to_string(),
+            ])
+        );
+
+        // Unix socket paths (quoted, escaped, or in a comma list) are refused.
+        for sock in [
+            "host='/var/run/postgresql' dbname=app",
+            "host=/var/run/postgresql dbname=app",
+            "host=db.example.com,/var/run/postgresql dbname=app",
+            "host = '\\/var/run/postgresql' dbname=app",
+            "mongodb://%2Ftmp%2Fmongodb-27017.sock/app",
+        ] {
+            let engine = if sock.starts_with("mongodb://") {
+                "mongodb"
+            } else {
+                "postgresql"
+            };
+            assert_eq!(
+                database_connection_hosts(engine, sock),
+                Err(SOCKET_PATH_REFUSAL.to_string()),
+                "{sock}"
+            );
+        }
+
+        // Unterminated quote in libpq conninfo fails closed.
+        assert!(database_connection_hosts("postgresql", "host='127.0.0.1").is_err());
+    }
+
+    #[tokio::test]
+    async fn postgres_keyword_value_ssrf_is_refused_by_egress_guard() {
+        let guard = EgressDatabaseHostGuard {
+            block_private_addresses: true,
+        };
+        for payload in [
+            "host=db.example.com sslrootcert=/etc/passwd",
+            "host=db.example.com hostaddr=169.254.169.254",
+            "host=db.example.com host=127.0.0.1",
+            "HOST=127.0.0.1",
+            "host='/var/run/postgresql'",
+            "dbname=only_db_no_host",
+        ] {
+            assert!(
+                database_connection_refusal(&guard, "postgresql", payload)
+                    .await
+                    .is_some(),
+                "must refuse: {payload}"
+            );
+        }
     }
 }

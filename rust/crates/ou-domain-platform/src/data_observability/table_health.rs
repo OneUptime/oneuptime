@@ -17,7 +17,10 @@ use crate::data_observability::asset_facts::{data_table_key, DataAssetColumn};
 use crate::data_observability::check_planner::{
     CheckLimits, PlannedDataCheck, PlannedFreshnessRead, PlannedSample,
 };
-use crate::data_observability::collection::ApprovedHosts;
+use crate::data_observability::collection::{
+    database_connection_hosts, parse_libpq_pairs, resolve_postgres_approved_addresses,
+    ApprovedHosts,
+};
 use crate::data_observability::engines::athena::read_athena_connection;
 use crate::data_observability::engines::bigquery::read_bigquery_connection;
 use crate::data_observability::engines::clickhouse::read_clickhouse_connection;
@@ -627,64 +630,23 @@ pub fn read_connection_target(engine: &str, connection_string: &str) -> Option<T
         });
     }
     if engine == "postgresql" {
-        let pairs = libpq_pairs(value);
+        let Ok(pairs) = parse_libpq_pairs(value) else {
+            return None;
+        };
+        let last = |name: &str| {
+            pairs
+                .iter()
+                .rev()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
         return Some(TableHealthTarget {
-            database_name: read_target_name(pairs.get("dbname").map(String::as_str)),
-            host: read_target_name(pairs.get("host").map(String::as_str)),
-            port: read_target_port(pairs.get("port").map(String::as_str)),
+            database_name: read_target_name(last("dbname")),
+            host: read_target_name(last("host")),
+            port: read_target_port(last("port")),
         });
     }
     None
-}
-
-/// libpq's `key=value key='value'` form.
-fn libpq_pairs(value: &str) -> std::collections::HashMap<String, String> {
-    let mut pairs = std::collections::HashMap::new();
-    let chars: Vec<char> = value.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        // A key: word characters.
-        let start = i;
-        while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
-            i += 1;
-        }
-        if i == start {
-            i += 1;
-            continue;
-        }
-        let key: String = chars[start..i].iter().collect::<String>().to_lowercase();
-        let mut j = i;
-        while j < chars.len() && chars[j].is_whitespace() {
-            j += 1;
-        }
-        if chars.get(j) != Some(&'=') {
-            continue;
-        }
-        j += 1;
-        while j < chars.len() && chars[j].is_whitespace() {
-            j += 1;
-        }
-        let mut raw = String::new();
-        if chars.get(j) == Some(&'\'') {
-            j += 1;
-            while j < chars.len() && chars[j] != '\'' {
-                if chars[j] == '\\' && j + 1 < chars.len() {
-                    j += 1;
-                }
-                raw.push(chars[j]);
-                j += 1;
-            }
-            j += 1;
-        } else {
-            while j < chars.len() && !chars[j].is_whitespace() {
-                raw.push(chars[j]);
-                j += 1;
-            }
-        }
-        pairs.insert(key, raw);
-        i = j;
-    }
-    pairs
 }
 
 /// The addresses the egress guard approved for `host`, the host the driver dials.
@@ -731,9 +693,16 @@ pub(crate) async fn open_session(
 ) -> Result<ReadOnlySession, SessionError> {
     match engine {
         "postgresql" => {
+            database_connection_hosts("postgresql", connection_string).map_err(SessionError)?;
             let options =
                 PgConnectOptions::from_str(connection_string.trim()).map_err(SessionError::from)?;
-            let addresses = approved_addresses_of(approved, options.get_host())?;
+            let addresses = resolve_postgres_approved_addresses(
+                "postgresql",
+                connection_string,
+                &options,
+                approved,
+            )
+            .map_err(SessionError)?;
             open_at_each(addresses, |address| {
                 ReadOnlySession::open_postgres(options.clone().hostaddr(address))
             })
@@ -1456,6 +1425,40 @@ mod tests {
                 host: Some("maria".to_string()),
                 port: Some(3306),
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn open_session_refuses_keyword_value_file_params_and_unapproved_hostaddr() {
+        let mut approved = ApprovedHosts::default();
+        approved.approve("db.example.com", vec![IpAddr::from([198, 51, 100, 1])]);
+
+        let file_err = open_session(
+            "postgresql",
+            "host=db.example.com sslrootcert=/etc/passwd dbname=app",
+            &approved,
+        )
+        .await
+        .err()
+        .map(|e| e.0)
+        .unwrap_or_default();
+        assert!(
+            file_err.contains("sslrootcert"),
+            "expected file-param refusal, got: {file_err}"
+        );
+
+        let hostaddr_err = open_session(
+            "postgresql",
+            "host=db.example.com hostaddr=169.254.169.254 dbname=app",
+            &approved,
+        )
+        .await
+        .err()
+        .map(|e| e.0)
+        .unwrap_or_default();
+        assert_eq!(
+            hostaddr_err,
+            "Database host 169.254.169.254 could not be reached."
         );
     }
 }
