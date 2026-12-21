@@ -1305,9 +1305,12 @@ pub(crate) fn reopens_resolution(
     !release.is_empty() && release != release_after
 }
 
+type ReopenTimestamps = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+type UniqueIndexRow = (String, Vec<String>, bool, Option<String>, bool);
+
 fn came_back_at(
     resolved: &ExceptionCopyTriage,
-    reopened_by: &[(Option<DateTime<Utc>>, Option<DateTime<Utc>>)],
+    reopened_by: &[ReopenTimestamps],
 ) -> Option<DateTime<Utc>> {
     let resolved_at = resolved_time_of(resolved);
     let mut came_back: Option<DateTime<Utc>> = None;
@@ -1357,7 +1360,7 @@ pub(crate) fn fold_twin_triage(
         }
     }
 
-    let reopened_by: Vec<(Option<DateTime<Utc>>, Option<DateTime<Utc>>)> = copies
+    let reopened_by: Vec<ReopenTimestamps> = copies
         .iter()
         .filter(|c| {
             reopens_resolution(
@@ -1494,7 +1497,7 @@ impl DuplicateMergeCatalog {
         if let Some(known) = self.unique_indexes.get(&key) {
             return Ok(known.clone());
         }
-        let rows: Vec<(String, Vec<String>, bool, Option<String>, bool)> = sqlx::query_as(
+        let rows: Vec<UniqueIndexRow> = sqlx::query_as(
             "SELECT i.indexrelid::regclass::text, \
                     ARRAY( \
                       SELECT quote_ident(a.attname) \
@@ -1612,22 +1615,30 @@ impl DuplicateMergeCatalog {
     }
 }
 
+struct TakeOverColumnsSpec<'a> {
+    table: &'a str,
+    kept_id: Uuid,
+    member_ids: &'a [Uuid],
+    latest_of: &'a [&'a str],
+    kept_or_first_of: &'a [&'a str],
+    taken_together: &'a [ColumnsTakenTogetherSpec],
+    latest_by: &'a str,
+}
+
 async fn take_over_columns(
     tx: &mut Transaction<'_, Postgres>,
     migration: &str,
-    table: &str,
-    kept_id: Uuid,
-    member_ids: &[Uuid],
-    latest_of: &[&str],
-    kept_or_first_of: &[&str],
-    taken_together: &[ColumnsTakenTogetherSpec],
-    latest_by: &str,
+    spec: &TakeOverColumnsSpec<'_>,
 ) -> Result<(), MigrationAttemptError> {
+    let table = spec.table;
+    let kept_id = spec.kept_id;
+    let member_ids = spec.member_ids;
+    let latest_by = spec.latest_by;
     let seen_last_first = format!(
         r#"ORDER BY member."{latest_by}" DESC NULLS LAST, member."createdAt" ASC, member."_id" ASC"#
     );
 
-    for together in taken_together {
+    for together in spec.taken_together {
         if together.columns.is_empty() {
             continue;
         }
@@ -1662,13 +1673,13 @@ async fn take_over_columns(
     }
 
     let mut assignments = Vec::new();
-    for &col in latest_of {
+    for &col in spec.latest_of {
         let newest = format!(
             r#"(SELECT member."{col}" FROM {table} member WHERE member."_id" = ANY($2::uuid[]) AND member."{col}" IS NOT NULL {seen_last_first} LIMIT 1)"#
         );
         assignments.push(format!(r#""{col}" = COALESCE({newest}, kept."{col}")"#));
     }
-    for &col in kept_or_first_of {
+    for &col in spec.kept_or_first_of {
         let newest = format!(
             r#"(SELECT member."{col}" FROM {table} member WHERE member."_id" = ANY($2::uuid[]) AND member."{col}" IS NOT NULL {seen_last_first} LIMIT 1)"#
         );
@@ -1826,13 +1837,15 @@ async fn take_in_exception_twin(
         take_over_columns(
             tx,
             migration,
-            table,
-            kept_id,
-            &[kept_id, twin_id],
-            &[],
-            &kept_or_first,
-            &taken_together,
-            "lastSeenAt",
+            &TakeOverColumnsSpec {
+                table,
+                kept_id,
+                member_ids: &[kept_id, twin_id],
+                latest_of: &[],
+                kept_or_first_of: &kept_or_first,
+                taken_together: &taken_together,
+                latest_by: "lastSeenAt",
+            },
         )
         .await?;
     }
@@ -2374,13 +2387,15 @@ async fn merge_duplicate_host_table(
         take_over_columns(
             &mut tx,
             migration,
-            &quoted_table,
-            kept_id,
-            &member_ids,
-            spec.latest_of,
-            HOST_SET_BY_A_PERSON,
-            HOST_TAKEN_TOGETHER,
-            "lastSeenAt",
+            &TakeOverColumnsSpec {
+                table: &quoted_table,
+                kept_id,
+                member_ids: &member_ids,
+                latest_of: spec.latest_of,
+                kept_or_first_of: HOST_SET_BY_A_PERSON,
+                taken_together: HOST_TAKEN_TOGETHER,
+                latest_by: "lastSeenAt",
+            },
         )
         .await?;
 
