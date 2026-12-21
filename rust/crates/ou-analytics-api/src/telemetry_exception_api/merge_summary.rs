@@ -78,11 +78,164 @@ pub(super) async fn record_merges_in_audit_log(
     }
 }
 
+/// A `TelemetryException` row verified as updatable by the caller under
+/// `ou_db_pg::RbacEngine` (`TelemetryExceptionMerge.readEditable`): table-level
+/// `EditTelemetryException` / `ProjectOwner` / `ProjectAdmin` / wildcard grant,
+/// `blocked_permissions`, read-for-write, read-only credential block, and
+/// `@OwnedThrough` label + owner grants/blocks across all telemetry resource types.
+#[derive(Debug, Clone)]
+pub(super) struct EditableException {
+    pub(super) id: String,
+    pub(super) primary_entity_id: String,
+    pub(super) fingerprint: Option<String>,
+    pub(super) merged_into_id: Option<String>,
+    pub(super) former_fingerprint_of_id: Option<String>,
+    pub(super) split_from_id: Option<String>,
+    pub(super) first_seen_at: Option<DateTime<Utc>>,
+}
+
+fn map_pg_rbac_error(err: DbError) -> AnalyticsApiError {
+    match err {
+        DbError::NotAuthenticated(m) => AnalyticsApiError::NotAuthenticated(m),
+        DbError::NotAuthorized(m) => AnalyticsApiError::NotAuthorized(m),
+        DbError::PaymentRequired(m) => {
+            AnalyticsApiError::Refused(ExceptionCode::PaymentRequiredException, m)
+        }
+        DbError::BadData(m) => AnalyticsApiError::BadData(m),
+        other => AnalyticsApiError::Internal(other.to_string()),
+    }
+}
+
+fn read_pg_uuid_field(row: &ou_db_pg::PgRow, key: &str) -> Option<String> {
+    let val = row.get(key)?;
+    let raw = val.as_str().or_else(|| {
+        val.as_object()
+            .and_then(|o| o.get("value").or_else(|| o.get("_id")))
+            .and_then(Value::as_str)
+    })?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn exception_update_props(caller: &CallerContext, project_id: &str) -> ou_db_pg::InteractionProps {
+    let mut props = interaction_props_for_caller(caller);
+    props.tenant_id = Some(project_id.to_string());
+    props.is_multi_tenant_request = false;
+    if !caller.can_write {
+        props.is_read_only_credential = true;
+    }
+    props
+}
+
+/// Verifies table-level update permission (including `blocked_permissions`,
+/// read-for-write, and read-only credential rules) on `TelemetryException`.
+fn check_exception_update_access(
+    state: &AnalyticsApiState,
+    caller: &CallerContext,
+    project_id: &str,
+) -> Result<(), AnalyticsApiError> {
+    let table = find_pg_table("TelemetryException").ok_or_else(|| {
+        AnalyticsApiError::Internal("TelemetryException table descriptor not found".to_string())
+    })?;
+    let props = exception_update_props(caller, project_id);
+    let rbac = RbacEngine::new().with_billing_enabled(state.is_billing_enabled());
+    rbac.check_update_permission(table, &Map::new(), &Map::new(), &props)
+        .map_err(map_pg_rbac_error)?;
+    Ok(())
+}
+
+/// Loads one `TelemetryException` row if and only if the caller is permitted to
+/// update it (`TelemetryExceptionMerge.readEditable`).
+async fn load_editable_exception(
+    state: &AnalyticsApiState,
+    caller: &CallerContext,
+    project_id: &str,
+    exception_id: &str,
+) -> Result<Option<EditableException>, AnalyticsApiError> {
+    let pool = require_pg_pool(state)?;
+    let table = find_pg_table("TelemetryException").ok_or_else(|| {
+        AnalyticsApiError::Internal("TelemetryException table descriptor not found".to_string())
+    })?;
+    let uuid = Uuid::parse_str(exception_id)
+        .map_err(|_| AnalyticsApiError::BadData("Invalid Telemetry Exception ID".to_string()))?;
+    let props = exception_update_props(caller, project_id);
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            rbac: RbacEngine::new().with_billing_enabled(state.is_billing_enabled()),
+            ..PgServiceConfig::default()
+        },
+    );
+    let mut select = Map::new();
+    for col in [
+        "_id",
+        "primaryEntityId",
+        "fingerprint",
+        "mergedIntoTelemetryExceptionId",
+        "formerFingerprintOfTelemetryExceptionId",
+        "splitFromTelemetryExceptionId",
+        "firstSeenAt",
+    ] {
+        select.insert(col.to_string(), Value::Bool(true));
+    }
+
+    let row_opt = service
+        .find_one_updatable_by_id(table, uuid, &select, &props)
+        .await
+        .map_err(map_pg_rbac_error)?;
+    let Some(row) = row_opt else {
+        return Ok(None);
+    };
+
+    let canonical_id = read_pg_uuid_field(&row, "_id").unwrap_or_else(|| uuid.to_string());
+    let primary_entity_id = read_pg_uuid_field(&row, "primaryEntityId").unwrap_or_default();
+
+    // Defense-in-depth for synthetic test callers that carry explicit resource
+    // scopes directly on `CallerContext` without `permission_rows`.
+    if !caller.is_root
+        && !caller.is_master_admin
+        && caller.interaction_props.is_none()
+        && caller.permission_rows.is_empty()
+    {
+        let read_scope = TelemetryReadScope {
+            readable_ids: caller.readable_resource_ids.clone(),
+            blocked_ids: caller.blocked_resource_ids.clone(),
+        };
+        let write_scope = TelemetryReadScope {
+            readable_ids: caller.writable_resource_ids.clone(),
+            blocked_ids: caller.blocked_resource_ids.clone(),
+        };
+        if !read_scope
+            .intersect(&write_scope)
+            .is_readable(&primary_entity_id)
+        {
+            return Ok(None);
+        }
+    }
+
+    Ok(Some(EditableException {
+        id: canonical_id,
+        primary_entity_id,
+        fingerprint: row
+            .get("fingerprint")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        merged_into_id: read_pg_uuid_field(&row, "mergedIntoTelemetryExceptionId"),
+        former_fingerprint_of_id: read_pg_uuid_field(
+            &row,
+            "formerFingerprintOfTelemetryExceptionId",
+        ),
+        split_from_id: read_pg_uuid_field(&row, "splitFromTelemetryExceptionId"),
+        first_seen_at: row
+            .get("firstSeenAt")
+            .and_then(|v| parse_datetime_value(v).ok()),
+    }))
+}
+
 pub(super) async fn execute_merge(
     state: &AnalyticsApiState,
     caller: &CallerContext,
     project_id: &str,
-    service_filter: &TelemetryServiceFilter,
     survivor_id: &str,
     merged_ids: &[String],
 ) -> Result<Value, AnalyticsApiError> {
@@ -106,37 +259,18 @@ pub(super) async fn execute_merge(
     all_ids.push(survivor_id.to_string());
     all_ids.extend(merged_ids.iter().cloned());
 
-    // Pre-check readability/editability under project and service scope.
-    let pre_rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        r#"SELECT "_id"::text, "primaryEntityId"::text, "formerFingerprintOfTelemetryExceptionId"::text
-           FROM "TelemetryException"
-           WHERE "projectId" = $1::uuid
-             AND "_id" = ANY($2::uuid[])
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(&all_ids)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
+    // Pre-check editability under full TelemetryException update RBAC (allow/block labels,
+    // Owned scope, blocked_permissions, read-for-write, and project scope).
     for required_id in &all_ids {
-        let Some((_, entity_id, former)) = pre_rows
-            .iter()
-            .find(|(id, _, _)| id.eq_ignore_ascii_case(required_id))
+        let Some(editable) =
+            load_editable_exception(state, caller, project_id, required_id).await?
         else {
             return Err(AnalyticsApiError::NotAuthorized(
                 "You do not have permission to edit one of these exceptions, or it does not exist."
                     .to_string(),
             ));
         };
-        if !service_allowed(service_filter, entity_id) {
-            return Err(AnalyticsApiError::NotAuthorized(
-                "You do not have permission to edit one of these exceptions, or it does not exist."
-                    .to_string(),
-            ));
-        }
-        if former.is_some() {
+        if editable.former_fingerprint_of_id.is_some() {
             return Err(AnalyticsApiError::BadData(
                 "A former fingerprint row cannot be merged directly.".to_string(),
             ));
@@ -177,14 +311,14 @@ pub(super) async fn exception_merge(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let survivor_id = parse_uuid_param(&id, "Telemetry Exception ID")?;
-    let (caller, project_id, scope) = authorize_guarded_caller(
+    let (caller, project_id, _scope) = authorize_guarded_caller(
         &headers,
         Some(&raw_body),
         "ExceptionItemV3",
         "Invalid Project ID",
     )
     .await?;
-    require_exception_write(&caller)?;
+    check_exception_update_access(&state, &caller, &project_id)?;
     require_pg_pool(&state)?;
     let safe = copy_safe_json_value(&raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
@@ -195,16 +329,7 @@ pub(super) async fn exception_merge(
         MAX_EXCEPTIONS_MERGED_AT_ONCE,
         false,
     )?;
-    let service_filter = scope.to_service_filter(None, None);
-    let result = execute_merge(
-        &state,
-        &caller,
-        &project_id,
-        &service_filter,
-        &survivor_id,
-        &merged_ids,
-    )
-    .await?;
+    let result = execute_merge(&state, &caller, &project_id, &survivor_id, &merged_ids).await?;
     Ok((StatusCode::OK, Json(result)).into_response())
 }
 
@@ -448,46 +573,25 @@ pub(super) async fn exception_unmerge(
     Path(id): Path<String>,
 ) -> Result<Response, AnalyticsApiError> {
     let merged_id = parse_uuid_param(&id, "Telemetry Exception ID")?;
-    let (caller, project_id, scope) =
+    let (caller, project_id, _scope) =
         authorize_guarded_caller(&headers, None, "ExceptionItemV3", "Invalid Project ID").await?;
-    require_exception_write(&caller)?;
+    check_exception_update_access(&state, &caller, &project_id)?;
     let pool = require_pg_pool(&state)?;
-    let service_filter = scope.to_service_filter(None, None);
 
-    let merged_info: Option<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
-        r#"SELECT "_id"::text,
-                  "primaryEntityId"::text,
-                  "mergedIntoTelemetryExceptionId"::text,
-                  "formerFingerprintOfTelemetryExceptionId"::text
-           FROM "TelemetryException"
-           WHERE "_id" = $1::uuid
-             AND "projectId" = $2::uuid
-             AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(&merged_id)
-    .bind(&project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
-    let Some((canonical_merged_id, merged_entity_id, survivor_id_opt, former_of)) = merged_info
+    let Some(merged_row) =
+        load_editable_exception(&state, &caller, &project_id, &merged_id).await?
     else {
         return Err(AnalyticsApiError::NotAuthorized(
             "You do not have permission to edit this exception, or it does not exist.".to_string(),
         ));
     };
-    if !service_allowed(&service_filter, &merged_entity_id) {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "You do not have permission to edit this exception, or it does not exist.".to_string(),
-        ));
-    }
-    if former_of.is_some() {
+    let canonical_merged_id = merged_row.id;
+    if merged_row.former_fingerprint_of_id.is_some() {
         return Err(AnalyticsApiError::BadData(
             "A former fingerprint row cannot be unmerged directly.".to_string(),
         ));
     }
-    let Some(survivor_id) = survivor_id_opt else {
+    let Some(survivor_id) = merged_row.merged_into_id else {
         return Ok((
             StatusCode::OK,
             Json(json!({
@@ -499,32 +603,16 @@ pub(super) async fn exception_unmerge(
             .into_response());
     };
 
-    let survivor_info: Option<(String, String, Option<String>)> = sqlx::query_as(
-        r#"SELECT "_id"::text, "primaryEntityId"::text, "fingerprint"
-           FROM "TelemetryException"
-           WHERE "_id" = $1::uuid
-             AND "projectId" = $2::uuid
-             AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(&survivor_id)
-    .bind(&project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
-    let Some((_, survivor_entity_id, survivor_fp)) = survivor_info else {
+    let Some(survivor_row) =
+        load_editable_exception(&state, &caller, &project_id, &survivor_id).await?
+    else {
         return Err(AnalyticsApiError::NotAuthorized(
             "You do not have permission to edit the exception this one was merged into."
                 .to_string(),
         ));
     };
-    if !service_allowed(&service_filter, &survivor_entity_id) {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "You do not have permission to edit the exception this one was merged into."
-                .to_string(),
-        ));
-    }
+    let survivor_entity_id = survivor_row.primary_entity_id;
+    let survivor_fp = survivor_row.fingerprint;
 
     // Read survivor's own seen range from ClickHouse BEFORE acquiring the PG lock.
     let own_seen = if let Some(ref fp) = survivor_fp {
@@ -649,54 +737,30 @@ pub(super) async fn exception_merge_split(
     Path(id): Path<String>,
 ) -> Result<Response, AnalyticsApiError> {
     let split_id = parse_uuid_param(&id, "Telemetry Exception ID")?;
-    let (caller, project_id, scope) =
+    let (caller, project_id, _scope) =
         authorize_guarded_caller(&headers, None, "ExceptionItemV3", "Invalid Project ID").await?;
-    require_exception_write(&caller)?;
-    let pool = require_pg_pool(&state)?;
-    let service_filter = scope.to_service_filter(None, None);
+    check_exception_update_access(&state, &caller, &project_id)?;
+    require_pg_pool(&state)?;
 
-    let split_row: Option<MergeSplitSourceTuple> = sqlx::query_as(
-        r#"SELECT "_id"::text,
-                  "primaryEntityId"::text,
-                  "splitFromTelemetryExceptionId"::text,
-                  "mergedIntoTelemetryExceptionId"::text,
-                  "firstSeenAt"
-           FROM "TelemetryException"
-           WHERE "_id" = $1::uuid
-             AND "projectId" = $2::uuid
-             AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(&split_id)
-    .bind(&project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
-    let Some((canonical_split_id, split_entity_id, split_from_opt, split_merged_into, split_first)) =
-        split_row
+    let Some(split_row) = load_editable_exception(&state, &caller, &project_id, &split_id).await?
     else {
         return Err(AnalyticsApiError::NotAuthorized(
             "You do not have permission to edit this exception, or it does not exist.".to_string(),
         ));
     };
-    if !service_allowed(&service_filter, &split_entity_id) {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "You do not have permission to edit this exception, or it does not exist.".to_string(),
-        ));
-    }
+    let canonical_split_id = split_row.id;
+    let split_merged_into = split_row.merged_into_id;
+    let split_first = split_row.first_seen_at;
 
-    let Some(split_from_id) = split_from_opt else {
+    let Some(split_from_id) = split_row.split_from_id else {
         return Err(AnalyticsApiError::BadData(
             "No scrub rule split this exception from another one.".to_string(),
         ));
     };
 
-    let mut other = fetch_merge_split_target(pool, &project_id, &split_from_id).await?;
-    if let Some((_, ref ent, ref other_merged, _)) = other {
-        if !service_allowed(&service_filter, ent) {
-            other = None;
-        } else if same_id(other_merged.as_deref(), Some(&canonical_split_id)) {
+    let mut other = load_editable_exception(&state, &caller, &project_id, &split_from_id).await?;
+    if let Some(ref found) = other {
+        if same_id(found.merged_into_id.as_deref(), Some(&canonical_split_id)) {
             return Ok((
                 StatusCode::OK,
                 Json(json!({
@@ -708,18 +772,19 @@ pub(super) async fn exception_merge_split(
                 })),
             )
                 .into_response());
-        } else if let Some(redirect_id) = other_merged.clone() {
-            let redirected = fetch_merge_split_target(pool, &project_id, &redirect_id).await?;
-            other = redirected.filter(|(_, ent, _, _)| service_allowed(&service_filter, ent));
+        } else if let Some(redirect_id) = found.merged_into_id.clone() {
+            other = load_editable_exception(&state, &caller, &project_id, &redirect_id).await?;
         }
     }
 
-    let Some((other_id, _, _, other_first)) = other else {
+    let Some(other_row) = other else {
         return Err(AnalyticsApiError::NotAuthorized(
             "You do not have permission to edit the exception this one was split from, or it no longer exists."
                 .to_string(),
         ));
     };
+    let other_id = other_row.id;
+    let other_first = other_row.first_seen_at;
 
     if same_id(split_merged_into.as_deref(), Some(&other_id)) {
         return Ok((
@@ -746,39 +811,8 @@ pub(super) async fn exception_merge_split(
         (other_id, canonical_split_id)
     };
 
-    let result = execute_merge(
-        &state,
-        &caller,
-        &project_id,
-        &service_filter,
-        &survivor,
-        &[merged],
-    )
-    .await?;
+    let result = execute_merge(&state, &caller, &project_id, &survivor, &[merged]).await?;
     Ok((StatusCode::OK, Json(result)).into_response())
-}
-
-pub(super) async fn fetch_merge_split_target(
-    pool: &PgPool,
-    project_id: &str,
-    target_id: &str,
-) -> Result<Option<(String, String, Option<String>, Option<DateTime<Utc>>)>, AnalyticsApiError> {
-    sqlx::query_as::<_, (String, String, Option<String>, Option<DateTime<Utc>>)>(
-        r#"SELECT "_id"::text,
-                  "primaryEntityId"::text,
-                  "mergedIntoTelemetryExceptionId"::text,
-                  "firstSeenAt"
-           FROM "TelemetryException"
-           WHERE "_id" = $1::uuid
-             AND "projectId" = $2::uuid
-             AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(target_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| AnalyticsApiError::Internal(e.to_string()))
 }
 
 // ============================================================================

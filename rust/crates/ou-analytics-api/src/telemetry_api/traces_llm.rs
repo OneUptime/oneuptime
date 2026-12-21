@@ -144,14 +144,39 @@ pub(super) async fn traces_histogram(
     Ok((StatusCode::OK, Json(Value::Object(resp))).into_response())
 }
 
+/// Authorizes an optional secondary telemetry signal (`LogItemV3` for trace
+/// health, `MetricItemV3` for LLM setup checks) under the caller's own RBAC and
+/// `@OwnedThrough` scope. Returns `Ok(None)` when the caller lacks read access
+/// to that signal or when all requested services are outside scope, matching
+/// Node's `getTraceHealthLogFilter` (`TelemetryAPI.ts:1958-1979`).
+async fn optional_secondary_signal_filter(
+    headers: &RequestCaller,
+    raw_body: &Value,
+    sig: SignalSpec,
+    requested: Option<&[String]>,
+    excluded: Option<&[String]>,
+) -> Result<Option<TelemetryServiceFilter>, AnalyticsApiError> {
+    match authorize_guarded_read(headers, Some(raw_body), sig.table, "Invalid Project ID").await {
+        Ok((_, scope)) => {
+            let filter = scope.to_service_filter(requested, excluded);
+            Ok((!filter.denies_all()).then_some(filter))
+        }
+        Err(AnalyticsApiError::NotAuthorized(_)) => Ok(None),
+        Err(other) => Err(other),
+    }
+}
+
 pub(super) async fn traces_health(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
-    let service_id = req
-        .body
+    let (project_id, span_scope) =
+        authorize_guarded_read(&h, Some(&b), SIG_TRACE.table, "Invalid Project ID").await?;
+    let safe = copy_safe_json_value(&b);
+    let body = safe.as_object().cloned().unwrap_or_default();
+
+    let service_id = body
         .get("serviceId")
         .and_then(Value::as_str)
         .map(str::trim)
@@ -163,12 +188,60 @@ pub(super) async fn traces_health(
         }
     }
 
-    let end = req.end;
-    let start = if end - req.start > ChronoDuration::hours(24) {
+    let requested = service_id.map(|sid| vec![sid]).or_else(|| {
+        extract_opt_string_vec(&body, "serviceIds")
+            .or_else(|| extract_opt_string_vec(&body, "telemetryServiceIds"))
+    });
+    let excluded = extract_opt_string_vec(&body, "excludedServiceIds");
+    let span_filter = span_scope.to_service_filter(requested.as_deref(), excluded.as_deref());
+
+    let now = Utc::now();
+    let end = body
+        .get("endTime")
+        .or_else(|| body.get("endsAt"))
+        .or_else(|| body.get("endDate"))
+        .and_then(|v| parse_datetime_value(v).ok())
+        .unwrap_or(now);
+    let raw_start = body
+        .get("startTime")
+        .or_else(|| body.get("startsAt"))
+        .or_else(|| body.get("startDate"))
+        .and_then(|v| parse_datetime_value(v).ok())
+        .unwrap_or_else(|| end - ChronoDuration::hours(1));
+    let start = if end - raw_start > ChronoDuration::hours(24) {
         end - ChronoDuration::hours(24)
     } else {
-        req.start
+        raw_start
     };
+
+    if span_filter.denies_all() {
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "startTime": start.to_rfc3339_opts(SecondsFormat::Millis, true),
+                "endTime": end.to_rfc3339_opts(SecondsFormat::Millis, true),
+                "samplePercent": 100,
+                "spanCount": 0,
+                "traceCount": 0,
+                "orphanSpanShare": Value::Null,
+                "singleSpanTraceShare": Value::Null,
+                "logCount": 0,
+                "logsLinkedShare": Value::Null,
+                "hints": [],
+            })),
+        )
+            .into_response());
+    }
+
+    let log_filter = optional_secondary_signal_filter(
+        &h,
+        &b,
+        SIG_LOG,
+        requested.as_deref(),
+        excluded.as_deref(),
+    )
+    .await?;
+
     let db = st.client.database();
 
     // 1. Span health stats (count, distinct traces, orphan spans, single-span traces)
@@ -179,19 +252,13 @@ pub(super) async fn traces_health(
     );
     span_stmt.push_identifier(db);
     span_stmt.push_sql(".SpanItemV3 WHERE projectId = ");
-    span_stmt.push_param(ChParamType::String, req.project_id.clone());
+    span_stmt.push_param(ChParamType::String, project_id.clone());
     span_stmt.push_sql(" AND startTime >= ");
     span_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
     span_stmt.push_sql(" AND startTime <= ");
     span_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
     span_stmt.push_sql(" AND retentionDate >= now()");
-    if let Some(ref sid) = service_id {
-        span_stmt.push_sql(" AND primaryEntityId = ");
-        span_stmt.push_param(ChParamType::String, sid.clone());
-    } else {
-        req.service_filter
-            .append_to_statement(&mut span_stmt, "primaryEntityId");
-    }
+    span_filter.append_to_statement(&mut span_stmt, "primaryEntityId");
 
     let mut single_stmt = Statement::from_sql(
         "SELECT countIf(cnt = 1) AS singleSpanTraces, count() AS totalTraces FROM (\
@@ -199,47 +266,41 @@ pub(super) async fn traces_health(
     );
     single_stmt.push_identifier(db);
     single_stmt.push_sql(".SpanItemV3 WHERE projectId = ");
-    single_stmt.push_param(ChParamType::String, req.project_id.clone());
+    single_stmt.push_param(ChParamType::String, project_id.clone());
     single_stmt.push_sql(" AND startTime >= ");
     single_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
     single_stmt.push_sql(" AND startTime <= ");
     single_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
     single_stmt.push_sql(" AND retentionDate >= now()");
-    if let Some(ref sid) = service_id {
-        single_stmt.push_sql(" AND primaryEntityId = ");
-        single_stmt.push_param(ChParamType::String, sid.clone());
-    } else {
-        req.service_filter
-            .append_to_statement(&mut single_stmt, "primaryEntityId");
-    }
+    span_filter.append_to_statement(&mut single_stmt, "primaryEntityId");
     single_stmt.push_sql(" GROUP BY traceId LIMIT 100000)");
 
-    // 2. Log linkage stats
-    let mut log_stmt = Statement::from_sql(
-        "SELECT count() AS logCount, \
-         countIf(isNotNull(traceId) AND traceId != '') AS linkedLogs FROM ",
-    );
-    log_stmt.push_identifier(db);
-    log_stmt.push_sql(".LogItemV3 WHERE projectId = ");
-    log_stmt.push_param(ChParamType::String, req.project_id.clone());
-    log_stmt.push_sql(" AND time >= ");
-    log_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
-    log_stmt.push_sql(" AND time <= ");
-    log_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
-    log_stmt.push_sql(" AND retentionDate >= now()");
-    if let Some(ref sid) = service_id {
-        log_stmt.push_sql(" AND primaryEntityId = ");
-        log_stmt.push_param(ChParamType::String, sid.clone());
-    } else {
-        req.service_filter
-            .append_to_statement(&mut log_stmt, "primaryEntityId");
-    }
-
+    // 2. Log linkage stats (only queried when caller holds LogItemV3 read scope)
     let qs = QuerySettings::interactive().with_bound_scan_memory(true);
+    let log_fut = async {
+        let Some(ref lf) = log_filter else {
+            return Ok(Vec::new());
+        };
+        let mut log_stmt = Statement::from_sql(
+            "SELECT count() AS logCount, \
+             countIf(isNotNull(traceId) AND traceId != '') AS linkedLogs FROM ",
+        );
+        log_stmt.push_identifier(db);
+        log_stmt.push_sql(".LogItemV3 WHERE projectId = ");
+        log_stmt.push_param(ChParamType::String, project_id.clone());
+        log_stmt.push_sql(" AND time >= ");
+        log_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+        log_stmt.push_sql(" AND time <= ");
+        log_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+        log_stmt.push_sql(" AND retentionDate >= now()");
+        lf.append_to_statement(&mut log_stmt, "primaryEntityId");
+        st.client.query_statement_json_values(&log_stmt, &qs).await
+    };
+
     let (span_rows, single_rows, log_rows) = tokio::try_join!(
         st.client.query_statement_json_values(&span_stmt, &qs),
         st.client.query_statement_json_values(&single_stmt, &qs),
-        st.client.query_statement_json_values(&log_stmt, &qs),
+        log_fut,
     )?;
 
     let span_count = span_rows
@@ -881,91 +942,124 @@ pub(super) async fn llm_setup_check(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request_with_default_hours(&h, b, SIG_TRACE, 24).await?;
+    let (project_id, span_scope) =
+        authorize_guarded_read(&h, Some(&b), SIG_TRACE.table, "Invalid Project ID").await?;
+    let safe = copy_safe_json_value(&b);
+    let body = safe.as_object().cloned().unwrap_or_default();
+    let requested = extract_opt_string_vec(&body, "serviceIds")
+        .or_else(|| extract_opt_string_vec(&body, "telemetryServiceIds"))
+        .or_else(|| {
+            body.get("serviceId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| vec![s.to_string()])
+        });
+    let excluded = extract_opt_string_vec(&body, "excludedServiceIds");
+    let span_filter = span_scope.to_service_filter(requested.as_deref(), excluded.as_deref());
+    let metric_filter = optional_secondary_signal_filter(
+        &h,
+        &b,
+        SIG_METRIC,
+        requested.as_deref(),
+        excluded.as_deref(),
+    )
+    .await?;
+
     let now = Utc::now();
     let recent_start = now - ChronoDuration::hours(24);
     let db = st.client.database();
-
-    let mut apps_stmt = Statement::from_sql(
-        "SELECT count() AS callsRecently, max(startTime) AS newestCallAt, \
-         countIf(llmCallKind = 'answer') AS answersRecently, \
-         countIf(llmCallKind = 'answer' AND llmUserMessagePreview != '') AS answersWithContent \
-         FROM ",
-    );
-    apps_stmt.push_identifier(db);
-    apps_stmt.push_sql(".SpanItemV3 WHERE projectId = ");
-    apps_stmt.push_param(ChParamType::String, req.project_id.clone());
-    apps_stmt.push_sql(" AND startTime >= ");
-    apps_stmt.push_param(
-        ChParamType::DateTime,
-        format_clickhouse_datetime(recent_start),
-    );
-    apps_stmt.push_sql(" AND retentionDate >= now() AND isLlmSpan = true");
-    req.service_filter
-        .append_to_statement(&mut apps_stmt, "primaryEntityId");
-
-    let mut svc_stmt = Statement::from_sql(
-        "SELECT primaryEntityId AS serviceId, count() AS calls, max(startTime) AS newestAt FROM ",
-    );
-    svc_stmt.push_identifier(db);
-    svc_stmt.push_sql(".SpanItemV3 WHERE projectId = ");
-    svc_stmt.push_param(ChParamType::String, req.project_id.clone());
-    svc_stmt.push_sql(" AND startTime >= ");
-    svc_stmt.push_param(
-        ChParamType::DateTime,
-        format_clickhouse_datetime(recent_start),
-    );
-    svc_stmt.push_sql(" AND retentionDate >= now() AND isLlmSpan = true");
-    req.service_filter
-        .append_to_statement(&mut svc_stmt, "primaryEntityId");
-    svc_stmt.push_sql(" GROUP BY primaryEntityId ORDER BY calls DESC LIMIT 50");
-
-    let mut prov_stmt =
-        Statement::from_sql("SELECT coalesce(llmSystem, '') AS name, count() AS calls FROM ");
-    prov_stmt.push_identifier(db);
-    prov_stmt.push_sql(".SpanItemV3 WHERE projectId = ");
-    prov_stmt.push_param(ChParamType::String, req.project_id.clone());
-    prov_stmt.push_sql(" AND startTime >= ");
-    prov_stmt.push_param(
-        ChParamType::DateTime,
-        format_clickhouse_datetime(recent_start),
-    );
-    prov_stmt.push_sql(" AND retentionDate >= now() AND isLlmSpan = true");
-    req.service_filter
-        .append_to_statement(&mut prov_stmt, "primaryEntityId");
-    prov_stmt.push_sql(" GROUP BY name HAVING name != '' ORDER BY calls DESC LIMIT 50");
-
-    let mut met_stmt = Statement::from_sql(
-        "SELECT multiIf(\
-           startsWith(name, 'claude_code.'), 'claude-code', \
-           startsWith(name, 'codex.'), 'codex', \
-           startsWith(name, 'gemini_cli.'), 'gemini-cli', \
-           startsWith(name, 'cursor.'), 'cursor', \
-           startsWith(name, 'copilot.'), 'copilot', \
-           'genai') AS source, count() AS points, max(time) AS newestAt FROM ",
-    );
-    met_stmt.push_identifier(db);
-    met_stmt.push_sql(".MetricItemV3 WHERE projectId = ");
-    met_stmt.push_param(ChParamType::String, req.project_id.clone());
-    met_stmt.push_sql(" AND time >= ");
-    met_stmt.push_param(
-        ChParamType::DateTime,
-        format_clickhouse_datetime(recent_start),
-    );
-    met_stmt.push_sql(
-        " AND retentionDate >= now() AND (startsWith(name, 'gen_ai.') OR startsWith(name, 'claude_code.') \
-         OR startsWith(name, 'codex.') OR startsWith(name, 'gemini_cli.') \
-         OR startsWith(name, 'cursor.') OR startsWith(name, 'copilot.')) \
-         GROUP BY source",
-    );
-
     let qs = QuerySettings::interactive().with_bound_scan_memory(true);
-    let (apps_r, svc_r, prov_r, met_r) = tokio::try_join!(
-        st.client.query_statement_json_values(&apps_stmt, &qs),
-        st.client.query_statement_json_values(&svc_stmt, &qs),
-        st.client.query_statement_json_values(&prov_stmt, &qs),
-        st.client.query_statement_json_values(&met_stmt, &qs),
-    )?;
+
+    let span_queries_fut = async {
+        if span_filter.denies_all() {
+            return Ok((Vec::new(), Vec::new(), Vec::new()));
+        }
+        let mut apps_stmt = Statement::from_sql(
+            "SELECT count() AS callsRecently, max(startTime) AS newestCallAt, \
+             countIf(llmCallKind = 'answer') AS answersRecently, \
+             countIf(llmCallKind = 'answer' AND llmUserMessagePreview != '') AS answersWithContent \
+             FROM ",
+        );
+        apps_stmt.push_identifier(db);
+        apps_stmt.push_sql(".SpanItemV3 WHERE projectId = ");
+        apps_stmt.push_param(ChParamType::String, project_id.clone());
+        apps_stmt.push_sql(" AND startTime >= ");
+        apps_stmt.push_param(
+            ChParamType::DateTime,
+            format_clickhouse_datetime(recent_start),
+        );
+        apps_stmt.push_sql(" AND retentionDate >= now() AND isLlmSpan = true");
+        span_filter.append_to_statement(&mut apps_stmt, "primaryEntityId");
+
+        let mut svc_stmt = Statement::from_sql(
+            "SELECT primaryEntityId AS serviceId, count() AS calls, max(startTime) AS newestAt FROM ",
+        );
+        svc_stmt.push_identifier(db);
+        svc_stmt.push_sql(".SpanItemV3 WHERE projectId = ");
+        svc_stmt.push_param(ChParamType::String, project_id.clone());
+        svc_stmt.push_sql(" AND startTime >= ");
+        svc_stmt.push_param(
+            ChParamType::DateTime,
+            format_clickhouse_datetime(recent_start),
+        );
+        svc_stmt.push_sql(" AND retentionDate >= now() AND isLlmSpan = true");
+        span_filter.append_to_statement(&mut svc_stmt, "primaryEntityId");
+        svc_stmt.push_sql(" GROUP BY primaryEntityId ORDER BY calls DESC LIMIT 50");
+
+        let mut prov_stmt =
+            Statement::from_sql("SELECT coalesce(llmSystem, '') AS name, count() AS calls FROM ");
+        prov_stmt.push_identifier(db);
+        prov_stmt.push_sql(".SpanItemV3 WHERE projectId = ");
+        prov_stmt.push_param(ChParamType::String, project_id.clone());
+        prov_stmt.push_sql(" AND startTime >= ");
+        prov_stmt.push_param(
+            ChParamType::DateTime,
+            format_clickhouse_datetime(recent_start),
+        );
+        prov_stmt.push_sql(" AND retentionDate >= now() AND isLlmSpan = true");
+        span_filter.append_to_statement(&mut prov_stmt, "primaryEntityId");
+        prov_stmt.push_sql(" GROUP BY name HAVING name != '' ORDER BY calls DESC LIMIT 50");
+
+        tokio::try_join!(
+            st.client.query_statement_json_values(&apps_stmt, &qs),
+            st.client.query_statement_json_values(&svc_stmt, &qs),
+            st.client.query_statement_json_values(&prov_stmt, &qs),
+        )
+    };
+
+    let met_fut = async {
+        let Some(ref mf) = metric_filter else {
+            return Ok(Vec::new());
+        };
+        let mut met_stmt = Statement::from_sql(
+            "SELECT multiIf(\
+               startsWith(name, 'claude_code.'), 'claude-code', \
+               startsWith(name, 'codex.'), 'codex', \
+               startsWith(name, 'gemini_cli.'), 'gemini-cli', \
+               startsWith(name, 'cursor.'), 'cursor', \
+               startsWith(name, 'copilot.'), 'copilot', \
+               'genai') AS source, count() AS points, max(time) AS newestAt FROM ",
+        );
+        met_stmt.push_identifier(db);
+        met_stmt.push_sql(".MetricItemV3 WHERE projectId = ");
+        met_stmt.push_param(ChParamType::String, project_id.clone());
+        met_stmt.push_sql(" AND time >= ");
+        met_stmt.push_param(
+            ChParamType::DateTime,
+            format_clickhouse_datetime(recent_start),
+        );
+        met_stmt.push_sql(
+            " AND retentionDate >= now() AND (startsWith(name, 'gen_ai.') OR startsWith(name, 'claude_code.') \
+             OR startsWith(name, 'codex.') OR startsWith(name, 'gemini_cli.') \
+             OR startsWith(name, 'cursor.') OR startsWith(name, 'copilot.'))",
+        );
+        mf.append_to_statement(&mut met_stmt, "primaryEntityId");
+        met_stmt.push_sql(" GROUP BY source");
+        st.client.query_statement_json_values(&met_stmt, &qs).await
+    };
+
+    let ((apps_r, svc_r, prov_r), met_r) = tokio::try_join!(span_queries_fut, met_fut)?;
 
     let a_obj = apps_r.first().and_then(Value::as_object);
     let calls_recently = a_obj.map_or(0, |o| json_to_u64(o.get("callsRecently")));

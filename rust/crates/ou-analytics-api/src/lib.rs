@@ -131,6 +131,8 @@ pub struct AnalyticsApiState {
     /// Where newly created analytics rows that enable realtime events (e.g. `ExceptionItemV3`)
     /// are announced to live dashboard subscribers (`AnalyticsDatabaseService.onTriggerRealtime`).
     realtime_emitter: Option<Arc<dyn AnalyticsRealtimeEmitter>>,
+    /// Whether billing plan gates are enforced (`BILLING_ENABLED`, Node's `IsBillingEnabled`).
+    is_billing_enabled: bool,
 }
 
 /// The caller resolver holds the secrets sessions are signed with: it is not printed.
@@ -149,6 +151,9 @@ impl AnalyticsApiState {
     /// retention, telling callers apart with `callers` (see [`caller::AuthenticatedCallers`]).
     pub fn new(client: ClickHouseClient, callers: Arc<dyn CallerResolver>) -> Self {
         let source_map_max_bytes = ou_telemetry::source_maps::max_bytes_per_resolve();
+        let is_billing_enabled = ou_config::EnvSource::from_process_env()
+            .ok()
+            .is_some_and(|env| env.parse_switch("BILLING_ENABLED", false, true, &mut Vec::new()));
         Self {
             client,
             cache: SnappedWindowCache::default(),
@@ -161,7 +166,19 @@ impl AnalyticsApiState {
             compatible_query_limit: None,
             audit_log: None,
             realtime_emitter: None,
+            is_billing_enabled,
         }
+    }
+
+    /// Overrides whether billing plan gates are enforced (`BILLING_ENABLED`).
+    pub fn with_billing_enabled(mut self, enabled: bool) -> Self {
+        self.is_billing_enabled = enabled;
+        self
+    }
+
+    /// Returns whether billing plan gates are enforced (`BILLING_ENABLED`).
+    pub const fn is_billing_enabled(&self) -> bool {
+        self.is_billing_enabled
     }
 
     /// Announces newly created rows of realtime-enabled analytics tables on `emitter`.

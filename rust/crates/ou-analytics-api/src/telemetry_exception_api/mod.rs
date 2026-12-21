@@ -12,7 +12,7 @@
 
 pub(super) use crate::audit_log_access::interaction_props_for_caller;
 pub(super) use crate::caller::RequestCaller;
-pub(super) use crate::scope::{CallerContext, TelemetryServiceFilter};
+pub(super) use crate::scope::{CallerContext, TelemetryReadScope, TelemetryServiceFilter};
 pub(super) use crate::telemetry_api::authorize_guarded_caller;
 pub(super) use crate::{attach_request_id, AnalyticsApiError, AnalyticsApiState};
 pub(super) use axum::extract::{Path, State};
@@ -26,12 +26,15 @@ pub(super) use ou_db_ch::{
     format_clickhouse_datetime, parse_datetime_value, ChParamType, ParamOptions, QuerySettings,
     Statement,
 };
-pub(super) use ou_db_pg::{AuditEvent, AuditUpdate};
+pub(super) use ou_db_pg::{
+    AuditEvent, AuditUpdate, DbError, PgService, PgServiceConfig, RbacEngine, SqlxPgExecutor,
+};
+pub(super) use ou_schema_ir::find_pg_table;
 pub(super) use ou_telemetry::exception_merge::{
     merge_exceptions, record_exception_activity, ExceptionMergeError, ExceptionTakeIn,
     LockedExceptionRow, MergeActor, MovedException, LOCKED_ROW_SELECT,
 };
-pub(super) use ou_wire::copy_safe_json_value;
+pub(super) use ou_wire::{copy_safe_json_value, ExceptionCode};
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::postgres::PgRow;
 pub(super) use sqlx::{FromRow, PgPool, Postgres, QueryBuilder, Row};
@@ -228,33 +231,6 @@ pub(crate) fn push_pg_service_filter(
             qb.push("::uuid[]))");
         }
     }
-}
-
-fn require_exception_write(caller: &CallerContext) -> Result<(), AnalyticsApiError> {
-    if caller.is_root || caller.is_master_admin {
-        return Ok(());
-    }
-    if !caller.can_write {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "You do not have permission to edit these exceptions.".to_string(),
-        ));
-    }
-    let has_edit = caller.permissions.iter().any(|p| {
-        matches!(
-            p.as_str(),
-            "ProjectOwner"
-                | "ProjectAdmin"
-                | "ProjectMember"
-                | "EditProjectException"
-                | "EditProjectTelemetryException"
-        )
-    });
-    if !has_edit {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "You do not have permission to edit these exceptions.".to_string(),
-        ));
-    }
-    Ok(())
 }
 
 fn json_to_u64(v: Option<&Value>) -> u64 {
@@ -575,13 +551,6 @@ type SimilarCandidateTuple = (
     Option<DateTime<Utc>>,
     bool,
     bool,
-);
-type MergeSplitSourceTuple = (
-    String,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<DateTime<Utc>>,
 );
 
 // ============================================================================

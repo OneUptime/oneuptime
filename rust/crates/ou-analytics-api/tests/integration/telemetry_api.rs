@@ -406,40 +406,52 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
     }
 
-    // 9. RUM Product Analytics (11 routes)
+    // 9. RUM Product Analytics (11 routes — require valid rumApplicationId)
+    let pa_app_id = "00000000-0000-0000-0000-000000000099";
+    let pa_window = json!({
+        "rumApplicationId": pa_app_id,
+        "startTime": "2026-05-01T10:00:00Z",
+        "endTime": "2026-05-01T11:00:00Z",
+    });
     for (path, payload) in [
-        ("/telemetry/rum/product-analytics/summary", window.clone()),
-        ("/telemetry/rum/product-analytics/trend", window.clone()),
+        (
+            "/telemetry/rum/product-analytics/summary",
+            pa_window.clone(),
+        ),
+        ("/telemetry/rum/product-analytics/trend", pa_window.clone()),
         (
             "/telemetry/rum/product-analytics/breakdown",
-            json!({"groupBy": "browser", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+            json!({"rumApplicationId": pa_app_id, "groupBy": "browser", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
         ),
-        ("/telemetry/rum/product-analytics/people", window.clone()),
+        ("/telemetry/rum/product-analytics/people", pa_window.clone()),
         (
             "/telemetry/rum/product-analytics/person",
-            json!({"personKey": "user-1", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+            json!({"rumApplicationId": pa_app_id, "personKey": "user-1", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
         ),
         (
             "/telemetry/rum/product-analytics/event-names",
-            window.clone(),
+            pa_window.clone(),
         ),
         (
             "/telemetry/rum/product-analytics/event-trend",
-            json!({"eventName": "checkout_completed", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+            json!({"rumApplicationId": pa_app_id, "eventName": "checkout_completed", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
         ),
         (
             "/telemetry/rum/product-analytics/event-breakdown",
-            json!({"eventName": "checkout_completed", "property": "plan", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+            json!({"rumApplicationId": pa_app_id, "eventName": "checkout_completed", "property": "plan", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
         ),
         (
             "/telemetry/rum/product-analytics/event-properties",
-            json!({"eventName": "checkout_completed", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+            json!({"rumApplicationId": pa_app_id, "eventName": "checkout_completed", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
         ),
         (
             "/telemetry/rum/product-analytics/funnel",
-            json!({"steps": ["visit", "add_to_cart", "checkout"], "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+            json!({"rumApplicationId": pa_app_id, "steps": ["visit", "add_to_cart", "checkout"], "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
         ),
-        ("/telemetry/rum/product-analytics/retention", window.clone()),
+        (
+            "/telemetry/rum/product-analytics/retention",
+            pa_window.clone(),
+        ),
     ] {
         let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
         assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
@@ -513,6 +525,7 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
             "/telemetry/rum/product-analytics/breakdown",
             &hdrs,
             Some(json!({
+                "rumApplicationId": pa_app_id,
                 "groupBy": by,
                 "startTime": "2026-05-01T10:00:00Z",
                 "endTime": "2026-05-01T11:00:00Z"
@@ -740,6 +753,7 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
     )
     .await?;
     assert!(!sent().contains("ILIKE"), "{}", sent());
+    let pa_app_id = "00000000-0000-0000-0000-000000000099";
     for (by, sql) in [
         ("osName", "max(osName) AS dimVal"),
         ("browserName", "max(browserName) AS dimVal"),
@@ -748,7 +762,7 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
         read(
             &router,
             "/telemetry/rum/product-analytics/breakdown",
-            json!({"dimension": by}),
+            json!({"rumApplicationId": pa_app_id, "dimension": by}),
         )
         .await?;
         assert!(sent().contains(sql), "{by}: {}", sent());
@@ -799,12 +813,12 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
         ),
         (
             "/telemetry/rum/product-analytics/person",
-            json!({}),
+            json!({"rumApplicationId": pa_app_id}),
             "personKey is required",
         ),
         (
             "/telemetry/rum/product-analytics/funnel",
-            json!({"steps": []}),
+            json!({"rumApplicationId": pa_app_id, "steps": []}),
             "steps must contain between 1 and 6 items",
         ),
     ] {
@@ -882,7 +896,7 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
     let (st, pa_summary) = read(
         &router,
         "/telemetry/rum/product-analytics/summary",
-        json!({}),
+        json!({"rumApplicationId": pa_app_id}),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);

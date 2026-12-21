@@ -4,6 +4,7 @@
 mod common;
 
 mod audit_log_access;
+mod audit_p0_security;
 mod base_api;
 mod callers;
 mod change_event_retention;

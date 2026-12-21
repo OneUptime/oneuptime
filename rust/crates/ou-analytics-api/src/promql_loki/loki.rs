@@ -527,20 +527,41 @@ pub(super) fn parse_loki_time_ns(raw: Option<&String>, default_ns: i128) -> Resu
         return Ok(default_ns);
     };
     if let Ok(int_val) = s.parse::<i128>() {
-        return Ok(if s.len() <= 10 {
-            int_val * 1_000_000_000
+        if int_val < 0 {
+            return Err(format!("could not parse Loki timestamp {s:?}"));
+        }
+        let ns = if s.len() <= 10 {
+            int_val
+                .checked_mul(1_000_000_000)
+                .ok_or_else(|| format!("could not parse Loki timestamp {s:?}"))?
         } else {
             int_val
-        });
+        };
+        if !(MIN_VALID_TIMESTAMP_NS..=MAX_VALID_TIMESTAMP_NS).contains(&ns) {
+            return Err(format!("could not parse Loki timestamp {s:?}"));
+        }
+        return Ok(ns);
     }
     if let Ok(secs) = s.parse::<f64>() {
-        if secs.is_finite() {
-            return Ok((secs * 1_000_000_000.0).round() as i128);
+        let ns_f = secs * 1_000_000_000.0;
+        if !ns_f.is_finite()
+            || ns_f < MIN_VALID_TIMESTAMP_NS as f64
+            || ns_f > MAX_VALID_TIMESTAMP_NS as f64
+        {
+            return Err(format!("could not parse Loki timestamp {s:?}"));
         }
+        let ns = ns_f.round() as i128;
+        if !(MIN_VALID_TIMESTAMP_NS..=MAX_VALID_TIMESTAMP_NS).contains(&ns) {
+            return Err(format!("could not parse Loki timestamp {s:?}"));
+        }
+        return Ok(ns);
     }
-    parse_datetime_str(s)
-        .map(|dt| i128::from(dt.timestamp_nanos_opt().unwrap_or(0)))
-        .map_err(|_| format!("could not parse Loki timestamp {s:?}"))
+    let dt = parse_datetime_str(s).map_err(|_| format!("could not parse Loki timestamp {s:?}"))?;
+    let ns = i128::from(dt.timestamp()) * 1_000_000_000 + i128::from(dt.timestamp_subsec_nanos());
+    if !(MIN_VALID_TIMESTAMP_NS..=MAX_VALID_TIMESTAMP_NS).contains(&ns) {
+        return Err(format!("could not parse Loki timestamp {s:?}"));
+    }
+    Ok(ns)
 }
 
 pub(super) fn ns_to_utc(ns: i128) -> DateTime<Utc> {
@@ -590,7 +611,7 @@ pub(super) async fn loki_query(
             pipeline,
             range_ms,
         } => {
-            let start = ns_to_utc(eval_ns - i128::from(range_ms) * 1_000_000);
+            let start = ns_to_utc(eval_ns.saturating_sub(i128::from(range_ms) * 1_000_000).max(0));
             let end = ns_to_utc(eval_ns);
             run_loki_metric_query(
                 &state,
@@ -638,10 +659,19 @@ pub(super) async fn loki_query_range(
         Ok(t) => t,
         Err(e) => return loki_text_error(StatusCode::BAD_REQUEST, &e),
     };
-    let start_ns = match parse_loki_time_ns(params.get("start"), end_ns - 3_600_000_000_000) {
+    let start_ns = match parse_loki_time_ns(
+        params.get("start"),
+        end_ns.saturating_sub(3_600_000_000_000).max(0),
+    ) {
         Ok(t) => t,
         Err(e) => return loki_text_error(StatusCode::BAD_REQUEST, &e),
     };
+    if end_ns < start_ns {
+        return loki_text_error(
+            StatusCode::BAD_REQUEST,
+            "end timestamp must not be before start timestamp",
+        );
+    }
     let start = ns_to_utc(start_ns);
     let end = ns_to_utc(end_ns);
 
@@ -796,7 +826,11 @@ pub(super) async fn run_loki_metric_query(
     let mut series: Vec<EvalSeries> = if needs_post_stages {
         // Fetch matching rows over [start - range_ms, end] to run pipeline stages (`| json`, `| logfmt`, `| unwrap`).
         let fetch_start = if as_matrix {
-            DateTime::from_timestamp_millis(start.timestamp_millis() - range_ms).unwrap_or(start)
+            start
+                .timestamp_millis()
+                .checked_sub(range_ms)
+                .and_then(DateTime::from_timestamp_millis)
+                .unwrap_or(start)
         } else {
             start
         };
@@ -825,7 +859,10 @@ pub(super) async fn run_loki_metric_query(
             let end_ms = end.timestamp_millis();
             while cur <= end_ms && ts.len() < PROMQL_MAX_RANGE_STEPS {
                 ts.push(cur);
-                cur = cur.saturating_add(eff_step);
+                let Some(next) = cur.checked_add(eff_step) else {
+                    break;
+                };
+                cur = next;
             }
             ts
         } else {
@@ -1063,11 +1100,25 @@ pub(super) async fn loki_labels(
         Err(resp) => return resp,
     };
     let now_ns = i128::from(Utc::now().timestamp_millis()) * 1_000_000;
-    let end = ns_to_utc(parse_loki_time_ns(params.get("end"), now_ns).unwrap_or(now_ns));
-    let start = ns_to_utc(
-        parse_loki_time_ns(params.get("start"), now_ns - 3_600_000_000_000)
-            .unwrap_or(now_ns - 3_600_000_000_000),
-    );
+    let end_ns = match parse_loki_time_ns(params.get("end"), now_ns) {
+        Ok(t) => t,
+        Err(e) => return loki_text_error(StatusCode::BAD_REQUEST, &e),
+    };
+    let start_ns = match parse_loki_time_ns(
+        params.get("start"),
+        end_ns.saturating_sub(3_600_000_000_000).max(0),
+    ) {
+        Ok(t) => t,
+        Err(e) => return loki_text_error(StatusCode::BAD_REQUEST, &e),
+    };
+    if end_ns < start_ns {
+        return loki_text_error(
+            StatusCode::BAD_REQUEST,
+            "end timestamp must not be before start timestamp",
+        );
+    }
+    let end = ns_to_utc(end_ns);
+    let start = ns_to_utc(start_ns);
 
     let mut stmt = Statement::from_sql("SELECT DISTINCT arrayJoin(attributeKeys) AS label FROM ");
     stmt.push_identifier(state.client.database());
@@ -1115,11 +1166,25 @@ pub(super) async fn loki_label_values(
         Err(resp) => return resp,
     };
     let now_ns = i128::from(Utc::now().timestamp_millis()) * 1_000_000;
-    let end = ns_to_utc(parse_loki_time_ns(params.get("end"), now_ns).unwrap_or(now_ns));
-    let start = ns_to_utc(
-        parse_loki_time_ns(params.get("start"), now_ns - 3_600_000_000_000)
-            .unwrap_or(now_ns - 3_600_000_000_000),
-    );
+    let end_ns = match parse_loki_time_ns(params.get("end"), now_ns) {
+        Ok(t) => t,
+        Err(e) => return loki_text_error(StatusCode::BAD_REQUEST, &e),
+    };
+    let start_ns = match parse_loki_time_ns(
+        params.get("start"),
+        end_ns.saturating_sub(3_600_000_000_000).max(0),
+    ) {
+        Ok(t) => t,
+        Err(e) => return loki_text_error(StatusCode::BAD_REQUEST, &e),
+    };
+    if end_ns < start_ns {
+        return loki_text_error(
+            StatusCode::BAD_REQUEST,
+            "end timestamp must not be before start timestamp",
+        );
+    }
+    let end = ns_to_utc(end_ns);
+    let start = ns_to_utc(start_ns);
 
     let mut stmt = Statement::new();
     if matches!(label_name.as_str(), "detected_level" | "level") {
@@ -1177,11 +1242,25 @@ pub(super) async fn loki_series(
         Err(resp) => return resp,
     };
     let now_ns = i128::from(Utc::now().timestamp_millis()) * 1_000_000;
-    let end = ns_to_utc(parse_loki_time_ns(params.get("end"), now_ns).unwrap_or(now_ns));
-    let start = ns_to_utc(
-        parse_loki_time_ns(params.get("start"), now_ns - 3_600_000_000_000)
-            .unwrap_or(now_ns - 3_600_000_000_000),
-    );
+    let end_ns = match parse_loki_time_ns(params.get("end"), now_ns) {
+        Ok(t) => t,
+        Err(e) => return loki_text_error(StatusCode::BAD_REQUEST, &e),
+    };
+    let start_ns = match parse_loki_time_ns(
+        params.get("start"),
+        end_ns.saturating_sub(3_600_000_000_000).max(0),
+    ) {
+        Ok(t) => t,
+        Err(e) => return loki_text_error(StatusCode::BAD_REQUEST, &e),
+    };
+    if end_ns < start_ns {
+        return loki_text_error(
+            StatusCode::BAD_REQUEST,
+            "end timestamp must not be before start timestamp",
+        );
+    }
+    let end = ns_to_utc(end_ns);
+    let start = ns_to_utc(start_ns);
     let pipeline = match params.get("match[]").or_else(|| params.get("match")) {
         Some(m) if !m.trim().is_empty() => match parse_logql(m) {
             Ok(LogQLExpr::Logs(pl)) => pl,
