@@ -494,6 +494,15 @@ fn build_ai_pipeline_state(
     // with the app's repository readers and read audience (#14464).
     let repo_readers = repository_readers(context);
     ou_ai::code_reads::install_repository_readers(Arc::new(repo_readers.clone()));
+    // Ask AI's docs search/read, chat code writes, and Data Security cloud responses (#16084).
+    crate::ai_startup_backends::install_ai_toolbox_backends(
+        &context.files.app(),
+        context.datastores.postgres.clone(),
+        context.database.service(),
+        context.env,
+        code_hosts_block_private_addresses(context.env, &mut Vec::new()),
+        github_app(context.env).map(Arc::new),
+    );
     state_builder = state_builder.with_telemetry_scope(Arc::new(
         ou_ai::code_fix::telemetry_scope::TelemetryScope::new(
             context.database.service(),

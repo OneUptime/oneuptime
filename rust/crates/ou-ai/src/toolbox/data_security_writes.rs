@@ -23,9 +23,19 @@ const MAX_REASON_LENGTH: usize = 500;
 const MAX_ACCEPTANCE_IN_DAYS: i64 = 365;
 const DEFAULT_ACCEPTANCE_IN_DAYS: i64 = 90;
 
-/// Supported Data Security cloud response actions (`ALL_DATA_SECURITY_RESPONSE_ACTIONS`).
+/// Supported Data Security cloud response actions (`ALL_DATA_SECURITY_RESPONSE_ACTIONS`)
+/// normalized to lowercase kebab-case, plus legacy kebab aliases.
 const VALID_RESPONSE_ACTIONS: &[&str] = &[
+    // Canonical Node DataSecurityResponseAction names (normalized to kebab-case).
     "block-public-access",
+    "revoke-sharing",
+    "turn-on-versioning",
+    "turn-on-soft-delete",
+    "turn-off-object-acls",
+    "turn-on-uniform-access",
+    "require-secure-transfer",
+    "turn-on-point-in-time-recovery",
+    // Backwards-compatible aliases.
     "enable-encryption",
     "enable-versioning",
     "enable-access-logging",
