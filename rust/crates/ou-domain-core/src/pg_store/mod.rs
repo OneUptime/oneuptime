@@ -23,6 +23,7 @@ pub use projects::{
 };
 pub use users::{
     API_KEY_WITHOUT_END_MS, REAUTHENTICATION_FAILED_REASON, SIGNED_IN_WITHOUT_SSO_REASON,
+    SIGN_IN_SETTINGS_CLEARED_REASON,
 };
 
 use crate::state::GitHubConnectStateRecord;

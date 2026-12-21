@@ -947,6 +947,67 @@ impl UserStore for InMemoryCoreStore {
             .insert(session_id.to_ascii_lowercase()))
     }
 
+    async fn count_people_with_sessions_without_sso(&self) -> Result<usize, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .users
+            .values()
+            .filter(|u| !u.is_master_admin && u.sessions_without_sso > 0)
+            .count())
+    }
+
+    async fn end_sessions_without_sso(&self) -> Result<u32, DomainError> {
+        let mut inner = self.inner.write();
+        let mut ended = 0u32;
+        for user in inner.users.values_mut() {
+            if !user.is_master_admin && user.sessions_without_sso > 0 {
+                ended = ended.saturating_add(user.sessions_without_sso);
+                user.sessions_without_sso = 0;
+            }
+        }
+        Ok(ended)
+    }
+
+    async fn end_user_sessions_without_sso(&self, user_id: &str) -> Result<u32, DomainError> {
+        let mut inner = self.inner.write();
+        let Some(user) = inner.users.get_mut(&user_id.trim().to_ascii_lowercase()) else {
+            return Ok(0);
+        };
+        let ended = user.sessions_without_sso;
+        user.sessions_without_sso = 0;
+        Ok(ended)
+    }
+
+    async fn count_people_with_saved_sign_in_settings(&self) -> Result<usize, DomainError> {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        Ok(self
+            .inner
+            .read()
+            .users
+            .values()
+            .filter(|u| {
+                !u.is_master_admin && crate::sign_in_clearing::has_anything_saved(u, now_ms)
+            })
+            .count())
+    }
+
+    async fn list_user_ids_with_saved_sign_in_settings(&self) -> Result<Vec<String>, DomainError> {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let mut ids: Vec<String> = self
+            .inner
+            .read()
+            .users
+            .values()
+            .filter(|u| {
+                !u.is_master_admin && crate::sign_in_clearing::has_anything_saved(u, now_ms)
+            })
+            .map(|u| u.id.clone())
+            .collect();
+        ids.sort();
+        Ok(ids)
+    }
+
     async fn rehash_password(
         &self,
         user_id: &str,

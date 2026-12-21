@@ -315,6 +315,24 @@ pub trait UserStore: Send + Sync {
         user_id: &str,
         session_id: &str,
     ) -> Result<bool, DomainError>;
+    /// Counts distinct non-master-admin, non-deleted users with at least one
+    /// live non-SSO session (`UserSessionService.countPeopleSignedInWithoutSso`).
+    async fn count_people_with_sessions_without_sso(&self) -> Result<usize, DomainError>;
+    /// Ends every live non-SSO session belonging to non-master-admin,
+    /// non-deleted users (`UserSessionService.endSessionsSignedInWithoutSso`),
+    /// announcing them and returning how many sessions ended.
+    async fn end_sessions_without_sso(&self) -> Result<u32, DomainError>;
+    /// Ends every live non-SSO session belonging to `user_id`
+    /// (`UserSessionService.endSessionsOfPeopleSignedInWithoutSso`),
+    /// announcing them and returning how many sessions ended.
+    async fn end_user_sessions_without_sso(&self, user_id: &str) -> Result<u32, DomainError>;
+    /// Counts non-master-admin, non-deleted users who still have any local
+    /// sign-in setting saved (`LocalSignInClearing.countPeopleCoveredBySsoRequirement`).
+    async fn count_people_with_saved_sign_in_settings(&self) -> Result<usize, DomainError>;
+    /// Lists IDs (sorted ascending) of non-master-admin, non-deleted users who
+    /// still have any local sign-in setting saved
+    /// (`LocalSignInClearing.findUserIdsCoveredBySsoRequirement`).
+    async fn list_user_ids_with_saved_sign_in_settings(&self) -> Result<Vec<String>, DomainError>;
     /// Stores `user_id`'s password hashed again, while it is still the hash
     /// and salt it was read with - not once it has changed since - without
     /// hooks, leaving `updatedAt` alone, and as a password of the person's

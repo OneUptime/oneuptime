@@ -4,6 +4,7 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
+use chrono::Utc;
 use ou_base_api::ProjectAuthState;
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::files_settings::{
@@ -850,10 +851,15 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
     }];
     owner.sessions_without_sso = 3;
     fx.store.upsert_user(owner).await?;
+    let mut member = user(&fx, MEMBER).await?;
+    member.password_hash = Some("member-hash".to_string());
+    member.password_salt = Some("member-salt".to_string());
+    fx.store.upsert_user(member).await?;
     let mut outsider = user(&fx, OUTSIDER).await?;
     outsider.has_local_sign_in = false;
     outsider.sessions_without_sso = 0;
     fx.store.upsert_user(outsider.clone()).await?;
+    fx.store.end_user_sessions_without_sso(OUTSIDER).await?;
     let mut master = user(&fx, MASTER).await?;
     master.password_hash = Some("master-hash".to_string());
     master.sessions_without_sso = 2;
@@ -1613,6 +1619,13 @@ async fn the_require_sso_card_counts_sessions_and_saved_sign_in_settings() -> Te
     let fx = Fixture::new()?;
     let sessions = "/api/global-config/sessions-without-sso";
     let saved = "/api/global-config/saved-sign-in-settings";
+    // Seed real passwords on OWNER, MEMBER, OUTSIDER so Postgres SQL and in-memory agree.
+    for uid in [OWNER, MEMBER, OUTSIDER] {
+        let mut person = user(&fx, uid).await?;
+        person.password_hash = Some("scrypt-hash".to_string());
+        person.password_salt = Some("salt".to_string());
+        fx.store.upsert_user(person).await?;
+    }
     // Fixture seeds 4 users: MASTER (excluded), OWNER, MEMBER, OUTSIDER (each 1 session).
     let reply = fx.get(sessions).by_master().send().await?;
     reply.assert_ok();
@@ -1637,16 +1650,26 @@ async fn the_require_sso_card_counts_sessions_and_saved_sign_in_settings() -> Te
     fx.store.upsert_user(owner).await?;
     let mut outsider = user(&fx, OUTSIDER).await?;
     outsider.has_local_sign_in = false;
-    outsider.sessions_without_sso = 0;
+    outsider.password_hash = None;
+    outsider.password_salt = None;
     fx.store.upsert_user(outsider).await?;
+    fx.store.end_user_sessions_without_sso(OUTSIDER).await?;
     let reply = fx.get(sessions).by_master().send().await?;
     assert_eq!(reply.json, json!({ "peopleCount": 2 }));
     let reply = fx.get(saved).by_master().send().await?;
     assert_eq!(reply.json, json!({ "peopleCount": 2 }));
 
-    // A pending password reset token also counts as a saved local sign-in setting.
+    // An expired password reset token does not count; a live future one does.
+    let mut outsider_expired = user(&fx, OUTSIDER).await?;
+    outsider_expired.reset_password_token_hash = Some("expired-reset-hash".to_string());
+    outsider_expired.reset_password_expires_at_ms = Some(Utc::now().timestamp_millis() - 3_600_000);
+    fx.store.upsert_user(outsider_expired).await?;
+    let reply = fx.get(saved).by_master().send().await?;
+    assert_eq!(reply.json, json!({ "peopleCount": 2 }));
+
     let mut outsider_reset = user(&fx, OUTSIDER).await?;
     outsider_reset.reset_password_token_hash = Some("pending-reset-hash".to_string());
+    outsider_reset.reset_password_expires_at_ms = Some(Utc::now().timestamp_millis() + 3_600_000);
     fx.store.upsert_user(outsider_reset).await?;
     let reply = fx.get(saved).by_master().send().await?;
     assert_eq!(reply.json, json!({ "peopleCount": 3 }));
