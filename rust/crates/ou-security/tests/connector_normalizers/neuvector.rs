@@ -477,3 +477,74 @@ fn produces_distinct_deterministic_event_uids_for_distinct_events_of_the_same_ki
     assert!(first.event_uid.starts_with("neuvector:incident:"));
     Ok(())
 }
+
+#[test]
+fn detects_all_neuvector_event_shapes_and_normalizes_operational_events() -> TestResult {
+    // Detection heuristics: threat_id + ip, policy_action + client_id, Exposure.Report, workload_id + response_rule_id, vuln counts
+    assert!(is_neuvector_event(&read(&json!({
+        "reported_at": "2026-02-01T10:00:00Z",
+        "threat_id": 42,
+        "client_ip": "198.51.100.5"
+    }))));
+    assert!(is_neuvector_event(&read(&json!({
+        "reported_at": "2026-02-01T10:00:00Z",
+        "policy_action": "deny",
+        "client_id": "wl-1"
+    }))));
+    assert!(is_neuvector_event(&read(&json!({
+        "reported_at": "2026-02-01T10:00:00Z",
+        "name": "Exposure.Report",
+        "entries": []
+    }))));
+    assert!(is_neuvector_event(&read(&json!({
+        "reported_at": "2026-02-01T10:00:00Z",
+        "workload_id": "wl-1",
+        "response_rule_id": 7
+    }))));
+    assert!(is_neuvector_event(&read(&json!({
+        "reported_at": "2026-02-01T10:00:00Z",
+        "critical_vul_cnt": 1,
+        "high_vul_cnt": 2,
+        "cvedb_version": "3.1"
+    }))));
+    assert!(!is_neuvector_event(&read(&json!({
+        "reported_at": "2026-02-01T10:00:00Z"
+    }))));
+
+    // Operational events: User.*, Container.* (with workload), and generic Event (with message & failure)
+    let user_op = normalized(&json!({
+        "reported_at": "2026-02-01T10:00:00Z",
+        "notification": "event",
+        "name": "User.Login.Failed",
+        "cluster_name": "prod",
+        "host_name": "ctrl-1",
+        "user": "admin",
+        "user_addr": "198.51.100.8"
+    }))?;
+    assert_eq!(user_op.status_name, "Failure");
+    assert_eq!(user_op.principal_user, "admin");
+
+    let cont_op = normalized(&json!({
+        "reported_at": "2026-02-01T10:00:00Z",
+        "notification": "event",
+        "name": "Container.Start",
+        "cluster_name": "prod",
+        "host_name": "node-1",
+        "workload_id": "wl-9",
+        "workload_name": "api-pod",
+        "workload_domain": "default"
+    }))?;
+    assert_eq!(cont_op.status_name, "Success");
+    assert!(cont_op.message.contains("Container.Start"));
+
+    let gen_op = normalized(&json!({
+        "reported_at": "2026-02-01T10:00:00Z",
+        "notification": "event",
+        "name": "Policy.Updated",
+        "cluster_name": "prod",
+        "host_name": "ctrl-1",
+        "message": "Policy changed by admin"
+    }))?;
+    assert_eq!(gen_op.message, "Policy changed by admin");
+    Ok(())
+}
