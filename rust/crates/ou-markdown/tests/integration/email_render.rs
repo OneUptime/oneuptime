@@ -169,3 +169,25 @@ fn text_of_many_token_opens_before_one_close_renders_in_linear_time() {
     )));
     assert!(html.ends_with(EMAIL_TRUNCATED_TEXT_NOTE_HTML));
 }
+
+#[test]
+fn over_long_video_url_is_restored_before_video_detection() {
+    // An over-long token (>2,000 chars) inside an image/video destination is held back by
+    // hold_back_over_long_text; restoring it before parse_markdown_video_url ensures it still
+    // renders as a "Watch video" anchor rather than a broken <img> tag.
+    let long_token = "a".repeat(2_500);
+    let url = format!("https://cdn.example.com/clips/demo.mp4?sig={long_token}#oneuptime-video");
+    let html = render_email_markdown(&format!("![Demo clip]({url})"));
+    assert!(
+        html.contains(r#"<a href="https://cdn.example.com/clips/demo.mp4?sig="#),
+        "expected Watch video anchor for over-long video URL, got: {html}"
+    );
+    assert!(
+        html.contains(">Demo clip</a>"),
+        "expected alt label in video anchor, got: {html}"
+    );
+    assert!(
+        !html.contains("<img"),
+        "over-long video URL must not fall back to <img>: {html}"
+    );
+}

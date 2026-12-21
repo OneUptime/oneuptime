@@ -43,7 +43,7 @@ pub fn write_percent(english: &str, language: &str) -> String {
 /// `"69,9\u{a0}%"`, `"۶۹٫۹٪"`.
 pub fn format_percent_floored(percent: f64, decimals: usize, language: &str) -> String {
     if !percent.is_finite() {
-        return "0%".to_string();
+        return write_percent("0%", language);
     }
     let clamped = percent.max(0.0);
     let decimals = decimals.min(6);
@@ -64,10 +64,11 @@ pub fn format_percent_floored(percent: f64, decimals: usize, language: &str) -> 
 /// A count formatted with `language`'s thousands grouping and digits (matching Node's
 /// `translator.formatNumber` / `Intl.NumberFormat`): `"1,234"`, `"1.234"`, `"۱٬۲۳۴"`.
 pub fn format_number(value: f64, language: &str) -> String {
-    if !value.is_finite() {
-        return "0".to_string();
-    }
-    let rounded = value.round();
+    let rounded = if value.is_finite() {
+        value.round()
+    } else {
+        0.0
+    };
     let reader = to_reader_language(Some(language));
     let Some(patterns) = intl::patterns(reader) else {
         return format!("{rounded:.0}");
@@ -321,5 +322,15 @@ mod tests {
         assert_eq!(write_unit("day", 1, "de"), "1\u{a0}Tag");
         assert_eq!(write_unit("day", 6, "de"), "6\u{a0}Tage");
         assert_eq!(write_unit("day", 6, "fa"), "۶\u{a0}روز");
+
+        // Non-finite values still localize into the reader's digits/percent affixes.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(format_percent_floored(bad, 1, "en"), "0%");
+            assert_eq!(format_percent_floored(bad, 1, "de"), "0\u{a0}%");
+            assert_eq!(format_percent_floored(bad, 1, "fa"), "۰٪");
+            assert_eq!(format_number(bad, "en"), "0");
+            assert_eq!(format_number(bad, "de"), "0");
+            assert_eq!(format_number(bad, "fa"), "۰");
+        }
     }
 }

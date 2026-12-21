@@ -81,23 +81,24 @@ pub fn to_supported_language(code: &str) -> Option<&'static str> {
     if trimmed.is_empty() {
         return None;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if matches!(lower.as_str(), "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant")
-        || lower.starts_with("zh-hant-")
-        || lower.starts_with("zh_tw")
-        || lower.starts_with("zh_hk")
+    let normalized = trimmed.to_ascii_lowercase().replace('_', "-");
+    if matches!(normalized.as_str(), "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant")
+        || normalized.starts_with("zh-tw-")
+        || normalized.starts_with("zh-hk-")
+        || normalized.starts_with("zh-mo-")
+        || normalized.starts_with("zh-hant-")
     {
         return Some("zh-TW");
     }
-    if lower == "zh" || lower.starts_with("zh-") || lower.starts_with("zh_") {
+    if normalized == "zh" || normalized.starts_with("zh-") {
         return Some("zh-CN");
     }
     for &supported in SUPPORTED_LOCALES {
-        if supported.eq_ignore_ascii_case(&lower) {
+        if supported.eq_ignore_ascii_case(&normalized) {
             return Some(supported);
         }
     }
-    let base = lower.split(['-', '_']).next().unwrap_or("");
+    let base = normalized.split('-').next().unwrap_or("");
     if matches!(base, "no" | "nb" | "nn") {
         return Some("no");
     }
@@ -223,9 +224,13 @@ impl ServerTranslator {
     }
 
     /// Translates a static string key, falling back to `english` if untranslated.
+    /// Untranslated English fallback strings keep English typography (`DEFAULT_LANGUAGE`),
+    /// matching [`Self::translate_template`] and [`Self::translate_plural`].
     pub fn translate_text(&self, english: &str) -> String {
-        let raw = self.lookup(english).unwrap_or(english);
-        apply_typography(self.language, raw)
+        match self.lookup(english) {
+            Some(raw) => apply_typography(self.language, raw),
+            None => apply_typography(DEFAULT_LANGUAGE, english),
+        }
     }
 
     /// Translates a template with `{{ key }}` interpolation, all-or-nothing English fallback,
@@ -557,7 +562,10 @@ mod tests {
             fr.translate_plural("{{count}} backup code", "{{count}} backup codes", 3, &[]);
         assert!(fr_plural_1.contains('1'));
         assert!(fr_plural_3.contains('3'));
-        assert_eq!(fr.translate_text("Hello !"), "Hello\u{202F}!");
+        // Untranslated English strings must NOT have French typography applied.
+        assert_eq!(fr.translate_text("Hello !"), "Hello !");
+        assert_eq!(fr.translate_text("Status : OK ?"), "Status : OK ?");
+        assert_eq!(apply_typography("fr", "Hello !"), "Hello\u{202F}!");
 
         let ru = ServerTranslator::for_reader(Some("ru"));
         assert!(ru
@@ -578,11 +586,29 @@ mod tests {
             .contains('1'));
 
         let fa = ServerTranslator::for_reader(Some("fa"));
-        assert_eq!(fa.translate_text("A \u{00B7} B"), "A \u{2022} B");
+        // Untranslated English fallback keeps its original separator, while Persian typography transforms translated strings.
+        assert_eq!(fa.translate_text("API \u{00B7} EU"), "API \u{00B7} EU");
+        assert_eq!(apply_typography("fa", "A \u{00B7} B"), "A \u{2022} B");
         assert_eq!(email_start(Some("fa")), "right");
         assert_eq!(email_end(Some("fa")), "left");
         assert_eq!(email_start(Some("en")), "left");
         assert_eq!(email_end(Some("en")), "right");
+
+        // Traditional Chinese tags with underscores or subtags map to zh-TW, never zh-CN.
+        for tag in [
+            "zh_Hant",
+            "zh_MO",
+            "zh_Hant_TW",
+            "zh_Hant_HK",
+            "zh-TW-u-ca-roc",
+            "zh-HK-x-private",
+            "zh-MO-u-nu-hanidec",
+        ] {
+            assert_eq!(to_supported_language(tag), Some("zh-TW"), "{tag}");
+        }
+        for tag in ["zh", "zh-CN", "zh_CN", "zh-Hans", "zh_Hans_CN", "zh-SG"] {
+            assert_eq!(to_supported_language(tag), Some("zh-CN"), "{tag}");
+        }
 
         // Unclosed brace & missing placeholder stay literal
         assert_eq!(

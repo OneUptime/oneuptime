@@ -450,7 +450,7 @@ impl<'l> Reading<'l> {
                     .at(time.wall.checked_add_signed(by).ok_or(Unreadable)?);
                 let end = start.plus(moved.lasts()?).ok_or(Unreadable)?;
                 self.keep(moved, &start, &end)
-            } else if at + seconds + SECONDS_PER_DAY >= self.starts {
+            } else if at.saturating_add(seconds).saturating_add(SECONDS_PER_DAY) >= self.starts {
                 let end = time.plus(lasts).ok_or(Unreadable)?;
                 self.keep(event, &time, &end)
             } else {
