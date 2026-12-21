@@ -3322,8 +3322,8 @@ async fn pg_code_fix_data_routes_require_claimed_run_and_block_cross_tenant_prob
     let llm = Arc::new(RecordingLlm::default());
     let cache = Arc::new(LocalCacheBackend::new(64));
     let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
-    billing.upsert_project(ProjectBillingState::enabled(&project_a.to_string(), 10_000));
-    billing.upsert_project(ProjectBillingState::enabled(&project_b.to_string(), 10_000));
+    billing.upsert_project(ProjectBillingState::enabled(project_a.to_string(), 10_000));
+    billing.upsert_project(ProjectBillingState::enabled(project_b.to_string(), 10_000));
     let state = Arc::new(AiState::with_pipeline_store(
         default_provider(),
         billing,

@@ -1131,7 +1131,8 @@ async fn pg_round_try_again_blocks_applied_steps_and_round_reads_checks_and_expl
     .fetch_one(&world.pool)
     .await?;
 
-    let events_to_insert: Vec<(i32, &str, Option<&str>, Option<Value>, Option<Value>)> = vec![
+    type TestRunEvent<'a> = (i32, &'a str, Option<&'a str>, Option<Value>, Option<Value>);
+    let events_to_insert: Vec<TestRunEvent<'_>> = vec![
         (
             1,
             "RunStarted",

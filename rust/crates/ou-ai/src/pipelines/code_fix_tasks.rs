@@ -121,8 +121,8 @@ fn run_matches_exception(run: &AiRunRecord, exception_id: &str) -> bool {
         && run_exception_id(run).is_some_and(|id| id.eq_ignore_ascii_case(exception_id))
 }
 
-/// Ports Node's `CodeFixAgentAuth.deniesAccessToProject` + `AIAgentDataAPI.deniesAccessToException`
-/// + `holdsRunOfProject`: every worker may only read an exception of a `Running` `CodeFix` run it
+/// Ports Node's `CodeFixAgentAuth.deniesAccessToProject`, `AIAgentDataAPI.deniesAccessToException`,
+/// and `holdsRunOfProject`: every worker may only read an exception of a `Running` `CodeFix` run it
 /// currently holds. A request naming `taskId` must name an active `CodeFix` run bound to
 /// `exception_id` and claimed by `identity`. A request omitting `taskId` is always refused for a
 /// global Runner and otherwise requires the project worker to hold an active `CodeFix` run for
