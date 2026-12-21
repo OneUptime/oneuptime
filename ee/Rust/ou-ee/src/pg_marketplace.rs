@@ -7,7 +7,8 @@ use crate::cloud_marketplace_adapters::{
     MarketplacePurchase, MarketplacePurchaseFacts, PurchaseStatus,
 };
 use crate::cloud_marketplace_usage::{
-    effective_status, purchase_of, select_purchases, set_marketplace_billing_status,
+    effective_status, purchase_of, resumes_billing, select_purchases,
+    set_marketplace_billing_status,
 };
 use crate::marketplace::{
     redirect_with_claim_cookie, CloudMarketplaceKind, PendingMarketplaceClaim,
@@ -408,11 +409,9 @@ impl PgMarketplaceStore {
         let Some((id, current, project_id)) = existing else {
             return Ok(None);
         };
-        let new_status = effective_status(
-            PurchaseStatus::parse(&current),
-            purchase.status,
-            project_id.is_some(),
-        );
+        let current_status = PurchaseStatus::parse(&current);
+        let new_status = effective_status(current_status, purchase.status, project_id.is_some());
+        let reset_usage_cursor = resumes_billing(current_status, new_status);
         let facts = &purchase.facts;
         sqlx::query(
             r#"UPDATE "MarketplaceSubscription"
@@ -428,6 +427,8 @@ impl PgMarketplaceStore {
                    "isFreeTrial" = COALESCE($11, "isFreeTrial"),
                    "externalState" = COALESCE($12, "externalState"),
                    "details" = COALESCE($13, "details"),
+                   "usageReportedUntil" = CASE WHEN $14 THEN NOW() ELSE "usageReportedUntil" END,
+                   "unreportedUsageInUSD" = CASE WHEN $14 THEN 0 ELSE "unreportedUsageInUSD" END,
                    "lastSyncedAt" = NOW(),
                    "updatedAt" = NOW()
                WHERE "_id" = $1"#,
@@ -445,6 +446,7 @@ impl PgMarketplaceStore {
         .bind(facts.is_free_trial)
         .bind(facts.external_state.as_deref())
         .bind(facts.details.as_ref())
+        .bind(reset_usage_cursor)
         .execute(&self.pool)
         .await
         .map_err(mp_err_str)?;

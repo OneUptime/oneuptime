@@ -1652,9 +1652,16 @@ async fn an_agreement_aws_reinstated_serves_its_project_again() -> TestResult {
         &pool,
         Purchase {
             status: "Suspended",
+            reported_until: Some(Utc::now() - ChronoDuration::days(5)),
             ..aws_purchase(project)
         },
     )
+    .await?;
+    sqlx::query(
+        r#"UPDATE "MarketplaceSubscription" SET "unreportedUsageInUSD" = 0.0075 WHERE _id = $1"#,
+    )
+    .bind(purchase)
+    .execute(&pool)
     .await?;
     // Not reported: no agreement to read it by.
     let unread = seed_purchase(
@@ -1674,6 +1681,7 @@ async fn an_agreement_aws_reinstated_serves_its_project_again() -> TestResult {
         json!({ "agreementId": AGREEMENT, "status": "ACTIVE", "proposalSummary": { "offerId": "offer-1" } }),
     );
 
+    let before_sync = Utc::now() - ChronoDuration::seconds(2);
     let (result, context) = run(
         &marketplaces.executor(&pool, cloud_env())?,
         "Marketplace:SyncPurchases",
@@ -1684,10 +1692,55 @@ async fn an_agreement_aws_reinstated_serves_its_project_again() -> TestResult {
     assert_eq!(marketplaces.aws.seen().len(), 1);
     let row = purchase_row(&pool, purchase).await?;
     assert_eq!(row.get::<String, _>("status"), "Active");
+    assert!(
+        row.get::<Option<DateTime<Utc>>, _>("usageReportedUntil")
+            .is_some_and(|at| at >= before_sync),
+        "reinstated purchase should advance usageReportedUntil to now (#16295)"
+    );
+    assert_eq!(row.get::<f64, _>("carried"), 0.0);
     assert_eq!(
         project_statuses(&pool, project).await?,
         ("active".to_string(), "active".to_string())
     );
+    // An hourly usage run right after reinstatement bills nothing across the 5-day suspended gap.
+    let (_, report_ctx) = run(
+        &marketplaces.executor(&pool, cloud_env())?,
+        "Marketplace:ReportUsage",
+    )
+    .await?;
+    assert!(!report_ctx.report.has_failed());
+    assert!(reports(&pool, purchase).await?.is_empty());
+
+    // A routine sync on an already-Active purchase keeps its usage cursor and carried cents.
+    let active_cursor = Utc::now() - ChronoDuration::minutes(25);
+    sqlx::query(
+        r#"UPDATE "MarketplaceSubscription"
+           SET "usageReportedUntil" = $2, "unreportedUsageInUSD" = 0.0061
+           WHERE _id = $1"#,
+    )
+    .bind(purchase)
+    .bind(active_cursor)
+    .execute(&pool)
+    .await?;
+    marketplaces.aws.answer_json(
+        200,
+        json!({ "agreementId": AGREEMENT, "status": "ACTIVE", "proposalSummary": { "offerId": "offer-1" } }),
+    );
+    let (_, resync_ctx) = run(
+        &marketplaces.executor(&pool, cloud_env())?,
+        "Marketplace:SyncPurchases",
+    )
+    .await?;
+    assert!(!resync_ctx.report.has_failed());
+    let still_active = purchase_row(&pool, purchase).await?;
+    assert_eq!(
+        still_active
+            .get::<Option<DateTime<Utc>>, _>("usageReportedUntil")
+            .map(|at| at.timestamp()),
+        Some(active_cursor.timestamp())
+    );
+    assert!((still_active.get::<f64, _>("carried") - 0.0061).abs() < 1e-6);
+
     let untouched = purchase_row(&pool, unread).await?;
     assert_eq!(untouched.get::<String, _>("status"), "Pending");
     assert!(untouched

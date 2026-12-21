@@ -1276,6 +1276,21 @@ pub fn effective_status(
     (Some(status) != current && !moves_back).then_some(status)
 }
 
+/// Whether moving a purchase from `current` to `new_status` resumes billing after a pause
+/// (`Cancelled` or `Suspended` back to `Active`): when it does, `usageReportedUntil` moves
+/// to now and `unreportedUsageInUSD` resets to zero so the next hourly report bills only
+/// from reactivation onward, never across the cancelled or suspended gap (#16295).
+pub fn resumes_billing(
+    current: Option<PurchaseStatus>,
+    new_status: Option<PurchaseStatus>,
+) -> bool {
+    new_status == Some(PurchaseStatus::Active)
+        && matches!(
+            current,
+            Some(PurchaseStatus::Cancelled | PurchaseStatus::Suspended)
+        )
+}
+
 impl CloudMarketplaceBilling<'_> {
     /// Every purchase that has not ended, read back from its marketplace
     /// (`syncAll`), so one whose webhook or event never arrived still ends, or
@@ -1339,6 +1354,7 @@ impl CloudMarketplaceBilling<'_> {
         reported: Option<PurchaseStatus>,
     ) -> Result<(), String> {
         let new_status = effective_status(purchase.status, reported, purchase.project_id.is_some());
+        let reset_usage_cursor = resumes_billing(purchase.status, new_status);
         sqlx::query(
             r#"UPDATE "MarketplaceSubscription"
                SET "externalCustomerId" = COALESCE($2, "externalCustomerId"),
@@ -1352,6 +1368,8 @@ impl CloudMarketplaceBilling<'_> {
                    "externalState" = COALESCE($10, "externalState"),
                    "details" = COALESCE($11, "details"),
                    "status" = COALESCE($12, "status"),
+                   "usageReportedUntil" = CASE WHEN $13 THEN NOW() ELSE "usageReportedUntil" END,
+                   "unreportedUsageInUSD" = CASE WHEN $13 THEN 0 ELSE "unreportedUsageInUSD" END,
                    "lastSyncedAt" = NOW(),
                    "updatedAt" = NOW()
                WHERE "_id" = $1"#,
@@ -1368,6 +1386,7 @@ impl CloudMarketplaceBilling<'_> {
         .bind(facts.external_state.as_deref())
         .bind(facts.details.as_ref())
         .bind(new_status.map(PurchaseStatus::as_str))
+        .bind(reset_usage_cursor)
         .execute(self.pool)
         .await
         .map_err(said)?;
@@ -1571,6 +1590,8 @@ mod tests {
             (Some(Active), Some(Pending), true, None),
             (Some(Active), Some(Suspended), true, Some(Suspended)),
             (Some(Suspended), Some(Active), true, Some(Active)),
+            (Some(Cancelled), Some(Active), true, Some(Active)),
+            (Some(Cancelled), Some(Active), false, Some(Pending)),
             (Some(Active), Some(Active), true, None),
             (Some(Active), None, true, None),
             (None, Some(Cancelled), false, Some(Cancelled)),
@@ -1579,6 +1600,25 @@ mod tests {
                 effective_status(current, reported, is_linked),
                 becomes,
                 "{current:?} {reported:?} {is_linked}"
+            );
+        }
+        for (current, new_status, expected) in [
+            (Some(Cancelled), Some(Active), true),
+            (Some(Suspended), Some(Active), true),
+            (Some(Active), Some(Active), false),
+            (Some(Active), None, false),
+            (Some(Pending), Some(Active), false),
+            (Some(Cancelled), Some(Pending), false),
+            (Some(Cancelled), None, false),
+            (Some(Active), Some(Cancelled), false),
+            (Some(Active), Some(Suspended), false),
+            (Some(Cancelled), Some(Suspended), false),
+            (None, Some(Active), false),
+        ] {
+            assert_eq!(
+                resumes_billing(current, new_status),
+                expected,
+                "{current:?} -> {new_status:?}"
             );
         }
     }
