@@ -182,16 +182,12 @@ impl ValkeyCacheBackend {
     /// when no hash is there. Read with a script, which answers a flat list
     /// whatever protocol the connection speaks.
     pub async fn hash_entries(&self, key: &str) -> Result<HashMap<String, String>, CacheError> {
-        let flat: Vec<String> = self
-            .client
-            .eval(HGETALL_LUA, vec![key.to_string()], Vec::<String>::new())
-            .await?;
-        let mut entries = HashMap::with_capacity(flat.len() / 2);
-        let mut flat = flat.into_iter();
-        while let (Some(field), Some(value)) = (flat.next(), flat.next()) {
-            entries.insert(field, value);
-        }
-        Ok(entries)
+        valkey_hash_entries(&self.client, key).await
+    }
+
+    /// Reads one `field` of the hash at `key` (`HGET`), returning `None` if absent.
+    pub async fn hash_get(&self, key: &str, field: &str) -> Result<Option<String>, CacheError> {
+        valkey_hash_get(&self.client, key, field).await
     }
 
     /// Sets `field` of the hash at `key` to `value`, and the hash to expire
@@ -203,31 +199,38 @@ impl ValkeyCacheBackend {
         value: &str,
         ttl: Duration,
     ) -> Result<(), CacheError> {
-        let _: i64 = self
-            .client
-            .eval(
-                HSET_EXPIRE_LUA,
-                vec![key.to_string()],
-                vec![
-                    field.to_string(),
-                    value.to_string(),
-                    ttl.as_secs().max(1).to_string(),
-                ],
-            )
-            .await?;
-        Ok(())
+        valkey_hash_set_with_expiry(&self.client, key, field, value, ttl).await
+    }
+
+    /// Sets `field` of the hash at `key` to `value`, sets the hash's expiry to
+    /// `ttl`, and returns the resulting `HLEN` atomically.
+    pub async fn hash_set_with_expiry_and_len(
+        &self,
+        key: &str,
+        field: &str,
+        value: &str,
+        ttl: Duration,
+    ) -> Result<usize, CacheError> {
+        valkey_hash_set_with_expiry_and_len(&self.client, key, field, value, ttl).await
     }
 
     /// Takes `fields` out of the hash at `key` (`HDEL`): how many were there.
     pub async fn hash_delete(&self, key: &str, fields: &[String]) -> Result<u64, CacheError> {
-        if fields.is_empty() {
-            return Ok(0);
-        }
-        let removed: i64 = self
-            .client
-            .eval(HDEL_LUA, vec![key.to_string()], fields.to_vec())
-            .await?;
-        Ok(u64::try_from(removed).unwrap_or(0))
+        valkey_hash_delete(&self.client, key, fields).await
+    }
+
+    /// Appends `values` under `field` to the stream at `stream_key` with
+    /// approximate `MAXLEN ~ max_len` and refreshes `EXPIRE` to `ttl` atomically.
+    pub async fn stream_add_capped_with_expiry(
+        &self,
+        stream_key: &str,
+        field: &str,
+        values: &[String],
+        max_len: u64,
+        ttl: Duration,
+    ) -> Result<usize, CacheError> {
+        valkey_stream_add_capped_with_expiry(&self.client, stream_key, field, values, max_len, ttl)
+            .await
     }
 
     /// Adds `by` to `field` of the hash at `key`, and the hash to expire
@@ -567,6 +570,9 @@ pub(crate) fn parse_slowlog_entry(entry: fred::types::Value) -> Option<ValkeySlo
     })
 }
 
+/// `HGET KEYS[1] ARGV[1]`.
+pub(crate) const HGET_LUA: &str = "return redis.call('HGET', KEYS[1], ARGV[1])";
+
 /// `HGETALL KEYS[1]`, as a flat list of fields and values.
 pub(crate) const HGETALL_LUA: &str = "return redis.call('HGETALL', KEYS[1])";
 
@@ -574,6 +580,131 @@ pub(crate) const HGETALL_LUA: &str = "return redis.call('HGETALL', KEYS[1])";
 pub(crate) const HSET_EXPIRE_LUA: &str = "redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
 redis.call('EXPIRE', KEYS[1], ARGV[3])
 return 1";
+
+/// `HSET KEYS[1] ARGV[1] ARGV[2]`, `EXPIRE KEYS[1] ARGV[3]`, then `HLEN KEYS[1]`.
+pub(crate) const HSET_EXPIRE_HLEN_LUA: &str = "redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+return redis.call('HLEN', KEYS[1])";
+
+/// `XADD KEYS[1] MAXLEN ~ ARGV[1] * ARGV[3] ARGV[i]` for `i >= 4`, then `EXPIRE KEYS[1] ARGV[2]`.
+pub(crate) const XADD_CAPPED_EXPIRE_LUA: &str = "local max_len = ARGV[1]
+local ttl = ARGV[2]
+local field = ARGV[3]
+for i = 4, #ARGV do
+  redis.call('XADD', KEYS[1], 'MAXLEN', '~', max_len, '*', field, ARGV[i])
+end
+redis.call('EXPIRE', KEYS[1], ttl)
+return #ARGV - 3";
+
+/// Every field of the hash at `key`, with its value (`HGETALL`), using a raw `fred::prelude::Client`.
+pub async fn valkey_hash_entries(
+    client: &Client,
+    key: &str,
+) -> Result<HashMap<String, String>, CacheError> {
+    let flat: Vec<String> = client
+        .eval(HGETALL_LUA, vec![key.to_string()], Vec::<String>::new())
+        .await?;
+    let mut entries = HashMap::with_capacity(flat.len() / 2);
+    let mut flat = flat.into_iter();
+    while let (Some(field), Some(value)) = (flat.next(), flat.next()) {
+        entries.insert(field, value);
+    }
+    Ok(entries)
+}
+
+/// Reads `field` from the hash at `key` (`HGET`) using a raw `fred::prelude::Client`.
+pub async fn valkey_hash_get(
+    client: &Client,
+    key: &str,
+    field: &str,
+) -> Result<Option<String>, CacheError> {
+    Ok(client
+        .eval(HGET_LUA, vec![key.to_string()], vec![field.to_string()])
+        .await?)
+}
+
+/// Sets `field` of the hash at `key` to `value` and expires the hash after `ttl` (`HSET` + `EXPIRE`).
+pub async fn valkey_hash_set_with_expiry(
+    client: &Client,
+    key: &str,
+    field: &str,
+    value: &str,
+    ttl: Duration,
+) -> Result<(), CacheError> {
+    let _: i64 = client
+        .eval(
+            HSET_EXPIRE_LUA,
+            vec![key.to_string()],
+            vec![
+                field.to_string(),
+                value.to_string(),
+                ttl.as_secs().max(1).to_string(),
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Atomically runs `HSET`, `EXPIRE`, and `HLEN` on `key`, returning the updated field count.
+pub async fn valkey_hash_set_with_expiry_and_len(
+    client: &Client,
+    key: &str,
+    field: &str,
+    value: &str,
+    ttl: Duration,
+) -> Result<usize, CacheError> {
+    let len: i64 = client
+        .eval(
+            HSET_EXPIRE_HLEN_LUA,
+            vec![key.to_string()],
+            vec![
+                field.to_string(),
+                value.to_string(),
+                ttl.as_secs().max(1).to_string(),
+            ],
+        )
+        .await?;
+    Ok(usize::try_from(len).unwrap_or(0))
+}
+
+/// Deletes `fields` from the hash at `key` (`HDEL`), returning the number of removed fields.
+pub async fn valkey_hash_delete(
+    client: &Client,
+    key: &str,
+    fields: &[String],
+) -> Result<u64, CacheError> {
+    if fields.is_empty() {
+        return Ok(0);
+    }
+    let removed: i64 = client
+        .eval(HDEL_LUA, vec![key.to_string()], fields.to_vec())
+        .await?;
+    Ok(u64::try_from(removed).unwrap_or(0))
+}
+
+/// Atomically appends `values` under `field` to `stream_key` (`XADD MAXLEN ~ max_len`)
+/// and sets `EXPIRE` to `ttl`, returning the number of entries added.
+pub async fn valkey_stream_add_capped_with_expiry(
+    client: &Client,
+    stream_key: &str,
+    field: &str,
+    values: &[String],
+    max_len: u64,
+    ttl: Duration,
+) -> Result<usize, CacheError> {
+    if values.is_empty() {
+        return Ok(0);
+    }
+    let mut args = Vec::with_capacity(values.len() + 3);
+    args.push(max_len.to_string());
+    args.push(ttl.as_secs().max(1).to_string());
+    args.push(field.to_string());
+    args.extend(values.iter().cloned());
+    let added: i64 = client
+        .eval(XADD_CAPPED_EXPIRE_LUA, vec![stream_key.to_string()], args)
+        .await?;
+    Ok(usize::try_from(added).unwrap_or(0))
+}
 
 /// `HINCRBY KEYS[1] ARGV[1] ARGV[2]`, then `EXPIRE KEYS[1] ARGV[3]`.
 pub(crate) const HINCRBY_EXPIRE_LUA: &str =
