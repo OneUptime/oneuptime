@@ -13,16 +13,17 @@ use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::Utc;
+use futures::stream::{self, StreamExt};
 use hmac::{Hmac, Mac};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError, PubSubBackend};
 use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
-use parking_lot::{Mutex, RwLock};
+use parking_lot::RwLock;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -30,6 +31,9 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use url::Url;
 use uuid::Uuid;
+
+mod webhook_store;
+pub use webhook_store::{AgentEventWebhookStore, CacheAgentEventWebhookStore};
 
 use crate::closed_loop_events::{
     matches_mcp_event_filter, matches_webhook_subscription, normalize_mcp_event_severity,
@@ -79,6 +83,10 @@ pub const AGENT_WEBHOOK_RETRY_DELAYS_MS: [u64; 2] = [1_000, 4_000];
 
 const MAX_IN_MEMORY_DEDUPE_KEYS: usize = 10_000;
 const MAX_REPLAY_BUFFER_EVENTS: usize = 500;
+const MAX_CONCURRENT_WEBHOOK_DELIVERIES: usize = 8;
+const WEBHOOK_MUTATION_LOCK_TTL_SECONDS: u64 = 10;
+const WEBHOOK_MUTATION_LOCK_ATTEMPTS: usize = 120;
+const WEBHOOK_MUTATION_LOCK_RETRY_MS: u64 = 25;
 
 /// Formats Node's `GlobalCache` key for project webhook subscriptions (`<namespace>-<projectId>`).
 pub fn webhook_store_cache_key(project_id: &str) -> String {
@@ -262,202 +270,6 @@ pub async fn validate_webhook_url(
         .validate_url_and_ips(trimmed, &ips)
         .map_err(|err| WebhookRegistrationError::BadData(err.to_string()))?;
     Ok(ips)
-}
-
-/// Persistence interface for agent event webhook subscriptions and 24h delivery dedup keys.
-#[async_trait]
-pub trait AgentEventWebhookStore: Send + Sync {
-    /// Lists persisted subscriptions for `project_id`.
-    async fn list_by_project(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<AgentEventWebhookSubscription>, String>;
-
-    /// Replaces the full subscription list for `project_id` (deleting the key when empty).
-    async fn save_for_project(
-        &self,
-        project_id: &str,
-        subscriptions: &[AgentEventWebhookSubscription],
-    ) -> Result<(), String>;
-
-    /// Atomically claims `(subscriptionId:eventId)` for `ttl` (`SET NX`); returns `true` for
-    /// the first caller and `false` for duplicates.
-    async fn claim_delivery_dedupe_key(
-        &self,
-        dedupe_key: &str,
-        ttl: Duration,
-    ) -> Result<bool, String>;
-}
-
-/// Default [`AgentEventWebhookStore`] backed by `CacheBackend` / `AtomicCacheBackend`
-/// (Valkey in multi-replica deployments) with a bounded in-memory fallback when no cache is set.
-pub struct CacheAgentEventWebhookStore {
-    cache: Option<Arc<dyn CacheBackend>>,
-    atomic_cache: Option<Arc<dyn AtomicCacheBackend>>,
-    memory_subscriptions: RwLock<HashMap<String, Vec<AgentEventWebhookSubscription>>>,
-    memory_dedupe: Mutex<HashMap<String, Instant>>,
-    memory_dedupe_order: Mutex<VecDeque<String>>,
-}
-
-impl std::fmt::Debug for CacheAgentEventWebhookStore {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CacheAgentEventWebhookStore")
-            .field("has_cache", &self.cache.is_some())
-            .field("has_atomic_cache", &self.atomic_cache.is_some())
-            .finish()
-    }
-}
-
-impl Default for CacheAgentEventWebhookStore {
-    fn default() -> Self {
-        Self::in_memory()
-    }
-}
-
-impl CacheAgentEventWebhookStore {
-    /// Creates an in-memory-only store (for standalone single-process tests).
-    pub fn in_memory() -> Self {
-        Self {
-            cache: None,
-            atomic_cache: None,
-            memory_subscriptions: RwLock::new(HashMap::new()),
-            memory_dedupe: Mutex::new(HashMap::new()),
-            memory_dedupe_order: Mutex::new(VecDeque::new()),
-        }
-    }
-
-    /// Creates a store backed by `cache` (and optional `atomic_cache` for `SET NX` dedup).
-    /// When `cache` is a `ValkeyCacheBackend`, its atomic `set_if_absent` is used automatically.
-    pub fn with_cache(
-        cache: Arc<dyn CacheBackend>,
-        atomic_cache: Option<Arc<dyn AtomicCacheBackend>>,
-    ) -> Self {
-        Self {
-            cache: Some(cache),
-            atomic_cache,
-            memory_subscriptions: RwLock::new(HashMap::new()),
-            memory_dedupe: Mutex::new(HashMap::new()),
-            memory_dedupe_order: Mutex::new(VecDeque::new()),
-        }
-    }
-
-    fn claim_memory_dedupe(&self, dedupe_key: &str, ttl: Duration) -> bool {
-        let now = Instant::now();
-        let mut map = self.memory_dedupe.lock();
-        let mut order = self.memory_dedupe_order.lock();
-        if let Some(&expires_at) = map.get(dedupe_key) {
-            if expires_at > now {
-                return false;
-            }
-        }
-        if map.len() >= MAX_IN_MEMORY_DEDUPE_KEYS {
-            map.retain(|_, exp| *exp > now);
-            order.retain(|k| map.contains_key(k));
-            while map.len() >= MAX_IN_MEMORY_DEDUPE_KEYS {
-                let Some(oldest) = order.pop_front() else {
-                    break;
-                };
-                map.remove(&oldest);
-            }
-        }
-        let effective_ttl = ttl.max(Duration::from_secs(1));
-        map.insert(dedupe_key.to_string(), now + effective_ttl);
-        order.push_back(dedupe_key.to_string());
-        true
-    }
-}
-
-#[async_trait]
-impl AgentEventWebhookStore for CacheAgentEventWebhookStore {
-    async fn list_by_project(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<AgentEventWebhookSubscription>, String> {
-        let key = project_id.trim();
-        if key.is_empty() {
-            return Ok(Vec::new());
-        }
-        if let Some(cache) = &self.cache {
-            let cache_key = webhook_store_cache_key(key);
-            let raw = cache
-                .get(&cache_key)
-                .await
-                .map_err(|err| format!("Failed to read webhook subscriptions from cache: {err}"))?;
-            let Some(json_str) = raw else {
-                return Ok(Vec::new());
-            };
-            let parsed = serde_json::from_str::<Vec<AgentEventWebhookSubscription>>(&json_str)
-                .unwrap_or_default();
-            return Ok(parsed);
-        }
-        Ok(self
-            .memory_subscriptions
-            .read()
-            .get(key)
-            .cloned()
-            .unwrap_or_default())
-    }
-
-    async fn save_for_project(
-        &self,
-        project_id: &str,
-        subscriptions: &[AgentEventWebhookSubscription],
-    ) -> Result<(), String> {
-        let key = project_id.trim();
-        if key.is_empty() {
-            return Ok(());
-        }
-        if let Some(cache) = &self.cache {
-            let cache_key = webhook_store_cache_key(key);
-            if subscriptions.is_empty() {
-                cache
-                    .delete(&cache_key)
-                    .await
-                    .map_err(|err| format!("Failed to delete empty webhook list: {err}"))?;
-                return Ok(());
-            }
-            let payload = serde_json::to_string(subscriptions)
-                .map_err(|err| format!("Failed to serialize webhook subscriptions: {err}"))?;
-            cache
-                .set(
-                    &cache_key,
-                    payload,
-                    Duration::from_secs(AGENT_WEBHOOK_STORE_TTL_SECONDS),
-                )
-                .await
-                .map_err(|err| format!("Failed to persist webhook subscriptions: {err}"))?;
-            return Ok(());
-        }
-        let mut guard = self.memory_subscriptions.write();
-        if subscriptions.is_empty() {
-            guard.remove(key);
-        } else {
-            guard.insert(key.to_string(), subscriptions.to_vec());
-        }
-        Ok(())
-    }
-
-    async fn claim_delivery_dedupe_key(
-        &self,
-        dedupe_key: &str,
-        ttl: Duration,
-    ) -> Result<bool, String> {
-        let effective_ttl = ttl.max(Duration::from_secs(1));
-        let full_key = webhook_dedupe_cache_key(dedupe_key);
-        if let Some(atomic) = &self.atomic_cache {
-            return atomic
-                .set_if_absent(&full_key, "1".to_string(), effective_ttl)
-                .await
-                .map_err(|err| format!("Failed to claim webhook dedupe key: {err}"));
-        }
-        if let Some(valkey) = self.cache.as_ref().and_then(|c| c.as_valkey()) {
-            return valkey
-                .set_if_absent(&full_key, "1".to_string(), effective_ttl)
-                .await
-                .map_err(|err| format!("Failed to claim webhook dedupe key in Valkey: {err}"));
-        }
-        Ok(self.claim_memory_dedupe(dedupe_key, effective_ttl))
-    }
 }
 
 /// Configurable capacity caps enforced by [`McpEventBroadcaster`].
@@ -1120,19 +932,6 @@ impl McpEventBroadcaster {
         )
         .await?;
 
-        let mut existing = self
-            .webhook_store
-            .list_by_project(&project_id)
-            .await
-            .map_err(WebhookRegistrationError::Store)?;
-
-        if existing.len() >= self.limits.max_webhooks_per_project {
-            return Err(WebhookRegistrationError::BadData(format!(
-                "Maximum agent event webhook subscriptions ({}) reached for this project.",
-                self.limits.max_webhooks_per_project
-            )));
-        }
-
         let subscription = AgentEventWebhookSubscription {
             id: Uuid::new_v4().to_string(),
             project_id: project_id.clone(),
@@ -1149,11 +948,13 @@ impl McpEventBroadcaster {
             created_at: Utc::now().to_rfc3339(),
         };
 
-        existing.push(subscription.clone());
         self.webhook_store
-            .save_for_project(&project_id, &existing)
-            .await
-            .map_err(WebhookRegistrationError::Store)?;
+            .add_subscription(
+                &project_id,
+                subscription.clone(),
+                self.limits.max_webhooks_per_project,
+            )
+            .await?;
 
         Ok(subscription)
     }
@@ -1186,19 +987,9 @@ impl McpEventBroadcaster {
         if trimmed_project.is_empty() || trimmed_sub.is_empty() {
             return Ok(false);
         }
-        let existing = self.webhook_store.list_by_project(trimmed_project).await?;
-        let remaining: Vec<AgentEventWebhookSubscription> = existing
-            .iter()
-            .filter(|sub| sub.id != trimmed_sub)
-            .cloned()
-            .collect();
-        if remaining.len() == existing.len() {
-            return Ok(false);
-        }
         self.webhook_store
-            .save_for_project(trimmed_project, &remaining)
-            .await?;
-        Ok(true)
+            .remove_subscription(trimmed_project, trimmed_sub)
+            .await
     }
 
     /// Publishes a closed-loop event to local SSE subscribers, fans it out over Valkey Pub/Sub,
@@ -1284,11 +1075,11 @@ impl McpEventBroadcaster {
             .filter(|sub| matches_webhook_subscription(event, sub))
             .collect();
 
-        let mut results = Vec::with_capacity(matching.len());
-        for sub in matching {
-            results.push(self.deliver_webhook_to_subscription(event, &sub).await);
-        }
-        results
+        stream::iter(matching)
+            .map(|sub| async move { self.deliver_webhook_to_subscription(event, &sub).await })
+            .buffer_unordered(MAX_CONCURRENT_WEBHOOK_DELIVERIES)
+            .collect()
+            .await
     }
 
     async fn deliver_webhook_to_subscription(

@@ -19,11 +19,15 @@ use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
-use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
+use ou_base_api::{
+    AuthResolver, McpDelegationClaims, PgAuthResolver, PgAuthSettings, ProjectAuthState,
+    ProjectPlan, ResolvedApiKey, SsoCheckStatus, UserSessionClaims,
+};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
     CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgService,
-    PgServiceConfig, SqlxPgExecutor, UserPermission,
+    PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_mcp::{
     build_router, ApiKeyVerifier, AuthorizeParams, CimdResolver, ClientMetadata, LiveAccessChecker,
@@ -2318,5 +2322,213 @@ async fn pg_what_a_person_is_always_asked_is_refused_an_agent() -> TestResult {
         assert_ne!(done["isError"], true, "{tool} {done}");
     }
     assert_eq!(state().await?, json!(["prod", [], "Disabled", false, true]));
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum FailingResolverMode {
+    GlobalPermissions,
+    TenantPermissions,
+    TeamIds,
+    CurrentPlan,
+    Project,
+}
+
+struct FailingAuthResolver {
+    mode: FailingResolverMode,
+}
+
+#[async_trait]
+impl AuthResolver for FailingAuthResolver {
+    async fn is_mcp_oauth_enabled(&self) -> bool {
+        true
+    }
+    async fn verify_mcp_delegation(&self, _raw: &str) -> Result<McpDelegationClaims, DbError> {
+        Err(DbError::Database("not used".into()))
+    }
+    async fn resolve_api_key(&self, _key_uuid: Uuid) -> Result<Option<ResolvedApiKey>, DbError> {
+        Ok(None)
+    }
+    async fn resolve_user_session(&self, _raw: &str) -> Result<UserSessionClaims, DbError> {
+        Err(DbError::Database("not used".into()))
+    }
+    async fn is_user_blocked(&self, _user_id: &str) -> Result<bool, DbError> {
+        Ok(false)
+    }
+    async fn get_project(&self, _project_id: &str) -> Result<Option<ProjectAuthState>, DbError> {
+        if matches!(self.mode, FailingResolverMode::Project) {
+            return Err(DbError::Database("pg outage on Project".into()));
+        }
+        Ok(None)
+    }
+    async fn get_current_plan(&self, _project_id: &str) -> Result<Option<ProjectPlan>, DbError> {
+        if matches!(self.mode, FailingResolverMode::CurrentPlan) {
+            return Err(DbError::Database("pg outage on current plan".into()));
+        }
+        Ok(None)
+    }
+    async fn check_project_sso(
+        &self,
+        _user_id: &str,
+        _project_id: &str,
+        _headers: &axum::http::HeaderMap,
+    ) -> Result<SsoCheckStatus, DbError> {
+        Ok(SsoCheckStatus::Satisfied)
+    }
+    async fn get_user_global_permissions(
+        &self,
+        user_id: &str,
+    ) -> Result<UserGlobalAccessPermission, DbError> {
+        if matches!(self.mode, FailingResolverMode::GlobalPermissions) {
+            return Err(DbError::Database(format!(
+                "pg outage global perms {user_id}"
+            )));
+        }
+        Ok(UserGlobalAccessPermission {
+            project_ids: Vec::new(),
+            global_permissions: vec!["User".to_owned()],
+        })
+    }
+    async fn get_user_tenant_permissions(
+        &self,
+        _user_id: &str,
+        _project_id: &str,
+    ) -> Result<Option<UserTenantAccessPermission>, DbError> {
+        if matches!(self.mode, FailingResolverMode::TenantPermissions) {
+            return Err(DbError::Database("pg outage tenant perms".into()));
+        }
+        Ok(Some(UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        }))
+    }
+    async fn get_user_team_ids(
+        &self,
+        _user_id: &str,
+        _project_id: &str,
+    ) -> Result<Vec<String>, DbError> {
+        if matches!(self.mode, FailingResolverMode::TeamIds) {
+            return Err(DbError::Database("pg outage team ids".into()));
+        }
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test]
+async fn pg_mcp_backend_propagates_auth_resolver_errors_and_blocks_read_only_master_admin(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id, _team_id) = seed_project_and_user(
+        &pool,
+        "McpAuthErrors",
+        &format!("mcp-auth-{}", Uuid::new_v4().simple()),
+        &format!("mcp-auth-{}@example.com", Uuid::new_v4().simple()),
+    )
+    .await?;
+    let service = test_pg_service(&pool);
+    let catalog = McpCatalog::build_from_schema_ir();
+    let list_tool = catalog
+        .find_tool("list_monitors")
+        .ok_or("missing list_monitors tool")?;
+    let create_tool = catalog
+        .find_tool("create_label")
+        .ok_or("missing create_label tool")?;
+
+    // 1. Read-only master-admin credential must be refused before master-admin branch on mutating tools.
+    let backend = PgMcpBackend::new(Arc::clone(&service));
+    let ro_master_ctx = ToolExecutionContext {
+        project_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        is_master_admin: true,
+        can_write: false,
+        permissions: Vec::new(),
+        mcp_client_name: Some("ReadOnlyAdmin".to_owned()),
+        ..ToolExecutionContext::default()
+    };
+    let err = backend
+        .execute_tool(
+            &catalog,
+            create_tool,
+            &Map::from_iter([(
+                "data".to_owned(),
+                json!({ "name": "BlockedLabel", "color": "#000000" }),
+            )]),
+            &ro_master_ctx,
+        )
+        .await
+        .err()
+        .ok_or("expected read-only master-admin write to be refused")?;
+    assert_eq!(err, "Read-only credentials cannot execute mutating tools.");
+    let label_count: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Label" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(label_count, 0);
+
+    // 2. OAuth user path must propagate every AuthResolver DB error (never swallow with if let Ok).
+    let oauth_ctx = ToolExecutionContext {
+        project_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        is_master_admin: false,
+        can_write: true,
+        permissions: vec![UserPermission::allow("ProjectOwner")],
+        ..ToolExecutionContext::default()
+    };
+    for (mode, expected_substr) in [
+        (
+            FailingResolverMode::GlobalPermissions,
+            "pg outage global perms",
+        ),
+        (
+            FailingResolverMode::TenantPermissions,
+            "pg outage tenant perms",
+        ),
+        (FailingResolverMode::TeamIds, "pg outage team ids"),
+        (
+            FailingResolverMode::CurrentPlan,
+            "pg outage on current plan",
+        ),
+        (FailingResolverMode::Project, "pg outage on Project"),
+    ] {
+        let failing = PgMcpBackend::with_auth_resolver(
+            Arc::clone(&service),
+            Arc::new(FailingAuthResolver { mode }),
+        );
+        let err = failing
+            .execute_tool(&catalog, list_tool, &Map::new(), &oauth_ctx)
+            .await
+            .err()
+            .ok_or_else(|| format!("expected OAuth resolver failure for {expected_substr}"))?;
+        assert!(err.contains(expected_substr), "got: {err}");
+    }
+
+    // 3. Project API key path must propagate plan/project DB errors (never silently default unpaid=false).
+    let api_key_ctx = ToolExecutionContext {
+        project_id: Some(project_id.to_string()),
+        user_id: None,
+        is_master_admin: false,
+        can_write: true,
+        permissions: vec![UserPermission::allow("ProjectOwner")],
+        ..ToolExecutionContext::default()
+    };
+    for (mode, expected_substr) in [
+        (
+            FailingResolverMode::CurrentPlan,
+            "pg outage on current plan",
+        ),
+        (FailingResolverMode::Project, "pg outage on Project"),
+    ] {
+        let failing = PgMcpBackend::with_auth_resolver(
+            Arc::clone(&service),
+            Arc::new(FailingAuthResolver { mode }),
+        );
+        let err = failing
+            .execute_tool(&catalog, list_tool, &Map::new(), &api_key_ctx)
+            .await
+            .err()
+            .ok_or_else(|| format!("expected API key resolver failure for {expected_substr}"))?;
+        assert!(err.contains(expected_substr), "got: {err}");
+    }
     Ok(())
 }
