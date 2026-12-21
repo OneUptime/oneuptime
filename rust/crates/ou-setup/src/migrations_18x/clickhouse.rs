@@ -209,7 +209,7 @@ pub async fn run_clickhouse_18x_migration(
     }
 }
 
-fn escape_ch_literal(value: &str) -> String {
+pub(crate) fn escape_ch_literal(value: &str) -> String {
     value.replace('\\', "\\\\").replace('\'', "''")
 }
 
@@ -231,7 +231,10 @@ pub(crate) fn normalize_codec(codec: &str) -> String {
         .map_or(compact.clone(), str::to_string)
 }
 
-async fn table_exists(ctx: ClickHouseMigrationContext<'_>, table: &str) -> Result<bool, String> {
+pub(crate) async fn table_exists(
+    ctx: ClickHouseMigrationContext<'_>,
+    table: &str,
+) -> Result<bool, String> {
     let sql = format!(
         "SELECT count() AS found FROM system.tables WHERE database = '{}' AND name = '{}'",
         escape_ch_literal(ctx.target.database()),

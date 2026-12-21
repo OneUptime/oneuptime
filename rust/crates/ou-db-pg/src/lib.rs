@@ -236,7 +236,7 @@ pub enum PgError {
     },
     /// An older release migrated the database, and its schema is behind this release's.
     #[error(
-        "the database was last migrated by an older OneUptime release (before 18.0.0): {missing} of the schema migrations this release starts from have not been applied to it, the first {first_missing}. Upgrade to OneUptime 18.7.6 (the last v18 release) first and let its migrate job finish, then upgrade to this release"
+        "the database was last migrated by an older OneUptime release: {missing} of the schema migrations this release starts from have not been applied to it, the first {first_missing}. Upgrade to OneUptime 18.7.6 (the last v18 release) first and let its migrate job finish, then upgrade to this release"
     )]
     BehindBaseline {
         /// How many are missing.
@@ -244,9 +244,9 @@ pub enum PgError {
         /// The first of them.
         first_missing: String,
     },
-    /// Pre-18.0.0 Node data migrations did not all run on the database.
+    /// Pre-17.0.0 Node data migrations did not all run on the database.
     #[error(
-        "pre-18.0.0 data migrations have not all run on this database ({missing:?}); upgrade to OneUptime 18.7.6 (the last v18 release) first and let its migrate job finish, then upgrade to this release"
+        "pre-17.0.0 data migrations have not all run on this database ({missing:?}); upgrade to OneUptime 18.7.6 (the last v18 release) first and let its migrate job finish, then upgrade to this release"
     )]
     DataMigrationsBehind {
         /// Those that have not run.

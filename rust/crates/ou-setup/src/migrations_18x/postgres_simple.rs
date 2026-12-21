@@ -447,12 +447,12 @@ SELECT
     Ok((read, written, last_id))
 }
 
-/// Replaces frozen Scrub It postal-code/coordinate regex filters on a metric
-/// `RedactAttribute` rule with `Matches Pattern Type` filters. Returns `None`
-/// when nothing changed.
-pub fn move_postal_and_coordinate_metric_filters(
+/// Replaces frozen Scrub It regex filters on a metric `RedactAttribute` rule
+/// with `Matches Pattern Type` filters. Returns `None` when nothing changed.
+pub(crate) fn move_metric_filters_for_patterns(
     stored: &Value,
     attribute_key: Option<&str>,
+    patterns: &[(&str, &str)],
 ) -> Option<Value> {
     let key = attribute_key.unwrap_or("").trim();
     let filters = stored.as_array()?;
@@ -477,9 +477,7 @@ pub fn move_postal_and_coordinate_metric_filters(
                 return None;
             }
             let val = obj.get("value").and_then(Value::as_str)?;
-            let (_, pattern_type) = FROZEN_POSTAL_AND_COORD_PATTERNS
-                .iter()
-                .find(|(pattern, _)| *pattern == val)?;
+            let (_, pattern_type) = patterns.iter().find(|(pattern, _)| *pattern == val)?;
             Some(json!({
                 "checkOn": "Attribute",
                 "attributeKey": attr,
@@ -500,10 +498,26 @@ pub fn move_postal_and_coordinate_metric_filters(
     moved.then_some(Value::Array(next))
 }
 
-/// `ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType` (`#11502`).
-pub async fn scrub_rules_of_postal_codes_and_coordinates_use_their_pattern_type(
+/// Replaces frozen Scrub It postal-code/coordinate regex filters on a metric
+/// `RedactAttribute` rule with `Matches Pattern Type` filters. Returns `None`
+/// when nothing changed.
+#[cfg(test)]
+pub fn move_postal_and_coordinate_metric_filters(
+    stored: &Value,
+    attribute_key: Option<&str>,
+) -> Option<Value> {
+    move_metric_filters_for_patterns(stored, attribute_key, FROZEN_POSTAL_AND_COORD_PATTERNS)
+}
+
+/// Shared paged runner for `MetricScrubRulesMatchTheirPatternType` (`#10934`),
+/// `MetricScrubRulesOfPhoneAndSsnMatchTheirPatternType` (`#11112`), and the
+/// metric-rule half of `ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType`
+/// (`#11502`).
+pub(crate) async fn migrate_metric_scrub_rules_for_patterns(
     pool: &PgPool,
-) -> Result<(), String> {
+    migration_name: &str,
+    patterns: &[(&str, &str)],
+) -> Result<(u64, usize), String> {
     let mut last_id: Option<Uuid> = None;
     let mut metric_moved: u64 = 0;
     let mut metric_failed: usize = 0;
@@ -550,7 +564,7 @@ pub async fn scrub_rules_of_postal_codes_and_coordinates_use_their_pattern_type(
             let stored: Value = row.try_get("filters").map_err(error_text)?;
 
             let Some(updated) =
-                move_postal_and_coordinate_metric_filters(&stored, attr_key.as_deref())
+                move_metric_filters_for_patterns(&stored, attr_key.as_deref(), patterns)
             else {
                 continue;
             };
@@ -568,7 +582,7 @@ pub async fn scrub_rules_of_postal_codes_and_coordinates_use_their_pattern_type(
                 Err(err) => {
                     metric_failed += 1;
                     tracing::error!(
-                        "ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType: could not move metric rule {id}: {err}"
+                        "{migration_name}: could not move metric rule {id}: {err}"
                     );
                 }
             }
@@ -579,6 +593,20 @@ pub async fn scrub_rules_of_postal_codes_and_coordinates_use_their_pattern_type(
         }
         last_id = page_last;
     }
+
+    Ok((metric_moved, metric_failed))
+}
+
+/// `ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType` (`#11502`).
+pub async fn scrub_rules_of_postal_codes_and_coordinates_use_their_pattern_type(
+    pool: &PgPool,
+) -> Result<(), String> {
+    let (metric_moved, metric_failed) = migrate_metric_scrub_rules_for_patterns(
+        pool,
+        "ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType",
+        FROZEN_POSTAL_AND_COORD_PATTERNS,
+    )
+    .await?;
 
     let mut log_trace_moved: u64 = 0;
     for table in ["LogScrubRule", "TraceScrubRule"] {

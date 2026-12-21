@@ -32,6 +32,7 @@ pub mod global_runner;
 pub mod key_check;
 pub mod llm_provider;
 pub mod migrated_version;
+pub mod migrations_17x;
 pub mod migrations_18x;
 pub mod node_values;
 pub mod pre_upgrade_backup;

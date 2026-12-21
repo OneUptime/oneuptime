@@ -85,12 +85,41 @@ pub const DATA_MIGRATIONS_NOT_YET_PORTED: &[&str] = &[];
 /// Data migrations of the Node release that `oneuptime migrate` runs itself
 /// on a database that lacks them, so they are not required of one.
 ///
-/// Includes the 25 data migrations introduced across OneUptime `18.0.0`..`18.7.0`
-/// (in exact execution order) so any `18.x` database can upgrade directly to
+/// Includes all 54 data migrations introduced across OneUptime `17.0.0`..`18.7.6`
+/// (29 from `17.x` and 25 from `18.x`, in exact `18.7.6` `DataMigrations/Index.ts`
+/// execution order) so any `17.x` or `18.x` database can upgrade directly to
 /// the Rust server, followed by `UpdateGlobalConfigFromEnv` which copies the
 /// server's configuration (SMTP, Twilio, SendGrid) into `GlobalConfig`.
 pub const DATA_MIGRATIONS_RUN_BY_THIS_RELEASE: &[&str] = &[
+    "BackfillSecurityCaseNextStepCheckAt",
+    "AddSecurityCaseStepRegressedNotificationSettingsForUsers",
+    "AddAmortizedAndNetCostColumnsToCloudCost",
+    "LinkMonitorsToTheirNetworkDevices",
+    "AddAuditLogWorkflowRunAsColumns",
+    "MoveMonitorsOffRetiredCloudMetrics",
+    "MoveChartsAndSlosOffRetiredCloudMetrics",
+    "RequireTokenToAcknowledgeOnCallPages",
+    "KeepManagedDeviceCheckInMonitorsOnAndroid",
+    "CopyAuditLogWorkflowRunAsGiverColumns",
+    "RedactDataSecurityIssueExplanationLogs",
+    "MaterializeSecurityEventCreatedAtIndex",
+    "UpgradeLibraryRuleCopies",
+    "WithholdAuditRecordNamesInSecurityEvents",
+    "AddSecurityCaseAiHandOffNotificationSettingsForUsers",
+    "RestoreContainerAppRequestMonitorTotals",
+    "UpgradeLibraryRuleCopiesForHashedAddresses",
+    "AddSensitiveFileRuleToScannersPolicies",
+    "DeleteStatusPageResourcesThatShowNothing",
+    "MetricScrubRulesMatchTheirPatternType",
+    "EndOnCallTimeLogsOfDeletedPolicies",
+    "WorkOutMonitorsPausedByIncidents",
+    "AddSensitiveFileServedToRecommendedRules",
+    "MergeBackExceptionsSplitByFailedLookups",
+    "MetricScrubRulesOfPhoneAndSsnMatchTheirPatternType",
+    "LeaveTimeOfMonitorsPausedForMaintenanceOutOfUptime",
     "RecordWhatPausedMonitorsOnStatusTimelines",
+    "RepairScheduleLayerRestrictionTypes",
+    "MoveWeeklyWindowsOntoTheirDays",
     "ArchiveHostsRegisteredFromNonHostTelemetry",
     "ScopeTemplateDashboardVariablesToTheirResources",
     "GroupHostsDashboardChartsByHost",
@@ -115,6 +144,7 @@ pub const DATA_MIGRATIONS_RUN_BY_THIS_RELEASE: &[&str] = &[
     "BackfillInventoryCoarseLastSeenAt",
     "MaterializeAttributeMapKeysIndex",
     "AddCustomCertificateExpiresAt",
+    "BackfillIncidentCallTranscriptSignInAccount",
     "UpdateGlobalConfigFromEnv",
 ];
 
@@ -1101,8 +1131,8 @@ mod tests {
     }
 
     #[test]
-    fn any_18x_database_is_bridged_cleanly_while_pre_18_0_0_is_still_refused() -> Result<(), PgError>
-    {
+    fn any_17x_or_18x_database_is_bridged_cleanly_while_pre_17_0_0_is_still_refused(
+    ) -> Result<(), PgError> {
         let embedded = Baseline::embedded()?;
         let all_typeorm: BTreeSet<String> = embedded
             .typeorm_migrations()
@@ -1177,21 +1207,22 @@ mod tests {
             "AddAlertFlappingAndGroupingControls1809349000000"
         );
 
-        // 18.0.0 lacks all 157 post-18.0.0 schema migrations and all 25 18.x data migrations.
+        // 18.0.0 lacks all 157 post-18.0.0 schema migrations and all 17.x/18.x data migrations
+        // handled by this release.
         let typeorm_18_0_0: BTreeSet<String> = embedded
             .typeorm_migrations()
             .iter()
             .filter(|m| m.timestamp < 1_809_187_821_478)
             .map(|m| m.name.clone())
             .collect();
-        let data_18_0_0: BTreeSet<String> = data_without_swept
+        let data_pre_17x_only: BTreeSet<String> = data_without_swept
             .iter()
             .filter(|name| !DATA_MIGRATIONS_RUN_BY_THIS_RELEASE.contains(&name.as_str()))
             .cloned()
             .collect();
         let state_18_0_0 = DatabaseState::Migrated {
-            typeorm_migrations: typeorm_18_0_0.clone(),
-            data_migrations: data_18_0_0.clone(),
+            typeorm_migrations: typeorm_18_0_0,
+            data_migrations: data_pre_17x_only.clone(),
         };
         let (_, pending_18_0_0) = decide_with_bridge(&state_18_0_0, embedded)?;
         assert_eq!(pending_18_0_0.len(), 157);
@@ -1202,7 +1233,7 @@ mod tests {
         typeorm_partial.insert("AddPostmortemMentionedByUserIds1809352000000".to_string());
         let state_partial = DatabaseState::Migrated {
             typeorm_migrations: typeorm_partial,
-            data_migrations: data_without_swept.clone(),
+            data_migrations: data_without_swept,
         };
         let (_, pending_partial) = decide_with_bridge(&state_partial, embedded)?;
         assert_eq!(
@@ -1213,14 +1244,15 @@ mod tests {
             vec!["AddEnterpriseLicenseCustomerAccess1809353779000"]
         );
 
-        // Pre-18.0.0 database (all the way back to InitialMigration1717605043663)
-        // has ALL 1,389 post-initial TypeORM schema migrations bridged cleanly!
+        // Any historical database (all the way back to InitialMigration1717605043663)
+        // with pre-17.0.0 data migrations present has ALL 1,389 post-initial TypeORM
+        // schema migrations bridged cleanly and all 54 17.x/18.x data migrations queued!
         let only_initial: BTreeSet<String> = ["InitialMigration1717605043663".to_string()]
             .into_iter()
             .collect();
         let state_from_initial = DatabaseState::Migrated {
-            typeorm_migrations: only_initial,
-            data_migrations: data_18_0_0.clone(),
+            typeorm_migrations: only_initial.clone(),
+            data_migrations: data_pre_17x_only.clone(),
         };
         let (_, pending_all) = decide_with_bridge(&state_from_initial, embedded)?;
         assert_eq!(pending_all.len(), 1_389);
@@ -1230,11 +1262,23 @@ mod tests {
             "AddEnterpriseLicenseCustomerAccess1809353779000"
         );
 
+        // Missing a pre-17.0.0 data migration is still refused with DataMigrationsBehind.
+        let mut missing_pre_17_data = data_pre_17x_only.clone();
+        assert!(missing_pre_17_data.remove("AddOwnerInfoToProjects"));
+        let state_missing_pre_17_data = DatabaseState::Migrated {
+            typeorm_migrations: only_initial,
+            data_migrations: missing_pre_17_data,
+        };
+        assert!(matches!(
+            decide_with_bridge(&state_missing_pre_17_data, embedded),
+            Err(PgError::DataMigrationsBehind { missing }) if missing == ["AddOwnerInfoToProjects"]
+        ));
+
         // A database with an empty `migrations` table (missing InitialMigration1717605043663)
         // is refused rather than silently re-running initial schema creation.
         let state_missing_initial = DatabaseState::Migrated {
             typeorm_migrations: BTreeSet::new(),
-            data_migrations: data_18_0_0,
+            data_migrations: data_pre_17x_only,
         };
         assert!(pending_bridge_migrations(&state_missing_initial, embedded).is_empty());
         assert!(matches!(

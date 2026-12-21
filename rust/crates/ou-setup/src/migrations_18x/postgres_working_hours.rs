@@ -129,7 +129,7 @@ struct StoredWindowRepair {
 }
 
 #[derive(Debug, Clone)]
-struct StoredWindowsRepair {
+pub(crate) struct StoredWindowsRepair {
     repairs: Vec<StoredWindowRepair>,
 }
 
@@ -137,7 +137,7 @@ struct StoredWindowsRepair {
 pub struct StoredHoursRead {
     pub stored: Option<Value>,
     pub pages_otherwise: bool,
-    repair: StoredWindowsRepair,
+    pub(crate) repair: StoredWindowsRepair,
     pub timezone: String,
 }
 
@@ -582,7 +582,7 @@ fn read_stored_steps(raw: &Value) -> Option<StoredStepsRead> {
     })
 }
 
-fn describe_windows(repair: &StoredWindowsRepair, state: StoredWindowState) -> String {
+pub(crate) fn describe_windows(repair: &StoredWindowsRepair, state: StoredWindowState) -> String {
     repair
         .repairs
         .iter()

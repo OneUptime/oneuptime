@@ -5,8 +5,8 @@
 pub mod clickhouse;
 mod postgres_dashboards;
 mod postgres_hosts;
-mod postgres_simple;
-mod postgres_working_hours;
+pub(crate) mod postgres_simple;
+pub(crate) mod postgres_working_hours;
 
 pub use clickhouse::ClickHouseMigrationContext;
 
@@ -108,9 +108,29 @@ mod tests {
     use crate::global_config::UPDATE_GLOBAL_CONFIG_FROM_ENV;
 
     #[test]
-    fn migrations_18x_plus_global_config_match_baseline_constant_in_order() {
-        let mut expected: Vec<&str> = MIGRATIONS_18X.to_vec();
-        expected.push(UPDATE_GLOBAL_CONFIG_FROM_ENV);
-        assert_eq!(expected, ou_db_pg::DATA_MIGRATIONS_RUN_BY_THIS_RELEASE);
+    fn migrations_18x_appear_in_baseline_constant_in_order() {
+        let positions: Vec<Option<usize>> = MIGRATIONS_18X
+            .iter()
+            .map(|name| {
+                ou_db_pg::DATA_MIGRATIONS_RUN_BY_THIS_RELEASE
+                    .iter()
+                    .position(|entry| entry == name)
+            })
+            .collect();
+        assert!(
+            positions.iter().all(Option::is_some),
+            "every 18.x migration must be in DATA_MIGRATIONS_RUN_BY_THIS_RELEASE"
+        );
+        let unwrapped: Vec<usize> = positions.into_iter().flatten().collect();
+        assert!(
+            unwrapped.windows(2).all(|w| w[0] < w[1]),
+            "18.x migrations must preserve exact Index.ts order"
+        );
+        assert_eq!(
+            ou_db_pg::DATA_MIGRATIONS_RUN_BY_THIS_RELEASE
+                .last()
+                .copied(),
+            Some(UPDATE_GLOBAL_CONFIG_FROM_ENV)
+        );
     }
 }
