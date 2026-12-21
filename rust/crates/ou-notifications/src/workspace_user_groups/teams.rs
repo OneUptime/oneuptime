@@ -998,6 +998,14 @@ fn encode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::Query;
+    use axum::http::StatusCode;
+    use axum::routing::{any, delete, get, post};
+    use axum::{Json, Router};
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
 
     fn member(aad: &str, email: &str, upn: &str) -> RosterMember {
         RosterMember {
@@ -1088,5 +1096,375 @@ mod tests {
             microsoft_teams_tag_description("OneUptime"),
             "Whoever is on call right now. OneUptime keeps this tag up to date."
         );
+    }
+
+    #[tokio::test]
+    async fn teams_tags_debug_next_link_token_refresh_roster_and_sync_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let mode = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/{tenant}/oauth2/v2.0/token",
+                post({
+                    let mode = Arc::clone(&mode);
+                    move || {
+                        let mode = Arc::clone(&mode);
+                        async move {
+                            if mode.load(Ordering::SeqCst) == 1 {
+                                (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "server_error" })))
+                            } else {
+                                (
+                                    StatusCode::OK,
+                                    Json(json!({ "access_token": "fresh-tok", "expires_in": 3600 })),
+                                )
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v3/conversations/{conv}/pagedmembers",
+                get({
+                    let mode = Arc::clone(&mode);
+                    move |Query(q): Query<HashMap<String, String>>| {
+                        let mode = Arc::clone(&mode);
+                        async move {
+                            match mode.load(Ordering::SeqCst) {
+                                2 => (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" }))),
+                                3 => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "boom" }))),
+                                _ => {
+                                    if q.get("continuationToken").is_none() {
+                                        (
+                                            StatusCode::OK,
+                                            Json(json!({
+                                                "continuationToken": "page2",
+                                                "members": [
+                                                    { "aadObjectId": "", "email": "skip@t.test" },
+                                                    { "aadObjectId": "aad-1", "email": "alice@t.test", "userPrincipalName": "alice@t.test", "name": "Alice" }
+                                                ]
+                                            })),
+                                        )
+                                    } else {
+                                        (
+                                            StatusCode::OK,
+                                            Json(json!({
+                                                "members": [
+                                                    { "aadObjectId": "aad-2", "email": "bob@t.test", "userPrincipalName": "bob@t.test", "name": "Bob" }
+                                                ]
+                                            })),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1.0/teams/{team}/tags",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "value": [{ "id": "tag-1", "displayName": "OnCall", "memberCount": 1 }] })),
+                    )
+                })
+                .post(|| async {
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({ "id": "tag-new", "displayName": "OnCall", "memberCount": 1 })),
+                    )
+                }),
+            )
+            .route(
+                "/v1.0/teams/{team}/tags/{tag}",
+                delete(|| async { StatusCode::NO_CONTENT }),
+            )
+            .route(
+                "/v1.0/teams/{team}/tags/{tag}/members",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "value": [{ "id": "mem-1", "userId": "aad-old" }] })),
+                    )
+                })
+                .post({
+                    let mode = Arc::clone(&mode);
+                    move || {
+                        let mode = Arc::clone(&mode);
+                        async move {
+                            if mode.load(Ordering::SeqCst) == 4 {
+                                (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "BadRequest" } })))
+                            } else {
+                                (StatusCode::CREATED, Json(json!({ "id": "m-added" })))
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1.0/teams/{team}/tags/{tag}/members/{mid}",
+                delete(|| async { (StatusCode::NOT_FOUND, Json(json!({ "error": { "code": "NotFound" } }))) }),
+            )
+            .fallback(any(|| async { (StatusCode::NOT_FOUND, Json(json!({}))) }));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let svc = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let mut teams_client =
+            MicrosoftTeamsClient::new(crate::teams::MicrosoftTeamsCloud::Commercial, false);
+        teams_client.graph_origin_override = Some(base.clone());
+        teams_client.sign_in_origin_override = Some(base.clone());
+
+        let tags = MicrosoftTeamsTags::new(
+            Client::new(),
+            teams_client.clone(),
+            TeamsAppCredentials {
+                client_id: Some("cid".to_owned()),
+                client_secret: Some("csec".to_owned()),
+                tenant_id: Some("t1".to_owned()),
+            },
+            Arc::clone(&svc),
+        );
+        assert!(format!("{tags:?}").contains("MicrosoftTeamsTags"));
+
+        // next_link same-origin vs cross-origin/userinfo
+        let mut good_next = Map::new();
+        good_next.insert(
+            "@odata.nextLink".to_owned(),
+            json!(format!("{base}/v1.0/teams/t/tags?skiptoken=2")),
+        );
+        assert!(tags.next_link(&good_next).is_some());
+        let mut bad_next = Map::new();
+        bad_next.insert(
+            "@odata.nextLink".to_owned(),
+            json!("https://evil.example/v1.0/tags"),
+        );
+        assert!(tags.next_link(&bad_next).is_none());
+
+        // TeamsConnection Debug + access_token error & cached-valid fallback paths
+        let null_conn = TeamsConnection {
+            project_id: "proj-1".to_owned(),
+            tenant_id: String::new(),
+            auth_token: String::new(),
+            auth_token_expires_at: None,
+            misc_data: Value::Null,
+        };
+        assert!(format!("{null_conn:?}").contains("TeamsConnection"));
+        assert_eq!(
+            tags.access_token(&null_conn).await.err().map(|e| e.problem),
+            Some(Problem::NotConnected)
+        );
+
+        let no_tenant = TeamsConnection {
+            misc_data: json!({}),
+            ..null_conn.clone()
+        };
+        assert_eq!(
+            tags.access_token(&no_tenant).await.err().map(|e| e.problem),
+            Some(Problem::NotConnected)
+        );
+
+        // Token refresh returns HTTP 500 -> falls back to valid unexpired cached token!
+        mode.store(1, Ordering::SeqCst);
+        let cached_ok = TeamsConnection {
+            tenant_id: "t1".to_owned(),
+            auth_token: "still.good.jwt".to_owned(),
+            auth_token_expires_at: Some(Utc::now() + chrono::Duration::seconds(30)),
+            misc_data: json!({}),
+            ..null_conn.clone()
+        };
+        assert_eq!(tags.access_token(&cached_ok).await?, "still.good.jwt");
+
+        // Expired token + unconfigured app credentials -> NotConnected
+        let unconf_tags = MicrosoftTeamsTags::new(
+            Client::new(),
+            teams_client.clone(),
+            TeamsAppCredentials::default(),
+            Arc::clone(&svc),
+        );
+        let expired = TeamsConnection {
+            tenant_id: "t1".to_owned(),
+            auth_token: "old".to_owned(),
+            auth_token_expires_at: Some(Utc::now() - chrono::Duration::hours(1)),
+            misc_data: json!({}),
+            ..null_conn.clone()
+        };
+        assert_eq!(
+            unconf_tags
+                .access_token(&expired)
+                .await
+                .err()
+                .map(|e| e.problem),
+            Some(Problem::NotConnected)
+        );
+
+        // create with 2 members triggers add_member for 2nd member; remove_member 404 -> Ok(())
+        mode.store(0, Ordering::SeqCst);
+        let created = tags
+            .create(
+                "tok",
+                "team-1",
+                "OnCall",
+                &["aad-1".to_owned(), "aad-2".to_owned()],
+                "OneUptime",
+            )
+            .await?;
+        assert_eq!(created.id, "tag-new");
+        tags.remove_member("tok", "team-1", "tag-new", "mem-1")
+            .await?;
+
+        // team_roster pagination + HTTP 403 -> TeamGone + HTTP 500 -> Unavailable + sync empty/refused
+        let conn_with_team = TeamsConnection {
+            tenant_id: "t1".to_owned(),
+            auth_token: "fresh.tok.jwt".to_owned(),
+            auth_token_expires_at: Some(Utc::now() + chrono::Duration::hours(2)),
+            misc_data: json!({
+                "serviceUrl": base,
+                "installedTeams": {
+                    "19:t@thread.tacv2": {
+                        "id": "19:t@thread.tacv2",
+                        "graphTeamId": "team-1",
+                        "teamsThreadId": "19:t@thread.tacv2",
+                        "serviceUrl": base,
+                        "name": "Ops"
+                    }
+                }
+            }),
+            ..null_conn
+        };
+        let roster = tags
+            .team_roster(&conn_with_team, "team-1")
+            .await
+            .map_err(|r| format!("roster refusal {:?}", r.status))?;
+        assert_eq!(roster.as_ref().map(Vec::len), Some(2));
+        // Missing team in installedTeams -> Ok(None) -> sync returns TeamGone
+        assert!(tags
+            .team_roster(&conn_with_team, "team-missing")
+            .await
+            .map_err(|r| format!("roster refusal {:?}", r.status))?
+            .is_none());
+
+        let make_target = |team_id: &str| Target {
+            project_id: "proj-1".to_owned(),
+            auth_token: "fresh-tok".to_owned(),
+            workspace_project_id: "t1".to_owned(),
+            workspace_group_id: "tag-1".to_owned(),
+            workspace_team_id: Some(team_id.to_owned()),
+            name: "OnCall".to_owned(),
+        };
+        let one_person = [Person {
+            user_id: "u1".to_owned(),
+            email: "alice@t.test".to_owned(),
+            connected_workspace_user_id: None,
+        }];
+        let mut cache = SyncCache::default();
+        let missing_sync = tags
+            .sync(
+                &make_target("team-missing"),
+                &conn_with_team,
+                &one_person,
+                None,
+                &mut cache,
+                "OneUptime",
+            )
+            .await;
+        assert_eq!(
+            missing_sync.err().map(|e| e.problem),
+            Some(Problem::TeamGone)
+        );
+
+        // Roster HTTP 403 -> TeamGone; HTTP 500 -> Unavailable
+        mode.store(2, Ordering::SeqCst);
+        let mut cache_403 = SyncCache::default();
+        let sync_403 = tags
+            .sync(
+                &make_target("team-1"),
+                &conn_with_team,
+                &one_person,
+                None,
+                &mut cache_403,
+                "OneUptime",
+            )
+            .await;
+        assert_eq!(sync_403.err().map(|e| e.problem), Some(Problem::TeamGone));
+
+        mode.store(3, Ordering::SeqCst);
+        let mut cache_500 = SyncCache::default();
+        let sync_500 = tags
+            .sync(
+                &make_target("team-1"),
+                &conn_with_team,
+                &one_person,
+                None,
+                &mut cache_500,
+                "OneUptime",
+            )
+            .await;
+        assert_eq!(
+            sync_500.err().map(|e| e.problem),
+            Some(Problem::Unavailable)
+        );
+
+        // Sync with no wanted members -> is_turned_off = true
+        mode.store(0, Ordering::SeqCst);
+        let mut cache_empty = SyncCache::default();
+        let turned_off = tags
+            .sync(
+                &make_target("team-1"),
+                &conn_with_team,
+                &[],
+                None,
+                &mut cache_empty,
+                "OneUptime",
+            )
+            .await?;
+        assert!(turned_off.is_turned_off);
+
+        // Sync where add_member returns 400 Refused -> LeftOutReason::NotInTeam
+        mode.store(4, Ordering::SeqCst);
+        let mut cache_refused = SyncCache::default();
+        let refused_sync = tags
+            .sync(
+                &make_target("team-1"),
+                &conn_with_team,
+                &one_person,
+                None,
+                &mut cache_refused,
+                "OneUptime",
+            )
+            .await?;
+        assert_eq!(refused_sync.left_out.len(), 1);
+        assert_eq!(refused_sync.left_out[0].reason, LeftOutReason::NotInTeam);
+
+        // Network error on dead Graph origin
+        let mut dead_client = teams_client;
+        dead_client.graph_origin_override = Some("http://127.0.0.1:1".to_owned());
+        let dead_tags = MicrosoftTeamsTags::new(
+            Client::new(),
+            dead_client,
+            TeamsAppCredentials::default(),
+            svc,
+        );
+        assert_eq!(
+            dead_tags
+                .list("tok", "team-1")
+                .await
+                .err()
+                .map(|e| e.problem),
+            Some(Problem::Unavailable)
+        );
+
+        srv.abort();
+        Ok(())
     }
 }

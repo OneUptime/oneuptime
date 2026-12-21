@@ -1446,3 +1446,323 @@ struct TeamsRosterMember {
     email: String,
     user_principal_name: String,
 }
+
+#[cfg(test)]
+mod ask_to_connect_unit_tests {
+    use super::*;
+    use axum::extract::{Path, Query};
+    use axum::http::StatusCode;
+    use axum::routing::{any, get, post};
+    use axum::{Json, Router};
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn ask_to_connect_parse_debug_slack_pagination_retry_org_and_teams_personal_chat(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(AskWorkspace::parse("Slack"), Some(AskWorkspace::Slack));
+        assert_eq!(
+            AskWorkspace::parse("MicrosoftTeams"),
+            Some(AskWorkspace::MicrosoftTeams)
+        );
+        assert_eq!(AskWorkspace::parse("Matrix"), None);
+        assert_eq!(failed("boom"), AskError::Failed("boom".to_owned()));
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let slack_calls = Arc::new(AtomicUsize::new(0));
+        let slack_mode = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/slack/{method}",
+                post({
+                    let slack_calls = Arc::clone(&slack_calls);
+                    let slack_mode = Arc::clone(&slack_mode);
+                    move |Path(method): Path<String>, body: String| {
+                        let slack_calls = Arc::clone(&slack_calls);
+                        let slack_mode = Arc::clone(&slack_mode);
+                        async move {
+                            let m = slack_mode.load(Ordering::SeqCst);
+                            match method.as_str() {
+                                "users.list" => {
+                                    let n = slack_calls.fetch_add(1, Ordering::SeqCst);
+                                    if m == 1 {
+                                        return (
+                                            StatusCode::OK,
+                                            Json(json!({ "ok": false, "error": "fatal_error" })),
+                                        );
+                                    }
+                                    if n == 0 {
+                                        // Trigger rate-limit retry (calls refresh_lock + slack_busy_wait!)
+                                        return (
+                                            StatusCode::TOO_MANY_REQUESTS,
+                                            Json(json!({ "ok": false, "error": "ratelimited" })),
+                                        );
+                                    }
+                                    if !body.contains("cursor=next-page") {
+                                        (
+                                            StatusCode::OK,
+                                            Json(json!({
+                                                "ok": true,
+                                                "members": [{ "id": "UOTHER", "profile": { "email": "other@ask.test" } }],
+                                                "response_metadata": { "next_cursor": "next-page" }
+                                            })),
+                                        )
+                                    } else {
+                                        (
+                                            StatusCode::OK,
+                                            Json(json!({
+                                                "ok": true,
+                                                "members": [{ "id": "UALICE", "profile": { "email": "alice@ask.test" } }],
+                                                "response_metadata": { "next_cursor": "" }
+                                            })),
+                                        )
+                                    }
+                                }
+                                "conversations.open" => (
+                                    StatusCode::OK,
+                                    Json(json!({ "ok": true, "channel": { "id": "D12345" } })),
+                                ),
+                                "chat.postMessage" => (
+                                    StatusCode::OK,
+                                    Json(json!({ "ok": false, "error": "cannot_dm_bot" })),
+                                ),
+                                _ => (StatusCode::OK, Json(json!({ "ok": true }))),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/{tenant}/oauth2/v2.0/token",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "access_token": "bot-tok", "expires_in": 3600 })),
+                    )
+                }),
+            )
+            .route(
+                "/v3/conversations/{conv}/pagedmembers",
+                get(|Path(conv): Path<String>, Query(q): Query<HashMap<String, String>>| async move {
+                    if conv.contains("badteam") {
+                        return (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" })));
+                    }
+                    if q.get("continuationToken").is_none() {
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "continuationToken": "tok-2",
+                                "members": [{ "aadObjectId": "aad-x", "email": "other@ask.test", "userPrincipalName": "other@ask.test" }]
+                            })),
+                        )
+                    } else {
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "members": [{ "aadObjectId": "aad-alice", "email": "alice@ask.test", "userPrincipalName": "alice@ask.test" }]
+                            })),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/v3/conversations/{conv}/activities",
+                post(|| async { (StatusCode::OK, Json(json!({ "id": "act-1" }))) }),
+            )
+            .fallback(any(|| async { (StatusCode::OK, Json(json!({ "ok": true }))) }));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let secret = "0123456789abcdef0123456789abcdef";
+        let svc = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                encryption_secret: secret.to_owned(),
+                ..PgServiceConfig::default()
+            },
+        ));
+        let cache = Arc::new(LocalCacheBackend::new(64));
+        let mut teams =
+            MicrosoftTeamsClient::new(crate::teams::MicrosoftTeamsCloud::Commercial, false);
+        teams.sign_in_origin_override = Some(base.clone());
+        teams.graph_origin_override = Some(base.clone());
+        let ask = WorkspaceAskToConnect::new(
+            pool.clone(),
+            Arc::clone(&svc),
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+            Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>,
+        )
+        .with_slack_client(SlackClient::new(format!("{base}/slack"), false))
+        .with_teams_client(teams)
+        .with_product_name("AcmeUptime")
+        .with_teams_app_client_id(Some("t-cid".to_owned()))
+        .with_waits(Duration::from_millis(1), Duration::from_millis(1));
+        assert!(format!("{ask:?}").contains("WorkspaceAskToConnect"));
+
+        // Seed Project, Team, and SLACK_LOOKUP_ONE_BY_ONE_MAX + 1 (21) users so Slack uses users.list pagination!
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'Ask Proj', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project_id)
+        .bind(format!("ask-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Ops', $3, NOW(), NOW(), 1)"#,
+        )
+        .bind(team_id)
+        .bind(project_id)
+        .bind(format!("t-{}", team_id.simple()))
+        .execute(&pool)
+        .await?;
+        for i in 0..=SLACK_LOOKUP_ONE_BY_ONE_MAX {
+            let uid = if i == 0 { user_id } else { Uuid::new_v4() };
+            let email = if i == 0 {
+                "alice@ask.test".to_owned()
+            } else {
+                format!("user{i}@ask.test")
+            };
+            let name = if i == 0 {
+                "Alice".to_owned()
+            } else {
+                format!("User {i}")
+            };
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "name", "email", "slug", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, NOW(), NOW(), 1)"#,
+            )
+            .bind(uid)
+            .bind(name)
+            .bind(email)
+            .bind(format!("u-{}", uid.simple()))
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(team_id)
+            .bind(uid)
+            .execute(&pool)
+            .await?;
+        }
+
+        // 1. Slack run: rate-limit retry + cursor pagination + chat.postMessage refusal -> failed_count = 1
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceProjectAuthToken" ("_id", "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Slack', 'T123', $3, '{"teamId":"T123"}'::jsonb, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(ou_crypto::encrypt("xoxb-ask", secret))
+        .execute(&pool)
+        .await?;
+
+        let (started, handle) = ask.start(project_id, AskWorkspace::Slack, user_id).await?;
+        assert_eq!(
+            started.run.to_ask_count,
+            (SLACK_LOOKUP_ONE_BY_ONE_MAX + 1) as u64
+        );
+        if let Some(h) = handle {
+            let _ = h.await;
+        }
+        let raw_slack = cache
+            .get(&cache_key(
+                RUN_NAMESPACE,
+                &run_key(project_id, AskWorkspace::Slack),
+            ))
+            .await?
+            .ok_or("expected slack run in cache")?;
+        let val_slack: Value = serde_json::from_str(&raw_slack)?;
+        assert_eq!(val_slack["failedCount"].as_u64(), Some(1));
+
+        // 2. Slack org installation multi-team users.list error handling
+        slack_mode.store(1, Ordering::SeqCst);
+        let org_misc = json!({
+            "isEnterpriseInstall": true,
+            "enterpriseId": "E123",
+            "workspacesReadAt": Utc::now().to_rfc3339(),
+            "workspaces": [
+                { "id": "T1", "name": "One" },
+                { "id": "T2", "name": "Two" }
+            ]
+        });
+        sqlx::query(
+            r#"UPDATE "WorkspaceProjectAuthToken"
+               SET "miscData" = $2
+               WHERE "projectId" = $1 AND "workspaceType" = 'Slack'"#,
+        )
+        .bind(project_id)
+        .bind(org_misc)
+        .execute(&pool)
+        .await?;
+        let (_, handle2) = ask.start(project_id, AskWorkspace::Slack, user_id).await?;
+        if let Some(h) = handle2 {
+            let _ = h.await;
+        }
+        let raw_org = cache
+            .get(&cache_key(
+                RUN_NAMESPACE,
+                &run_key(project_id, AskWorkspace::Slack),
+            ))
+            .await?
+            .ok_or("expected org run in cache")?;
+        let val_org: Value = serde_json::from_str(&raw_org)?;
+        assert!(
+            val_org["failedCount"].as_u64().unwrap_or(0) >= 1,
+            "unexpected org run: {val_org}"
+        );
+
+        // 3. Teams run: bad team roster skipped + good team continuationToken pagination + personal chat reuse!
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceProjectAuthToken" ("_id", "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'MicrosoftTeams', 'tenant-1', $3, $4, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(ou_crypto::encrypt("ms-tok", secret))
+        .bind(json!({
+            "serviceUrl": base,
+            "tenantId": "tenant-1",
+            "installedTeams": {
+                "19:badteam@thread.tacv2": { "id": "19:badteam@thread.tacv2", "graphTeamId": "g-bad", "teamsThreadId": "19:badteam@thread.tacv2", "serviceUrl": base, "name": "Bad" },
+                "19:goodteam@thread.tacv2": { "id": "19:goodteam@thread.tacv2", "graphTeamId": "g-good", "teamsThreadId": "19:goodteam@thread.tacv2", "serviceUrl": base, "name": "Good" }
+            },
+            "installedChats": {
+                "19:personal-alice@unq.gbl.spaces": {
+                    "id": "19:personal-alice@unq.gbl.spaces",
+                    "chatType": "personal",
+                    "serviceUrl": base,
+                    "memberAadObjectIds": ["aad-alice"]
+                }
+            }
+        }))
+        .execute(&pool)
+        .await?;
+        let (_, handle3) = ask
+            .start(project_id, AskWorkspace::MicrosoftTeams, user_id)
+            .await?;
+        if let Some(h) = handle3 {
+            let _ = h.await;
+        }
+
+        srv.abort();
+        Ok(())
+    }
+}
