@@ -24,6 +24,7 @@ use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -708,6 +709,23 @@ async fn handle_accept_error(error: std::io::Error) {
     tokio::time::sleep(Duration::from_secs(1)).await;
 }
 
+/// Distinguishes a failure already recorded via [`ou_app::record_fatal_end`] inside
+/// [`serve_with_shutdown_and_drain_inner`] from a pre-serve failure so `run_args`
+/// never writes a duplicate `FailedToStart` entry over a recorded `Crashed` or `FailedToStart`.
+#[derive(Debug)]
+enum ServeFailure {
+    Recorded(String),
+    Unrecorded(String),
+}
+
+impl ServeFailure {
+    fn into_message(self) -> String {
+        match self {
+            Self::Recorded(msg) | Self::Unrecorded(msg) => msg,
+        }
+    }
+}
+
 /// Binds and serves the `oneuptime` HTTP server (and the native OTLP/gRPC
 /// server when `FeatureSet::Telemetry` and an OTLP gRPC port are configured)
 /// until `shutdown_signal` fires, enforcing [`HTTP_DRAIN_TIMEOUT`].
@@ -718,8 +736,20 @@ pub async fn serve_with_shutdown(
     shutdown_signal: ou_runtime::ShutdownSignal,
     enterprise: Enterprise,
 ) -> Result<String, String> {
+    serve_with_shutdown_inner(config, env, state, shutdown_signal, enterprise)
+        .await
+        .map_err(ServeFailure::into_message)
+}
+
+async fn serve_with_shutdown_inner(
+    config: &AppConfig,
+    env: &EnvSource,
+    state: RuntimeState,
+    shutdown_signal: ou_runtime::ShutdownSignal,
+    enterprise: Enterprise,
+) -> Result<String, ServeFailure> {
     let drain_timeout = handler_drain_timeout(config, env);
-    serve_with_shutdown_and_drain(
+    serve_with_shutdown_and_drain_inner(
         config,
         env,
         state,
@@ -728,6 +758,28 @@ pub async fn serve_with_shutdown(
         drain_timeout,
     )
     .await
+}
+
+/// Checks that configured fixed OTLP gRPC and MQTT TCP ports can be bound before
+/// entering the HTTP serve loop so port conflicts fail fast at startup (`#16152`).
+async fn verify_auxiliary_listener_binds(
+    grpc_addr: Option<SocketAddr>,
+    mqtt_cfg: Option<&ou_app::ingest::MqttTcpConfig>,
+) -> Result<(), String> {
+    if let Some(addr) = grpc_addr.filter(|addr| addr.port() != 0) {
+        let listener = TcpListener::bind(addr)
+            .await
+            .map_err(|e| format!("failed to bind OTLP gRPC listener {addr}: {e}"))?;
+        drop(listener);
+    }
+    if let Some(cfg) = mqtt_cfg.filter(|cfg| cfg.port != 0) {
+        let bind_addr = format!("{}:{}", cfg.bind_host, cfg.port);
+        let listener = TcpListener::bind(&bind_addr)
+            .await
+            .map_err(|e| format!("failed to bind MQTT TCP listener {bind_addr}: {e}"))?;
+        drop(listener);
+    }
+    Ok(())
 }
 
 /// How long one part of the shutdown - the open HTTP connections, the
@@ -762,6 +814,7 @@ fn spawn_otlp_grpc_task(
     grpc_streams: u32,
     mut routes_wait: watch::Receiver<Option<ou_app::Routes>>,
     internal_shutdown: &ShutdownController,
+    fatal_tx: watch::Sender<Option<String>>,
 ) -> tokio::task::JoinHandle<Result<(), String>> {
     let wait_routes_shutdown = internal_shutdown.subscribe();
     let wait_otlp_shutdown = internal_shutdown.subscribe();
@@ -794,6 +847,7 @@ fn spawn_otlp_grpc_task(
                 .map_err(|e| {
                     let msg = format!("failed to bind OTLP gRPC listener {grpc_addr}: {e}");
                     tracing::error!("{msg}");
+                    fatal_tx.send_replace(Some(msg.clone()));
                     msg
                 })?;
         let bound = handle.local_addr;
@@ -809,6 +863,7 @@ fn spawn_mqtt_tcp_task(
     mqtt_cfg: ou_app::ingest::MqttTcpConfig,
     mut routes_wait: watch::Receiver<Option<ou_app::Routes>>,
     internal_shutdown: &ShutdownController,
+    fatal_tx: watch::Sender<Option<String>>,
 ) -> tokio::task::JoinHandle<Result<(), String>> {
     let wait_routes_shutdown = internal_shutdown.subscribe();
     let wait_mqtt_shutdown = internal_shutdown.subscribe();
@@ -841,6 +896,7 @@ fn spawn_mqtt_tcp_task(
                 mqtt_cfg.bind_host, mqtt_cfg.port
             );
             tracing::error!("{msg}");
+            fatal_tx.send_replace(Some(msg.clone()));
             msg
         })?;
         let Some(handle) = handle else {
@@ -898,17 +954,41 @@ pub async fn serve_with_shutdown_and_drain(
     enterprise: Enterprise,
     drain_timeout: Duration,
 ) -> Result<String, String> {
-    let grpc_addr = otlp_grpc_bind_addr(config, env)?;
+    serve_with_shutdown_and_drain_inner(
+        config,
+        env,
+        state,
+        shutdown_signal,
+        enterprise,
+        drain_timeout,
+    )
+    .await
+    .map_err(ServeFailure::into_message)
+}
+
+async fn serve_with_shutdown_and_drain_inner(
+    config: &AppConfig,
+    env: &EnvSource,
+    state: RuntimeState,
+    shutdown_signal: ShutdownSignal,
+    enterprise: Enterprise,
+    drain_timeout: Duration,
+) -> Result<String, ServeFailure> {
+    let grpc_addr = otlp_grpc_bind_addr(config, env).map_err(ServeFailure::Unrecorded)?;
     let grpc_streams = grpc_addr.map(|_| otlp_grpc_max_concurrent_streams(env));
     let mqtt_cfg = mqtt_tcp_config(config, env);
     if config.role != AppRole::Home {
-        let _ = ou_app::edition::decide(env, enterprise.clone()).map_err(|e| e.to_string())?;
+        let _ = ou_app::edition::decide(env, enterprise.clone())
+            .map_err(|e| ServeFailure::Unrecorded(e.to_string()))?;
     }
+    verify_auxiliary_listener_binds(grpc_addr, mqtt_cfg.as_ref())
+        .await
+        .map_err(ServeFailure::Unrecorded)?;
 
     let addr = format!("{}:{}", config.bind_host, config.port);
     let listener = TcpListener::bind(&addr)
         .await
-        .map_err(|e| format!("failed to bind {addr}: {e}"))?;
+        .map_err(|e| ServeFailure::Unrecorded(format!("failed to bind {addr}: {e}")))?;
     let local_addr = listener.local_addr().map_or(addr, |a| a.to_string());
     tracing::info!(role = %config.role, %local_addr, "oneuptime server listening");
 
@@ -978,7 +1058,9 @@ pub async fn serve_with_shutdown_and_drain(
     let compose_env = env.clone();
     let compose_state = state.clone();
     let compose_shutdown = internal_shutdown.subscribe();
-    let compose_fatal = fatal_tx;
+    let compose_fatal = fatal_tx.clone();
+    let ready_opened = Arc::new(AtomicBool::new(false));
+    let compose_ready = Arc::clone(&ready_opened);
     let compose_task = tokio::spawn(async move {
         let result = build_app_server_for_serve(
             &compose_config,
@@ -994,6 +1076,7 @@ pub async fn serve_with_shutdown_and_drain(
                 active_router_tx.send_replace(Some(router));
                 routes_tx.send_replace(routes);
                 if compose_state.gate().state() != GateState::ShuttingDown {
+                    compose_ready.store(true, Ordering::Release);
                     compose_state.gate().open();
                 }
             }
@@ -1006,10 +1089,17 @@ pub async fn serve_with_shutdown_and_drain(
     });
 
     let grpc_task = grpc_addr.zip(grpc_streams).map(|(addr, streams)| {
-        spawn_otlp_grpc_task(addr, streams, routes_rx.clone(), &internal_shutdown)
+        spawn_otlp_grpc_task(
+            addr,
+            streams,
+            routes_rx.clone(),
+            &internal_shutdown,
+            fatal_tx.clone(),
+        )
     });
-    let mqtt_task =
-        mqtt_cfg.map(|cfg| spawn_mqtt_tcp_task(cfg, routes_rx.clone(), &internal_shutdown));
+    let mqtt_task = mqtt_cfg.map(|cfg| {
+        spawn_mqtt_tcp_task(cfg, routes_rx.clone(), &internal_shutdown, fatal_tx.clone())
+    });
 
     serve_router_with_bounded_drain(
         listener,
@@ -1036,11 +1126,15 @@ pub async fn serve_with_shutdown_and_drain(
     // the error's first line before it stops (Node's `recordFailedStart` and
     // `recordCrash`, #12763): before the background tasks drain, which would
     // say it stopped. A server that was serving crashed; one whose routes
-    // were never built failed to start.
-    let fatal = fatal_rx.borrow().clone();
+    // were never mounted failed to start (#16152).
+    let fatal = fatal_rx.borrow().clone().or(grpc_error).or(mqtt_error);
     let routes = routes_rx.borrow().clone();
     if let Some(error) = fatal.as_deref() {
-        let end = if routes.is_some() {
+        let was_serving = routes.as_ref().map_or_else(
+            || ready_opened.load(Ordering::Acquire),
+            |r| r.mounts().is_some(),
+        );
+        let end = if was_serving {
             ou_app::FatalEnd::Crashed
         } else {
             ou_app::FatalEnd::FailedToStart
@@ -1067,13 +1161,7 @@ pub async fn serve_with_shutdown_and_drain(
     }
 
     if let Some(fatal) = fatal {
-        return Err(fatal);
-    }
-    if let Some(err) = grpc_error {
-        return Err(err);
-    }
-    if let Some(err) = mqtt_error {
-        return Err(err);
+        return Err(ServeFailure::Recorded(fatal));
     }
 
     Ok(format!("stopped {local_addr}"))
@@ -1224,20 +1312,24 @@ async fn run_args(
         boot_warnings::log_shipped_secret_warnings(env);
     }
 
-    let served = serve_with_shutdown(&config, env, state, signal, enterprise).await;
-    // A boot that failed before the server composed - its port taken, its
-    // edition refused - says so too, once (`recordFailedStart`).
-    if let Err(error) = &served {
-        ou_app::record_fatal_end(
-            env,
-            config.role.as_str(),
-            &env.app_version(),
-            ou_app::FatalEnd::FailedToStart,
-            error,
-        )
-        .await;
+    match serve_with_shutdown_inner(&config, env, state, signal, enterprise).await {
+        Ok(addr) => Ok(addr),
+        Err(ServeFailure::Recorded(error)) => Err(error),
+        Err(ServeFailure::Unrecorded(error)) => {
+            // A boot that failed before the server composed - its port taken, its
+            // edition refused - says so once (`recordFailedStart`), without overwriting
+            // a failure already recorded inside `serve_with_shutdown_and_drain_inner` (#16152).
+            ou_app::record_fatal_end(
+                env,
+                config.role.as_str(),
+                &env.app_version(),
+                ou_app::FatalEnd::FailedToStart,
+                &error,
+            )
+            .await;
+            Err(error)
+        }
     }
-    served
 }
 
 /// Waits for either `SIGINT` (Ctrl-C) or `SIGTERM` (on Unix).
@@ -2617,6 +2709,175 @@ mod tests {
 
         shutdown.trigger(&gate);
         tokio::time::timeout(Duration::from_secs(5), server).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn serve_fails_fast_on_occupied_otlp_grpc_and_mqtt_ports(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Occupied OTLP gRPC port fails startup immediately before opening readiness (#16152).
+        let occupied_grpc = TcpListener::bind("127.0.0.1:0").await?;
+        let grpc_port = occupied_grpc.local_addr()?.port();
+        let grpc_env = EnvSource::from_pairs([
+            ("BIND_HOST", "127.0.0.1".to_string()),
+            ("OTLP_GRPC_PORT", grpc_port.to_string()),
+            ("MQTT_INGEST_ENABLED", "false".to_string()),
+            ("BLOB_STORE_BACKEND", "memory".to_string()),
+        ]);
+        let mut grpc_cfg = AppConfig::from_env(&grpc_env, Some(AppRole::Ingest), None)?;
+        grpc_cfg.port = 0;
+        let grpc_state = RuntimeState::new("api", "OneUptime", "18.8.0", "dev");
+        let grpc_shutdown = ShutdownController::new();
+        let grpc_res = tokio::time::timeout(
+            Duration::from_secs(5),
+            serve_with_shutdown_and_drain_inner(
+                &grpc_cfg,
+                &grpc_env,
+                grpc_state.clone(),
+                grpc_shutdown.subscribe(),
+                None,
+                Duration::from_millis(200),
+            ),
+        )
+        .await?;
+        match grpc_res {
+            Err(ServeFailure::Unrecorded(err)) => {
+                assert!(
+                    err.contains("failed to bind OTLP gRPC listener"),
+                    "unexpected OTLP bind error: {err}"
+                );
+            }
+            other => {
+                return Err(format!("expected Unrecorded OTLP bind error, got {other:?}").into());
+            }
+        }
+        assert_ne!(grpc_state.gate().state(), GateState::Open);
+        drop(occupied_grpc);
+
+        // 2. Occupied MQTT TCP port fails startup immediately before opening readiness (#16152).
+        let occupied_mqtt = TcpListener::bind("127.0.0.1:0").await?;
+        let mqtt_port = occupied_mqtt.local_addr()?.port();
+        let mqtt_env = EnvSource::from_pairs([
+            ("BIND_HOST", "127.0.0.1".to_string()),
+            ("OTLP_GRPC_PORT", "off".to_string()),
+            ("MQTT_INGEST_ENABLED", "true".to_string()),
+            ("MQTT_INGEST_PORT", mqtt_port.to_string()),
+            ("BLOB_STORE_BACKEND", "memory".to_string()),
+        ]);
+        let mut mqtt_cfg = AppConfig::from_env(&mqtt_env, Some(AppRole::Ingest), None)?;
+        mqtt_cfg.port = 0;
+        let mqtt_state = RuntimeState::new("api", "OneUptime", "18.8.0", "dev");
+        let mqtt_shutdown = ShutdownController::new();
+        let mqtt_res = tokio::time::timeout(
+            Duration::from_secs(5),
+            serve_with_shutdown_and_drain_inner(
+                &mqtt_cfg,
+                &mqtt_env,
+                mqtt_state.clone(),
+                mqtt_shutdown.subscribe(),
+                None,
+                Duration::from_millis(200),
+            ),
+        )
+        .await?;
+        match mqtt_res {
+            Err(ServeFailure::Unrecorded(err)) => {
+                assert!(
+                    err.contains("failed to bind MQTT TCP listener"),
+                    "unexpected MQTT bind error: {err}"
+                );
+            }
+            other => {
+                return Err(format!("expected Unrecorded MQTT bind error, got {other:?}").into());
+            }
+        }
+        assert_ne!(mqtt_state.gate().state(), GateState::Open);
+        drop(occupied_mqtt);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn recorded_fatal_end_is_not_overwritten_by_run_args(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // When `serve_with_shutdown_and_drain_inner` catches a post-bind fatal error, it records
+        // `FatalEnd` once and returns `ServeFailure::Recorded`, preventing `run_args` from
+        // overwriting it with a second `FailedToStart` (#16152).
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let _ = ou_db_pg::run_release_migrations(&pool).await?;
+        let pg_parsed = url::Url::parse(_db.url())?;
+        let db_name = pg_parsed.path().trim_start_matches('/').to_string();
+        let env = EnvSource::from_pairs([
+            ("BIND_HOST", "127.0.0.1".to_string()),
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false".to_string()),
+            ("CLICKHOUSE_CONNECT_NON_FATAL", "true".to_string()),
+            ("BLOB_STORE_BACKEND", "memory".to_string()),
+            (
+                "DATABASE_HOST",
+                pg_parsed.host_str().unwrap_or("127.0.0.1").to_string(),
+            ),
+            (
+                "DATABASE_PORT",
+                pg_parsed.port().unwrap_or(5432).to_string(),
+            ),
+            ("DATABASE_USERNAME", pg_parsed.username().to_string()),
+            (
+                "DATABASE_PASSWORD",
+                pg_parsed.password().unwrap_or("").to_string(),
+            ),
+            ("DATABASE_NAME", db_name.clone()),
+            ("ENCRYPTION_SECRET", "key-one".to_string()),
+        ]);
+        migrate::check_encryption_key_at_boot(&env)
+            .await
+            .map_err(|err| format!("{err:?}"))?;
+
+        let bad_env = EnvSource::from_pairs([
+            ("BIND_HOST", "127.0.0.1".to_string()),
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false".to_string()),
+            ("CLICKHOUSE_CONNECT_NON_FATAL", "true".to_string()),
+            ("BLOB_STORE_BACKEND", "memory".to_string()),
+            (
+                "DATABASE_HOST",
+                pg_parsed.host_str().unwrap_or("127.0.0.1").to_string(),
+            ),
+            (
+                "DATABASE_PORT",
+                pg_parsed.port().unwrap_or(5432).to_string(),
+            ),
+            ("DATABASE_USERNAME", pg_parsed.username().to_string()),
+            (
+                "DATABASE_PASSWORD",
+                pg_parsed.password().unwrap_or("").to_string(),
+            ),
+            ("DATABASE_NAME", db_name),
+            ("ENCRYPTION_SECRET", "key-two".to_string()),
+        ]);
+        let mut cfg = AppConfig::from_env(&bad_env, Some(AppRole::Api), None)?;
+        cfg.port = 0;
+        let shutdown = ShutdownController::new();
+        let res = tokio::time::timeout(
+            Duration::from_secs(10),
+            serve_with_shutdown_and_drain_inner(
+                &cfg,
+                &bad_env,
+                RuntimeState::new("api", "OneUptime", "18.8.0", "dev"),
+                shutdown.subscribe(),
+                None,
+                Duration::from_millis(200),
+            ),
+        )
+        .await?;
+        match res {
+            Err(ServeFailure::Recorded(msg)) => {
+                assert!(
+                    msg.starts_with(ou_setup::key_check::ENCRYPTION_SECRET_MISMATCH_PROBLEM),
+                    "expected encryption key mismatch failure, got: {msg}"
+                );
+            }
+            other => {
+                return Err(format!("expected ServeFailure::Recorded, got {other:?}").into());
+            }
+        }
         Ok(())
     }
 }
