@@ -1983,9 +1983,9 @@ mod tests {
                 ("200 OK", "2\t1\n".to_string())
             } else if sql.contains("clusterAllReplicas('prod', system.databases)") {
                 ("200 OK", "0\n".to_string())
-            } else if sql.contains("clusterAllReplicas('prod', system.tables)") {
-                ("200 OK", String::new())
-            } else if sql.contains("clusterAllReplicas('prod', system.columns)") {
+            } else if sql.contains("clusterAllReplicas('prod', system.tables)")
+                || sql.contains("clusterAllReplicas('prod', system.columns)")
+            {
                 ("200 OK", String::new())
             } else if sql.contains("system.data_skipping_indices")
                 || sql.contains("system.projections")
@@ -2114,9 +2114,9 @@ mod tests {
         let mock_mig_err = spawn_mock_schema_server(|sql| {
             if sql.contains("FROM system.clusters") {
                 ("200 OK", "1\t1\n".to_string())
-            } else if sql.contains("FROM system.databases") {
-                ("200 OK", "1\n".to_string())
-            } else if sql.contains("FROM system.tables WHERE database") {
+            } else if sql.contains("FROM system.databases")
+                || sql.contains("FROM system.tables WHERE database")
+            {
                 ("200 OK", "1\n".to_string())
             } else if sql.contains("SELECT DISTINCT name FROM") {
                 ("500 Internal Server Error", "mig read failed".to_string())
