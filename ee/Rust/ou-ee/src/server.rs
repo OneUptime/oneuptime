@@ -796,7 +796,8 @@ impl EnterpriseModule for OneUptimeEnterprise {
                         .with_plans(plans)
                         .with_mailer(Some(mailer))
                         .with_marketing_events(marketing_sink)
-                        .with_dashboard_url(dashboard_url),
+                        .with_dashboard_url(dashboard_url)
+                        .with_token_signing_key(context.signing_key.clone()),
                     );
                     build_pg_billing_router(billing_state, auth.clone())
                 }

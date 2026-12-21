@@ -11,11 +11,14 @@ use crate::billing::{
 use crate::caller::{thrown, unexplained, with_callers, Caller, EeAuth};
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
+use ou_auth::crypto_tokens::{
+    DecodeOptions, JsonWebToken, JsonWebTokenPurpose, ResellerClaims, TokenSigningKey,
+};
 use ou_base_api::session_token::is_valid_email;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::CacheBackend;
@@ -292,6 +295,9 @@ pub struct PgBillingApiState {
     pub marketing_events: Arc<dyn MarketingEventSink>,
     /// Base dashboard URL for invoice/billing links.
     pub dashboard_url: String,
+    /// Signing key verifying `JsonWebTokenPurpose::Reseller` bearer tokens
+    /// issued by `POST /identity/reseller/auth/:resellerId`.
+    pub token_signing_key: TokenSigningKey,
 }
 
 impl PgBillingApiState {
@@ -314,6 +320,7 @@ impl PgBillingApiState {
             mailer: None,
             marketing_events: Arc::new(LoggingMarketingEventSink),
             dashboard_url: String::new(),
+            token_signing_key: TokenSigningKey::from_encryption_secret(None),
         }
     }
 
@@ -350,6 +357,12 @@ impl PgBillingApiState {
     /// Sets the base dashboard URL used in invoice emails.
     pub fn with_dashboard_url(mut self, url: impl Into<String>) -> Self {
         self.dashboard_url = url.into();
+        self
+    }
+
+    /// Sets the [`TokenSigningKey`] used to verify reseller bearer JWTs.
+    pub fn with_token_signing_key(mut self, token_signing_key: TokenSigningKey) -> Self {
+        self.token_signing_key = token_signing_key;
         self
     }
 
@@ -1199,18 +1212,61 @@ impl PgNotificationRechargeService {
     }
 }
 
-/// `POST /api/reseller-plan/action/:resellerId` (Node's `ResellerPlanAPI.ts`, `#14484` #10):
+fn extract_reseller_bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    let (scheme, token) = raw.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = token.trim();
+    (!token.is_empty()).then_some(token)
+}
+
+/// `POST /api/reseller-plan/action/:resellerId` (Node's `ResellerPlanAPI.ts`, `#14484` #10, `#16103`):
+/// verifies a signed `JsonWebTokenPurpose::Reseller` Bearer JWT scoped to `:resellerId` and
 /// supports `activate` (Stripe 100% coupon + `PromoCode` creation), `enhance_tier`,
 /// `reduce_tier`, and `refund`.
 async fn pg_reseller_plan_action(
     State(state): State<Arc<PgBillingApiState>>,
     AxumPath(reseller_id): AxumPath<String>,
-    Extension(caller): Extension<Caller>,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
-    if let Err(refusal) = caller.signed_in().await {
-        return refusal;
+    if !state.is_billing_enabled {
+        return thrown(
+            StatusCode::BAD_REQUEST,
+            "Billing is not enabled for this server",
+        );
+    }
+    let Some(token) = extract_reseller_bearer_token(&headers) else {
+        return thrown(
+            StatusCode::UNAUTHORIZED,
+            "Invalid bearer token, or bearer token not provided.",
+        );
+    };
+    let claims = match JsonWebToken::decode_typed::<ResellerClaims>(
+        &state.token_signing_key,
+        token,
+        JsonWebTokenPurpose::Reseller,
+        DecodeOptions::default(),
+    ) {
+        Ok(claims) => claims,
+        Err(_) => {
+            return thrown(
+                StatusCode::UNAUTHORIZED,
+                "Invalid bearer token, or bearer token not provided.",
+            );
+        }
+    };
+    if !claims
+        .reseller_id
+        .trim()
+        .eq_ignore_ascii_case(reseller_id.trim())
+    {
+        return thrown(
+            StatusCode::FORBIDDEN,
+            "Invalid reseller id found in access token",
+        );
     }
     let body = parse_optional_json_object(&raw_body);
     let action = body
@@ -1308,12 +1364,18 @@ async fn execute_reseller_plan_action(
                     "Billing is not enabled for this server",
                 ));
             };
+            let rp_id_str = rp_id.to_string();
+            let coupon_metadata = [
+                ("licenseKey", license_key),
+                ("resellerPlanId", rp_id_str.as_str()),
+            ];
             let coupon_id = match provider
                 .create_coupon(ResellerCouponRequest {
                     name: reseller_id,
                     percent_off: 100.0,
                     max_redemptions: Some(2),
                     duration_in_months: Some(12 * 20),
+                    metadata: &coupon_metadata,
                 })
                 .await
             {
@@ -1336,9 +1398,12 @@ async fn execute_reseller_plan_action(
             .execute(&state.store.pool)
             .await?;
             let base = state.dashboard_url.trim_end_matches('/');
-            let redirect_url = format!(
-                "{base}/accounts/register?email={activation_email}&promoCode={coupon_id}&partnerId={reseller_id}"
-            );
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("email", activation_email)
+                .append_pair("promoCode", &coupon_id)
+                .append_pair("partnerId", reseller_id)
+                .finish();
+            let redirect_url = format!("{base}/accounts/register?{query}");
             Ok((
                 StatusCode::CREATED,
                 Json(json!({
