@@ -721,4 +721,35 @@ mod tests {
         assert_eq!(JsValue::parse(&written)?.to_string(), written);
         Ok(())
     }
+
+    #[test]
+    fn js_value_accessors_to_js_and_visitor_variants() -> TestResult {
+        assert_eq!(JsValue::Null.as_array(), None);
+        assert_eq!(JsValue::Null.as_bool(), None);
+
+        let mut obj = JsObject::new();
+        obj.insert("k", JsValue::String("v".to_string()));
+        assert_eq!(obj.to_js(), JsValue::Object(obj.clone()));
+
+        // Exercise JsValueVisitor::visit_string, visit_none, visit_some, and expecting()
+        let v_str: JsValue = JsValue::deserialize(serde::de::value::StringDeserializer::<
+            serde_json::Error,
+        >::new("owned".to_string()))?;
+        assert_eq!(v_str, JsValue::String("owned".to_string()));
+        assert_eq!(
+            JsValueVisitor.visit_none::<serde_json::Error>()?,
+            JsValue::Null
+        );
+        assert_eq!(
+            JsValueVisitor
+                .visit_some(serde::de::value::BoolDeserializer::<serde_json::Error>::new(true))?,
+            JsValue::Bool(true)
+        );
+        let expect_err = JsValueVisitor
+            .visit_bytes::<serde_json::Error>(b"raw")
+            .err()
+            .ok_or("expected error")?;
+        assert!(expect_err.to_string().contains("any JSON value"));
+        Ok(())
+    }
 }

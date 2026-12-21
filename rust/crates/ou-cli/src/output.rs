@@ -1094,4 +1094,49 @@ mod tests {
             "- \"end:\"\n- \"c1\u{85}\"\n- \"inf\""
         );
     }
+
+    #[test]
+    fn table_width_unwrapping_and_scalar_fallbacks() {
+        // SGR ANSI sequences, combining marks (zero-width), and wide CJK/emoji chars
+        assert_eq!(text_width("\x1b[31mhi\x1b[0m"), 2);
+        assert_eq!(text_width("a\u{0301}\u{200B}"), 1);
+        assert_eq!(text_width("日本語"), 6);
+
+        // format_single_value & unwrap_primitive across {_type, value} variants
+        assert_eq!(format_single_value(&JsValue::Null), "");
+        assert_eq!(
+            unwrap_primitive(&js(json!({ "_type": "T", "value": null }))),
+            Some(String::new())
+        );
+        assert_eq!(
+            unwrap_primitive(&js(json!({ "_type": "T", "value": 42 }))),
+            Some("42".to_string())
+        );
+        assert_eq!(
+            unwrap_primitive(&js(json!({ "_type": "T", "value": true }))),
+            Some("true".to_string())
+        );
+        assert_eq!(
+            unwrap_primitive(&js(json!({ "_type": "T", "value": { "nested": 1 } }))),
+            None
+        );
+
+        // Non-matching ISO timestamp suffix after seconds
+        assert_eq!(
+            format_iso_timestamp_for_table("2026-10-14T09:12:44XZ"),
+            "2026-10-14T09:12:44XZ"
+        );
+
+        // scalar_to_string across all variants
+        assert_eq!(
+            scalar_to_string(&JsValue::String("s".to_string())),
+            Some("s".to_string())
+        );
+        assert_eq!(scalar_to_string(&js(json!(7))), Some("7".to_string()));
+        assert_eq!(
+            scalar_to_string(&JsValue::Bool(false)),
+            Some("false".to_string())
+        );
+        assert_eq!(scalar_to_string(&JsValue::Null), None);
+    }
 }

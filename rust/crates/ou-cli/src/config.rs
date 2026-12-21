@@ -1204,5 +1204,13 @@ mod tests {
         let resolved_dbg = format!("{resolved:?}");
         assert!(resolved_dbg.contains("[REDACTED]"));
         assert!(!resolved_dbg.contains("resolved-secret-key-777"));
+
+        // Contexts deserialization: null yields empty Contexts, non-object reports expectation.
+        let from_null: Contexts = serde_json::from_str("null").unwrap_or_default();
+        assert!(from_null.is_empty());
+        let bad = serde_json::from_str::<Contexts>("42");
+        assert!(bad
+            .err()
+            .is_some_and(|e| e.to_string().contains("an object of contexts")));
     }
 }

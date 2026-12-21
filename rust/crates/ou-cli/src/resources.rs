@@ -2349,6 +2349,39 @@ mod tests {
         })
         .await;
         assert!(explicit_err.is_err());
+
+        // Exercise remaining helper branches in resources.rs & field_flags.rs
+        assert_eq!(
+            ActionSpecKind::ScheduledMaintenance.state_flag("other"),
+            None
+        );
+        assert_eq!(ActionSpecKind::Incident.state_flag("other"), None);
+        assert_eq!(to_terraform_snake_case("a--b"), "a_b");
+        assert_eq!(
+            to_terraform_type_snake_case("xOpenTelemetry"),
+            "x_open_telemetry"
+        );
+        assert_eq!(
+            to_terraform_type_snake_case("OpenTelemetryx"),
+            "open_telemetryx"
+        );
+        let mut taken = HashSet::from(["monitor".to_string()]);
+        assert_eq!(
+            unique_cli_name("CustomTable", "Monitor", &mut taken),
+            "custom-table"
+        );
+        assert_eq!(indefinite_article(""), "a");
+        assert_eq!(indefinite_article("x"), "a");
+        assert!(!is_secret_field_name("---"));
+        assert_eq!(
+            field_flags::column_flag_kind_for_test("Array"),
+            Some(FieldFlagKind::StringSet)
+        );
+        assert_eq!(field_flags::column_flag_kind_for_test("UnknownType"), None);
+        assert_eq!(
+            field_flags::flag_value_name_for_test(FieldFlagKind::StringSet, "Array", false),
+            "<values>"
+        );
         Ok(())
     }
 }

@@ -711,4 +711,18 @@ mod tests {
             "Usage: x [options]\n\nX\n\nOptions:\n  -h, --help  display help for command\n\nMore to read."
         );
     }
+
+    #[test]
+    fn wrap_and_terminal_columns_edge_cases() {
+        let _ = terminal_columns(std::io::stdout());
+        assert_eq!(pad_end("already-wide", 4), "already-wide");
+        // Embedded blank line + overlong unbreakable word
+        let wrapped = wrap("para one\n\npara two", 60, 2);
+        assert_eq!(wrapped, "para one\n\n  para two");
+        let long_word = "x".repeat(55);
+        assert_eq!(wrap(&long_word, 50, 0), long_word);
+        // Leading whitespace character inside wrap
+        let leading_space = wrap(" hello world", 60, 0);
+        assert_eq!(leading_space, " hello world");
+    }
 }

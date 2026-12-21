@@ -210,5 +210,18 @@ mod tests {
             .and_then(|w| w.strip_suffix(" One"))
             .unwrap_or_default();
         assert_eq!(update, format!("\r\x1b[2K{last_frame} Two"));
+
+        let (inactive_out, inactive_written) = LiveStderr::kept();
+        let mut line = SpinnerLine {
+            message: "Idle".to_string(),
+            frame_index: 0,
+            active: false,
+            out: inactive_out,
+        };
+        line.render();
+        assert!(inactive_written
+            .lock()
+            .map(|w| w.is_empty())
+            .unwrap_or(false));
     }
 }

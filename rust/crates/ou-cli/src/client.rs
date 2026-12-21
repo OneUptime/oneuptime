@@ -1232,4 +1232,111 @@ mod tests {
         assert!(!dbg.contains("cli-secret-api-key-123"));
         Ok(())
     }
+
+    #[test]
+    fn connection_settings_debug_and_invalid_extra_ca_certs_warnings(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let empty_pem = dir.path().join("empty.pem");
+        std::fs::write(&empty_pem, "not a pem block\n")?;
+        let (settings_empty, warnings_empty) =
+            ConnectionSettings::from_env(&ou_config::EnvSource::from_pairs([(
+                "NODE_EXTRA_CA_CERTS",
+                empty_pem.to_str().ok_or("utf8")?,
+            )]));
+        assert!(format!("{settings_empty:?}").contains("extra_roots: 0"));
+        assert!(
+            warnings_empty
+                .iter()
+                .any(|w| w.contains("holds no PEM certificate") || w.contains("load failed")),
+            "{warnings_empty:?}"
+        );
+
+        let bad_pem = dir.path().join("bad.pem");
+        std::fs::write(
+            &bad_pem,
+            "-----BEGIN CERTIFICATE-----\n@@@invalid@@@\n-----END CERTIFICATE-----\n",
+        )?;
+        let (_, warnings_bad) =
+            ConnectionSettings::from_env(&ou_config::EnvSource::from_pairs([(
+                "NODE_EXTRA_CA_CERTS",
+                bad_pem.to_str().ok_or("utf8")?,
+            )]));
+        assert!(
+            warnings_bad.iter().any(|w| w.contains("load failed")),
+            "{warnings_bad:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn describe_transport_error_classifies_redirect_body_and_reset(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Redirect loop -> "Redirect refused"
+        let redir_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let redir_addr = redir_listener.local_addr()?;
+        let redir_server = tokio::spawn(async move {
+            for _ in 0..12 {
+                if let Ok((mut s, _)) = redir_listener.accept().await {
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{redir_addr}/loop\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::limited(2))
+            .build()?;
+        let redir_err = http
+            .get(format!("http://{redir_addr}/loop"))
+            .send()
+            .await
+            .err()
+            .ok_or("expected redirect error")?;
+        assert!(
+            describe_transport_error(&redir_err).contains("Redirect refused"),
+            "{}",
+            describe_transport_error(&redir_err)
+        );
+        redir_server.abort();
+
+        // Truncated body -> "The answer could not be read"
+        let body_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let body_addr = body_listener.local_addr()?;
+        let body_server = tokio::spawn(async move {
+            if let Ok((mut s, _)) = body_listener.accept().await {
+                let _ = s
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort")
+                    .await;
+                let _ = s.shutdown().await;
+            }
+        });
+        let resp = http.get(format!("http://{body_addr}/")).send().await?;
+        let body_err = resp.text().await.err().ok_or("expected body error")?;
+        assert!(
+            describe_transport_error(&body_err).contains("The answer could not be read"),
+            "{}",
+            describe_transport_error(&body_err)
+        );
+        body_server.abort();
+
+        // Immediate socket close before response headers -> "Request failed" / reset
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let closed_addr = closed_listener.local_addr()?;
+        let closed_server = tokio::spawn(async move {
+            if let Ok((s, _)) = closed_listener.accept().await {
+                drop(s);
+            }
+        });
+        let closed_err = http
+            .get(format!("http://{closed_addr}/"))
+            .send()
+            .await
+            .err()
+            .ok_or("expected closed error")?;
+        assert!(!describe_transport_error(&closed_err).is_empty());
+        closed_server.abort();
+        Ok(())
+    }
 }

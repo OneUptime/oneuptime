@@ -457,4 +457,44 @@ mod tests {
         );
         assert_eq!(parse("+275761-01-01T00:00:00Z"), None);
     }
+
+    #[test]
+    fn lenient_zones_clocks_two_digit_years_and_malformed_iso_cases() {
+        // Malformed ISO fractional & zone characters
+        assert_eq!(parse("2026-11-01T10:00:00."), None);
+        assert_eq!(parse("2026-11-01T10:00:00X"), None);
+
+        // All North American named zones + short & invalid numeric offsets
+        for (input, expected) in [
+            ("Nov 1 2026 10:00 EST", "2026-11-01T15:00:00.000Z"),
+            ("Nov 1 2026 10:00 EDT", "2026-11-01T14:00:00.000Z"),
+            ("Nov 1 2026 10:00 CST", "2026-11-01T16:00:00.000Z"),
+            ("Nov 1 2026 10:00 CDT", "2026-11-01T15:00:00.000Z"),
+            ("Nov 1 2026 10:00 MST", "2026-11-01T17:00:00.000Z"),
+            ("Nov 1 2026 10:00 MDT", "2026-11-01T16:00:00.000Z"),
+            ("Nov 1 2026 10:00 PST", "2026-11-01T18:00:00.000Z"),
+            ("Nov 1 2026 10:00 PDT", "2026-11-01T17:00:00.000Z"),
+            ("Nov 1 2026 10:00 GMT+5", "2026-11-01T05:00:00.000Z"),
+            ("Nov 1 2026 10:00:30.25+01:00", "2026-11-01T09:00:30.250Z"),
+            ("Nov 1 2026 10:00:30. Z", "2026-11-01T10:00:30.000Z"),
+            ("2026/11 00:00 UTC", "2026-11-01T00:00:00.000Z"),
+            ("Nov 5 00:00 UTC", "2001-11-05T00:00:00.000Z"),
+            ("Nov 1 26 00:00 UTC", "2026-11-01T00:00:00.000Z"),
+            ("Nov 1 95 00:00 UTC", "1995-11-01T00:00:00.000Z"),
+        ] {
+            assert_eq!(iso(input).as_deref(), Some(expected), "{input}");
+        }
+
+        // Rejected lenient dates: bad zone digit length, extra clock parts, 4-part slash, invalid AM/PM hour
+        for bad in [
+            "Nov 1 2026 10:00 GMT+12345",
+            "Nov 1 2026 10:00:30:00 UTC",
+            "1/2/3/4",
+            "Nov 1 2026 00:30 am",
+            "Nov 1 2026 13:00 pm",
+            "Nov 1 2 3",
+        ] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
+    }
 }

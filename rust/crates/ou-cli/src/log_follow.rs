@@ -223,5 +223,31 @@ mod tests {
             Some(45)
         );
         assert!(parse_server_date(Some("Sat, 12 Dec 2026 12:00:45 GMT")).is_some());
+        assert!(parse_server_date(Some("2026-12-12T12:00:45Z")).is_some());
+        assert_eq!(parse_server_date(Some("   ")), None);
+        assert_eq!(parse_retry_after_seconds(Some("   "), now), None);
+
+        // Numeric timeUnixNano & fallback to time + FIFO eviction at limit
+        assert_eq!(
+            LogFollowDeduper::key_of(
+                &serde_json::json!({ "timeUnixNano": 123456_u64, "body": "a" })
+            ),
+            "123456|a"
+        );
+        assert_eq!(
+            LogFollowDeduper::key_of(&serde_json::json!({ "timeUnixNano": -5_i64, "body": "b" })),
+            "-5|b"
+        );
+        assert_eq!(
+            LogFollowDeduper::key_of(
+                &serde_json::json!({ "timeUnixNano": "", "time": "2026-01-01T00:00:00Z", "body": "c" })
+            ),
+            "2026-01-01T00:00:00Z|c"
+        );
+        let mut dedup = LogFollowDeduper::new(2);
+        assert!(dedup.insert("k1".to_string()));
+        assert!(dedup.insert("k2".to_string()));
+        assert!(dedup.insert("k3".to_string())); // evicts k1
+        assert!(dedup.insert("k1".to_string())); // k1 accepted again after eviction
     }
 }
