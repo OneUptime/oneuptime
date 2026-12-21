@@ -127,12 +127,13 @@ pub(crate) async fn serve(app: axum::Router) -> std::io::Result<std::net::Socket
     Ok(addr)
 }
 
-/// SSRF policy that lets monitors reach local fakes on `127.0.0.1`.
+/// SSRF policy that lets monitors reach local fakes on `127.0.0.1` and `::1`.
 pub(crate) fn loopback_ssrf_policy() -> ou_http_kit::SsrfPolicy {
     ou_http_kit::SsrfPolicy {
         allow_private_networks: true,
-        allowlist: ou_http_kit::AllowlistEntry::parse("127.0.0.1/32")
+        allowlist: ["127.0.0.1/32", "::1/128"]
             .into_iter()
+            .filter_map(ou_http_kit::AllowlistEntry::parse)
             .collect(),
         ..ou_http_kit::SsrfPolicy::default()
     }

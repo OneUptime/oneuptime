@@ -1,12 +1,16 @@
 use super::domain_lookup::*;
 use super::*;
-use crate::test_support::{dns_reply, joined, FakeDns, DNS_FLAG_TC};
+use crate::test_support::{dns_reply, joined, loopback_ssrf_policy, FakeDns, DNS_FLAG_TC};
 use async_trait::async_trait;
-use axum::{routing::get, Json, Router};
+use axum::{http::HeaderValue, response::IntoResponse, routing::get, Json, Router};
 use chrono::TimeZone;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::future::IntoFuture;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::task::JoinHandle;
 
@@ -1228,12 +1232,15 @@ async fn query_rdap_url_parses_the_registry_answer() -> TestResult {
     );
     let rdap_addr = start_http(rdap_app).await?;
 
-    let rdap_res = query_rdap_url(
+    let policy = loopback_ssrf_policy();
+    let rdap_res = query_rdap_url_with_policy(
         "example.com",
         &format!("http://{rdap_addr}/domain/example.com"),
         Duration::from_secs(5),
         &TrustedCas::default(),
         &ProbeProxy::default(),
+        &policy,
+        None,
     )
     .await?;
     assert!(rdap_res.is_online);
@@ -1277,13 +1284,16 @@ async fn query_rdap_url_reports_http_json_and_transport_failures() -> TestResult
         .route("/badjson", get(|| async { "not json" }));
     let err_addr = start_http(err_app).await?;
 
+    let policy = loopback_ssrf_policy();
     assert_eq!(
-        query_rdap_url(
+        query_rdap_url_with_policy(
             "e.com",
             &format!("http://{err_addr}/404"),
             Duration::from_secs(5),
             &TrustedCas::default(),
             &ProbeProxy::default(),
+            &policy,
+            None,
         )
         .await,
         Err(DomainLookupFailure {
@@ -1292,12 +1302,14 @@ async fn query_rdap_url_reports_http_json_and_transport_failures() -> TestResult
             is_retryable: false,
         })
     );
-    let bad_json = query_rdap_url(
+    let bad_json = query_rdap_url_with_policy(
         "e.com",
         &format!("http://{err_addr}/badjson"),
         Duration::from_secs(5),
         &TrustedCas::default(),
         &ProbeProxy::default(),
+        &policy,
+        None,
     )
     .await;
     assert!(
@@ -1306,12 +1318,14 @@ async fn query_rdap_url_reports_http_json_and_transport_failures() -> TestResult
             .is_err_and(|e| e.message.starts_with("RDAP invalid JSON: ") && e.is_retryable),
         "{bad_json:?}"
     );
-    let refused = query_rdap_url(
+    let refused = query_rdap_url_with_policy(
         "e.com",
         "http://127.0.0.1:1/x",
         Duration::from_secs(5),
         &TrustedCas::default(),
         &ProbeProxy::default(),
+        &policy,
+        None,
     )
     .await;
     assert!(
@@ -1496,11 +1510,15 @@ async fn domain_lookup_auto_falls_back_to_whois_with_referrals_and_combines_fail
 
     let trusted_cas = TrustedCas::default();
     let proxy = ProbeProxy::default();
+    let policy = loopback_ssrf_policy();
     let egress = RdapEgress {
         trusted_cas: &trusted_cas,
         proxy: &proxy,
+        ssrf_policy: &policy,
+        private_network_hint: None,
         whois_server: Some(&iana_spec),
         rdap_bootstrap_url: None,
+        whois_port_policy: WhoisPortPolicy::AllowEphemeralAll,
     };
 
     // Auto mode falls back to WHOIS when RDAP fails with 503 and follows referral.
@@ -1545,8 +1563,11 @@ async fn domain_lookup_auto_falls_back_to_whois_with_referrals_and_combines_fail
     let both_fail_egress = RdapEgress {
         trusted_cas: &trusted_cas,
         proxy: &proxy,
+        ssrf_policy: &policy,
+        private_network_hint: None,
         whois_server: Some(&closed_spec),
         rdap_bootstrap_url: None,
+        whois_port_policy: WhoisPortPolicy::AllowEphemeralAll,
     };
     let combined = lookup_domain(
         "example.com",
@@ -1763,11 +1784,15 @@ async fn rdap_bootstrap_routes_known_tlds_and_falls_back_to_whois_for_unsupporte
 
     let cas = TrustedCas::default();
     let proxy = ProbeProxy::default();
+    let policy = loopback_ssrf_policy();
     let egress = RdapEgress {
         trusted_cas: &cas,
         proxy: &proxy,
+        ssrf_policy: &policy,
+        private_network_hint: None,
         whois_server: Some(&whois_spec),
         rdap_bootstrap_url: Some(&bootstrap_url),
+        whois_port_policy: WhoisPortPolicy::AllowEphemeralAll,
     };
 
     // .com routes through IANA bootstrap to rdap_addr and folds status to camelCase.
@@ -1906,5 +1931,209 @@ async fn dnssec_validates_apex_without_a_record_and_gates_nameserver_consistency
     );
     assert!(!partial_fail.resolver_consensus_ad);
     assert!(!partial_fail.is_chain_valid);
+    Ok(())
+}
+
+#[tokio::test]
+async fn rdap_enforces_ssrf_redirect_revalidation_and_body_cap() -> TestResult {
+    let sentinel_hits = Arc::new(AtomicUsize::new(0));
+    let sentinel_hits_bg = Arc::clone(&sentinel_hits);
+    let sentinel_app = Router::new().route(
+        "/secret",
+        get(move || {
+            let hits = Arc::clone(&sentinel_hits_bg);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                Json(json!({"ldhName": "SECRET.LOCAL"}))
+            }
+        }),
+    );
+    let sentinel_addr = start_http(sentinel_app).await?;
+
+    // 1. Default strict `query_rdap_url` refuses loopback without connecting.
+    let direct = query_rdap_url(
+        "example.com",
+        &format!("http://{sentinel_addr}/secret"),
+        Duration::from_secs(5),
+        &TrustedCas::default(),
+        &ProbeProxy::default(),
+    )
+    .await;
+    assert!(
+        direct
+            .as_ref()
+            .is_err_and(|e| e.message.starts_with("RDAP request refused:") && !e.is_retryable),
+        "expected strict SSRF refusal, got {direct:?}"
+    );
+    assert_eq!(sentinel_hits.load(Ordering::SeqCst), 0);
+
+    // 2. Redirects to forbidden targets, disallowed schemes, excess hops, and oversized bodies.
+    let redirect_app = Router::new()
+        .route(
+            "/to-imds",
+            get(|| async {
+                (
+                    http::StatusCode::FOUND,
+                    [(
+                        http::header::LOCATION,
+                        HeaderValue::from_static("http://169.254.169.254/latest/meta-data/"),
+                    )],
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/to-private",
+            get(|| async {
+                (
+                    http::StatusCode::FOUND,
+                    [(
+                        http::header::LOCATION,
+                        HeaderValue::from_static("http://10.0.0.5/internal"),
+                    )],
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/to-file",
+            get(|| async {
+                (
+                    http::StatusCode::FOUND,
+                    [(
+                        http::header::LOCATION,
+                        HeaderValue::from_static("file:///etc/passwd"),
+                    )],
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/loop",
+            get(|| async {
+                (
+                    http::StatusCode::FOUND,
+                    [(http::header::LOCATION, HeaderValue::from_static("/loop"))],
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/huge",
+            get(|| async { vec![b'a'; RDAP_MAX_RESPONSE_BYTES + 1024] }),
+        );
+    let redirect_addr = start_http(redirect_app).await?;
+
+    // Policy allowing only the local mock on 127.0.0.1 while blocking private & metadata IPs.
+    let strict_except_loopback = SsrfPolicy {
+        allow_private_networks: false,
+        allowlist: ou_http_kit::AllowlistEntry::parse("127.0.0.1/32")
+            .into_iter()
+            .collect(),
+        ..SsrfPolicy::default()
+    };
+
+    for (path, expected_substr) in [
+        ("/to-imds", "RDAP request refused:"),
+        ("/to-private", "RDAP request refused:"),
+        ("/to-file", "RDAP request refused:"),
+        ("/loop", "RDAP exceeded maximum redirects"),
+        ("/huge", "RDAP response exceeded"),
+    ] {
+        let res = query_rdap_url_with_policy(
+            "example.com",
+            &format!("http://{redirect_addr}{path}"),
+            Duration::from_secs(5),
+            &TrustedCas::default(),
+            &ProbeProxy::default(),
+            &strict_except_loopback,
+            None,
+        )
+        .await;
+        assert!(
+            res.as_ref()
+                .is_err_and(|e| e.message.contains(expected_substr) && !e.is_retryable),
+            "path {path}: expected {expected_substr:?}, got {res:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn whois_referrals_enforce_port_43_and_ssrf_policy() -> TestResult {
+    let sentinel_hits = Arc::new(AtomicUsize::new(0));
+    let sentinel_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let sentinel_addr = sentinel_listener.local_addr()?;
+    let sentinel_hits_bg = Arc::clone(&sentinel_hits);
+    let sentinel_task = tokio::spawn(async move {
+        while sentinel_listener.accept().await.is_ok() {
+            sentinel_hits_bg.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    // 1. Default strict `query_whois_with_referrals` refuses non-43 ports and private/loopback IPs.
+    for (spec, expected_substr) in [
+        (sentinel_addr.to_string(), "only port 43 is permitted"),
+        (
+            "whois.evil.example:8080".to_string(),
+            "only port 43 is permitted",
+        ),
+        ("169.254.169.254".to_string(), "WHOIS request refused:"),
+        ("10.0.0.5".to_string(), "WHOIS request refused:"),
+        ("localhost".to_string(), "WHOIS request refused:"),
+    ] {
+        let res = query_whois_with_referrals("example.com", &spec, Duration::from_secs(2)).await;
+        assert!(
+            res.as_ref()
+                .is_err_and(|e| e.message.contains(expected_substr) && !e.is_retryable),
+            "spec {spec}: expected {expected_substr:?}, got {res:?}"
+        );
+    }
+
+    // 2. Hop-1 mock server returning malicious referrals: hop-2 port != 43 and metadata/private IPs refused.
+    let strict_except_loopback = SsrfPolicy {
+        allow_private_networks: false,
+        allowlist: ou_http_kit::AllowlistEntry::parse("127.0.0.1/32")
+            .into_iter()
+            .collect(),
+        ..SsrfPolicy::default()
+    };
+
+    for (referral_line, expected_substr) in [
+        (
+            format!("Registrar WHOIS Server: {sentinel_addr}\r\n"),
+            "only port 43 is permitted",
+        ),
+        (
+            "refer: whois.evil.example:6379\r\n".to_string(),
+            "only port 43 is permitted",
+        ),
+        (
+            "refer: 169.254.169.254\r\n".to_string(),
+            "WHOIS request refused:",
+        ),
+        ("refer: 10.0.0.5\r\n".to_string(), "WHOIS request refused:"),
+    ] {
+        let (iana_addr, iana_server) = start_whois(referral_line.as_bytes(), false).await?;
+        let res = query_whois_with_referrals_with_policy(
+            "example.com",
+            &iana_addr.to_string(),
+            Duration::from_secs(2),
+            &strict_except_loopback,
+            None,
+            WhoisPortPolicy::AllowEphemeralInitial,
+        )
+        .await;
+        joined(iana_server).await??;
+        assert!(
+            res.as_ref()
+                .is_err_and(|e| e.message.contains(expected_substr) && !e.is_retryable),
+            "referral {referral_line:?}: expected {expected_substr:?}, got {res:?}"
+        );
+    }
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(sentinel_hits.load(Ordering::SeqCst), 0);
+    sentinel_task.abort();
     Ok(())
 }

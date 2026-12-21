@@ -35,8 +35,9 @@ use crate::monitors::dns_monitor::{
 };
 use crate::monitors::icmp_capability::{IcmpCapability, IcmpStatus};
 use crate::monitors::network::{
-    check_port, check_port_with_options, query_ntp, strip_ipv6_brackets, HostResolver,
-    NetworkPathMonitor, SystemResolver,
+    check_port, check_port_with_options, check_port_with_resolver, query_ntp,
+    query_ntp_with_resolver, strip_ipv6_brackets, HostResolver, NetworkPathMonitor,
+    PinnedHostResolver, SystemResolver,
 };
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::ping::{ping, PingCheck, PingProgram, PingTarget};
@@ -45,7 +46,7 @@ use crate::monitors::revocation::RevocationEgress;
 use crate::monitors::snmp::{poll_snmp_monitor, SnmpPollConfig};
 use crate::monitors::sql::js_truthy;
 use crate::monitors::sql::query::{execute_sql_query, SqlQueryConfig};
-use crate::monitors::ssl::check_certificate;
+use crate::monitors::ssl::{check_certificate, check_certificate_with_resolver};
 use crate::monitors::status_page::{check_external_status_page, ExternalStatusPageConfig};
 use crate::monitors::step_limits::{
     resolve_retry_count, resolve_timeout, DEFAULT_REQUEST_TIMEOUT_MS, LOOKUP_REQUEST_TIMEOUT_MS,
@@ -54,15 +55,18 @@ use crate::monitors::step_limits::{
 use crate::monitors::synthetic::{BrowserRunnerClient, BrowserRunnerEndpoint, BrowserRunnerKey};
 use crate::monitors::totp::{TotpAlgorithm, TotpSecretSpec};
 use crate::monitors::website_api::{
-    execute_http_monitor, ApiRequestBody, HttpMonitorRequestConfig, StatusCodeRange,
+    execute_http_monitor, validate_target_host, ApiRequestBody, HttpMonitorRequestConfig,
+    StatusCodeRange, TargetHostCheck, MONITOR_TARGET_LABEL,
 };
 use crate::network_device::DeviceReachabilityCheck;
 use crate::outbound_proxy::ProbeProxy;
 use crate::trusted_ca::TrustedCas;
 use crate::wire::{
-    BrowserType, DnsMonitorResponse, DnsRecordType, DnssecMonitorResponse, DomainLookupMethod,
-    DomainMonitorResponse, ExternalStatusPageProviderType, NetworkPathTrace, PingMonitorResponse,
-    ProbeMonitorResponse, ScreenSizeType, TaggedDestination, TaggedPort, TraceRoute,
+    BrowserType, DatabaseMonitorResponse, DnsMonitorResponse, DnsRecordType, DnssecMonitorResponse,
+    DomainLookupMethod, DomainMonitorResponse, ExternalStatusPageProviderType, NetworkPathTrace,
+    NtpMonitorResponse, PingMonitorResponse, ProbeMonitorResponse, ScreenSizeType,
+    SnmpMonitorResponse, SqlMonitorResponse, SslMonitorResponse, TaggedDestination, TaggedPort,
+    TraceRoute,
 };
 use chrono::Utc;
 use http::Method;
@@ -658,13 +662,26 @@ impl MonitorExecutor {
     }
 }
 
+/// Why a non-HTTP monitor step refused to dial its target host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TargetRefusal {
+    failure_cause: String,
+    /// True when DNS resolution failed under strict policy (not a policy block),
+    /// so an offline probe may still suppress reporting via `OnlineCheck`.
+    check_probe_online: bool,
+    /// True when DNS resolution itself timed out.
+    is_timeout: bool,
+}
+
 /// Why a configured server's name gave no address to query.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ServerLookupFailure {
     /// The lookup failed or found no address.
     Unresolved,
     /// The lookup did not finish within the check timeout.
     TimedOut,
+    /// The server host or a resolved IP violated the probe's SSRF policy.
+    Refused(String),
 }
 
 impl ServerLookupFailure {
@@ -673,12 +690,13 @@ impl ServerLookupFailure {
         match self {
             Self::Unresolved => format!("Could not resolve {role} '{host}'"),
             Self::TimedOut => format!("Timed out resolving {role} '{host}'"),
+            Self::Refused(reason) => reason,
         }
     }
 
     /// Whether the lookup ran out of time.
-    fn is_timeout(self) -> bool {
-        self == Self::TimedOut
+    fn is_timeout(&self) -> bool {
+        *self == Self::TimedOut
     }
 }
 
@@ -687,25 +705,81 @@ impl ServerLookupFailure {
 type ResolverFailure = (String, Option<bool>);
 
 impl MonitorExecutor {
+    /// Validates a non-HTTP monitor target `host` against `self.ssrf_policy` before dialing.
+    async fn validate_monitor_target_host(
+        &self,
+        host: &str,
+        port: u16,
+        timeout: Duration,
+    ) -> Result<Option<Vec<IpAddr>>, TargetRefusal> {
+        match validate_target_host(
+            host,
+            port,
+            &self.ssrf_policy,
+            Some(&self.private_network_hint),
+            MONITOR_TARGET_LABEL,
+            self.host_resolver.as_ref(),
+            timeout,
+        )
+        .await
+        {
+            TargetHostCheck::Allowed(ips) => Ok(Some(ips)),
+            TargetHostCheck::Refused(failure_cause) => Err(TargetRefusal {
+                failure_cause,
+                check_probe_online: false,
+                is_timeout: false,
+            }),
+            TargetHostCheck::Unresolved { timed_out } => {
+                if self.ssrf_policy.allow_private_networks {
+                    Ok(None)
+                } else {
+                    Err(TargetRefusal {
+                        failure_cause: if self.ssrf_policy.opaque_errors {
+                            "Target could not be reached.".to_string()
+                        } else if timed_out {
+                            format!("Timed out resolving '{host}'")
+                        } else {
+                            format!("Could not resolve '{host}'")
+                        },
+                        check_probe_online: true,
+                        is_timeout: timed_out,
+                    })
+                }
+            }
+        }
+    }
+
     /// Resolves a configured server (an IP address, or a hostname looked up within
-    /// `timeout`, the check's) to the first socket address to query.
+    /// `timeout`, the check's) and validates the host and all resolved IPs against
+    /// `self.ssrf_policy`, returning the first approved socket address to query.
     async fn resolve_server_addr(
         &self,
         host: &str,
         port: u16,
         timeout: Duration,
     ) -> Result<SocketAddr, ServerLookupFailure> {
-        if let Ok(ip) = host.parse::<IpAddr>() {
-            return Ok(SocketAddr::new(ip, port));
+        match validate_target_host(
+            host,
+            port,
+            &self.ssrf_policy,
+            Some(&self.private_network_hint),
+            MONITOR_TARGET_LABEL,
+            self.host_resolver.as_ref(),
+            timeout,
+        )
+        .await
+        {
+            TargetHostCheck::Allowed(ips) => ips
+                .into_iter()
+                .next()
+                .map(|ip| SocketAddr::new(ip, port))
+                .ok_or(ServerLookupFailure::Unresolved),
+            TargetHostCheck::Refused(reason) => Err(ServerLookupFailure::Refused(reason)),
+            TargetHostCheck::Unresolved { timed_out: true } => Err(ServerLookupFailure::TimedOut),
+            TargetHostCheck::Unresolved { timed_out: false } => {
+                Err(ServerLookupFailure::Unresolved)
+            }
         }
-        let lookup = self.host_resolver.lookup(host, port);
-        let addrs = tokio::time::timeout(timeout, lookup)
-            .await
-            .map_err(|_| ServerLookupFailure::TimedOut)?;
-        addrs
-            .ok()
-            .and_then(|addrs| addrs.into_iter().next())
-            .ok_or(ServerLookupFailure::Unresolved)
     }
 
     /// Whether a Website or API check's outcome is to be reported: a request that never got
@@ -725,13 +799,19 @@ impl MonitorExecutor {
         let mut resolvers = Vec::new();
         for entry in dnssec_resolver_entries(cfg) {
             let addr = match entry.parse::<SocketAddr>() {
-                Ok(addr) => addr,
+                Ok(addr) => {
+                    self.validate_monitor_target_host(&addr.ip().to_string(), addr.port(), timeout)
+                        .await
+                        .map_err(|refusal| (refusal.failure_cause, Some(refusal.is_timeout)))?;
+                    addr
+                }
                 Err(_) if is_resolver_host(entry) => self
                     .resolve_server_addr(entry, DNS_PORT, timeout)
                     .await
                     .map_err(|failure| {
+                        let timed_out = failure.is_timeout();
                         let cause = failure.cause("DNSSEC resolver", entry);
-                        (cause, failure.is_timeout().then_some(true))
+                        (cause, timed_out.then_some(true))
                     })?,
                 Err(_) => return Err((format!("Invalid resolver: {entry}"), None)),
             };
@@ -1821,13 +1901,23 @@ mod tests {
             assert!(res.ping_fallback.is_none());
         }
         // Each reply waited for as long as the step says, in whole seconds.
+        #[cfg(target_os = "linux")]
+        let (expected_v4, expected_v6) = (
+            "-n -W 3 -c 5 -s 56 -i 0.2 -- 127.0.0.1 LANG=C\n-n -W 3 -c 5 -s 56 -i 0.2 -- probe.example LANG=C\n",
+            "-n -W 3 -c 5 -s 56 -i 0.2 -- ::1 LANG=C\n",
+        );
+        #[cfg(not(target_os = "linux"))]
+        let (expected_v4, expected_v6) = (
+            "-n -W 3 -c 5 -s 56 -i 0.2 127.0.0.1 LANG=C\n-n -W 3 -c 5 -s 56 -i 0.2 probe.example LANG=C\n",
+            "-n -W 3 -c 5 -s 56 -i 0.2 ::1 LANG=C\n",
+        );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("ping.args"))?,
-            "-n -W 3 -c 5 -s 56 -i 0.2 127.0.0.1 LANG=C\n-n -W 3 -c 5 -s 56 -i 0.2 probe.example LANG=C\n"
+            expected_v4
         );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("ping6.args"))?,
-            "-n -W 3 -c 5 -s 56 -i 0.2 ::1 LANG=C\n"
+            expected_v6
         );
         Ok(())
     }
@@ -2069,8 +2159,9 @@ mod tests {
             );
         }
 
-        // Website and API checks tunnel to the address they approved; SSL Certificate and
-        // Domain checks to the name; Custom Code checks go directly, as on the Node probe.
+        // Website, API, and Domain (RDAP) checks tunnel to the address they approved (pinning
+        // DNS against rebinding); SSL Certificate tunnels to the name; Custom Code checks go
+        // directly, as on the Node probe.
         let address = tokio::net::lookup_host(("localhost", port))
             .await?
             .next()
@@ -2086,7 +2177,7 @@ mod tests {
                 format!("CONNECT {address} HTTP/1.1"),
                 format!("CONNECT {address} HTTP/1.1"),
                 format!("CONNECT localhost:{port} HTTP/1.1"),
-                format!("CONNECT localhost:{port} HTTP/1.1"),
+                format!("CONNECT {address} HTTP/1.1"),
             ]
         );
         task.abort();
@@ -3405,7 +3496,7 @@ mod tests {
             ("PROBE_KEY", "a-strong-random-key-for-snmp-step"),
         ]);
         let cfg = ProbeConfig::from_env(&env, None)?;
-        let exec = MonitorExecutor::from_config(&cfg);
+        let exec = MonitorExecutor::from_config(&cfg).with_ssrf_policy(loopback_ssrf_policy());
 
         for monitor_type in ["Network Device", "SNMP"] {
             let monitor = json!({
@@ -3590,6 +3681,294 @@ mod tests {
             .and_then(|t| t.trace_route)
             .ok_or("expected traceroute on failed NTP step")?;
         assert!(ntp_tr.is_complete);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn non_http_monitors_enforce_ssrf_policy_and_never_dial_or_traceroute_refused_targets(
+    ) -> TestResult {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::{TcpListener, UdpSocket};
+
+        // Live local TCP & UDP sentinels prove refused checks never touch 127.0.0.1.
+        let tcp_hits = Arc::new(AtomicUsize::new(0));
+        let tcp_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let tcp_port = tcp_listener.local_addr()?.port();
+        let tcp_hits_bg = Arc::clone(&tcp_hits);
+        let tcp_task = tokio::spawn(async move {
+            while let Ok((_stream, _)) = tcp_listener.accept().await {
+                tcp_hits_bg.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let udp_hits = Arc::new(AtomicUsize::new(0));
+        let udp_sock = UdpSocket::bind("127.0.0.1:0").await?;
+        let udp_port = udp_sock.local_addr()?.port();
+        let udp_hits_bg = Arc::clone(&udp_hits);
+        let udp_task = tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            while udp_sock.recv_from(&mut buf).await.is_ok() {
+                udp_hits_bg.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let ping_dir = tempfile::tempdir()?;
+        fake_ping(ping_dir.path(), "ping", PING_ANSWERED, 0)?;
+
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:9"),
+            ("PROBE_ID", "probe-ssrf-strict"),
+            ("PROBE_KEY", "a-strong-random-key-ssrf-strict"),
+            ("REGISTER_PROBE_KEY", "reg-key-ssrf-strict"),
+            ("PROBE_ALLOW_PRIVATE_NETWORK_MONITORS", "false"),
+            ("PROBE_HOLD_RESULTS_WHEN_OFFLINE", "false"),
+            ("PROBE_MONITOR_RETRY_LIMIT", "0"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let expected_hint = cfg.private_network_refusal_hint();
+        let strict_exec = MonitorExecutor::from_config(&cfg)
+            .with_ping_program(PingProgram::in_dir(ping_dir.path(), Duration::from_secs(2)));
+
+        // 1. Port monitor: loopback & RFC1918 refused without dialing or tracerouting.
+        for (target_ip, expected_sub) in [
+            ("127.0.0.1", "loopback address"),
+            ("10.0.0.5", "private network address"),
+            ("169.254.169.254", "link-local address"),
+        ] {
+            let res = run_step(
+                &strict_exec,
+                "Port",
+                json!({
+                    "monitorDestination": target_ip,
+                    "monitorDestinationPort": tcp_port,
+                    "requestTimeoutInMs": 1000
+                }),
+            )
+            .await?;
+            assert_eq!(res.is_online, Some(false), "Port {target_ip}");
+            assert!(
+                res.failure_cause.contains(expected_sub),
+                "Port {target_ip}: {}",
+                res.failure_cause
+            );
+            assert!(
+                res.network_path_trace.is_none(),
+                "Port {target_ip} must not traceroute on SSRF refusal"
+            );
+        }
+
+        // 2. Ping & IP monitors: loopback & RFC1918 refused without spawning ping.
+        for monitor_type in ["Ping", "IP"] {
+            let res = run_step(
+                &strict_exec,
+                monitor_type,
+                json!({
+                    "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+                    "requestTimeoutInMs": 1000
+                }),
+            )
+            .await?;
+            assert_eq!(res.is_online, Some(false), "{monitor_type}");
+            assert!(
+                res.failure_cause.contains("loopback address"),
+                "{monitor_type}: {}",
+                res.failure_cause
+            );
+            assert!(res.network_path_trace.is_none());
+        }
+        assert!(
+            !ping_dir.path().join("ping.args").exists(),
+            "ping binary must never be spawned for SSRF-refused targets"
+        );
+
+        // 3. SSL Certificate monitor: loopback & private IP refused without TCP connect.
+        let ssl_res = run_step(
+            &strict_exec,
+            "SSL Certificate",
+            json!({
+                "monitorDestination": format!("https://127.0.0.1:{tcp_port}/"),
+                "requestTimeoutInMs": 1000
+            }),
+        )
+        .await?;
+        assert_eq!(ssl_res.is_online, Some(false));
+        assert!(
+            ssl_res.failure_cause.contains("loopback address"),
+            "{}",
+            ssl_res.failure_cause
+        );
+
+        // 4. DNS monitor with custom loopback/private resolver: refused without UDP packet.
+        let dns_res = run_step(
+            &strict_exec,
+            "DNS",
+            json!({
+                "dnsMonitor": {
+                    "queryName": "example.com",
+                    "hostname": "127.0.0.1",
+                    "port": udp_port,
+                    "retries": 0
+                }
+            }),
+        )
+        .await?;
+        assert_eq!(dns_res.is_online, Some(false));
+        assert!(
+            dns_res.failure_cause.contains("loopback address"),
+            "{}",
+            dns_res.failure_cause
+        );
+
+        // 5. DNSSEC monitor with custom loopback resolver: refused without UDP packet.
+        let dnssec_res = run_step(
+            &strict_exec,
+            "DNSSEC",
+            json!({
+                "dnssecMonitor": {
+                    "domainName": "example.com",
+                    "resolvers": [format!("127.0.0.1:{udp_port}")],
+                    "retries": 0
+                }
+            }),
+        )
+        .await?;
+        assert_eq!(dnssec_res.is_online, Some(false));
+        assert!(
+            dnssec_res.failure_cause.contains("loopback address"),
+            "{}",
+            dnssec_res.failure_cause
+        );
+
+        // 6. NTP monitor: loopback refused without UDP packet or traceroute.
+        let ntp_res = run_step(
+            &strict_exec,
+            "NTP",
+            json!({
+                "monitorDestination": "127.0.0.1",
+                "monitorDestinationPort": udp_port,
+                "requestTimeoutInMs": 1000
+            }),
+        )
+        .await?;
+        assert_eq!(ntp_res.is_online, Some(false));
+        assert!(
+            ntp_res.failure_cause.contains("loopback address"),
+            "{}",
+            ntp_res.failure_cause
+        );
+        assert!(ntp_res.network_path_trace.is_none());
+
+        // 7. SQL Query monitor: loopback & RFC1918 refused without TCP connect.
+        let sql_res = run_step(
+            &strict_exec,
+            "SQL Query",
+            json!({
+                "sqlMonitor": {
+                    "databaseType": "PostgreSQL",
+                    "host": "127.0.0.1",
+                    "port": tcp_port,
+                    "database": "postgres",
+                    "query": "SELECT 1"
+                }
+            }),
+        )
+        .await?;
+        assert_eq!(sql_res.is_online, Some(false));
+        assert!(
+            sql_res.failure_cause.contains("loopback address"),
+            "{}",
+            sql_res.failure_cause
+        );
+
+        // 8. Database monitor: RFC1918 refused with private-network hint without TCP connect.
+        let db_res = run_step(
+            &strict_exec,
+            "Database",
+            json!({
+                "databaseMonitor": {
+                    "databaseType": "PostgreSQL",
+                    "host": "10.0.0.5",
+                    "port": tcp_port,
+                    "database": "postgres"
+                }
+            }),
+        )
+        .await?;
+        assert_eq!(db_res.is_online, Some(false));
+        assert!(
+            db_res.failure_cause.contains("private network address")
+                && db_res.failure_cause.contains(expected_hint),
+            "{}",
+            db_res.failure_cause
+        );
+
+        // 9. SNMP / Network Device monitors: loopback refused without UDP packet.
+        for monitor_type in ["SNMP", "Network Device"] {
+            let snmp_res = run_step(
+                &strict_exec,
+                monitor_type,
+                json!({
+                    "snmpMonitor": {
+                        "snmpVersion": "2c",
+                        "hostname": "127.0.0.1",
+                        "port": udp_port,
+                        "communityString": "public",
+                        "timeout": 1000,
+                        "retries": 0
+                    }
+                }),
+            )
+            .await?;
+            assert_eq!(snmp_res.is_online, Some(false), "{monitor_type}");
+            assert!(
+                snmp_res.failure_cause.contains("loopback address"),
+                "{monitor_type}: {}",
+                snmp_res.failure_cause
+            );
+        }
+
+        // 10. Hostname resolving to RFC1918 via DNS is also refused under strict policy.
+        let rebind_exec = strict_exec
+            .clone()
+            .with_host_resolver(FakeResolver::answering(&[[10, 0, 0, 5].into()]));
+        let rebind_port = run_step(
+            &rebind_exec,
+            "Port",
+            json!({
+                "monitorDestination": "rebind.evil.example",
+                "monitorDestinationPort": tcp_port,
+                "requestTimeoutInMs": 1000
+            }),
+        )
+        .await?;
+        assert_eq!(rebind_port.is_online, Some(false));
+        assert!(
+            rebind_port.failure_cause.contains(expected_hint),
+            "rebind refusal should carry private-network hint: {}",
+            rebind_port.failure_cause
+        );
+
+        // Verify ZERO packets or connections reached local TCP/UDP sentinels under strict policy.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(tcp_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(udp_hits.load(Ordering::SeqCst), 0);
+
+        // 11. With private/loopback allowed (self-hosted probe / allowlist), Port connects cleanly.
+        let allowed_exec = strict_exec.with_ssrf_policy(loopback_ssrf_policy());
+        let ok_port = run_step(
+            &allowed_exec,
+            "Port",
+            json!({
+                "monitorDestination": "127.0.0.1",
+                "monitorDestinationPort": tcp_port,
+                "requestTimeoutInMs": 1000
+            }),
+        )
+        .await?;
+        assert_eq!(ok_port.is_online, Some(true), "{}", ok_port.failure_cause);
+
+        tcp_task.abort();
+        udp_task.abort();
         Ok(())
     }
 }

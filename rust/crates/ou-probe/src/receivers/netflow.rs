@@ -24,10 +24,20 @@ pub const FLOW_FLUSH_BATCH_SIZE: usize = 1500;
 pub const MAX_BUFFERED_FLOW_RECORDS: usize = 15_000;
 /// Ephemeral client port threshold (RFC 6335: `49152..=65535`).
 pub const EPHEMERAL_PORT_MIN: u16 = 49_152;
+/// Maximum NetFlow v9 / IPFIX templates retained across all exporters per cache.
+const MAX_CACHED_TEMPLATES: usize = 4_096;
+/// Maximum NetFlow v9 / IPFIX templates retained per exporter IP address.
+const MAX_TEMPLATES_PER_EXPORTER: usize = 256;
+/// Maximum fields accepted in a single NetFlow v9 / IPFIX template.
+const MAX_TEMPLATE_FIELDS: usize = 512;
+/// Idle lifetime of a cached NetFlow v9 / IPFIX template before eviction.
+const TEMPLATE_TTL: Duration = Duration::from_secs(3_600);
 
 // ---------------------------------------------------------------------------
 // NetFlow v9 / IPFIX template cache
 // ---------------------------------------------------------------------------
+
+type TemplateKey = (String, u32, u16);
 
 #[derive(Debug, Clone, Copy)]
 struct TemplateField {
@@ -40,13 +50,140 @@ struct TemplateField {
 struct FlowTemplate {
     fields: Vec<TemplateField>,
     record_len: usize,
+    last_seen: Instant,
+}
+
+#[derive(Debug, Default)]
+struct TemplateCache {
+    entries: HashMap<TemplateKey, FlowTemplate>,
+    exporter_counts: HashMap<String, usize>,
+}
+
+impl TemplateCache {
+    fn insert(&mut self, key: TemplateKey, fields: Vec<TemplateField>, record_len: usize) {
+        self.insert_at(key, fields, record_len, Instant::now());
+    }
+
+    fn insert_at(
+        &mut self,
+        key: TemplateKey,
+        fields: Vec<TemplateField>,
+        record_len: usize,
+        now: Instant,
+    ) {
+        if fields.len() > MAX_TEMPLATE_FIELDS || record_len == 0 {
+            return;
+        }
+        if let Some(existing) = self.entries.get_mut(&key) {
+            existing.fields = fields;
+            existing.record_len = record_len;
+            existing.last_seen = now;
+            return;
+        }
+
+        let exporter_count = self.exporter_counts.get(&key.0).copied().unwrap_or(0);
+        if exporter_count >= MAX_TEMPLATES_PER_EXPORTER
+            || self.entries.len() >= MAX_CACHED_TEMPLATES
+        {
+            self.evict_expired(now);
+        }
+
+        if self.exporter_counts.get(&key.0).copied().unwrap_or(0) >= MAX_TEMPLATES_PER_EXPORTER {
+            if let Some(oldest) = self
+                .entries
+                .iter()
+                .filter(|((exp, _, _), _)| exp == &key.0)
+                .min_by_key(|(_, tmpl)| tmpl.last_seen)
+                .map(|(k, _)| k.clone())
+            {
+                self.remove_key(&oldest);
+            }
+        }
+
+        if self.entries.len() >= MAX_CACHED_TEMPLATES {
+            if let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, tmpl)| tmpl.last_seen)
+                .map(|(k, _)| k.clone())
+            {
+                self.remove_key(&oldest);
+            }
+        }
+
+        *self.exporter_counts.entry(key.0.clone()).or_insert(0) += 1;
+        self.entries.insert(
+            key,
+            FlowTemplate {
+                fields,
+                record_len,
+                last_seen: now,
+            },
+        );
+    }
+
+    fn get_mut(&mut self, key: &TemplateKey) -> Option<&FlowTemplate> {
+        self.get_mut_at(key, Instant::now())
+    }
+
+    fn get_mut_at(&mut self, key: &TemplateKey, now: Instant) -> Option<&FlowTemplate> {
+        let expired = self
+            .entries
+            .get(key)
+            .is_some_and(|tmpl| now.saturating_duration_since(tmpl.last_seen) > TEMPLATE_TTL);
+        if expired {
+            self.remove_key(key);
+            return None;
+        }
+        let tmpl = self.entries.get_mut(key)?;
+        tmpl.last_seen = now;
+        Some(tmpl)
+    }
+
+    fn remove_key(&mut self, key: &TemplateKey) {
+        if self.entries.remove(key).is_some() {
+            if let Some(count) = self.exporter_counts.get_mut(&key.0) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    self.exporter_counts.remove(&key.0);
+                }
+            }
+        }
+    }
+
+    fn evict_expired(&mut self, now: Instant) {
+        let expired_keys: Vec<TemplateKey> = self
+            .entries
+            .iter()
+            .filter(|(_, tmpl)| now.saturating_duration_since(tmpl.last_seen) > TEMPLATE_TTL)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in expired_keys {
+            self.remove_key(&key);
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    fn exporter_len(&self, exporter: &str) -> usize {
+        self.exporter_counts.get(exporter).copied().unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    fn keys(&self) -> impl Iterator<Item = &TemplateKey> {
+        self.entries.keys()
+    }
 }
 
 /// Stateful binary decoder for NetFlow v5, NetFlow v9, IPFIX, and sFlow v5 datagrams.
 #[derive(Debug, Default)]
 pub struct FlowDatagramDecoder {
-    v9_templates: HashMap<(String, u32, u16), FlowTemplate>,
-    ipfix_templates: HashMap<(String, u32, u16), FlowTemplate>,
+    v9_templates: TemplateCache,
+    ipfix_templates: TemplateCache,
     /// NetFlow v9 and IPFIX data sets decoded since the last [`Self::take_waiting_for_template`]
     /// whose template had not arrived yet.
     waiting_for_template: usize,
@@ -121,7 +258,12 @@ impl FlowDatagramDecoder {
                     let field_count =
                         usize::from(u16::from_be_bytes([body[pos + 2], body[pos + 3]]));
                     pos += 4;
-                    if pos + field_count * 4 > body.len() {
+                    let Some(fields_bytes) = field_count.checked_mul(4) else {
+                        break;
+                    };
+                    if field_count > MAX_TEMPLATE_FIELDS
+                        || fields_bytes > body.len().saturating_sub(pos)
+                    {
                         break;
                     }
                     let mut fields = Vec::with_capacity(field_count);
@@ -140,18 +282,16 @@ impl FlowDatagramDecoder {
                     if rec_len > 0 {
                         self.v9_templates.insert(
                             (exporter_ip.to_string(), source_id, tmpl_id),
-                            FlowTemplate {
-                                fields,
-                                record_len: rec_len,
-                            },
+                            fields,
+                            rec_len,
                         );
                     }
                 }
             } else if flowset_id >= 256 {
                 let key = (exporter_ip.to_string(), source_id, flowset_id);
-                if let Some(tmpl) = self.v9_templates.get(&key) {
+                if let Some(tmpl) = self.v9_templates.get_mut(&key) {
                     let mut pos = 0usize;
-                    while pos + tmpl.record_len <= body.len() {
+                    while tmpl.record_len <= body.len().saturating_sub(pos) {
                         if let Some(rec) = decode_templated_record(
                             &body[pos..pos + tmpl.record_len],
                             &tmpl.fields,
@@ -209,6 +349,11 @@ impl FlowDatagramDecoder {
                     let field_count =
                         usize::from(u16::from_be_bytes([body[pos + 2], body[pos + 3]]));
                     pos += 4;
+                    // Every IPFIX field specifier is at least 4 bytes (8 bytes when enterprise bit is set).
+                    let max_possible_fields = body.len().saturating_sub(pos) / 4;
+                    if field_count > MAX_TEMPLATE_FIELDS || field_count > max_possible_fields {
+                        break;
+                    }
                     let mut fields = Vec::with_capacity(field_count);
                     let mut rec_len = 0usize;
                     let mut ok = true;
@@ -238,18 +383,16 @@ impl FlowDatagramDecoder {
                     if ok && rec_len > 0 {
                         self.ipfix_templates.insert(
                             (exporter_ip.to_string(), obs_domain_id, tmpl_id),
-                            FlowTemplate {
-                                fields,
-                                record_len: rec_len,
-                            },
+                            fields,
+                            rec_len,
                         );
                     }
                 }
             } else if set_id >= 256 {
                 let key = (exporter_ip.to_string(), obs_domain_id, set_id);
-                if let Some(tmpl) = self.ipfix_templates.get(&key) {
+                if let Some(tmpl) = self.ipfix_templates.get_mut(&key) {
                     let mut pos = 0usize;
-                    while pos + tmpl.record_len <= body.len() {
+                    while tmpl.record_len <= body.len().saturating_sub(pos) {
                         if let Some(rec) = decode_templated_record(
                             &body[pos..pos + tmpl.record_len],
                             &tmpl.fields,
@@ -283,12 +426,11 @@ fn decode_netflow_v5(pkt: &[u8], exporter_ip: &str) -> Result<Vec<NetworkFlowRec
     let sampling_rate = u32::from(sampling_raw & 0x3fff).max(1);
     let export_ms = i64::from(unix_secs) * 1000 + i64::from(unix_nsecs / 1_000_000);
 
-    let mut records = Vec::with_capacity(count);
-    for idx in 0..count {
+    let max_records = (pkt.len() - 24) / 48;
+    let actual_count = count.min(max_records);
+    let mut records = Vec::with_capacity(actual_count);
+    for idx in 0..actual_count {
         let base = 24 + idx * 48;
-        if base + 48 > pkt.len() {
-            break;
-        }
         let r = &pkt[base..base + 48];
         let src_ip = Ipv4Addr::new(r[0], r[1], r[2], r[3]).to_string();
         let dst_ip = Ipv4Addr::new(r[4], r[5], r[6], r[7]).to_string();
@@ -469,12 +611,16 @@ fn decode_sflow_v5(
             break;
         }
         let sample_type = u32::from_be_bytes([pkt[pos], pkt[pos + 1], pkt[pos + 2], pkt[pos + 3]]);
-        let sample_len =
-            usize::from(
-                u32::from_be_bytes([pkt[pos + 4], pkt[pos + 5], pkt[pos + 6], pkt[pos + 7]]) as u16,
-            );
+        let Ok(sample_len) = usize::try_from(u32::from_be_bytes([
+            pkt[pos + 4],
+            pkt[pos + 5],
+            pkt[pos + 6],
+            pkt[pos + 7],
+        ])) else {
+            break;
+        };
         pos += 8;
-        if pos + sample_len > pkt.len() {
+        if sample_len > pkt.len().saturating_sub(pos) {
             break;
         }
         let body = &pkt[pos..pos + sample_len];
@@ -513,14 +659,16 @@ fn decode_sflow_v5(
                 body[rec_pos + 2],
                 body[rec_pos + 3],
             ]);
-            let rlen = usize::from(u32::from_be_bytes([
+            let Ok(rlen) = usize::try_from(u32::from_be_bytes([
                 body[rec_pos + 4],
                 body[rec_pos + 5],
                 body[rec_pos + 6],
                 body[rec_pos + 7],
-            ]) as u16);
+            ])) else {
+                break;
+            };
             rec_pos += 8;
-            if rec_pos + rlen > body.len() {
+            if rlen > body.len().saturating_sub(rec_pos) {
                 break;
             }
             let rdata = &body[rec_pos..rec_pos + rlen];
@@ -530,11 +678,12 @@ fn decode_sflow_v5(
             if fmt == 1 && rdata.len() >= 16 {
                 let header_proto = u32::from_be_bytes([rdata[0], rdata[1], rdata[2], rdata[3]]);
                 let frame_len = u32::from_be_bytes([rdata[4], rdata[5], rdata[6], rdata[7]]);
-                let hdr_len =
-                    usize::from(
-                        u32::from_be_bytes([rdata[12], rdata[13], rdata[14], rdata[15]]) as u16,
-                    );
-                if header_proto == 1 && 16 + hdr_len <= rdata.len() {
+                let Ok(hdr_len) = usize::try_from(u32::from_be_bytes([
+                    rdata[12], rdata[13], rdata[14], rdata[15],
+                ])) else {
+                    continue;
+                };
+                if header_proto == 1 && hdr_len <= rdata.len().saturating_sub(16) {
                     if let Some(parsed) = parse_ethernet_ip_header(&rdata[16..16 + hdr_len]) {
                         records.push(NetworkFlowRecord {
                             exporter_ip_address: exporter_ip.to_string(),
@@ -2277,6 +2426,197 @@ mod tests {
             .collect();
         exporters.sort();
         assert_eq!(exporters, vec!["127.0.0.1".to_string(), "::1".to_string()]);
+        Ok(())
+    }
+
+    fn build_v9_template_packet(source_id: u32, template_id: u16, field_count: u16) -> Vec<u8> {
+        let mut flowset = Vec::new();
+        flowset.extend_from_slice(&0u16.to_be_bytes()); // flowset_id = 0 (template)
+        let flowset_len = (4usize + 4 + usize::from(field_count) * 4) as u16;
+        flowset.extend_from_slice(&flowset_len.to_be_bytes());
+        flowset.extend_from_slice(&template_id.to_be_bytes());
+        flowset.extend_from_slice(&field_count.to_be_bytes());
+        for _ in 0..field_count {
+            flowset.extend_from_slice(&8u16.to_be_bytes()); // IPV4_SRC_ADDR
+            flowset.extend_from_slice(&4u16.to_be_bytes());
+        }
+
+        let mut pkt = Vec::with_capacity(20 + flowset.len());
+        pkt.extend_from_slice(&9u16.to_be_bytes()); // version 9
+        pkt.extend_from_slice(&1u16.to_be_bytes()); // count
+        pkt.extend_from_slice(&1_000u32.to_be_bytes()); // sys_uptime
+        pkt.extend_from_slice(&1_700_000_000u32.to_be_bytes()); // unix_secs
+        pkt.extend_from_slice(&1u32.to_be_bytes()); // sequence
+        pkt.extend_from_slice(&source_id.to_be_bytes());
+        pkt.extend_from_slice(&flowset);
+        pkt
+    }
+
+    fn build_ipfix_template_packet(
+        obs_domain_id: u32,
+        template_id: u16,
+        field_count: u16,
+    ) -> Vec<u8> {
+        let mut set = Vec::new();
+        set.extend_from_slice(&2u16.to_be_bytes()); // set_id = 2 (template)
+        let set_len = (4usize + 4 + usize::from(field_count) * 4) as u16;
+        set.extend_from_slice(&set_len.to_be_bytes());
+        set.extend_from_slice(&template_id.to_be_bytes());
+        set.extend_from_slice(&field_count.to_be_bytes());
+        for _ in 0..field_count {
+            set.extend_from_slice(&8u16.to_be_bytes());
+            set.extend_from_slice(&4u16.to_be_bytes());
+        }
+
+        let total_len = (16 + set.len()) as u16;
+        let mut pkt = Vec::with_capacity(usize::from(total_len));
+        pkt.extend_from_slice(&10u16.to_be_bytes()); // version 10 (IPFIX)
+        pkt.extend_from_slice(&total_len.to_be_bytes());
+        pkt.extend_from_slice(&1_700_000_000u32.to_be_bytes());
+        pkt.extend_from_slice(&1u32.to_be_bytes());
+        pkt.extend_from_slice(&obs_domain_id.to_be_bytes());
+        pkt.extend_from_slice(&set);
+        pkt
+    }
+
+    #[test]
+    fn template_caches_bound_per_exporter_and_global_flooding_and_expire_by_ttl(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut decoder = FlowDatagramDecoder::new();
+        let now = Utc::now();
+
+        // Single exporter flooding 500 distinct v9 templates is capped at MAX_TEMPLATES_PER_EXPORTER.
+        for i in 0..500u16 {
+            let pkt = build_v9_template_packet(1, 256 + i, 2);
+            let recs = decoder
+                .decode(&pkt, "198.51.100.1", now)
+                .map_err(std::io::Error::other)?;
+            assert!(recs.is_empty());
+        }
+        assert_eq!(
+            decoder.v9_templates.exporter_len("198.51.100.1"),
+            MAX_TEMPLATES_PER_EXPORTER
+        );
+        assert_eq!(decoder.v9_templates.len(), MAX_TEMPLATES_PER_EXPORTER);
+
+        // 100 exporters x 100 templates = 10,000 templates is capped globally at MAX_CACHED_TEMPLATES.
+        for exp in 0..100u32 {
+            let ip = format!("198.51.{}.{}", exp / 256, exp % 256);
+            for tmpl in 0..100u16 {
+                let v9 = build_v9_template_packet(exp, 256 + tmpl, 2);
+                decoder
+                    .decode(&v9, &ip, now)
+                    .map_err(std::io::Error::other)?;
+                let ipfix = build_ipfix_template_packet(exp, 256 + tmpl, 2);
+                decoder
+                    .decode(&ipfix, &ip, now)
+                    .map_err(std::io::Error::other)?;
+            }
+        }
+        assert_eq!(decoder.v9_templates.len(), MAX_CACHED_TEMPLATES);
+        assert_eq!(decoder.ipfix_templates.len(), MAX_CACHED_TEMPLATES);
+
+        // Templates with > MAX_TEMPLATE_FIELDS fields are rejected even when well-formed.
+        let mut big_decoder = FlowDatagramDecoder::new();
+        let too_many_fields = (MAX_TEMPLATE_FIELDS + 1) as u16;
+        let big_v9 = build_v9_template_packet(1, 300, too_many_fields);
+        big_decoder
+            .decode(&big_v9, "198.51.100.9", now)
+            .map_err(std::io::Error::other)?;
+        assert_eq!(big_decoder.v9_templates.len(), 0);
+        let big_ipfix = build_ipfix_template_packet(1, 300, too_many_fields);
+        big_decoder
+            .decode(&big_ipfix, "198.51.100.9", now)
+            .map_err(std::io::Error::other)?;
+        assert_eq!(big_decoder.ipfix_templates.len(), 0);
+
+        // TTL expiration removes stale templates on lookup and eviction.
+        let mut cache = TemplateCache::default();
+        let t0 = Instant::now();
+        let key = ("198.51.100.2".to_string(), 1, 256);
+        let field = vec![TemplateField {
+            field_type: 8,
+            length: 4,
+            is_enterprise: false,
+        }];
+        cache.insert_at(key.clone(), field, 4, t0);
+        // Active lookup at exactly TEMPLATE_TTL succeeds and refreshes last_seen.
+        let t_refresh = t0 + TEMPLATE_TTL;
+        assert!(cache.get_mut_at(&key, t_refresh).is_some());
+        assert!(cache
+            .get_mut_at(&key, t_refresh + Duration::from_secs(1))
+            .is_some());
+        // Idle past TEMPLATE_TTL expires the template and decrements exporter_counts.
+        assert!(cache
+            .get_mut_at(&key, t_refresh + Duration::from_secs(2) + TEMPLATE_TTL)
+            .is_none());
+        assert_eq!(cache.len(), 0);
+        assert_eq!(cache.exporter_len("198.51.100.2"), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn truncated_v5_and_ipfix_packets_with_u16_max_counts_do_not_overallocate(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut decoder = FlowDatagramDecoder::new();
+        let now = Utc::now();
+
+        // 24-byte NetFlow v5 header claiming count = 65535 records.
+        let mut v5 = vec![0u8; 24];
+        v5[0..2].copy_from_slice(&5u16.to_be_bytes());
+        v5[2..4].copy_from_slice(&u16::MAX.to_be_bytes());
+        let recs = decoder
+            .decode(&v5, "198.51.100.10", now)
+            .map_err(std::io::Error::other)?;
+        assert!(recs.is_empty());
+
+        // 24-byte IPFIX packet with Template Set header claiming field_count = 65535.
+        let mut ipfix = Vec::with_capacity(24);
+        ipfix.extend_from_slice(&10u16.to_be_bytes()); // version 10
+        ipfix.extend_from_slice(&24u16.to_be_bytes()); // msg_len = 24
+        ipfix.extend_from_slice(&1_700_000_000u32.to_be_bytes());
+        ipfix.extend_from_slice(&1u32.to_be_bytes());
+        ipfix.extend_from_slice(&1u32.to_be_bytes()); // obs_domain_id
+        ipfix.extend_from_slice(&2u16.to_be_bytes()); // set_id = 2 (Template Set)
+        ipfix.extend_from_slice(&8u16.to_be_bytes()); // set_len = 8 (4-byte set hdr + 4-byte tmpl hdr)
+        ipfix.extend_from_slice(&256u16.to_be_bytes()); // template_id
+        ipfix.extend_from_slice(&u16::MAX.to_be_bytes()); // field_count = 65535
+        let recs = decoder
+            .decode(&ipfix, "198.51.100.10", now)
+            .map_err(std::io::Error::other)?;
+        assert!(recs.is_empty());
+        assert_eq!(decoder.ipfix_templates.len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn sflow_v5_lengths_above_u16_max_do_not_truncate_and_misframe(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut decoder = FlowDatagramDecoder::new();
+        let now = Utc::now();
+
+        // Build an sFlow v5 datagram whose first sample declares sample_len = 0x0001_0000 (65536).
+        // Previously `as u16` silently truncated this to 0, letting the loop consume trailing bytes
+        // as a second sample.
+        let mut pkt = Vec::new();
+        pkt.extend_from_slice(&5u32.to_be_bytes()); // version 5
+        pkt.extend_from_slice(&1u32.to_be_bytes()); // IPv4 agent address
+        pkt.extend_from_slice(&[198, 51, 100, 1]);
+        pkt.extend_from_slice(&0u32.to_be_bytes()); // sub_agent
+        pkt.extend_from_slice(&1u32.to_be_bytes()); // seq
+        pkt.extend_from_slice(&1_000u32.to_be_bytes()); // uptime
+        pkt.extend_from_slice(&2u32.to_be_bytes()); // num_samples = 2
+
+        // Sample 1: format=1, sample_len = 0x0001_0000 (exceeds packet length, must break)
+        pkt.extend_from_slice(&1u32.to_be_bytes());
+        pkt.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        // Trailing bytes that would be mis-parsed if sample_len wrapped to 0
+        pkt.extend_from_slice(&[0u8; 64]);
+
+        let recs = decoder
+            .decode(&pkt, "198.51.100.1", now)
+            .map_err(std::io::Error::other)?;
+        assert!(recs.is_empty());
         Ok(())
     }
 }

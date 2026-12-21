@@ -3,7 +3,7 @@
 use super::*;
 
 /// SQL query monitor compact projection (`SqlMonitorResponse.ts`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqlMonitorResponse {
     /// Whether query succeeded.
@@ -63,7 +63,7 @@ pub struct DatabaseMetricGroupStatus {
 }
 
 /// Database health monitor response (`DatabaseMonitorResponse.ts`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseMonitorResponse {
     /// True iff baseline connection & probe query succeeded.

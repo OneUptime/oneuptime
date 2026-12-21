@@ -3,6 +3,7 @@
 //! HEAD-to-GET fallback, bounded response reading, and `HttpPhaseTimings`.
 
 use crate::monitors::check_budget::cap_attempt_timeout;
+use crate::monitors::network::HostResolver;
 use crate::monitors::revocation::{
     check_certificate_revocation, describe_revocation, RevocationEgress,
     DEFAULT_REVOCATION_CHECK_TIMEOUT,
@@ -23,7 +24,8 @@ use hmac::{Hmac, Mac as HmacMac};
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use md5::{Digest as Md5Digest, Md5};
 use ou_http_kit::{
-    classify_ip, is_forbidden_hostname, AddressTier, PinnedDnsResolver, SsrfError, SsrfPolicy,
+    classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, PinnedDnsResolver,
+    SsrfError, SsrfPolicy,
 };
 use parking_lot::Mutex;
 use reqwest::{redirect, Client};
@@ -437,8 +439,15 @@ pub(crate) struct AttemptFailure {
     pub(crate) failure_cause: String,
     error_description: String,
     raw_error_message: Option<String>,
-    is_timeout: bool,
+    pub(crate) is_timeout: bool,
     refusal: Option<Refusal>,
+}
+
+impl AttemptFailure {
+    /// True when the request was refused by SSRF or protocol validation before dialing.
+    pub(crate) fn is_refusal(&self) -> bool {
+        self.refusal.is_some()
+    }
 }
 
 /// The `error_code` of an answer longer than the probe reads.
