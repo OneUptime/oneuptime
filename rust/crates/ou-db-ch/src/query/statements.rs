@@ -1412,3 +1412,98 @@ fn resolve_exception_scope_time_bounds(
     };
     (lower_bound, upper_bound)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query::attributes::{top_groups_statement, AggregateShape};
+    use crate::query::{AggregationInterval, AggregationType, TopKConfig, TopKRankBy};
+    use ou_schema_ir::find_ch_table;
+    use serde_json::json;
+
+    #[test]
+    fn watchlist_chunking_multi_cidr_threat_feed_types_and_top_groups_bounds(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let log_table = find_ch_table("LogItemV3").ok_or("LogItemV3 table")?;
+        let gen = StatementGenerator::new(log_table, "oneuptime");
+
+        // Multi-chunk exact values (> 90 KiB hex), multi-CIDR ranges, and threat-intel indicatorTypes.
+        let large_values: Vec<Value> = (0..2200)
+            .map(|idx| json!(format!("ioc-value-{idx:06}-padding-text")))
+            .collect();
+        let mut query = Map::new();
+        query.insert(
+            "body".to_string(),
+            json!({
+                "_type": BOUND_WATCHLIST_OP_TYPE,
+                "exactValues": large_values,
+                "ranges": ["10.0.0.0/8", "192.168.0.0/16"],
+                "threatIntelFeed": {
+                    "projectId": "p1",
+                    "feedId": "f1",
+                    "indicatorTypes": ["ip", "domain"]
+                }
+            }),
+        );
+        let compiled = gen.to_where_statement(&query, None)?;
+        assert!(compiled.sql.contains("isIPAddressInRange("));
+        assert!(compiled.sql.contains(" OR isIPAddressInRange("));
+        assert!(compiled.sql.contains("AND indicatorType IN"));
+        assert!(compiled.sql.matches("lowerUTF8(").count() >= 3);
+
+        // top_groups_statement rejects out-of-range count and handles Total + ranks_by_column=false + multi group_by.
+        let now = Utc::now();
+        let req = AggregateRequest {
+            query: Map::new(),
+            start_timestamp: now - ChronoDuration::hours(1),
+            end_timestamp: now,
+            aggregation_type: AggregationType::Count,
+            aggregate_column_name: "severityText".to_string(),
+            aggregation_timestamp_column_name: "time".to_string(),
+            aggregation_interval: Some(AggregationInterval::Total),
+            timezone: None,
+            group_by: vec!["serviceId".to_string(), "severityText".to_string()],
+            group_by_attribute_keys: vec!["env".to_string()],
+            include_sample_attributes: false,
+            top_k: None,
+            sort: Vec::new(),
+            limit: 100,
+            skip: 0,
+        };
+        let source = Statement::from_sql(" FROM oneuptime.LogItemV3");
+
+        let zero_err = top_groups_statement(
+            AggregateShape {
+                req: &req,
+                interval: AggregationInterval::Total,
+                value: "count()",
+                source: &source,
+                ranks_by_column: false,
+            },
+            TopKConfig {
+                count: 0,
+                rank_by: TopKRankBy::Max,
+            },
+        );
+        assert!(matches!(zero_err, Err(ClickHouseError::BadQuery(_))));
+
+        let total_stmt = top_groups_statement(
+            AggregateShape {
+                req: &req,
+                interval: AggregationInterval::Total,
+                value: "count()",
+                source: &source,
+                ranks_by_column: false,
+            },
+            TopKConfig {
+                count: 5,
+                rank_by: TopKRankBy::Max,
+            },
+        )?;
+        assert!(total_stmt
+            .sql
+            .contains("ORDER BY __agg_value DESC NULLS LAST"));
+        assert!(total_stmt.sql.contains("ASC NULLS LAST, "));
+        Ok(())
+    }
+}

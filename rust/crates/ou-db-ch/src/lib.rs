@@ -134,3 +134,24 @@ pub fn gzip_decompress_bounded(bytes: &[u8], max_bytes: usize) -> Result<Vec<u8>
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gzip_roundtrip_and_decompression_size_bound() -> Result<(), std::io::Error> {
+        let payload = b"oneuptime clickhouse payload repeated ".repeat(64);
+        let compressed = gzip_compress(&payload)?;
+        assert!(compressed.len() < payload.len());
+        let roundtripped = gzip_decompress_bounded(&compressed, payload.len())?;
+        assert_eq!(roundtripped, payload);
+
+        let err = gzip_decompress_bounded(&compressed, 16)
+            .err()
+            .ok_or_else(|| std::io::Error::other("expected limit error"))?;
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("exceeds limit of 16 bytes"));
+        Ok(())
+    }
+}
