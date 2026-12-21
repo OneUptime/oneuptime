@@ -22,18 +22,73 @@ pub(super) fn prom_error(status: StatusCode, error_type: &str, msg: &str) -> Res
         .into_response()
 }
 
+/// Earliest accepted Unix timestamp in milliseconds (1970-01-01T00:00:00.000Z).
+pub(super) const MIN_VALID_TIMESTAMP_MS: i64 = 0;
+/// Latest accepted Unix timestamp in milliseconds (9999-12-31T23:59:59.999Z).
+pub(super) const MAX_VALID_TIMESTAMP_MS: i64 = 253_402_300_799_999;
+/// Earliest accepted Unix timestamp in nanoseconds (1970-01-01T00:00:00Z).
+pub(super) const MIN_VALID_TIMESTAMP_NS: i128 = 0;
+/// Latest accepted Unix timestamp in nanoseconds (9999-12-31T23:59:59.999999999Z).
+pub(super) const MAX_VALID_TIMESTAMP_NS: i128 = 253_402_300_799_999_999_999;
+
 pub(super) fn parse_prom_time_ms(raw: Option<&String>, default_ms: i64) -> Result<i64, String> {
     let Some(s) = raw.map(|v| v.trim()).filter(|v| !v.is_empty()) else {
         return Ok(default_ms);
     };
     if let Ok(secs) = s.parse::<f64>() {
-        if secs.is_finite() {
-            return Ok((secs * 1000.0).round() as i64);
+        let ms_f = secs * 1000.0;
+        if !ms_f.is_finite()
+            || ms_f < MIN_VALID_TIMESTAMP_MS as f64
+            || ms_f > MAX_VALID_TIMESTAMP_MS as f64
+        {
+            return Err(format!("invalid timestamp {s:?}"));
         }
+        let ms = ms_f.round() as i64;
+        if !(MIN_VALID_TIMESTAMP_MS..=MAX_VALID_TIMESTAMP_MS).contains(&ms) {
+            return Err(format!("invalid timestamp {s:?}"));
+        }
+        return Ok(ms);
     }
-    parse_datetime_str(s)
-        .map(|d| d.timestamp_millis())
-        .map_err(|_| format!("invalid timestamp {s:?}"))
+    let dt = parse_datetime_str(s).map_err(|_| format!("invalid timestamp {s:?}"))?;
+    let ms = dt.timestamp_millis();
+    if !(MIN_VALID_TIMESTAMP_MS..=MAX_VALID_TIMESTAMP_MS).contains(&ms) {
+        return Err(format!("invalid timestamp {s:?}"));
+    }
+    Ok(ms)
+}
+
+/// Builds the evaluation timestamp grid for Prometheus `query_range` using
+/// overflow-proof `i128` step counting and `checked_add` progression so extreme
+/// timestamps can never infinite-loop or trigger `Vec::with_capacity` aborts.
+pub(super) fn build_prom_range_timestamps(
+    start_ms: i64,
+    end_ms: i64,
+    step_ms: i64,
+) -> Result<Vec<i64>, &'static str> {
+    if end_ms < start_ms {
+        return Err("end timestamp must not be before start timestamp");
+    }
+    if step_ms <= 0 {
+        return Err("invalid step parameter");
+    }
+    let span_ms = i128::from(end_ms) - i128::from(start_ms);
+    let step_count = (span_ms / i128::from(step_ms)) + 1;
+    if step_count > PROMQL_MAX_RANGE_STEPS as i128 {
+        return Err(
+            "exceeded maximum resolution of 11,000 points per timeseries. Try decreasing the query resolution (?step=XX)",
+        );
+    }
+    let cap = usize::try_from(step_count).unwrap_or(PROMQL_MAX_RANGE_STEPS);
+    let mut timestamps = Vec::with_capacity(cap);
+    let mut cur = start_ms;
+    while cur <= end_ms {
+        timestamps.push(cur);
+        let Some(next) = cur.checked_add(step_ms) else {
+            break;
+        };
+        cur = next;
+    }
+    Ok(timestamps)
 }
 
 /// What Node's Prometheus and Loki handlers tell a master admin whose request
@@ -302,21 +357,10 @@ pub(super) async fn prom_query_range(
         }
     };
 
-    let step_count = ((end_ms - start_ms) / step_ms) + 1;
-    if step_count > PROMQL_MAX_RANGE_STEPS as i64 {
-        return prom_error(
-            StatusCode::BAD_REQUEST,
-            "bad_data",
-            "exceeded maximum resolution of 11,000 points per timeseries. Try decreasing the query resolution (?step=XX)",
-        );
-    }
-
-    let mut timestamps = Vec::with_capacity(step_count as usize);
-    let mut cur = start_ms;
-    while cur <= end_ms {
-        timestamps.push(cur);
-        cur = cur.saturating_add(step_ms);
-    }
+    let timestamps = match build_prom_range_timestamps(start_ms, end_ms, step_ms) {
+        Ok(ts) => ts,
+        Err(msg) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", msg),
+    };
 
     let expr = match parse_promql(query_str) {
         Ok(e) => e,
@@ -381,9 +425,21 @@ pub(super) async fn prom_series(
         }
     };
     let now_ms = Utc::now().timestamp_millis();
-    let start_ms =
-        parse_prom_time_ms(params.get("start"), now_ms - 3_600_000).unwrap_or(now_ms - 3_600_000);
-    let end_ms = parse_prom_time_ms(params.get("end"), now_ms).unwrap_or(now_ms);
+    let start_ms = match parse_prom_time_ms(params.get("start"), now_ms - 3_600_000) {
+        Ok(t) => t,
+        Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
+    };
+    let end_ms = match parse_prom_time_ms(params.get("end"), now_ms) {
+        Ok(t) => t,
+        Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
+    };
+    if end_ms < start_ms {
+        return prom_error(
+            StatusCode::BAD_REQUEST,
+            "bad_data",
+            "end timestamp must not be before start timestamp",
+        );
+    }
 
     match fetch_selector_series(&state, &project_id, &filter, &selector, start_ms, end_ms).await {
         Ok(series) => {
@@ -416,6 +472,13 @@ pub(super) async fn prom_labels(
         Ok(t) => t,
         Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
     };
+    if end_ms < start_ms {
+        return prom_error(
+            StatusCode::BAD_REQUEST,
+            "bad_data",
+            "end timestamp must not be before start timestamp",
+        );
+    }
     let start_dt = Utc
         .timestamp_millis_opt(start_ms)
         .single()
@@ -505,6 +568,13 @@ pub(super) async fn prom_label_values(
         Ok(t) => t,
         Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
     };
+    if end_ms < start_ms {
+        return prom_error(
+            StatusCode::BAD_REQUEST,
+            "bad_data",
+            "end timestamp must not be before start timestamp",
+        );
+    }
     let start_dt = Utc
         .timestamp_millis_opt(start_ms)
         .single()
@@ -725,4 +795,65 @@ pub(super) async fn prom_alerts(
         return resp;
     }
     prom_success(json!({ "alerts": [] }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_prom_time_ms_rejects_extreme_non_finite_and_out_of_range_values() {
+        for bad in [
+            "1e30",
+            "-1e30",
+            "NaN",
+            "inf",
+            "-inf",
+            "Infinity",
+            "-1",
+            "-0.001",
+            "253402300800",
+            "99999999999999999999",
+            "1969-12-31T23:59:59Z",
+        ] {
+            let s = bad.to_string();
+            assert!(
+                parse_prom_time_ms(Some(&s), 1_000).is_err(),
+                "expected invalid timestamp error for {bad:?}"
+            );
+        }
+        assert_eq!(parse_prom_time_ms(Some(&"0".to_string()), 999), Ok(0));
+        assert_eq!(
+            parse_prom_time_ms(Some(&"1700000000.5".to_string()), 0),
+            Ok(1_700_000_000_500)
+        );
+        assert_eq!(
+            parse_prom_time_ms(Some(&"9999-12-31T23:59:59.999Z".to_string()), 0),
+            Ok(MAX_VALID_TIMESTAMP_MS)
+        );
+    }
+
+    #[test]
+    fn build_prom_range_timestamps_is_overflow_and_infinite_loop_proof() {
+        // Near i64::MAX must terminate cleanly without hanging.
+        let single = build_prom_range_timestamps(i64::MAX, i64::MAX, 60_000);
+        assert_eq!(single, Ok(vec![i64::MAX]));
+
+        // Full signed range width must fail resolution cap cleanly (no wrapping subtraction).
+        let huge = build_prom_range_timestamps(i64::MIN, 0, 60_000);
+        assert!(huge.is_err());
+
+        // Exact cap boundary: 11,000 points succeeds, 11,001 points fails.
+        let at_cap =
+            build_prom_range_timestamps(0, (PROMQL_MAX_RANGE_STEPS as i64 - 1) * 1_000, 1_000);
+        assert_eq!(at_cap.map(|v| v.len()), Ok(PROMQL_MAX_RANGE_STEPS));
+
+        let over_cap = build_prom_range_timestamps(0, PROMQL_MAX_RANGE_STEPS as i64 * 1_000, 1_000);
+        assert!(over_cap.is_err());
+
+        // Inverted range & non-positive step fail cleanly.
+        assert!(build_prom_range_timestamps(2_000, 1_000, 1_000).is_err());
+        assert!(build_prom_range_timestamps(1_000, 2_000, 0).is_err());
+        assert!(build_prom_range_timestamps(1_000, 2_000, -1_000).is_err());
+    }
 }
