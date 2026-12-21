@@ -233,11 +233,6 @@ fn plural(count: i64, singular: &str, several: &str) -> String {
     format!("{count} {}", if count == 1 { singular } else { several })
 }
 
-/// Whether JavaScript's `\s` matches `c`.
-fn is_js_space(c: char) -> bool {
-    ou_config::js::is_whitespace(c)
-}
-
 /// The bodies of the certificate blocks a PEM text holds, as the regular
 /// expression `/-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+?-----END
 /// CERTIFICATE-----/g` finds them.
@@ -252,9 +247,11 @@ fn certificate_blocks(text: &str) -> Vec<&str> {
             .map(|length| &text[body_start..body_start + length])
             .filter(|body| {
                 !body.is_empty()
-                    && body
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c) || is_js_space(c))
+                    && body.chars().all(|c| {
+                        c.is_ascii_alphanumeric()
+                            || "+/=".contains(c)
+                            || ou_config::js::is_whitespace(c)
+                    })
             });
         match body {
             Some(body) => {
@@ -1018,7 +1015,7 @@ pub fn check_line(entry: &Finding, files: &str) -> String {
         let mut cleaned = String::new();
         let mut in_gap = false;
         for c in text.chars() {
-            if c == '|' || is_js_space(c) {
+            if c == '|' || ou_config::js::is_whitespace(c) {
                 in_gap = true;
                 continue;
             }

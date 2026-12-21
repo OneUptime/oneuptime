@@ -652,16 +652,20 @@ impl DocsStaticUrls {
     }
 
     /// The version of the file at `file`, read again once it has changed.
-    fn version_of(&self, file: &Path) -> Option<String> {
+    pub(super) fn version_of(&self, file: &Path) -> Option<String> {
         let metadata = std::fs::metadata(file).ok().filter(|meta| meta.is_file())?;
         let stamp = (metadata.len(), metadata.modified().ok());
-        let mut versions = self.versions.lock();
-        if let Some((_, version)) = versions.get(file).filter(|(known, _)| *known == stamp) {
-            return Some(version.clone());
+        {
+            let versions = self.versions.lock();
+            if let Some((_, version)) = versions.get(file).filter(|(known, _)| *known == stamp) {
+                return Some(version.clone());
+            }
         }
         let bytes = std::fs::read(file).ok()?;
         let version = hex::encode(&Sha256::digest(&bytes)[..6]);
-        versions.insert(file.to_path_buf(), (stamp, version.clone()));
+        self.versions
+            .lock()
+            .insert(file.to_path_buf(), (stamp, version.clone()));
         Some(version)
     }
 }

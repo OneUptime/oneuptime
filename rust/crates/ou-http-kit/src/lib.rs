@@ -4,6 +4,7 @@
 pub mod aws_sigv4;
 pub mod client;
 pub mod cluster_key;
+pub mod content_negotiation;
 pub mod egress;
 pub mod guarded;
 pub mod metrics;

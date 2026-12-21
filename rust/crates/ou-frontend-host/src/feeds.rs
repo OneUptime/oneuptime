@@ -9,7 +9,6 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use axum::http::{header, HeaderMap};
 use chrono::{DateTime, Duration, Utc};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use sha2::{Digest, Sha256};
@@ -118,37 +117,8 @@ fn strong_sha256_etag(body: &str) -> String {
 }
 
 /// Returns `true` if `headers`'s `If-None-Match` matches `etag` under RFC 9110 §13.1.2
-/// weak comparison: supports `*`, comma-separated lists, multiple header values,
-/// and `W/` weak entity-tag prefixes.
-pub fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
-    fn opaque(tag: &str) -> &str {
-        let trimmed = tag.trim();
-        trimmed.strip_prefix("W/").map_or(trimmed, str::trim)
-    }
-    let wanted = opaque(etag);
-    if wanted.is_empty() {
-        return false;
-    }
-    for header_val in headers.get_all(header::IF_NONE_MATCH) {
-        let Ok(raw) = header_val.to_str() else {
-            continue;
-        };
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed == "*" {
-            return true;
-        }
-        if trimmed
-            .split(',')
-            .any(|candidate| opaque(candidate) == wanted)
-        {
-            return true;
-        }
-    }
-    false
-}
+/// weak comparison (shared via `ou_http_kit::content_negotiation`).
+pub use ou_http_kit::content_negotiation::if_none_match_matches;
 
 /// Formats `date` in RFC 2822 / HTTP-date UTC format (`"Sun, 25 Oct 2026 02:00:00 GMT"`),
 /// matching JavaScript's `Date.prototype.toUTCString()`.

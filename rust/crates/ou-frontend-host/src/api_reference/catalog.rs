@@ -10,8 +10,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 /// Cache-Control header emitted for `/reference/search-index/:lang.json`.
-use super::*;
-
 pub const REFERENCE_SEARCH_INDEX_CACHE_CONTROL: &str =
     "public, max-age=600, stale-while-revalidate=86400";
 
@@ -68,184 +66,13 @@ pub(super) const NAVIGATION_GUIDE_PAGES: &[&str] = &[
 ];
 
 /// API_RESOURCE_CATEGORIES (Common/Utils/ApiResourceCategories.ts): the order the reference's
-/// navigation groups its resources in.
-pub(super) const API_RESOURCE_CATEGORY_ORDER: &[&str] = &[
-    "project",
-    "incidents",
-    "alerts",
-    "monitors",
-    "on-call",
-    "status-pages",
-    "telemetry",
-    "slos",
-    "services",
-    "infrastructure",
-    "kubernetes",
-    "cloud",
-    "cloud-costs",
-    "workflows",
-    "security",
-    "data-security",
-    "data-observability",
-    "ai",
-    "teams",
-    "billing",
-];
-
-/// ApiResourceCategories.ts's PREFIX_RULES, in order: the first prefix a table's name starts
-/// with gives its category.
-const API_RESOURCE_CATEGORY_RULES: &[(&[&str], &str)] = &[
-    (&["servicelevelobjective", "slohistory", "slo"], "slos"),
-    (&["kubernetescostallocation"], "cloud-costs"),
-    (
-        &[
-            "cloudbudget",
-            "cloudcommitment",
-            "cloudcost",
-            "cloudoffhours",
-            "cloudrequiredtag",
-            "cloudsavings",
-            "cloudtag",
-        ],
-        "cloud-costs",
-    ),
-    (&["datasecurity", "datastore"], "data-security"),
-    (
-        &[
-            "dataalert",
-            "dataasset",
-            "databi",
-            "datacheck",
-            "datadashboard",
-            "dataissue",
-            "dataobservability",
-            "datapipeline",
-            "dataproduct",
-            "datareconciliation",
-            "datasource",
-            "datawarehouse",
-        ],
-        "data-observability",
-    ),
-    (&["databaseserver"], "infrastructure"),
-    (&["datamigration"], "billing"),
-    (&["incident"], "incidents"),
-    (&["alert"], "alerts"),
-    (
-        &["monitor", "probe", "globalprobe", "incomingemail"],
-        "monitors",
-    ),
-    (&["oncall", "incomingcall", "useroncall"], "on-call"),
-    (&["statuspage", "scheduledmaintenance"], "status-pages"),
-    (
-        &[
-            "log",
-            "span",
-            "trace",
-            "metric",
-            "mutablemetric",
-            "telemetry",
-            "exception",
-            "profile",
-            "rum",
-            "scrubrule",
-        ],
-        "telemetry",
-    ),
-    (&["dashboard"], "slos"),
-    (&["service", "coderepository", "changeevent"], "services"),
-    (&["kubernetes", "k8s"], "kubernetes"),
-    (&["cloud", "serverless", "vercelmarketplace"], "cloud"),
-    (&["workflow", "runbook", "runner"], "workflows"),
-    (
-        &[
-            "security",
-            "detectionrule",
-            "threatintel",
-            "autoremediation",
-        ],
-        "security",
-    ),
-    (&["ai", "llm", "externalmcp", "mcp"], "ai"),
-    (
-        &[
-            "host",
-            "docker",
-            "ceph",
-            "proxmox",
-            "vmware",
-            "xcpng",
-            "storagearray",
-            "network",
-            "iot",
-            "baremetal",
-            "queue",
-            "openstack",
-            "devicemanagement",
-        ],
-        "infrastructure",
-    ),
-    (
-        &[
-            "team",
-            "user",
-            "apikey",
-            "customrole",
-            "customnotification",
-            "projectsso",
-            "projectscim",
-            "projectoidc",
-            "projectsmtp",
-            "projectcallsms",
-            "projectmerge",
-            "globalsso",
-            "globaloidc",
-            "workspace",
-            "calllog",
-            "smslog",
-            "emaillog",
-            "serveremaillog",
-            "pushnotification",
-            "whatsapplog",
-            "telegramlog",
-            "webhooklog",
-            "videocall",
-            "emailverification",
-        ],
-        "teams",
-    ),
-    (
-        &[
-            "billing",
-            "enterpriselicense",
-            "backup",
-            "globalconfig",
-            "acme",
-            "deletedproject",
-            "reseller",
-            "promocode",
-            "usagebilling",
-            "toolimport",
-            "greenlock",
-        ],
-        "billing",
-    ),
-];
+/// navigation groups its resources in (single source of truth in `ou-schema-ir`).
+pub(super) use ou_schema_ir::API_RESOURCE_CATEGORY_ORDER;
 
 /// categorizeApiResource (ApiResourceCategories.ts): a table's category, by the first rule a
 /// prefix of which its name (lower case, letters and digits alone) starts with; "project" when
-/// none does.
-pub fn api_resource_category(table_name: &str) -> &'static str {
-    let normalized: String = table_name
-        .to_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        .collect();
-    API_RESOURCE_CATEGORY_RULES
-        .iter()
-        .find(|(prefixes, _)| prefixes.iter().any(|prefix| normalized.starts_with(prefix)))
-        .map_or("project", |&(_, category)| category)
-}
+/// none does (single source of truth in `ou-schema-ir`).
+pub use ou_schema_ir::api_resource_category;
 
 /// Text as an XML element holds it (escapeSitemapText): all five special characters escaped.
 pub(super) fn escape_sitemap_text(text: &str) -> String {
@@ -294,7 +121,10 @@ pub fn pascal_case_to_dashes(word: &str) -> String {
     // A dash turned into a space at an end is one the trim takes off.
     let dashed = dashed.strip_prefix('-').unwrap_or(&dashed);
     let dashed = dashed.strip_suffix('-').unwrap_or(dashed);
-    dashed.to_lowercase().trim_matches(is_js_space).to_string()
+    dashed
+        .to_lowercase()
+        .trim_matches(ou_config::js::is_whitespace)
+        .to_string()
 }
 
 /// Returns `true` if a table name is a MasterAdmin-only API doc model.

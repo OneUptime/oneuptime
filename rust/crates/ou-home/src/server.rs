@@ -36,6 +36,12 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post, MethodRouter};
 use axum::{Json, Router};
 use ou_runtime::{build_runtime_router, RuntimeState};
+#[cfg(test)]
+use ou_security::client_ip::MAX_IP_CANDIDATE_LENGTH;
+use ou_security::client_ip::{
+    canonicalize_ip, normalize_ip_candidate as security_normalize_ip_candidate,
+    resolve_client_ip as security_resolve_client_ip,
+};
 use percent_encoding::percent_decode_str;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -52,9 +58,6 @@ pub const DEFAULT_HSTS_MAX_AGE_SECONDS: u64 = 365 * 24 * 60 * 60;
 
 /// Maximum request body size accepted on `POST /resellers/contact` (64 KiB).
 pub const RESELLER_INQUIRY_MAX_BODY_BYTES: usize = 64 * 1024;
-
-/// Maximum length of a single IP address candidate from `X-Forwarded-For`.
-const MAX_IP_CANDIDATE_LENGTH: usize = 64;
 
 /// Configuration for booting the `ou-home` marketing & blog server.
 #[derive(Clone)]
@@ -909,60 +912,33 @@ async fn handle_reseller_inquiry_post(
         .await
 }
 
-/// Normalizes a single IP candidate from `X-Forwarded-For` or a socket address, matching
-/// `normalizeIpCandidate` in `packages/Common/Server/Utils/ClientIp.ts`.
+/// Normalizes a single IP candidate from `X-Forwarded-For` or a socket address, delegating
+/// to `ou_security::client_ip` with strict IPv4 port digit validation and canonical IPv4/IPv6
+/// formatting (unwrapping `::ffff:0:0/96` IPv4-mapped addresses).
 pub fn normalize_ip_candidate(candidate: &str) -> Option<String> {
-    if candidate.is_empty() || candidate.len() > MAX_IP_CANDIDATE_LENGTH {
-        return None;
-    }
-    let mut value = candidate
+    let trimmed = candidate
         .trim()
         .trim_start_matches('"')
         .trim_end_matches('"')
         .trim();
-    if value.is_empty() {
-        return None;
-    }
-    // `[2001:db8::1]` or `[2001:db8::1]:443`
-    if let Some(rest) = value.strip_prefix('[') {
-        let end = rest.find(']')?;
-        let after = &rest[end + 1..];
-        if !after.is_empty() {
-            let port = after.strip_prefix(':')?;
-            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-        }
-        value = &rest[..end];
-    } else if value.contains('.') && value.matches(':').count() == 1 {
-        // `203.0.113.7:51234`
-        let (ip_part, port) = value.split_once(':')?;
+    if !trimmed.starts_with('[') && trimmed.contains('.') && trimmed.matches(':').count() == 1 {
+        let (_, port) = trimmed.split_once(':')?;
         if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        value = ip_part;
     }
-
-    // Strip IPv4-mapped IPv6 prefix (`::ffff:203.0.113.7`).
-    if value.len() > 7 && value[..7].eq_ignore_ascii_case("::ffff:") && value[7..].contains('.') {
-        value = &value[7..];
-    }
-
-    let parsed: IpAddr = value.parse().ok()?;
-    match parsed {
+    let normalized = security_normalize_ip_candidate(Some(candidate))?;
+    match normalized.parse::<IpAddr>().ok()? {
         IpAddr::V4(v4) => Some(v4.to_string()),
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                Some(v4.to_string())
-            } else {
-                Some(v6.to_string())
-            }
-        }
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => Some(v4.to_string()),
+            None => Some(canonicalize_ip(&normalized)),
+        },
     }
 }
 
 /// Resolves the trustworthy client IP from the RIGHT-hand end of `X-Forwarded-For` using
-/// `trusted_proxy_hops`, matching `resolveClientIp` in `packages/Common/Server/Utils/ClientIp.ts`.
+/// `trusted_proxy_hops`, delegating to `ou_security::client_ip::resolve_client_ip`.
 ///
 /// Never trusts caller-spoofable headers (`CF-Connecting-IP`, leftmost `X-Forwarded-For`, or
 /// `X-Real-IP`). Fails closed to `None` when the entry at the trusted hop position is unparseable.
@@ -971,32 +947,20 @@ pub fn extract_client_ip(
     peer_ip: Option<IpAddr>,
     trusted_proxy_hops: usize,
 ) -> Option<String> {
-    let peer = peer_ip.and_then(|ip| normalize_ip_candidate(&ip.to_string()));
-    if trusted_proxy_hops == 0 {
-        return peer;
+    if trusted_proxy_hops > 0 {
+        let mut xff_lines = headers.get_all("x-forwarded-for").iter();
+        if xff_lines.next().is_some()
+            && xff_lines.next().is_some()
+            && headers
+                .get_all("x-forwarded-for")
+                .iter()
+                .all(|line| line.to_str().is_ok_and(|s| s.trim().is_empty()))
+        {
+            return None;
+        }
     }
-
-    // Repeated lines join with ", " in wire order, as Node joins them for `ClientIp.ts`, blank
-    // ones included; a line that is not visible ASCII keeps its place as an entry that is
-    // never an address.
-    let raw = headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .map(|line| line.to_str().unwrap_or("unreadable"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let entries: Vec<&str> = if raw.trim().is_empty() {
-        Vec::new()
-    } else {
-        raw.split(',').collect()
-    };
-
-    if entries.len() >= trusted_proxy_hops {
-        let trusted_entry = entries[entries.len() - trusted_proxy_hops];
-        return normalize_ip_candidate(trusted_entry);
-    }
-
-    peer
+    let resolved = security_resolve_client_ip(headers, peer_ip, trusted_proxy_hops)?;
+    normalize_ip_candidate(&resolved)
 }
 
 async fn handle_about(State(st): State<Arc<HomeState>>) -> Response {
