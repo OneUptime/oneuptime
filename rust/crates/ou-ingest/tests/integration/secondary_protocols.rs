@@ -8,8 +8,8 @@ use http_body_util::BodyExt;
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_ingest::auth::MemoryIngestBuffer;
 use ou_ingest::auth::{
-    CloudStreamConnection, IngestSignal, IoTDeviceCredential, OidcClaims, TelemetryKeyPolicy,
-    TelemetryState,
+    CloudStreamConnection, IngestSignal, IngestionKeyError, IoTDeviceCredential, OidcClaims,
+    TelemetryKeyPolicy, TelemetryKeyStore, TelemetryState,
 };
 use ou_ingest::secondary::{
     self, AzureEventHubsProcessor, MqttBroker, MqttPacket, SyslogListener, FIREHOSE_MAX_WIRE_BYTES,
@@ -18,8 +18,10 @@ use ou_ingest::secondary::{
     PUBSUB_MAX_WIRE_BYTES, PUBSUB_TOO_LARGE_MESSAGE, PUBSUB_WRONG_KEY_MESSAGE,
     WRONG_STREAM_KEY_MESSAGE,
 };
-use ou_ingest::wire::{hmac_sha1_hex, hmac_sha256_hex, ProtoReader, ProtoWriter};
+use ou_ingest::wire::{hmac_sha1_hex, hmac_sha256_hex, ProtoReader, ProtoWriter, WireCodecError};
 use ou_network_events::syslog::message::parse_syslog_message;
+use ou_security::ClusterKeyAuthorization;
+use ou_telemetry::auth::RpmRateLimiter;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::sync::Arc;
@@ -4093,3 +4095,362 @@ const SECONDARY_DISABLED: &str = ou_telemetry::auth::DISABLED_INGESTION_KEY_MESS
 
 /// How a route's client sends a key: the header it names and its value.
 type Credential = Box<dyn Fn(&str) -> (String, String)>;
+
+#[tokio::test]
+async fn tcp_syslog_flushes_persistent_stream_before_eof_and_bounds_lines_and_connections(
+) -> TestResult {
+    let buffer = Arc::new(MemoryIngestBuffer::new());
+    let syslog = Arc::new(
+        SyslogListener::new("proj-persist", buffer.clone())
+            .with_max_line_bytes(512)
+            .with_tcp_flush_batch_rows(3)
+            .with_tcp_flush_interval(Duration::from_millis(40))
+            .with_tcp_idle_timeout(Duration::from_secs(5))
+            .with_tcp_max_connections(1),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let srv = tokio::spawn({
+        let syslog = Arc::clone(&syslog);
+        async move { syslog.serve_tcp(listener, stop_rx).await }
+    });
+
+    // 1. Persistent TCP stream: send 1 line and keep the socket open; flush interval delivers it
+    //    to ClickHouse BEFORE EOF!
+    let mut persistent = TcpStream::connect(addr).await?;
+    let line = b"<134>1 2026-03-01T12:00:00Z web-01 app 123 - - persistent-hello\n";
+    persistent.write_all(line).await?;
+    persistent.flush().await?;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while buffer.rows_for_table("LogItemV3").is_empty() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(
+        buffer.rows_for_table("LogItemV3").len(),
+        1,
+        "persistent TCP syslog row was not flushed before EOF"
+    );
+
+    // 2. Excess concurrent TCP connection beyond tcp_max_connections (1) is immediately closed.
+    let mut rejected = TcpStream::connect(addr).await?;
+    let mut probe_buf = [0u8; 8];
+    let n = tokio::time::timeout(Duration::from_secs(2), rejected.read(&mut probe_buf)).await??;
+    assert_eq!(n, 0, "excess TCP syslog connection should be dropped");
+
+    // 3. Batch-size flush (3 rows) delivers immediately while keeping the socket open.
+    for _ in 0..3 {
+        persistent.write_all(line).await?;
+    }
+    persistent.flush().await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while buffer.rows_for_table("LogItemV3").len() < 4 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 4);
+
+    drop(persistent);
+    let _ = stop_tx.send(());
+    let _ = srv.await;
+
+    // 4. Oversized LF line (> 512 bytes) is rejected with WireCodecError::TooLarge without
+    //    unbounded buffering.
+    let err_buf = Arc::new(MemoryIngestBuffer::new());
+    let bounded = SyslogListener::new("proj-bound", err_buf.clone()).with_max_line_bytes(512);
+    let mut payload = line.to_vec();
+    payload.extend_from_slice(b"<134>1 2026-03-01T12:00:00Z web-01 app 123 - - ");
+    payload.extend(std::iter::repeat_n(b'x', 600));
+    payload.push(b'\n');
+    let err = bounded.handle_tcp_stream(payload.as_slice()).await;
+    assert!(
+        matches!(err, Err(WireCodecError::TooLarge { max_bytes: 512 })),
+        "expected TooLarge, got {err:?}"
+    );
+    assert!(
+        err_buf.rows_for_table("LogItemV3").is_empty(),
+        "unflushed batch from errored stream must not be partially written"
+    );
+
+    // 5. Declared octet-count larger than max_line_bytes falls through to bounded LF framing
+    //    (never allocating the declared size) and rejects if the line exceeds max_line_bytes.
+    let mut huge_header_line = b"99999999 <134>".to_vec();
+    huge_header_line.extend(std::iter::repeat_n(b'y', 600));
+    huge_header_line.push(b'\n');
+    let octet_err = bounded.handle_tcp_stream(huge_header_line.as_slice()).await;
+    assert!(
+        matches!(octet_err, Err(WireCodecError::TooLarge { max_bytes: 512 })),
+        "expected TooLarge for oversized line with huge leading count, got {octet_err:?}"
+    );
+    Ok(())
+}
+
+#[derive(Debug)]
+struct UnavailableOnceKeyStore {
+    inner: Arc<dyn TelemetryKeyStore>,
+    fail_current_key_once: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl TelemetryKeyStore for UnavailableOnceKeyStore {
+    async fn find_key_by_secret(
+        &self,
+        secret: &str,
+    ) -> Result<Option<TelemetryKeyPolicy>, IngestionKeyError> {
+        self.inner.find_key_by_secret(secret).await
+    }
+
+    async fn find_key_by_id(
+        &self,
+        id: &str,
+    ) -> Result<Option<TelemetryKeyPolicy>, IngestionKeyError> {
+        self.inner.find_key_by_id(id).await
+    }
+
+    async fn current_key(
+        &self,
+        id: &str,
+        secret_digest: &str,
+    ) -> Result<Option<TelemetryKeyPolicy>, IngestionKeyError> {
+        if self
+            .fail_current_key_once
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(IngestionKeyError::Unavailable(
+                "transient datastore outage".to_string(),
+            ));
+        }
+        self.inner.current_key(id, secret_digest).await
+    }
+
+    async fn find_iot_device(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<IoTDeviceCredential>, IngestionKeyError> {
+        self.inner.find_iot_device(credential_id).await
+    }
+
+    async fn find_cloud_stream(
+        &self,
+        provider: &str,
+        access_key: &str,
+    ) -> Result<Option<CloudStreamConnection>, IngestionKeyError> {
+        self.inner.find_cloud_stream(provider, access_key).await
+    }
+
+    async fn admit_project(&self, project_id: &str) -> Result<(), IngestionKeyError> {
+        self.inner.admit_project(project_id).await
+    }
+
+    async fn mark_key_used(&self, key_id: &str) {
+        self.inner.mark_key_used(key_id).await;
+    }
+
+    async fn mark_device_connected(&self, credential_id: &str) {
+        self.inner.mark_device_connected(credential_id).await;
+    }
+
+    fn verify_cluster_key(&self, presented: &str) -> bool {
+        self.inner.verify_cluster_key(presented)
+    }
+
+    fn cluster_key_authorization(&self) -> Arc<ClusterKeyAuthorization> {
+        self.inner.cluster_key_authorization()
+    }
+
+    fn rate_limiter(&self) -> Arc<dyn RpmRateLimiter> {
+        self.inner.rate_limiter()
+    }
+}
+
+#[tokio::test]
+async fn mqtt_hardening_slowloris_timeout_over_limit_ws_malformed_and_unavailable_will(
+) -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    let secret = "dddddddd-2222-4222-8222-222222222222";
+    store.upsert_key(TelemetryKeyPolicy::server(
+        "dddddddd-1111-4111-8111-111111111111",
+        "proj-hardened",
+        secret,
+    ));
+
+    // 1. Pre-CONNECT slowloris socket times out cleanly and releases its connection slot.
+    let broker = Arc::new(
+        MqttBroker::new(store.clone(), buffer.clone(), 1)
+            .with_connect_timeout(Duration::from_millis(60))
+            .with_idle_timeout(Duration::from_millis(80)),
+    );
+    let (mut silent_client, server_side) = tokio::io::duplex(4096);
+    let session = tokio::spawn({
+        let broker = Arc::clone(&broker);
+        async move { broker.handle_stream(server_side).await }
+    });
+    let mut eof = [0u8; 4];
+    let read_n =
+        tokio::time::timeout(Duration::from_secs(2), silent_client.read(&mut eof)).await??;
+    assert_eq!(read_n, 0, "slowloris pre-CONNECT socket should be closed");
+    session.await??;
+    assert_eq!(broker.active_connections(), 0);
+
+    // 2. Authenticated session with keep_alive = 0 still disconnects on idle_timeout.
+    let (mut idle_client, server_side) = tokio::io::duplex(4096);
+    let idle_session = tokio::spawn({
+        let broker = Arc::clone(&broker);
+        async move { broker.handle_stream(server_side).await }
+    });
+    idle_client
+        .write_all(
+            &MqttPacket::Connect {
+                client_id: "idle-zero-ka".to_string(),
+                username: None,
+                password: Some(secret.as_bytes().to_vec()),
+                will: None,
+                keep_alive: 0,
+            }
+            .encode(),
+        )
+        .await?;
+    let mut ack = [0u8; 4];
+    idle_client.read_exact(&mut ack).await?;
+    assert_eq!(ack[3], MQTT_CONNACK_ACCEPTED);
+    assert_eq!(broker.active_connections(), 1);
+
+    // While slot 1 is occupied, an over_limit connection must NOT inflate active_connections
+    // and must still return CONNACK_UNAVAILABLE on CONNECT.
+    let (mut over_client, over_server) = tokio::io::duplex(4096);
+    let over_session = tokio::spawn({
+        let broker = Arc::clone(&broker);
+        async move { broker.handle_stream(over_server).await }
+    });
+    over_client
+        .write_all(
+            &MqttPacket::Connect {
+                client_id: "over-client".to_string(),
+                username: None,
+                password: Some(secret.as_bytes().to_vec()),
+                will: None,
+                keep_alive: 30,
+            }
+            .encode(),
+        )
+        .await?;
+    let mut over_ack = [0u8; 4];
+    over_client.read_exact(&mut over_ack).await?;
+    assert_eq!(over_ack[3], MQTT_CONNACK_UNAVAILABLE);
+    assert_eq!(broker.active_connections(), 1);
+    over_session.await??;
+
+    // The keep_alive = 0 client times out on idle_timeout and frees slot 1.
+    let idle_eof =
+        tokio::time::timeout(Duration::from_secs(2), idle_client.read(&mut eof)).await??;
+    assert_eq!(idle_eof, 0);
+    idle_session.await??;
+    assert_eq!(broker.active_connections(), 0);
+
+    // 3. WebSocket `/mqtt`: malformed MQTT frame disconnects immediately (no decode stall).
+    let ws_app = secondary::router_with_mqtt(
+        state,
+        Arc::new(
+            MqttBroker::new(store.clone(), buffer.clone(), 4)
+                .with_connect_timeout(Duration::from_secs(10)),
+        ),
+    );
+    let ws_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let ws_addr = ws_listener.local_addr()?;
+    let (ws_stop_tx, ws_stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let ws_task = tokio::spawn(async move {
+        let _ = axum::serve(ws_listener, ws_app)
+            .with_graceful_shutdown(async move {
+                let _ = ws_stop_rx.await;
+            })
+            .await;
+    });
+
+    let mut ws_stream = TcpStream::connect(ws_addr).await?;
+    let upgrade_req = format!(
+        "GET /mqtt HTTP/1.1\r\nHost: {ws_addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: mqtt\r\n\r\n"
+    );
+    ws_stream.write_all(upgrade_req.as_bytes()).await?;
+    let mut hdr_buf = [0u8; 512];
+    let n = ws_stream.read(&mut hdr_buf).await?;
+    assert!(std::str::from_utf8(&hdr_buf[..n])?.contains("101 Switching Protocols"));
+
+    // Send a masked binary WebSocket frame carrying a malformed MQTT packet (invalid 5-byte
+    // varint remaining length -> fatal decode error, not "incomplete"/"truncated").
+    let malformed_mqtt: [u8; 6] = [0x10, 0xFF, 0xFF, 0xFF, 0xFF, 0x01];
+    let mask: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
+    let mut frame = vec![0x82, 0x80 | (malformed_mqtt.len() as u8)];
+    frame.extend_from_slice(&mask);
+    for (idx, b) in malformed_mqtt.iter().enumerate() {
+        frame.push(b ^ mask[idx % 4]);
+    }
+    ws_stream.write_all(&frame).await?;
+    let mut drain = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), ws_stream.read_to_end(&mut drain)).await??;
+    let _ = ws_stop_tx.send(());
+    let _ = ws_task.await;
+
+    // 4. Transient Unavailable from key_store during PUBLISH revalidation returns Refused (closes
+    //    session without PUBACK) and STILL allows the Last Will to publish once available,
+    //    rather than falsely suppressing it as Revoked.
+    let flaky_store = Arc::new(UnavailableOnceKeyStore {
+        inner: store.clone(),
+        fail_current_key_once: std::sync::atomic::AtomicBool::new(false),
+    });
+    let will_buf = Arc::new(MemoryIngestBuffer::new());
+    let flaky_broker = Arc::new(MqttBroker::new(flaky_store.clone(), will_buf.clone(), 4));
+    let (mut dev, dev_srv) = tokio::io::duplex(4096);
+    let dev_session = tokio::spawn({
+        let flaky_broker = Arc::clone(&flaky_broker);
+        async move { flaky_broker.handle_stream(dev_srv).await }
+    });
+    dev.write_all(
+        &MqttPacket::Connect {
+            client_id: "gw-transient".to_string(),
+            username: None,
+            password: Some(secret.as_bytes().to_vec()),
+            will: Some((
+                "oneuptime/fleet/gw-transient/status".to_string(),
+                b"offline".to_vec(),
+            )),
+            keep_alive: 30,
+        }
+        .encode(),
+    )
+    .await?;
+    let mut connack = [0u8; 4];
+    dev.read_exact(&mut connack).await?;
+    assert_eq!(connack[3], MQTT_CONNACK_ACCEPTED);
+
+    // Trigger a single transient key-store outage on the upcoming PUBLISH revalidation.
+    flaky_store
+        .fail_current_key_once
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    dev.write_all(
+        &MqttPacket::Publish {
+            topic: "oneuptime/fleet/gw-transient/temp".to_string(),
+            qos: 1,
+            packet_id: Some(41),
+            payload: b"22.5".to_vec(),
+        }
+        .encode(),
+    )
+    .await?;
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), dev.read_to_end(&mut rest)).await??;
+    assert!(rest.is_empty(), "refused publish must not send PUBACK");
+    dev_session.await??;
+
+    let rows = will_buf.rows_for_table("MetricItemV3");
+    assert!(
+        !rows.iter().any(|r| r["name"] == "temp"),
+        "refused publish should not be ingested"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r["name"] == "iot_device_up" && r["value"] == 0.0),
+        "Last Will must still publish after transient Unavailable refusal: {rows:?}"
+    );
+    Ok(())
+}

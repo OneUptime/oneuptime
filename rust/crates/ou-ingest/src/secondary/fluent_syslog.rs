@@ -1,6 +1,8 @@
 //! Fluent and Syslog (HTTP/UDP/TCP RFC 3164 & 5424) ingestion.
 
 use super::*;
+use tokio::sync::Semaphore;
+use tokio::time::Instant as TokioInstant;
 
 // ============================================================================
 // 1. Fluent (`POST /fluentd/v1/logs`)
@@ -742,11 +744,27 @@ pub(super) async fn syslog_http_ingest(
     Ok((StatusCode::OK, Json(json!({ "ingested": total }))).into_response())
 }
 
+/// Maximum single TCP syslog line or RFC 6587 octet-counted frame length (1 MiB).
+pub const MAX_SYSLOG_LINE_BYTES: usize = 1024 * 1024;
+/// Default number of parsed TCP syslog rows buffered before flushing to ClickHouse.
+pub const DEFAULT_SYSLOG_TCP_FLUSH_BATCH_ROWS: usize = 500;
+/// Default maximum time buffered TCP syslog rows wait before flushing to ClickHouse.
+pub const DEFAULT_SYSLOG_TCP_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+/// Default idle timeout after which a silent TCP syslog connection is closed.
+pub const DEFAULT_SYSLOG_TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// Default maximum concurrent TCP syslog connections accepted by [`SyslogListener::serve_tcp`].
+pub const DEFAULT_SYSLOG_TCP_MAX_CONNECTIONS: usize = 1024;
+
 /// UDP and TCP Syslog listener supporting RFC 3164 & RFC 5424 (including RFC 6587 octet counting).
 #[derive(Clone)]
 pub struct SyslogListener {
     pub(super) project_id: String,
     pub(super) buffer: Arc<dyn IngestBuffer>,
+    pub(super) max_line_bytes: usize,
+    pub(super) tcp_flush_batch_rows: usize,
+    pub(super) tcp_flush_interval: Duration,
+    pub(super) tcp_idle_timeout: Duration,
+    pub(super) tcp_max_connections: usize,
 }
 
 impl std::fmt::Debug for SyslogListener {
@@ -754,6 +772,11 @@ impl std::fmt::Debug for SyslogListener {
         f.debug_struct("SyslogListener")
             .field("project_id", &self.project_id)
             .field("buffered_bytes", &self.buffer.buffered_bytes())
+            .field("max_line_bytes", &self.max_line_bytes)
+            .field("tcp_flush_batch_rows", &self.tcp_flush_batch_rows)
+            .field("tcp_flush_interval", &self.tcp_flush_interval)
+            .field("tcp_idle_timeout", &self.tcp_idle_timeout)
+            .field("tcp_max_connections", &self.tcp_max_connections)
             .finish()
     }
 }
@@ -764,7 +787,42 @@ impl SyslogListener {
         Self {
             project_id: project_id.into(),
             buffer,
+            max_line_bytes: MAX_SYSLOG_LINE_BYTES,
+            tcp_flush_batch_rows: DEFAULT_SYSLOG_TCP_FLUSH_BATCH_ROWS,
+            tcp_flush_interval: DEFAULT_SYSLOG_TCP_FLUSH_INTERVAL,
+            tcp_idle_timeout: DEFAULT_SYSLOG_TCP_IDLE_TIMEOUT,
+            tcp_max_connections: DEFAULT_SYSLOG_TCP_MAX_CONNECTIONS,
         }
+    }
+
+    /// Overrides the maximum single TCP syslog line or octet-counted frame length.
+    pub fn with_max_line_bytes(mut self, max_line_bytes: usize) -> Self {
+        self.max_line_bytes = max_line_bytes.max(1);
+        self
+    }
+
+    /// Overrides the number of buffered TCP syslog rows that trigger an immediate flush.
+    pub fn with_tcp_flush_batch_rows(mut self, batch_rows: usize) -> Self {
+        self.tcp_flush_batch_rows = batch_rows.max(1);
+        self
+    }
+
+    /// Overrides the periodic flush interval for persistent TCP syslog connections.
+    pub fn with_tcp_flush_interval(mut self, interval: Duration) -> Self {
+        self.tcp_flush_interval = interval.max(Duration::from_millis(1));
+        self
+    }
+
+    /// Overrides the idle read timeout for TCP syslog connections.
+    pub fn with_tcp_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.tcp_idle_timeout = timeout.max(Duration::from_millis(1));
+        self
+    }
+
+    /// Overrides the maximum concurrent TCP syslog connections accepted by [`Self::serve_tcp`].
+    pub fn with_tcp_max_connections(mut self, max_connections: usize) -> Self {
+        self.tcp_max_connections = max_connections.max(1);
+        self
     }
 
     /// Processes a single UDP datagram containing one or more syslog lines.
@@ -800,74 +858,193 @@ impl SyslogListener {
     }
 
     /// Handles a single TCP syslog stream supporting RFC 6587 octet-counting and LF framing.
+    ///
+    /// Lines and frames are bounded to `max_line_bytes` and flushed incrementally by batch size
+    /// (`tcp_flush_batch_rows`) or flush interval (`tcp_flush_interval`) so persistent syslog
+    /// forwarders deliver logs in near real time without unbounded memory accumulation.
     pub async fn handle_tcp_stream<S: AsyncRead + Unpin>(
         &self,
         stream: S,
     ) -> Result<usize, WireCodecError> {
         let mut reader = BufReader::new(stream);
-        let mut rows = Vec::new();
+        let mut rows: Vec<Value> = Vec::new();
+        let mut total_flushed: usize = 0;
+        let mut flush_deadline: Option<TokioInstant> = None;
+        let mut idle_deadline = TokioInstant::now() + self.tcp_idle_timeout;
+
         loop {
-            let buf = reader
-                .fill_buf()
-                .await
-                .map_err(|e| WireCodecError::Decompression(e.to_string()))?;
-            if buf.is_empty() {
-                break;
-            }
-            // RFC 6587 octet-counted frame: `<digits> <payload>`
-            if buf[0].is_ascii_digit() {
-                if let Some(sp) = buf.iter().position(|&b| b == b' ') {
-                    if let Ok(len_str) = std::str::from_utf8(&buf[..sp]) {
-                        if let Ok(frame_len) = len_str.parse::<usize>() {
-                            if frame_len <= 1024 * 1024 {
-                                reader.consume(sp + 1);
-                                let mut frame = vec![0u8; frame_len];
-                                reader
-                                    .read_exact(&mut frame)
-                                    .await
-                                    .map_err(|e| WireCodecError::Decompression(e.to_string()))?;
-                                let line = String::from_utf8_lossy(&frame);
-                                if let Some(parsed) = parse_syslog_message(&line) {
-                                    rows.push(syslog_to_log_row(&self.project_id, &parsed));
-                                }
-                                continue;
-                            }
+            let has_bytes = if let Some(flush_at) = flush_deadline {
+                let wait_until = flush_at.min(idle_deadline);
+                tokio::select! {
+                    res = reader.fill_buf() => {
+                        let buf = res.map_err(|e| WireCodecError::Decompression(e.to_string()))?;
+                        !buf.is_empty()
+                    }
+                    () = tokio::time::sleep_until(wait_until) => {
+                        total_flushed += self.flush_syslog_rows(&mut rows).await?;
+                        flush_deadline = None;
+                        if wait_until >= idle_deadline {
+                            break;
                         }
+                        continue;
                     }
                 }
+            } else {
+                match tokio::time::timeout_at(idle_deadline, reader.fill_buf()).await {
+                    Ok(res) => {
+                        let buf = res.map_err(|e| WireCodecError::Decompression(e.to_string()))?;
+                        !buf.is_empty()
+                    }
+                    Err(_) => break,
+                }
+            };
+            if !has_bytes {
+                break;
             }
-            // fill_buf had bytes, so this reads at least one of them.
-            let mut line = String::new();
-            reader
-                .read_line(&mut line)
-                .await
-                .map_err(|e| WireCodecError::Decompression(e.to_string()))?;
+            idle_deadline = TokioInstant::now() + self.tcp_idle_timeout;
+
+            let Some(line) =
+                read_next_tcp_syslog_frame(&mut reader, self.max_line_bytes, self.tcp_idle_timeout)
+                    .await?
+            else {
+                break;
+            };
+
             if let Some(parsed) = parse_syslog_message(&line) {
                 rows.push(syslog_to_log_row(&self.project_id, &parsed));
+                if flush_deadline.is_none() {
+                    flush_deadline = Some(TokioInstant::now() + self.tcp_flush_interval);
+                }
+                if rows.len() >= self.tcp_flush_batch_rows {
+                    total_flushed += self.flush_syslog_rows(&mut rows).await?;
+                    flush_deadline = None;
+                }
             }
         }
+
+        if !rows.is_empty() {
+            total_flushed += self.flush_syslog_rows(&mut rows).await?;
+        }
+        Ok(total_flushed)
+    }
+
+    async fn flush_syslog_rows(&self, rows: &mut Vec<Value>) -> Result<usize, WireCodecError> {
+        if rows.is_empty() {
+            return Ok(0);
+        }
         let count = rows.len();
-        write_ch_rows(self.buffer.as_ref(), "LogItemV3", &rows).await?;
+        write_ch_rows(self.buffer.as_ref(), "LogItemV3", rows).await?;
+        rows.clear();
         Ok(count)
     }
 
-    /// Serves TCP syslog connections on `listener` until `shutdown` signals.
+    /// Serves TCP syslog connections on `listener` until `shutdown` signals,
+    /// bounding concurrent connections to `tcp_max_connections`.
     pub async fn serve_tcp(
         self: Arc<Self>,
         listener: TcpListener,
         mut shutdown: tokio::sync::oneshot::Receiver<()>,
     ) -> std::io::Result<()> {
+        let permits = Arc::new(Semaphore::new(self.tcp_max_connections.max(1)));
         loop {
             tokio::select! {
                 _ = &mut shutdown => return Ok(()),
                 accepted = listener.accept() => {
                     let (stream, _) = accepted?;
+                    let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+                        drop(stream);
+                        continue;
+                    };
                     let this = Arc::clone(&self);
                     tokio::spawn(async move {
+                        let _permit = permit;
                         let _ = this.handle_tcp_stream(stream).await;
                     });
                 }
             }
         }
+    }
+}
+
+async fn read_next_tcp_syslog_frame<S: AsyncRead + Unpin>(
+    reader: &mut BufReader<S>,
+    max_line_bytes: usize,
+    idle_timeout: Duration,
+) -> Result<Option<String>, WireCodecError> {
+    let buf = reader
+        .fill_buf()
+        .await
+        .map_err(|e| WireCodecError::Decompression(e.to_string()))?;
+    if buf.is_empty() {
+        return Ok(None);
+    }
+
+    // RFC 6587 octet-counted frame: `<digits> <payload>` (only when the declared
+    // count is within `max_line_bytes`; larger leading numbers like `"2000000 x\n"`
+    // fall through to bounded LF line framing so neither valid numeric lines nor
+    // oversized headers can allocate unbounded memory).
+    let octet_header = if buf[0].is_ascii_digit() {
+        buf.iter().take(16).position(|&b| b == b' ').and_then(|sp| {
+            std::str::from_utf8(&buf[..sp])
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|&len| len <= max_line_bytes)
+                .map(|len| (sp, len))
+        })
+    } else {
+        None
+    };
+
+    if let Some((sp, frame_len)) = octet_header {
+        reader.consume(sp + 1);
+        let mut frame = vec![0u8; frame_len];
+        tokio::time::timeout(idle_timeout, reader.read_exact(&mut frame))
+            .await
+            .map_err(|_| {
+                WireCodecError::Decompression("syslog TCP stream timed out mid-frame".to_string())
+            })?
+            .map_err(|e| WireCodecError::Decompression(e.to_string()))?;
+        return Ok(Some(String::from_utf8_lossy(&frame).into_owned()));
+    }
+
+    // Non-transparent LF framing with strict byte cap and UTF-8 validation.
+    let mut line = Vec::new();
+    loop {
+        let available = tokio::time::timeout(idle_timeout, reader.fill_buf())
+            .await
+            .map_err(|_| {
+                WireCodecError::Decompression("syslog TCP stream timed out mid-line".to_string())
+            })?
+            .map_err(|e| WireCodecError::Decompression(e.to_string()))?;
+        if available.is_empty() {
+            return if line.is_empty() {
+                Ok(None)
+            } else {
+                String::from_utf8(line)
+                    .map(Some)
+                    .map_err(|e| WireCodecError::Decompression(e.to_string()))
+            };
+        }
+        if let Some(nl) = available.iter().position(|&b| b == b'\n') {
+            let take = nl + 1;
+            if line.len().saturating_add(take) > max_line_bytes {
+                return Err(WireCodecError::TooLarge {
+                    max_bytes: max_line_bytes,
+                });
+            }
+            line.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            return String::from_utf8(line)
+                .map(Some)
+                .map_err(|e| WireCodecError::Decompression(e.to_string()));
+        }
+        let take = available.len();
+        if line.len().saturating_add(take) > max_line_bytes {
+            return Err(WireCodecError::TooLarge {
+                max_bytes: max_line_bytes,
+            });
+        }
+        line.extend_from_slice(available);
+        reader.consume(take);
     }
 }

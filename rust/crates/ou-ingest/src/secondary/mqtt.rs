@@ -17,6 +17,10 @@ pub const MQTT_SUBACK_FAILURE: u8 = 0x80;
 
 /// Default TCP port for the MQTT v3.1.1 broker (`MQTT_INGEST_PORT`).
 pub const DEFAULT_MQTT_INGEST_PORT: u16 = 1883;
+/// Default timeout for a client to complete its initial MQTT `CONNECT` handshake (15s).
+pub const DEFAULT_MQTT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Default idle read timeout for authenticated MQTT sessions with `keep_alive == 0` (5m).
+pub const DEFAULT_MQTT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Configuration for the standalone MQTT TCP server (`1883`), read from registered
 /// environment settings (`MQTT_INGEST_ENABLED`, `MQTT_INGEST_PORT`, `MQTT_MAX_CONNECTIONS`).
@@ -624,6 +628,18 @@ pub struct MqttBroker {
     pub(super) ingestion_switch: Option<Arc<TelemetryIngestionSwitch>>,
     pub(super) max_connections: usize,
     pub(super) active_connections: AtomicUsize,
+    pub(super) connect_timeout: Duration,
+    pub(super) idle_timeout: Duration,
+}
+
+struct ActiveConnectionGuard<'a> {
+    counter: &'a AtomicUsize,
+}
+
+impl Drop for ActiveConnectionGuard<'_> {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl std::fmt::Debug for MqttBroker {
@@ -737,6 +753,42 @@ impl MqttBroker {
             ingestion_switch: None,
             max_connections: max_connections.max(1),
             active_connections: AtomicUsize::new(0),
+            connect_timeout: DEFAULT_MQTT_CONNECT_TIMEOUT,
+            idle_timeout: DEFAULT_MQTT_IDLE_TIMEOUT,
+        }
+    }
+
+    /// Overrides the timeout for completing an initial MQTT `CONNECT` handshake.
+    pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = timeout.max(Duration::from_millis(1));
+        self
+    }
+
+    /// Overrides the idle read timeout applied to authenticated sessions with `keep_alive == 0`.
+    pub fn with_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.idle_timeout = timeout.max(Duration::from_millis(1));
+        self
+    }
+
+    fn claim_connection_slot(&self) -> Option<ActiveConnectionGuard<'_>> {
+        self.active_connections
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                (current < self.max_connections).then_some(current + 1)
+            })
+            .ok()
+            .map(|_| ActiveConnectionGuard {
+                counter: &self.active_connections,
+            })
+    }
+
+    fn read_timeout(&self, auth: &Option<MqttSessionAuth>, keep_alive_secs: u16) -> Duration {
+        if auth.is_none() {
+            self.connect_timeout
+        } else if keep_alive_secs > 0 {
+            // MQTT v3.1.1 §3.1.2.10: disconnect idle clients after 1.5 * keep_alive seconds.
+            Duration::from_millis(u64::from(keep_alive_secs) * 1500)
+        } else {
+            self.idle_timeout
         }
     }
 
@@ -938,11 +990,6 @@ impl MqttBroker {
         topic: &str,
         payload: &[u8],
     ) -> PublishOutcome {
-        if !self.revalidate_session(auth).await.unwrap_or(false) {
-            return PublishOutcome::Revoked;
-        }
-        // Each publish is a request taken in, as Node counted it
-        // (`IngestRequestMetrics.recordProtocolIngest`): one MQTT cannot refuse is rejected.
         let started = Instant::now();
         let counted = |outcome: &str| {
             telemetry_ingest::record_request(
@@ -952,6 +999,19 @@ impl MqttBroker {
                 payload.len() as u64,
             );
         };
+        match self.revalidate_session(auth).await {
+            Ok(true) => {}
+            Ok(false)
+            | Err(IngestionKeyError::ProjectBlocked(_) | IngestionKeyError::PaymentRequired(_)) => {
+                return PublishOutcome::Revoked
+            }
+            Err(IngestionKeyError::Unavailable(_)) => {
+                // Transient key-store outage: refuse the publish without suppressing the
+                // session's Last Will so the client reconnects and retries once available.
+                counted("error");
+                return PublishOutcome::Refused;
+            }
+        }
 
         let (project_id, source_id, allowed_scope) = match auth {
             MqttSessionAuth::ServerKey {
@@ -1032,12 +1092,9 @@ impl MqttBroker {
         &self,
         mut stream: S,
     ) -> std::io::Result<()> {
-        let prev = self.active_connections.fetch_add(1, Ordering::SeqCst);
-        let over_limit = prev >= self.max_connections;
-
-        let result = self.run_stream_session(&mut stream, over_limit).await;
-        self.active_connections.fetch_sub(1, Ordering::SeqCst);
-        result
+        let slot = self.claim_connection_slot();
+        let over_limit = slot.is_none();
+        self.run_stream_session(&mut stream, over_limit).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1189,15 +1246,10 @@ impl MqttBroker {
         let mut ready = ReadyClient::default();
 
         'session: loop {
-            // MQTT v3.1.1 §3.1.2.10: disconnect idle clients after 1.5 * keep_alive seconds.
-            let n = if keep_alive_secs > 0 {
-                let idle_limit = Duration::from_millis(u64::from(keep_alive_secs) * 1500);
-                match tokio::time::timeout(idle_limit, stream.read(&mut chunk)).await {
-                    Ok(res) => res?,
-                    Err(_) => break 'session,
-                }
-            } else {
-                stream.read(&mut chunk).await?
+            let idle_limit = self.read_timeout(&auth, keep_alive_secs);
+            let n = match tokio::time::timeout(idle_limit, stream.read(&mut chunk)).await {
+                Ok(res) => res?,
+                Err(_) => break 'session,
             };
             if n == 0 {
                 break;
@@ -1265,8 +1317,8 @@ impl MqttBroker {
 
     /// Handles an upgraded Axum WebSocket MQTT session (`/mqtt`).
     pub async fn handle_websocket(&self, mut ws: WebSocket) {
-        let prev = self.active_connections.fetch_add(1, Ordering::SeqCst);
-        let over_limit = prev >= self.max_connections;
+        let _slot = self.claim_connection_slot();
+        let over_limit = _slot.is_none();
         let mut auth: Option<MqttSessionAuth> = None;
         let mut will: Option<(String, Vec<u8>)> = None;
         let mut suppress_will = false;
@@ -1276,14 +1328,10 @@ impl MqttBroker {
         let mut ready = ReadyClient::default();
 
         'ws: loop {
-            let next_msg = if keep_alive_secs > 0 {
-                let idle_limit = Duration::from_millis(u64::from(keep_alive_secs) * 1500);
-                match tokio::time::timeout(idle_limit, ws.recv()).await {
-                    Ok(opt) => opt,
-                    Err(_) => break 'ws,
-                }
-            } else {
-                ws.recv().await
+            let idle_limit = self.read_timeout(&auth, keep_alive_secs);
+            let next_msg = match tokio::time::timeout(idle_limit, ws.recv()).await {
+                Ok(opt) => opt,
+                Err(_) => break 'ws,
             };
             let Some(Ok(msg)) = next_msg else {
                 break 'ws;
@@ -1294,25 +1342,39 @@ impl MqttBroker {
                     if buf.len() > MQTT_MAX_PACKET_BYTES {
                         break;
                     }
-                    while let Ok((pkt, used)) = MqttPacket::decode(&buf) {
-                        buf.drain(..used);
-                        let (reply, should_close) = self
-                            .process_session_packet(
-                                pkt,
-                                over_limit,
-                                &mut auth,
-                                &mut will,
-                                &mut suppress_will,
-                                &mut keep_alive_secs,
-                                &mut qos2_inflight,
-                            )
-                            .await;
-                        ready.note(&auth);
-                        if let Some(out) = reply {
-                            let _ = ws.send(WsMessage::Binary(out.encode().into())).await;
-                        }
-                        if should_close {
-                            break 'ws;
+                    loop {
+                        match MqttPacket::decode(&buf) {
+                            Ok((pkt, used)) => {
+                                buf.drain(..used);
+                                let (reply, should_close) = self
+                                    .process_session_packet(
+                                        pkt,
+                                        over_limit,
+                                        &mut auth,
+                                        &mut will,
+                                        &mut suppress_will,
+                                        &mut keep_alive_secs,
+                                        &mut qos2_inflight,
+                                    )
+                                    .await;
+                                ready.note(&auth);
+                                if let Some(out) = reply {
+                                    if ws
+                                        .send(WsMessage::Binary(out.encode().into()))
+                                        .await
+                                        .is_err()
+                                    {
+                                        break 'ws;
+                                    }
+                                }
+                                if should_close {
+                                    break 'ws;
+                                }
+                            }
+                            Err(msg) if msg.contains("incomplete") || msg.contains("truncated") => {
+                                break;
+                            }
+                            Err(_) => break 'ws,
                         }
                     }
                 }
@@ -1326,7 +1388,6 @@ impl MqttBroker {
                 let _ = self.ingest_publish(&ctx, &w_topic, &w_payload).await;
             }
         }
-        self.active_connections.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
