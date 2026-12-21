@@ -10,10 +10,12 @@ use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use ou_base_api::InMemoryAuthResolver;
 use ou_cache::{AtomicCacheBackend, CacheError, LocalCacheBackend};
+use ou_code_host::github::app::GitHubApp;
 use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpMethod, CodeHostHttpRequest, CodeHostHttpResponse,
     CodeHostTransport,
 };
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
@@ -41,6 +43,7 @@ struct MockGitLabResponderTransport {
     is_public: bool,
     behind_compare: bool,
     fail_compare: bool,
+    fail_commit: bool,
     fail_pr_lookup: bool,
     fail_note_post: bool,
 }
@@ -172,6 +175,37 @@ impl CodeHostTransport for MockGitLabResponderTransport {
                 "web_url": "https://gitlab.example/acme/api/-/merge_requests/42",
                 "author": { "username": "alice" }
             }]));
+        }
+        if method == "GET" && url.contains("/repository/commits/") && url.contains("/diff") {
+            if self.fail_commit {
+                return Ok(CodeHostHttpResponse::new(
+                    500,
+                    "commit diff err".to_string(),
+                    BTreeMap::new(),
+                ));
+            }
+            return ok(json!([{
+                "old_path": "src/checkout.ts",
+                "new_path": "src/checkout.ts",
+                "new_file": false,
+                "deleted_file": false,
+                "renamed_file": false
+            }]));
+        }
+        if method == "GET" && url.contains("/repository/commits/") {
+            if self.fail_commit {
+                return Ok(CodeHostHttpResponse::new(
+                    500,
+                    "commit err".to_string(),
+                    BTreeMap::new(),
+                ));
+            }
+            return ok(json!({
+                "id": HEAD_SHA,
+                "title": "Ship checkout change (!42)",
+                "author_name": "Alice",
+                "committed_date": "2026-10-22T10:00:00Z"
+            }));
         }
         if method == "POST" && url.contains("/merge_requests/42/notes") {
             if self.fail_note_post {
@@ -974,6 +1008,408 @@ async fn covers_deploy_regression_response_gitlab_comment_dedupe_cap_and_manual_
     .await;
     assert_eq!(posted_pub.len(), 1);
     assert_eq!(posted_pub[0].posting, "Link");
+
+    // 7. Additional respond.rs branches:
+    //    - compare failure falling back to getCommit, getCommit failure, pull_requests_for_commit failure
+    //    - GitHub bound & unbound open_commit_reader
+    //    - FailingDedupeCache (set_if_absent & delete_if_value errors) + comment post error releasing dedupe key
+    //    - resolve_deploy_context RFC3339 change_time fallback when primary change is None
+    //    - create_revert_pull_request_for_insight reusing evidence gitRevert.codeRepositoryId / requestMessage / revertCommitShas
+    //      + repo with organization_name = None fallback label + unmatched repo error
+    //    - project enableAi = FALSE skip + closed PG pool DB error paths (propose_kubernetes_rollback Err, persist Err, etc.)!
+    let tr_fail_all = Arc::new(MockGitLabResponderTransport {
+        fail_compare: true,
+        fail_commit: true,
+        fail_pr_lookup: true,
+        fail_note_post: true,
+        ..MockGitLabResponderTransport::default()
+    });
+    let ct_fail_all = build_code_tasks(pool.clone(), Arc::clone(&service), tr_fail_all);
+    let mut fields_no_pr = ctx.fields.clone();
+    fields_no_pr.pull_request = None;
+    let ctx_no_pr = ResolvedDeployContext {
+        fields: fields_no_pr,
+        commit_sha: ctx.commit_sha.clone(),
+        previous_commit_sha: ctx.previous_commit_sha.clone(),
+    };
+    let pr_err = resolve_offending_pull_requests(
+        Some(&ct_fail_all),
+        project_id,
+        Some(&real_gl_repo),
+        &ctx_no_pr,
+    )
+    .await;
+    assert!(pr_err.offending_pull_requests.is_empty());
+
+    // Compare fails, getCommit succeeds, PR lookup fails -> covers compare fallback & PR lookup error!
+    let tr_cmp_pr_fail = Arc::new(MockGitLabResponderTransport {
+        fail_compare: true,
+        fail_commit: false,
+        fail_pr_lookup: true,
+        ..MockGitLabResponderTransport::default()
+    });
+    let ct_cmp_pr_fail = build_code_tasks(pool.clone(), Arc::clone(&service), tr_cmp_pr_fail);
+    let pr_fb = resolve_offending_pull_requests(
+        Some(&ct_cmp_pr_fail),
+        project_id,
+        Some(&real_gl_repo),
+        &ctx_no_pr,
+    )
+    .await;
+    assert_eq!(pr_fb.revert_commit_shas, vec![HEAD_SHA.to_string()]);
+    assert!(pr_fb.offending_pull_requests.is_empty());
+
+    // Failing comment post with FailingDedupeCache -> covers cache unavailable + release dedupe error + comment post Err!
+    let (posted_err_cache, _) = post_offending_pull_request_comments(
+        Some(&ct_fail_all),
+        Some(&FailingDedupeCache),
+        project_id,
+        &fresh_insight,
+        &parsed_ev,
+        None,
+        Some(&real_gl_repo),
+        Some(HEAD_SHA),
+        &sample_prs,
+        None,
+        None,
+        now,
+    )
+    .await;
+    assert!(posted_err_cache.is_empty());
+
+    // GitHub repo open_commit_reader: unbound installation -> None; bound installation with GitHubApp -> Some!
+    sqlx::query(
+        r#"UPDATE "Project" SET "gitHubAppInstallationId" = 'inst-bound' WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let gh_app = Arc::new(GitHubApp::new("10001", "stub-pem"));
+    let ct_with_gh = code_tasks.clone().with_github_app(gh_app);
+    assert!(
+        open_commit_reader(&ct_with_gh, project_id, &unbound_gh_repo)
+            .await
+            .is_none()
+    );
+    let mut bound_gh_repo = unbound_gh_repo.clone();
+    bound_gh_repo.github_app_installation_id = Some("inst-bound".to_string());
+    assert!(open_commit_reader(&ct_with_gh, project_id, &bound_gh_repo)
+        .await
+        .is_some());
+
+    // resolve_deploy_context with primary = None & valid RFC3339 change_time!
+    let mut ev_no_primary = parsed_ev.clone();
+    ev_no_primary.change_id = Uuid::new_v4().to_string();
+    ev_no_primary.change_time = now.to_rfc3339();
+    let resolved_no_primary = resolve_deploy_context(
+        Some(&clickhouse),
+        project_id,
+        &fresh_insight,
+        &ev_no_primary,
+    )
+    .await;
+    assert_eq!(resolved_no_primary.commit_sha.as_deref(), Some(HEAD_SHA));
+
+    // create_revert_pull_request_for_insight reusing existing gitRevert evidence (codeRepositoryId, requestMessage, revertCommitShas)
+    // AND repo with NULL organizationName!
+    let no_org_repo_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (
+               "_id", "version", "projectId", "name", "slug", "repositoryHostedAt",
+               "organizationName", "repositoryName", "mainBranchName", "codeRepositoryConnectionId",
+               "isProductionReviewEnabled"
+           )
+           VALUES ($1, 1, $2, 'standalone-api', $3, 'GitLab', '', 'standalone-api', 'main', $4, TRUE)"#,
+    )
+    .bind(no_org_repo_id)
+    .bind(project_id)
+    .bind(format!("standalone-{}", no_org_repo_id.simple()))
+    .bind(conn_id)
+    .execute(&pool)
+    .await?;
+    let reuse_insight_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIInsight" (
+               "_id", "version", "projectId", "insightType", "fingerprint",
+               "title", "detailMarkdown", "severity", "status", "telemetryServiceId",
+               "evidence", "firstSeenAt", "lastSeenAt"
+           )
+           VALUES ($1, 1, $2, 'DeployRegression', $3, 'Reuse revert ev', 'details', 'Critical', 'Open', $4, $5, NOW(), NOW())"#,
+    )
+    .bind(reuse_insight_id)
+    .bind(project_id)
+    .bind(format!("fp-reuse-{reuse_insight_id}"))
+    .bind(svc_id)
+    .bind(json!({
+        "deployRegression": {
+            "changeId": head_change_id.to_string(),
+            "changeTime": now.to_rfc3339(),
+            "changeTitle": "Head deploy",
+            "commitSha": HEAD_SHA,
+            "reasons": ["Error rate spiked"],
+            "response": {
+                "respondedAt": now.to_rfc3339(),
+                "codeRepositoryId": no_org_repo_id.to_string(),
+                "gitRevert": {
+                    "status": "Available",
+                    "codeRepositoryId": no_org_repo_id.to_string(),
+                    "revertCommitShas": [HEAD_SHA],
+                    "requestMessage": "Revert commit 22222222 on standalone-api"
+                }
+            }
+        }
+    }))
+    .execute(&pool)
+    .await?;
+    let reused = create_revert_pull_request_for_insight(
+        &code_tasks,
+        Some(&clickhouse),
+        &props,
+        project_id,
+        reuse_insight_id,
+        user_id,
+        None,
+    )
+    .await?;
+    assert!(!reused.already_existed);
+
+    // Active revert run already linked to reuse_insight_id -> handle_non_kubernetes_revert returns AlreadyQueued!
+    let mut reuse_loaded = loaded_repo.clone();
+    reuse_loaded.id = reuse_insight_id;
+    reuse_loaded.fix_ai_run_id = None;
+    let (p_active, _) = handle_non_kubernetes_revert(
+        &pool,
+        Some(&code_tasks),
+        None,
+        project_id,
+        true,
+        &reuse_loaded,
+        &parsed_ev,
+        None,
+        Some(&real_gl_repo),
+        None,
+        &ctx,
+        &no_ct,
+    )
+    .await;
+    assert_eq!(p_active.status, "AlreadyQueued");
+
+    // Unmatched repo error in create_revert_pull_request_for_insight (with explicit None -> L321-323)!
+    let unmatched_insight_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIInsight" (
+               "_id", "version", "projectId", "insightType", "fingerprint",
+               "title", "detailMarkdown", "severity", "status", "evidence",
+               "firstSeenAt", "lastSeenAt"
+           )
+           VALUES ($1, 1, $2, 'DeployRegression', $3, 'No repo match', 'details', 'Critical', 'Open', $4, NOW(), NOW())"#,
+    )
+    .bind(unmatched_insight_id)
+    .bind(project_id)
+    .bind(format!("fp-nomatch-{unmatched_insight_id}"))
+    .bind(json!({
+        "deployRegression": {
+            "changeId": Uuid::new_v4().to_string(),
+            "changeTime": now.to_rfc3339(),
+            "changeTitle": "Mystery deploy",
+            "commitSha": HEAD_SHA,
+            "reasons": ["Error rate spiked"]
+        }
+    }))
+    .execute(&pool)
+    .await?;
+    assert!(create_revert_pull_request_for_insight(
+        &code_tasks,
+        Some(&clickhouse),
+        &props,
+        project_id,
+        unmatched_insight_id,
+        user_id,
+        None,
+    )
+    .await
+    .is_err());
+
+    // Simulate auto Git revert PR creation failure inside handle_non_kubernetes_revert (L1193-1200)
+    // with FailingDedupeCache (also exercises release_dedupe_key error L1482-1486)!
+    let mut missing_db_repo = real_gl_repo.clone();
+    missing_db_repo.id = Uuid::new_v4();
+    let mut err_auto_insight = loaded_repo.clone();
+    err_auto_insight.id = Uuid::new_v4();
+    err_auto_insight.fix_ai_run_id = None;
+    let (p_auto_fail, _) = handle_non_kubernetes_revert(
+        &pool,
+        Some(&code_tasks),
+        Some(&FailingDedupeCache),
+        project_id,
+        true,
+        &err_auto_insight,
+        &parsed_ev,
+        None,
+        Some(&missing_db_repo),
+        None,
+        &ctx,
+        &no_ct,
+    )
+    .await;
+    assert!(p_auto_fail.reason.is_some());
+
+    // Simulate AIInsight UPDATE failure when linking revert run onto insight (L491-495)!
+    let link_fail_insight_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIInsight" (
+               "_id", "version", "projectId", "insightType", "fingerprint",
+               "title", "detailMarkdown", "severity", "status", "telemetryServiceId",
+               "evidence", "firstSeenAt", "lastSeenAt"
+           )
+           VALUES ($1, 1, $2, 'DeployRegression', $3, 'Link fail', 'details', 'Critical', 'Open', $4, $5, NOW(), NOW())"#,
+    )
+    .bind(link_fail_insight_id)
+    .bind(project_id)
+    .bind(format!("fp-linkfail-{link_fail_insight_id}"))
+    .bind(svc_id)
+    .bind(json!({
+        "deployRegression": {
+            "changeId": head_change_id.to_string(),
+            "changeTime": now.to_rfc3339(),
+            "changeTitle": "Head deploy",
+            "commitSha": HEAD_SHA,
+            "reasons": ["Error rate spiked"]
+        }
+    }))
+    .execute(&pool)
+    .await?;
+    let trg_sql = format!(
+        r#"CREATE OR REPLACE FUNCTION fail_insight_link_update() RETURNS trigger AS $$
+           BEGIN
+               IF OLD."_id" = '{link_fail_insight_id}'::uuid THEN
+                   RAISE EXCEPTION 'simulated insight update failure';
+               END IF;
+               RETURN NEW;
+           END;
+           $$ LANGUAGE plpgsql"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(trg_sql))
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER trg_fail_insight_link_update
+           BEFORE UPDATE ON "AIInsight"
+           FOR EACH ROW EXECUTE FUNCTION fail_insight_link_update()"#,
+    )
+    .execute(&pool)
+    .await?;
+    let linked_err_run = create_revert_pull_request_for_insight(
+        &code_tasks,
+        Some(&clickhouse),
+        &props,
+        project_id,
+        link_fail_insight_id,
+        user_id,
+        Some(&repo_id.to_string()),
+    )
+    .await?;
+    assert!(!linked_err_run.already_existed);
+    sqlx::query(r#"DROP TRIGGER trg_fail_insight_link_update ON "AIInsight""#)
+        .execute(&pool)
+        .await?;
+
+    // project_enable_ai = false -> respond_to_deploy_regression skips cleanly!
+    let res_ai_off = respond_to_deploy_regression(
+        &pool,
+        Some(&clickhouse),
+        Some(&code_tasks),
+        Some(&cache),
+        project_id,
+        unmatched_insight_id,
+        false,
+        true,
+        now,
+    )
+    .await;
+    assert!(res_ai_off.response.is_none());
+
+    // Unreachable ClickHouse with project_enable_ai = true -> exercises lookup_previous_commit_sha Err
+    // AND propose_kubernetes_rollback Err handling inside respond_to_deploy_regression!
+    let bad_ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))
+        .map_err(|e| format!("bad ch: {e}"))?;
+    let res_bad_ch = respond_to_deploy_regression(
+        &pool,
+        Some(&bad_ch),
+        Some(&code_tasks),
+        Some(&cache),
+        project_id,
+        unmatched_insight_id,
+        true,
+        false,
+        now,
+    )
+    .await;
+    assert!(res_bad_ch.response.is_some());
+
+    // Gate blocker (remove runner) -> handle_non_kubernetes_revert records blocker reason!
+    sqlx::query(r#"DELETE FROM "Runner" WHERE "projectId" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let mut gate_insight = loaded_repo.clone();
+    gate_insight.id = Uuid::new_v4();
+    gate_insight.fix_ai_run_id = None;
+    let (p_gate, _) = handle_non_kubernetes_revert(
+        &pool,
+        Some(&code_tasks),
+        None,
+        project_id,
+        true,
+        &gate_insight,
+        &parsed_ev,
+        None,
+        Some(&real_gl_repo),
+        None,
+        &ctx,
+        &no_ct,
+    )
+    .await;
+    assert!(p_gate.reason.is_some());
+
+    // Closed PG pool exercises auto revert create Err + dedupe release and persist response evidence error!
+    pool.close().await;
+    let (p_err_auto, _) = handle_non_kubernetes_revert(
+        &pool,
+        Some(&code_tasks),
+        Some(&cache),
+        project_id,
+        true,
+        &gate_insight,
+        &parsed_ev,
+        None,
+        Some(&real_gl_repo),
+        None,
+        &ctx,
+        &no_ct,
+    )
+    .await;
+    assert!(p_err_auto.reason.is_some());
+    let mut fresh_mut = fresh_insight.clone();
+    persist_response_evidence(
+        &pool,
+        &mut fresh_mut,
+        &parsed_ev,
+        &DeployRegressionResponseEvidence {
+            responded_at: now.to_rfc3339(),
+            commit_sha: Some(HEAD_SHA.to_string()),
+            previous_commit_sha: None,
+            compare_status: None,
+            repository_full_name: None,
+            code_repository_id: None,
+            offending_pull_requests: Vec::new(),
+            commented_pull_requests: Vec::new(),
+            comment_skip_reason: None,
+            kubernetes_rollback: None,
+            git_revert: None,
+        },
+    )
+    .await;
 
     Ok(())
 }

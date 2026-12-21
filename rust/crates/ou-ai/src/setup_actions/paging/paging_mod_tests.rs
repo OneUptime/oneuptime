@@ -527,5 +527,72 @@ async fn covers_live_postgres_paging_counts_responders_reach_and_levels() -> Tes
     let me_only = resolve_responders(&paid_ctx, &[], &[], true, &[], true).await?;
     assert!(me_only.includes_me);
 
+    // 8. GlobalConfig onboardingOptions hiding mobileApp -> is_mobile_app_offered returns false!
+    let gc_id: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "_id" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#)
+            .fetch_optional(&pool)
+            .await?;
+    let gc_id = match gc_id {
+        Some(id) => id,
+        None => {
+            let id = Uuid::new_v4();
+            sqlx::query(r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES ($1, 1)"#)
+                .bind(id)
+                .execute(&pool)
+                .await?;
+            id
+        }
+    };
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "helpAndSupport" = $2 WHERE "_id" = $1"#)
+        .bind(gc_id)
+        .bind(json!({"mobileApp": {"choice": "hidden"}}))
+        .execute(&pool)
+        .await?;
+    assert!(!is_mobile_app_offered(&paid_ctx).await);
+
+    // 9. Unauthorized caller in add_levels_to_new_policy hits all 3 failure recording branches
+    //    (1st-level wait update failure, 2nd-level rule create failure, repeat update failure)!
+    let mut readonly_props = InteractionProps {
+        tenant_id: Some(project_id.to_string()),
+        user_id: Some(me_id.to_string()),
+        ..InteractionProps::default()
+    };
+    readonly_props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission {
+                permission: "ReadOnCallDutyPolicyEscalationRule".to_string(),
+                label_ids: Vec::new(),
+                is_block_permission: false,
+                scope: None,
+                team_id: None,
+                team_name: None,
+            }],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let readonly_ctx = SetupActionContext {
+        props: readonly_props,
+        ..paid_ctx
+    };
+    let done_err = add_levels_to_new_policy(&readonly_ctx, pol2, &esc2, &[]).await;
+    assert_eq!(done_err.failures.len(), 3, "{:?}", done_err.failures);
+    // Also test read failure when caller lacks ReadOnCallDutyPolicyEscalationRule entirely.
+    let no_perm_ctx = SetupActionContext {
+        props: InteractionProps {
+            tenant_id: Some(project_id.to_string()),
+            user_id: Some(me_id.to_string()),
+            ..InteractionProps::default()
+        },
+        ..readonly_ctx
+    };
+    let done_no_read = add_levels_to_new_policy(&no_perm_ctx, pol2, &esc2, &[]).await;
+    assert_eq!(
+        done_no_read.failures.len(),
+        3,
+        "{:?}",
+        done_no_read.failures
+    );
+
     Ok(())
 }

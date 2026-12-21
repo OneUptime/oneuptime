@@ -420,7 +420,7 @@ async fn covers_db_email_config_scim_seat_free_plan_refusals_and_invite_lifecycl
         Arc::clone(&service),
         project_id,
         owner_id,
-        "ReadTeam",
+        "ProjectMember",
         false,
         None,
     );
@@ -438,8 +438,12 @@ async fn covers_db_email_config_scim_seat_free_plan_refusals_and_invite_lifecycl
             team_name: None,
         });
     }
-    let grant_res = find_invite_team(&limited_ctx).await;
-    assert!(grant_res.is_err());
+    let grant_team = find_invite_team(&limited_ctx)
+        .await
+        .map_err(|e| format!("grant_team: {e}"))?
+        .ok_or("expected Members team to remain after Admins refused")?;
+    assert_eq!(grant_team.name, "Members");
+    assert_eq!(users_page_target()["type"], json!("DashboardPage"));
 
     // 6. InvitePeople.execute error paths + real successful execute creating a TeamMember invitation!
     assert!(InvitePeople

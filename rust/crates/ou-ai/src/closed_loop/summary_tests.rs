@@ -546,5 +546,73 @@ async fn covers_read_summary_degraded_sources_and_update_autonomy_lifecycle() ->
         .await
         .is_err());
 
+    // 6. Seed regression demotion records in cache -> exercises parse_demotion, newer-demotion selection,
+    //    and project-scoped demotion code_repository_id rewrite!
+    let demotion_key = format!("{project_id}:{repo_id}:FixException");
+    keep_object(
+        cache.as_ref(),
+        AUTONOMY_DEMOTION_NAMESPACE,
+        &demotion_key,
+        &json!({
+            "projectId": project_id.to_string(),
+            "codeRepositoryId": repo_id.to_string(),
+            "taskType": "FixException",
+            "demotedAt": (now - ChronoDuration::hours(2)).to_rfc3339(),
+            "reason": "Production error rate spiked after auto-merge.",
+            "regressedPullRequestNumber": 77
+        }),
+    )
+    .await?;
+    let demoted_summary = state
+        .read_summary(
+            &owner,
+            SummaryRequest {
+                window_days: Some(30),
+                code_repository_id: None,
+            },
+            now,
+        )
+        .await?;
+    assert!(demoted_summary["autonomyLanes"].is_array());
+
+    // 7. Caller with no permissions exercises every is_permission_or_plan_error graceful branch!
+    let bare_caller = Caller {
+        project_id: project_id.to_string(),
+        project_uuid: project_id,
+        props: InteractionProps {
+            tenant_id: Some(project_id.to_string()),
+            user_id: Some(Uuid::new_v4().to_string()),
+            ..InteractionProps::default()
+        },
+    };
+    let bare_summary = state
+        .read_summary(
+            &bare_caller,
+            SummaryRequest {
+                window_days: Some(30),
+                code_repository_id: None,
+            },
+            now,
+        )
+        .await?;
+    assert!(bare_summary.is_object());
+
+    // 8. Closed PG pool exercises every non-permission DB error degradedSources branch!
+    pool.close().await;
+    let closed_summary = state
+        .read_summary(
+            &owner,
+            SummaryRequest {
+                window_days: Some(30),
+                code_repository_id: None,
+            },
+            now,
+        )
+        .await?;
+    let degraded = closed_summary["degradedSources"]
+        .as_array()
+        .ok_or("degradedSources array")?;
+    assert!(degraded.len() >= 4, "{degraded:?}");
+
     Ok(())
 }

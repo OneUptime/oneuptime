@@ -664,5 +664,121 @@ async fn covers_live_pg_ch_cluster_status_and_propose_kubernetes_rollback() -> T
     .await?;
     assert_eq!(res_scope.status, KubernetesRollbackProposalStatus::Refused);
 
+    // 7. Invalid non-UUID change_id, clickhouse=None, and unknown clusterId -> ClusterNotReady!
+    let res_bad_id = propose_kubernetes_rollback(
+        &pool,
+        Some(&clickhouse),
+        None,
+        project_id,
+        "not-a-uuid",
+        None,
+        None,
+        None,
+        false,
+        now,
+    )
+    .await?;
+    assert_eq!(
+        res_bad_id.status,
+        KubernetesRollbackProposalStatus::NotKubernetesRollout
+    );
+    let res_no_ch = propose_kubernetes_rollback(
+        &pool,
+        None,
+        None,
+        project_id,
+        &k8s_change_id.to_string(),
+        None,
+        None,
+        None,
+        false,
+        now,
+    )
+    .await?;
+    assert_eq!(
+        res_no_ch.status,
+        KubernetesRollbackProposalStatus::NotKubernetesRollout
+    );
+    let unknown_cluster_change = Uuid::new_v4();
+    let unknown_cluster_row = format!(
+        "{}\n",
+        json!({
+            "_id": unknown_cluster_change.to_string(),
+            "projectId": project_id.to_string(),
+            "primaryEntityId": svc_id.to_string(),
+            "primaryEntityType": "OpenTelemetry",
+            "time": precise(now - Duration::minutes(2)),
+            "eventType": "deployment",
+            "title": "Rollout ghost",
+            "attributes": {
+                "oneuptime.kubernetes.cluster.id": Uuid::new_v4().to_string(),
+                "k8s.namespace.name": "prod",
+                "k8s.deployment.name": "ghost"
+            },
+            "retentionDate": to_sec(now + Duration::days(30)),
+            "createdAt": to_sec(now),
+        })
+    );
+    clickhouse
+        .insert_json_each_row_bytes("ChangeEventV1Local", unknown_cluster_row.as_bytes())
+        .await?;
+    let res_no_cluster = propose_kubernetes_rollback(
+        &pool,
+        Some(&clickhouse),
+        None,
+        project_id,
+        &unknown_cluster_change.to_string(),
+        None,
+        None,
+        None,
+        false,
+        now,
+    )
+    .await?;
+    assert_eq!(
+        res_no_cluster.status,
+        KubernetesRollbackProposalStatus::ClusterNotReady
+    );
+
+    // 8. Pure helper branches: map_policy_tier, reports_write_scope, and cluster with runner=None!
+    assert_eq!(map_policy_tier(KubectlCommandTier::Read), CommandTier::Read);
+    assert_eq!(
+        map_policy_tier(KubectlCommandTier::RiskyWrite),
+        CommandTier::RiskyWrite
+    );
+    assert_eq!(
+        map_policy_tier(KubectlCommandTier::Denied),
+        CommandTier::Denied
+    );
+    assert!(reports_write_scope(Some(&KubernetesExecutorPosture {
+        pod_namespace: Some("oneuptime".to_string()),
+        ..KubernetesExecutorPosture::default()
+    })));
+    assert!(reports_write_scope(Some(&KubernetesExecutorPosture {
+        allow_node_operations: Some(false),
+        ..KubernetesExecutorPosture::default()
+    })));
+    let sample_k8s = sample_change(
+        &k8s_change_id.to_string(),
+        now,
+        Some(&cluster_id.to_string()),
+        Some("prod"),
+        Some("api"),
+        None,
+    );
+    let KubernetesRollbackResolution::Target(target) = read_kubernetes_rollback_target(&sample_k8s)
+    else {
+        return Err("expected k8s rollback target".into());
+    };
+    for cname in ["", "EKS Prod"] {
+        let mut no_runner = r_status.clone();
+        no_runner.cluster_name = cname.to_string();
+        no_runner.runner = None;
+        assert!(matches!(
+            build_kubernetes_rollback_command_plan(&target, &no_runner, None, None),
+            KubernetesRollbackCommandPlanResult::Refusal(_)
+        ));
+    }
+
     Ok(())
 }

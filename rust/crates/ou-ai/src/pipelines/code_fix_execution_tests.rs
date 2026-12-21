@@ -1,6 +1,8 @@
 //! Behavioral HTTP router, mock-store, and live-PostgreSQL tests covering
 //! `pipelines/code_fix_execution.rs`.
 
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -8,14 +10,22 @@ use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_cache::{DistributedLock, LocalCacheBackend};
-use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_code_host::github::app::GitHubApp;
+use ou_code_host::hosts::http::{
+    CodeHostHttpError, CodeHostHttpMethod, CodeHostHttpRequest, CodeHostHttpResponse,
+    CodeHostTransport,
+};
+use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use serde_json::{json, Map, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::*;
 use crate::agentic::LlmCompletionBackend;
+use crate::auto_remediation::pull_request_notes::PullRequestOpened;
+use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::code_fix::telemetry_scope::TelemetryScope;
+use crate::code_task::access::table;
 use crate::governance::ProjectBillingState;
 use crate::llm::{
     LLMCompletionRequest, LLMCompletionResponse, LLMProviderConfig, LLMToolCall, LLMUsage,
@@ -28,6 +38,68 @@ use crate::store::{
     InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus,
 };
 use crate::{AIBillingService, AlwaysSucceedCharger, PgAiPipelinesStore};
+
+#[derive(Debug, Default)]
+struct RecordingPrOpened {
+    count: AtomicUsize,
+}
+
+#[async_trait]
+impl PullRequestOpened for RecordingPrOpened {
+    async fn opened(&self, _project_id: &str, _run_id: &str, _url: &str, _title: &str) {
+        self.count.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[derive(Debug)]
+struct MockGitLabExecTransport {
+    fail_open: bool,
+}
+
+#[async_trait]
+impl CodeHostTransport for MockGitLabExecTransport {
+    async fn send(
+        &self,
+        request: CodeHostHttpRequest,
+    ) -> Result<CodeHostHttpResponse, CodeHostHttpError> {
+        let url = &request.url;
+        if request.method == CodeHostHttpMethod::Post && url.contains("/merge_requests") {
+            if self.fail_open {
+                return Ok(CodeHostHttpResponse::new(
+                    500,
+                    "gitlab error".to_string(),
+                    BTreeMap::new(),
+                ));
+            }
+            return Ok(CodeHostHttpResponse::new(
+                201,
+                json!({
+                    "id": 9001,
+                    "iid": 17,
+                    "title": "Fix NPE on checkout",
+                    "web_url": "https://gitlab.example/acme/gl-svc/-/merge_requests/17",
+                    "state": "opened",
+                    "source_branch": "oneuptime-fix",
+                    "target_branch": "main"
+                })
+                .to_string(),
+                BTreeMap::new(),
+            ));
+        }
+        if request.method == CodeHostHttpMethod::Get && url.contains("/merge_requests") {
+            return Ok(CodeHostHttpResponse::new(
+                200,
+                "[]".to_string(),
+                BTreeMap::new(),
+            ));
+        }
+        Ok(CodeHostHttpResponse::new(
+            200,
+            "{}".to_string(),
+            BTreeMap::new(),
+        ))
+    }
+}
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -514,7 +586,7 @@ async fn covers_repo_token_open_record_pr_github_review_llm_and_telemetry_routes
     assert_eq!(st, StatusCode::OK);
     assert_eq!(dup_open["isNew"], false);
 
-    // Already recorded for this run on a DIFFERENT branch -> 400!
+    // Already recorded for this run on a DIFFERENT valid branch -> 400 (L391-394)!
     let (st, _, _) = post_agent(
         &app,
         "/api/ai-agent-data/open-pull-request",
@@ -523,7 +595,7 @@ async fn covers_repo_token_open_record_pr_github_review_llm_and_telemetry_routes
             "codeRepositoryId": repo_id,
             "title": "Fix NPE",
             "body": "Body",
-            "headRefName": format!("oneuptime-fix-{}-v2", &run_id[..8]),
+            "headRefName": format!("oneuptime/fix-{}", &run_id[..8]),
             "baseRefName": "main"
         }),
         Some(&agent_id),
@@ -826,6 +898,272 @@ async fn covers_repo_token_open_record_pr_github_review_llm_and_telemetry_routes
     assert_eq!(st, StatusCode::OK);
     assert!(run_tool_resp.get("output").is_some());
     assert!(run_tool_resp.get("limits").is_some());
+
+    // 8. Additional execution paths: missing/non-UUID codeRepositoryId on mint-repository-token,
+    //    GitLab repository token minting & live PR opening (both failure and success + PullRequestOpened callback),
+    //    and context-window fallback to provider.model_name!
+    let (st, _, _) = post_agent(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        json!({ "taskId": run_id, "codeRepositoryId": Uuid::new_v4() }),
+        Some(&agent_id),
+        Some(agent_key),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Non-UUID repo id on in-memory store -> 400 (GitHub app not configured on non-PG path).
+    store.seed_code_repository(CodeFixRepositoryRecord {
+        id: "not-a-uuid-repo".to_string(),
+        project_id: project_id.clone(),
+        name: "bad-id".to_string(),
+        repository_hosted_at: "GitHub".to_string(),
+        organization_name: "acme".to_string(),
+        repository_name: "bad-id".to_string(),
+        main_branch_name: "main".to_string(),
+        ..CodeFixRepositoryRecord::default()
+    });
+    let (st, _, _) = post_agent(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        json!({ "taskId": run_id, "codeRepositoryId": "not-a-uuid-repo" }),
+        Some(&agent_id),
+        Some(agent_key),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Log with model_name = None -> falls back to provider.model_name for context window!
+    let mut no_model_log = LlmLogRecord::new(project_id.parse()?, LlmLogStatus::Success);
+    no_model_log.ai_run_id = Some(run_id.parse()?);
+    no_model_log.model_name = None;
+    no_model_log.total_tokens = 100;
+    let win = code_fix_context_window(&state, &no_model_log).await;
+    let _ = win;
+
+    // Live PG GitLab repo: mint-repository-token (connection token) + open-pull-request (fail & success + PullRequestOpened)!
+    let gl_conn_id = Uuid::new_v4();
+    let gl_repo_id = Uuid::new_v4();
+    let gl_run_id = Uuid::new_v4();
+    let conn_map: Map<String, Value> = json!({
+        "_id": gl_conn_id.to_string(),
+        "projectId": pg_proj.to_string(),
+        "provider": "GitLab",
+        "hostUrl": "https://gitlab.example",
+        "accountLogin": "bot",
+        "credentials": json!({ "token": "glpat-exec-test", "username": "bot" }).to_string(),
+        "isReachableFromServer": true,
+    })
+    .as_object()
+    .cloned()
+    .ok_or("conn obj")?;
+    let pg_enc_db = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "exec-test-secret".to_string(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let conn_desc = table("CodeRepositoryConnection")?;
+    pg_enc_db
+        .create(conn_desc, conn_map, &InteractionProps::root(), Vec::new())
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (
+               "_id", "version", "projectId", "name", "slug", "repositoryHostedAt",
+               "organizationName", "repositoryName", "mainBranchName", "codeRepositoryConnectionId"
+           )
+           VALUES ($1, 1, $2, 'gl-svc', $3, 'GitLab', 'acme', 'gl-svc', 'main', $4)"#,
+    )
+    .bind(gl_repo_id)
+    .bind(pg_proj)
+    .bind(format!("gl-svc-{}", gl_repo_id.simple()))
+    .bind(gl_conn_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIRun" (
+               "_id", "version", "projectId", "runType", "status",
+               "codeFixTaskType", "codeRepositoryId"
+           )
+           VALUES ($1, 1, $2, 'CodeFix', 'Running', 'FixException', $3)"#,
+    )
+    .bind(gl_run_id)
+    .bind(pg_proj)
+    .bind(gl_repo_id)
+    .execute(&pool)
+    .await?;
+
+    let opened_cb = Arc::new(RecordingPrOpened::default());
+    let pg_gl_store: Arc<dyn AiPipelineStore> = Arc::new(PgAiPipelinesStore::with_service(
+        pool.clone(),
+        Arc::clone(&pg_enc_db),
+    ));
+    let pg_gl_state_fail = Arc::new(
+        AiState::new(test_provider())
+            .with_store(Arc::clone(&pg_gl_store))
+            .with_code_hosts(CodeHosts::new(
+                Arc::clone(&pg_enc_db),
+                Arc::new(MockGitLabExecTransport { fail_open: true }),
+            )),
+    );
+    let pg_gl_app_fail =
+        crate::pipelines::build_test_pipelines_router_without_auth(pg_gl_state_fail);
+    let (st, minted_gl, _) = post_agent(
+        &pg_gl_app_fail,
+        "/api/ai-agent-data/get-repository-token",
+        json!({
+            "taskId": gl_run_id,
+            "codeRepositoryId": gl_repo_id,
+            "supportedCodeHosts": ["GitLab"]
+        }),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(minted_gl["token"], "glpat-exec-test");
+    let branch_gl = format!("oneuptime-fix-{}", &gl_run_id.to_string()[..8]);
+    let (st, _, _) = post_agent(
+        &pg_gl_app_fail,
+        "/api/ai-agent-data/open-pull-request",
+        json!({
+            "taskId": gl_run_id,
+            "codeRepositoryId": gl_repo_id,
+            "title": "Fix NPE on checkout",
+            "body": "Patched null dereference",
+            "headRefName": branch_gl,
+            "baseRefName": "main"
+        }),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let pg_gl_state_ok = Arc::new(
+        AiState::new(test_provider())
+            .with_store(pg_gl_store)
+            .with_code_hosts(CodeHosts::new(
+                Arc::clone(&pg_enc_db),
+                Arc::new(MockGitLabExecTransport { fail_open: false }),
+            ))
+            .with_pull_request_opened(Arc::clone(&opened_cb) as Arc<dyn PullRequestOpened>),
+    );
+    let pg_gl_app_ok = crate::pipelines::build_test_pipelines_router_without_auth(pg_gl_state_ok);
+    let (st, opened_gl, _) = post_agent(
+        &pg_gl_app_ok,
+        "/api/ai-agent-data/open-pull-request",
+        json!({
+            "taskId": gl_run_id,
+            "codeRepositoryId": gl_repo_id,
+            "title": "Fix NPE on checkout",
+            "body": "Patched null dereference",
+            "headRefName": branch_gl,
+            "baseRefName": "main",
+            "runnerVerificationStatus": "Passed",
+            "runnerVerificationSummary": "cargo test passed"
+        }),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(opened_gl["success"], true);
+    assert_eq!(opened_gl["pullRequestNumber"], 17);
+    assert_eq!(opened_cb.count.load(Ordering::SeqCst), 1);
+
+    // 9. Additional execution paths:
+    //    - Non-UUID GitLab repo with CodeHosts attached -> L118-121 NotFound!
+    //    - post-github-review with GitHubApp attached (bound installation fails on bad PEM -> L640,
+    //      unbound installation -> L604-606)!
+    let mem_gl_store = Arc::new(InMemoryAiPipelinesStore::new());
+    mem_gl_store.register_ai_agent(AiAgentRecord {
+        id: agent_id.clone(),
+        project_id: Some(project_id.clone()),
+        is_global_ai_agent: false,
+        key: agent_key.to_string(),
+        source: CodeFixAgentSource::AIAgent,
+    });
+    mem_gl_store.seed_code_repository(CodeFixRepositoryRecord {
+        id: "not-a-uuid-gl".to_string(),
+        project_id: project_id.clone(),
+        name: "bad-gl".to_string(),
+        repository_hosted_at: "GitLab".to_string(),
+        organization_name: "acme".to_string(),
+        repository_name: "bad-gl".to_string(),
+        main_branch_name: "main".to_string(),
+        ..CodeFixRepositoryRecord::default()
+    });
+    let bad_gl_run_id = Uuid::new_v4().to_string();
+    let mut bad_gl_run = AiRunRecord::new(&bad_gl_run_id, &project_id, "CodeFix", "Running");
+    bad_gl_run.ai_agent_id = Some(agent_id.clone());
+    bad_gl_run.code_fix_task_type = Some("FixException".to_string());
+    mem_gl_store.create_run(bad_gl_run).await?;
+    let app_gl_bad_id = build_app_pipelines_router(Arc::new(
+        AiState::new(test_provider())
+            .with_store(mem_gl_store)
+            .with_code_hosts(CodeHosts::new(
+                Arc::clone(&pg_enc_db),
+                Arc::new(MockGitLabExecTransport { fail_open: false }),
+            )),
+    ));
+    let (st, _, _) = post_agent(
+        &app_gl_bad_id,
+        "/api/ai-agent-data/get-repository-token",
+        json!({ "taskId": bad_gl_run_id, "codeRepositoryId": "not-a-uuid-gl" }),
+        Some(&agent_id),
+        Some(agent_key),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // post-github-review with GitHubApp attached (bound inst -> reaches create_pull_request_review & maps error at L640;
+    // unbound inst -> refuses at L604-606)!
+    let state_with_gh = Arc::new(
+        (*state)
+            .clone()
+            .with_github_app(Arc::new(GitHubApp::new("10001", "invalid-pem"))),
+    );
+    let app_with_gh = build_app_pipelines_router(state_with_gh);
+    let (st, _, _) = post_agent(
+        &app_with_gh,
+        "/api/ai-agent-data/post-github-review",
+        json!({
+            "taskId": rev_run_id,
+            "body": "Looks good overall",
+            "comments": [{ "path": "src/main.rs", "line": 10, "body": "Nit" }]
+        }),
+        Some(&agent_id),
+        Some(agent_key),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let unbound_rev_id = Uuid::new_v4().to_string();
+    let mut unbound_rev = AiRunRecord::new(&unbound_rev_id, &project_id, "CodeFix", "Running");
+    unbound_rev.ai_agent_id = Some(agent_id.clone());
+    unbound_rev.code_fix_task_type = Some("GitHubPullRequestReview".to_string());
+    unbound_rev.code_repository_id = Some(repo_id.clone());
+    unbound_rev.task_context = Some(json!({
+        "githubCommand": {
+            "commandType": "review",
+            "installationId": "inst-UNBOUND",
+            "organizationName": "acme",
+            "repositoryName": "api",
+            "pullRequestNumber": 7
+        }
+    }));
+    store.create_run(unbound_rev).await?;
+    let (st, _, _) = post_agent(
+        &app_with_gh,
+        "/api/ai-agent-data/post-github-review",
+        json!({ "taskId": unbound_rev_id, "body": "Blocked" }),
+        Some(&agent_id),
+        Some(agent_key),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     Ok(())
 }

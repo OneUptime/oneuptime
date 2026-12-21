@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
+use ou_cache::LocalCacheBackend;
 use ou_code_host::task_type::CodeFixTaskType;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use serde_json::{json, Map, Value};
@@ -13,6 +14,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::code_fix::github_review::CiRepairTaskContext;
+use crate::code_fix::lessons::store::LessonStore;
 use crate::llm::{LLMProviderConfig, LlmType};
 use crate::pipelines::{
     build_app_pipelines_router, build_test_pipelines_router_without_auth, AiState,
@@ -811,6 +813,244 @@ async fn covers_alive_pending_status_logs_exceptions_repos_and_task_detail_route
     assert_eq!(st, StatusCode::OK);
     assert_eq!(inc_b["subjectType"], "incident");
     assert_eq!(inc_b["repositories"].as_array().map(Vec::len), Some(1));
+
+    // 11. Additional code_fix_tasks.rs branches:
+    //     - FixException with exceptionId / sourceId in taskContext (no triggeredByTelemetryExceptionId)
+    //     - get-exception-details with mismatched taskId -> 400
+    //     - post-agent-log missing taskId / severity / message -> 400
+    //     - get-code-repositories refused when repo pinned to different runner -> 400
+    //     - get-code-task-details when run has no codeRepositoryId -> 400
+    //     - get-code-agent-memory on live PG (pool is Some) -> 200
+    //     - get-instrumentation-task-details with no pinned repo (falls back to list_project_code_repositories)
+    //       and with unbound GitHub installation -> 200 (skips unbound installation)
+    let ctx_exc_run_id = Uuid::new_v4().to_string();
+    let mut ctx_exc_run = AiRunRecord::new(&ctx_exc_run_id, &project_id, "CodeFix", "Running");
+    ctx_exc_run.ai_agent_id = Some(agent_id.clone());
+    ctx_exc_run.code_fix_task_type = Some("FixException".to_string());
+    ctx_exc_run.task_context = Some(json!({ "exceptionId": exc_id }));
+    store.create_run(ctx_exc_run).await?;
+    let (st, exc_via_ctx) = post_agent(
+        &app,
+        "/api/ai-agent-data/get-exception-details",
+        json!({ "taskId": ctx_exc_run_id, "exceptionId": exc_id }),
+        Some((&agent_id, "agent-key")),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(exc_via_ctx["exception"]["id"], exc_id);
+    let (st, r_ctx) = post_agent(
+        &app,
+        "/api/ai-agent-data/get-code-repositories",
+        json!({ "taskId": ctx_exc_run_id }),
+        Some((&agent_id, "agent-key")),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!r_ctx["repositories"].as_array().is_none_or(Vec::is_empty));
+
+    // Mismatched taskId on get-exception-details (both authenticated & unauthenticated named_run branch L645-651) -> 400!
+    let other_run_id = Uuid::new_v4().to_string();
+    let mut other_run = AiRunRecord::new(&other_run_id, &project_id, "CodeFix", "Running");
+    other_run.ai_agent_id = Some(agent_id.clone());
+    other_run.code_fix_task_type = Some("FixPerformance".to_string());
+    other_run.task_context = Some(json!({ "sourceId": Uuid::new_v4().to_string() }));
+    store.create_run(other_run).await?;
+    let (st, _) = post_agent(
+        &app,
+        "/api/ai-agent-data/get-exception-details",
+        json!({ "taskId": other_run_id, "exceptionId": exc_id }),
+        Some((&agent_id, "agent-key")),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = post_agent(
+        &app_unauth,
+        "/api/ai-agent-data/get-exception-details",
+        json!({ "taskId": other_run_id, "exceptionId": exc_id }),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Generic FixException with NO code_repository_id -> falls back to list_project_code_repositories (L915-918)!
+    let unpinned_log_run_id = Uuid::new_v4().to_string();
+    let mut unpinned_log_run =
+        AiRunRecord::new(&unpinned_log_run_id, &project_id, "CodeFix", "Running");
+    unpinned_log_run.ai_agent_id = Some(agent_id.clone());
+    unpinned_log_run.code_fix_task_type = Some("FixException".to_string());
+    store.create_run(unpinned_log_run).await?;
+    let (st, perf_list) = post_agent(
+        &app,
+        "/api/ai-agent-data/get-instrumentation-task-details",
+        json!({ "taskId": unpinned_log_run_id }),
+        Some((&agent_id, "agent-key")),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!perf_list["repositories"]
+        .as_array()
+        .is_none_or(Vec::is_empty));
+
+    // FixException run with no exceptionId at all -> exercises empty-exception fallback in get-code-repositories!
+    let empty_exc_run_id = Uuid::new_v4().to_string();
+    let mut empty_exc_run = AiRunRecord::new(&empty_exc_run_id, &project_id, "CodeFix", "Running");
+    empty_exc_run.ai_agent_id = Some(agent_id.clone());
+    empty_exc_run.code_fix_task_type = Some("FixException".to_string());
+    store.create_run(empty_exc_run).await?;
+    let (st, _) = post_agent(
+        &app,
+        "/api/ai-agent-data/get-code-repositories",
+        json!({ "taskId": empty_exc_run_id }),
+        Some((&agent_id, "agent-key")),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // create-log missing required fields -> 400!
+    for bad_log in [
+        json!({ "severity": "Information", "message": "hi" }),
+        json!({ "taskId": queued_run_id, "message": "hi" }),
+        json!({ "taskId": queued_run_id, "severity": "Information" }),
+    ] {
+        let (st, _) = post_agent(
+            &app,
+            "/api/ai-agent-task-log/create-log",
+            bad_log,
+            Some((&agent_id, "agent-key")),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+
+    // Repo pinned to another runner on live PG -> ensure_worker_works_in_repository refuses!
+    let other_runner_id = Uuid::new_v4();
+    let pinned_repo_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" (
+               "_id", "version", "projectId", "name", "slug", "key",
+               "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes", "lastAlive"
+           )
+           VALUES ($1, 1, $2, 'Pinned Runner', $3, 'rk-pinned', FALSE, FALSE, TRUE, TRUE, NOW())"#,
+    )
+    .bind(other_runner_id)
+    .bind(pg_proj)
+    .bind(format!("pinned-{}", other_runner_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (
+               "_id", "version", "projectId", "name", "slug", "repositoryHostedAt",
+               "organizationName", "repositoryName", "mainBranchName", "runnerId"
+           )
+           VALUES ($1, 1, $2, 'pinned-svc', $3, 'GitHub', 'acme', 'pinned-svc', 'main', $4)"#,
+    )
+    .bind(pinned_repo_id)
+    .bind(pg_proj)
+    .bind(format!("pinned-svc-{}", pinned_repo_id.simple()))
+    .bind(other_runner_id)
+    .execute(&pool)
+    .await?;
+    let wrong_runner_agent = AiAgentRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: Some(pg_proj.to_string()),
+        is_global_ai_agent: false,
+        key: "wrong-key".to_string(),
+        source: CodeFixAgentSource::Runner,
+    };
+    let pg_refusal_state = AiState::new(test_provider()).with_store(Arc::new(
+        PgAiPipelinesStore::with_service(pool.clone(), Arc::clone(&db)),
+    ));
+    assert!(ensure_worker_works_in_repository(
+        &pg_refusal_state,
+        Some(&wrong_runner_agent),
+        &pinned_repo_id.to_string(),
+    )
+    .await
+    .is_err());
+
+    // get-code-task-details on live PG with no codeRepositoryId -> 400!
+    let no_repo_ct_run = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" (
+               "_id", "version", "projectId", "runType", "status", "codeFixTaskType", "taskContext"
+           )
+           VALUES ($1, 1, $2, 'CodeFix', 'Running', 'CodeRequest', $3)"#,
+    )
+    .bind(no_repo_ct_run)
+    .bind(pg_proj)
+    .bind(json!({ "request": { "message": "Hello" } }))
+    .execute(&pool)
+    .await?;
+    let (st, _) = post_agent(
+        &pg_app,
+        "/api/ai-agent-data/get-code-task-details",
+        json!({ "taskId": no_repo_ct_run }),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // get-instrumentation-task-details with lesson_store attached on live PG (exercises pool.is_some() PgService construction in memory_brief_of L1391-1395)!
+    let pg_mem_state = Arc::new(
+        AiState::new(test_provider())
+            .with_store(Arc::new(PgAiPipelinesStore::with_service(
+                pool.clone(),
+                Arc::clone(&db),
+            )))
+            .with_lesson_store(LessonStore::new(Arc::new(LocalCacheBackend::new(100)))),
+    );
+    let pg_mem_app = build_test_pipelines_router_without_auth(pg_mem_state);
+    let (st, mem_pg) = post_agent(
+        &pg_mem_app,
+        "/api/ai-agent-data/get-instrumentation-task-details",
+        json!({ "taskId": inc_fix_run }),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(mem_pg["subjectType"], "incident");
+
+    // Live PG unbound GitHub installation on FixFromIncident with no pinned repo -> falls back to list_project_code_repositories & refuses unbound installation!
+    let unbound_repo = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (
+               "_id", "version", "projectId", "name", "slug", "repositoryHostedAt",
+               "organizationName", "repositoryName", "mainBranchName", "gitHubAppInstallationId"
+           )
+           VALUES ($1, 1, $2, 'unbound-api', $3, 'GitHub', 'acme', 'unbound-api', 'main', 'inst-OTHER')"#,
+    )
+    .bind(unbound_repo)
+    .bind(pg_proj)
+    .bind(format!("unbound-{}", unbound_repo.simple()))
+    .execute(&pool)
+    .await?;
+    let unpinned_run = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" (
+               "_id", "version", "projectId", "runType", "status",
+               "codeFixTaskType", "triggeredByIncidentId", "taskContext"
+           )
+           VALUES ($1, 1, $2, 'CodeFix', 'Running', 'FixFromIncident', $3, $4)"#,
+    )
+    .bind(unpinned_run)
+    .bind(pg_proj)
+    .bind(inc_id)
+    .bind(json!({
+        "sourceInvestigationRunId": Uuid::new_v4().to_string(),
+        "sourceInvestigationAnalysisMarkdown": "Pool exhaustion in api",
+        "serviceName": "api"
+    }))
+    .execute(&pool)
+    .await?;
+    let (st, unpinned_b) = post_agent(
+        &pg_app,
+        "/api/ai-agent-data/get-instrumentation-task-details",
+        json!({ "taskId": unpinned_run }),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(unpinned_b["repositories"].is_array());
 
     Ok(())
 }

@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use chrono::{Duration, Utc};
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -380,12 +381,133 @@ async fn covers_rank_candidates_for_scan_and_rank_insights_for_routing_live() ->
         &pool,
         Some(&clickhouse),
         project_id,
-        insights,
+        insights.clone(),
         now,
         Some(&preloaded),
     )
     .await;
     assert_eq!(routed[0].fingerprint, "i-high");
+
+    // Service Map blast radius (InventoryItem + InventoryItemRelationship -> L576-581)
+    // and non-USD CloudAccount FinOps inUsd.anomalies (L1455-1458)!
+    sqlx::query(
+        r#"INSERT INTO "InventoryItem" ("_id", "version", "projectId", "entityKey", "entityType", "resourceType", "resourceId")
+           VALUES ($1, 1, $3, 'svc:checkout', 'Service', 'Service', $4),
+                  ($2, 1, $3, 'svc:docs', 'Service', 'Service', $5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(tier1_svc)
+    .bind(tier4_svc)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "InventoryItemRelationship" ("_id", "version", "projectId", "fromEntityKey", "toEntityKey", "relationshipType")
+           VALUES ($1, 1, $2, 'svc:docs', 'svc:checkout', 'DependsOn')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudAccount" ("_id", "version", "projectId", "name", "provider", "accountId", "environment", "costSummary")
+           VALUES ($1, 1, $2, 'EU AWS', 'AWS', '999999999999', 'Production', $3)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(json!({
+        "currency": "EUR",
+        "inUsd": {
+            "anomalies": [{
+                "service": "checkout",
+                "day": now.format("%Y-%m-%d").to_string(),
+                "delta": 450.0,
+                "percentDelta": 85.0
+            }]
+        }
+    }))
+    .execute(&pool)
+    .await?;
+
+    // Name-only, ID-only, and empty candidates exercise service_id_by_name, service_name_by_id,
+    // blast_radius (L576-581), inUsd.anomalies (L1455-1458), and empty-request early return (L644-646)!
+    let extra_candidates = vec![
+        RankableInsight {
+            id: Uuid::new_v4(),
+            fingerprint: "i-name-only".to_string(),
+            title: "Name only".to_string(),
+            severity: "Warning".to_string(),
+            occurrence_count: 5,
+            detected_at: now,
+            service_name: Some("checkout".to_string()),
+            telemetry_service_id: None,
+            telemetry_exception_id: None,
+            evidence: None,
+        },
+        RankableInsight {
+            id: Uuid::new_v4(),
+            fingerprint: "i-id-only".to_string(),
+            title: "ID only".to_string(),
+            severity: "Warning".to_string(),
+            occurrence_count: 5,
+            detected_at: now,
+            service_name: None,
+            telemetry_service_id: Some(tier1_svc),
+            telemetry_exception_id: None,
+            evidence: None,
+        },
+    ];
+    let routed_extra = rank_insights_for_routing(
+        &pool,
+        Some(&clickhouse),
+        project_id,
+        extra_candidates,
+        now,
+        None,
+    )
+    .await;
+    assert_eq!(routed_extra.len(), 2);
+
+    let no_svc_only = vec![RankableInsight {
+        id: Uuid::new_v4(),
+        fingerprint: "i-blank".to_string(),
+        title: "Blank".to_string(),
+        severity: "Low".to_string(),
+        occurrence_count: 1,
+        detected_at: now,
+        service_name: None,
+        telemetry_service_id: None,
+        telemetry_exception_id: None,
+        evidence: None,
+    }];
+    assert_eq!(
+        rank_insights_for_routing(&pool, Some(&clickhouse), project_id, no_svc_only, now, None)
+            .await
+            .len(),
+        1
+    );
+
+    // OPEN PG pool + unreachable ClickHouse exercises CH-specific error branches
+    // (read_affected_users_by_exception L1169-1174 and read_rum_signals L1332-1337)!
+    let bad_ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))
+        .map_err(|e| format!("bad ch: {e}"))?;
+    let ch_degraded = rank_insights_for_routing(
+        &pool,
+        Some(&bad_ch),
+        project_id,
+        insights.clone(),
+        now,
+        None,
+    )
+    .await;
+    assert!(!ch_degraded.is_empty());
+
+    // Closed PG pool + unreachable ClickHouse exercises all PG fail-open error recovery branches!
+    pool.close().await;
+    let degraded =
+        rank_insights_for_routing(&pool, Some(&bad_ch), project_id, insights, now, None).await;
+    assert!(!degraded.is_empty());
 
     Ok(())
 }

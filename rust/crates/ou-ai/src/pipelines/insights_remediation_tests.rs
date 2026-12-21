@@ -12,6 +12,7 @@ use chrono::Utc;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::{AtomicCacheBackend, CacheError};
 use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::workspace_messaging::{WorkspaceMessaging, WorkspaceMessagingRelay};
 use ou_db_pg::{
     PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
@@ -1101,10 +1102,39 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(dry1["started"], true);
+
+    // Deterministic Busy check: suggestion whose command already has an in-flight dryRun ("Running")!
+    let busy_cloud_sugg_id = Uuid::new_v4();
+    let busy_cloud_plan = json!({
+        "commands": [{
+            "sequence": 1,
+            "stepType": "ResourceCommand",
+            "runnerId": Uuid::new_v4().to_string(),
+            "resourceType": "AwsAccount",
+            "resourceId": cloud_account_id.to_string(),
+            "resourceCommandTier": "SafeWrite",
+            "command": "cloud scale-out arn:aws:ecs:us-east-1:123456789012:service/prod/web --count 4",
+            "policyVerdict": "RequiresApproval",
+            "dryRun": { "status": "Running", "checkedAt": Utc::now().to_rfc3339() }
+        }]
+    });
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion" (
+               "_id", "version", "projectId", "alertId", "status", "executionMode",
+               "suggestionType", "commandPlan"
+           )
+           VALUES ($1, 1, $2, $3, 'Suggested', 'Suggest', 'CommandPlan', $4)"#,
+    )
+    .bind(busy_cloud_sugg_id)
+    .bind(project_id)
+    .bind(alert_id)
+    .bind(&busy_cloud_plan)
+    .execute(&pool)
+    .await?;
     let (st, dry2, _) = post_json(
         &app,
         "/api/auto-remediation/dry-run",
-        json!({ "projectId": project_id, "suggestionId": cloud_sugg_id }),
+        json!({ "projectId": project_id, "suggestionId": busy_cloud_sugg_id }),
         hdr_ref,
     )
     .await?;
@@ -1195,6 +1225,431 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
     )
     .await?;
     assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 9. Additional insights_remediation.rs branches:
+    //    - 404 NotFound across status, approve, dry-run, dismiss, reject, save-as-runbook, round
+    //    - InMemory dry-run (no PG pool -> 500) & invalid suggestionId on PG dry-run -> 400
+    //    - dry-run on non-waiting (AutoExecuted) suggestion -> 400
+    //    - dismiss on non-dismissable (AutoExecuted) suggestion -> 400
+    //    - WorkspaceMessaging attached -> refresh_kept_messages on approve & dismiss
+    //    - save-as-runbook without caller (unauthenticated router -> root props) AND without PgService (-> 500)
+    //    - approve without PgService (-> 500)
+    //    - round (retry) on viewer (-> 403), with Incidents/Alerts/Runbooks product off (-> 4xx),
+    //      on Runbook suggestion (-> RemediationPlan runType), on Alert suggestion (-> Subject::Alert),
+    //      and on Planning suggestion (-> AlreadyStarted)!
+    let missing_sugg = Uuid::new_v4();
+    for (uri, expected) in [
+        ("/api/auto-remediation/approve", StatusCode::NOT_FOUND),
+        ("/api/auto-remediation/dry-run", StatusCode::NOT_FOUND),
+        ("/api/auto-remediation/dismiss", StatusCode::NOT_FOUND),
+        (
+            "/api/auto-remediation/save-as-runbook",
+            StatusCode::NOT_FOUND,
+        ),
+        ("/api/auto-remediation/round", StatusCode::BAD_REQUEST),
+    ] {
+        let (st, _, _) = post_json(
+            &app,
+            uri,
+            json!({ "projectId": project_id, "suggestionId": missing_sugg }),
+            hdr_ref,
+        )
+        .await?;
+        assert_eq!(st, expected, "uri={uri}");
+    }
+
+    // dry-run without PG pool (InMemory store) -> 500!
+    let mem_store = Arc::new(InMemoryAiPipelinesStore::new());
+    let mem_sugg_id = Uuid::new_v4().to_string();
+    let mut mem_sugg =
+        AutoRemediationSuggestionRecord::new(&mem_sugg_id, project_id.to_string(), "Suggested");
+    mem_sugg.suggestion_type = "CommandPlan".to_string();
+    mem_sugg.command_plan = Some(cloud_plan.clone());
+    mem_store.create_remediation_suggestion(mem_sugg).await?;
+    let mem_state = Arc::new(AiState::new(test_provider()).with_store(mem_store));
+    mem_state
+        .billing
+        .upsert_project(ProjectBillingState::enabled(project_id.to_string(), 10_000));
+    let mem_app = build_test_pipelines_router_without_auth(mem_state);
+    let (st, _, _) = post_json(
+        &mem_app,
+        "/api/auto-remediation/dry-run",
+        json!({ "projectId": project_id, "suggestionId": mem_sugg_id }),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+
+    // dry-run on already-AutoExecuted suggestion -> 400 ("no longer waits for approval")!
+    let (st, _, _) = post_json(
+        &app,
+        "/api/auto-remediation/dry-run",
+        json!({ "projectId": project_id, "suggestionId": alert_verified_sugg }),
+        hdr_ref,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // dismiss on AutoExecuted suggestion -> 400 ("Only 'Suggested' or 'Planning'...")!
+    let (st, _, _) = post_json(
+        &app,
+        "/api/auto-remediation/dismiss",
+        json!({ "projectId": project_id, "suggestionId": alert_verified_sugg }),
+        hdr_ref,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // With WorkspaceMessagingRelay attached -> exercises refresh_kept_messages on both approve & dismiss!
+    let messaging: Arc<dyn WorkspaceMessaging> = Arc::new(WorkspaceMessagingRelay::default());
+    let dyn_store: Arc<dyn AiPipelineStore> = pipeline_store.clone();
+    let dyn_auth: Arc<dyn ou_base_api::AuthResolver> = auth.clone();
+    let state_msg = Arc::new(
+        AiState::new(test_provider())
+            .with_store(Arc::clone(&dyn_store))
+            .with_auth_resolver(Arc::clone(&dyn_auth))
+            .with_workspace_messaging(messaging),
+    );
+    state_msg
+        .billing
+        .upsert_project(ProjectBillingState::enabled(project_id.to_string(), 10_000));
+    let app_msg = build_app_pipelines_router(state_msg);
+    let msg_approve_sugg = Uuid::new_v4();
+    let msg_dismiss_sugg = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion" (
+               "_id", "version", "projectId", "incidentId", "status", "executionMode",
+               "suggestionType", "runbookId", "runbookNameSnapshot"
+           )
+           VALUES ($1, 1, $2, $3, 'Suggested', 'Suggest', 'Runbook', $4, 'Restart API'),
+                  ($5, 1, $2, $3, 'Suggested', 'Suggest', 'Runbook', $4, 'Restart API')"#,
+    )
+    .bind(msg_approve_sugg)
+    .bind(project_id)
+    .bind(inc_id)
+    .bind(saved_runbook_id)
+    .bind(msg_dismiss_sugg)
+    .execute(&pool)
+    .await?;
+    let (st, _, _) = post_json(
+        &app_msg,
+        "/api/auto-remediation/approve",
+        json!({ "projectId": project_id, "suggestionId": msg_approve_sugg }),
+        hdr_ref,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = post_json(
+        &app_msg,
+        "/api/auto-remediation/dismiss",
+        json!({ "projectId": project_id, "suggestionId": msg_dismiss_sugg, "reason": "No longer needed" }),
+        hdr_ref,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // save-as-runbook without caller (uses root props!) AND without PgService (returns 500)!
+    let app_pg_no_auth = build_test_pipelines_router_without_auth(Arc::new(
+        AiState::new(test_provider()).with_store(Arc::clone(&dyn_store)),
+    ));
+    let no_auth_sugg = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion" (
+               "_id", "version", "projectId", "incidentId", "status", "executionMode",
+               "suggestionType", "verificationStatus", "commandPlan"
+           )
+           VALUES ($1, 1, $2, $3, 'AutoExecuted', 'FullAuto', 'CommandPlan', 'Verified', $4)"#,
+    )
+    .bind(no_auth_sugg)
+    .bind(project_id)
+    .bind(inc_id)
+    .bind(&command_plan)
+    .execute(&pool)
+    .await?;
+    let (st, _, _) = post_json(
+        &app_pg_no_auth,
+        "/api/auto-remediation/save-as-runbook",
+        json!({ "projectId": project_id, "suggestionId": no_auth_sugg }),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Store WITHOUT PgService -> save-as-runbook (fresh suggestion) and authenticated approve return 500 Internal!
+    let no_svc_sugg = Uuid::new_v4();
+    let no_svc_approve_sugg = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion" (
+               "_id", "version", "projectId", "incidentId", "status", "executionMode",
+               "suggestionType", "verificationStatus", "commandPlan"
+           )
+           VALUES ($1, 1, $2, $3, 'AutoExecuted', 'FullAuto', 'CommandPlan', 'Verified', $4)"#,
+    )
+    .bind(no_svc_sugg)
+    .bind(project_id)
+    .bind(inc_id)
+    .bind(&command_plan)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion" (
+               "_id", "version", "projectId", "incidentId", "status", "executionMode",
+               "suggestionType", "runbookId", "runbookNameSnapshot"
+           )
+           VALUES ($1, 1, $2, $3, 'Suggested', 'Suggest', 'Runbook', $4, 'Restart API')"#,
+    )
+    .bind(no_svc_approve_sugg)
+    .bind(project_id)
+    .bind(inc_id)
+    .bind(saved_runbook_id)
+    .execute(&pool)
+    .await?;
+    let bare_pg_store: Arc<dyn AiPipelineStore> = Arc::new(PgAiPipelinesStore::new(pool.clone()));
+    let bare_pg_app = build_test_pipelines_router_without_auth(Arc::new(
+        AiState::new(test_provider()).with_store(Arc::clone(&bare_pg_store)),
+    ));
+    let (st, _, _) = post_json(
+        &bare_pg_app,
+        "/api/auto-remediation/save-as-runbook",
+        json!({ "projectId": project_id, "suggestionId": no_svc_sugg }),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+    let bare_pg_auth_state = Arc::new(
+        AiState::new(test_provider())
+            .with_store(bare_pg_store)
+            .with_auth_resolver(Arc::clone(&dyn_auth)),
+    );
+    bare_pg_auth_state
+        .billing
+        .upsert_project(ProjectBillingState::enabled(project_id.to_string(), 10_000));
+    let bare_pg_auth_app = build_app_pipelines_router(bare_pg_auth_state);
+    let (st, _, _) = post_json(
+        &bare_pg_auth_app,
+        "/api/auto-remediation/approve",
+        json!({ "projectId": project_id, "suggestionId": no_svc_approve_sugg }),
+        hdr_ref,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+
+    // round-try-again branches:
+    // - member blocked from EditIncident -> 403 Forbidden (L1437)
+    // - ServerProducts off for Incidents, Alerts, and Runbooks -> 4xx (L1446-1453)
+    // - Runbook suggestion with aiRunId pointing to missing run -> chooses "RemediationPlan" via L1516-1521!
+    // - Alert CommandPlan suggestion with prior Failed RemediationPlan run -> hits L1513-1514 & Subject::Alert (L1299-1304)!
+    let round_rb_sugg = Uuid::new_v4();
+    let round_alert_sugg = Uuid::new_v4();
+    let alert_prior_run = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" (
+               "_id", "version", "projectId", "runType", "status", "attemptCount", "handedBackCount"
+           )
+           VALUES ($1, 1, $2, 'RemediationPlan', 'Error', 1, 0)"#,
+    )
+    .bind(alert_prior_run)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion" (
+               "_id", "version", "projectId", "incidentId", "aiRunId", "status", "executionMode",
+               "suggestionType", "runbookId", "runbookNameSnapshot"
+           )
+           VALUES ($1, 1, $2, $3, $5, 'Planning', 'Suggest', 'Runbook', $4, 'Restart API')"#,
+    )
+    .bind(round_rb_sugg)
+    .bind(project_id)
+    .bind(inc_id)
+    .bind(saved_runbook_id)
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion" (
+               "_id", "version", "projectId", "alertId", "aiRunId", "status", "executionMode",
+               "suggestionType"
+           )
+           VALUES ($1, 1, $2, $3, $4, 'Planning', 'Suggest', 'CommandPlan')"#,
+    )
+    .bind(round_alert_sugg)
+    .bind(project_id)
+    .bind(alert_id)
+    .bind(alert_prior_run)
+    .execute(&pool)
+    .await?;
+
+    // Unauthenticated missing suggestion hits NotFound on round & round-try-again (no viewer gate)!
+    for uri in [
+        "/api/auto-remediation/round",
+        "/api/auto-remediation/round-try-again",
+    ] {
+        let (st, _, _) = post_json(
+            &app_pg_no_auth,
+            uri,
+            json!({ "projectId": project_id, "suggestionId": missing_sugg }),
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::NOT_FOUND, "no-auth uri={uri}");
+    }
+
+    // Soft-deleted incident linked to an active suggestion:
+    // - viewer can read AutoRemediationSuggestion, cannot update the soft-deleted Incident -> 403 Forbidden (L1437-1440)!
+    let deleted_inc_id = Uuid::new_v4();
+    let deleted_inc_sugg_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" (
+               "_id", "version", "projectId", "title", "slug", "incidentNumber",
+               "currentIncidentStateId", "incidentSeverityId", "declaredAt",
+               "isOwnerNotifiedOfResourceCreation", "isScopedToStatusPages",
+               "linkedAlertCount", "pauseMonitoring", "deletedAt"
+           )
+           VALUES ($1, 1, $2, 'Archived crash', 'archived-crash', 8, $3, $4, NOW(), FALSE, FALSE, 0, FALSE, NOW())"#,
+    )
+    .bind(deleted_inc_id)
+    .bind(project_id)
+    .bind(inc_state_open)
+    .bind(inc_sev)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion" (
+               "_id", "version", "projectId", "incidentId", "aiRunId", "status", "executionMode",
+               "suggestionType", "runbookId", "runbookNameSnapshot"
+           )
+           VALUES ($1, 1, $2, $3, $5, 'Planning', 'Suggest', 'Runbook', $4, 'Restart API')"#,
+    )
+    .bind(deleted_inc_sugg_id)
+    .bind(project_id)
+    .bind(deleted_inc_id)
+    .bind(saved_runbook_id)
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    let (st, ro_body, _) = post_json(
+        &app,
+        "/api/auto-remediation/round-try-again",
+        json!({ "projectId": project_id, "suggestionId": deleted_inc_sugg_id }),
+        hdr_ref,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN, "ro_body={ro_body}");
+    // Products off checks on round-try-again (Incidents off, Alerts off, Runbooks off)!
+    for sugg in [round_rb_sugg, round_alert_sugg] {
+        let (st, _, _) = post_json(
+            &app_rb_off,
+            "/api/auto-remediation/round-try-again",
+            json!({ "projectId": project_id, "suggestionId": sugg }),
+            hdr_ref,
+        )
+        .await?;
+        assert!(st.is_client_error());
+    }
+    let state_inc_on_rb_off = Arc::new(
+        AiState::new(test_provider())
+            .with_store(Arc::clone(&dyn_store))
+            .with_auth_resolver(Arc::clone(&dyn_auth))
+            .with_server_products(ServerProducts::new(
+                Arc::clone(&db),
+                "incidents,alerts",
+                false,
+            )),
+    );
+    let app_inc_on_rb_off = build_app_pipelines_router(state_inc_on_rb_off);
+    let (st, _, _) = post_json(
+        &app_inc_on_rb_off,
+        "/api/auto-remediation/round-try-again",
+        json!({ "projectId": project_id, "suggestionId": round_rb_sugg }),
+        hdr_ref,
+    )
+    .await?;
+    assert!(st.is_client_error());
+
+    // Real retry on Runbook suggestion (creates RemediationPlan AIRun) and Alert suggestion (Subject::Alert)!
+    let (st, round_rb_res, _) = post_json(
+        &app,
+        "/api/auto-remediation/round-try-again",
+        json!({ "projectId": project_id, "suggestionId": round_rb_sugg }),
+        hdr_ref,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(round_rb_res["runId"].is_string());
+    let (st, round_al_res, _) = post_json(
+        &app,
+        "/api/auto-remediation/round-try-again",
+        json!({ "projectId": project_id, "suggestionId": round_alert_sugg }),
+        hdr_ref,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(round_al_res["runId"].is_string());
+
+    // Trigger AIRun INSERT failure during retry to exercise the rollback UPDATE (L1574-1591)!
+    let rollback_sugg = Uuid::new_v4();
+    let prior_run = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" (
+               "_id", "version", "projectId", "runType", "status", "attemptCount", "handedBackCount"
+           )
+           VALUES ($1, 1, $2, 'RemediationPlan', 'Error', 1, 0)"#,
+    )
+    .bind(prior_run)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion" (
+               "_id", "version", "projectId", "incidentId", "aiRunId", "status", "executionMode",
+               "suggestionType"
+           )
+           VALUES ($1, 1, $2, $3, $4, 'NoneApplicable', 'Suggest', 'CommandPlan')"#,
+    )
+    .bind(rollback_sugg)
+    .bind(project_id)
+    .bind(inc_id)
+    .bind(prior_run)
+    .execute(&pool)
+    .await?;
+    // Install a temporary trigger that raises an error on the next AIRun insert for rollback_sugg
+    // so the compensation UPDATE restores the suggestion to 'NoneApplicable' cleanly!
+    let trigger_sql = format!(
+        r#"CREATE OR REPLACE FUNCTION fail_test_retry_run() RETURNS trigger AS $$
+           BEGIN
+               IF NEW."triggeredByAutoRemediationSuggestionId" = '{rollback_sugg}'::uuid THEN
+                   RAISE EXCEPTION 'simulated AIRun insert failure';
+               END IF;
+               RETURN NEW;
+           END;
+           $$ LANGUAGE plpgsql"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(trigger_sql))
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER trg_fail_test_retry_run
+           BEFORE INSERT ON "AIRun"
+           FOR EACH ROW EXECUTE FUNCTION fail_test_retry_run()"#,
+    )
+    .execute(&pool)
+    .await?;
+    let (st, _, _) = post_json(
+        &app,
+        "/api/auto-remediation/round-try-again",
+        json!({ "projectId": project_id, "suggestionId": rollback_sugg }),
+        hdr_ref,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+    // Verify the rollback put the suggestion back to 'NoneApplicable'!
+    let restored_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#)
+            .bind(rollback_sugg)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(restored_status, "NoneApplicable");
 
     Ok(())
 }
