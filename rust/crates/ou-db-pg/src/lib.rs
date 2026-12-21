@@ -6,6 +6,8 @@
 pub mod access_changes;
 pub mod ai_run_privacy;
 pub mod baseline;
+pub mod bridge_18x;
+pub(crate) mod bridge_custom;
 pub mod create_scope;
 pub mod creator_owner;
 pub mod data_check_health;
@@ -70,6 +72,8 @@ pub use baseline::{
     Baseline, BaselineStep, DatabaseState, TypeOrmMigration, DATA_MIGRATIONS_NOT_YET_PORTED,
     DATA_MIGRATIONS_RUN_BY_THIS_RELEASE, DEFAULT_CHUNK_STATEMENTS,
 };
+pub use bridge_18x::{all_bridge_migrations, BridgeMigration, BridgeStep};
+pub use bridge_custom::BridgeSqlParam;
 pub use create_scope::PendingRecord;
 pub use hooks::{
     CarryForward, CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext,
@@ -232,7 +236,7 @@ pub enum PgError {
     },
     /// An older release migrated the database, and its schema is behind this release's.
     #[error(
-        "the database was last migrated by an older OneUptime release: {missing} of the schema migrations this release starts from have not been applied to it, the first {first_missing}. Run the migrate job of the Node release of this version first (it applies them), then this one"
+        "the database was last migrated by an older OneUptime release: {missing} of the schema migrations this release starts from have not been applied to it, the first {first_missing}. Upgrade to OneUptime 18.7.6 (the last v18 release) first and let its migrate job finish, then upgrade to this release"
     )]
     BehindBaseline {
         /// How many are missing.
@@ -240,9 +244,9 @@ pub enum PgError {
         /// The first of them.
         first_missing: String,
     },
-    /// The Node release's data migrations did not all run on the database.
+    /// Pre-17.0.0 Node data migrations did not all run on the database.
     #[error(
-        "the Node release's data migrations have not all run on this database ({missing:?}); run the migrate job of the Node release of this version to finish them, then this one"
+        "pre-17.0.0 data migrations have not all run on this database ({missing:?}); upgrade to OneUptime 18.7.6 (the last v18 release) first and let its migrate job finish, then upgrade to this release"
     )]
     DataMigrationsBehind {
         /// Those that have not run.

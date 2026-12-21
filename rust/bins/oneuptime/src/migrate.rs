@@ -27,6 +27,7 @@
 //! release's does; a startup migration that fails is recorded, and the run
 //! goes on.
 
+use ou_app::data_migration_domain::AppDomainDataMigrationRunner;
 use ou_cache::{CacheMode, DistributedLock, ValkeyCacheBackend, ValkeyTimeouts};
 use ou_config::setup::SetupConfig;
 use ou_config::{
@@ -55,6 +56,8 @@ use ou_setup::data_migrations::{
 use ou_setup::global_config::{baseline_for, messaging_values, read_capacity_seed, CapacitySeed};
 use ou_setup::key_check::check_at_boot;
 use ou_setup::migrated_version::{parse_version_parts, read_migrated_version};
+use ou_setup::migrations_17x::DomainDataMigrationRunner;
+use ou_setup::migrations_18x::ClickHouseMigrationContext;
 use ou_setup::pre_upgrade_backup::{
     before_applying, BackupOptions, PreUpgradeBackupSettings, SystemEffects,
 };
@@ -66,6 +69,7 @@ use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Where the upgrade guide is.
@@ -427,7 +431,12 @@ impl Prepared {
     }
 
     /// What the data migration step reads.
-    fn data_step<'a>(&'a self, version: &'a str, names: &'a [&'a str]) -> DataMigrationStep<'a> {
+    fn data_step<'a>(
+        &'a self,
+        version: &'a str,
+        names: &'a [&'a str],
+        domain_runner: Option<&'a dyn DomainDataMigrationRunner>,
+    ) -> DataMigrationStep<'a> {
         DataMigrationStep {
             version,
             schema_migrations: names,
@@ -435,6 +444,12 @@ impl Prepared {
                 messaging: self.messaging.as_ref().map_err(String::as_str),
                 capacity: &self.capacity,
             },
+            clickhouse: Some(ClickHouseMigrationContext {
+                client: &self.clickhouse,
+                baseline: self.clickhouse_baseline,
+                target: &self.target,
+            }),
+            domain_runner,
             lock_wait: DATA_MIGRATION_LOCK_WAIT,
         }
     }
@@ -456,8 +471,9 @@ async fn migrate(run: &Run<'_>) -> Result<Value, String> {
 
     // The PostgreSQL schema. With the Enterprise Edition's backups set up, a
     // backup is taken first, in the run's turn, as the Node release takes it
-    // (PreUpgradeBackup, #12908). An 18.7.0 database missing the 2 post-18.7.0
-    // TypeORM migrations is bridged idempotently before the baseline check (#14395).
+    // (PreUpgradeBackup, #12908). Any existing OneUptime database missing
+    // post-initial historical TypeORM migrations is bridged idempotently before
+    // the baseline check (#14395).
     recorder.use_pool(pool).await;
     recorder.enter_phase(RunPhase::PostgresSchema).await;
     let effects = SystemEffects::default();
@@ -525,8 +541,9 @@ async fn migrate(run: &Run<'_>) -> Result<Value, String> {
     let setup = run.setup;
     let key_check = check_at_boot(pool, &setup.encryption, setup.install_kind, false).await?;
 
-    // The lock sign-ups take, which the first admin's election takes too.
-    let valkey = connect_valkey(run.env).await?;
+    // The lock sign-ups take, which the first admin's election and domain data
+    // migrations take too.
+    let valkey = connect_valkey(run.env).await?.map(Arc::new);
 
     // ClickHouse.
     recorder.enter_phase(RunPhase::ClickhouseSchema).await;
@@ -545,8 +562,20 @@ async fn migrate(run: &Run<'_>) -> Result<Value, String> {
     // The data migrations.
     recorder.enter_phase(RunPhase::DataMigration).await;
     let names = prepared.schema_migration_names();
-    let data =
-        run_data_migrations(pool, recorder, &prepared.data_step(run.version, &names)).await?;
+    let domain_runner = AppDomainDataMigrationRunner::new(
+        pool.clone(),
+        Some(prepared.clickhouse.clone()),
+        valkey.clone(),
+        run.env,
+        setup.encryption.secret.clone(),
+        setup.encryption.previous.clone(),
+    );
+    let data = run_data_migrations(
+        pool,
+        recorder,
+        &prepared.data_step(run.version, &names, Some(&domain_runner)),
+    )
+    .await?;
     warn_on_unfinished_distributed_ddl(&prepared.clickhouse).await;
 
     // The startup migrations.
@@ -558,7 +587,9 @@ async fn migrate(run: &Run<'_>) -> Result<Value, String> {
             config: setup,
             version: run.version,
             lock_wait: STARTUP_MIGRATION_LOCK_WAIT,
-            election: valkey.as_ref().map(|valkey| valkey as &dyn DistributedLock),
+            election: valkey
+                .as_deref()
+                .map(|valkey| valkey as &dyn DistributedLock),
             setup_token: setup_token.as_deref(),
         },
     )
@@ -608,7 +639,7 @@ async fn plan(run: &Run<'_>) -> Result<Value, String> {
     .await
     .map_err(|err| format!("ClickHouse at {}: {err}", run.config.clickhouse.url))?;
     let names = prepared.schema_migration_names();
-    let data = plan_data_migrations(existing, &prepared.data_step(run.version, &names)).await;
+    let data = plan_data_migrations(existing, &prepared.data_step(run.version, &names, None)).await;
     let startup = plan_startup_migrations(
         existing,
         &StartupStep {

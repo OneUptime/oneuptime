@@ -22,20 +22,18 @@
 //! `ou_baseline_progress`: from then on the database is the one the Node
 //! release would have made.
 
+use crate::bridge_18x::{all_bridge_migrations, apply_one_bridge, BridgeMigration};
 use crate::migration_progress::{
     MigrationProgress, MIGRATION_HEARTBEAT_INTERVAL, SCHEMA_MIGRATION,
 };
-use crate::schema_migrations::{
-    set_local_lock_timeout, LockRetries, MigrationAttemptError, StatementLockPolicy,
-};
+use crate::schema_migrations::{LockRetries, StatementLockPolicy};
 use crate::sql_script::split_statements;
-use crate::{validate_online_ddl, PgError};
+use crate::PgError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, Executor, PgConnection, Row};
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
-use std::time::Duration;
 
 const SCHEMA_SQL: &str = include_str!("../baseline/schema.sql");
 const TYPEORM_MIGRATIONS_TSV: &str = include_str!("../baseline/typeorm_migrations.tsv");
@@ -86,12 +84,69 @@ pub const DATA_MIGRATIONS_NOT_YET_PORTED: &[&str] = &[];
 
 /// Data migrations of the Node release that `oneuptime migrate` runs itself
 /// on a database that lacks them, so they are not required of one.
-/// `UpdateGlobalConfigFromEnv` copies the server's configuration (SMTP,
-/// Twilio, SendGrid) into `GlobalConfig`: a new database gets it with the
-/// baseline (`Baseline::with_global_config_values`), and a database an
-/// earlier `oneuptime migrate` made, which left it pending, gets it from the
-/// migrate job's data migration step, as the Node release would give it.
-pub const DATA_MIGRATIONS_RUN_BY_THIS_RELEASE: &[&str] = &["UpdateGlobalConfigFromEnv"];
+///
+/// Includes all 54 data migrations introduced across OneUptime `17.0.0`..`18.7.6`
+/// (29 from `17.x` and 25 from `18.x`, in exact `18.7.6` `DataMigrations/Index.ts`
+/// execution order) so any `17.x` or `18.x` database can upgrade directly to
+/// the Rust server, followed by `UpdateGlobalConfigFromEnv` which copies the
+/// server's configuration (SMTP, Twilio, SendGrid) into `GlobalConfig`.
+pub const DATA_MIGRATIONS_RUN_BY_THIS_RELEASE: &[&str] = &[
+    "BackfillSecurityCaseNextStepCheckAt",
+    "AddSecurityCaseStepRegressedNotificationSettingsForUsers",
+    "AddAmortizedAndNetCostColumnsToCloudCost",
+    "LinkMonitorsToTheirNetworkDevices",
+    "AddAuditLogWorkflowRunAsColumns",
+    "MoveMonitorsOffRetiredCloudMetrics",
+    "MoveChartsAndSlosOffRetiredCloudMetrics",
+    "RequireTokenToAcknowledgeOnCallPages",
+    "KeepManagedDeviceCheckInMonitorsOnAndroid",
+    "CopyAuditLogWorkflowRunAsGiverColumns",
+    "RedactDataSecurityIssueExplanationLogs",
+    "MaterializeSecurityEventCreatedAtIndex",
+    "UpgradeLibraryRuleCopies",
+    "WithholdAuditRecordNamesInSecurityEvents",
+    "AddSecurityCaseAiHandOffNotificationSettingsForUsers",
+    "RestoreContainerAppRequestMonitorTotals",
+    "UpgradeLibraryRuleCopiesForHashedAddresses",
+    "AddSensitiveFileRuleToScannersPolicies",
+    "DeleteStatusPageResourcesThatShowNothing",
+    "MetricScrubRulesMatchTheirPatternType",
+    "EndOnCallTimeLogsOfDeletedPolicies",
+    "WorkOutMonitorsPausedByIncidents",
+    "AddSensitiveFileServedToRecommendedRules",
+    "MergeBackExceptionsSplitByFailedLookups",
+    "MetricScrubRulesOfPhoneAndSsnMatchTheirPatternType",
+    "LeaveTimeOfMonitorsPausedForMaintenanceOutOfUptime",
+    "RecordWhatPausedMonitorsOnStatusTimelines",
+    "RepairScheduleLayerRestrictionTypes",
+    "MoveWeeklyWindowsOntoTheirDays",
+    "ArchiveHostsRegisteredFromNonHostTelemetry",
+    "ScopeTemplateDashboardVariablesToTheirResources",
+    "GroupHostsDashboardChartsByHost",
+    "ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType",
+    "RecordPoliciesMonitorsWereLetGoFrom",
+    "MoveWorkingAndActiveHoursOntoTheirDays",
+    "AddMonitorStepIdToMetricTable",
+    "LeaveStaleMarkersOutOfMetricRollups",
+    "ClearServiceOnProviderLlmCostBudgets",
+    "SwitchNextOnCallTo24HourShiftReminder",
+    "UnpinDayPartitionsFromLongestRetention",
+    "UnpinMonthPartitionsFromLongestRetention",
+    "DropReplacedHistogramProjections",
+    "RoundTtlToDayOnNetworkTrafficTables",
+    "MaterializeSecurityScanArrivalIndexes",
+    "DefaultAttributeKeysToMapKeys",
+    "AddIconsToNetworkDeviceRoles",
+    "TightenRumSessionIdBloomFilter",
+    "DropTraceByIdAndExceptionGroupProjections",
+    "LetLightweightDeletesRebuildProjections",
+    "SetMeasuredCodecsOnTelemetryColumns",
+    "BackfillInventoryCoarseLastSeenAt",
+    "MaterializeAttributeMapKeysIndex",
+    "AddCustomCertificateExpiresAt",
+    "BackfillIncidentCallTranscriptSignInAccount",
+    "UpdateGlobalConfigFromEnv",
+];
 
 /// Records how far an interrupted application got; dropped once it is done.
 pub const PROGRESS_TABLE: &str = "ou_baseline_progress";
@@ -435,21 +490,25 @@ pub async fn inspect_database(conn: &mut PgConnection) -> Result<DatabaseState, 
     })
 }
 
-/// Returns the [`BRIDGE_TYPEORM_MIGRATIONS`] still missing from a migrated
-/// database in `state` when **every** missing baseline TypeORM migration is
-/// covered by the bridge (an 18.7.0 database upgrading to the Rust server).
+/// Returns the historical TypeORM bridge migrations still missing from a
+/// migrated database in `state` when **every** missing baseline TypeORM
+/// migration is covered by the bridge (every post-initial TypeORM migration
+/// through `18.7.6` plus the post-`18.7.0` migrations).
 ///
 /// Returns an empty vector when the database is empty/interrupted/foreign,
-/// already holds the full baseline, or is missing any earlier (pre-18.7.0)
-/// TypeORM migration that this bridge does not cover.
+/// already holds the full baseline, or is missing `InitialMigration1717605043663`
+/// (which is only created on an empty database).
 pub fn pending_bridge_migrations(
     state: &DatabaseState,
     baseline: &Baseline,
-) -> Vec<&'static BridgeTypeOrmMigration> {
+) -> Vec<&'static BridgeMigration> {
     let DatabaseState::Migrated {
         typeorm_migrations, ..
     } = state
     else {
+        return Vec::new();
+    };
+    let Ok(all_bridges) = all_bridge_migrations() else {
         return Vec::new();
     };
     let mut pending = Vec::new();
@@ -457,7 +516,7 @@ pub fn pending_bridge_migrations(
         if typeorm_migrations.contains(&migration.name) {
             continue;
         }
-        let Some(bridge) = BRIDGE_TYPEORM_MIGRATIONS
+        let Some(bridge) = all_bridges
             .iter()
             .find(|candidate| candidate.name == migration.name)
         else {
@@ -468,13 +527,13 @@ pub fn pending_bridge_migrations(
     pending
 }
 
-/// Like [`decide`], but accounts for [`BRIDGE_TYPEORM_MIGRATIONS`] that
-/// `oneuptime migrate` can apply idempotently on an 18.7.0 database before
-/// reaching the frozen baseline (`#14395`).
+/// Like [`decide`], but accounts for all bridged `18.x` + post-`18.7.0`
+/// TypeORM migrations that `oneuptime migrate` applies directly before
+/// reaching the frozen baseline.
 pub fn decide_with_bridge(
     state: &DatabaseState,
     baseline: &Baseline,
-) -> Result<(BaselineStep, Vec<&'static BridgeTypeOrmMigration>), PgError> {
+) -> Result<(BaselineStep, Vec<&'static BridgeMigration>), PgError> {
     let pending = pending_bridge_migrations(state, baseline);
     if pending.is_empty() {
         return decide(state, baseline).map(|step| (step, Vec::new()));
@@ -488,7 +547,7 @@ pub fn decide_with_bridge(
     };
     let mut bridged_typeorm = typeorm_migrations.clone();
     for bridge in &pending {
-        bridged_typeorm.insert(bridge.name.to_string());
+        bridged_typeorm.insert(bridge.name.clone());
     }
     let bridged_state = DatabaseState::Migrated {
         typeorm_migrations: bridged_typeorm,
@@ -498,9 +557,10 @@ pub fn decide_with_bridge(
     Ok((step, pending))
 }
 
-/// Applies any missing [`BRIDGE_TYPEORM_MIGRATIONS`] on an existing 18.7.0
-/// database and records each applied migration in `public.migrations` so the
-/// database reaches the frozen baseline before [`decide`] runs.
+/// Applies any missing `18.x` + post-`18.7.0` bridge migrations on an existing
+/// `18.0.0`..`18.7.6` database and records each applied migration in
+/// `public.migrations` so the database reaches the frozen baseline before
+/// [`decide`] runs.
 ///
 /// Returns the names of the bridge migrations that ran, in order.
 pub async fn apply_bridge_migrations(
@@ -516,81 +576,25 @@ pub async fn apply_bridge_migrations(
     let mut applied = Vec::new();
     let total = pending.len();
     for (index, bridge) in pending.into_iter().enumerate() {
-        let violations = validate_online_ddl(bridge.sql);
-        if !violations.is_empty() {
-            return Err(PgError::OnlineDdlViolation {
-                migration: bridge.name.to_string(),
-                violations,
-            });
-        }
         // Said as the Node release said each TypeORM migration it applied.
         let progress = MigrationProgress::start(
             SCHEMA_MIGRATION,
-            bridge.name,
+            &bridge.name,
             index + 1,
             total,
             MIGRATION_HEARTBEAT_INTERVAL,
         );
         let mut retries = LockRetries::new(policy);
         loop {
-            match apply_one_bridge_migration(conn, bridge, policy.lock_timeout).await {
+            match apply_one_bridge(conn, bridge, policy.lock_timeout).await {
                 Ok(()) => break,
-                Err(failed) => retries.after_failure(bridge.name, failed).await?,
+                Err(failed) => retries.after_failure(&bridge.name, failed).await?,
             }
         }
         progress.finished();
-        applied.push(bridge.name.to_string());
+        applied.push(bridge.name.clone());
     }
     Ok(applied)
-}
-
-async fn apply_one_bridge_migration(
-    conn: &mut PgConnection,
-    bridge: &BridgeTypeOrmMigration,
-    lock_timeout: Option<Duration>,
-) -> Result<(), MigrationAttemptError> {
-    let failed = |statement: &str, err: sqlx::Error| {
-        MigrationAttemptError::of_statement(bridge.name, statement, err)
-    };
-    const RECORD: &str = "INSERT INTO public.migrations (\"timestamp\", name) \
-        SELECT $1::bigint, $2::varchar \
-        WHERE NOT EXISTS (SELECT 1 FROM public.migrations WHERE name = $2::varchar)";
-
-    if bridge.non_transactional {
-        for statement in split_statements(bridge.sql) {
-            (&mut *conn)
-                .execute(sqlx::AssertSqlSafe(statement.as_str()))
-                .await
-                .map_err(|err| failed(&statement, err))?;
-        }
-        sqlx::query(RECORD)
-            .bind(bridge.timestamp)
-            .bind(bridge.name)
-            .execute(&mut *conn)
-            .await?;
-        return Ok(());
-    }
-
-    let mut tx = conn.begin().await?;
-    if let Some(lock_timeout) = lock_timeout {
-        // A number of milliseconds, never text from outside.
-        (&mut *tx)
-            .execute(sqlx::AssertSqlSafe(set_local_lock_timeout(lock_timeout)))
-            .await?;
-    }
-    for statement in split_statements(bridge.sql) {
-        (&mut *tx)
-            .execute(sqlx::AssertSqlSafe(statement.as_str()))
-            .await
-            .map_err(|err| failed(&statement, err))?;
-    }
-    sqlx::query(RECORD)
-        .bind(bridge.timestamp)
-        .bind(bridge.name)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(())
 }
 
 /// Decides what to do with `baseline` in a database in `state`, or why
@@ -1116,7 +1120,7 @@ mod tests {
                 "{} has no SQL statements",
                 bridge.name
             );
-            let violations = validate_online_ddl(bridge.sql);
+            let violations = crate::validate_online_ddl(bridge.sql);
             assert!(
                 violations.is_empty(),
                 "{} violates OnlineDdl rules: {violations:?}",
@@ -1127,7 +1131,7 @@ mod tests {
     }
 
     #[test]
-    fn an_18_7_0_database_is_bridged_cleanly_while_older_ones_are_still_refused(
+    fn any_17x_or_18x_database_is_bridged_cleanly_while_pre_17_0_0_is_still_refused(
     ) -> Result<(), PgError> {
         let embedded = Baseline::embedded()?;
         let all_typeorm: BTreeSet<String> = embedded
@@ -1166,7 +1170,7 @@ mod tests {
                 newer_typeorm_migrations: Vec::new()
             }
         );
-        let pending_names: Vec<&str> = pending.iter().map(|b| b.name).collect();
+        let pending_names: Vec<&str> = pending.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(
             pending_names,
             vec![
@@ -1175,33 +1179,114 @@ mod tests {
             ]
         );
 
+        // 18.6.0 lacks the 5 18.7.0 TypeORM migrations plus the 2 post-18.7.0 ones (7 total).
+        let mut typeorm_18_6_0 = typeorm_18_7_0.clone();
+        for name in [
+            "AddAlertFlappingAndGroupingControls1809349000000",
+            "AddAlertEpisodeFlappingIndex1809349010000",
+            "AddAgentlessHostCollection1809350000000",
+            "AddAgentlessHostCollectionIndexesAndKeys1809350010000",
+            "OptimizeAlertAndIncidentCountIndexes1809351000000",
+        ] {
+            typeorm_18_6_0.remove(name);
+        }
+        let state_18_6_0 = DatabaseState::Migrated {
+            typeorm_migrations: typeorm_18_6_0,
+            data_migrations: data_without_swept.clone(),
+        };
+        let (step_18_6_0, pending_18_6_0) = decide_with_bridge(&state_18_6_0, embedded)?;
+        assert_eq!(
+            step_18_6_0,
+            BaselineStep::AlreadyApplied {
+                newer_typeorm_migrations: Vec::new()
+            }
+        );
+        assert_eq!(pending_18_6_0.len(), 7);
+        assert_eq!(
+            pending_18_6_0[0].name,
+            "AddAlertFlappingAndGroupingControls1809349000000"
+        );
+
+        // 18.0.0 lacks all 157 post-18.0.0 schema migrations and all 17.x/18.x data migrations
+        // handled by this release.
+        let typeorm_18_0_0: BTreeSet<String> = embedded
+            .typeorm_migrations()
+            .iter()
+            .filter(|m| m.timestamp < 1_809_187_821_478)
+            .map(|m| m.name.clone())
+            .collect();
+        let data_pre_17x_only: BTreeSet<String> = data_without_swept
+            .iter()
+            .filter(|name| !DATA_MIGRATIONS_RUN_BY_THIS_RELEASE.contains(&name.as_str()))
+            .cloned()
+            .collect();
+        let state_18_0_0 = DatabaseState::Migrated {
+            typeorm_migrations: typeorm_18_0_0,
+            data_migrations: data_pre_17x_only.clone(),
+        };
+        let (_, pending_18_0_0) = decide_with_bridge(&state_18_0_0, embedded)?;
+        assert_eq!(pending_18_0_0.len(), 157);
+        assert_eq!(pending_18_0_0[0].name, "AddShownImages1809187821478");
+
         // Partial bridge (only the second post-18.7.0 migration missing).
-        let mut typeorm_partial = typeorm_18_7_0.clone();
+        let mut typeorm_partial = typeorm_18_7_0;
         typeorm_partial.insert("AddPostmortemMentionedByUserIds1809352000000".to_string());
         let state_partial = DatabaseState::Migrated {
             typeorm_migrations: typeorm_partial,
-            data_migrations: data_without_swept.clone(),
+            data_migrations: data_without_swept,
         };
         let (_, pending_partial) = decide_with_bridge(&state_partial, embedded)?;
         assert_eq!(
-            pending_partial.iter().map(|b| b.name).collect::<Vec<_>>(),
+            pending_partial
+                .iter()
+                .map(|b| b.name.as_str())
+                .collect::<Vec<_>>(),
             vec!["AddEnterpriseLicenseCustomerAccess1809353779000"]
         );
 
-        // Pre-18.7.0 database (missing an earlier migration too) is still refused.
-        let mut typeorm_older = typeorm_18_7_0;
-        typeorm_older.remove("OptimizeAlertAndIncidentCountIndexes1809351000000");
-        let state_older = DatabaseState::Migrated {
-            typeorm_migrations: typeorm_older,
-            data_migrations: data_without_swept,
+        // Any historical database (all the way back to InitialMigration1717605043663)
+        // with pre-17.0.0 data migrations present has ALL 1,389 post-initial TypeORM
+        // schema migrations bridged cleanly and all 54 17.x/18.x data migrations queued!
+        let only_initial: BTreeSet<String> = ["InitialMigration1717605043663".to_string()]
+            .into_iter()
+            .collect();
+        let state_from_initial = DatabaseState::Migrated {
+            typeorm_migrations: only_initial.clone(),
+            data_migrations: data_pre_17x_only.clone(),
         };
-        assert!(pending_bridge_migrations(&state_older, embedded).is_empty());
+        let (_, pending_all) = decide_with_bridge(&state_from_initial, embedded)?;
+        assert_eq!(pending_all.len(), 1_389);
+        assert_eq!(pending_all[0].name, "MigrationName1717678334852");
+        assert_eq!(
+            pending_all[pending_all.len() - 1].name,
+            "AddEnterpriseLicenseCustomerAccess1809353779000"
+        );
+
+        // Missing a pre-17.0.0 data migration is still refused with DataMigrationsBehind.
+        let mut missing_pre_17_data = data_pre_17x_only.clone();
+        assert!(missing_pre_17_data.remove("AddOwnerInfoToProjects"));
+        let state_missing_pre_17_data = DatabaseState::Migrated {
+            typeorm_migrations: only_initial,
+            data_migrations: missing_pre_17_data,
+        };
         assert!(matches!(
-            decide_with_bridge(&state_older, embedded),
+            decide_with_bridge(&state_missing_pre_17_data, embedded),
+            Err(PgError::DataMigrationsBehind { missing }) if missing == ["AddOwnerInfoToProjects"]
+        ));
+
+        // A database with an empty `migrations` table (missing InitialMigration1717605043663)
+        // is refused rather than silently re-running initial schema creation.
+        let state_missing_initial = DatabaseState::Migrated {
+            typeorm_migrations: BTreeSet::new(),
+            data_migrations: data_pre_17x_only,
+        };
+        assert!(pending_bridge_migrations(&state_missing_initial, embedded).is_empty());
+        assert!(matches!(
+            decide_with_bridge(&state_missing_initial, embedded),
             Err(PgError::BehindBaseline {
-                missing: 3,
+                missing: 1_390,
                 first_missing
-            }) if first_missing == "OptimizeAlertAndIncidentCountIndexes1809351000000"
+            }) if first_missing == "InitialMigration1717605043663"
         ));
         Ok(())
     }

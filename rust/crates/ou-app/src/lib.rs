@@ -32,6 +32,7 @@ pub mod code_task_telemetry;
 pub mod code_webhooks;
 pub mod core_domain;
 pub mod custom_domain_certificates;
+pub mod data_migration_domain;
 pub mod data_observability_desk;
 pub mod database;
 pub mod datastore_wait;

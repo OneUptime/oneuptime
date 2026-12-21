@@ -3181,6 +3181,7 @@ dependencies = [
  "ou-runtime",
  "ou-schema-ir",
  "ou-security",
+ "ou-setup",
  "ou-telemetry",
  "ou-telemetry-jobs",
  "ou-wire",
@@ -3471,6 +3472,7 @@ version = "18.8.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "flate2",
  "hex",
  "log",
  "ou-cache",
@@ -3489,6 +3491,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
 ]
@@ -4549,8 +4552,11 @@ dependencies = [
  "ou-cache",
  "ou-config",
  "ou-crypto",
+ "ou-db-ch",
  "ou-db-pg",
+ "ou-markdown",
  "ou-schema-ir",
+ "ou-tz",
  "regex-automata",
  "serde",
  "serde_json",
@@ -4558,6 +4564,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
