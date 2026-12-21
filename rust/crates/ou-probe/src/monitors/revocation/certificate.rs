@@ -29,6 +29,16 @@ pub(super) struct PublicKey {
 }
 
 impl PublicKey {
+    #[cfg(test)]
+    pub(super) fn for_test(algorithm: &str, curve: Option<&str>, bits: Vec<u8>) -> Self {
+        Self {
+            algorithm: algorithm.to_string(),
+            curve: curve.map(ToString::to_string),
+            bits,
+            algorithm_der: Vec::new(),
+        }
+    }
+
     /// Reads `SEQUENCE { algorithm AlgorithmIdentifier, subjectPublicKey BIT STRING }`.
     fn read(info: &Element<'_>) -> Result<Self, DerParseError> {
         let parts = info.children()?;

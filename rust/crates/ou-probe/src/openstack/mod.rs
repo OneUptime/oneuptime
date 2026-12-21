@@ -13,6 +13,9 @@ pub mod otlp;
 pub mod transport;
 pub mod types;
 
+#[cfg(test)]
+mod coverage_tests;
+
 use crate::openstack::access_check::{
     get_openstack_access_level, get_plain_http_message, run_openstack_access_check,
     OpenStackRefusedEndpoint,

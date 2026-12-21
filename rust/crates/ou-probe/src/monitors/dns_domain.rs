@@ -42,6 +42,9 @@ use tokio::net::{TcpStream, UdpSocket};
 
 mod domain_lookup;
 
+#[cfg(test)]
+mod coverage_tests;
+
 pub use domain_lookup::{
     domain_suffix_candidates, is_valid_domain, normalize_domain, normalize_domain_date,
     normalize_domain_status, parse_rdap_bootstrap_document, parse_rdap_json, parse_whois_text,

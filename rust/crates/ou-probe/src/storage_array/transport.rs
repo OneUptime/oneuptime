@@ -450,3 +450,81 @@ impl StorageArrayPollerDeps {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pinned_tls::PresentedCertificate;
+
+    #[test]
+    fn from_pinned_error_and_production_deps_cover_all_variants() {
+        let deps = StorageArrayPollerDeps::production(TrustedCas::default(), "18.8.0");
+        assert!(format!("{deps:?}").contains("StorageArrayPollerDeps"));
+
+        let pc = PresentedCertificate {
+            fingerprint256: "AA:BB".into(),
+            subject: "CN=arr".into(),
+            issuer: "CN=arr".into(),
+            valid_from: None,
+            valid_to: None,
+            subject_alt_name: None,
+            is_self_signed: true,
+            verification_error: None,
+        };
+        let cases: Vec<PinnedHttpError> = vec![
+            PinnedHttpError::CertificateRejected(CertRejection::Untrusted {
+                cert: Box::new(pc.clone()),
+                reason: "self-signed".into(),
+            }),
+            PinnedHttpError::CertificateRejected(CertRejection::Changed {
+                cert: Box::new(pc),
+                expected_fingerprints: vec!["00:11".into()],
+            }),
+            PinnedHttpError::ConnectionRefused {
+                host: "h".into(),
+                port: 8443,
+                detail: "ref".into(),
+            },
+            PinnedHttpError::ConnectTimedOut {
+                host: "h".into(),
+                port: 8443,
+                timeout: Duration::from_secs(5),
+            },
+            PinnedHttpError::RequestTimedOut {
+                host: "h".into(),
+                port: 8443,
+                path: "/v".into(),
+                timeout: Duration::from_secs(5),
+            },
+            PinnedHttpError::ResponseTooLarge {
+                host: "h".into(),
+                port: 8443,
+                path: "/v".into(),
+                max_bytes: 2 * 1024 * 1024,
+            },
+            PinnedHttpError::ConnectionFailed {
+                code: "ECONNRESET",
+                host: "h".into(),
+                port: 8443,
+                detail: "rst".into(),
+            },
+            PinnedHttpError::TlsFailed {
+                host: "h".into(),
+                port: 8443,
+                detail: "tls".into(),
+            },
+            PinnedHttpError::InvalidRequest("bad".into()),
+        ];
+        let ctx = StorageArrayErrorContext {
+            host: "h",
+            port: 8443,
+            username: "u",
+            server_name: "Unisphere",
+        };
+        for err in cases {
+            let mapped = map_pinned_error("h", err);
+            let classified = classify_transport_error(mapped, ctx);
+            assert!(!classified.message.is_empty());
+        }
+    }
+}

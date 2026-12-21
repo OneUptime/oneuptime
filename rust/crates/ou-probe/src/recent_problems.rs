@@ -24,6 +24,10 @@ use tracing::{Dispatch, Event, Level, Metadata, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 use url::Url;
 
+#[cfg(test)]
+#[path = "recent_problems_coverage_tests.rs"]
+mod coverage_tests;
+
 /// Field name carried in `POST /alive` check-ins for `ProbeRecentProblems`.
 pub const PROBE_RECENT_PROBLEMS_FIELD: &str = "recentProblems";
 /// Field name carried in `POST /alive` check-ins on global probes for

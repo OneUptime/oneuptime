@@ -36,6 +36,10 @@ use tokio::net::TcpStream;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_rustls::TlsConnector;
 
+#[cfg(test)]
+#[path = "pinned_tls_coverage_tests.rs"]
+mod coverage_tests;
+
 const FORBIDDEN_HOST_NAMES: &[&str] = &[
     "localhost",
     "localhost.localdomain",

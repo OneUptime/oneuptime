@@ -791,3 +791,30 @@ pub fn build_openstack_instance_action_logs(
     }
     resource_logs
 }
+
+#[cfg(test)]
+mod action_step_tests {
+    use super::*;
+
+    #[test]
+    fn step_of_action_maps_all_known_nova_actions_and_passes_others_through() {
+        for (input, expected) in [
+            ("stop", "power_off"),
+            ("start", "power_on"),
+            ("confirmResize", "resize_confirm"),
+            ("revertResize", "resize_revert"),
+            ("live-migration", "live_migration"),
+            ("createImage", "snapshot"),
+            ("createBackup", "backup"),
+            ("attach_volume", "volume_attach"),
+            ("detach_volume", "volume_detach"),
+            ("swap_volume", "volume_swap"),
+            ("attach_interface", "interface_attach"),
+            ("detach_interface", "interface_detach"),
+            ("shelveOffload", "shelve_offload"),
+            ("reboot", "reboot"),
+        ] {
+            assert_eq!(step_of_action(input), expected);
+        }
+    }
+}

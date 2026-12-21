@@ -765,6 +765,7 @@ impl OpenStackTransport for LiveOpenStackTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pinned_tls::PresentedCertificate;
 
     #[test]
     fn swift_recon_exception_blocks_tokens_and_non_recon_paths() {
@@ -803,5 +804,69 @@ mod tests {
             Some("Invalid token")
         );
         assert_eq!(read_error_message("<html>502 Bad Gateway</html>"), None);
+    }
+
+    #[test]
+    fn map_pinned_error_covers_every_pinned_http_error_variant() {
+        let pc = Box::new(PresentedCertificate {
+            fingerprint256: "AA:BB".into(),
+            subject: "CN=os".into(),
+            issuer: "CN=os".into(),
+            valid_from: None,
+            valid_to: None,
+            subject_alt_name: None,
+            is_self_signed: true,
+            verification_error: None,
+        });
+        let cases = vec![
+            PinnedHttpError::CertificateRejected(CertRejection::Untrusted {
+                cert: pc.clone(),
+                reason: "self-signed".into(),
+            }),
+            PinnedHttpError::CertificateRejected(CertRejection::Changed {
+                cert: pc,
+                expected_fingerprints: vec!["00:11".into()],
+            }),
+            PinnedHttpError::ConnectionRefused {
+                host: "os".into(),
+                port: 443,
+                detail: "ref".into(),
+            },
+            PinnedHttpError::ConnectTimedOut {
+                host: "os".into(),
+                port: 443,
+                timeout: Duration::from_secs(5),
+            },
+            PinnedHttpError::ConnectionFailed {
+                code: "ECONNRESET",
+                host: "os".into(),
+                port: 443,
+                detail: "rst".into(),
+            },
+            PinnedHttpError::TlsFailed {
+                host: "os".into(),
+                port: 443,
+                detail: "tls".into(),
+            },
+            PinnedHttpError::InvalidRequest("bad".into()),
+            PinnedHttpError::RequestTimedOut {
+                host: "os".into(),
+                port: 443,
+                path: "/v3".into(),
+                timeout: Duration::from_secs(5),
+            },
+            PinnedHttpError::ResponseTooLarge {
+                host: "os".into(),
+                port: 443,
+                path: "/v3".into(),
+                max_bytes: 2 * 1024 * 1024,
+            },
+        ];
+        for err in cases {
+            let mapped = map_pinned_error("os", 443, "os:443", err);
+            assert!(!classify_openstack_error(&mapped, "os", 443)
+                .message
+                .is_empty());
+        }
     }
 }

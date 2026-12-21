@@ -1246,3 +1246,98 @@ pub fn to_availability_only(resource_metrics: &[Value]) -> Vec<Value> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod status_code_tests {
+    use super::*;
+
+    #[test]
+    fn all_openstack_status_code_tables_map_every_known_and_unknown_state() {
+        for (i, s) in [
+            "ACTIVE",
+            "BUILD",
+            "BUILD(spawning)",
+            "DELETED",
+            "ERROR",
+            "HARD_REBOOT",
+            "PASSWORD",
+            "REBOOT",
+            "REBUILD",
+            "RESCUE",
+            "RESIZE",
+            "SHUTOFF",
+            "SUSPENDED",
+            "UNKNOWN",
+            "VERIFY_RESIZE",
+            "MIGRATING",
+            "PAUSED",
+            "REVERT_RESIZE",
+            "SHELVED",
+            "SHELVED_OFFLOADED",
+            "SOFT_DELETED",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(server_status_code(Some(s)), i as f64);
+        }
+        assert_eq!(server_status_code(Some("OTHER")), -1.0);
+        assert_eq!(server_status_code(None), -1.0);
+
+        for (i, s) in ["ACTIVE", "BUILD", "DOWN", "ERROR"].iter().enumerate() {
+            assert_eq!(network_status_code(Some(s)), i as f64);
+        }
+        assert_eq!(network_status_code(None), -1.0);
+
+        for (i, s) in VPN_STATUSES.iter().enumerate() {
+            assert_eq!(vpn_status_code(Some(s)), i as f64);
+        }
+        assert_eq!(vpn_status_code(None), -1.0);
+
+        for (i, s) in VOLUME_STATUSES.iter().enumerate() {
+            assert_eq!(volume_status_code(Some(s)), i as f64);
+        }
+        assert_eq!(volume_status_code(None), -1.0);
+
+        for (s, code) in STACK_STATUS_LIST {
+            assert_eq!(stack_status_code(Some(s)), code);
+        }
+        assert_eq!(stack_status_code(None), -1.0);
+
+        for (i, s) in [
+            "CREATE_COMPLETE",
+            "CREATE_FAILED",
+            "CREATE_IN_PROGRESS",
+            "UPDATE_IN_PROGRESS",
+            "UPDATE_FAILED",
+            "UPDATE_COMPLETE",
+            "DELETE_IN_PROGRESS",
+            "DELETE_FAILED",
+            "DELETE_COMPLETE",
+            "RESUME_COMPLETE",
+            "RESUME_FAILED",
+            "RESTORE_COMPLETE",
+            "ROLLBACK_IN_PROGRESS",
+            "ROLLBACK_FAILED",
+            "ROLLBACK_COMPLETE",
+            "SNAPSHOT_COMPLETE",
+            "CHECK_COMPLETE",
+            "ADOPT_COMPLETE",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(cluster_status_code(Some(s)), i as f64);
+        }
+        assert_eq!(cluster_status_code(None), -1.0);
+
+        assert_eq!(dns_status_code(Some("PENDING")), 0.0);
+        assert_eq!(dns_status_code(Some("ACTIVE")), 1.0);
+        assert_eq!(dns_status_code(Some("ERROR")), 3.0);
+        assert_eq!(dns_status_code(Some("DELETED")), -1.0);
+        assert_eq!(dns_status_code(None), -1.0);
+        assert_eq!(database_status_code(Some("BUILD")), 1.0);
+        assert_eq!(database_status_code(Some("ERROR")), 12.0);
+        assert_eq!(database_status_code(None), -1.0);
+    }
+}

@@ -2741,4 +2741,69 @@ mod tests {
         assert!(!incomplete_tr.is_complete);
         assert_eq!(incomplete_tr.failed_hop, Some(2));
     }
+
+    #[test]
+    fn probe_network_failure_descriptions_cover_ipv6_and_ipv4_variants() {
+        let v6_addr: SocketAddr = "[2001:db8::1]:443"
+            .parse()
+            .ok()
+            .unwrap_or_else(|| SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST), 443));
+        let v4_addr: SocketAddr =
+            SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 1)), 443);
+
+        // IPv6 AddrNotAvailable (certain + ambiguous)
+        let e_addr = std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "no ipv6 addr");
+        let msg_v6_amb = describe_probe_network_failure("ex.com", &e_addr, Some(v6_addr), true)
+            .unwrap_or_default();
+        assert!(msg_v6_amb.contains("IPv6"));
+
+        // IPv6 NetworkUnreachable (is_tcp=false -> certain, is_tcp=true -> uncertain)
+        let e_net = std::io::Error::new(std::io::ErrorKind::NetworkUnreachable, "no route");
+        let msg_v6_certain = describe_probe_network_failure("ex.com", &e_net, Some(v6_addr), false)
+            .unwrap_or_default();
+        assert!(msg_v6_certain.contains("cannot send IPv6"));
+        let msg_v6_uncert = describe_probe_network_failure("ex.com", &e_net, Some(v6_addr), true)
+            .unwrap_or_default();
+        assert!(msg_v6_uncert.contains("over IPv6"));
+
+        // IPv4 NetworkUnreachable (is_tcp=true -> uncertain, is_tcp=false -> certain) + AddrNotAvailable
+        let msg_v4_uncert = describe_probe_network_failure("ex.com", &e_net, Some(v4_addr), true)
+            .unwrap_or_default();
+        assert!(msg_v4_uncert.contains("may have no route"));
+        let msg_v4_certain = describe_probe_network_failure("ex.com", &e_net, Some(v4_addr), false)
+            .unwrap_or_default();
+        assert!(msg_v4_certain.contains("has no route"));
+        let msg_v4_addr = describe_probe_network_failure("ex.com", &e_addr, Some(v4_addr), true)
+            .unwrap_or_default();
+        assert!(msg_v4_addr.contains("could not send traffic"));
+
+        // PortFailure::new covering Lookup, NoAddresses, LookupTimedOut, TimedOut, and probe-side Refused
+        let f1 = PortFailure::new("ex.com", 443, HostConnectError::NoAddresses);
+        assert_eq!(f1.error_code.as_deref(), Some("ENOTFOUND"));
+        let f2 = PortFailure::new("ex.com", 443, HostConnectError::LookupTimedOut);
+        assert!(f2.is_timeout);
+        let f3 = PortFailure::new(
+            "ex.com",
+            443,
+            HostConnectError::TimedOut {
+                addrs: vec![v4_addr],
+            },
+        );
+        assert!(f3.is_timeout);
+        let f4 = PortFailure::new(
+            "ex.com",
+            443,
+            HostConnectError::Refused(vec![
+                ConnectAttemptError {
+                    addr: v6_addr,
+                    error: std::io::Error::new(std::io::ErrorKind::NetworkUnreachable, "no route"),
+                },
+                ConnectAttemptError {
+                    addr: v6_addr,
+                    error: std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "no addr"),
+                },
+            ]),
+        );
+        assert!(f4.cause.contains("IPv6"));
+    }
 }

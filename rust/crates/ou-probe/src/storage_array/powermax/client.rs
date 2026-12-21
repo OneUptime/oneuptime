@@ -767,3 +767,86 @@ impl UnisphereClient {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unisphere_error_classify_describe_and_fatal_cover_every_variant() {
+        let addr = StorageArrayAddress {
+            url: "https://uni.lab:8443".into(),
+            host: "uni.lab".into(),
+            port: 8443,
+            is_ip_address: false,
+        };
+
+        let e_col = UnisphereError::Collection(ClassifiedStorageArrayError::new(
+            StorageArrayCollectionErrorCode::NoArrays,
+            "none",
+        ));
+        assert_eq!(e_col.describe(), "none");
+        assert!(e_col.is_fatal());
+        assert_eq!(
+            e_col.classify(Some(&addr), "uni.lab", "ops").code,
+            StorageArrayCollectionErrorCode::NoArrays
+        );
+
+        let e_401 = UnisphereError::Http {
+            status: 401,
+            path: "/v1/systems".into(),
+            server_message: "bad".into(),
+        };
+        assert!(e_401.is_fatal());
+        assert!(e_401.is_status(&[401]));
+        assert_eq!(
+            e_401.classify(Some(&addr), "uni.lab", "ops").code,
+            StorageArrayCollectionErrorCode::InvalidLogin
+        );
+
+        let e_403 = UnisphereError::Http {
+            status: 403,
+            path: "/v1/systems?select=id".into(),
+            server_message: "denied".into(),
+        };
+        assert!(!e_403.is_fatal());
+        let c403 = e_403.classify(Some(&addr), "uni.lab", "ops");
+        assert_eq!(c403.code, StorageArrayCollectionErrorCode::MissingRole);
+        assert!(c403.message.contains("/v1/systems"));
+
+        let e_500 = UnisphereError::Http {
+            status: 500,
+            path: "/v1/systems".into(),
+            server_message: "boom".into(),
+        };
+        assert_eq!(
+            e_500.classify(Some(&addr), "uni.lab", "ops").code,
+            StorageArrayCollectionErrorCode::ApiError
+        );
+
+        let e_502 = UnisphereError::Http {
+            status: 502,
+            path: "/v1/systems".into(),
+            server_message: String::new(),
+        };
+        assert!(e_502
+            .classify(None, "uni.lab", "ops")
+            .message
+            .contains("HTTP 502"));
+
+        let e_not = UnisphereError::NotRestApi("html page".into());
+        assert!(!e_not.is_fatal());
+        assert_eq!(
+            e_not.classify(Some(&addr), "uni.lab", "ops").code,
+            StorageArrayCollectionErrorCode::NotManagementServer
+        );
+
+        let e_tr =
+            UnisphereError::Transport(StorageArrayTransportError::RequestTimedOut("slow".into()));
+        assert!(e_tr.is_fatal());
+        assert_eq!(
+            e_tr.classify(Some(&addr), "uni.lab", "ops").code,
+            StorageArrayCollectionErrorCode::TimedOut
+        );
+    }
+}

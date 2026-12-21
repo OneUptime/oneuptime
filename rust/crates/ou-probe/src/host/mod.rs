@@ -12,6 +12,9 @@ pub mod tls;
 pub mod types;
 pub mod winrm;
 
+#[cfg(test)]
+mod coverage_tests;
+
 pub use types::{
     parse_collection_job, parse_connection_test_job, HostCollectionCredentials,
     HostCollectionErrorCode, HostCollectionJob, HostCollectionOptions, HostCollectionProtocol,

@@ -2530,4 +2530,131 @@ mod tests {
         assert_eq!(tls12_res.post_quantum_key_exchange_group, None);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn pqc_secondary_probe_covers_classical_tls13_rejection_mlkem_and_error_helpers(
+    ) -> TestResult {
+        // 1. pqc_group_name all arms + ssl_timeout_message + map_rustls_error_code_with_chain all arms
+        assert_eq!(
+            pqc_group_name(NamedGroup::X25519MLKEM768),
+            Some("X25519MLKEM768")
+        );
+        assert_eq!(
+            pqc_group_name(NamedGroup::secp256r1MLKEM768),
+            Some("SecP256r1MLKEM768")
+        );
+        assert_eq!(
+            pqc_group_name(NamedGroup::secp384r1MLKEM1024),
+            Some("SecP384r1MLKEM1024")
+        );
+        assert_eq!(pqc_group_name(NamedGroup::X25519), None);
+        assert!(ssl_timeout_message(Duration::from_millis(1500)).contains("1500ms"));
+
+        let ca = TestCa::new()?;
+        let (leaf_cert, leaf_key) = localhost_leaf(&ca)?;
+        assert_eq!(
+            map_rustls_error_code(
+                &RustlsError::InvalidCertificate(rustls::CertificateError::Expired),
+                &leaf_cert
+            ),
+            "CERT_HAS_EXPIRED"
+        );
+        assert_eq!(
+            map_rustls_error_code(
+                &RustlsError::InvalidCertificate(rustls::CertificateError::NotValidYet),
+                &leaf_cert
+            ),
+            "CERT_NOT_YET_VALID"
+        );
+        assert_eq!(
+            map_rustls_error_code(
+                &RustlsError::InvalidCertificate(rustls::CertificateError::NotValidForName),
+                &leaf_cert
+            ),
+            "ERR_TLS_CERT_ALTNAME_INVALID"
+        );
+        assert_eq!(
+            map_rustls_error_code(
+                &RustlsError::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
+                &leaf_cert
+            ),
+            "UNABLE_TO_VERIFY_LEAF_SIGNATURE"
+        );
+
+        // 2. TLS 1.3 server offering ONLY classical X25519 -> primary handshake succeeds with TLSv1.3
+        //    classical group, triggering `probe_post_quantum_key_exchange` which gets a TLS alert rejection -> Some(false)!
+        let mut classical_provider = aws_lc_rs::default_provider();
+        classical_provider.kx_groups = vec![aws_lc_rs::kx_group::X25519];
+        let server_cfg = ServerConfig::builder_with_provider(Arc::new(classical_provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_no_client_auth()
+            .with_single_cert(vec![CertificateDer::from(leaf_cert)], leaf_key)?;
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_cfg));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let acc = acceptor.clone();
+                tokio::spawn(async move {
+                    let _ = acc.accept(stream).await;
+                });
+            }
+        });
+        let out = check_certificate_with(
+            Route::Direct(&SystemResolver),
+            "127.0.0.1",
+            port,
+            Duration::from_secs(5),
+            0,
+            std::slice::from_ref(&ca.cert),
+            None,
+        )
+        .await;
+        srv.abort();
+        assert_eq!(out.ssl_response.tls_protocol.as_deref(), Some("TLSv1.3"));
+        assert_eq!(
+            out.ssl_response.supports_post_quantum_key_exchange,
+            Some(false)
+        );
+        assert_eq!(out.ssl_response.post_quantum_key_exchange_group, None);
+
+        // 3. Direct probe_post_quantum_key_exchange against ML-KEM TLS 1.3 server + too-short timeout + bad host
+        static TLS13_ONLY: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS13];
+        let (mlkem_port, mlkem_srv) = start_tls_server(TLS13_ONLY, localhost_leaf(&ca)?).await?;
+        let (pqc_ok, pqc_grp) = probe_post_quantum_key_exchange(
+            &SystemResolver,
+            "127.0.0.1",
+            mlkem_port,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert_eq!(pqc_ok, Some(true));
+        assert_eq!(pqc_grp.as_deref(), Some("X25519MLKEM768"));
+        mlkem_srv.abort();
+
+        assert_eq!(
+            probe_post_quantum_key_exchange(
+                &SystemResolver,
+                "127.0.0.1",
+                1,
+                Duration::from_millis(50)
+            )
+            .await,
+            (None, None)
+        );
+        assert_eq!(
+            probe_post_quantum_key_exchange(
+                &SystemResolver,
+                "not a valid host!!",
+                443,
+                Duration::from_secs(1)
+            )
+            .await,
+            (None, None)
+        );
+        Ok(())
+    }
 }

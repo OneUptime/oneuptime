@@ -56,6 +56,9 @@ use url::{form_urlencoded, Url};
 mod ssrf_and_errors;
 mod tls_and_json5;
 
+#[cfg(test)]
+mod coverage_tests;
+
 pub(crate) use ssrf_and_errors::*;
 pub(crate) use tls_and_json5::*;
 

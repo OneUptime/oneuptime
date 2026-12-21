@@ -12,6 +12,8 @@
 //!   and async UDP poll client.
 
 mod codec;
+#[cfg(test)]
+mod coverage_tests;
 mod inventory_and_walk;
 mod session;
 #[cfg(test)]

@@ -922,3 +922,418 @@ impl XenOrchestraEventsReader {
         Ok(results)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::xcp_ng::http::{XcpNgHttpResponse, XcpNgTransportError};
+    use async_trait::async_trait;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+
+    type XoHandlerFn = Arc<
+        dyn Fn(&XcpNgHttpRequest) -> Result<XcpNgHttpResponse, XcpNgTransportError> + Send + Sync,
+    >;
+
+    struct ScriptedXoTransport {
+        handler: XoHandlerFn,
+    }
+
+    impl std::fmt::Debug for ScriptedXoTransport {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("ScriptedXoTransport").finish()
+        }
+    }
+
+    #[async_trait]
+    impl XcpNgTransport for ScriptedXoTransport {
+        async fn send(
+            &self,
+            req: XcpNgHttpRequest,
+        ) -> Result<XcpNgHttpResponse, XcpNgTransportError> {
+            (self.handler)(&req)
+        }
+    }
+
+    fn resp(status: u16, body: String) -> Result<XcpNgHttpResponse, XcpNgTransportError> {
+        Ok(XcpNgHttpResponse {
+            status,
+            headers: BTreeMap::new(),
+            body,
+        })
+    }
+
+    #[test]
+    fn xo_events_planners_cover_messages_and_backup_watermarks() {
+        // 1. select_new_messages: equal-ts dedup + append, newer-ts replace, empty fresh
+        let wm = XcpNgMessageWatermark {
+            read_until: "2026-01-01T00:00:10.000Z".into(),
+            uuids_at_read_until: vec!["u1".into()],
+        };
+        let mk_msg = |uuid: &str, ts: &str| XcpNgPoolMessage {
+            uuid: uuid.into(),
+            name: "ALARM".into(),
+            priority: 1,
+            object_class: "Host".into(),
+            object_uuid: "h1".into(),
+            pool_id: "p1".into(),
+            timestamp: ts.into(),
+            body: String::new(),
+        };
+        let (empty, same_wm) =
+            select_new_messages(&wm, vec![mk_msg("u1", "2026-01-01T00:00:10.000Z")], 10);
+        assert!(empty.is_empty());
+        assert_eq!(same_wm.uuids_at_read_until, vec!["u1"]);
+
+        let (at_same, combined_wm) = select_new_messages(
+            &wm,
+            vec![
+                mk_msg("u1", "2026-01-01T00:00:10.000Z"),
+                mk_msg("u2", "2026-01-01T00:00:10.000Z"),
+            ],
+            10,
+        );
+        assert_eq!(at_same.len(), 1);
+        assert_eq!(combined_wm.uuids_at_read_until, vec!["u1", "u2"]);
+
+        let (newer, next_wm) = select_new_messages(
+            &wm,
+            vec![
+                mk_msg("u3", "2026-01-01T00:00:20.000Z"),
+                mk_msg("u4", "2026-01-01T00:00:20.000Z"),
+            ],
+            10,
+        );
+        assert_eq!(newer.len(), 2);
+        assert_eq!(next_wm.uuids_at_read_until, vec!["u3", "u4"]);
+
+        // 2. Backup planners: get_backup_read_since, merge_backup_summaries, plan_backup_read, advance_backup_watermark
+        let now_ms = 1_700_000_000_000i64;
+        assert_eq!(
+            get_backup_read_since(None, now_ms),
+            now_ms - XCP_NG_BACKUP_FIRST_READ_LOOKBACK_MS
+        );
+        let mk_sum = |id: &str, job_id: &str, start: i64, status: &str| XoBackupLogSummary {
+            id: id.into(),
+            job_id: job_id.into(),
+            job_name: "Nightly".into(),
+            start,
+            status: status.into(),
+        };
+        let merged = merge_backup_summaries(
+            vec![
+                mk_sum("r1", "j1", 100, "pending"),
+                mk_sum("r2", "j1", 200, "success"),
+            ],
+            vec![
+                mk_sum("r1", "j1", 100, "success"), // replaces pending
+                mk_sum("r2", "j1", 200, "pending"), // does not overwrite non-pending
+            ],
+        );
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].status, "success");
+        assert_eq!(merged[1].status, "success");
+
+        // > XCP_NG_MAX_BACKUP_RUNS_PER_JOB_PER_READ triggers passed_over
+        let many: Vec<XoBackupLogSummary> = (0..8)
+            .map(|i| mk_sum(&format!("r{i}"), "j1", now_ms + i * 1000, "success"))
+            .collect();
+        let (kept, passed) = plan_backup_read(None, &many);
+        assert_eq!(kept.len(), XCP_NG_MAX_BACKUP_RUNS_PER_JOB_PER_READ);
+        assert_eq!(passed.len(), 3);
+
+        // advance_backup_watermark: empty summaries + give_up_before + tracked_runs overflow (>200)
+        let wm_empty = advance_backup_watermark(None, &[], &[], now_ms);
+        assert_eq!(
+            wm_empty.read_since,
+            now_ms - XCP_NG_BACKUP_FIRST_READ_LOOKBACK_MS
+        );
+
+        let prev_tracked: Vec<XcpNgTrackedBackupRun> = (0..210)
+            .map(|i| XcpNgTrackedBackupRun {
+                run_id: format!("prev-{i}"),
+                start: now_ms - 10_000 + i,
+            })
+            .collect();
+        let prev_wm = XcpNgBackupWatermark {
+            read_since: now_ms - 100_000,
+            delivered_run_ids: vec!["prev-0".into()],
+            tracked_runs: prev_tracked,
+        };
+        let sums = vec![
+            mk_sum(
+                "stale-pend",
+                "j1",
+                now_ms - XCP_NG_BACKUP_PENDING_GIVE_UP_MS - 10_000,
+                "pending",
+            ),
+            mk_sum("fresh-pend", "j1", now_ms - 1_000, "pending"),
+            mk_sum("deliv-1", "j1", now_ms, "success"),
+        ];
+        let next = advance_backup_watermark(Some(&prev_wm), &sums, &["deliv-1".into()], now_ms);
+        assert_eq!(next.tracked_runs.len(), XCP_NG_MAX_TRACKED_BACKUP_RUNS);
+        assert!(next.delivered_run_ids.contains(&"deliv-1".to_string()));
+        assert!(!next.tracked_runs.iter().any(|t| t.run_id == "stale-pend"));
+    }
+
+    #[tokio::test]
+    async fn xo_events_reader_covers_errors_budget_cleared_messages_backups_and_patches() {
+        let pool_uuid = "11111111-2222-3333-4444-555555555555";
+        let host_uuid = "22222222-3333-4444-5555-666666666666";
+        let host2_uuid = "33333333-4444-5555-6666-777777777777";
+        let now_fn: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync> = Arc::new(|| {
+            Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
+                .single()
+                .unwrap_or_else(Utc::now)
+        });
+
+        // 1. Invalid cookie token rejected immediately + Debug impl
+        let noop_tr: Arc<dyn XcpNgTransport> = Arc::new(ScriptedXoTransport {
+            handler: Arc::new(|_| resp(200, "[]".into())),
+        });
+        let reader_dbg = XenOrchestraEventsReader {
+            transport: Arc::clone(&noop_tr),
+            where_str: "xo.local".into(),
+            token: "ok".into(),
+            user_agent: "ua".into(),
+            started_at_ms: 0,
+            budget_ms: 1000,
+            now: Arc::clone(&now_fn),
+            token_rejected: false,
+        };
+        assert!(format!("{reader_dbg:?}").contains("XenOrchestraEventsReader"));
+
+        let bad_tok_rep = XenOrchestraEventsReader::read(
+            Arc::clone(&noop_tr),
+            "xo.local".into(),
+            "bad\ntoken".into(),
+            &XcpNgEventsJobState::default(),
+            &[pool_uuid.into()],
+            None,
+            Arc::clone(&now_fn),
+            Duration::from_secs(30),
+            "18.8.0",
+        )
+        .await;
+        assert!(bad_tok_rep.problems.messages.is_some());
+        assert!(bad_tok_rep.problems.backups.is_some());
+
+        // 2. Pools 200 + messages 403 -> preserves pool HA/master state on known watermark + backups 404 + patches 403 explained!
+        let err_tr = Arc::new(ScriptedXoTransport {
+            handler: Arc::new(move |req| {
+                if req.path.starts_with("/rest/v0/pools") {
+                    resp(200, json!([{"id": pool_uuid, "name_label": "P1", "HA_enabled": true, "master": host_uuid}]).to_string())
+                } else if req.path.starts_with("/rest/v0/messages") {
+                    resp(403, "{}".into())
+                } else if req.path.starts_with("/rest/v0/backup-logs") {
+                    resp(404, "{}".into())
+                } else if req.path.starts_with("/rest/v0/hosts?") {
+                    resp(200, json!([{"id": host_uuid, "$pool": pool_uuid, "name_label": "h1", "power_state": "Running"}]).to_string())
+                } else if req.path.contains("/missing_patches") {
+                    resp(403, "{}".into())
+                } else {
+                    resp(200, "[]".into())
+                }
+            }),
+        });
+        let known_state = XcpNgEventsJobState {
+            pools: vec![XcpNgPoolEventsJobState {
+                pool_id: pool_uuid.into(),
+                message_watermark: Some(XcpNgMessageWatermark {
+                    read_until: "2026-06-01T11:00:00.000Z".into(),
+                    uuids_at_read_until: Vec::new(),
+                }),
+                open_message_ids: Vec::new(),
+            }],
+            backup_watermark: None,
+            check_patches: true,
+        };
+        let rep_err = XenOrchestraEventsReader::read(
+            err_tr,
+            "xo.local".into(),
+            "valid-token".into(),
+            &known_state,
+            &[pool_uuid.into()],
+            None,
+            Arc::clone(&now_fn),
+            Duration::from_secs(30),
+            "18.8.0",
+        )
+        .await;
+        assert!(rep_err
+            .problems
+            .messages
+            .as_deref()
+            .is_some_and(|s| s.contains("403")));
+        assert!(rep_err
+            .problems
+            .backups
+            .as_deref()
+            .is_some_and(|s| s.contains("404")));
+        assert!(rep_err
+            .problems
+            .patches
+            .as_deref()
+            .is_some_and(|s| s.contains("HTTP 403")));
+        assert_eq!(rep_err.pools.len(), 1); // pool HA state preserved!
+
+        // 3. Full run: first watermark (non-UUID + UUID pool), cleared messages, tracked backup runs + summary job_name fill + unreadable jobs warning + mixed patch outcomes!
+        let full_tr = Arc::new(ScriptedXoTransport {
+            handler: Arc::new(move |req| {
+                if req.path.starts_with("/rest/v0/pools") {
+                    resp(200, "not-json".into()) // hits read_json_body None error!
+                } else if req.path.starts_with("/rest/v0/messages")
+                    && req.path.contains("fields=id&")
+                {
+                    resp(200, json!([{"id": "open-keep"}]).to_string())
+                } else if req.path.starts_with("/rest/v0/alarms") && req.path.contains("fields=id&")
+                {
+                    resp(200, json!([]).to_string())
+                } else if req.path.starts_with("/rest/v0/messages") {
+                    resp(200, json!([{"id": "m-1", "name": "HOST_SYNC_DATA_FAILED", "time": 1_780_315_200, "$pool": pool_uuid, "$object": host_uuid, "body": "sync"}]).to_string())
+                } else if req.path.starts_with("/rest/v0/alarms") {
+                    resp(200, json!([]).to_string())
+                } else if req.path.starts_with("/rest/v0/backup-logs/run-1") {
+                    resp(200, json!({"id": "run-1", "jobId": "job-1", "jobName": "job-1", "start": 1_780_315_000_000i64, "end": 1_780_315_100_000i64, "status": "success"}).to_string())
+                } else if req.path.starts_with("/rest/v0/backup-logs/run-err") {
+                    resp(500, "{}".into()) // non-401 per-run error ignored
+                } else if req.path.starts_with("/rest/v0/backup-logs") {
+                    resp(200, json!([
+                        {"id": "run-1", "jobId": "job-1", "jobName": "Daily Job", "start": 1_780_315_000_000i64, "status": "success"},
+                        {"id": "run-err", "jobId": "job-1", "jobName": "Daily Job", "start": 1_780_315_050_000i64, "status": "failure"}
+                    ]).to_string())
+                } else if req.path.starts_with("/rest/v0/backup-jobs")
+                    || req.path.starts_with("/rest/v0/schedules")
+                {
+                    resp(200, json!([]).to_string()) // job_count==0 && !summaries.is_empty() -> warning!
+                } else if req.path.starts_with("/rest/v0/hosts?") {
+                    resp(200, json!([
+                        {"id": host_uuid, "$pool": pool_uuid, "name_label": "h1", "power_state": "Running"},
+                        {"id": host2_uuid, "$pool": pool_uuid, "name_label": "h2", "power_state": "Running"}
+                    ]).to_string())
+                } else if req.path.contains("22222222") {
+                    resp(200, json!([{"name": "xs-patch-1"}]).to_string())
+                } else {
+                    Err(XcpNgTransportError::ConnectionRefused("host2 down".into()))
+                }
+            }),
+        });
+        let full_state = XcpNgEventsJobState {
+            pools: vec![XcpNgPoolEventsJobState {
+                pool_id: pool_uuid.into(),
+                message_watermark: Some(XcpNgMessageWatermark {
+                    read_until: "2026-06-01T11:00:00.000Z".into(),
+                    uuids_at_read_until: Vec::new(),
+                }),
+                open_message_ids: vec!["open-keep".into(), "open-keep".into(), "open-gone".into()],
+            }],
+            backup_watermark: Some(XcpNgBackupWatermark {
+                read_since: 1_780_310_000_000,
+                delivered_run_ids: Vec::new(),
+                tracked_runs: vec![XcpNgTrackedBackupRun {
+                    run_id: "run-1".into(),
+                    start: 1_780_315_000_000,
+                }],
+            }),
+            check_patches: true,
+        };
+        let tok_summary = XcpNgApiTokenSummary {
+            expires_at: None,
+            user_name: Some("readonly".into()),
+            error_code: None,
+            error_message: None,
+            can_read_alarms: Some(true),
+            can_read_messages: Some(true),
+            can_read_backup_logs: Some(true),
+            is_read_only: Some(true),
+        };
+        let rep_full = XenOrchestraEventsReader::read(
+            full_tr,
+            "xo.local".into(),
+            "valid-token".into(),
+            &full_state,
+            &[pool_uuid.into(), "not-a-uuid-pool".into()],
+            Some(&tok_summary),
+            Arc::clone(&now_fn),
+            Duration::from_secs(30),
+            "18.8.0",
+        )
+        .await;
+        assert!(rep_full.warnings.iter().any(|w| w.contains("backup jobs")));
+        assert_eq!(
+            rep_full
+                .pools
+                .iter()
+                .find(|p| p.pool_id == pool_uuid)
+                .map(|p| p.cleared_message_ids.clone()),
+            Some(vec!["open-gone".to_string()])
+        );
+        assert_eq!(rep_full.host_patches.as_ref().map(Vec::len), Some(1));
+
+        // 4. 401 during patches sets token_rejected -> clears pools/backups/patches!
+        let tok401_tr = Arc::new(ScriptedXoTransport {
+            handler: Arc::new(move |req| {
+                if req.path.starts_with("/rest/v0/hosts?") {
+                    resp(200, json!([{"id": host_uuid, "$pool": pool_uuid, "name_label": "h1", "power_state": "Running"}]).to_string())
+                } else if req.path.contains("/missing_patches") {
+                    resp(401, "{}".into())
+                } else {
+                    resp(200, "[]".into())
+                }
+            }),
+        });
+        let rep_401 = XenOrchestraEventsReader::read(
+            tok401_tr,
+            "xo.local".into(),
+            "expired-token".into(),
+            &XcpNgEventsJobState {
+                pools: Vec::new(),
+                backup_watermark: None,
+                check_patches: true,
+            },
+            &[pool_uuid.into()],
+            None,
+            Arc::clone(&now_fn),
+            Duration::from_secs(30),
+            "18.8.0",
+        )
+        .await;
+        assert!(rep_401.pools.is_empty());
+        assert!(rep_401.backup_runs.is_none());
+        assert!(rep_401.host_patches.is_none());
+        assert!(rep_401
+            .problems
+            .messages
+            .as_deref()
+            .is_some_and(|s| s.contains("refused the API token")));
+
+        // 5. Over-budget skips backups with warning
+        let ticks = Arc::new(AtomicI64::new(1_780_315_200_000));
+        let ticks_c = Arc::clone(&ticks);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_c = Arc::clone(&calls);
+        let advancing_now = Arc::new(move || {
+            let n = calls_c.fetch_add(1, Ordering::SeqCst);
+            let ms = ticks_c.load(Ordering::SeqCst) + (n as i64) * 5_000;
+            Utc.timestamp_millis_opt(ms)
+                .single()
+                .unwrap_or_else(Utc::now)
+        });
+        let rep_budget = XenOrchestraEventsReader::read(
+            noop_tr,
+            "xo.local".into(),
+            "valid-token".into(),
+            &XcpNgEventsJobState::default(),
+            &[pool_uuid.into()],
+            None,
+            advancing_now,
+            Duration::from_millis(100),
+            "18.8.0",
+        )
+        .await;
+        assert!(rep_budget
+            .warnings
+            .iter()
+            .any(|w| w.contains("took too long")));
+    }
+}

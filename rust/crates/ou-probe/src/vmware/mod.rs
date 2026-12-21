@@ -26,6 +26,9 @@ pub mod soap;
 pub mod tls;
 pub mod xml;
 
+#[cfg(test)]
+mod coverage_tests;
+
 use crate::trusted_ca::TrustedCas;
 use crate::vmware::address::{normalize_vcenter_address, VCenterAddress};
 use crate::vmware::inventory::{
