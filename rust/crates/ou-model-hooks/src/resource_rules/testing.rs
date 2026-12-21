@@ -198,3 +198,64 @@ pub fn took(seeded: &SeededRules) -> (Vec<String>, Vec<(String, bool)>) {
         vec![(seeded.owner.clone(), false)],
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{register_model_hooks, ModelHookDeps};
+    use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn seed_link_rules_for_every_new_ruled_and_took_live_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let err = SeedError("boom".to_string());
+        assert_eq!(err.to_string(), "boom");
+        assert!(join_of("NoSuchTable", "labels").is_err());
+        assert!(join_of("Service", "noSuchRelation").is_err());
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = Uuid::new_v4().to_string();
+        let _ = seed(
+            &pool,
+            &project,
+            "Project",
+            json!({ "_id": project, "name": "TestingHelperCo" }),
+        )
+        .await?;
+
+        let seeded = rules_for_every_new(&pool, &project, "Service").await?;
+        let deps = ModelHookDeps::new().with_postgres(pool.clone());
+        let mut hooks = PgHookRegistry::new();
+        register_model_hooks(&mut hooks, &deps)?;
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        );
+        let svc_tbl = find_table("Service").ok_or("Service")?;
+        let created = service
+            .create(
+                svc_tbl,
+                json!({ "projectId": project, "name": "Helper API" })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                &InteractionProps::root(),
+                vec![],
+            )
+            .await?;
+        let svc_id = created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("svc id")?;
+        let got = ruled(&pool, "Service", svc_id).await?;
+        assert_eq!(got, took(&seeded));
+        Ok(())
+    }
+}

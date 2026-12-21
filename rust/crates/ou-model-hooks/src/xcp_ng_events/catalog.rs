@@ -834,3 +834,268 @@ pub fn read_alarm_body(body: &str) -> Option<XcpNgAlarmReading> {
         value: parsed_value,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alert_and_object_type_wire_roundtrips_and_labels() {
+        for alert in [
+            XcpNgMessageAlert::VmCrashed,
+            XcpNgMessageAlert::HaHostFailed,
+            XcpNgMessageAlert::HaStatefileLost,
+            XcpNgMessageAlert::HaProtectedVmRestartFailed,
+            XcpNgMessageAlert::PbdPlugFailed,
+            XcpNgMessageAlert::StorageGcNoSpace,
+            XcpNgMessageAlert::PoolMasterChanged,
+            XcpNgMessageAlert::OtherAlarm,
+            XcpNgMessageAlert::None,
+        ] {
+            assert_eq!(XcpNgMessageAlert::from_wire(alert.as_str()), alert);
+        }
+        assert_eq!(
+            XcpNgMessageAlert::from_wire("unknown"),
+            XcpNgMessageAlert::None
+        );
+
+        for (obj, wire, label) in [
+            (XcpNgMessageObjectType::Pool, "pool", "Pool"),
+            (XcpNgMessageObjectType::Host, "host", "Host"),
+            (XcpNgMessageObjectType::Vm, "vm", "VM"),
+            (
+                XcpNgMessageObjectType::StorageRepository,
+                "sr",
+                "Storage repository",
+            ),
+            (XcpNgMessageObjectType::Vdi, "vdi", "Virtual disk"),
+            (XcpNgMessageObjectType::Other, "other", "Object"),
+            (XcpNgMessageObjectType::Unknown, "unknown", "Object"),
+        ] {
+            assert_eq!(obj.as_str(), wire);
+            assert_eq!(obj.fallback_label(), label);
+        }
+
+        assert_eq!(
+            object_type_from_class(Some("VM")),
+            XcpNgMessageObjectType::Vm
+        );
+        assert_eq!(
+            object_type_from_class(Some("Host")),
+            XcpNgMessageObjectType::Host
+        );
+        assert_eq!(
+            object_type_from_class(Some("SR")),
+            XcpNgMessageObjectType::StorageRepository
+        );
+        assert_eq!(
+            object_type_from_class(Some("Pool")),
+            XcpNgMessageObjectType::Pool
+        );
+        assert_eq!(
+            object_type_from_class(Some("VDI")),
+            XcpNgMessageObjectType::Vdi
+        );
+        assert_eq!(
+            object_type_from_class(Some("")),
+            XcpNgMessageObjectType::Unknown
+        );
+        assert_eq!(
+            object_type_from_class(None),
+            XcpNgMessageObjectType::Unknown
+        );
+        assert_eq!(
+            object_type_from_class(Some("Custom")),
+            XcpNgMessageObjectType::Other
+        );
+
+        assert_eq!(message_severity_number(1), 21);
+        assert_eq!(message_severity_number(2), 17);
+        assert_eq!(message_severity_number(3), 13);
+        assert_eq!(message_severity_number(4), 10);
+        assert_eq!(message_severity_number(5), 9);
+
+        assert!(is_alerting_priority(1));
+        assert!(is_alerting_priority(3));
+        assert!(!is_alerting_priority(4));
+        assert!(is_feed_priority(4));
+        assert!(!is_feed_priority(5));
+        assert!(is_message_clearable(XcpNgMessageAlert::VmCrashed));
+        assert!(!is_message_clearable(XcpNgMessageAlert::None));
+        assert!(!is_message_clearable(XcpNgMessageAlert::PoolMasterChanged));
+    }
+
+    #[test]
+    fn every_xapi_catalog_message_pattern_and_alarm_body_parses() {
+        let all_names = [
+            "HA_STATEFILE_LOST",
+            "HA_HEARTBEAT_APPROACHING_TIMEOUT",
+            "HA_STATEFILE_APPROACHING_TIMEOUT",
+            "HA_XAPI_HEALTHCHECK_APPROACHING_TIMEOUT",
+            "HA_NETWORK_BONDING_ERROR",
+            "HA_POOL_OVERCOMMITTED",
+            "HA_POOL_DROP_IN_PLAN_EXISTS_FOR",
+            "HA_PROTECTED_VM_RESTART_FAILED",
+            "HA_HOST_FAILED",
+            "HA_HOST_WAS_FENCED",
+            "METADATA_LUN_HEALTHY",
+            "METADATA_LUN_BROKEN",
+            "IP_CONFIGURED_PIF_CAN_UNPLUG",
+            "VIF_QOS_FAILED",
+            "VBD_QOS_FAILED",
+            "VCPU_QOS_FAILED",
+            "BOND_STATUS_CHANGED",
+            "MULTIPATH_PERIODIC_ALERT",
+            "VM_STARTED",
+            "VM_SHUTDOWN",
+            "VM_REBOOTED",
+            "VM_MIGRATED",
+            "VM_SNAPSHOTTED",
+            "VM_SNAPSHOT_REVERTED",
+            "VM_CHECKPOINTED",
+            "VM_SUSPENDED",
+            "VM_RESUMED",
+            "VM_PAUSED",
+            "VM_UNPAUSED",
+            "VM_CLONED",
+            "VM_SECURE_BOOT_FAILED",
+            "VM_CRASHED",
+            "HOST_SYNC_DATA_FAILED",
+            "HOST_CLOCK_SKEW_DETECTED",
+            "HOST_CLOCK_WENT_BACKWARDS",
+            "POOL_MASTER_TRANSITION",
+            "HOST_CPU_FEATURES_DOWN",
+            "HOST_CPU_FEATURES_UP",
+            "POOL_CPU_FEATURES_DOWN",
+            "POOL_CPU_FEATURES_UP",
+            "XAPI_STARTUP_BLOCKED_AS_VERSION_HIGHER_THAN_COORDINATOR",
+            "FAILED_LOGIN_ATTEMPTS",
+            "TLS_VERIFICATION_EMERGENCY_DISABLED",
+            "PERIODIC_UPDATE_SYNC_FAILED",
+            "PBD_PLUG_FAILED_ON_SERVER_START",
+            "SM_GC_NO_SPACE",
+            "VDI_CBT_METADATA_INCONSISTENT",
+            "VDI_CBT_SNAPSHOT_FAILED",
+            "VDI_CBT_RESIZE_FAILED",
+            "ALARM",
+            "WLB_CONSULTATION_FAILED",
+            "WLB_OPTIMIZATION_ALERT",
+            "EXTAUTH_INIT_IN_HOST_FAILED",
+            "EXTAUTH_IN_POOL_IS_NON_HOMOGENEOUS",
+            "LICENSE_DOES_NOT_SUPPORT_POOLING",
+            "LICENSE_EXPIRES_SOON",
+            "LICENSE_EXPIRED",
+            "LICENSE_SERVER_CONNECTED",
+            "LICENSE_SERVER_UNAVAILABLE",
+            "GRACE_LICENSE",
+            "LICENSE_NOT_AVAILABLE",
+            "LICENSE_SERVER_UNREACHABLE",
+            "LICENSE_SERVER_VERSION_OBSOLETE",
+            "PVS_PROXY_NO_CACHE_SR_AVAILABLE",
+            "PVS_PROXY_SETUP_FAILED",
+            "PVS_PROXY_NO_SERVER_AVAILABLE",
+            "PVS_PROXY_SR_OUT_OF_SPACE",
+            "VMPP_SNAPSHOT_LOCK_FAILED",
+            "VMPP_SNAPSHOT_SUCCEEDED",
+            "VMPP_SNAPSHOT_FAILED",
+            "VMPP_ARCHIVE_LOCK_FAILED",
+            "VMPP_ARCHIVE_FAILED_0",
+            "VMPP_ARCHIVE_SUCCEEDED",
+            "VMPP_ARCHIVE_TARGET_MOUNT_FAILED",
+            "VMPP_ARCHIVE_TARGET_UNMOUNT_FAILED",
+            "VMPP_LICENSE_ERROR",
+            "VMPP_XAPI_LOGON_FAILURE",
+            "VMPP_SNAPSHOT_MISSED_EVENT",
+            "VMPP_ARCHIVE_MISSED_EVENT",
+            "VMPP_SNAPSHOT_ARCHIVE_ALREADY_EXISTS",
+            "VMSS_SNAPSHOT_LOCK_FAILED",
+            "VMSS_SNAPSHOT_SUCCEEDED",
+            "VMSS_SNAPSHOT_FAILED",
+            "VMSS_LICENSE_ERROR",
+            "VMSS_XAPI_LOGON_FAILURE",
+            "VMSS_SNAPSHOT_MISSED_EVENT",
+            "CLUSTER_QUORUM_APPROACHING_LOST",
+            "CLUSTER_HOST_ENABLE_FAILED",
+            "CLUSTER_HOST_FENCING",
+            "CLUSTER_HOST_LEAVING",
+            "CLUSTER_HOST_JOINING",
+            "HOST_SERVER_CERTIFICATE_EXPIRED",
+            "HOST_INTERNAL_CERTIFICATE_EXPIRED",
+            "POOL_CA_CERTIFICATE_EXPIRED",
+            "POOL_PINNED_CERTIFICATE_EXPIRED",
+            "ALL_RUNNING_VMS_IN_ANTI_AFFINITY_GRP_ON_SINGLE_HOST",
+        ];
+        for name in all_names {
+            let def = get_message_definition(name, None);
+            assert!((1..=5).contains(&def.priority), "{name}");
+            assert!(!def.title.is_empty(), "{name}");
+        }
+
+        // Dynamic certificate expiry & kernel error/warning prefixes + unknown names
+        for prefix in [
+            "HOST_SERVER_CERTIFICATE_EXPIRING_",
+            "HOST_INTERNAL_CERTIFICATE_EXPIRING_",
+            "POOL_CA_CERTIFICATE_EXPIRING_",
+            "POOL_PINNED_CERTIFICATE_EXPIRING_",
+        ] {
+            assert_eq!(
+                get_message_definition(&format!("{prefix}30"), None).priority,
+                3
+            );
+            assert_eq!(
+                get_message_definition(&format!("{prefix}14"), None).priority,
+                2
+            );
+            assert_eq!(
+                get_message_definition(&format!("{prefix}07"), None).priority,
+                1
+            );
+            assert_eq!(
+                get_message_definition(&format!("{prefix}99"), None).object_type,
+                XcpNgMessageObjectType::Unknown
+            );
+        }
+        assert_eq!(
+            get_message_definition("HOST_KERNEL_ENCOUNTERED_ERROR_OOM", None).priority,
+            2
+        );
+        assert_eq!(
+            get_message_definition("HOST_KERNEL_ENCOUNTERED_WARNING_IRQ", None).priority,
+            3
+        );
+        let custom = get_message_definition("CUSTOM_PLUGIN_EVENT", Some(2));
+        assert_eq!(custom.title, "Custom plugin event");
+        assert_eq!(custom.alert, XcpNgMessageAlert::OtherAlarm);
+        assert_eq!(get_message_definition("___", None).title, "XAPI message");
+        assert_eq!(normalize_message_priority(Some(0)), None);
+        assert_eq!(normalize_message_priority(Some(6)), None);
+
+        // read_alarm_body edge cases
+        assert_eq!(read_alarm_body(""), None);
+        assert_eq!(read_alarm_body("no value prefix"), None);
+        assert_eq!(read_alarm_body("value: 0.95\n<name value=\"\"/>"), None);
+        assert_eq!(
+            read_alarm_body(
+                "value: 0.95\nconfig:\n<variable>\n<name value=\"cpu_usage\"/>\n</variable>"
+            ),
+            Some(XcpNgAlarmReading {
+                variable: "cpu_usage".to_string(),
+                value: Some(0.95),
+            })
+        );
+        assert_eq!(
+            read_alarm_body("value: \n<name value=\"mem\"/>"),
+            Some(XcpNgAlarmReading {
+                variable: "mem".to_string(),
+                value: None,
+            })
+        );
+        assert_eq!(
+            read_alarm_body("value: NaN\n<name value=\"disk\"/>"),
+            Some(XcpNgAlarmReading {
+                variable: "disk".to_string(),
+                value: None,
+            })
+        );
+    }
+}

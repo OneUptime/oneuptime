@@ -1271,5 +1271,24 @@ mod tests {
             "config": { "credentialId": Uuid::new_v4().to_string() }
         }]);
         assert!(get_removed_credential_refusal(&cred_steps, &[]).is_some());
+
+        let unnamed_step = json!([{
+            "type": "Kubernetes",
+            "config": { "kubeconfig": "apiVersion: v1" }
+        }]);
+        assert!(get_step_secret_field_refusal(&unnamed_step)
+            .as_deref()
+            .is_some_and(|m| m.contains("of type Kubernetes")));
+
+        let id1 = Uuid::new_v4().to_string();
+        let dup_creds = json!([
+            "skip-non-obj",
+            { "type": "HTTP", "config": { "credentialId": id1 } },
+            { "type": "SSH", "config": { "credentialId": id1 } },
+            { "type": "Kubernetes", "config": { "credentialId": id1.to_uppercase() } }
+        ]);
+        assert_eq!(get_step_credential_ids(&dup_creds).len(), 1);
+        let held = [HashSet::from([id1.to_ascii_lowercase()])];
+        assert_eq!(get_removed_credential_refusal(&dup_creds, &held), None);
     }
 }

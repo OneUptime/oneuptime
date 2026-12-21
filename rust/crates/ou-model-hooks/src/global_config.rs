@@ -2425,4 +2425,36 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn integer_parsing_choices_formatting_and_retention_validation_cover_edges() {
+        assert_eq!(parse_integer_value("x", &json!(10)).ok(), Some(10));
+        assert_eq!(parse_integer_value("x", &json!(10.0)).ok(), Some(10));
+        assert!(parse_integer_value("x", &json!(10.5)).is_err());
+        assert_eq!(parse_integer_value("x", &json!("-42")).ok(), Some(-42));
+        assert!(parse_integer_value("x", &json!("abc")).is_err());
+        assert!(parse_integer_value("x", &json!(true)).is_err());
+
+        assert_eq!(format_choices_list(&[]), "");
+        assert_eq!(format_choices_list(&[30]), "30");
+        assert_eq!(format_choices_list(&[30, 90, 365]), "30, 90 or 365");
+
+        assert!(is_empty_retention_value(&Value::Null));
+        assert!(is_empty_retention_value(&json!("  ")));
+        assert!(is_empty_retention_value(&json!("0")));
+        assert!(is_empty_retention_value(&json!(0)));
+        assert!(is_empty_retention_value(&json!(0.0)));
+        assert!(!is_empty_retention_value(&json!(30)));
+        assert!(!is_empty_retention_value(&json!(false)));
+
+        let mut row = map_of(json!({ "notificationLogRetentionInDays": "0" }));
+        assert!(validate_choice_log_retentions(&mut row).is_ok());
+        assert_eq!(
+            row.get("notificationLogRetentionInDays"),
+            Some(&Value::Null)
+        );
+
+        let mut row_bad = map_of(json!({ "notificationLogRetentionInDays": 17 }));
+        assert!(validate_choice_log_retentions(&mut row_bad).is_err());
+    }
 }

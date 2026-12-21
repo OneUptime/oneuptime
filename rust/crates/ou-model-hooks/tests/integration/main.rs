@@ -4,6 +4,7 @@ mod account_writes;
 mod alert_episode_feed;
 mod alert_feed;
 mod api_key_grant_ceiling;
+mod audit_coverage_hooks;
 mod authz_reads_and_writes;
 mod base_class_hooks;
 mod cloud_cost_report_hooks;

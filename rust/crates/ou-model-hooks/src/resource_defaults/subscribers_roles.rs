@@ -1312,3 +1312,83 @@ async fn collect_duplicate_or_replaced_subscribers(
     }
     Ok(replaced_ids)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn subscriber_contact_and_webhook_validators_cover_all_branches() {
+        assert!(is_valid_subscriber_phone("+1 (415) 555-2671"));
+        assert!(!is_valid_subscriber_phone("12345"));
+        assert!(!is_valid_subscriber_phone(
+            "1234567890123456789012345678901"
+        ));
+        assert!(!is_valid_subscriber_phone("123-abc-4567"));
+
+        assert!(is_valid_subscriber_slack_webhook(
+            "https://hooks.slack.com/services/T000/B000/XXXX"
+        ));
+        assert!(!is_valid_subscriber_slack_webhook(
+            "http://hooks.slack.com/services/T/B/X"
+        ));
+        assert!(!is_valid_subscriber_slack_webhook(
+            "https://evil.example/services/T/B/X"
+        ));
+        assert!(!is_valid_subscriber_slack_webhook(
+            "https://hooks.slack.com/services/"
+        ));
+        assert!(!is_valid_subscriber_slack_webhook("not-a-url"));
+
+        assert!(is_valid_subscriber_teams_webhook(
+            "https://org.webhook.office.com/webhookb2/abc"
+        ));
+        assert!(is_valid_subscriber_teams_webhook(
+            "https://prod.logic.azure.com/workflows/abc"
+        ));
+        assert!(is_valid_subscriber_teams_webhook(
+            "https://x.environment.api.powerplatform.com/invoke"
+        ));
+        assert!(is_valid_subscriber_teams_webhook(
+            "https://outlook.office365.com/webhook/abc"
+        ));
+        assert!(!is_valid_subscriber_teams_webhook(
+            "http://org.webhook.office.com/webhookb2/abc"
+        ));
+        assert!(!is_valid_subscriber_teams_webhook(
+            "https://evil.example/webhook"
+        ));
+        assert!(!is_valid_subscriber_teams_webhook("not-a-url"));
+
+        assert!(validate_subscriber_generic_webhook("https://hooks.example.com/notify").is_ok());
+        assert!(validate_subscriber_generic_webhook("not-a-url").is_err());
+        assert!(validate_subscriber_generic_webhook("ftp://hooks.example.com/notify").is_err());
+        assert!(validate_subscriber_generic_webhook("http://localhost:8080/hook").is_err());
+        assert!(validate_subscriber_generic_webhook("http://127.0.0.1/hook").is_err());
+        assert!(validate_subscriber_generic_webhook("http://169.254.169.254/latest").is_err());
+
+        let now = Utc::now();
+        let unsub = json!({ "isUnsubscribed": true })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert!(!subscriber_holds_contact(&unsub, now));
+        let confirmed = json!({ "isSubscriptionConfirmed": true })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert!(subscriber_holds_contact(&confirmed, now));
+        let fresh = json!({ "createdAt": (now - ChronoDuration::hours(1)).to_rfc3339() })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert!(subscriber_holds_contact(&fresh, now));
+        let expired = json!({ "createdAt": (now - ChronoDuration::hours(SUBSCRIBER_CONFIRMATION_TTL_HOURS + 5)).to_rfc3339() })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert!(!subscriber_holds_contact(&expired, now));
+        assert!(subscriber_holds_contact(&Map::new(), now));
+    }
+}

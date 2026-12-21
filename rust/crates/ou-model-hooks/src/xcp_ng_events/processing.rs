@@ -1244,3 +1244,491 @@ pub fn process_pool_events(input: XcpNgPoolEventsInput<'_>) -> XcpNgPoolEventsOu
         derived: run.derived,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::xcp_ng_events::types::{XcpNgBackupSchedule, XcpNgMissingPatch};
+    use chrono::Duration;
+    use serde_json::json;
+
+    fn sample_pool() -> XcpNgStoredPool {
+        XcpNgStoredPool {
+            xcp_ng_pool_id: "00000000-0000-0000-0000-000000000001".to_string(),
+            pool_identifier: "pool-1".to_string(),
+            name: "Prod Pool".to_string(),
+            reported_name: Some("Prod Pool".to_string()),
+            xen_orchestra_name: Some("XO-Prod".to_string()),
+            is_ha_enabled: Some(true),
+            ha_host_failures_to_tolerate: Some(1),
+            ha_plan_exists_for: Some(1),
+            is_ha_overcommitted: Some(false),
+            master_host_external_id: Some("host-1".to_string()),
+            backup_jobs: Some(vec![XcpNgPoolBackupJob {
+                job_id: "job-old".to_string(),
+                name: "Old Job".to_string(),
+                mode: Some("delta".to_string()),
+                job_type: Some("backup".to_string()),
+                is_scheduled: true,
+                interval_seconds: Some(86_400),
+                vm_count: 1,
+                last_success_at: None,
+                runs: Vec::new(),
+            }]),
+            event_state: Some(json!({
+                "haCouldTolerateHostFailure": true,
+                "openMessages": [{
+                    "id": "open-msg-1",
+                    "name": "VM_CRASHED",
+                    "alert": "vm_crashed",
+                    "objectType": "vm",
+                    "objectUuid": "vm-1",
+                    "objectName": "web-1",
+                    "raisedAt": "2026-12-01T00:00:00Z"
+                }],
+                "openBackupFailures": [{
+                    "jobId": "job-1",
+                    "jobName": "Nightly",
+                    "runId": "run-prev",
+                    "failedAt": "2026-12-01T00:00:00Z"
+                }, {
+                    "jobId": "job-old",
+                    "jobName": "Old Job",
+                    "runId": "run-old",
+                    "failedAt": "2026-12-01T00:00:00Z"
+                }],
+                "jobVmIds": {
+                    "job-old": ["vm-1"]
+                },
+                "backupsWatchedSince": "2026-11-01T00:00:00Z"
+            })),
+            patches_checked_at: None,
+        }
+    }
+
+    fn sample_inventory(now: DateTime<Utc>) -> Vec<XcpNgStoredResource> {
+        vec![
+            XcpNgStoredResource {
+                kind: "Host".to_string(),
+                external_id: "host-1".to_string(),
+                name: Some("xen-01".to_string()),
+                is_up: Some(true),
+                is_enabled: Some(true),
+                is_control_domain: None,
+                last_successful_backup_at: None,
+                backup_interval_seconds: None,
+                missing_patch_count: Some(2),
+            },
+            XcpNgStoredResource {
+                kind: "Host".to_string(),
+                external_id: "host-2".to_string(),
+                name: None,
+                is_up: Some(false),
+                is_enabled: Some(true),
+                is_control_domain: None,
+                last_successful_backup_at: None,
+                backup_interval_seconds: None,
+                missing_patch_count: None,
+            },
+            XcpNgStoredResource {
+                kind: "VM".to_string(),
+                external_id: "vm-1".to_string(),
+                name: Some("web-1".to_string()),
+                is_up: Some(true),
+                is_enabled: Some(true),
+                is_control_domain: Some(false),
+                last_successful_backup_at: Some(now - Duration::days(3)),
+                backup_interval_seconds: Some(86_400),
+                missing_patch_count: None,
+            },
+            XcpNgStoredResource {
+                kind: "VM".to_string(),
+                external_id: "vm-2".to_string(),
+                name: None,
+                is_up: Some(true),
+                is_enabled: Some(true),
+                is_control_domain: Some(false),
+                last_successful_backup_at: None,
+                backup_interval_seconds: None,
+                missing_patch_count: None,
+            },
+            XcpNgStoredResource {
+                kind: "StorageRepository".to_string(),
+                external_id: "sr-1".to_string(),
+                name: Some("Local SR".to_string()),
+                is_up: None,
+                is_enabled: None,
+                is_control_domain: None,
+                last_successful_backup_at: None,
+                backup_interval_seconds: None,
+                missing_patch_count: None,
+            },
+            XcpNgStoredResource {
+                kind: "VDI".to_string(),
+                external_id: "vdi-1".to_string(),
+                name: Some("Disk 1".to_string()),
+                is_up: None,
+                is_enabled: None,
+                is_control_domain: None,
+                last_successful_backup_at: None,
+                backup_interval_seconds: None,
+                missing_patch_count: None,
+            },
+            XcpNgStoredResource {
+                kind: "Other".to_string(),
+                external_id: "".to_string(),
+                name: None,
+                is_up: None,
+                is_enabled: None,
+                is_control_domain: None,
+                last_successful_backup_at: None,
+                backup_interval_seconds: None,
+                missing_patch_count: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn process_pool_events_covers_master_ha_messages_cleared_backups_schedules_and_patches() {
+        let now = Utc::now();
+        let pool = sample_pool();
+        let inventory = sample_inventory(now);
+        let pool_state = XcpNgPoolState {
+            pool_id: "pool-1".to_string(),
+            ha_enabled: true,
+            ha_host_failures_to_tolerate: Some(2),
+            ha_plan_exists_for: Some(0),
+            ha_overcommitted: Some(true),
+            master_host_uuid: Some("host-2".to_string()),
+        };
+
+        // 22 messages (triggers >20 feed cap), plus ALARM, POOL_MASTER_TRANSITION, other pool skipped, priority 5
+        let mut messages: Vec<XcpNgPoolMessage> = (0..22)
+            .map(|idx| XcpNgPoolMessage {
+                uuid: format!("msg-{idx}"),
+                pool_id: "pool-1".to_string(),
+                name: if idx == 0 {
+                    "ALARM".to_string()
+                } else if idx == 1 {
+                    "POOL_MASTER_TRANSITION".to_string()
+                } else if idx == 2 {
+                    "SM_GC_NO_SPACE".to_string()
+                } else if idx == 3 {
+                    "VDI_CBT_METADATA_INCONSISTENT".to_string()
+                } else {
+                    "HA_HOST_FAILED".to_string()
+                },
+                priority: if idx == 4 { Some(1) } else { None },
+                object_class: if idx == 0 {
+                    "VM".to_string()
+                } else if idx == 2 {
+                    "SR".to_string()
+                } else if idx == 3 {
+                    "VDI".to_string()
+                } else {
+                    "Host".to_string()
+                },
+                object_uuid: if idx == 0 {
+                    "vm-1".to_string()
+                } else if idx == 2 {
+                    "sr-1".to_string()
+                } else if idx == 3 {
+                    "vdi-1".to_string()
+                } else if idx == 5 {
+                    "unknown-uuid-9999".to_string()
+                } else if idx == 6 {
+                    "".to_string()
+                } else {
+                    "host-1".to_string()
+                },
+                timestamp: now.to_rfc3339(),
+                body: if idx == 0 {
+                    "value: 0.92\nconfig:\n<variable>\n<name value=\"cpu_usage\"/>\n</variable>"
+                        .to_string()
+                } else if idx == 2 {
+                    "".to_string()
+                } else {
+                    "detail text".to_string()
+                },
+            })
+            .collect();
+        messages.push(XcpNgPoolMessage {
+            uuid: "other-pool-msg".to_string(),
+            pool_id: "pool-other".to_string(),
+            name: "VM_CRASHED".to_string(),
+            priority: Some(2),
+            object_class: "VM".to_string(),
+            object_uuid: "vm-1".to_string(),
+            timestamp: now.to_rfc3339(),
+            body: String::new(),
+        });
+
+        let backup_runs = vec![
+            // Resolves previously open job-1 failure
+            XcpNgBackupRun {
+                run_id: "run-ok".to_string(),
+                job_id: "job-1".to_string(),
+                job_name: "Nightly".to_string(),
+                schedule_id: Some("sched-1".to_string()),
+                mode: Some("delta".to_string()),
+                status: XcpNgBackupStatus::Success,
+                started_at: (now - Duration::minutes(10)).to_rfc3339(),
+                ended_at: Some((now - Duration::minutes(5)).to_rfc3339()),
+                error: None,
+                vms: vec![XcpNgBackupVmResult {
+                    vm_id: "vm-1".to_string(),
+                    vm_name: Some("web-1".to_string()),
+                    status: XcpNgBackupStatus::Success,
+                    error: None,
+                    started_at: None,
+                    ended_at: Some((now - Duration::minutes(5)).to_rfc3339()),
+                    bytes: Some(1_048_576.0),
+                }],
+                included_vm_ids: vec!["vm-1".to_string()],
+                included_pool_ids: vec!["pool-1".to_string()],
+                omitted_vm_count: None,
+            },
+            // New failing backup run with failure + skipped VMs
+            XcpNgBackupRun {
+                run_id: "run-fail".to_string(),
+                job_id: "job-2".to_string(),
+                job_name: "Weekly".to_string(),
+                schedule_id: None,
+                mode: Some("full".to_string()),
+                status: XcpNgBackupStatus::Failure,
+                started_at: (now - Duration::minutes(4)).to_rfc3339(),
+                ended_at: Some((now - Duration::minutes(1)).to_rfc3339()),
+                error: Some("NFS unreachable".to_string()),
+                vms: vec![
+                    XcpNgBackupVmResult {
+                        vm_id: "vm-1".to_string(),
+                        vm_name: None,
+                        status: XcpNgBackupStatus::Failure,
+                        error: Some("disk full".to_string()),
+                        started_at: None,
+                        ended_at: None,
+                        bytes: Some(512.0),
+                    },
+                    XcpNgBackupVmResult {
+                        vm_id: "vm-2".to_string(),
+                        vm_name: None,
+                        status: XcpNgBackupStatus::Skipped,
+                        error: None,
+                        started_at: None,
+                        ended_at: None,
+                        bytes: None,
+                    },
+                ],
+                included_vm_ids: vec!["vm-1".to_string(), "vm-2".to_string()],
+                included_pool_ids: vec!["pool-1".to_string()],
+                omitted_vm_count: Some(1),
+            },
+        ];
+
+        let backup_jobs = vec![
+            XcpNgBackupJobInfo {
+                job_id: "job-1".to_string(),
+                name: "Nightly Renamed".to_string(),
+                mode: Some("full".to_string()),
+                job_type: Some("mirror".to_string()),
+                schedules: vec![XcpNgBackupSchedule {
+                    schedule_id: "s1".to_string(),
+                    cron: "0 2 * * *".to_string(),
+                    timezone: Some("UTC".to_string()),
+                    enabled: true,
+                }],
+                pool_ids: Some(vec!["pool-1".to_string()]),
+            },
+            XcpNgBackupJobInfo {
+                job_id: "job-2".to_string(),
+                name: "Weekly".to_string(),
+                mode: Some("full".to_string()),
+                job_type: Some("backup".to_string()),
+                schedules: vec![XcpNgBackupSchedule {
+                    schedule_id: "s2".to_string(),
+                    cron: "0 3 * * 0".to_string(),
+                    timezone: None,
+                    enabled: true,
+                }],
+                pool_ids: Some(vec!["pool-1".to_string()]),
+            },
+        ];
+
+        let host_patches = vec![
+            XcpNgHostPatches {
+                host_id: "host-1".to_string(),
+                patch_count: 3,
+                patches: vec![XcpNgMissingPatch {
+                    name: "XS82E001".to_string(),
+                    version: Some("1.0".to_string()),
+                    release: Some("1".to_string()),
+                    description: Some("Security fix".to_string()),
+                    size: Some(4096),
+                }],
+            },
+            XcpNgHostPatches {
+                host_id: "vm-1".to_string(), // non-Host skipped
+                patch_count: 1,
+                patches: Vec::new(),
+            },
+        ];
+
+        let watermark = XcpNgMessageWatermark {
+            read_until: now.to_rfc3339(),
+            uuids_at_read_until: vec!["msg-0".to_string()],
+        };
+        let backup_wm = XcpNgBackupWatermark {
+            read_since: now.timestamp_millis(),
+            delivered_run_ids: vec!["run-ok".to_string()],
+            tracked_runs: Vec::new(),
+        };
+
+        let out = process_pool_events(XcpNgPoolEventsInput {
+            now,
+            source: XcpNgEventSource::XenOrchestra,
+            pool: &pool,
+            inventory: &inventory,
+            pool_state: Some(&pool_state),
+            messages_read: true,
+            messages: &messages,
+            message_watermark: Some(&watermark),
+            cleared_message_ids: &["open-msg-1".to_string()],
+            backup_runs: Some(&backup_runs),
+            backup_jobs: Some(&backup_jobs),
+            backup_watermark: Some(&backup_wm),
+            host_patches: Some(&host_patches),
+            patches_checked: true,
+            problems: XcpNgEventReadProblems::default(),
+        });
+
+        assert!(out
+            .feed
+            .iter()
+            .any(|f| f.event_type == FEED_EVENT_MASTER_CHANGED));
+        assert!(out
+            .feed
+            .iter()
+            .any(|f| f.event_type == FEED_EVENT_HA_CHANGED));
+        assert!(out
+            .feed
+            .iter()
+            .any(|f| f.event_type == FEED_EVENT_BACKUP_FAILED));
+        assert!(out
+            .feed
+            .iter()
+            .any(|f| f.markdown.contains("more XCP-ng messages")));
+        assert!(!out.records.is_empty());
+        assert!(!out.vm_backup_updates.is_empty());
+        assert!(!out.vm_interval_updates.is_empty());
+        assert_eq!(out.host_patch_updates.len(), 1);
+        assert!(out.derived.ha.is_some());
+        assert!(!out.derived.vm_backups.is_empty());
+        assert!(!out.derived.host_patches.is_empty());
+
+        // summarize_run_for_pool unrelated run returns None
+        let unrelated = summarize_run_for_pool(
+            &backup_runs[0],
+            &HashSet::new(),
+            &HashMap::new(),
+            false,
+            false,
+        );
+        assert!(unrelated.is_none());
+        assert_eq!(
+            object_type_of_kind("Unknown"),
+            XcpNgMessageObjectType::Other
+        );
+    }
+
+    #[test]
+    fn process_pool_events_covers_ha_enable_disable_and_recovery_transitions() {
+        let now = Utc::now();
+        let inventory = sample_inventory(now);
+
+        let mut pool_ha_off = sample_pool();
+        pool_ha_off.is_ha_enabled = Some(false);
+        let out_on = process_pool_events(XcpNgPoolEventsInput {
+            now,
+            source: XcpNgEventSource::Xapi,
+            pool: &pool_ha_off,
+            inventory: &inventory,
+            pool_state: Some(&XcpNgPoolState {
+                pool_id: "pool-1".to_string(),
+                ha_enabled: true,
+                ha_host_failures_to_tolerate: Some(1),
+                ha_plan_exists_for: Some(1),
+                ha_overcommitted: Some(false),
+                master_host_uuid: None,
+            }),
+            messages_read: false,
+            messages: &[],
+            message_watermark: None,
+            cleared_message_ids: &[],
+            backup_runs: None,
+            backup_jobs: None,
+            backup_watermark: None,
+            host_patches: None,
+            patches_checked: false,
+            problems: XcpNgEventReadProblems::default(),
+        });
+        assert!(out_on.feed.iter().any(|f| f.markdown.contains("turned on")));
+
+        let mut pool_ha_recover = sample_pool();
+        pool_ha_recover.event_state = Some(json!({ "haCouldTolerateHostFailure": false }));
+        let out_off = process_pool_events(XcpNgPoolEventsInput {
+            now,
+            source: XcpNgEventSource::Xapi,
+            pool: &pool_ha_recover,
+            inventory: &inventory,
+            pool_state: Some(&XcpNgPoolState {
+                pool_id: "pool-1".to_string(),
+                ha_enabled: false,
+                ha_host_failures_to_tolerate: None,
+                ha_plan_exists_for: None,
+                ha_overcommitted: None,
+                master_host_uuid: None,
+            }),
+            messages_read: false,
+            messages: &[],
+            message_watermark: None,
+            cleared_message_ids: &[],
+            backup_runs: None,
+            backup_jobs: None,
+            backup_watermark: None,
+            host_patches: None,
+            patches_checked: false,
+            problems: XcpNgEventReadProblems::default(),
+        });
+        assert!(out_off
+            .feed
+            .iter()
+            .any(|f| f.markdown.contains("turned off")));
+
+        // HA recovers tolerance (prev_could=false -> now_can=true)
+        let out_rec = process_pool_events(XcpNgPoolEventsInput {
+            now,
+            source: XcpNgEventSource::Xapi,
+            pool: &pool_ha_recover,
+            inventory: &inventory,
+            pool_state: Some(&XcpNgPoolState {
+                pool_id: "pool-1".to_string(),
+                ha_enabled: true,
+                ha_host_failures_to_tolerate: Some(1),
+                ha_plan_exists_for: Some(1),
+                ha_overcommitted: Some(false),
+                master_host_uuid: None,
+            }),
+            messages_read: false,
+            messages: &[],
+            message_watermark: None,
+            cleared_message_ids: &[],
+            backup_runs: None,
+            backup_jobs: None,
+            backup_watermark: None,
+            host_patches: None,
+            patches_checked: false,
+            problems: XcpNgEventReadProblems::default(),
+        });
+        assert!(out_rec.feed.iter().any(|f| f.markdown.contains("again")));
+    }
+}

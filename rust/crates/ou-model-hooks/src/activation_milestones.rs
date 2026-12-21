@@ -81,7 +81,7 @@ pub async fn is_state_acknowledged_in_pg(
     state_id: Uuid,
 ) -> bool {
     let sql = format!(
-        r#"SELECT "_id", "order",
+        r#"SELECT "_id", "order"::bigint AS "order",
                   COALESCE("isAcknowledgedState", false) AS "isAcknowledgedState",
                   COALESCE("isResolvedState", false) AS "isResolvedState"
            FROM "{state_table}"
