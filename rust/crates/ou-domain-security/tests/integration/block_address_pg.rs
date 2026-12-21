@@ -40,12 +40,13 @@ use ou_domain_platform::state::{
     PlatformDomainState, PlatformStore,
 };
 use ou_domain_platform::{build_router, PlatformAuth, PlatformError};
+use ou_domain_security::executors::SecurityResponseExecutor;
 use ou_domain_security::playbook::address_blocks::NOT_ENFORCED_ANYWHERE_ERROR;
 use ou_domain_security::playbook::engine::RUN_PLAYBOOK_JOB;
 use ou_domain_security::playbook::run_hooks::{
     start_one_step_run, EngineOneStepRunStarter, OneStepRunRequest,
 };
-use ou_http_kit::ssrf::SsrfPolicy;
+use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_jobs::PgJobQueue;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -676,7 +677,6 @@ async fn setup_world(pool: &PgPool, ch: Option<ClickHouseClient>) -> TestResult<
     .with_env(EnvSource::from_pairs([
         ("HOST", "oneuptime.example.com"),
         ("HTTP_PROTOCOL", "https"),
-        ("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1"),
     ]))
     .with_mail_service(mail)
     .with_workspace_messaging(Arc::clone(&workspace));
@@ -1015,6 +1015,17 @@ impl TestWorld {
         ou_workers::register_executors(&mut registry, &self.deps);
         ou_domain_platform::register_executors(&mut registry, &self.deps);
         ou_domain_security::register_executors(&mut registry, &self.deps);
+        let loopback_policy = SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+            ..SsrfPolicy::default()
+        };
+        registry.register_job(
+            RUN_PLAYBOOK_JOB,
+            Arc::new(
+                SecurityResponseExecutor::new(self.deps.clone()).with_ssrf_policy(loopback_policy),
+            ),
+        );
         let jobs = self.drain_jobs(RUN_PLAYBOOK_JOB).await?;
         let count = jobs.len();
         let spec = find_job_spec(RUN_PLAYBOOK_JOB, false).ok_or("RunPlaybook spec")?;

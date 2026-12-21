@@ -1838,8 +1838,8 @@ async fn send_notification_covers_step_regressed_ai_hold_ended_approval_evidence
                "_id", "createdAt", "updatedAt", "version", "projectId", "securityCaseId",
                "title", "severity", "source", "fingerprint", "ruleName", "matchedEvents"
            ) VALUES (
-               $1, NOW(), NOW(), 1, $2, $3, 'SQLi Probe', 'High', 'DetectionRule', 'fp-sqli-1',
-               'SQLi Probe', '{"outcomes":{"Rejected":42,"ReachedApp":3}}'::jsonb
+               $1, NOW(), NOW(), 1, $2, $3, 'SQLi Probe', 'High', 'Detection Rule', 'fp-sqli-1',
+               'SQLi Probe', '{"outcomes":{"Rejected":42,"Reached App":3,"Reached Database":2}}'::jsonb
            )"#,
     )
     .bind(Uuid::new_v4())
@@ -1974,7 +1974,9 @@ async fn send_notification_covers_step_regressed_ai_hold_ended_approval_evidence
     assert!(app_mail[0]
         .html
         .contains("10.0.0.1: matches 10.0.0.0/8 on your protected list"));
-    assert!(app_mail[0].html.contains("45 requests behind the case"));
+    assert!(app_mail[0].html.contains("47 requests behind the case"));
+    assert!(app_mail[0].html.contains("Reached the app: 3"));
+    assert!(app_mail[0].html.contains("Reached the database: 2"));
     assert!(app_mail[0]
         .html
         .contains("Nothing it acts on is on your protected list."));

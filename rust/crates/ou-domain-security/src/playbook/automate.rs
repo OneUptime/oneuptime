@@ -189,12 +189,13 @@ impl StepContext<'_> {
         let payload = self.case_payload().await?;
         let check = certificate_check(&self.step.config);
         let has_ca_certificate = matches!(check, WebhookCertificateCheck::ByCaCertificate(_));
+        let masked_url = mask_webhook_address(&url);
         let could_not = |reason: &str| {
             let reason = reason.trim();
             Outcome::failed(if reason.is_empty() {
-                format!("The webhook could not be sent to {url}.")
+                format!("The webhook could not be sent to {masked_url}.")
             } else {
-                format!("The webhook could not be sent to {url}: {reason}")
+                format!("The webhook could not be sent to {masked_url}: {reason}")
             })
         };
         if self.is_project_blocked().await {
@@ -250,7 +251,7 @@ impl StepContext<'_> {
                 match (&checked.certificate_refusal, checked.delivery.status_code) {
                     (Some(refusal), _) => certificate_refusal_message(
                         refusal.clone(),
-                        host.as_deref().unwrap_or(&url),
+                        host.as_deref().unwrap_or(&masked_url),
                         has_ca_certificate,
                     ),
                     (None, Some(code)) if is_retryable_webhook_status(code) => format!(
@@ -267,7 +268,7 @@ impl StepContext<'_> {
         if let Some(reason) = reason {
             return Ok(could_not(&mask_webhook_address_in(&reason, &url)));
         }
-        let host = host_and_port.unwrap_or_else(|| url.clone());
+        let host = host_and_port.unwrap_or_else(|| masked_url.clone());
         Ok(Outcome::succeeded(said(
             &["Sent the case to the webhook at **", "**."],
             &[&host],

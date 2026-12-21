@@ -59,9 +59,19 @@ pub fn build_base_url(org_url: &str) -> Result<String, ConnectorError> {
     }
     let parsed = Url::parse(trimmed)
         .map_err(|_| ConnectorError::new("Okta organization URL must be a valid https:// URL."))?;
-    if !matches!(parsed.scheme(), "https" | "http") {
+    if parsed.scheme() != "https" {
         return Err(ConnectorError::new(
             "Okta organization URL must start with https://.",
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ConnectorError::new(
+            "Okta organization URL must not contain embedded credentials.",
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(ConnectorError::new(
+            "Okta organization URL must not contain a query string or fragment.",
         ));
     }
     let path = parsed.path().trim_end_matches('/');
@@ -538,5 +548,25 @@ impl OktaResponseClient {
             return Err(failure(step, &resp, &[&self.api_token], hint));
         }
         Ok(OktaContainmentOutcome::Done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_base_url_enforces_https_and_rejects_credentials_query_and_fragment() {
+        assert_eq!(
+            build_base_url("https://acme.okta.com/").ok().as_deref(),
+            Some("https://acme.okta.com")
+        );
+        assert!(build_base_url("http://acme.okta.com").is_err());
+        assert!(build_base_url("http://127.0.0.1:8080").is_err());
+        assert!(build_base_url("https://user:secret@acme.okta.com").is_err());
+        assert!(build_base_url("https://user@acme.okta.com").is_err());
+        assert!(build_base_url("https://acme.okta.com?foo=bar").is_err());
+        assert!(build_base_url("https://acme.okta.com#frag").is_err());
+        assert!(build_base_url("   ").is_err());
     }
 }

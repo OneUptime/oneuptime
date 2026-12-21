@@ -6,8 +6,8 @@
 //!   `security_hunts_pg_ch.rs`.)
 //! - `#14475`: SecurityCase & 4 other hook-filled NOT NULL models + whole-schema
 //!   guard test, real `declare-incident`, honest AI button refusals, Security > Overview
-//!   metrics, AI hold expiry (`TimeRanOut`), deterministic
-//!   `who_can_read_security_cases`, feed fetch purge.
+//!   metrics, AI hold expiry (`TimeRanOut` via `security_case_ai_hold::review_holds`),
+//!   feed fetch purge.
 //! - `#14476`: real IP blocking/unblocking & enforcement,
 //!   firewall feed formats (empty placeholder, nftables `flush set`, IPv6 CIDR
 //!   allowlist, legacy+keyed secret fallback).
@@ -27,6 +27,7 @@ use ou_db_pg::{
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::security_case_ai_hold::review_holds;
 use ou_domain_platform::security_data::{
     blocklist_source_ip_allows, hash_blocklist_secret, match_blocklist_secret,
     render_blocklist_feed_for_family, BlocklistFeedFormat,
@@ -34,7 +35,6 @@ use ou_domain_platform::security_data::{
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_detection::{
     evaluate_due_detection_rules, purge_expired_feed_fetches, remove_expired_watchlist_values,
-    review_expired_ai_holds, who_can_read_security_cases,
 };
 use ou_domain_platform::security_entity_risk::recorder::EntityRisk;
 use ou_domain_platform::security_playbook_blocklist::{
@@ -722,6 +722,32 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .execute(&pool)
     .await?;
 
+    // Enable AI hold + automatic response and seed a Critical priority above High so
+    // `security_case_ai_hold::review_holds` holds below Critical until `aiHoldUntil` expires.
+    let critical_priority_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityCasePriority" (
+               "_id", "version", "projectId", "name", "slug", "color", "isCriticalPriority",
+               "acknowledgeWithinInMinutes", "containWithinInMinutes", "order",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Critical', 'critical', '#dc2626', true, 15, 60, 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(critical_priority_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "enableSecurityCaseAiRespondsFirst" = true,
+               "enableAutomaticSecurityCaseResponse" = true,
+               "securityCaseAiHoldBelowPriorityId" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .bind(critical_priority_id)
+    .execute(&pool)
+    .await?;
+
     // Seed SecurityCase with existing AI verdict, expired AI hold, and a falsely stamped SLA miss
     let case_id = Uuid::new_v4();
     let now = Utc::now();
@@ -729,13 +755,13 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
         r#"INSERT INTO "SecurityCase" (
                "_id", "version", "projectId", "caseNumber", "caseNumberWithPrefix",
                "title", "securityCaseStatusId", "securityCasePriorityId",
-               "aiVerdict", "aiHoldOutcome", "aiHoldUntil",
+               "aiVerdict", "aiResponseState", "aiHoldOutcome", "aiHoldUntil",
                "acknowledgedAt", "acknowledgeDueAt", "acknowledgeMissedAt",
                "containDueAt",
                "createdByActorType", "createdAt", "updatedAt"
            ) VALUES (
                $1, 1, $2, 1, 'SEC-1', 'Lateral Movement Case', $3, $4,
-               'TruePositive', 'Holding', $5,
+               'TruePositive', 'Working', 'Holding', $5,
                $6, $7, $8,
                $9,
                'System', NOW() - INTERVAL '2 hours', NOW()
@@ -753,8 +779,8 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .execute(&pool)
     .await?;
 
-    // 1. AI hold release sets `TimeRanOut`
-    assert_eq!(review_expired_ai_holds(&pool, now).await?, 1);
+    // 1. AI hold release via `security_case_ai_hold::review_holds` sets `TimeRanOut`
+    assert_eq!(review_holds(&pool, deps.service.as_ref(), now).await?, 1);
     let hold_outcome: Option<String> =
         sqlx::query_scalar(r#"SELECT "aiHoldOutcome" FROM "SecurityCase" WHERE "_id" = $1"#)
             .bind(case_id)
@@ -782,7 +808,20 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     let pid_str = project_id.to_string();
     let auth = common::user_headers(&uid_str, &pid_str);
 
-    // 3a. Security > Overview returns full `metrics` object
+    // 3a. Security > Overview returns full `metrics` object and canonical `"Detection Rule"` source
+    sqlx::query(
+        r#"INSERT INTO "SecurityDetection" (
+               "_id", "version", "projectId", "securityCaseId", "title", "severity",
+               "source", "fingerprint", "ruleName", "firstSeenAt", "lastSeenAt",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, $3, 'Empty Source Detection', 'High', '', 'fp-empty-src-1', 'Fallback Rule', NOW(), NOW(), 'System', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(case_id)
+    .execute(&pool)
+    .await?;
+
     let ov_resp = common::send_json(
         &router,
         Method::POST,
@@ -795,6 +834,16 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     let ov_json = ov_resp.json()?;
     assert!(ov_json.get("metrics").is_some());
     assert_eq!(ov_json["metrics"]["openCases"], 1);
+    let today_key = Utc::now().format("%Y-%m-%d").to_string();
+    let today_bucket = ov_json["detectionsPerDay"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|entry| entry.get("date").and_then(Value::as_str) == Some(today_key.as_str()))
+        })
+        .ok_or("missing today's detectionsPerDay bucket")?;
+    assert_eq!(today_bucket["bySource"]["Detection Rule"], json!(1));
+    assert!(today_bucket["bySource"].get("DetectionRule").is_none());
 
     // 3b. AI start button returns 400 and preserves existing `aiVerdict = 'TruePositive'`
     let ai_resp = common::send(
@@ -1148,7 +1197,6 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .execute(&pool)
     .await?;
     assert_eq!(purge_expired_feed_fetches(&pool, Utc::now()).await?, 1);
-    let _recipients = who_can_read_security_cases(&pool, project_id).await?;
 
     cf_server.abort();
     Ok(())

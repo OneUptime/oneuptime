@@ -1,27 +1,23 @@
 //! Security Detection, SIEM Connectors, Threat Intel, Hunts, Watchlists,
 //! Entity Risk Decay, Security Case Operations, and Blocklist Feed Health
-//! worker engines (`#14474` & `#14475`). Many still read settings Node's rows
-//! do not have or do less than Node's jobs did: `ou_workers::not_ported` names
-//! those jobs with what is missing (#14511), and the server neither schedules
-//! nor runs those it says are not run.
+//! worker executor (`SecurityDetectionAndOpsExecutor`).
 //!
-//! Registered over the stubs in `ou-workers/src/executors/{domain_sweeps,domain_jobs}.rs`:
-//! - `DetectionRules:EvaluateDetectionRules` & `EvaluateRealTime` (`#14474` Finding 1)
+//! Dispatches the ported security worker jobs:
+//! - `DetectionRules:EvaluateDetectionRules` & `EvaluateRealTime`
 //! - `SecurityEvents:PollSecurityEventConnections`, `RunSecurityEventConnection`
 //!   (`crate::security_connections`)
 //! - `SecurityEvents:ScanLogsForSecurityEvents`, `ScanTelemetryForSecurityEvents`,
-//!   `ForwardSecurityEvents` (`#14474` Finding 3)
-//! - `ThreatIntel:PollThreatIntelFeeds`, `MatchThreatIntelIndicators` (`#14474` Finding 4)
+//!   `ForwardSecurityEvents`
+//! - `ThreatIntel:PollThreatIntelFeeds`, `MatchThreatIntelIndicators`
 //! - `SecurityHunts:RunScheduledHunts` (`crate::security_hunts::scheduler`), `SendNotification`
 //!   (`crate::security_hunts::notifications`)
-//! - `SecurityWatchlists:ReadListsFromUrls`, `RemoveExpiredValues` (`#14474` Finding 6)
-//! - `SecurityEntityRisk:Refresh`, `RecomputeProject` (`#14474` Finding 7)
-//! - `SecurityCases:ReviewAiHolds`, `WorkCasesWithAi`, `CheckResponseTargets`
-//!   (`security_case_targets`), `SendAiWeeklyDigest`, `SendNotification` (`security_case_notifications`),
-//!   `CloseSourceAlerts` (`#14475` Findings 5, 6, 7); `FollowLinkedPullRequests` is
-//!   [`crate::security_case_pull_request_follower`]'s
+//! - `SecurityWatchlists:ReadListsFromUrls`, `RemoveExpiredValues`
+//! - `SecurityEntityRisk:Refresh`, `RecomputeProject`
+//! - `SecurityCases:ReviewAiHolds` (`security_case_ai_hold`), `WorkCasesWithAi`,
+//!   `CheckResponseTargets` (`security_case_targets`), `SendAiWeeklyDigest`,
+//!   `SendNotification` (`security_case_notifications`), `CloseSourceAlerts`,
+//!   `FollowLinkedPullRequests` (`crate::security_case_pull_request_follower`)
 //! - `SecurityBlocklist:CheckFeedsAreRead` (`security_blocklist_feed_health`), `PurgeFeedFetches`
-//!   (`#14475` Finding 7)
 
 use crate::live_data_source::resolve_and_validate_url;
 use crate::security_connections::SecurityConnections;
@@ -30,13 +26,13 @@ use axum::http::{header, HeaderMap, HeaderValue, Method};
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::ProjectLlm;
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
-use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
+use ou_http_kit::ssrf::SsrfPolicy;
 use ou_security_connectors::redaction::short_error_text;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -90,7 +86,7 @@ pub async fn remove_expired_watchlist_values(
 
     let unique_wls: BTreeSet<Uuid> = deleted_wls.iter().copied().collect();
     for wl_id in unique_wls {
-        let count: i64 = sqlx::query_scalar(
+        let count: i64 = match sqlx::query_scalar(
             r#"SELECT COUNT(*)::bigint FROM "SecurityWatchlistItem"
                WHERE "securityWatchlistId" = $1 AND "deletedAt" IS NULL
                  AND ("expiresAt" IS NULL OR "expiresAt" > $2)"#,
@@ -99,14 +95,31 @@ pub async fn remove_expired_watchlist_values(
         .bind(now)
         .fetch_one(pool)
         .await
-        .unwrap_or(0);
-        let _ = sqlx::query(
+        {
+            Ok(count) => count,
+            Err(error) => {
+                tracing::warn!(
+                    watchlist_id = %wl_id,
+                    %error,
+                    "SecurityWatchlists: could not recount remaining watchlist items"
+                );
+                continue;
+            }
+        };
+        if let Err(error) = sqlx::query(
             r#"UPDATE "SecurityWatchlist" SET "valueCount" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
         )
         .bind(wl_id)
         .bind(count as i32)
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::warn!(
+                watchlist_id = %wl_id,
+                %error,
+                "SecurityWatchlists: could not update watchlist valueCount"
+            );
+        }
     }
     Ok(deleted_wls.len() as u64)
 }
@@ -116,92 +129,8 @@ pub async fn remove_expired_watchlist_values(
 // ============================================================================
 
 // ============================================================================
-// 7. Security Case Operational Jobs & Firewall Feed Health (#14475 Findings 5, 6, 7)
+// 7. Blocklist Feed Fetch Purge
 // ============================================================================
-
-/// Releases expired AI holds (`aiHoldOutcome = 'Holding' AND aiHoldUntil <= now`),
-/// explicitly setting `aiHoldOutcome = 'TimeRanOut'` (fixing `COALESCE` bug that
-/// left `'Holding'` stuck forever!), setting `aiHoldEndedAt = now`, writing a case
-/// timeline entry, and resuming held playbooks.
-pub async fn review_expired_ai_holds(pool: &PgPool, now: DateTime<Utc>) -> Result<u64, String> {
-    let rows = sqlx::query(
-        r#"UPDATE "SecurityCase"
-           SET "aiHoldOutcome" = 'TimeRanOut',
-               "aiHoldEndedAt" = $1,
-               "aiResponseState" = 'HandedToPeople',
-               "aiHandOffReason" = COALESCE("aiHandOffReason", 'AI hold time ran out before completion.'),
-               "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "aiHoldOutcome" = 'Holding'
-             AND "aiHoldUntil" IS NOT NULL
-             AND "aiHoldUntil" <= $1
-           RETURNING "_id", "projectId""#,
-    )
-    .bind(now)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| format!("Failed to release expired AI holds: {err}"))?;
-
-    for r in &rows {
-        let case_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let _ = insert_case_feed_entry(
-            pool,
-            project_id,
-            case_id,
-            "AI hold window expired (`TimeRanOut`); case handed to responders.",
-            "AiHoldEnded",
-            now,
-        )
-        .await;
-    }
-
-    Ok(rows.len() as u64)
-}
-
-/// Deterministic security notification recipient resolver (`who_can_read_security_cases`),
-/// replacing `LIMIT 25` random `TeamMember` queries (`#14475` Finding 7).
-///
-/// Returns distinct `(user_id, email)` pairs ordered deterministically by `user_id ASC`
-/// for accepted project team members who hold a Security / Owner / Admin permission
-/// on `project_id`.
-pub async fn who_can_read_security_cases(
-    pool: &PgPool,
-    project_id: Uuid,
-) -> Result<Vec<(Uuid, String)>, String> {
-    let rows = sqlx::query(
-        r#"SELECT DISTINCT u."_id", u."email"
-           FROM "TeamMember" tm
-           JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
-           JOIN "TeamPermission" tp ON tp."teamId" = tm."teamId" AND tp."deletedAt" IS NULL
-           WHERE tm."projectId" = $1
-             AND tm."deletedAt" IS NULL
-             AND COALESCE(tm."hasAcceptedInvitation", false) = true
-             AND COALESCE(tp."isBlockPermission", false) = false
-             AND tp."permission" IN (
-                 'ProjectOwner', 'ProjectAdmin', 'ProjectMember',
-                 'ReadSecurityCase', 'EditSecurityCase', 'CreateSecurityCase',
-                 'ReadAllProjectResources', 'EditAllProjectResources'
-             )
-             AND u."email" IS NOT NULL
-             AND trim(u."email") != ''
-           ORDER BY u."_id" ASC"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| format!("Failed to resolve security notification recipients: {err}"))?;
-
-    let mut out = Vec::with_capacity(rows.len());
-    for r in rows {
-        let uid: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let email: String = r.try_get("email").unwrap_or_default();
-        if !email.trim().is_empty() {
-            out.push((uid, email));
-        }
-    }
-    Ok(out)
-}
 
 /// Deletes expired `"SecurityBlocklistFeedFetch"` rows (older than 30 days)
 /// in batches of 5,000 until zero expired rows remain (`#14475` Finding 7).
@@ -231,36 +160,8 @@ pub async fn purge_expired_feed_fetches(pool: &PgPool, now: DateTime<Utc>) -> Re
 }
 
 // ============================================================================
-// Shared SecurityCase / SecurityDetection / HTTP Helpers
+// Shared HTTP & SSRF Helpers
 // ============================================================================
-
-async fn insert_case_feed_entry(
-    pool: &PgPool,
-    project_id: Uuid,
-    case_id: Uuid,
-    markdown: &str,
-    event_type: &str,
-    at: DateTime<Utc>,
-) -> Result<(), String> {
-    sqlx::query(
-        r#"INSERT INTO "SecurityCaseFeed" (
-               "_id", "projectId", "securityCaseId", "feedInfoInMarkdown",
-               "securityCaseFeedEventType", "displayColor", "postedAt",
-               "version", "createdByActorType", "createdAt", "updatedAt"
-           )
-           VALUES ($1, $2, $3, $4, $5, '#3b82f6', $6, 1, 'System', $6, $6)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(case_id)
-    .bind(markdown)
-    .bind(event_type)
-    .bind(at)
-    .execute(pool)
-    .await
-    .map_err(|err| format!("Failed to insert SecurityCaseFeed: {err}"))?;
-    Ok(())
-}
 
 pub(crate) async fn http_get_text(
     policy: &SsrfPolicy,
@@ -295,7 +196,11 @@ pub(crate) async fn http_get_text(
     Ok(String::from_utf8_lossy(&resp.body).into_owned())
 }
 
-/// Builds the default SSRF policy for worker outbound HTTP calls.
+/// Builds the default SSRF policy for non-webhook worker outbound HTTP calls
+/// (SIEM forwarding, threat-intel feeds, watchlist URLs, cloud/edge range reads).
+///
+/// Deliberately does NOT honor `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`, which is scoped
+/// strictly to webhooks (`EgressGuard.ts`).
 pub fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
     let mut warnings = Vec::new();
     let block_private = deps.env.parse_switch(
@@ -304,18 +209,8 @@ pub fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
         false,
         &mut warnings,
     );
-    let allowlist = deps
-        .env
-        .get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
-        .map(|raw| {
-            raw.split([',', '\n', ';'])
-                .filter_map(AllowlistEntry::parse)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
     SsrfPolicy {
         allow_private_networks: !block_private,
-        allowlist,
         ..SsrfPolicy::default()
     }
 }
@@ -865,5 +760,45 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 "SecurityDetectionAndOpsExecutor does not handle `{other}`"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_config::EnvSource;
+    use ou_db_pg::{InMemoryPgExecutor, PgService, PgServiceConfig};
+    use sqlx::postgres::PgPoolOptions;
+    use std::net::IpAddr;
+
+    #[tokio::test]
+    async fn default_ssrf_policy_ignores_private_network_webhook_allowlist() {
+        let Ok(pool) = PgPoolOptions::new().connect_lazy("postgres://127.0.0.1:1/unused") else {
+            return;
+        };
+        let service = Arc::new(PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        ));
+        let env = Arc::new(EnvSource::from_pairs([
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true"),
+            (
+                "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST",
+                "10.0.0.0/8,127.0.0.1,internal.corp",
+            ),
+        ]));
+        let deps =
+            ExecutorDeps::new(pool, service, Arc::new(LocalCacheBackend::new(64))).with_env(env);
+        let policy = default_ssrf_policy(&deps);
+        assert!(!policy.allow_private_networks);
+        assert!(
+            policy.allowlist.is_empty(),
+            "non-webhook SSRF policy must never inherit PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"
+        );
+        let private_ip: IpAddr = "10.1.2.3".parse().unwrap_or(IpAddr::from([10, 1, 2, 3]));
+        assert!(policy
+            .validate_url_and_ips("https://internal.corp/feed", &[private_ip])
+            .is_err());
     }
 }

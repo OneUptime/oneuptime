@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::dashboards_integrations::dashboard_pg_service;
+use crate::security_case_ingest::SOURCE_DETECTION_RULE;
 use crate::security_data_hooks::security_case::RUN_PLAYBOOK_JOB_NAME;
 use crate::state::PlatformDomainState;
 use crate::{
@@ -353,11 +354,9 @@ async fn load_pg_security_case_overview(
             .flatten()
             .or_else(|| d.try_get::<DateTime<Utc>, _>("createdAt").ok())
             .unwrap_or(now);
-        let src = d
-            .try_get::<Option<String>, _>("source")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "DetectionRule".to_string());
+        let src = normalize_overview_detection_source(
+            d.try_get::<Option<String>, _>("source").ok().flatten(),
+        );
         let day = ts.format("%Y-%m-%d").to_string();
         if let Some(bucket) = det_per_day.get_mut(&day) {
             bucket.0 += 1;
@@ -1568,5 +1567,30 @@ pub(crate) async fn reads_security_case(
                 .get_security_case(project_id, &case_id.to_string())
                 .await?
                 .is_some()),
+    }
+}
+
+fn normalize_overview_detection_source(source: Option<String>) -> String {
+    source
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| SOURCE_DETECTION_RULE.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overview_detection_source_falls_back_to_canonical_detection_rule() {
+        assert_eq!(normalize_overview_detection_source(None), "Detection Rule");
+        assert_eq!(
+            normalize_overview_detection_source(Some("   ".to_string())),
+            "Detection Rule"
+        );
+        assert_eq!(
+            normalize_overview_detection_source(Some("Connected Product".to_string())),
+            "Connected Product"
+        );
     }
 }

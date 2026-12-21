@@ -262,7 +262,8 @@ async fn record_project_detections(
         )
         .await;
         if launch.triage_with_ai {
-            let _ = triage_new_case(&deps.pool, project_llm, project_id, launch.case_id).await;
+            let _triage_run_id =
+                triage_new_case(&deps.pool, project_llm, project_id, launch.case_id).await;
         }
     }
     result

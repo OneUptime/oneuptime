@@ -16,7 +16,10 @@ use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::detection_rule_evaluator::evaluate_due_detection_rules;
 use ou_domain_platform::detection_rule_evaluator::real_time::evaluate_real_time;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
+use ou_domain_platform::sigma_clickhouse::compile as compile_sigma;
 use ou_jobs::PgJobQueue;
+use ou_security::sigma::parse_rule as parse_sigma_rule;
+use ou_security::sigma::screen::{screen_row, ScreenVerdict};
 use ou_security_rules::real_time::{self, RealTimeJob};
 use ou_testkit::TestClickHouseDatabase;
 use ou_workers::ExecutorDeps;
@@ -1394,6 +1397,108 @@ async fn detection_rules_link_alerts_and_incidents_to_entities_and_queue_ai_tria
     .fetch_one(&pool)
     .await?;
     assert_eq!(total_runs, 1);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn sigma_clickhouse_windash_all_exists_null_and_windows_paths_execute_and_match_screen(
+) -> TestResult {
+    let Some((_ch_db, ch)) = fresh_clickhouse().await? else {
+        return Ok(());
+    };
+    let project = Uuid::new_v4();
+    let now = Utc::now();
+
+    let mut ev_match = sign_in_event(project, "alice", "203.0.113.10", now, now);
+    ev_match["eventUid"] = json!("ev-match");
+    ev_match["processCommandLine"] = json!("powershell.exe /enc AAAA -nop");
+    ev_match["processPath"] = json!(r"C:\Windows\System32\cmd.exe");
+    ev_match["targetPort"] = json!(443);
+    ev_match["observables"] = json!(["203.0.113.10"]);
+
+    let mut ev_no_match = sign_in_event(project, "bob", "203.0.113.11", now, now);
+    ev_no_match["eventUid"] = json!("ev-no-match");
+    ev_no_match["processCommandLine"] = json!("powershell.exe /enc AAAA");
+    ev_no_match["processPath"] = json!(r"C:\tools\mycmd.exe");
+    ev_no_match["targetPort"] = json!(0);
+    ev_no_match["observables"] = json!([]);
+
+    let rows = vec![ev_match.clone(), ev_no_match.clone()];
+    store_events(&ch, &rows).await?;
+
+    let cases: &[(&str, &str, Vec<&str>, ScreenVerdict, ScreenVerdict)] = &[
+        (
+            "windash_all",
+            "title: Windash\ndetection:\n  s:\n    cmdline|windash|contains|all:\n      - '-enc'\n      - '-nop'\n  condition: s",
+            vec!["ev-match"],
+            ScreenVerdict::Yes,
+            ScreenVerdict::No,
+        ),
+        (
+            "port_exists",
+            "title: Port\ndetection:\n  s:\n    targetPort|exists: true\n  condition: s",
+            vec!["ev-match"],
+            ScreenVerdict::Yes,
+            ScreenVerdict::No,
+        ),
+        (
+            "observables_exists",
+            "title: ObsExists\ndetection:\n  s:\n    observables|exists: true\n  condition: s",
+            vec!["ev-match"],
+            ScreenVerdict::Yes,
+            ScreenVerdict::No,
+        ),
+        (
+            "observables_null",
+            "title: ObsNull\ndetection:\n  s:\n    observables: null\n  condition: s",
+            vec!["ev-no-match"],
+            ScreenVerdict::No,
+            ScreenVerdict::Yes,
+        ),
+        (
+            "windows_path_endswith",
+            "title: WinPath\ndetection:\n  s:\n    Image|endswith: '\\cmd.exe'\n  condition: s",
+            vec!["ev-match"],
+            ScreenVerdict::Yes,
+            ScreenVerdict::No,
+        ),
+    ];
+
+    for (label, yaml, expected_uids, verdict_match, verdict_no_match) in cases {
+        let rule = parse_sigma_rule(yaml)?;
+        assert_eq!(
+            screen_row(&rule, &ev_match),
+            *verdict_match,
+            "screen mismatch on ev_match for {label}"
+        );
+        assert_eq!(
+            screen_row(&rule, &ev_no_match),
+            *verdict_no_match,
+            "screen mismatch on ev_no_match for {label}"
+        );
+
+        let cond = compile_sigma(&rule)?;
+        let mut stmt = Statement::from_sql(format!(
+            "SELECT eventUid FROM {}.SecurityEventItemV1 WHERE projectId = '{}' AND (",
+            ch.database(),
+            project
+        ));
+        stmt.append(&cond);
+        stmt.push_sql(") ORDER BY eventUid ASC");
+        let hits = ch
+            .query_statement_json_values(&stmt, &QuerySettings::background())
+            .await?;
+        let uids: Vec<&str> = hits
+            .iter()
+            .filter_map(|row| row.get("eventUid").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            uids, *expected_uids,
+            "ClickHouse SQL mismatch for {label}: {}",
+            cond.sql
+        );
+    }
 
     Ok(())
 }

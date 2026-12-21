@@ -5,10 +5,13 @@
 //! (`SecurityAutomaticResponse:Decide`).
 
 use crate::automatic_response::run_decision;
-use crate::playbook::engine::{execute_run_with, recover_runs, RECOVER_RUNS_JOB, RUN_PLAYBOOK_JOB};
+use crate::playbook::engine::{
+    execute_run_with_policy, recover_runs, RECOVER_RUNS_JOB, RUN_PLAYBOOK_JOB,
+};
 use async_trait::async_trait;
 use ou_domain_platform::security_automatic_response::decide::DECIDE_JOB;
 use ou_domain_platform::security_playbook_containment::{Clouds, ConnectorTransport};
+use ou_http_kit::ssrf::SsrfPolicy;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
@@ -43,6 +46,7 @@ pub struct SecurityResponseExecutor {
     deps: ExecutorDeps,
     containment_transport: Option<Arc<dyn ConnectorTransport>>,
     clouds: Option<Arc<Clouds>>,
+    ssrf_policy: Option<SsrfPolicy>,
 }
 
 impl SecurityResponseExecutor {
@@ -52,6 +56,7 @@ impl SecurityResponseExecutor {
             deps,
             containment_transport: None,
             clouds: None,
+            ssrf_policy: None,
         }
     }
 
@@ -68,6 +73,13 @@ impl SecurityResponseExecutor {
         self.clouds = Some(clouds);
         self
     }
+
+    /// Overrides the outbound SSRF policy used by blocklist reconciliation during runs (for tests).
+    #[must_use]
+    pub fn with_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
+        self.ssrf_policy = Some(policy);
+        self
+    }
 }
 
 #[async_trait]
@@ -80,11 +92,12 @@ impl DomainJobExecutor for SecurityResponseExecutor {
         match spec.name {
             RUN_PLAYBOOK_JOB => {
                 let run_id = run_of(ctx)?;
-                execute_run_with(
+                execute_run_with_policy(
                     &self.deps,
                     run_id,
                     self.containment_transport.clone(),
                     self.clouds.clone(),
+                    self.ssrf_policy.clone(),
                 )
                 .await
                 .map_err(HandlerError::Failed)?;

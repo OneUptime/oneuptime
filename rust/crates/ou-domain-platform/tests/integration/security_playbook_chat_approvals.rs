@@ -790,9 +790,9 @@ async fn approval_records_audit_nudges_ai_and_renders_evidence_and_undo() -> Tes
     .bind(json!({
         "outcomes": {
             "Rejected": 1,
-            "ReachedApp": 2,
+            "Reached App": 2,
             "Errored": 1,
-            "ReachedDatabase": 0
+            "Reached Database": 0
         }
     }))
     .execute(&pool)
