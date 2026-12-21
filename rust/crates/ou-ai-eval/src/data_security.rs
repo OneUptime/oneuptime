@@ -1152,4 +1152,188 @@ mod tests {
         assert_eq!(summary.passed_cases, 1);
         assert!(!is_under_a_threshold(&summary));
     }
+
+    #[test]
+    fn feature_titles_arg_parsers_and_reports_cover_all_branches() -> Result<(), String> {
+        for feature in ALL_DATA_SECURITY_FEATURES {
+            assert!(!feature.title().is_empty());
+            assert_eq!(
+                DataSecurityAiFeature::parse_case_insensitive(feature.as_str()),
+                Some(feature)
+            );
+        }
+        assert_eq!(
+            read_features_arg(&[]).map_err(|e| e.to_string())?.len(),
+            ALL_DATA_SECURITY_FEATURES.len()
+        );
+        assert_eq!(
+            read_features_arg(&["--feature=AskAi,FixIssue".to_string()])
+                .map_err(|e| e.to_string())?,
+            vec![
+                DataSecurityAiFeature::AskAi,
+                DataSecurityAiFeature::FixIssue
+            ]
+        );
+        assert!(read_features_arg(&["--feature=NotARealFeature".to_string()]).is_err());
+
+        assert_eq!(
+            read_changed_files_path(&[]).map_err(|e| e.to_string())?,
+            None
+        );
+        assert!(read_changed_files_path(&["--changed-files=".to_string()]).is_err());
+        assert_eq!(
+            read_changed_files_path(&["--changed-files=/tmp/changed.txt".to_string()])
+                .map_err(|e| e.to_string())?,
+            Some("/tmp/changed.txt".to_string())
+        );
+
+        let all = data_security_eval_cases();
+        assert!(pick_cases(
+            &["--case=no-such-case-id".to_string()],
+            all,
+            &ALL_DATA_SECURITY_FEATURES
+        )
+        .is_err());
+        let picked = pick_cases(
+            &["--case=ask-which-stores-hold-card-numbers".to_string()],
+            all,
+            &[DataSecurityAiFeature::AskAi],
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(picked.len(), 1);
+
+        let err_res = DataSecurityEvalResult {
+            case_id: "c-err".into(),
+            feature: DataSecurityAiFeature::AskAi,
+            run: 1,
+            answer: String::new(),
+            score: None,
+            error: Some("upstream timeout".into()),
+        };
+        assert_eq!(describe_result(&err_res), "ERROR upstream timeout");
+
+        let fail_fields = DataSecurityEvalResult {
+            case_id: "c-fields".into(),
+            feature: DataSecurityAiFeature::SuggestFieldTypes,
+            run: 2,
+            answer: "{}".into(),
+            score: Some(DataSecurityEvalScore {
+                passed: false,
+                notes: vec!["col: wrong".into()],
+                right: Some(1),
+                of: Some(4),
+            }),
+            error: None,
+        };
+        assert!(describe_result(&fail_fields).starts_with("FAIL 1 of 4 fields; col: wrong"));
+
+        let summary = summarize_results(&[err_res.clone(), fail_fields.clone()]);
+        assert!(is_under_a_threshold(&summary));
+        assert!(describe_feature(&summary.features[0]).contains("under"));
+
+        let report_input = DataSecurityEvalReportInput {
+            model: "openai/gpt-4o-mini".into(),
+            repeat: 2,
+            results: vec![err_res, fail_fields],
+            summary,
+            are_thresholds_enforced: true,
+            output_path: "./out.json".into(),
+        };
+        let text = build_text_report(&report_input).join("\n");
+        assert!(text.contains("2 runs a case"));
+        assert!(text.contains("(run 2)"));
+        assert!(text.contains("A feature scored under its threshold."));
+        let md = build_markdown_report(&report_input);
+        assert!(md.contains("| Feature | Cases passed |"));
+        assert!(md.contains("(run 2)"));
+        assert!(md.contains("| under |"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_data_security_eval_cli_covers_list_empty_changed_files_and_mock_llm(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = std::env::temp_dir().join(format!("ou-ai-eval-ds-cli-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp)?;
+        let out_json = tmp.join("results.json");
+        let empty_env = EvalEnvironment::new();
+
+        // --list
+        let code = run_data_security_eval_cli(&["--list".to_string()], &empty_env, &out_json)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(code, 0);
+
+        // --changed-files with unrelated path -> 0 cases, writes markdown summary
+        let changed_file = tmp.join("changed.txt");
+        fs::write(&changed_file, "README.md\n")?;
+        let md_empty = tmp.join("empty.md");
+        let mut env = EvalEnvironment::new();
+        env.insert("AI_EVAL_LLM_API_KEY".to_string(), "test-key".to_string());
+        let code_empty = run_data_security_eval_cli(
+            &[
+                "--llm-type=OpenAI".to_string(),
+                "--model=gpt-4o-mini".to_string(),
+                format!("--changed-files={}", changed_file.display()),
+                format!("--report-markdown={}", md_empty.display()),
+            ],
+            &env,
+            &out_json,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(code_empty, 0);
+        assert!(fs::read_to_string(&md_empty)?.contains("no model was called"));
+
+        // Live mock OpenAI server with --case + --repeat=2 + --enforce-thresholds
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let router = axum::Router::new().fallback(|| async move {
+            (
+                axum::http::StatusCode::OK,
+                [("content-type", "application/json")],
+                serde_json::json!({
+                    "id": "chatcmpl-1",
+                    "object": "chat.completion",
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": "Unrelated wrong answer." },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
+                })
+                .to_string(),
+            )
+        });
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let md_full = tmp.join("full.md");
+        let mut mock_env = EvalEnvironment::new();
+        mock_env.insert("AI_EVAL_LLM_API_KEY".to_string(), "test-key".to_string());
+        mock_env.insert(
+            "AI_EVAL_LLM_BASE_URL".to_string(),
+            format!("http://{addr}/v1"),
+        );
+        let code_fail = run_data_security_eval_cli(
+            &[
+                "--llm-type=OpenAI".to_string(),
+                "--model=gpt-4o-mini".to_string(),
+                "--case=ask-which-stores-hold-card-numbers".to_string(),
+                "--repeat=2".to_string(),
+                "--enforce-thresholds".to_string(),
+                format!("--report-markdown={}", md_full.display()),
+            ],
+            &mock_env,
+            &out_json,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(code_fail, 1);
+        assert!(out_json.exists());
+        assert!(fs::read_to_string(&md_full)?.contains("ask-which-stores-hold-card-numbers"));
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
 }

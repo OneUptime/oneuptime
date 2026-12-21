@@ -399,3 +399,251 @@ impl AgentEventWebhookStore for CacheAgentEventWebhookStore {
         res
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::CacheError;
+
+    struct SimpleMapStore {
+        subs: RwLock<HashMap<String, Vec<AgentEventWebhookSubscription>>>,
+    }
+
+    #[async_trait]
+    impl AgentEventWebhookStore for SimpleMapStore {
+        async fn list_by_project(
+            &self,
+            project_id: &str,
+        ) -> Result<Vec<AgentEventWebhookSubscription>, String> {
+            Ok(self
+                .subs
+                .read()
+                .get(project_id)
+                .cloned()
+                .unwrap_or_default())
+        }
+        async fn save_for_project(
+            &self,
+            project_id: &str,
+            subscriptions: &[AgentEventWebhookSubscription],
+        ) -> Result<(), String> {
+            self.subs
+                .write()
+                .insert(project_id.to_string(), subscriptions.to_vec());
+            Ok(())
+        }
+        async fn claim_delivery_dedupe_key(
+            &self,
+            _dedupe_key: &str,
+            _ttl: Duration,
+        ) -> Result<bool, String> {
+            Ok(true)
+        }
+    }
+
+    struct MockCache {
+        fail_get: bool,
+        fail_set: bool,
+        fail_delete: bool,
+        value: Mutex<Option<String>>,
+    }
+
+    #[async_trait]
+    impl CacheBackend for MockCache {
+        async fn get(&self, _key: &str) -> Result<Option<String>, CacheError> {
+            if self.fail_get {
+                return Err(CacheError::Backend("get err".to_string()));
+            }
+            Ok(self.value.lock().clone())
+        }
+        async fn set(&self, _key: &str, value: String, _ttl: Duration) -> Result<(), CacheError> {
+            if self.fail_set {
+                return Err(CacheError::Backend("set err".to_string()));
+            }
+            *self.value.lock() = Some(value);
+            Ok(())
+        }
+        async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+            if self.fail_delete {
+                return Err(CacheError::Backend("del err".to_string()));
+            }
+            *self.value.lock() = None;
+            Ok(())
+        }
+    }
+
+    struct MockAtomic {
+        always_contended: bool,
+        fail_set_if_absent: bool,
+        fail_delete_if_value: bool,
+    }
+
+    #[async_trait]
+    impl AtomicCacheBackend for MockAtomic {
+        async fn set_if_absent(
+            &self,
+            _key: &str,
+            _value: String,
+            _ttl: Duration,
+        ) -> Result<bool, CacheError> {
+            if self.fail_set_if_absent {
+                return Err(CacheError::Backend("nx err".to_string()));
+            }
+            Ok(!self.always_contended)
+        }
+        async fn delete_if_value(&self, _key: &str, _expected: &str) -> Result<bool, CacheError> {
+            if self.fail_delete_if_value {
+                return Err(CacheError::Backend("unlock err".to_string()));
+            }
+            Ok(true)
+        }
+        async fn take(&self, _key: &str) -> Result<Option<String>, CacheError> {
+            Ok(None)
+        }
+    }
+
+    fn sub(id: &str) -> AgentEventWebhookSubscription {
+        AgentEventWebhookSubscription {
+            id: id.to_string(),
+            project_id: "p1".to_string(),
+            url: "https://example.com/hook".to_string(),
+            secret: "s".repeat(20),
+            event_types: Vec::new(),
+            service_ids: None,
+            code_repository_ids: None,
+            enabled: true,
+            created_at: "2026-12-21T00:00:00Z".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn webhook_store_trait_defaults_cache_errors_and_dedupe_eviction() {
+        // Default trait add_subscription / remove_subscription
+        let simple = SimpleMapStore {
+            subs: RwLock::new(HashMap::new()),
+        };
+        assert!(simple.add_subscription("p1", sub("s1"), 1).await.is_ok());
+        assert!(matches!(
+            simple.add_subscription("p1", sub("s2"), 1).await,
+            Err(WebhookRegistrationError::BadData(_))
+        ));
+        assert_eq!(simple.remove_subscription("p1", "missing").await, Ok(false));
+        assert_eq!(simple.remove_subscription("p1", "s1").await, Ok(true));
+
+        // CacheAgentEventWebhookStore Debug, Default, empty project_id, memory dedupe hit + eviction
+        let mem = CacheAgentEventWebhookStore::default();
+        assert!(format!("{mem:?}").contains("CacheAgentEventWebhookStore"));
+        assert!(mem
+            .list_by_project("  ")
+            .await
+            .unwrap_or_default()
+            .is_empty());
+        assert!(mem.save_for_project("  ", &[]).await.is_ok());
+        assert!(mem
+            .claim_delivery_dedupe_key("dup", Duration::from_secs(60))
+            .await
+            .unwrap_or(false));
+        assert!(!mem
+            .claim_delivery_dedupe_key("dup", Duration::from_secs(60))
+            .await
+            .unwrap_or(true));
+        for i in 0..=MAX_IN_MEMORY_DEDUPE_KEYS {
+            let _ = mem.claim_memory_dedupe(&format!("k-{i}"), Duration::from_secs(60));
+        }
+        assert!(mem.memory_dedupe.lock().len() <= MAX_IN_MEMORY_DEDUPE_KEYS);
+
+        // Cache error branches: get error, corrupt JSON, delete error, set error, atomic lock error, unlock error
+        let get_err = CacheAgentEventWebhookStore::with_cache(
+            Arc::new(MockCache {
+                fail_get: true,
+                fail_set: false,
+                fail_delete: false,
+                value: Mutex::new(None),
+            }),
+            None,
+        );
+        assert!(get_err.list_by_project("p1").await.is_err());
+
+        let corrupt = CacheAgentEventWebhookStore::with_cache(
+            Arc::new(MockCache {
+                fail_get: false,
+                fail_set: false,
+                fail_delete: false,
+                value: Mutex::new(Some("{corrupt".to_string())),
+            }),
+            None,
+        );
+        assert!(corrupt.list_by_project("p1").await.is_err());
+
+        let del_set_err = CacheAgentEventWebhookStore::with_cache(
+            Arc::new(MockCache {
+                fail_get: false,
+                fail_set: true,
+                fail_delete: true,
+                value: Mutex::new(None),
+            }),
+            None,
+        );
+        assert!(del_set_err.save_for_project("p1", &[]).await.is_err());
+        assert!(del_set_err
+            .save_for_project("p1", &[sub("s1")])
+            .await
+            .is_err());
+
+        let lock_err = CacheAgentEventWebhookStore::with_cache(
+            Arc::new(MockCache {
+                fail_get: false,
+                fail_set: false,
+                fail_delete: false,
+                value: Mutex::new(None),
+            }),
+            Some(Arc::new(MockAtomic {
+                always_contended: false,
+                fail_set_if_absent: true,
+                fail_delete_if_value: false,
+            })),
+        );
+        assert!(lock_err.add_subscription("p1", sub("s1"), 5).await.is_err());
+        assert!(lock_err
+            .claim_delivery_dedupe_key("k1", Duration::from_secs(10))
+            .await
+            .is_err());
+
+        let unlock_err = CacheAgentEventWebhookStore::with_cache(
+            Arc::new(MockCache {
+                fail_get: false,
+                fail_set: false,
+                fail_delete: false,
+                value: Mutex::new(None),
+            }),
+            Some(Arc::new(MockAtomic {
+                always_contended: false,
+                fail_set_if_absent: false,
+                fail_delete_if_value: true,
+            })),
+        );
+        // Unlock failure logs warning but does not fail the save
+        assert!(unlock_err
+            .add_subscription("p1", sub("s1"), 5)
+            .await
+            .is_ok());
+
+        let lock_timeout = CacheAgentEventWebhookStore::with_cache(
+            Arc::new(MockCache {
+                fail_get: false,
+                fail_set: false,
+                fail_delete: false,
+                value: Mutex::new(None),
+            }),
+            Some(Arc::new(MockAtomic {
+                always_contended: true,
+                fail_set_if_absent: false,
+                fail_delete_if_value: false,
+            })),
+        );
+        assert!(matches!(
+            lock_timeout.add_subscription("p1", sub("s1"), 5).await,
+            Err(WebhookRegistrationError::Store(msg)) if msg.contains("Timed out")
+        ));
+    }
+}

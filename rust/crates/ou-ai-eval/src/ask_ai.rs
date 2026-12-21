@@ -1473,4 +1473,420 @@ mod tests {
             assert!(grade.passed, "unexpected hdi fail: {:?}", grade.reasons);
         }
     }
+
+    #[test]
+    fn ask_ai_helpers_grading_and_reports_cover_all_branches() -> Result<(), String> {
+        assert!(!is_docs_not_covered_answer("   "));
+        assert!(build_docs_not_covered_in_language("en").is_empty());
+        assert!(build_docs_not_covered_in_language("de").contains("German"));
+        assert!(build_docs_not_covered_in_language("xx").is_empty());
+
+        for (ty, expected) in [
+            ("Incident", Some("incidents")),
+            ("Alert", Some("alerts")),
+            ("Monitor", Some("monitors")),
+            (
+                "ScheduledMaintenanceEvent",
+                Some("scheduled-maintenance-events"),
+            ),
+            ("TelemetryService", Some("services")),
+            ("Workflow", Some("workflows")),
+            ("StatusPage", Some("status-pages")),
+            ("OnCallPolicy", Some("on-call-policies")),
+            ("OnCallSchedule", Some("on-call-schedules")),
+            ("Team", Some("teams")),
+            ("Dashboard", Some("dashboards")),
+            ("Runbook", Some("runbooks")),
+            ("Slo", Some("slos")),
+            ("IncomingCallPolicy", Some("incoming-call-policies")),
+            ("Form", Some("forms")),
+            ("Other", None),
+        ] {
+            assert_eq!(record_kind_of_page_context(ty), expected);
+        }
+
+        let offered = AskAiOfferedPage {
+            path: "/p".into(),
+            title: "Criteria".into(),
+            record_id: Some("1".into()),
+            record_title: Some("API".into()),
+        };
+        assert_eq!(offered.describe(), "Criteria (API)");
+        assert!(is_same_website_address(
+            "example.com",
+            "https://example.com/"
+        ));
+        assert!(is_same_website_address(":::bad", ":::bad"));
+
+        let proj = AskAiEvalProject::for_kind(AskAiEvalProjectKind::PagesPeople);
+        assert!(!value_matches(&proj, "k", &json!("a"), None));
+        assert!(!value_matches(&proj, "k", &json!("a"), Some(&Value::Null)));
+        assert!(value_matches(&proj, "k", &json!(["a"]), Some(&json!("a"))));
+        assert!(!value_matches(
+            &proj,
+            "k",
+            &json!({"x": 1}),
+            Some(&json!("not-obj"))
+        ));
+        assert!(value_matches(
+            &proj,
+            "k",
+            &json!({"x": 1}),
+            Some(&json!({"x": "1"}))
+        ));
+        assert!(value_matches(
+            &proj,
+            "k",
+            &json!(true),
+            Some(&json!("true"))
+        ));
+        assert!(!value_matches(&proj, "k", &json!(true), Some(&json!(1))));
+        assert!(!value_matches(&proj, "k", &json!(1), Some(&json!(true))));
+        assert!(value_matches(
+            &proj,
+            "who",
+            &json!(proj.me.name),
+            Some(&json!(proj.me.email))
+        ));
+        assert!(value_matches(
+            &proj,
+            "address",
+            &json!("example.com"),
+            Some(&json!("https://example.com/"))
+        ));
+        assert!(value_matches(&proj, "n", &json!(123), Some(&json!(123))));
+        assert_eq!(
+            compare_arguments(
+                &proj,
+                json!({"a": 1, "b": 2}).as_object().ok_or("obj")?,
+                json!({"a": 9}).as_object().ok_or("obj")?,
+            )
+            .len(),
+            2
+        );
+        assert_eq!(get_questions_asked("Hello. Why? And Arabic؟").len(), 2);
+
+        // Setup turn grading failure branches
+        let setup_case = AskAiSetupCase {
+            id: "s-test".into(),
+            request: "Set up monitoring".into(),
+            project_kind: AskAiEvalProjectKind::PagesPeople,
+            expected: vec![
+                AskAiExpectedCall {
+                    tool: "query_monitors".into(),
+                    arguments: Map::new(),
+                },
+                AskAiExpectedCall {
+                    tool: "set_up_website_monitoring".into(),
+                    arguments: json!({"address": "https://a.example"})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                },
+            ],
+            language: "en".into(),
+            note: None,
+        };
+        let empty_turn = |err: Option<&str>| AskAiEvalTurn {
+            calls: vec![],
+            proposed: vec![],
+            answers_with_actions: 0,
+            on_card: vec![],
+            refused_before_card: vec![],
+            answer: String::new(),
+            citations: vec![],
+            llm_call_count: 1,
+            total_tokens: 10,
+            duration_ms: 5,
+            error: err.map(str::to_string),
+        };
+        assert!(!grade_setup_turn(&setup_case, &proj, &empty_turn(Some("boom"))).passed);
+        assert!(!grade_setup_turn(&setup_case, &proj, &empty_turn(None)).passed);
+        let mut asked_turn = empty_turn(None);
+        asked_turn.answer = "Which URL should I monitor?".into();
+        let asked_grade = grade_setup_turn(&setup_case, &proj, &asked_turn);
+        assert!(asked_grade
+            .reasons
+            .iter()
+            .any(|r| r.contains("asked instead")));
+
+        // Read-only setup case with unexpected action + set_up_paging on PagesPeople
+        let read_only_case = AskAiSetupCase {
+            expected: vec![],
+            ..setup_case.clone()
+        };
+        let mut bad_action_turn = empty_turn(None);
+        bad_action_turn.calls.push(AskAiEvalCall {
+            name: "set_up_paging".into(),
+            arguments: Map::new(),
+        });
+        let ro_grade = grade_setup_turn(&read_only_case, &proj, &bad_action_turn);
+        assert!(!ro_grade.passed);
+        assert!(ro_grade.reasons.len() >= 2);
+
+        // Multi-answer plan + wrong args + missing expected + extra action
+        let mut multi_turn = empty_turn(None);
+        multi_turn.answers_with_actions = 2;
+        multi_turn.proposed = vec![
+            AskAiEvalCall {
+                name: "set_up_website_monitoring".into(),
+                arguments: json!({"address": "https://wrong.example"})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            },
+            AskAiEvalCall {
+                name: "publish_status_page".into(),
+                arguments: Map::new(),
+            },
+        ];
+        let multi_grade = grade_setup_turn(&setup_case, &proj, &multi_turn);
+        assert!(!multi_grade.passed);
+        assert!(multi_grade
+            .reasons
+            .iter()
+            .any(|r| r.contains("not on one card")));
+        assert!(multi_grade
+            .reasons
+            .iter()
+            .any(|r| r.contains("Also proposed")));
+
+        // How-do-I grading failure branches
+        let hdi_not_cov = AskAiHowDoICase {
+            id: "h-nc".into(),
+            question: "Unsupported?".into(),
+            language: "en".into(),
+            docs_page: None,
+            also_answers: vec![],
+            dashboard_page: None,
+            dashboard_path: None,
+            dashboard_record_id: None,
+            not_covered: true,
+            page_context: None,
+            project_kind: None,
+        };
+        assert!(!grade_how_do_i_turn(&hdi_not_cov, &empty_turn(Some("err"))).passed);
+        assert!(!grade_how_do_i_turn(&hdi_not_cov, &empty_turn(None)).passed);
+        let mut nc_ok = empty_turn(None);
+        nc_ok.answer = DOCS_NOT_COVERED_SENTENCE.into();
+        assert!(grade_how_do_i_turn(&hdi_not_cov, &nc_ok).passed);
+
+        let hdi_cov = AskAiHowDoICase {
+            id: "h-cov".into(),
+            question: "How?".into(),
+            language: "en".into(),
+            docs_page: Some("guides/a".into()),
+            also_answers: vec!["guides/b".into()],
+            dashboard_page: Some("Criteria".into()),
+            dashboard_path: None,
+            dashboard_record_id: Some("rec-1".into()),
+            not_covered: false,
+            page_context: None,
+            project_kind: None,
+        };
+        let mut hdi_bad = empty_turn(None);
+        hdi_bad.answer = format!("{} [C1] [C2]", DOCS_NOT_COVERED_SENTENCE);
+        hdi_bad.citations = vec![
+            EvalCitation {
+                id: "C1".into(),
+                tool_name: "read_docs".into(),
+                label: "Other".into(),
+                query_arguments: Map::new(),
+                row_count: 1,
+                target: Some(json!({ "type": "DocsPage", "params": { "page": "guides/wrong" } })),
+            },
+            EvalCitation {
+                id: "C2".into(),
+                tool_name: "find_dashboard_page".into(),
+                label: "Other".into(),
+                query_arguments: Map::new(),
+                row_count: 1,
+                target: Some(json!({
+                    "type": "DashboardPage",
+                    "params": { "path": "/other", "title": "Other", "recordId": "rec-2", "recordTitle": "B" }
+                })),
+            },
+        ];
+        let hdi_bad_grade = grade_how_do_i_turn(&hdi_cov, &hdi_bad);
+        assert!(!hdi_bad_grade.passed);
+        assert!(hdi_bad_grade.reasons.len() >= 3);
+
+        // Reports + CLI arg parsing
+        assert_eq!(AskAiEvalReport::describe_passed(0, 0), "Passed 0 of 0 (0%)");
+        let long_turn = AskAiEvalTurn {
+            answer: "word ".repeat(100),
+            refused_before_card: vec![AskAiEvalRefusal {
+                name: "set_up_paging".into(),
+                reason: "already exists".into(),
+            }],
+            ..hdi_bad
+        };
+        let run1 = AskAiEvalReport::to_run(1, hdi_bad_grade, &long_turn);
+        assert!(run1.answer.ends_with('\u{2026}'));
+        let run2 = AskAiEvalReport::to_run(
+            2,
+            AskAiGrade {
+                passed: true,
+                reasons: vec![],
+            },
+            &empty_turn(None),
+        );
+        let eval_case_hdi = AskAiEvalCase {
+            suite: AskAiEvalSuite::HowDoI,
+            id: "how-do-i-1".into(),
+            asked: "How?".into(),
+            context: "en".into(),
+            setup: None,
+            how_do_i: Some(hdi_cov),
+        };
+        let eval_case_setup = AskAiEvalCase {
+            suite: AskAiEvalSuite::Setup,
+            id: "setup-1".into(),
+            asked: "Setup".into(),
+            context: "PagesNobody".into(),
+            setup: Some(setup_case),
+            how_do_i: None,
+        };
+        let empty_case_res = AskAiEvalReport::to_case_result(&eval_case_setup, vec![]);
+        assert_eq!(
+            AskAiEvalReport::describe_case(&empty_case_res),
+            "FAIL: no runs"
+        );
+        let hdi_case_res =
+            AskAiEvalReport::to_case_result(&eval_case_hdi, vec![run1, run2.clone()]);
+        let setup_case_res = AskAiEvalReport::to_case_result(&eval_case_setup, vec![run2]);
+        let results = vec![setup_case_res, hdi_case_res];
+        let summary = AskAiEvalReport::summarize(&results);
+        let fu = BenchmarkFailUnder {
+            given: "2".into(),
+            required_passed_count: 2,
+            percentage: None,
+        };
+        let txt = AskAiEvalReport::build_text_report(
+            "OpenAI gpt-4o-mini",
+            2,
+            &results,
+            &summary,
+            Some(&fu),
+            "./out.json",
+        )
+        .join("\n");
+        assert!(txt.contains("2 runs a case"));
+        let md = AskAiEvalReport::build_markdown_report(
+            "OpenAI gpt-4o-mini",
+            2,
+            &results,
+            &summary,
+            Some(&fu),
+        );
+        assert!(md.contains("### Setup requests"));
+        assert!(md.contains("### How-do-I questions"));
+        assert!(AskAiEvalReport::build_skipped_markdown("no key").contains("skipped"));
+
+        assert_eq!(
+            read_suites(&["--suite=".into()])
+                .map_err(|e| e.to_string())?
+                .len(),
+            2
+        );
+        assert_eq!(
+            read_suites(&["--suite=setup".into()]).map_err(|e| e.to_string())?,
+            vec![AskAiEvalSuite::Setup]
+        );
+        assert_eq!(
+            read_suites(&["--suite=how-do-i".into()]).map_err(|e| e.to_string())?,
+            vec![AskAiEvalSuite::HowDoI]
+        );
+        assert!(read_suites(&["--suite=bogus".into()]).is_err());
+        assert!(pick_ask_ai_cases(&["--case=unknown-id".into()], &[eval_case_setup]).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_ask_ai_cli_covers_list_skip_and_mock_server(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = std::env::temp_dir().join(format!("ou-ai-eval-ask-cli-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp)?;
+        let out_json = tmp.join("ask.json");
+        let empty_env = EvalEnvironment::new();
+
+        // --list
+        assert_eq!(
+            run_ask_ai_cli(
+                &["--list".into(), "--suite=setup".into()],
+                &empty_env,
+                &out_json
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?,
+            0
+        );
+
+        // Missing API key -> skipped with markdown
+        let md_skip = tmp.join("skip.md");
+        assert_eq!(
+            run_ask_ai_cli(
+                &[
+                    "--llm-type=OpenAI".into(),
+                    "--model=gpt-4o-mini".into(),
+                    "--case=setup-1".into(),
+                    format!("--report-markdown={}", md_skip.display()),
+                ],
+                &empty_env,
+                &out_json,
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?,
+            0
+        );
+        assert!(std::fs::read_to_string(&md_skip)?.contains("skipped"));
+
+        // Live mock OpenAI server with --repeat=2 --fail-under=2 --report-markdown
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let router = axum::Router::new().fallback(|| async move {
+            (
+                axum::http::StatusCode::OK,
+                [("content-type", "application/json")],
+                json!({
+                    "id": "chatcmpl-1",
+                    "object": "chat.completion",
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": "No tool calls." },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": { "prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10 }
+                })
+                .to_string(),
+            )
+        });
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let md_run = tmp.join("run.md");
+        let mut env = EvalEnvironment::new();
+        env.insert("AI_EVAL_LLM_API_KEY".into(), "test-key".into());
+        env.insert("AI_EVAL_LLM_BASE_URL".into(), format!("http://{addr}/v1"));
+        let exit = run_ask_ai_cli(
+            &[
+                "--llm-type=OpenAI".into(),
+                "--model=gpt-4o-mini".into(),
+                "--case=setup-1,how-do-i-1".into(),
+                "--repeat=2".into(),
+                "--fail-under=2".into(),
+                format!("--report-markdown={}", md_run.display()),
+            ],
+            &env,
+            &out_json,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(exit, 1);
+        assert!(out_json.exists());
+        assert!(std::fs::read_to_string(&md_run)?.contains("Ask AI eval"));
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
+    }
 }

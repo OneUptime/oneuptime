@@ -917,4 +917,136 @@ mod tests {
         assert_eq!(bad_name.kind, CodeHostHttpErrorKind::Rejected);
         Ok(())
     }
+
+    #[test]
+    fn transport_and_certificate_errors_map_every_pinned_error_variant() {
+        let host = "git.example.com";
+        let req_dbg = format!("{:?}", request("https://git.example.com/api"));
+        assert!(req_dbg.contains("CodeHostHttpRequest"));
+        assert_eq!(CodeHostHttpMethod::Put.as_method(), Method::PUT);
+        assert_eq!(CodeHostHttpMethod::Patch.as_method(), Method::PATCH);
+        assert_eq!(CodeHostHttpMethod::Delete.as_method(), Method::DELETE);
+
+        let ssrf = transport_error(
+            &PinnedRequestError::Ssrf(ou_http_kit::SsrfError::Blocked("loopback".into())),
+            host,
+        );
+        assert_eq!(ssrf.kind, CodeHostHttpErrorKind::NotAllowed);
+
+        let too_large = transport_error(
+            &PinnedRequestError::TooLarge {
+                status: reqwest::StatusCode::OK,
+                headers: HeaderMap::new(),
+                received: 20,
+                max_bytes: 10,
+            },
+            host,
+        );
+        assert_eq!(too_large.kind, CodeHostHttpErrorKind::TooLarge);
+
+        let aborted = transport_error(
+            &PinnedRequestError::Aborted {
+                status: reqwest::StatusCode::OK,
+                headers: HeaderMap::new(),
+                received: 5,
+                detail: "cancelled".into(),
+            },
+            host,
+        );
+        assert_eq!(aborted.kind, CodeHostHttpErrorKind::Unavailable);
+
+        let timed_out = transport_error(
+            &PinnedRequestError::Unanswered {
+                reason: Unanswered::Other("operation timed out".into()),
+                detail: String::new(),
+            },
+            host,
+        );
+        assert!(timed_out.message.contains("did not answer in time"));
+
+        let refused = transport_error(
+            &PinnedRequestError::Unanswered {
+                reason: Unanswered::Refused(vec![]),
+                detail: String::new(),
+            },
+            host,
+        );
+        assert!(refused.message.contains("refused the connection"));
+
+        let hung_up = transport_error(
+            &PinnedRequestError::Unanswered {
+                reason: Unanswered::HungUp,
+                detail: String::new(),
+            },
+            host,
+        );
+        assert!(hung_up.message.contains("ECONNRESET"));
+
+        let reset = transport_error(
+            &PinnedRequestError::Unanswered {
+                reason: Unanswered::Reset,
+                detail: String::new(),
+            },
+            host,
+        );
+        assert!(reset.message.contains("ECONNRESET"));
+
+        let agg = transport_error(
+            &PinnedRequestError::Unanswered {
+                reason: Unanswered::Aggregate(vec!["connect EHOSTUNREACH 10.0.0.1:443".into()]),
+                detail: String::new(),
+            },
+            host,
+        );
+        assert!(agg.message.contains("EHOSTUNREACH"));
+
+        let other = transport_error(
+            &PinnedRequestError::Unanswered {
+                reason: Unanswered::HttpParseError,
+                detail: String::new(),
+            },
+            host,
+        );
+        assert!(other.message.contains("could not be reached."));
+
+        let untrusted = certificate_error(host, "CERT_HAS_EXPIRED");
+        assert!(untrusted.message.contains("certificate is not trusted"));
+        let other_cert = certificate_error(host, "ERR_OTHER_TLS");
+        assert!(other_cert
+            .message
+            .contains("could not be reached (ERR_OTHER_TLS)"));
+    }
+
+    #[cfg(feature = "testing")]
+    #[tokio::test]
+    async fn unguarded_transport_rejects_bad_url_oversized_response_and_unreachable_host(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let transport = UnguardedTransportForTests;
+        let bad_url = transport
+            .send(request("not a url"))
+            .await
+            .err()
+            .ok_or("expected bad url error")?;
+        assert_eq!(bad_url.kind, CodeHostHttpErrorKind::NotAllowed);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let router = axum::Router::new().fallback(|| async move {
+            (
+                axum::http::StatusCode::OK,
+                vec![b'x'; CODE_HOST_MAX_RESPONSE_BYTES + 16],
+            )
+        });
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let too_big = transport
+            .send(request(&format!("http://{addr}/huge")))
+            .await
+            .err()
+            .ok_or("expected TooLarge")?;
+        assert_eq!(too_big.kind, CodeHostHttpErrorKind::TooLarge);
+        Ok(())
+    }
 }

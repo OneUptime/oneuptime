@@ -1110,3 +1110,99 @@ pub fn load_ask_ai_cases(suites: &[AskAiEvalSuite]) -> Result<Vec<AskAiEvalCase>
 
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_and_projects_cover_filters_routes_all_kinds_and_record_names() -> Result<(), String>
+    {
+        let catalog = DashboardCatalog::load()?;
+        assert!(catalog.find_pages("   ", 5, true, None).is_empty());
+        let without_billing = catalog.find_pages("Billing", 5, false, None);
+        assert!(without_billing.iter().all(|p| p.billing != Some(true)));
+        assert!(catalog
+            .find_pages("Monitors", 5, true, Some("Nonexistent Place"))
+            .is_empty());
+        // named_with_place boost
+        let with_place = catalog.find_pages("Project Settings Billing", 5, true, None);
+        assert!(!with_place.is_empty());
+
+        assert!(catalog
+            .find_record_pages("no-such-kind", "Settings", 5, None)
+            .is_none());
+        let (kind, empty_q) = catalog
+            .find_record_pages("monitors", "  ", 5, None)
+            .ok_or_else(|| "missing monitors kind".to_string())?;
+        assert_eq!(kind.kind, "monitors");
+        assert_eq!(empty_q.len(), 1);
+        let (_, filtered) = catalog
+            .find_record_pages("monitors", "Metrics", 5, Some("Overview"))
+            .ok_or_else(|| "missing monitors".to_string())?;
+        assert!(!filtered.is_empty());
+        let (_, named_place) = catalog
+            .find_record_pages("monitors", "Monitor Criteria", 5, None)
+            .ok_or_else(|| "missing monitors".to_string())?;
+        assert!(!named_place.is_empty());
+
+        // describe_page_context_route: empty, record page, project create vs list page
+        assert_eq!(catalog.describe_page_context_route("", false), None);
+        assert!(catalog
+            .describe_page_context_route("/dashboard/:projectId/monitors/:id/criteria?tab=1", false)
+            .is_some());
+        assert!(catalog
+            .describe_page_context_route("/dashboard/:projectId/monitors", true)
+            .is_some());
+        assert!(catalog
+            .describe_page_context_route("/dashboard/:projectId/monitors", false)
+            .is_some());
+
+        // All 5 project kinds + all 11 record_name arms + unknown
+        for k in [
+            AskAiEvalProjectKind::PagesNobody,
+            AskAiEvalProjectKind::PagesPeople,
+            AskAiEvalProjectKind::ChecksExampleCom,
+            AskAiEvalProjectKind::FreePlanWithStatusPage,
+            AskAiEvalProjectKind::HoldsCustomerData,
+        ] {
+            let proj = AskAiEvalProject::for_kind(k);
+            assert!(!proj.id.is_empty());
+        }
+        let proj = AskAiEvalProject::for_kind(AskAiEvalProjectKind::PagesPeople);
+        assert!(proj.record_name("monitors", &proj.monitors[0].id).is_some());
+        assert!(proj
+            .record_name("status-pages", &proj.status_pages[0].id)
+            .is_some());
+        assert!(proj
+            .record_name("on-call-policies", &proj.policies[0].id)
+            .is_some());
+        assert!(proj.record_name("services", &proj.services[0].id).is_some());
+        assert!(proj.record_name("teams", &proj.teams[0].id).is_some());
+        assert!(proj
+            .record_name("on-call-schedules", &proj.on_call_schedules[0].id)
+            .is_some());
+        assert!(proj
+            .record_name("incoming-call-policies", &proj.incoming_call_policies[0].id)
+            .is_some());
+        assert!(proj
+            .record_name("dashboards", &proj.dashboards[0].id)
+            .is_some());
+        assert!(proj.record_name("runbooks", &proj.runbooks[0].id).is_some());
+        assert!(proj.record_name("slos", &proj.slos[0].id).is_some());
+        assert!(proj.record_name("forms", &proj.forms[0].id).is_some());
+        assert_eq!(proj.record_name("unknown", "id"), None);
+
+        let raw = RawPageContext {
+            kind: "Monitor".into(),
+            entity_id: Some("1".into()),
+            entity_title: Some("API".into()),
+            resource_type: Some("host".into()),
+            page: Some("/dashboard/:projectId/monitors".into()),
+        };
+        assert_eq!(raw.to_page_context().kind, "Monitor");
+        assert_eq!(AskAiEvalSuite::Setup.title(), "Setup requests");
+        assert_eq!(AskAiEvalSuite::HowDoI.title(), "How-do-I questions");
+        Ok(())
+    }
+}

@@ -607,4 +607,40 @@ mod tests {
         assert_eq!(format_with_commas(1234567), "1,234,567");
         assert_eq!(markdown_table_cell("a | b\\c\nd"), "a \\| b\\\\c d");
     }
+
+    #[test]
+    fn cli_parsers_cover_errors_env_numbers_and_persona_file() {
+        let _ = process_env();
+        assert_eq!(EvalUsageError("bad".into()).to_string(), "bad");
+        assert!(parse_llm_type("UnknownProvider").is_err());
+        let env = EvalEnvironment::new();
+        assert!(read_model_options(&[], &env).is_err());
+        assert!(read_judge_options(&args(&["--judge-model=foo"]), &env).is_err());
+        assert_eq!(
+            describe_model_options(&PinnedModelOptions {
+                llm_type: LlmType::Ollama,
+                model_name: None,
+                base_url: None,
+                api_key: None,
+                request_timeout_in_seconds: None,
+            }),
+            "Ollama (its default model)"
+        );
+        assert_eq!(read_positive_integer(&[], "limit", 7), Ok(7));
+        assert!(read_positive_integer(&args(&["--limit=abc"]), "limit", 7).is_err());
+        assert!(read_positive_integer(&args(&["--limit=0"]), "limit", 7).is_err());
+        assert!(read_whole_number(&args(&["--n=abc"]), "n", 1, 5, None).is_err());
+        assert!(read_whole_number(&args(&["--n=9"]), "n", 1, 5, None).is_err());
+        assert_eq!(
+            read_whole_number(&args(&["--n=3"]), "n", 1, 5, None),
+            Ok(Some(3))
+        );
+        assert!(read_repeat(&args(&["--repeat=abc"])).is_err());
+        assert!(read_repeat(&args(&["--repeat=0"])).is_err());
+        assert!(read_repeat(&args(&["--repeat=99"])).is_err());
+        assert_eq!(read_repeat(&args(&["--repeat=3"])), Ok(3));
+        assert!(
+            read_persona_file(&args(&["--persona-file=/nonexistent/path/persona.txt"])).is_err()
+        );
+    }
 }

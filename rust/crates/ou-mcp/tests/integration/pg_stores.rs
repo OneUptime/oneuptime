@@ -30,13 +30,14 @@ use ou_db_pg::{
     UserTenantAccessPermission,
 };
 use ou_mcp::{
-    build_router, ApiKeyVerifier, AuthorizeParams, CimdResolver, ClientMetadata, LiveAccessChecker,
-    McpApiClient, McpApiResponse, McpAuditEntry, McpAuditStore, McpCatalog,
+    build_router, ApiKeyVerifier, AuthorizeParams, CimdResolver, ClientAuthMethod, ClientMetadata,
+    LiveAccessChecker, McpApiClient, McpApiResponse, McpAuditEntry, McpAuditStore, McpCatalog,
     McpOAuthAuthorizationRequest, McpOAuthClientKind, McpOAuthConfig, McpOAuthScope,
-    McpOAuthServer, McpRateLimiter, McpState, McpToolBackend, ParamValue, PgApiKeyVerifier,
-    PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend, PgMcpOAuthStore, PgProjectDirectory, Pkce,
-    ProjectDirectory, RevocationParams, TokenEndpointParams, ToolExecutionContext, WritePolicy,
-    HEADER_X_API_KEY, REFRESH_REUSE_GRACE_SECS,
+    McpOAuthServer, McpOAuthStore, McpOAuthTokenType, McpRateLimiter, McpState, McpToolBackend,
+    OAuthGrantRecord, ParamValue, PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore,
+    PgMcpBackend, PgMcpOAuthStore, PgProjectDirectory, Pkce, ProjectDirectory,
+    RegisteredOAuthClient, RevocationParams, StoredOAuthToken, TokenEndpointParams,
+    ToolExecutionContext, WritePolicy, HEADER_X_API_KEY, REFRESH_REUSE_GRACE_SECS,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -2530,5 +2531,290 @@ async fn pg_mcp_backend_propagates_auth_resolver_errors_and_blocks_read_only_mas
             .ok_or_else(|| format!("expected API key resolver failure for {expected_substr}"))?;
         assert!(err.contains(expected_substr), "got: {err}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_mcp_backend_builtins_validation_and_oauth_store_error_paths() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id, _team_id) = seed_project_and_user(
+        &pool,
+        "McpBuiltinsProj",
+        &format!("mcp-builtins-{}", Uuid::new_v4().simple()),
+        &format!("mcp-builtins-{}@example.com", Uuid::new_v4().simple()),
+    )
+    .await?;
+    let service = test_pg_service(&pool);
+    let resolver = Arc::new(PgAuthResolver::new(pool.clone(), PgAuthSettings::default()).await?);
+    let backend = PgMcpBackend::with_auth_resolver(Arc::clone(&service), resolver.clone());
+    assert!(format!("{backend:?}").contains("PgMcpBackend"));
+    let live_checker = PgLiveAccessChecker::new(pool.clone(), resolver);
+    assert!(format!("{live_checker:?}").contains("PgLiveAccessChecker"));
+    let catalog = McpCatalog::build_from_schema_ir();
+
+    // 1. Built-in tools: oneuptime_help, oneuptime_list_resources, oneuptime_describe_resource, oneuptime_whoami (OAuth read-only + fallback)
+    let oauth_ro_ctx = ToolExecutionContext {
+        project_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        is_oauth: true,
+        can_write: false,
+        mcp_client_name: Some("Claude".to_owned()),
+        user_email: Some("dev@example.com".to_owned()),
+        user_name: Some("Dev".to_owned()),
+        permissions: vec![UserPermission::allow("ProjectOwner")],
+        ..ToolExecutionContext::default()
+    };
+    let help_tool = catalog
+        .find_tool("oneuptime_help")
+        .ok_or("missing oneuptime_help")?;
+    let help_out = backend
+        .execute_tool(&catalog, help_tool, &Map::new(), &oauth_ro_ctx)
+        .await?;
+    assert_eq!(help_out["server"], "OneUptime MCP Server");
+
+    let list_res_tool = catalog
+        .find_tool("oneuptime_list_resources")
+        .ok_or("missing oneuptime_list_resources")?;
+    let list_res_out = backend
+        .execute_tool(&catalog, list_res_tool, &Map::new(), &oauth_ro_ctx)
+        .await?;
+    assert!(list_res_out.is_object());
+
+    let desc_tool = catalog
+        .find_tool("oneuptime_describe_resource")
+        .ok_or("missing oneuptime_describe_resource")?;
+    let desc_out = backend
+        .execute_tool(
+            &catalog,
+            desc_tool,
+            &Map::from_iter([("resource".to_owned(), json!("monitor"))]),
+            &oauth_ro_ctx,
+        )
+        .await?;
+    assert!(desc_out.is_object());
+
+    let whoami_tool = catalog
+        .find_tool("oneuptime_whoami")
+        .ok_or("missing oneuptime_whoami")?;
+    let whoami_out = backend
+        .execute_tool(&catalog, whoami_tool, &Map::new(), &oauth_ro_ctx)
+        .await?;
+    assert_eq!(whoami_out["authentication"], "oauth");
+    assert_eq!(whoami_out["access"], "read-only");
+
+    // Empty projects fallback when project_id doesn't exist in DB
+    let fallback_ctx = ToolExecutionContext {
+        project_id: Some(Uuid::new_v4().to_string()),
+        user_id: Some(user_id.to_string()),
+        is_oauth: true,
+        can_write: true,
+        ..ToolExecutionContext::default()
+    };
+    let whoami_fb = backend
+        .execute_tool(&catalog, whoami_tool, &Map::new(), &fallback_ctx)
+        .await?;
+    assert_eq!(whoami_fb["access"], "read-and-write");
+    assert_eq!(whoami_fb["projects"].as_array().map(Vec::len), Some(1));
+
+    // 2. Missing project_id on non-public tool + OAuth path without auth_resolver + master_admin read path + explicit select columns
+    let no_resolver_backend = PgMcpBackend::new(Arc::clone(&service));
+    let list_monitors = catalog
+        .find_tool("list_monitors")
+        .ok_or("missing list_monitors")?;
+    let missing_proj_err = no_resolver_backend
+        .execute_tool(
+            &catalog,
+            list_monitors,
+            &Map::new(),
+            &ToolExecutionContext::default(),
+        )
+        .await
+        .err()
+        .ok_or("expected missing project_id error")?;
+    assert!(missing_proj_err.contains("Project context is required"));
+
+    // OAuth without resolver uses ctx.permissions directly + explicit select columns
+    let explicit_sel = Map::from_iter([(
+        "select".to_owned(),
+        json!({ "_id": true, "name": true, "slug": false }),
+    )]);
+    let listed = no_resolver_backend
+        .execute_tool(&catalog, list_monitors, &explicit_sel, &oauth_ro_ctx)
+        .await?;
+    assert_eq!(listed["success"], true);
+
+    // Master admin with resolver
+    let master_ctx = ToolExecutionContext {
+        project_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        is_master_admin: true,
+        can_write: true,
+        ..ToolExecutionContext::default()
+    };
+    let listed_master = backend
+        .execute_tool(&catalog, list_monitors, &Map::new(), &master_ctx)
+        .await?;
+    assert_eq!(listed_master["success"], true);
+
+    // 3. CRUD validation errors: missing data/id, invalid UUID, NotFound on read/update/delete
+    let create_label = catalog
+        .find_tool("create_label")
+        .ok_or("missing create_label")?;
+    let get_label = catalog.find_tool("get_label").ok_or("missing get_label")?;
+    let update_label = catalog
+        .find_tool("update_label")
+        .ok_or("missing update_label")?;
+    let delete_label = catalog
+        .find_tool("delete_label")
+        .ok_or("missing delete_label")?;
+
+    assert!(backend
+        .execute_tool(&catalog, create_label, &Map::new(), &master_ctx)
+        .await
+        .is_err());
+    assert!(backend
+        .execute_tool(&catalog, get_label, &Map::new(), &master_ctx)
+        .await
+        .is_err());
+    assert!(backend
+        .execute_tool(
+            &catalog,
+            get_label,
+            &Map::from_iter([("id".to_owned(), json!("not-a-uuid"))]),
+            &master_ctx,
+        )
+        .await
+        .is_err());
+    assert!(backend
+        .execute_tool(
+            &catalog,
+            get_label,
+            &Map::from_iter([("id".to_owned(), json!(Uuid::new_v4().to_string()))]),
+            &master_ctx,
+        )
+        .await
+        .is_err());
+    assert!(backend
+        .execute_tool(&catalog, update_label, &Map::new(), &master_ctx)
+        .await
+        .is_err());
+    assert!(backend
+        .execute_tool(
+            &catalog,
+            update_label,
+            &Map::from_iter([("id".to_owned(), json!("bad-uuid"))]),
+            &master_ctx,
+        )
+        .await
+        .is_err());
+    assert!(backend
+        .execute_tool(
+            &catalog,
+            update_label,
+            &Map::from_iter([("id".to_owned(), json!(Uuid::new_v4().to_string()))]),
+            &master_ctx,
+        )
+        .await
+        .is_err());
+    assert!(backend
+        .execute_tool(
+            &catalog,
+            update_label,
+            &Map::from_iter([
+                ("id".to_owned(), json!(Uuid::new_v4().to_string())),
+                ("data".to_owned(), json!({ "name": "Nope" })),
+            ]),
+            &master_ctx,
+        )
+        .await
+        .is_err());
+    assert!(backend
+        .execute_tool(&catalog, delete_label, &Map::new(), &master_ctx)
+        .await
+        .is_err());
+    assert!(backend
+        .execute_tool(
+            &catalog,
+            delete_label,
+            &Map::from_iter([("id".to_owned(), json!("bad-uuid"))]),
+            &master_ctx,
+        )
+        .await
+        .is_err());
+    assert!(backend
+        .execute_tool(
+            &catalog,
+            delete_label,
+            &Map::from_iter([("id".to_owned(), json!(Uuid::new_v4().to_string()))]),
+            &master_ctx,
+        )
+        .await
+        .is_err());
+
+    // 4. PgMcpOAuthStore::pool() + invalid UUID branches + delete_expired_token + PgProjectDirectory empty
+    let oauth_store = PgMcpOAuthStore::new(pool.clone());
+    assert!(!oauth_store.pool().is_closed());
+    let bad_client = RegisteredOAuthClient {
+        client_id: "not-a-uuid".to_owned(),
+        client_name: "Bad".to_owned(),
+        client_uri: Some("https://client.example".to_owned()),
+        redirect_uris: vec!["https://client.example/cb".to_owned()],
+        token_endpoint_auth_method: ClientAuthMethod::None,
+        client_secret_hash: None,
+        is_cimd: false,
+    };
+    assert!(oauth_store
+        .insert_client(&bad_client, Utc::now())
+        .await
+        .is_err());
+    let dummy_tok = StoredOAuthToken {
+        token_type: McpOAuthTokenType::AuthorizationCode,
+        grant_id: "not-a-uuid".to_owned(),
+        redirect_uri: None,
+        code_challenge: None,
+        expires_at: Utc::now() - ChronoDuration::minutes(5),
+        consumed_at: None,
+        revoked: false,
+    };
+    for (gid, pid, uid) in [
+        (
+            "bad".to_owned(),
+            project_id.to_string(),
+            user_id.to_string(),
+        ),
+        (
+            Uuid::new_v4().to_string(),
+            "bad".to_owned(),
+            user_id.to_string(),
+        ),
+        (
+            Uuid::new_v4().to_string(),
+            project_id.to_string(),
+            "bad".to_owned(),
+        ),
+    ] {
+        let g = OAuthGrantRecord {
+            grant_id: gid,
+            client_id: "c1".to_owned(),
+            client_name: "C1".to_owned(),
+            user_id: uid,
+            project_id: pid,
+            scopes: vec![McpOAuthScope::Read],
+            resource: "https://oneuptime.example/mcp".to_owned(),
+            revoked: false,
+            sso: None,
+        };
+        assert!(oauth_store
+            .create_grant_with_code(&g, "hash-x", &dummy_tok, Utc::now())
+            .await
+            .is_err());
+    }
+    oauth_store.delete_expired_token("missing-hash").await?;
+
+    let dir = PgProjectDirectory::new(pool.clone());
+    assert!(dir
+        .project_names(&["not-a-uuid".to_owned()])
+        .await?
+        .is_empty());
     Ok(())
 }

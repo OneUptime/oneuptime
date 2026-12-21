@@ -1464,3 +1464,358 @@ async fn slow_webhook_does_not_head_of_line_block_fast_sibling_webhook() -> Test
     server.abort();
     Ok(())
 }
+
+#[derive(Debug)]
+struct AlwaysFailingWebhookStore;
+
+#[async_trait]
+impl AgentEventWebhookStore for AlwaysFailingWebhookStore {
+    async fn list_by_project(
+        &self,
+        _project_id: &str,
+    ) -> Result<Vec<AgentEventWebhookSubscription>, String> {
+        Err("simulated webhook store outage".to_string())
+    }
+    async fn save_for_project(
+        &self,
+        _project_id: &str,
+        _subscriptions: &[AgentEventWebhookSubscription],
+    ) -> Result<(), String> {
+        Err("simulated webhook store outage".to_string())
+    }
+    async fn claim_delivery_dedupe_key(
+        &self,
+        _dedupe_key: &str,
+        _ttl: Duration,
+    ) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn mcp_events_and_webhooks_routes_cover_auth_limits_and_store_errors() -> TestResult {
+    let oauth_cfg = McpOAuthConfig::new(
+        "https",
+        "oneuptime.example",
+        "test-signing-key-32-bytes-ok!!",
+    );
+    let oauth_store = Arc::new(InMemoryMcpOAuthStore::new());
+    let now = Utc::now();
+
+    let tok_empty = McpOAuthSecret::mint(McpOAuthTokenType::AccessToken);
+    let tok_blocked = McpOAuthSecret::mint(McpOAuthTokenType::AccessToken);
+    let tok_no_perm = McpOAuthSecret::mint(McpOAuthTokenType::AccessToken);
+    let uid_empty = Uuid::new_v4().to_string();
+    let uid_blocked = Uuid::new_v4().to_string();
+    let uid_no_perm = Uuid::new_v4().to_string();
+    let proj_blocked = Uuid::new_v4().to_string();
+    let proj_ok = Uuid::new_v4().to_string();
+
+    for (label, user_id, token_raw, project_id, scopes) in [
+        (
+            "tok-empty-proj",
+            uid_empty.as_str(),
+            tok_empty.as_str(),
+            "",
+            vec![McpOAuthScope::Read, McpOAuthScope::Write],
+        ),
+        (
+            "tok-blocked-proj",
+            uid_blocked.as_str(),
+            tok_blocked.as_str(),
+            proj_blocked.as_str(),
+            vec![McpOAuthScope::Read, McpOAuthScope::Write],
+        ),
+        (
+            "tok-no-perm",
+            uid_no_perm.as_str(),
+            tok_no_perm.as_str(),
+            proj_ok.as_str(),
+            vec![McpOAuthScope::Read, McpOAuthScope::Write],
+        ),
+    ] {
+        let grant_id = Uuid::new_v4().to_string();
+        let grant = OAuthGrantRecord {
+            grant_id: grant_id.clone(),
+            client_id: "client-1".to_string(),
+            client_name: "Client 1".to_string(),
+            user_id: user_id.to_string(),
+            project_id: project_id.to_string(),
+            scopes,
+            resource: oauth_cfg.resource(),
+            revoked: false,
+            sso: None,
+        };
+        let code_hash = McpOAuthSecret::hash(&format!("code-{label}"));
+        let code_tok = StoredOAuthToken {
+            token_type: McpOAuthTokenType::AuthorizationCode,
+            grant_id: grant_id.clone(),
+            redirect_uri: None,
+            code_challenge: None,
+            expires_at: now + chrono::Duration::minutes(5),
+            consumed_at: None,
+            revoked: false,
+        };
+        oauth_store
+            .create_grant_with_code(&grant, &code_hash, &code_tok, now)
+            .await?;
+        let access_hash = McpOAuthSecret::hash(token_raw);
+        let refresh_hash = McpOAuthSecret::hash(&format!("ref-{label}"));
+        oauth_store
+            .issue_token_pair(
+                &grant_id,
+                None,
+                &access_hash,
+                now + chrono::Duration::hours(1),
+                &refresh_hash,
+                now + chrono::Duration::days(1),
+                now,
+            )
+            .await?;
+    }
+
+    let live_access = Arc::new(InMemoryLiveAccessChecker::new());
+    live_access.upsert(
+        "",
+        LiveUserAccess {
+            user_id: uid_empty,
+            user_email: "a@example.com".to_string(),
+            user_name: "A".to_string(),
+            user_active: true,
+            is_project_member: true,
+            project_active: true,
+            has_authorize_mcp_permission: true,
+            sso_fresh: true,
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+        },
+    );
+    live_access.upsert(
+        &proj_blocked,
+        LiveUserAccess {
+            user_id: uid_blocked,
+            user_email: "b@example.com".to_string(),
+            user_name: "B".to_string(),
+            user_active: true,
+            is_project_member: true,
+            project_active: true,
+            has_authorize_mcp_permission: true,
+            sso_fresh: true,
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+        },
+    );
+    live_access.upsert(
+        &proj_ok,
+        LiveUserAccess {
+            user_id: uid_no_perm,
+            user_email: "c@example.com".to_string(),
+            user_name: "C".to_string(),
+            user_active: true,
+            is_project_member: true,
+            project_active: true,
+            has_authorize_mcp_permission: true,
+            sso_fresh: true,
+            permissions: Vec::new(),
+        },
+    );
+
+    let api_keys = Arc::new(InMemoryApiKeyVerifier::new());
+    api_keys.insert(
+        "no-project-key",
+        ApiKeyIdentity {
+            project_id: None,
+            key_name: "NoProj".to_string(),
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            can_write: true,
+            is_master_admin: false,
+        },
+    );
+    api_keys.insert(
+        "valid-ok-key",
+        ApiKeyIdentity {
+            project_id: Some(proj_ok.clone()),
+            key_name: "ValidOk".to_string(),
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            can_write: true,
+            is_master_admin: false,
+        },
+    );
+
+    let dns = Arc::new(StaticWebhookDnsResolver::new().with_host(
+        "hooks.example.com",
+        vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+    ));
+    let broadcaster = Arc::new(
+        McpEventBroadcaster::new()
+            .with_webhook_store(Arc::new(AlwaysFailingWebhookStore))
+            .with_dns_resolver(dns)
+            .with_limits(BroadcasterLimits {
+                max_subscribers_per_project: 5,
+                max_total_subscribers: 0,
+                max_sse_queue_per_subscriber: 4,
+                max_webhooks_per_project: 5,
+            }),
+    );
+
+    let oauth_server = Arc::new(McpOAuthServer::with_store(
+        oauth_cfg,
+        Arc::new(CimdResolver::new()),
+        live_access,
+        Arc::new(McpRateLimiter::new(Arc::new(
+            ou_cache::LocalCacheBackend::new(1024),
+        ))),
+        oauth_store,
+    ));
+    let state = Arc::new(
+        McpState::with_components(
+            Arc::new(McpCatalog::build_from_schema_ir()),
+            oauth_server,
+            WritePolicy::default(),
+            Arc::new(InMemoryMcpBackend::new()),
+            api_keys,
+        )
+        .with_event_broadcaster(broadcaster)
+        .with_project_event_guard(Arc::new(ScriptedProjectGuard {
+            blocked_project: Some(proj_blocked),
+            plan_cutoff_project: None,
+        })),
+    );
+    let app = build_router(state);
+
+    // OAuth empty project -> 401
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp/events")
+                .header(header::AUTHORIZATION, format!("Bearer {tok_empty}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // OAuth blocked project -> 403 project_blocked
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp/events")
+                .header(header::AUTHORIZATION, format!("Bearer {tok_blocked}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    // OAuth missing permissions on read & write -> 403
+    for (method, path, body) in [
+        (Method::GET, "/mcp/events", ""),
+        (
+            Method::POST,
+            "/mcp/webhooks",
+            r#"{"url":"https://hooks.example.com/a"}"#,
+        ),
+    ] {
+        let r = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header(header::AUTHORIZATION, format!("Bearer {tok_no_perm}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))?,
+            )
+            .await?;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    }
+
+    // Invalid API key & API key with empty projectId -> 401
+    for key in ["unknown-key", "no-project-key"] {
+        let r = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/mcp/events")
+                    .header("x-api-key", key)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    // SSE GlobalLimitReached -> 503
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp/events")
+                .header("x-api-key", "valid-ok-key")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // Webhook create invalid JSON -> 400; Store error -> 500
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp/webhooks")
+                .header("x-api-key", "valid-ok-key")
+                .body(Body::from("{not-json"))?,
+        )
+        .await?;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp/webhooks")
+                .header("x-api-key", "valid-ok-key")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"url":"https://hooks.example.com/a"}"#))?,
+        )
+        .await?;
+    assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    // Webhook list Store error -> 500
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp/webhooks")
+                .header("x-api-key", "valid-ok-key")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    // Webhook delete empty id -> 400; Store error -> 500
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri("/mcp/webhooks/%20%20")
+                .header("x-api-key", "valid-ok-key")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri("/mcp/webhooks/sub-123")
+                .header("x-api-key", "valid-ok-key")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    Ok(())
+}

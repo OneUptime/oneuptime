@@ -1629,6 +1629,7 @@ pub enum BenchmarkCliError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_ai::llm::{LLMCompletionRequest, LLMCompletionResponse, LLMUsage, LlmError, LlmType};
 
     #[test]
     fn loads_all_twelve_scenarios_with_key_evidence() {
@@ -1845,5 +1846,263 @@ mod tests {
         assert!(md.contains("## AI investigation benchmark"));
         assert!(md.contains("2 of 3"));
         assert!(md.contains("orders-db-pool-exhausted"));
+    }
+
+    #[tokio::test]
+    async fn benchmark_covers_fault_kinds_judge_paths_reports_and_cli(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for kind in [
+            BenchmarkFaultKind::BadDeploy,
+            BenchmarkFaultKind::Capacity,
+            BenchmarkFaultKind::Dependency,
+            BenchmarkFaultKind::Configuration,
+            BenchmarkFaultKind::Infrastructure,
+            BenchmarkFaultKind::Traffic,
+            BenchmarkFaultKind::Certificate,
+            BenchmarkFaultKind::Data,
+            BenchmarkFaultKind::TwoCauses,
+            BenchmarkFaultKind::NoEvidence,
+        ] {
+            assert!(!kind.as_str().is_empty());
+        }
+        assert_eq!(
+            BenchmarkReport::describe_subject(BenchmarkSubjectKind::Alert),
+            "Alert"
+        );
+        assert_eq!(
+            BenchmarkReport::describe_expectation(BenchmarkExpectationKind::Inconclusive),
+            "Says the evidence names no cause"
+        );
+        assert_eq!(auto_grade_to_eval(AutoGrade::Match), EvalAutoGrade::Match);
+        assert_eq!(
+            auto_grade_to_eval(AutoGrade::Partial),
+            EvalAutoGrade::Partial
+        );
+        assert_eq!(
+            auto_grade_to_eval(AutoGrade::Mismatch),
+            EvalAutoGrade::Mismatch
+        );
+
+        let scenarios = load_benchmark_scenarios().map_err(|e| e.to_string())?;
+        assert_eq!(pick_scenarios(&[], &scenarios)?.len(), 12);
+        assert!(pick_scenarios(&["--scenario=does-not-exist".into()], &scenarios).is_err());
+
+        // ScenarioTools notes + notes_after_rows + text
+        let mut custom_sc = scenarios[0].clone();
+        custom_sc.declared_at = "not-a-date".into();
+        let _ = custom_sc.prompt_time();
+        custom_sc.responses.insert(
+            0,
+            BenchmarkToolResponse {
+                tool_name: "custom_note_tool".into(),
+                when_arguments: None,
+                notes: Some(vec!["Lead note\n".into()]),
+                notes_after_rows: Some(vec!["Tail note".into()]),
+                rows: None,
+                text: Some("raw body".into()),
+                citation_label: Some("Custom".into()),
+                is_key_evidence: Some(true),
+            },
+        );
+        let custom_ans = ScenarioTools::answer(&custom_sc, "custom_note_tool", &Map::new());
+        assert!(custom_ans.text_for_llm.contains("Lead note"));
+        assert!(custom_ans.text_for_llm.contains("Tail note"));
+
+        #[derive(Debug)]
+        struct FixedModel(Result<String, String>);
+        #[async_trait]
+        impl LlmCompletionBackend for FixedModel {
+            async fn complete(
+                &self,
+                _req: &LLMCompletionRequest,
+            ) -> Result<LLMCompletionResponse, LlmError> {
+                match &self.0 {
+                    Ok(text) => Ok(LLMCompletionResponse {
+                        content: text.clone(),
+                        tool_calls: None,
+                        stop_reason: None,
+                        usage: Some(LLMUsage {
+                            prompt_tokens: 5,
+                            completion_tokens: 5,
+                            total_tokens: 10,
+                            cached_input_tokens: None,
+                            cache_creation_tokens: None,
+                        }),
+                        model_name: None,
+                        reasoning: None,
+                    }),
+                    Err(msg) => Err(LlmError::InvalidConfig(msg.clone())),
+                }
+            }
+        }
+        let cfg = LLMProviderConfig {
+            llm_type: LlmType::OpenAI,
+            api_key: Some("k".into()),
+            model_name: Some("m".into()),
+            base_url: None,
+            is_global_provider: false,
+            request_timeout_in_seconds: None,
+            azure_api_version: None,
+        };
+
+        // Errored loop result
+        let err_run = InvestigationBenchmark::run_scenario(
+            &scenarios[0],
+            Arc::new(FixedModel(Err("model unavailable".into()))),
+            &cfg,
+            None,
+            None,
+            None,
+            1,
+        )
+        .await;
+        assert!(err_run.score.is_none());
+        assert!(BenchmarkReport::describe_result(&err_run).starts_with("ERROR"));
+
+        // Cause scenario with judge returning MATCH, unreadable, and Err
+        let ok_model = Arc::new(FixedModel(Ok(
+            "## Most likely root cause\nDiscount bug.".into()
+        )));
+        for judge_reply in [
+            Ok("MATCH".to_string()),
+            Ok("gibberish".to_string()),
+            Err("judge down".to_string()),
+        ] {
+            let res = InvestigationBenchmark::run_scenario(
+                &scenarios[0],
+                ok_model.clone(),
+                &cfg,
+                Some((Arc::new(FixedModel(judge_reply)), cfg.clone())),
+                None,
+                None,
+                1,
+            )
+            .await;
+            let _ = BenchmarkReport::describe_result(&res);
+        }
+
+        // Inconclusive scenario with judge returning INCONCLUSIVE, unreadable, and Err
+        let inc_sc = scenarios
+            .iter()
+            .find(|s| s.effective_expectation_kind() == BenchmarkExpectationKind::Inconclusive)
+            .ok_or("missing inconclusive scenario")?;
+        for judge_reply in [
+            Ok("INCONCLUSIVE".to_string()),
+            Ok("gibberish".to_string()),
+            Err("judge down".to_string()),
+        ] {
+            let res = InvestigationBenchmark::run_scenario(
+                inc_sc,
+                ok_model.clone(),
+                &cfg,
+                Some((Arc::new(FixedModel(judge_reply)), cfg.clone())),
+                None,
+                None,
+                1,
+            )
+            .await;
+            let _ = BenchmarkReport::describe_result(&res);
+        }
+
+        // Text & markdown reports covering repeat=1, repeat=2, persona, judge, pct threshold, distractors, stop_reason
+        let mut rich_run = err_run.clone();
+        rich_run.stop_reason = Some("MaxToolCalls".into());
+        rich_run.error = Some("judge note".into());
+        rich_run.score = Some(BenchmarkScore {
+            root_cause_text: String::new(),
+            has_root_cause_section: false,
+            names_cause: false,
+            missing_terms: vec![],
+            named_distractors: vec!["Redis".into()],
+            cites_key_evidence: false,
+            found_cause: false,
+            judge_grade: Some(None),
+            judge_classification: Some(None),
+            passed: false,
+        });
+        let desc = BenchmarkReport::describe_result(&rich_run);
+        assert!(desc.contains("gave no answer"));
+        assert!(desc.contains("named a wrong cause: Redis"));
+        assert!(desc.contains("stopped: MaxToolCalls"));
+
+        let results = vec![err_run, rich_run];
+        let summary = InvestigationBenchmark::summarize(&results);
+        let pct_fu = BenchmarkFailUnder {
+            given: "80%".into(),
+            required_passed_count: 1,
+            percentage: Some(80.0),
+        };
+        let text_r2 = BenchmarkReport::build_text_report(&BenchmarkReportInput {
+            model: "OpenAI gpt-4o-mini",
+            judge: Some("Anthropic claude"),
+            persona_file: Some("draft.md"),
+            repeat: 2,
+            results: &results,
+            summary: &summary,
+            fail_under: Some(&pct_fu),
+            output_path: "./bench.json",
+        })
+        .join("\n");
+        assert!(text_r2.contains("each scenario 2 times"));
+        assert!(text_r2.contains("not met"));
+
+        // CLI: --list + live mock OpenAI server
+        let tmp = std::env::temp_dir().join(format!("ou-ai-eval-bench-cli-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp)?;
+        let out_json = tmp.join("bench.json");
+        let empty_env = EvalEnvironment::new();
+        assert_eq!(
+            run_benchmark_cli(&["--list".into()], &empty_env, &out_json)
+                .await
+                .map_err(|e| format!("{e:?}"))?,
+            0
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let router = axum::Router::new().fallback(|| async move {
+            (
+                axum::http::StatusCode::OK,
+                [("content-type", "application/json")],
+                json!({
+                    "id": "chatcmpl-1",
+                    "object": "chat.completion",
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": "## Most likely root cause\nUnknown." },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": { "prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10 }
+                })
+                .to_string(),
+            )
+        });
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let md_path = tmp.join("bench.md");
+        let mut env = EvalEnvironment::new();
+        env.insert("AI_EVAL_LLM_API_KEY".into(), "test-key".into());
+        env.insert("AI_EVAL_LLM_BASE_URL".into(), format!("http://{addr}/v1"));
+        let code = run_benchmark_cli(
+            &[
+                "--llm-type=OpenAI".into(),
+                "--model=gpt-4o-mini".into(),
+                "--scenario=checkout-deploy-breaks-discounts".into(),
+                "--repeat=2".into(),
+                "--fail-under=100%".into(),
+                format!("--report-markdown={}", md_path.display()),
+            ],
+            &env,
+            &out_json,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(code, 1);
+        assert!(out_json.exists());
+        assert!(std::fs::read_to_string(&md_path)?.contains("AI investigation benchmark"));
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
     }
 }

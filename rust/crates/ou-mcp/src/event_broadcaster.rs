@@ -1661,3 +1661,547 @@ fn handle_pubsub_message(
     record_replay(replay_buffer, sanitized.clone());
     dispatch_to_local_subscribers(registry, &sanitized);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+    use std::sync::atomic::AtomicUsize;
+
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::Router;
+    use ou_cache::CacheError;
+    use ou_http_kit::AllowlistEntry;
+    use serde_json::json;
+    use tokio::net::TcpListener;
+
+    #[derive(Debug)]
+    struct FailingPubSub;
+
+    #[async_trait]
+    impl PubSubBackend for FailingPubSub {
+        async fn publish(&self, _channel: &str, _message: String) -> Result<(), CacheError> {
+            Err(CacheError::Backend("pubsub down".to_string()))
+        }
+        async fn subscribe(
+            &self,
+            _channel: &str,
+        ) -> Result<tokio::sync::mpsc::Receiver<String>, CacheError> {
+            Err(CacheError::Backend("subscribe down".to_string()))
+        }
+    }
+
+    struct FailingWebhookStore {
+        fail_list: bool,
+        fail_dedupe: bool,
+        subs: Vec<AgentEventWebhookSubscription>,
+    }
+
+    #[async_trait]
+    impl AgentEventWebhookStore for FailingWebhookStore {
+        async fn list_by_project(
+            &self,
+            _project_id: &str,
+        ) -> Result<Vec<AgentEventWebhookSubscription>, String> {
+            if self.fail_list {
+                return Err("store list boom".to_string());
+            }
+            Ok(self.subs.clone())
+        }
+        async fn save_for_project(
+            &self,
+            _project_id: &str,
+            _subscriptions: &[AgentEventWebhookSubscription],
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        async fn claim_delivery_dedupe_key(
+            &self,
+            _dedupe_key: &str,
+            _ttl: Duration,
+        ) -> Result<bool, String> {
+            if self.fail_dedupe {
+                return Err("dedupe store boom".to_string());
+            }
+            Ok(true)
+        }
+    }
+
+    fn valid_event(id: &str, project_id: &str) -> McpClosedLoopEvent {
+        McpClosedLoopEvent {
+            event_id: id.to_string(),
+            event_type: McpClosedLoopEventType::FixVerified,
+            timestamp: Utc::now().to_rfc3339(),
+            project_id: project_id.to_string(),
+            service_id: Some("svc-1".to_string()),
+            service_name: Some("api".to_string()),
+            code_repository_id: Some("repo-1".to_string()),
+            repository_full_name: Some("acme/api".to_string()),
+            pull_request_number: Some(7),
+            pull_request_url: Some("https://github.com/acme/api/pull/7".to_string()),
+            severity: Some(McpClosedLoopEventSeverity::Info),
+            summary: "Fix verified".to_string(),
+            details: Map::new(),
+            deep_link_url: "https://oneuptime.example/dashboard/p/ai".to_string(),
+            is_private_record: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn signature_dns_url_validation_and_broadcaster_basics_cover_all_error_branches() {
+        assert!(!verify_agent_webhook_signature("", "body", "sha256=abc"));
+        assert!(!verify_agent_webhook_signature("secret", "body", "   "));
+        assert!(!verify_agent_webhook_signature(
+            "secret",
+            "body",
+            "sha256=short"
+        ));
+        let sig = sign_agent_webhook_payload("my-secret", "payload");
+        assert!(verify_agent_webhook_signature("my-secret", "payload", &sig));
+        assert!(!verify_agent_webhook_signature(
+            "other-secret",
+            "payload",
+            &sig
+        ));
+        assert!(is_retryable_agent_webhook_status(408));
+        assert!(is_retryable_agent_webhook_status(429));
+        assert!(is_retryable_agent_webhook_status(503));
+        assert!(!is_retryable_agent_webhook_status(400));
+
+        // SystemWebhookDnsResolver & StaticWebhookDnsResolver
+        let sys_ip = SystemWebhookDnsResolver
+            .resolve("127.0.0.1", 80)
+            .await
+            .unwrap_or_default();
+        assert_eq!(sys_ip, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        assert!(SystemWebhookDnsResolver
+            .resolve("nonexistent.invalid.oneuptime.test", 443)
+            .await
+            .is_err());
+
+        let static_dns = StaticWebhookDnsResolver::new().with_host(
+            "good.example",
+            vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+        );
+        assert_eq!(
+            static_dns
+                .resolve("127.0.0.1", 80)
+                .await
+                .unwrap_or_default(),
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]
+        );
+        assert!(static_dns.resolve("missing.example", 443).await.is_err());
+
+        let policy = default_webhook_ssrf_policy();
+        for bad_url in [
+            "   ",
+            "not-a-url",
+            "ftp://good.example/hook",
+            "https://user:pass@good.example/hook",
+            "https://missing.example/hook",
+            "http://127.0.0.1/hook",
+        ] {
+            assert!(
+                validate_webhook_url(bad_url, &static_dns, &policy)
+                    .await
+                    .is_err(),
+                "expected error for {bad_url}"
+            );
+        }
+        assert!(
+            validate_webhook_url("https://good.example/hook", &static_dns, &policy)
+                .await
+                .is_ok()
+        );
+
+        // Broadcaster Debug, Default, builder methods, global limit, replay_after, empty project guards
+        let broadcaster = McpEventBroadcaster::default()
+            .with_pubsub(Arc::new(FailingPubSub))
+            .with_request_timeout(Duration::from_secs(2))
+            .with_dashboard_client_url("https://dash.example/")
+            .with_limits(BroadcasterLimits {
+                max_subscribers_per_project: 2,
+                max_total_subscribers: 1,
+                max_sse_queue_per_subscriber: 1,
+                max_webhooks_per_project: 5,
+            });
+        assert!(format!("{broadcaster:?}").contains("McpEventBroadcaster"));
+        assert!(!broadcaster.origin_instance_id().is_empty());
+        assert_eq!(broadcaster.active_subscriber_count(None), 0);
+        assert!(broadcaster.start_pubsub_listener().await.is_err());
+        assert!(McpEventBroadcaster::new()
+            .start_pubsub_listener()
+            .await
+            .is_ok_and(|h| h.is_none()));
+
+        let sub1 = broadcaster
+            .register_sse_subscriber("proj-a", McpEventFilter::default(), Some(1))
+            .ok();
+        assert!(sub1.is_some());
+        if let Some(ref s1) = sub1 {
+            assert!(format!("{s1:?}").contains("McpSseSubscription"));
+            assert!(!s1.subscriber_id().is_empty());
+            assert_eq!(s1.dropped_count(), 0);
+        }
+        assert_eq!(broadcaster.active_subscriber_count(None), 1);
+        assert!(matches!(
+            broadcaster.register_sse_subscriber("proj-b", McpEventFilter::default(), None),
+            Err(McpSseSubscribeRefusal::GlobalLimitReached { .. })
+        ));
+
+        // Queue-full dropped_count & replay_after empty/miss + invalid event publish + pubsub failure
+        let _ = broadcaster.publish(valid_event("ev-1", "proj-a")).await;
+        let _ = broadcaster.publish(valid_event("ev-2", "proj-a")).await;
+        if let Some(ref s1) = sub1 {
+            assert_eq!(s1.dropped_count(), 1);
+        }
+        assert!(broadcaster
+            .replay_after("proj-a", &McpEventFilter::default(), "  ")
+            .is_empty());
+        assert!(broadcaster
+            .replay_after("proj-a", &McpEventFilter::default(), "missing-id")
+            .is_empty());
+        assert_eq!(
+            broadcaster
+                .replay_after("proj-a", &McpEventFilter::default(), "ev-1")
+                .len(),
+            1
+        );
+
+        let mut bad_ev = valid_event(" ", "proj-a");
+        bad_ev.summary = String::new();
+        let bad_res = broadcaster.publish(bad_ev).await;
+        assert_eq!(bad_res.local_subscribers_notified, 0);
+
+        // Empty project guards on webhook register/list/delete
+        assert!(broadcaster
+            .register_webhook_subscription(RegisterWebhookRequest {
+                project_id: "   ".to_string(),
+                url: "https://good.example/hook".to_string(),
+                secret: None,
+                event_types: None,
+                service_ids: None,
+                code_repository_ids: None,
+                enabled: None,
+            })
+            .await
+            .is_err());
+        assert!(broadcaster
+            .list_webhook_subscriptions("  ")
+            .await
+            .unwrap_or_default()
+            .is_empty());
+        assert!(!broadcaster
+            .delete_webhook_subscription("  ", "sub-1")
+            .await
+            .unwrap_or(true));
+        assert!(!broadcaster
+            .delete_webhook_subscription("proj-a", "  ")
+            .await
+            .unwrap_or(true));
+
+        // record_replay eviction past MAX_REPLAY_BUFFER_EVENTS + handle_pubsub_message invalid JSON / invalid event / own origin
+        let replay = RwLock::new(VecDeque::new());
+        for i in 0..=MAX_REPLAY_BUFFER_EVENTS {
+            record_replay(&replay, valid_event(&format!("r-{i}"), "proj-a"));
+        }
+        assert_eq!(replay.read().len(), MAX_REPLAY_BUFFER_EVENTS);
+
+        let reg = RwLock::new(SubscriberRegistry {
+            by_project: HashMap::new(),
+            total: 0,
+        });
+        handle_pubsub_message("origin-1", &reg, &replay, "not-json");
+        handle_pubsub_message(
+            "origin-1",
+            &reg,
+            &replay,
+            &json!({ "originInstanceId": "origin-1", "event": {} }).to_string(),
+        );
+        handle_pubsub_message(
+            "origin-1",
+            &reg,
+            &replay,
+            &json!({ "originInstanceId": "origin-2", "event": { "invalid": true } }).to_string(),
+        );
+
+        // build_dashboard_link with and without leading slash + without base URL
+        assert_eq!(
+            broadcaster.build_dashboard_link("no-slash"),
+            "https://dash.example/no-slash"
+        );
+        assert_eq!(McpEventBroadcaster::new().build_dashboard_link("/x"), "");
+    }
+
+    #[tokio::test]
+    async fn webhook_delivery_retries_4xx_ssrf_store_errors_and_publish_helpers_cover_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let retry_hits = Arc::new(AtomicUsize::new(0));
+        let retry_hits_srv = Arc::clone(&retry_hits);
+        let router = Router::new()
+            .route(
+                "/retry-then-fail",
+                post(move || {
+                    let hits = Arc::clone(&retry_hits_srv);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::INTERNAL_SERVER_ERROR
+                    }
+                }),
+            )
+            .route("/bad-request", post(|| async { StatusCode::BAD_REQUEST }));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        // Pick an unbound port for transport error coverage
+        let dead_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let dead_port = dead_listener.local_addr()?.port();
+        drop(dead_listener);
+
+        let ssrf = SsrfPolicy {
+            allowed_protocols: vec!["http".to_string(), "https".to_string()],
+            allow_private_networks: true,
+            allowlist: vec![AllowlistEntry::ExactHost("hook.test".to_string())],
+            opaque_errors: false,
+        };
+        let dns = Arc::new(
+            StaticWebhookDnsResolver::new()
+                .with_host("hook.test", vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+        );
+
+        // 1. Failing webhook store list error returns 0 dispatched without panic
+        let list_err_b =
+            McpEventBroadcaster::new().with_webhook_store(Arc::new(FailingWebhookStore {
+                fail_list: true,
+                fail_dedupe: false,
+                subs: Vec::new(),
+            }));
+        let r = list_err_b.publish(valid_event("ev-list-err", "p1")).await;
+        assert_eq!(r.webhooks_dispatched, 0);
+
+        // 2. Failing dedupe proceeds best-effort + SSRF refusal + 500 retry w/ non-zero delay + 400 non-retryable + transport err
+        let subs = vec![
+            AgentEventWebhookSubscription {
+                id: "sub-ssrf".to_string(),
+                project_id: "p1".to_string(),
+                url: "https://blocked.invalid/hook".to_string(),
+                secret: "s".repeat(20),
+                event_types: vec![McpClosedLoopEventType::FixVerified],
+                service_ids: None,
+                code_repository_ids: None,
+                enabled: true,
+                created_at: Utc::now().to_rfc3339(),
+            },
+            AgentEventWebhookSubscription {
+                id: "sub-500".to_string(),
+                project_id: "p1".to_string(),
+                url: format!("http://hook.test:{port}/retry-then-fail"),
+                secret: "s".repeat(20),
+                event_types: vec![McpClosedLoopEventType::FixVerified],
+                service_ids: None,
+                code_repository_ids: None,
+                enabled: true,
+                created_at: Utc::now().to_rfc3339(),
+            },
+            AgentEventWebhookSubscription {
+                id: "sub-400".to_string(),
+                project_id: "p1".to_string(),
+                url: format!("http://hook.test:{port}/bad-request"),
+                secret: "s".repeat(20),
+                event_types: vec![McpClosedLoopEventType::FixVerified],
+                service_ids: None,
+                code_repository_ids: None,
+                enabled: true,
+                created_at: Utc::now().to_rfc3339(),
+            },
+            AgentEventWebhookSubscription {
+                id: "sub-conn-err".to_string(),
+                project_id: "p1".to_string(),
+                url: format!("http://hook.test:{dead_port}/dead"),
+                secret: "s".repeat(20),
+                event_types: vec![McpClosedLoopEventType::FixVerified],
+                service_ids: None,
+                code_repository_ids: None,
+                enabled: true,
+                created_at: Utc::now().to_rfc3339(),
+            },
+        ];
+        let b = McpEventBroadcaster::new()
+            .with_webhook_store(Arc::new(FailingWebhookStore {
+                fail_list: false,
+                fail_dedupe: true,
+                subs,
+            }))
+            .with_dns_resolver(dns)
+            .with_ssrf_policy(ssrf)
+            .with_retry_delays(vec![Duration::from_millis(1), Duration::from_millis(1)])
+            .with_request_timeout(Duration::from_secs(2))
+            .with_dashboard_client_url("https://dash.example");
+        let pub_res = b.publish(valid_event("ev-matrix", "p1")).await;
+        assert_eq!(pub_res.webhooks_dispatched, 4);
+        assert_eq!(pub_res.webhooks_delivered, 0);
+        assert_eq!(
+            retry_hits.load(Ordering::SeqCst),
+            AGENT_WEBHOOK_MAX_ATTEMPTS
+        );
+
+        // 3. All 4 publish_* convenience helpers covering optional/fallback branches
+        let helpers_b =
+            McpEventBroadcaster::new().with_dashboard_client_url("https://dash.example");
+        let _ = helpers_b
+            .publish_fix_verdict(FixVerdictInput {
+                event_id: None,
+                project_id: "p1".to_string(),
+                status: FixProductionVerdict::Regressed,
+                summary: "Regressed".to_string(),
+                service_id: None,
+                service_name: None,
+                code_repository_id: None,
+                repository_full_name: None,
+                pull_request_number: None,
+                pull_request_url: None,
+                pull_request_record_id: None,
+                ai_run_id: None,
+                details: Map::new(),
+                deep_link_url: None,
+                is_private_record: false,
+            })
+            .await;
+        let _ = helpers_b
+            .publish_ci_failure(CiFailureInput {
+                event_id: None,
+                project_id: "p1".to_string(),
+                pull_request_number: 12,
+                pull_request_url: None,
+                pull_request_record_id: Some("pr-rec-1".to_string()),
+                ai_run_id: None,
+                service_id: None,
+                service_name: None,
+                code_repository_id: None,
+                repository_full_name: None,
+                head_sha: Some("abc123".to_string()),
+                failing_check_names: Vec::new(),
+                failure_summary: Some("unit failed".to_string()),
+                attempt_number: Some(1),
+                max_attempts: Some(3),
+                deep_link_url: None,
+                is_private_record: false,
+            })
+            .await;
+        let _ = helpers_b
+            .publish_ci_failure(CiFailureInput {
+                event_id: Some("ci-2".to_string()),
+                project_id: "p1".to_string(),
+                pull_request_number: 13,
+                pull_request_url: Some("https://github.com/a/b/pull/13".to_string()),
+                pull_request_record_id: None,
+                ai_run_id: None,
+                service_id: None,
+                service_name: None,
+                code_repository_id: None,
+                repository_full_name: Some("a/b".to_string()),
+                head_sha: None,
+                failing_check_names: vec!["lint".to_string()],
+                failure_summary: None,
+                attempt_number: Some(3),
+                max_attempts: Some(3),
+                deep_link_url: None,
+                is_private_record: false,
+            })
+            .await;
+        let _ = helpers_b
+            .publish_deploy_regression(DeployRegressionInput {
+                event_id: None,
+                project_id: "p1".to_string(),
+                insight_id: "ins-1".to_string(),
+                title: None,
+                severity: Some("low".to_string()),
+                service_id: None,
+                service_name: Some("checkout".to_string()),
+                code_repository_id: None,
+                repository_full_name: None,
+                pull_request_number: None,
+                pull_request_url: None,
+                change_id: Some("chg-1".to_string()),
+                commit_sha: Some("deadbeef".to_string()),
+                version: None,
+                previous_version: Some("v1".to_string()),
+                environment: Some("prod".to_string()),
+                reasons: vec!["error spike".to_string()],
+                deep_link_url: None,
+                is_private_record: false,
+            })
+            .await;
+        let _ = helpers_b
+            .publish_deploy_regression(DeployRegressionInput {
+                event_id: None,
+                project_id: "p1".to_string(),
+                insight_id: String::new(),
+                title: None,
+                severity: None,
+                service_id: None,
+                service_name: None,
+                code_repository_id: None,
+                repository_full_name: None,
+                pull_request_number: None,
+                pull_request_url: None,
+                change_id: None,
+                commit_sha: None,
+                version: Some("v2".to_string()),
+                previous_version: None,
+                environment: None,
+                reasons: Vec::new(),
+                deep_link_url: None,
+                is_private_record: false,
+            })
+            .await;
+        let _ = helpers_b
+            .publish_code_fault_insight(CodeFaultInsightInput {
+                event_id: None,
+                project_id: "p1".to_string(),
+                insight_id: "ins-2".to_string(),
+                title: None,
+                summary: None,
+                severity: None,
+                insight_type: Some("ErrorSpike".to_string()),
+                service_id: None,
+                service_name: None,
+                code_repository_id: None,
+                repository_full_name: None,
+                telemetry_exception_id: Some("ex-1".to_string()),
+                trace_id: Some("tr-1".to_string()),
+                occurrence_count: Some(9),
+                deep_link_url: None,
+                is_private_record: false,
+            })
+            .await;
+        let _ = helpers_b
+            .publish_code_fault_insight(CodeFaultInsightInput {
+                event_id: None,
+                project_id: "p1".to_string(),
+                insight_id: String::new(),
+                title: None,
+                summary: None,
+                severity: Some("critical".to_string()),
+                insight_type: None,
+                service_id: None,
+                service_name: Some("billing".to_string()),
+                code_repository_id: None,
+                repository_full_name: None,
+                telemetry_exception_id: None,
+                trace_id: None,
+                occurrence_count: None,
+                deep_link_url: None,
+                is_private_record: false,
+            })
+            .await;
+
+        srv.abort();
+        Ok(())
+    }
+}
