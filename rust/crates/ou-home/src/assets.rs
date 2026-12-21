@@ -6,6 +6,7 @@ use crate::templates::{encode_uri_component, TemplateEngine};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use ou_http_kit::content_negotiation::accepted_encodings_from_headers;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -311,25 +312,10 @@ impl StaticAssets {
         Some(version)
     }
 
-    /// Resolves a relative URL path safely inside `root`, rejecting path traversal.
+    /// Resolves a relative URL path safely inside `root`, rejecting traversal, NULs, and dotfiles.
     pub fn resolve_under_root(&self, req_path: &str) -> Option<PathBuf> {
         let root = self.root.as_ref()?;
-        let rel = req_path.trim_start_matches('/');
-        if rel.is_empty() {
-            return None;
-        }
-        let mut candidate = root.clone();
-        for comp in Path::new(rel).components() {
-            match comp {
-                Component::Normal(part) => candidate.push(part),
-                _ => return None,
-            }
-        }
-        if candidate.is_file() {
-            Some(candidate)
-        } else {
-            None
-        }
+        resolve_safe_file(root, req_path)
     }
 
     /// Returns `<asset_path>?v=<12-hex>` when the file exists under `root`, else `<asset_path>`.
@@ -377,33 +363,23 @@ impl StaticAssets {
     }
 }
 
-/// Serves `file_path`, preferring `.br` then `.gz` sidecar files when `Accept-Encoding` allows.
+/// Serves `file_path`, choosing the highest-priority `.br`/`.gz` sidecar file
+/// accepted by RFC 9110 `Accept-Encoding` q-weights (honoring `q=0` refusals).
 pub fn serve_precompressed_file(
     file_path: &Path,
     content_type: &str,
     cache_control: &str,
     headers: &HeaderMap,
 ) -> Option<Response> {
-    let accept_encoding = headers
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-
     let mut encoding: Option<&'static str> = None;
     let mut chosen_path = file_path.to_path_buf();
 
-    if accept_encoding.contains("br") {
-        let br = PathBuf::from(format!("{}.br", file_path.display()));
-        if br.is_file() {
-            chosen_path = br;
-            encoding = Some("br");
-        }
-    }
-    if encoding.is_none() && accept_encoding.contains("gzip") {
-        let gz = PathBuf::from(format!("{}.gz", file_path.display()));
-        if gz.is_file() {
-            chosen_path = gz;
-            encoding = Some("gzip");
+    for candidate in accepted_encodings_from_headers(headers) {
+        let sidecar = PathBuf::from(format!("{}{}", file_path.display(), candidate.suffix()));
+        if sidecar.is_file() {
+            chosen_path = sidecar;
+            encoding = Some(candidate.as_str());
+            break;
         }
     }
 
@@ -493,16 +469,22 @@ pub fn is_immutable_vendor_font(relative_path: &str) -> bool {
     }
 }
 
-/// Resolves a safe relative path under `root` (rejecting traversal and non-files).
+/// Resolves a safe relative path under `root`, rejecting traversal, NULs, dotfiles, and non-files.
 fn resolve_safe_file(root: &Path, relative_path: &str) -> Option<PathBuf> {
     let rel = relative_path.trim_start_matches('/');
-    if rel.is_empty() {
+    if rel.is_empty() || rel.contains('\0') {
         return None;
     }
     let mut candidate = root.to_path_buf();
     for comp in Path::new(rel).components() {
         match comp {
-            Component::Normal(part) => candidate.push(part),
+            Component::Normal(part) => {
+                let name = part.to_str()?;
+                if name.starts_with('.') {
+                    return None;
+                }
+                candidate.push(part);
+            }
             _ => return None,
         }
     }
@@ -1494,5 +1476,88 @@ mod tests {
     #[test]
     fn changed_files_directly_under_posts_name_no_post() {
         assert!(get_posts_in_changed_files(&["posts/README.md".into()]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn static_and_vendor_resolvers_block_dotfiles_and_honor_rfc9110_accept_encoding(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        std::fs::create_dir_all(dir.path().join(".git"))?;
+        std::fs::create_dir_all(dir.path().join("css"))?;
+        std::fs::write(dir.path().join(".env"), b"SECRET=1")?;
+        std::fs::write(dir.path().join(".git/config"), b"[core]")?;
+        std::fs::write(dir.path().join("css/.DS_Store"), b"hidden")?;
+        let app_js = dir.path().join("app.js");
+        std::fs::write(&app_js, b"raw-identity-bytes")?;
+        std::fs::write(dir.path().join("app.js.br"), b"brotli-bytes")?;
+        std::fs::write(dir.path().join("app.js.gz"), b"gzip-bytes")?;
+
+        let static_assets = StaticAssets::new(Some(dir.path().to_path_buf()));
+        let vendor_assets = VendorAssets::new(Some(dir.path().to_path_buf()), None, None);
+        for blocked in ["/.env", "/.git/config", "/css/.DS_Store", "/app.js\0.txt"] {
+            assert!(
+                static_assets.resolve_under_root(blocked).is_none(),
+                "static resolver allowed {blocked}"
+            );
+            assert!(
+                static_assets
+                    .try_serve(blocked, None, &HeaderMap::new())
+                    .is_none(),
+                "static try_serve allowed {blocked}"
+            );
+            assert_eq!(
+                vendor_assets
+                    .serve(blocked.trim_start_matches('/'), &HeaderMap::new())
+                    .status(),
+                StatusCode::NOT_FOUND,
+                "vendor serve allowed {blocked}"
+            );
+        }
+
+        // RFC 9110 q=0 refusals and substring non-matches return uncompressed identity bytes.
+        for refused in ["br;q=0, gzip;q=0", "br;q=0, identity", "x-breeze"] {
+            let mut hdrs = HeaderMap::new();
+            hdrs.insert(header::ACCEPT_ENCODING, HeaderValue::from_str(refused)?);
+            let resp = serve_precompressed_file(
+                &app_js,
+                "application/javascript; charset=utf-8",
+                STATIC_FILE_CACHE_CONTROL,
+                &hdrs,
+            )
+            .ok_or("expected identity response")?;
+            assert!(
+                resp.headers().get(header::CONTENT_ENCODING).is_none(),
+                "unexpected encoding for {refused}"
+            );
+            let body = http_body_util::BodyExt::collect(resp.into_body())
+                .await?
+                .to_bytes();
+            assert_eq!(&body[..], b"raw-identity-bytes", "header={refused}");
+        }
+
+        // Higher q-weight selects gzip over br even when `.br` exists.
+        let mut prefer_gzip = HeaderMap::new();
+        prefer_gzip.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip;q=0.8, br;q=0.5"),
+        );
+        let resp = serve_precompressed_file(
+            &app_js,
+            "application/javascript; charset=utf-8",
+            STATIC_FILE_CACHE_CONTROL,
+            &prefer_gzip,
+        )
+        .ok_or("expected gzip response")?;
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_ENCODING)
+                .and_then(|v| v.to_str().ok()),
+            Some("gzip")
+        );
+        let body = http_body_util::BodyExt::collect(resp.into_body())
+            .await?
+            .to_bytes();
+        assert_eq!(&body[..], b"gzip-bytes");
+        Ok(())
     }
 }
