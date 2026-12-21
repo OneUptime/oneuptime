@@ -628,7 +628,7 @@ async fn serves_healthz_and_voices_and_refuses_bad_signatures_and_missing_fields
         .body(big)
         .send()
         .await?;
-    assert_eq!(response.status().as_u16(), 500);
+    assert_eq!(response.status().as_u16(), 413);
     assert_eq!(
         response.json::<Value>().await?,
         json!({"ok": false, "error": "Request body exceeds 1 MB limit."})

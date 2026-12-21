@@ -8,5 +8,6 @@ mod gateway;
 mod inbound;
 mod node_vectors;
 mod registrar;
+mod security_and_hardening;
 mod srtp;
 mod trusted_ca;
