@@ -1319,7 +1319,7 @@ async fn post_welcome_checklist_browser_state(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build_router_without_webauthn;
+    use crate::build_router;
     use crate::state::{
         CoreDomainConfig, CoreStore, InMemoryCoreStore, ProjectRecord, TeamMemberRecord,
     };
@@ -1438,7 +1438,7 @@ mod tests {
             Arc::clone(&resolver) as Arc<dyn AuthResolver>,
             Arc::clone(&store) as Arc<dyn CoreStore>,
         ));
-        let app = build_router_without_webauthn(state);
+        let app = build_router(state);
         Ok((app, store, owner_token, member_token))
     }
 

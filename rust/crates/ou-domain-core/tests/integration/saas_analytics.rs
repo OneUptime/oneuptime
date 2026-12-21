@@ -34,7 +34,7 @@ use ou_domain_core::saas_analytics::{
     ProductAnalyticsClient, ProductAnalyticsConfig, SaasAnalytics,
 };
 use ou_domain_core::state::{CoreDomainConfig, CoreDomainState};
-use ou_domain_core::{build_router_without_webauthn, PgCoreStore};
+use ou_domain_core::{build_router, PgCoreStore};
 use ou_jobs::PgJobQueue;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -376,7 +376,7 @@ async fn open_source_deployment_register_posts_webhook_and_skips_check_in_and_lo
         Arc::new(LocalCacheBackend::new(64)),
         &ou_config::EnvSource::new(),
     ));
-    let app = build_router_without_webauthn(state);
+    let app = build_router(state);
 
     // 1. Valid registration sends webhook and writes DB row.
     let register_req = Request::builder()

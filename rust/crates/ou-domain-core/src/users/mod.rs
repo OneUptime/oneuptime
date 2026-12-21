@@ -21,7 +21,7 @@ pub(super) use crate::reauthentication::{
 pub(super) use crate::sign_in_clearing;
 pub(super) use crate::state::{
     CoreDomainState, CustomNotificationChannelRecord, NotificationChannelRecord, PushDeviceRecord,
-    StoredFileRecord, UserRecord, UserWebAuthnCredential, VerificationChannelKind,
+    StoredFileRecord, UserRecord, VerificationChannelKind,
 };
 pub(super) use crate::{
     assert_authenticated_project_member, assert_authenticated_user, assert_credential_can_write,
@@ -181,21 +181,9 @@ pub const BACKUP_CODES_SESSION_ONLY_MESSAGE: &str = "API keys and delegated toke
 pub const BACKUP_CODES_UNAUTHENTICATED_MESSAGE: &str = "You are not authenticated. Please sign in.";
 
 /// Mounts all User, 2FA, Notification, ApiKey, and ChannelVerification routes.
+/// `/user-webauthn/*` is owned exclusively by `ou-auth` (with full WebAuthn
+/// attestation verification) and is never mounted here.
 pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
-    routes_without_webauthn()
-        .route(
-            "/user-webauthn/generate-registration-options",
-            post(webauthn_generate_registration_options),
-        )
-        .route(
-            "/user-webauthn/verify-registration",
-            post(webauthn_verify_registration),
-        )
-}
-
-/// All user/2FA/notification routes except `/user-webauthn/*`, which `ou-auth`
-/// owns with full attestation verification in the composed server.
-pub(crate) fn routes_without_webauthn() -> Router<Arc<CoreDomainState>> {
     let mut router = Router::new()
         // UserAPI — self
         .route("/user/sign-in-management", get(sign_in_management))

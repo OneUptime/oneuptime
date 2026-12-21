@@ -573,11 +573,6 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
         ),
         (
             Method::POST,
-            "/api/user-webauthn/generate-registration-options".to_string(),
-            Some(json!({ "name": "YubiKey" })),
-        ),
-        (
-            Method::POST,
             "/api/user-notification-setting/reduce-routine-emails".to_string(),
             Some(json!({})),
         ),

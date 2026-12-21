@@ -1241,85 +1241,26 @@ async fn backup_codes_are_shown_once_and_stored_hashed() -> TestResult {
     Ok(())
 }
 
+/// `#16180`: `ou-domain-core` does not mount unverified `/api/user-webauthn/*`
+/// registration stubs; `ou-auth` owns `/user-webauthn/*` with full attestation
+/// verification.
 #[tokio::test]
-async fn a_passkey_registers_only_against_the_challenge_issued_for_it() -> TestResult {
+async fn unverified_webauthn_registration_stubs_are_not_mounted() -> TestResult {
     let fx = Fixture::new()?;
     let options = fx
         .post("/api/user-webauthn/generate-registration-options")
         .by_owner()
         .send()
         .await?;
-    options.assert_ok();
-    // Made for this server's own address.
-    assert_eq!(
-        options.json["rp"],
-        json!({ "name": "OneUptime", "id": "localhost" })
-    );
-    assert_eq!(
-        options.json["user"],
-        json!({ "id": OWNER, "name": "owner@acme.test", "displayName": "Olive Owner" })
-    );
-    let challenge = options.json["challenge"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
+    assert_eq!(options.status, StatusCode::NOT_FOUND);
 
-    let verify = |body: serde_json::Value| {
-        fx.post("/api/user-webauthn/verify-registration")
-            .by_owner()
-            .json(body)
-            .send()
-    };
-    verify(json!({ "credentialId": "key" }))
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "challenge is required.");
-    verify(json!({ "challenge": challenge, "credentialId": " " }))
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "credentialId is required.");
-    verify(json!({ "challenge": "another", "credentialId": "key" }))
-        .await?
-        .assert_error(
-            StatusCode::BAD_REQUEST,
-            "WebAuthn registration challenge mismatch or expired.",
-        );
-
-    let reply = verify(json!({ "challenge": challenge, "credentialId": "key-1" })).await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "verified": true, "credentialId": "key-1" })
-    );
-    let saved = user(&fx, OWNER).await?;
-    let row = saved
-        .webauthn_credentials
-        .first()
-        .map(|key| key.id.clone())
-        .ok_or("no key")?;
-    assert!(uuid::Uuid::parse_str(&row).is_ok(), "{row}");
-    assert_eq!(
-        saved.webauthn_credentials,
-        vec![UserWebAuthnCredential {
-            id: row,
-            name: "Security Key".to_string(),
-            created_at_ms: fx.now_ms(),
-            credential_id: "key-1".to_string(),
-            public_key: String::new(),
-            counter: 0,
-            is_passkey: false,
-            transports: Vec::new(),
-            is_verified: false,
-        }]
-    );
-    assert!(saved.enable_two_factor_auth);
-    assert_eq!(saved.pending_webauthn_challenge, None);
-
-    // The challenge is spent: replaying it registers nothing.
-    verify(json!({ "challenge": challenge, "credentialId": "key-2", "name": "Phone" }))
-        .await?
-        .assert_error(
-            StatusCode::BAD_REQUEST,
-            "WebAuthn registration challenge mismatch or expired.",
-        );
+    let verify = fx
+        .post("/api/user-webauthn/verify-registration")
+        .by_owner()
+        .json(json!({ "challenge": "c", "credentialId": "key-1" }))
+        .send()
+        .await?;
+    assert_eq!(verify.status, StatusCode::NOT_FOUND);
     Ok(())
 }
 
