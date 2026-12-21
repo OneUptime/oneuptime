@@ -2081,4 +2081,143 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn interval_aggregation_azure_and_parsing_edges_cover_all_variants() {
+        let now = Utc::now();
+        let win = TimeRange {
+            start: now - Duration::hours(1),
+            end: now,
+        };
+        for interval in [
+            Interval::Total,
+            Interval::Minute,
+            Interval::FiveMinutes,
+            Interval::FifteenMinutes,
+            Interval::ThirtyMinutes,
+            Interval::Hour,
+            Interval::Day,
+        ] {
+            assert!(!interval.name().is_empty());
+            assert!(!interval.words().is_empty());
+            assert_eq!(interval == Interval::Total, interval.minutes() == 0);
+            assert_eq!(
+                interval == Interval::Total,
+                interval.ch_bucket_expr().is_none()
+            );
+            assert_eq!(
+                interval == Interval::Day,
+                interval.calendar_note().is_some()
+            );
+            assert!(interval.buckets_in(win) >= 1);
+        }
+
+        for agg in [
+            "Avg", "Min", "Max", "Sum", "Count", "P50", "P75", "P90", "P95", "P99",
+        ] {
+            assert!(aggregation_sql(agg).is_some());
+        }
+        assert!(aggregation_sql("Unknown").is_none());
+
+        assert!(parse_azure_resource_id("/other/123").is_none());
+        assert!(parse_azure_resource_id("/subscriptions/s1/resourceGroups/rg").is_none());
+        assert!(parse_azure_resource_id(
+            "/subscriptions/s1/resourceGroups/rg/providers/Microsoft.Web/sites"
+        )
+        .is_none());
+
+        let mut azure_attrs = BTreeMap::new();
+        azure_attrs.insert(
+            AZURE_RESOURCE_ID_ATTRIBUTE.to_string(),
+            "/subscriptions/s1/resourceGroups/shop/providers/Microsoft.ServiceBus/namespaces/orders"
+                .to_string(),
+        );
+        // Counts metric (sums at Hour too)
+        assert!(choose_cloud_resource_aggregation(
+            Some("Sum"),
+            "azure_incomingmessages_total",
+            &azure_attrs,
+            Interval::Hour
+        )
+        .explanation
+        .is_empty());
+        assert!(choose_cloud_resource_aggregation(
+            Some("Avg"),
+            "azure_incomingmessages_total",
+            &azure_attrs,
+            Interval::Hour
+        )
+        .explanation
+        .contains("Avg is the average"));
+        assert!(choose_cloud_resource_aggregation(
+            Some("Max"),
+            "azure_incomingmessages_total",
+            &azure_attrs,
+            Interval::Hour
+        )
+        .explanation
+        .contains("Max is taken over"));
+        // Amounts metric (sums only at Minute, not Hour)
+        assert!(choose_cloud_resource_aggregation(
+            Some("Sum"),
+            "azure_activemessages_average",
+            &azure_attrs,
+            Interval::Hour
+        )
+        .explanation
+        .contains("A Sum in Hour intervals"));
+        assert!(choose_cloud_resource_aggregation(
+            Some("Avg"),
+            "azure_activemessages_average",
+            &azure_attrs,
+            Interval::Hour
+        )
+        .explanation
+        .contains("adds up across them only a minute at a time"));
+        assert_eq!(
+            choose_cloud_resource_aggregation(
+                None,
+                "azure_activemessages_average",
+                &azure_attrs,
+                Interval::Minute
+            )
+            .aggregation,
+            "Sum"
+        );
+
+        // parse_attribute_filter & parse_group_by edges
+        let mut blank_attr = Map::new();
+        blank_attr.insert("attributes".to_string(), json!({ "  ": "ignored" }));
+        assert_eq!(parse_attribute_filter(&blank_attr), Ok(None));
+
+        let mut empty_gb = Map::new();
+        empty_gb.insert("groupBy".to_string(), json!(""));
+        assert_eq!(parse_group_by(&empty_gb), Ok(Vec::new()));
+
+        let mut single_gb = Map::new();
+        single_gb.insert("groupBy".to_string(), json!("state"));
+        assert_eq!(parse_group_by(&single_gb), Ok(vec!["state".to_string()]));
+
+        let mut dedup_gb = Map::new();
+        dedup_gb.insert("groupBy".to_string(), json!(["", "state", "state"]));
+        assert_eq!(parse_group_by(&dedup_gb), Ok(vec!["state".to_string()]));
+
+        let mut bad_type_gb = Map::new();
+        bad_type_gb.insert("groupBy".to_string(), json!([123]));
+        assert!(parse_group_by(&bad_type_gb).is_err());
+
+        let mut long_gb = Map::new();
+        long_gb.insert("groupBy".to_string(), json!(["k".repeat(260)]));
+        assert!(parse_group_by(&long_gb).is_err());
+
+        // Numeric formatting helpers
+        assert_eq!(json_f64(Some(&json!("12.5"))), Some(12.5));
+        assert_eq!(json_f64(Some(&json!(false))), None);
+        assert_eq!(json_u64(Some(&json!(42.0))), 42);
+        assert_eq!(json_u64(Some(&json!("17"))), 17);
+        assert_eq!(json_u64(Some(&json!(null))), 0);
+        assert_eq!(short_number(None), "no data");
+        assert_eq!(short_number(Some(f64::NAN)), "no data");
+        assert_eq!(short_number(Some(12.345)), "12.35");
+    }
 }

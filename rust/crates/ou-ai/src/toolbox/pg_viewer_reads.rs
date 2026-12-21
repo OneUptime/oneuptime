@@ -770,8 +770,9 @@ impl PgClickHouseToolExecutor {
             "description",
             "targetPercentage",
             "sloStatus",
-            "currentCompliancePercentage",
-            "remainingErrorBudgetPercentage",
+            "currentSliPercentage",
+            "errorBudgetRemainingPercentage",
+            "currentBurnRate",
         ]);
         let sort = pg_sort("createdAt", "DESC");
         let found = service
@@ -792,14 +793,17 @@ impl PgClickHouseToolExecutor {
             .rows
             .iter()
             .map(|r| {
+                let status = pg_str(r, "sloStatus");
                 json!({
                     "id": pg_str(r, "_id").unwrap_or_default(),
                     "name": pg_str(r, "name"),
                     "description": pg_str(r, "description"),
-                    "status": pg_str(r, "sloStatus"),
+                    "status": status,
+                    "sloStatus": status,
                     "targetPercentage": pg_f64(r, "targetPercentage"),
-                    "currentCompliancePercentage": pg_f64(r, "currentCompliancePercentage"),
-                    "remainingErrorBudgetPercentage": pg_f64(r, "remainingErrorBudgetPercentage"),
+                    "currentSliPercentage": pg_f64(r, "currentSliPercentage"),
+                    "errorBudgetRemainingPercentage": pg_f64(r, "errorBudgetRemainingPercentage"),
+                    "currentBurnRate": pg_f64(r, "currentBurnRate"),
                 })
             })
             .collect();
@@ -833,13 +837,13 @@ impl PgClickHouseToolExecutor {
             "_id",
             "exceptionType",
             "message",
-            "occurrenceCount",
+            "occuranceCount",
             "firstSeenAt",
             "lastSeenAt",
             "isResolved",
         ]);
         let sort = Map::from_iter([
-            ("occurrenceCount".to_string(), json!("DESC")),
+            ("occuranceCount".to_string(), json!("DESC")),
             ("lastSeenAt".to_string(), json!("DESC")),
         ]);
         let found = service
@@ -864,7 +868,7 @@ impl PgClickHouseToolExecutor {
                     "id": pg_str(r, "_id").unwrap_or_default(),
                     "exceptionType": pg_str(r, "exceptionType"),
                     "message": pg_str(r, "message"),
-                    "occurrenceCount": pg_i64(r, "occurrenceCount"),
+                    "occurrenceCount": pg_i64(r, "occuranceCount"),
                     "isResolved": pg_bool(r, "isResolved"),
                     "lastSeenAt": pg_timestamp(r, "lastSeenAt"),
                 })
@@ -962,7 +966,8 @@ impl PgClickHouseToolExecutor {
             "insightType",
             "status",
             "severity",
-            "summary",
+            "triageSummaryMarkdown",
+            "detailMarkdown",
             "createdAt",
         ]);
         let sort = pg_sort("createdAt", "DESC");
@@ -983,13 +988,16 @@ impl PgClickHouseToolExecutor {
             .rows
             .iter()
             .map(|r| {
+                let triage_summary = pg_str(r, "triageSummaryMarkdown");
                 json!({
                     "id": pg_str(r, "_id").unwrap_or_default(),
                     "title": pg_str(r, "title"),
                     "insightType": pg_str(r, "insightType"),
                     "status": pg_str(r, "status"),
                     "severity": pg_str(r, "severity"),
-                    "summary": pg_str(r, "summary"),
+                    "summary": triage_summary,
+                    "triageSummaryMarkdown": triage_summary,
+                    "detailMarkdown": pg_str(r, "detailMarkdown"),
                     "createdAt": pg_timestamp(r, "createdAt"),
                 })
             })
@@ -1258,19 +1266,19 @@ impl PgClickHouseToolExecutor {
             "projectId".to_string(),
             json!(self.caller.project_id.to_string()),
         );
-        let select = pg_select_cols(&[
-            "_id",
-            "name",
-            "connectionStatus",
-            "probeVersion",
-            "isGlobalProbe",
-        ]);
+        // `Probe.isGlobalProbe` is an internal column not readable through the API;
+        // project-scoped probes always have `isGlobalProbe: false`. Try with `probeVersion`
+        // first (probe readers), then fall back to the picker columns without `probeVersion`
+        // (matching Node's `PROBE_READER_SELECT` / `PROBE_PICKER_SELECT`).
+        let reader_select = pg_select_cols(&["_id", "name", "connectionStatus", "probeVersion"]);
+        let picker_select = pg_select_cols(&["_id", "name", "connectionStatus"]);
         let sort = pg_sort("name", "ASC");
-        let found = service
+        let probe_table = pg_table("Probe")?;
+        let found = match service
             .find_by(
-                pg_table("Probe")?,
-                query,
-                Some(&select),
+                probe_table,
+                query.clone(),
+                Some(&reader_select),
                 Some(&sort),
                 0,
                 limit_u32,
@@ -1278,7 +1286,23 @@ impl PgClickHouseToolExecutor {
                 false,
             )
             .await
-            .map_err(|e| format_db_error("query_probes", e))?;
+        {
+            Ok(res) => res,
+            Err(err) if is_rbac_refusal(&err) => service
+                .find_by(
+                    probe_table,
+                    query,
+                    Some(&picker_select),
+                    Some(&sort),
+                    0,
+                    limit_u32,
+                    props,
+                    false,
+                )
+                .await
+                .map_err(|e| format_db_error("query_probes", e))?,
+            Err(err) => return Err(format_db_error("query_probes", err)),
+        };
 
         let mut seen = HashSet::new();
         let mut items: Vec<(String, Value)> = Vec::new();
@@ -1294,7 +1318,7 @@ impl PgClickHouseToolExecutor {
                         "name": name,
                         "connectionStatus": pg_str(r, "connectionStatus"),
                         "probeVersion": pg_str(r, "probeVersion"),
-                        "isGlobalProbe": pg_bool(r, "isGlobalProbe"),
+                        "isGlobalProbe": false,
                     }),
                 ));
             }
