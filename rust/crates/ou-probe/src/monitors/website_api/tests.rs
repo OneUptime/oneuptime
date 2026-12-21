@@ -1497,3 +1497,108 @@ async fn allow_self_signed_and_mtls_options_are_honored_per_hop(
     server_task.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn attempt_deadline_bounds_cumulative_slow_redirects_and_head_fallback(
+) -> Result<(), crate::test_support::BoxError> {
+    let app = Router::new()
+        .route(
+            "/r1",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(140)).await;
+                (StatusCode::FOUND, [(header::LOCATION, "/r2")], "")
+            }),
+        )
+        .route(
+            "/r2",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(140)).await;
+                (StatusCode::FOUND, [(header::LOCATION, "/r3")], "")
+            }),
+        )
+        .route(
+            "/r3",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(140)).await;
+                (StatusCode::OK, "ok")
+            }),
+        )
+        .route(
+            "/head-slow",
+            axum::routing::head(|| async {
+                tokio::time::sleep(Duration::from_millis(180)).await;
+                StatusCode::METHOD_NOT_ALLOWED
+            })
+            .get(|| async {
+                tokio::time::sleep(Duration::from_millis(180)).await;
+                (StatusCode::OK, "ok")
+            }),
+        );
+    let addr = serve(app).await?;
+
+    // 3 hops x 140ms = 420ms cumulative must fail against a single 280ms attempt budget.
+    let mut redir_cfg = HttpMonitorRequestConfig::website(
+        format!("http://{addr}/r1"),
+        false,
+        loopback_allowlist_policy(),
+    );
+    redir_cfg.timeout = Duration::from_millis(280);
+    redir_cfg.retries = 0;
+    let started = Instant::now();
+    let redir_out = execute_http_monitor(&redir_cfg).await;
+    assert!(!redir_out.is_online);
+    assert!(redir_out.is_timeout, "{redir_out:?}");
+    assert!(
+        started.elapsed() < Duration::from_millis(800),
+        "redirect chain outlived single attempt budget: {:?}",
+        started.elapsed()
+    );
+
+    // HEAD (180ms -> 405) + GET (180ms -> 200) = 360ms must fail against a 260ms attempt budget.
+    let mut head_cfg = HttpMonitorRequestConfig::website(
+        format!("http://{addr}/head-slow"),
+        true,
+        loopback_allowlist_policy(),
+    );
+    head_cfg.timeout = Duration::from_millis(260);
+    head_cfg.retries = 0;
+    let head_out = execute_http_monitor(&head_cfg).await;
+    assert!(!head_out.is_online);
+    assert!(head_out.is_timeout, "{head_out:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn duplicate_response_headers_are_joined_with_comma_space(
+) -> Result<(), crate::test_support::BoxError> {
+    let app = Router::new().route(
+        "/multi",
+        get(|| async {
+            let mut headers = HeaderMap::new();
+            headers.append("X-Custom", HeaderValue::from_static("val1"));
+            headers.append("X-Custom", HeaderValue::from_static("val2"));
+            headers.append(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            headers.append(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            (StatusCode::OK, headers, "ok")
+        }),
+    );
+    let addr = serve(app).await?;
+    let cfg = HttpMonitorRequestConfig::website(
+        format!("http://{addr}/multi"),
+        false,
+        loopback_allowlist_policy(),
+    );
+    let out = execute_http_monitor(&cfg).await;
+    assert!(out.is_online, "{}", out.failure_cause);
+    assert_eq!(
+        out.response_headers.get("x-custom").map(String::as_str),
+        Some("val1, val2")
+    );
+    assert_eq!(
+        out.response_headers
+            .get("cache-control")
+            .map(String::as_str),
+        Some("no-cache, no-store")
+    );
+    Ok(())
+}

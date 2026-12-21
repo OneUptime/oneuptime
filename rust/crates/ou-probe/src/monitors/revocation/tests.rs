@@ -33,6 +33,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 type TestResult<T = ()> = Result<T, BoxError>;
@@ -1661,5 +1662,60 @@ fn a_revocation_is_described_the_way_tls_errors_read() -> TestResult {
         describe_revocation(&outcome),
         "certificate has been revoked by its issuer, according to the issuer's certificate revocation list. Browsers refuse a revoked certificate."
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn head_to_get_fallback_clears_stale_hop_certs_before_revocation_check() -> TestResult {
+    let services = Services::start().await?;
+    // Return 503 on OCSP (uncached) so any duplicate revocation check for the discarded HEAD hop
+    // would produce 2 OCSP requests instead of 1.
+    services.set_ocsp(OcspService::Fails(StatusCode::SERVICE_UNAVAILABLE));
+    services.set_crl(CrlService::failing(StatusCode::SERVICE_UNAVAILABLE));
+
+    let chain = vec![
+        CertificateDer::from(services.pki.certificate("good")?),
+        CertificateDer::from(services.pki.certificate("int")?),
+    ];
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let server_cfg = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert_with_ocsp(chain, services.pki.key("good")?, Vec::new())?;
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_cfg));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let site = listener.local_addr()?;
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let mut request = [0u8; 4096];
+                let n = tls.read(&mut request).await.unwrap_or(0);
+                let head_req = request[..n].starts_with(b"HEAD ");
+                let answer: &[u8] = if head_req {
+                    b"HTTP/1.1 405 Method Not Allowed\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                } else {
+                    b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok"
+                };
+                let _ = tls.write_all(answer).await;
+                let _ = tls.shutdown().await;
+            });
+        }
+    });
+
+    let url = format!("https://127.0.0.1:{}/health", site.port());
+    let mut config = HttpMonitorRequestConfig::website(url, true, loopback_ssrf_policy());
+    config.trusted_cas = TrustedCas::from_pem(&services.pki.root_pem()?).0;
+    config.check_certificate_revocation = true;
+    config.retries = 0;
+
+    let outcome = execute_http_monitor(&config).await;
+    assert!(outcome.is_online, "{}", outcome.failure_cause);
+    assert_eq!(outcome.response_code, Some(200));
+    // Discarded HEAD hop cert must be cleared so OCSP is queried once (for GET), not twice.
+    assert_eq!(services.ocsp_requests(), 1);
     Ok(())
 }
