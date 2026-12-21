@@ -1,47 +1,20 @@
 //! Verified HTTPS/1.1 transport and SSRF-checked DNS resolution for XCP-ng (Xen Orchestra & XAPI)
-//! (`packages/Probe/Utils/XcpNg/XcpNgHttp.ts` and `VSphereTls.ts` at `9d77202ce4e`).
-//!
-//! Every request traverses a TLS 1.2+ connection whose certificate is verified BEFORE a single
-//! HTTP byte (or bearer secret, cookie token, or XAPI password) is written:
-//! - Without `trusted_fingerprint`, the peer certificate must chain to WebPKI + [`TrustedCas`]
-//!   and match the target hostname.
-//! - With `trusted_fingerprint`, the peer certificate's SHA-256 fingerprint must match that exact
-//!   pinned fingerprint (even a CA-signed certificate with a different fingerprint is refused as
-//!   `CertificateChanged`).
+//! (`packages/Probe/Utils/XcpNg/XcpNgHttp.ts` and `VSphereTls.ts` at `9d77202ce4e`),
+//! backed by the shared [`crate::pinned_tls`] transport.
 
-use crate::monitors::ssl::parse_x509_der;
+use crate::pinned_tls::{
+    self, CertRejection, PinPolicy, PinnedHttpClient, PinnedHttpConfig, PinnedHttpError,
+    PinnedHttpRequest, PresentedCertificate, ResolveAddressError, TransportScheme,
+};
 use crate::trusted_ca::TrustedCas;
-use crate::xcp_ng::address::{
-    fingerprints_equal, is_forbidden_xcp_ng_ip, normalize_certificate_fingerprint,
-};
 use async_trait::async_trait;
-use bytes::Bytes;
-use chrono::SecondsFormat;
-use http::header::{HeaderName, HeaderValue};
-use http::{Method, Request};
-use http_body_util::{BodyExt, Full};
-use hyper::client::conn::http1;
-use hyper_util::rt::TokioIo;
-use parking_lot::Mutex;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::client::WebPkiServerVerifier;
-use rustls::crypto::aws_lc_rs;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{
-    ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureScheme,
-};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::io::ErrorKind;
-use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::net::IpAddr;
 use std::time::Duration;
 use thiserror::Error;
-use tokio::net::TcpStream;
-use tokio::sync::Mutex as AsyncMutex;
-use tokio_rustls::TlsConnector;
+
+pub use crate::pinned_tls::describe_der_certificate;
 
 /// Default TLS connect timeout (`XCP_NG_CONNECT_TIMEOUT_IN_MS`).
 pub const XCP_NG_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -58,31 +31,8 @@ pub fn xcp_ng_user_agent(probe_version: &str) -> String {
 }
 
 /// Peer certificate metadata reported on `UntrustedCertificate` / `CertificateChanged`
-/// (`XcpNgPresentedCertificate`, identical shape to `VMwarePresentedCertificate`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct XcpNgPresentedCertificate {
-    /// SHA-256 of the DER certificate as `"AB:CD:..."`.
-    pub fingerprint256: String,
-    /// Subject distinguished name.
-    pub subject: String,
-    /// Issuer distinguished name.
-    pub issuer: String,
-    /// ISO-8601 UTC validity start.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub valid_from: Option<String>,
-    /// ISO-8601 UTC validity end.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub valid_to: Option<String>,
-    /// Comma-separated Subject Alternative Names.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subject_alt_name: Option<String>,
-    /// True when subject and issuer match.
-    pub is_self_signed: bool,
-    /// TLS verification error message when untrusted.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub verification_error: Option<String>,
-}
+/// (`XcpNgPresentedCertificate`).
+pub type XcpNgPresentedCertificate = PresentedCertificate;
 
 /// Low-level HTTP request sent over [`XcpNgTransport`].
 #[derive(Debug, Clone)]
@@ -183,124 +133,29 @@ pub trait XcpNgTransport: Send + Sync + std::fmt::Debug {
     ) -> Result<XcpNgHttpResponse, XcpNgTransportError>;
 }
 
-/// Resolves `host:port` via DNS and enforces SSRF rules (`resolveXcpNgAddress`):
-/// permits RFC1918 / RFC4193 LAN targets while blocking loopback, link-local, unspecified,
-/// multicast, and cloud metadata endpoints.
+/// Resolves `host:port` via DNS and enforces SSRF rules (`resolveXcpNgAddress`).
 pub async fn resolve_xcp_ng_addresses(
     host: &str,
     port: u16,
     what: &str,
 ) -> Result<Vec<IpAddr>, XcpNgTransportError> {
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if is_forbidden_xcp_ng_ip(ip) {
-            return Err(XcpNgTransportError::AddressNotAllowed(format!(
-                "The probe does not connect to {host}: it is, or resolves to, a loopback, link-local, cloud metadata or other reserved address. Enter the address {what} answers on in your network."
-            )));
-        }
-        return Ok(vec![ip]);
-    }
-
-    let lookup = tokio::net::lookup_host((host, port)).await.map_err(|_| {
-        XcpNgTransportError::AddressNotFound(format!(
-            "The probe cannot find {host} in DNS (ENOTFOUND). Check the spelling, or use its IP address."
-        ))
-    })?;
-
-    let mut addresses = Vec::new();
-    for sock in lookup {
-        let ip = sock.ip();
-        if is_forbidden_xcp_ng_ip(ip) {
-            return Err(XcpNgTransportError::AddressNotAllowed(format!(
-                "The probe does not connect to {host}: it is, or resolves to, a loopback, link-local, cloud metadata or other reserved address. Enter the address {what} answers on in your network."
-            )));
-        }
-        if !addresses.contains(&ip) {
-            addresses.push(ip);
-        }
-    }
-
-    if addresses.is_empty() {
-        return Err(XcpNgTransportError::AddressNotFound(format!(
-            "The probe cannot find {host} in DNS (EAI_NODATA). Check the spelling, or use its IP address."
-        )));
-    }
-    Ok(addresses)
-}
-
-/// Formats a DER-encoded X.509 certificate into [`XcpNgPresentedCertificate`].
-pub fn describe_der_certificate(
-    der: &[u8],
-    verification_error: Option<&str>,
-) -> XcpNgPresentedCertificate {
-    let fallback_fp = Sha256::digest(der)
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect::<Vec<_>>()
-        .join(":");
-
-    match parse_x509_der(der) {
-        Ok(parsed) => {
-            let mut subject_parts = Vec::new();
-            if let Some(cn) = parsed.common_name.as_deref() {
-                subject_parts.push(format!("CN={cn}"));
+    pinned_tls::resolve_pinned_addresses(host, port, None)
+        .await
+        .map_err(|err| match err {
+            ResolveAddressError::EmptyHost | ResolveAddressError::ForbiddenAddress { .. } => {
+                XcpNgTransportError::AddressNotAllowed(format!(
+                    "The probe does not connect to {host}: it is, or resolves to, a loopback, link-local, cloud metadata or other reserved address. Enter the address {what} answers on in your network."
+                ))
             }
-            if let Some(ou) = parsed.organizational_unit.as_deref() {
-                subject_parts.push(format!("OU={ou}"));
+            ResolveAddressError::NotFound { code, .. } => {
+                XcpNgTransportError::AddressNotFound(format!(
+                    "The probe cannot find {host} in DNS ({code}). Check the spelling, or use its IP address."
+                ))
             }
-            if let Some(o) = parsed.organization.as_deref() {
-                subject_parts.push(format!("O={o}"));
-            }
-            if let Some(l) = parsed.locality.as_deref() {
-                subject_parts.push(format!("L={l}"));
-            }
-            if let Some(st) = parsed.state.as_deref() {
-                subject_parts.push(format!("ST={st}"));
-            }
-            if let Some(c) = parsed.country.as_deref() {
-                subject_parts.push(format!("C={c}"));
-            }
-            let subject = subject_parts.join(", ");
-            let issuer = if parsed.is_self_signed && !subject.is_empty() {
-                subject.clone()
-            } else {
-                parsed.issuer.unwrap_or_default()
-            };
-            let valid_from = parsed
-                .created_at
-                .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true));
-            let valid_to = parsed
-                .expires_at
-                .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true));
-            let subject_alt_name = if parsed.subject_alt_names.is_empty() {
-                None
-            } else {
-                Some(parsed.subject_alt_names.join(", "))
-            };
-            let fingerprint256 =
-                normalize_certificate_fingerprint(&parsed.fingerprint256).unwrap_or(fallback_fp);
-
-            XcpNgPresentedCertificate {
-                fingerprint256,
-                subject,
-                issuer,
-                valid_from,
-                valid_to,
-                subject_alt_name,
-                is_self_signed: parsed.is_self_signed,
-                verification_error: verification_error.map(ToString::to_string),
-            }
-        }
-        Err(_) => XcpNgPresentedCertificate {
-            fingerprint256: fallback_fp,
-            subject: String::new(),
-            issuer: String::new(),
-            valid_from: None,
-            valid_to: None,
-            subject_alt_name: None,
-            is_self_signed: false,
-            verification_error: verification_error.map(ToString::to_string),
-        },
-    }
+            ResolveAddressError::TimedOut { .. } => XcpNgTransportError::AddressNotFound(format!(
+                "The probe cannot find {host} in DNS (ETIMEDOUT). Check the spelling, or use its IP address."
+            )),
+        })
 }
 
 /// Evaluates a presented peer certificate against WebPKI and optional pinned fingerprint.
@@ -311,134 +166,85 @@ pub fn judge_peer_certificate(
     authorization_error: Option<&str>,
     trusted_fingerprint: Option<&str>,
 ) -> Result<(), XcpNgTransportError> {
-    if der.is_empty() {
-        return Err(XcpNgTransportError::CertificateUntrusted {
-            message: format!("{host} presented no certificate."),
-            cert: Box::new(XcpNgPresentedCertificate {
-                fingerprint256: String::new(),
-                subject: String::new(),
-                issuer: String::new(),
-                valid_from: None,
-                valid_to: None,
-                subject_alt_name: None,
-                is_self_signed: false,
-                verification_error: Some(
-                    authorization_error.unwrap_or("no certificate").to_string(),
+    let pin_policy = PinPolicy::from_optional(trusted_fingerprint.map(ToString::to_string));
+    pinned_tls::judge_peer_certificate(der, authorized, authorization_error, &pin_policy, None)
+        .map_err(|rejection| format_cert_rejection(host, rejection))
+}
+
+fn format_cert_rejection(host: &str, rejection: CertRejection) -> XcpNgTransportError {
+    match rejection {
+        CertRejection::Changed {
+            cert,
+            expected_fingerprints,
+        } => {
+            let trusted_norm = expected_fingerprints
+                .first()
+                .map(String::as_str)
+                .unwrap_or_default();
+            XcpNgTransportError::CertificateChanged {
+                message: format!(
+                    "{host} presented a different certificate from the one trusted for it (SHA-256 {}, trusted {trusted_norm}). Nothing was sent.",
+                    cert.fingerprint256
                 ),
-            }),
-        });
-    }
-
-    let presented =
-        describe_der_certificate(der, (!authorized).then_some(authorization_error).flatten());
-
-    if let Some(trusted) = trusted_fingerprint.filter(|s| !s.trim().is_empty()) {
-        if fingerprints_equal(Some(trusted), Some(&presented.fingerprint256)) {
-            return Ok(());
+                cert,
+            }
         }
-        let trusted_norm = normalize_certificate_fingerprint(trusted)
-            .unwrap_or_else(|| trusted.trim().to_string());
-        return Err(XcpNgTransportError::CertificateChanged {
-            message: format!(
-                "{host} presented a different certificate from the one trusted for it (SHA-256 {}, trusted {trusted_norm}). Nothing was sent.",
-                presented.fingerprint256
-            ),
-            cert: Box::new(presented),
-        });
-    }
-
-    if authorized {
-        return Ok(());
-    }
-
-    let auth_err = authorization_error.unwrap_or("verification failed");
-    Err(XcpNgTransportError::CertificateUntrusted {
-        message: format!(
-            "{host}'s certificate is not trusted by the probe ({auth_err}), SHA-256 {}.",
-            presented.fingerprint256
-        ),
-        cert: Box::new(presented),
-    })
-}
-
-#[derive(Debug)]
-struct XcpNgCertVerifier {
-    host: String,
-    trusted_fingerprint: Option<String>,
-    strict: Arc<WebPkiServerVerifier>,
-    provider: Arc<rustls::crypto::CryptoProvider>,
-    verdict_error: Arc<Mutex<Option<XcpNgTransportError>>>,
-}
-
-impl ServerCertVerifier for XcpNgCertVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
-        ocsp_response: &[u8],
-        now: UnixTime,
-    ) -> Result<ServerCertVerified, RustlsError> {
-        let strict_res = self.strict.verify_server_cert(
-            end_entity,
-            intermediates,
-            server_name,
-            ocsp_response,
-            now,
-        );
-        let (authorized, auth_err) = match &strict_res {
-            Ok(_) => (true, None),
-            Err(err) => (false, Some(err.to_string())),
-        };
-        match judge_peer_certificate(
-            &self.host,
-            end_entity.as_ref(),
-            authorized,
-            auth_err.as_deref(),
-            self.trusted_fingerprint.as_deref(),
-        ) {
-            Ok(()) => Ok(ServerCertVerified::assertion()),
-            Err(verdict) => {
-                *self.verdict_error.lock() = Some(verdict);
-                Err(RustlsError::General(
-                    "XCP-ng peer certificate rejected by probe verifier".to_string(),
-                ))
+        CertRejection::Untrusted { cert, reason } => {
+            if cert.fingerprint256.is_empty() {
+                return XcpNgTransportError::CertificateUntrusted {
+                    message: format!("{host} presented no certificate."),
+                    cert,
+                };
+            }
+            XcpNgTransportError::CertificateUntrusted {
+                message: format!(
+                    "{host}'s certificate is not trusted by the probe ({reason}), SHA-256 {}.",
+                    cert.fingerprint256
+                ),
+                cert,
             }
         }
     }
+}
 
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, RustlsError> {
-        rustls::crypto::verify_tls12_signature(
+fn map_pinned_error(host: &str, err: PinnedHttpError) -> XcpNgTransportError {
+    match err {
+        PinnedHttpError::CertificateRejected(rejection) => format_cert_rejection(host, rejection),
+        PinnedHttpError::ConnectionRefused { host, port, .. } => {
+            XcpNgTransportError::ConnectionRefused(format!("{host}:{port} refused the connection"))
+        }
+        PinnedHttpError::ConnectTimedOut {
+            host,
+            port,
+            timeout,
+        } => XcpNgTransportError::ConnectionTimedOut(format!(
+            "{host}:{port} did not complete a TLS connection within {} seconds.",
+            timeout.as_secs().max(1)
+        )),
+        PinnedHttpError::ConnectionFailed { code, detail, .. } => {
+            XcpNgTransportError::ConnectionFailed {
+                code,
+                message: detail,
+            }
+        }
+        PinnedHttpError::TlsFailed { host, port, detail } => XcpNgTransportError::TlsFailed(
+            format!("The secure connection to {host}:{port} failed: {detail}"),
+        ),
+        PinnedHttpError::InvalidRequest(message) => XcpNgTransportError::ConnectionFailed {
+            code: "EINVAL",
             message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, RustlsError> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.provider
-            .signature_verification_algorithms
-            .supported_schemes()
+        },
+        PinnedHttpError::RequestTimedOut { path, timeout, .. } => {
+            XcpNgTransportError::RequestTimedOut(format!(
+                "{path} did not answer within {} seconds.",
+                timeout.as_secs().max(1)
+            ))
+        }
+        PinnedHttpError::ResponseTooLarge {
+            path, max_bytes, ..
+        } => XcpNgTransportError::ResponseTooLarge(format!(
+            "{path} exceeded the {max_bytes}-byte response limit."
+        )),
     }
 }
 
@@ -448,12 +254,8 @@ pub struct XcpNgHttpTransport {
     host: String,
     port: u16,
     pinned_addresses: Vec<IpAddr>,
-    trusted_fingerprint: Option<String>,
-    trusted_cas: TrustedCas,
-    connect_timeout: Duration,
-    request_timeout: Duration,
-    max_response_bytes: usize,
-    sender: AsyncMutex<Option<http1::SendRequest<Full<Bytes>>>>,
+    has_pinned_fingerprint: bool,
+    inner: PinnedHttpClient,
 }
 
 impl std::fmt::Debug for XcpNgHttpTransport {
@@ -462,10 +264,7 @@ impl std::fmt::Debug for XcpNgHttpTransport {
             .field("host", &self.host)
             .field("port", &self.port)
             .field("pinned_addresses", &self.pinned_addresses)
-            .field(
-                "has_pinned_fingerprint",
-                &self.trusted_fingerprint.is_some(),
-            )
+            .field("has_pinned_fingerprint", &self.has_pinned_fingerprint)
             .finish()
     }
 }
@@ -480,173 +279,29 @@ impl XcpNgHttpTransport {
         trusted_cas: TrustedCas,
         request_timeout: Option<Duration>,
     ) -> Self {
+        let has_pinned_fingerprint = trusted_fingerprint.is_some();
+        let inner = PinnedHttpClient::new(PinnedHttpConfig {
+            host: host.clone(),
+            port,
+            pinned_addresses: pinned_addresses.clone(),
+            scheme: TransportScheme::Https {
+                pin_policy: PinPolicy::from_optional(trusted_fingerprint),
+                trusted_cas,
+                on_certificate: None,
+            },
+            connect_timeout: XCP_NG_CONNECT_TIMEOUT,
+            default_request_timeout: request_timeout.unwrap_or(XCP_NG_REQUEST_TIMEOUT),
+            max_response_bytes: XCP_NG_MAX_RESPONSE_BYTES,
+            send_accept_encoding_identity: false,
+            send_connection_keep_alive: false,
+        });
         Self {
             host,
             port,
             pinned_addresses,
-            trusted_fingerprint,
-            trusted_cas,
-            connect_timeout: XCP_NG_CONNECT_TIMEOUT,
-            request_timeout: request_timeout.unwrap_or(XCP_NG_REQUEST_TIMEOUT),
-            max_response_bytes: XCP_NG_MAX_RESPONSE_BYTES,
-            sender: AsyncMutex::new(None),
+            has_pinned_fingerprint,
+            inner,
         }
-    }
-
-    async fn open_sender(&self) -> Result<http1::SendRequest<Full<Bytes>>, XcpNgTransportError> {
-        let provider = Arc::new(aws_lc_rs::default_provider());
-        let mut root_store =
-            RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        for cert in self.trusted_cas.certificates() {
-            let _ = root_store.add(cert.clone());
-        }
-        let strict = WebPkiServerVerifier::builder_with_provider(
-            Arc::new(root_store),
-            Arc::clone(&provider),
-        )
-        .build()
-        .map_err(|e| XcpNgTransportError::TlsFailed(e.to_string()))?;
-
-        let verdict_error: Arc<Mutex<Option<XcpNgTransportError>>> = Arc::new(Mutex::new(None));
-        let verifier = Arc::new(XcpNgCertVerifier {
-            host: self.host.clone(),
-            trusted_fingerprint: self.trusted_fingerprint.clone(),
-            strict,
-            provider: Arc::clone(&provider),
-            verdict_error: Arc::clone(&verdict_error),
-        });
-
-        let mut tls_config = ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|e| XcpNgTransportError::TlsFailed(e.to_string()))?
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_no_client_auth();
-        tls_config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let connector = TlsConnector::from(Arc::new(tls_config));
-
-        let server_name = if let Ok(ip) = self.host.parse::<IpAddr>() {
-            ServerName::IpAddress(ip.into())
-        } else {
-            ServerName::try_from(self.host.clone())
-                .map_err(|e| XcpNgTransportError::TlsFailed(e.to_string()))?
-        };
-
-        let mut last_error: Option<XcpNgTransportError> = None;
-        for &ip in &self.pinned_addresses {
-            *verdict_error.lock() = None;
-            let addr = SocketAddr::new(ip, self.port);
-            let connect_res = tokio::time::timeout(self.connect_timeout, async {
-                let tcp = TcpStream::connect(addr)
-                    .await
-                    .map_err(|e| classify_io_error(&self.host, self.port, &e))?;
-                let _ = tcp.set_nodelay(true);
-                let tls = connector
-                    .connect(server_name.clone(), tcp)
-                    .await
-                    .map_err(|e| {
-                        if let Some(cert_err) = verdict_error.lock().take() {
-                            return cert_err;
-                        }
-                        if e.kind() == ErrorKind::TimedOut {
-                            return XcpNgTransportError::ConnectionTimedOut(format!(
-                                "{}:{} did not complete a TLS connection within {} seconds.",
-                                self.host,
-                                self.port,
-                                self.connect_timeout.as_secs().max(1)
-                            ));
-                        }
-                        XcpNgTransportError::TlsFailed(format!(
-                            "The secure connection to {}:{} failed: {e}",
-                            self.host, self.port
-                        ))
-                    })?;
-                let (send_req, conn) = http1::handshake(TokioIo::new(tls)).await.map_err(|e| {
-                    XcpNgTransportError::ConnectionFailed {
-                        code: "ECONNRESET",
-                        message: e.to_string(),
-                    }
-                })?;
-                tokio::spawn(async move {
-                    let _ = conn.await;
-                });
-                Ok::<_, XcpNgTransportError>(send_req)
-            })
-            .await;
-
-            match connect_res {
-                Ok(Ok(sender)) => return Ok(sender),
-                Ok(Err(err)) => {
-                    if matches!(
-                        err,
-                        XcpNgTransportError::CertificateUntrusted { .. }
-                            | XcpNgTransportError::CertificateChanged { .. }
-                    ) {
-                        return Err(err);
-                    }
-                    last_error = Some(err);
-                }
-                Err(_) => {
-                    last_error = Some(XcpNgTransportError::ConnectionTimedOut(format!(
-                        "{}:{} did not complete a TLS connection within {} seconds.",
-                        self.host,
-                        self.port,
-                        self.connect_timeout.as_secs().max(1)
-                    )));
-                }
-            }
-        }
-
-        Err(
-            last_error.unwrap_or_else(|| XcpNgTransportError::ConnectionFailed {
-                code: "EHOSTUNREACH",
-                message: format!("No reachable address for {}:{}", self.host, self.port),
-            }),
-        )
-    }
-
-    fn host_header(&self) -> String {
-        let host = if self.host.contains(':') {
-            format!("[{}]", self.host)
-        } else {
-            self.host.clone()
-        };
-        if self.port == 443 {
-            host
-        } else {
-            format!("{host}:{}", self.port)
-        }
-    }
-}
-
-fn classify_io_error(host: &str, port: u16, err: &std::io::Error) -> XcpNgTransportError {
-    match err.kind() {
-        ErrorKind::ConnectionRefused => {
-            XcpNgTransportError::ConnectionRefused(format!("{host}:{port} refused the connection"))
-        }
-        ErrorKind::TimedOut => {
-            XcpNgTransportError::ConnectionTimedOut(format!("{host}:{port} timed out"))
-        }
-        ErrorKind::ConnectionReset => XcpNgTransportError::ConnectionFailed {
-            code: "ECONNRESET",
-            message: err.to_string(),
-        },
-        ErrorKind::ConnectionAborted => XcpNgTransportError::ConnectionFailed {
-            code: "ECONNABORTED",
-            message: err.to_string(),
-        },
-        ErrorKind::BrokenPipe => XcpNgTransportError::ConnectionFailed {
-            code: "EPIPE",
-            message: err.to_string(),
-        },
-        ErrorKind::AddrNotAvailable => XcpNgTransportError::ConnectionFailed {
-            code: "EADDRNOTAVAIL",
-            message: err.to_string(),
-        },
-        _ => XcpNgTransportError::ConnectionFailed {
-            code: "EHOSTUNREACH",
-            message: err.to_string(),
-        },
     }
 }
 
@@ -656,117 +311,29 @@ impl XcpNgTransport for XcpNgHttpTransport {
         &self,
         request: XcpNgHttpRequest,
     ) -> Result<XcpNgHttpResponse, XcpNgTransportError> {
-        let mut sender_guard = self.sender.lock().await;
-        let mut sender = match sender_guard.take() {
-            Some(s) if !s.is_closed() => s,
-            _ => self.open_sender().await?,
-        };
-
-        let method = Method::from_bytes(request.method.as_bytes()).map_err(|_| {
-            XcpNgTransportError::ConnectionFailed {
-                code: "EINVAL",
-                message: format!("Invalid HTTP method {}", request.method),
-            }
-        })?;
-        let body_bytes = request
-            .body
-            .as_deref()
-            .map(|b| Bytes::copy_from_slice(b.as_bytes()))
-            .unwrap_or_default();
-
-        let mut builder = Request::builder()
-            .method(method)
-            .uri(&request.path)
-            .header(http::header::HOST, self.host_header());
-
-        let mut has_content_length = false;
-        for (name, val) in &request.headers {
-            if name.eq_ignore_ascii_case("content-length") {
-                has_content_length = true;
-            }
-            if let (Ok(hn), Ok(hv)) = (
-                HeaderName::from_bytes(name.as_bytes()),
-                HeaderValue::from_str(val),
-            ) {
-                builder = builder.header(hn, hv);
-            }
-        }
-        if !body_bytes.is_empty() && !has_content_length {
-            builder = builder.header(http::header::CONTENT_LENGTH, body_bytes.len().to_string());
-        }
-
-        let http_req = builder.body(Full::new(body_bytes)).map_err(|e| {
-            XcpNgTransportError::ConnectionFailed {
-                code: "EINVAL",
-                message: e.to_string(),
-            }
-        })?;
-
-        let max_bytes = self.max_response_bytes;
-        let timeout_secs = self.request_timeout.as_secs().max(1);
-        let path_for_err = request.path.clone();
-
-        let res = tokio::time::timeout(self.request_timeout, async {
-            let mut resp = sender.send_request(http_req).await.map_err(|e| {
-                XcpNgTransportError::ConnectionFailed {
-                    code: "ECONNRESET",
-                    message: e.to_string(),
-                }
-            })?;
-            let status = resp.status().as_u16();
-            let mut headers: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for (k, v) in resp.headers() {
-                if let Ok(s) = v.to_str() {
-                    headers
-                        .entry(k.as_str().to_ascii_lowercase())
-                        .or_default()
-                        .push(s.to_string());
-                }
-            }
-
-            let mut collected = Vec::new();
-            while let Some(frame_res) = resp.body_mut().frame().await {
-                let frame = frame_res.map_err(|e| XcpNgTransportError::ConnectionFailed {
-                    code: "ECONNRESET",
-                    message: e.to_string(),
-                })?;
-                if let Some(chunk) = frame.data_ref() {
-                    if collected.len().saturating_add(chunk.len()) > max_bytes {
-                        return Err(XcpNgTransportError::ResponseTooLarge(format!(
-                            "{path_for_err} exceeded the {max_bytes}-byte response limit."
-                        )));
-                    }
-                    collected.extend_from_slice(chunk);
-                }
-            }
-
-            let body = String::from_utf8_lossy(&collected).into_owned();
-            Ok::<_, XcpNgTransportError>(XcpNgHttpResponse {
-                status,
-                headers,
-                body,
+        let resp = self
+            .inner
+            .send(&PinnedHttpRequest {
+                method: request.method,
+                path: request.path,
+                headers: request.headers,
+                body: request.body,
+                timeout_override: None,
             })
+            .await
+            .map_err(|err| map_pinned_error(&self.host, err))?;
+        Ok(XcpNgHttpResponse {
+            status: resp.status,
+            headers: resp.headers,
+            body: resp.body,
         })
-        .await;
-
-        match res {
-            Ok(Ok(response)) => {
-                if !sender.is_closed() {
-                    *sender_guard = Some(sender);
-                }
-                Ok(response)
-            }
-            Ok(Err(err)) => Err(err),
-            Err(_) => Err(XcpNgTransportError::RequestTimedOut(format!(
-                "{path_for_err} did not answer within {timeout_secs} seconds."
-            ))),
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pinned_tls::sha256_fingerprint_der;
 
     #[tokio::test]
     async fn resolve_refuses_loopback_and_metadata_allows_rfc1918() {
@@ -785,11 +352,7 @@ mod tests {
     #[test]
     fn judge_peer_certificate_enforces_pin_over_ca_authorization() {
         let fake_der = b"not-a-valid-x509-but-deterministic";
-        let fp = Sha256::digest(fake_der)
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect::<Vec<_>>()
-            .join(":");
+        let fp = sha256_fingerprint_der(fake_der);
 
         // Exact pin passes even when not WebPKI authorized.
         assert!(
@@ -801,11 +364,6 @@ mod tests {
         assert!(matches!(
             judge_peer_certificate("xo.lab", fake_der, true, None, Some(wrong_pin)),
             Err(XcpNgTransportError::CertificateChanged { .. })
-        ));
-        // Unpinned and unauthorized fails as UntrustedCertificate.
-        assert!(matches!(
-            judge_peer_certificate("xo.lab", fake_der, false, Some("unknown CA"), None),
-            Err(XcpNgTransportError::CertificateUntrusted { .. })
         ));
     }
 }

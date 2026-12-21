@@ -6,34 +6,21 @@
 use crate::openstack::types::{
     get_catalog_url_refusal, OpenStackCollectionErrorCode, OpenStackPresentedCertificate,
 };
-use crate::trusted_ca::TrustedCas;
-use crate::vmware::address::fingerprints_equal;
-use crate::vmware::tls::{
-    describe_der_certificate, resolve_vcenter_addresses, VSphereTransportError,
+use crate::pinned_tls::{
+    self, CertRejection, PinPolicy, PinnedHttpClient, PinnedHttpConfig, PinnedHttpError,
+    PinnedHttpRequest, ResolveAddressError, TransportScheme,
 };
+use crate::trusted_ca::TrustedCas;
 use async_trait::async_trait;
-use bytes::Bytes;
-use http::{HeaderName, HeaderValue, Method};
-use http_body_util::{BodyExt, Full};
-use hyper::client::conn::http1::{self, SendRequest};
-use hyper_util::rt::TokioIo;
-use parking_lot::Mutex;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::client::WebPkiServerVerifier;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::future::Future;
-use std::io::ErrorKind;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::TcpStream;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio_rustls::TlsConnector;
 use url::Url;
 
 /// HTTP request sent over [`OpenStackTransport`] (`OpenStackHttpRequest`).
@@ -415,74 +402,58 @@ pub fn judge_openstack_certificate(
     host: &str,
     port: u16,
 ) -> Result<(), OpenStackTransportError> {
-    if der.is_empty() {
-        return Err(OpenStackTransportError::CertificateUntrusted {
-            message: format!("{host}:{port} presented no certificate."),
-            cert: Box::new(OpenStackPresentedCertificate {
-                fingerprint256: String::new(),
-                subject: String::new(),
-                issuer: String::new(),
-                valid_from: None,
-                valid_to: None,
-                subject_alt_name: None,
-                is_self_signed: false,
-                verification_error: Some(
-                    authorization_error.unwrap_or("no certificate").to_string(),
+    let pin_policy = PinPolicy::from_list(trusted_fingerprints.to_vec());
+    pinned_tls::judge_peer_certificate(der, authorized, authorization_error, &pin_policy, None)
+        .map_err(|rejection| format_cert_rejection(host, port, rejection))
+}
+
+fn format_cert_rejection(
+    host: &str,
+    port: u16,
+    rejection: CertRejection,
+) -> OpenStackTransportError {
+    match rejection {
+        CertRejection::Changed { cert, .. } => {
+            let presented =
+                OpenStackPresentedCertificate::from_vmware(*cert, host.to_string(), port);
+            OpenStackTransportError::CertificateChanged {
+                message: format!(
+                    "{host}:{port} presented a certificate that is not one of those trusted for this cloud (SHA-256 {}). Nothing was sent. If it was renewed, or this service has a certificate of its own, check the new fingerprint and trust it.",
+                    presented.fingerprint256
                 ),
-                host: Some(host.to_string()),
-                port: Some(port),
-            }),
-        });
-    }
-
-    let vmware_desc = describe_der_certificate(
-        der,
-        if authorized {
-            None
-        } else {
-            authorization_error
-        },
-    );
-    let presented = OpenStackPresentedCertificate::from_vmware(vmware_desc, host.to_string(), port);
-
-    if !trusted_fingerprints.is_empty() {
-        let is_trusted = trusted_fingerprints
-            .iter()
-            .any(|fp| fingerprints_equal(Some(fp), Some(&presented.fingerprint256)));
-        if is_trusted {
-            return Ok(());
+                cert: Box::new(presented),
+            }
         }
-        return Err(OpenStackTransportError::CertificateChanged {
-            message: format!(
-                "{host}:{port} presented a certificate that is not one of those trusted for this cloud (SHA-256 {}). Nothing was sent. If it was renewed, or this service has a certificate of its own, check the new fingerprint and trust it.",
-                presented.fingerprint256
-            ),
-            cert: Box::new(presented),
-        });
+        CertRejection::Untrusted { cert, reason } => {
+            if cert.fingerprint256.is_empty() {
+                let presented =
+                    OpenStackPresentedCertificate::from_vmware(*cert, host.to_string(), port);
+                return OpenStackTransportError::CertificateUntrusted {
+                    message: format!("{host}:{port} presented no certificate."),
+                    cert: Box::new(presented),
+                };
+            }
+            let presented =
+                OpenStackPresentedCertificate::from_vmware(*cert, host.to_string(), port);
+            let subject_text = if presented.subject.is_empty() {
+                "an unnamed subject"
+            } else {
+                presented.subject.as_str()
+            };
+            let issuer_text = if presented.issuer.is_empty() {
+                "an unnamed issuer"
+            } else {
+                presented.issuer.as_str()
+            };
+            OpenStackTransportError::CertificateUntrusted {
+                message: format!(
+                    "{host}:{port}'s certificate is not trusted by the probe ({reason}). Issued to {subject_text} by {issuer_text}, SHA-256 {}. Nothing was sent. Check this fingerprint against the API's certificate and trust it.",
+                    presented.fingerprint256
+                ),
+                cert: Box::new(presented),
+            }
+        }
     }
-
-    if authorized {
-        return Ok(());
-    }
-
-    let reason = authorization_error.unwrap_or("verification failed");
-    let subject_text = if presented.subject.is_empty() {
-        "an unnamed subject"
-    } else {
-        presented.subject.as_str()
-    };
-    let issuer_text = if presented.issuer.is_empty() {
-        "an unnamed issuer"
-    } else {
-        presented.issuer.as_str()
-    };
-    Err(OpenStackTransportError::CertificateUntrusted {
-        message: format!(
-            "{host}:{port}'s certificate is not trusted by the probe ({reason}). Issued to {subject_text} by {issuer_text}, SHA-256 {}. Nothing was sent. Check this fingerprint against the API's certificate and trust it.",
-            presented.fingerprint256
-        ),
-        cert: Box::new(presented),
-    })
 }
 
 /// Abstract HTTP transport for OpenStack clients (live verified TLS + test mocks).
@@ -509,94 +480,81 @@ pub async fn resolve_openstack_url(url_str: &str) -> Result<Vec<IpAddr>, OpenSta
     let port = parsed
         .port()
         .unwrap_or(if parsed.scheme() == "http" { 80 } else { 443 });
-    resolve_vcenter_addresses(&host, port)
+    pinned_tls::resolve_pinned_addresses(&host, port, None)
         .await
         .map_err(|err| match err {
-            VSphereTransportError::AddressNotFound(detail) => {
-                OpenStackTransportError::AddressNotFound { host, detail }
+            ResolveAddressError::EmptyHost | ResolveAddressError::ForbiddenAddress { .. } => {
+                OpenStackTransportError::AddressNotAllowed {
+                    detail: format!(
+                        "The probe does not connect to {host}: it is, or resolves to, a loopback, link-local, cloud metadata or other reserved address."
+                    ),
+                    host,
+                }
             }
-            VSphereTransportError::AddressNotAllowed(detail) => {
-                OpenStackTransportError::AddressNotAllowed { host, detail }
+            ResolveAddressError::NotFound { code, .. } => {
+                OpenStackTransportError::AddressNotFound {
+                    detail: format!("The probe cannot find {host} in DNS ({code})."),
+                    host,
+                }
             }
-            other => OpenStackTransportError::ConnectionFailed {
-                code: "EIO".to_string(),
-                message: other.to_string(),
+            ResolveAddressError::TimedOut { .. } => OpenStackTransportError::AddressNotFound {
+                detail: format!("The probe cannot find {host} in DNS (ETIMEDOUT)."),
+                host,
             },
         })
 }
 
-#[derive(Debug, Clone)]
-struct CapturedPeerCert {
-    der: Vec<u8>,
-    authorized: bool,
-    authorization_error: Option<String>,
-}
-
-struct OpenStackCertVerifier {
-    webpki: Arc<WebPkiServerVerifier>,
-    captured: Arc<Mutex<Option<CapturedPeerCert>>>,
-}
-
-impl fmt::Debug for OpenStackCertVerifier {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OpenStackCertVerifier").finish()
+fn map_pinned_error(
+    host: &str,
+    port: u16,
+    host_display: &str,
+    err: PinnedHttpError,
+) -> OpenStackTransportError {
+    match err {
+        PinnedHttpError::CertificateRejected(rejection) => {
+            format_cert_rejection(host, port, rejection)
+        }
+        PinnedHttpError::ConnectionRefused { host, port, .. } => {
+            OpenStackTransportError::ConnectionRefused(format!(
+                "{host}:{port} refused the connection: nothing listens on port {port} there."
+            ))
+        }
+        PinnedHttpError::ConnectTimedOut {
+            host,
+            port,
+            timeout,
+        } => OpenStackTransportError::ConnectTimedOut(format!(
+            "{host}:{port} did not complete a TLS connection within {} seconds.",
+            timeout.as_secs().max(1)
+        )),
+        PinnedHttpError::ConnectionFailed { code, detail, .. } => {
+            OpenStackTransportError::ConnectionFailed {
+                code: code.to_string(),
+                message: detail,
+            }
+        }
+        PinnedHttpError::TlsFailed { detail, .. } => OpenStackTransportError::TlsFailed(detail),
+        PinnedHttpError::InvalidRequest(message) => OpenStackTransportError::EndpointRefused {
+            kind: "invalid",
+            message,
+        },
+        PinnedHttpError::RequestTimedOut { timeout, .. } => {
+            let secs = (timeout.as_millis() as f64 / 1000.0).round().max(1.0) as u64;
+            OpenStackTransportError::RequestTimedOut(format!(
+                "{host_display} did not answer within {secs} seconds."
+            ))
+        }
+        PinnedHttpError::ResponseTooLarge { max_bytes, .. } => {
+            let mib = (max_bytes / (1024 * 1024)).max(1);
+            OpenStackTransportError::ResponseTooLarge(format!(
+                "{host_display} answered with more than {mib} MiB."
+            ))
+        }
     }
 }
 
-impl ServerCertVerifier for OpenStackCertVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
-        ocsp_response: &[u8],
-        now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        let res = self.webpki.verify_server_cert(
-            end_entity,
-            intermediates,
-            server_name,
-            ocsp_response,
-            now,
-        );
-        let (authorized, authorization_error) = match res {
-            Ok(_) => (true, None),
-            Err(err) => (false, Some(err.to_string())),
-        };
-        *self.captured.lock() = Some(CapturedPeerCert {
-            der: end_entity.as_ref().to_vec(),
-            authorized,
-            authorization_error,
-        });
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.webpki.verify_tls12_signature(message, cert, dss)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.webpki.verify_tls13_signature(message, cert, dss)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.webpki.supported_verify_schemes()
-    }
-}
-
-type HostSenderSlot = Arc<AsyncMutex<Option<SendRequest<Full<Bytes>>>>>;
-
-/// Live verified multi-host HTTPS/1.1 keep-alive transport (`createOpenStackTransport`).
+/// Live verified multi-host HTTPS/1.1 keep-alive transport (`createOpenStackTransport`),
+/// backed by [`PinnedHttpClient`].
 pub struct LiveOpenStackTransport {
     trusted_fingerprints: Vec<String>,
     resolve: OpenStackResolveFn,
@@ -606,8 +564,8 @@ pub struct LiveOpenStackTransport {
     on_certificate: Option<CertificateObserver>,
     /// Cached DNS resolution per lowercase origin (`https://host:port`).
     resolved_cache: AsyncMutex<HashMap<String, Result<Vec<IpAddr>, OpenStackTransportError>>>,
-    /// Verified HTTPS keep-alive sender per lowercase `host:port`.
-    senders: AsyncMutex<HashMap<String, HostSenderSlot>>,
+    /// Verified HTTPS keep-alive client per lowercase `host:port`.
+    clients: AsyncMutex<HashMap<String, Arc<PinnedHttpClient>>>,
 }
 
 impl fmt::Debug for LiveOpenStackTransport {
@@ -640,7 +598,7 @@ impl LiveOpenStackTransport {
             trusted_cas,
             on_certificate,
             resolved_cache: AsyncMutex::new(HashMap::new()),
-            senders: AsyncMutex::new(HashMap::new()),
+            clients: AsyncMutex::new(HashMap::new()),
         }
     }
 
@@ -657,298 +615,91 @@ impl LiveOpenStackTransport {
         result
     }
 
-    async fn open_https_sender(
-        &self,
-        host: &str,
-        port: u16,
-        pinned: &[IpAddr],
-    ) -> Result<SendRequest<Full<Bytes>>, OpenStackTransportError> {
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut root_store = RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        for cert in self.trusted_cas.certificates() {
-            let _ = root_store.add(cert.clone());
-        }
-        let webpki = WebPkiServerVerifier::builder_with_provider(
-            Arc::new(root_store),
-            Arc::clone(&provider),
-        )
-        .build()
-        .map_err(|e| OpenStackTransportError::TlsFailed(e.to_string()))?;
-
-        let server_name = ServerName::try_from(host.to_string()).map_err(|_| {
-            OpenStackTransportError::TlsFailed(format!("invalid TLS server name: {host}"))
-        })?;
-
-        let mut last_err: Option<OpenStackTransportError> = None;
-        for &ip in pinned {
-            let captured = Arc::new(Mutex::new(None));
-            let verifier = Arc::new(OpenStackCertVerifier {
-                webpki: Arc::clone(&webpki),
-                captured: Arc::clone(&captured),
-            });
-            let mut cfg = ClientConfig::builder_with_provider(Arc::clone(&provider))
-                .with_safe_default_protocol_versions()
-                .map_err(|e| OpenStackTransportError::TlsFailed(e.to_string()))?
-                .dangerous()
-                .with_custom_certificate_verifier(verifier)
-                .with_no_client_auth();
-            cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
-            let connector = TlsConnector::from(Arc::new(cfg));
-
-            let sock_addr = SocketAddr::new(ip, port);
-            let connect_secs = self.connect_timeout.as_secs().max(1);
-            let tcp = match tokio::time::timeout(
-                self.connect_timeout,
-                TcpStream::connect(sock_addr),
-            )
-            .await
-            {
-                Ok(Ok(stream)) => stream,
-                Ok(Err(io_err)) => {
-                    last_err = Some(classify_io_error(host, port, &io_err));
-                    continue;
-                }
-                Err(_) => {
-                    last_err = Some(OpenStackTransportError::ConnectTimedOut(format!(
-                        "{host}:{port} did not complete a TLS connection within {connect_secs} seconds."
-                    )));
-                    continue;
-                }
-            };
-
-            let tls_stream = match tokio::time::timeout(
-                self.connect_timeout,
-                connector.connect(server_name.clone(), tcp),
-            )
-            .await
-            {
-                Ok(Ok(s)) => s,
-                Ok(Err(io_err)) => {
-                    last_err = Some(OpenStackTransportError::TlsFailed(io_err.to_string()));
-                    continue;
-                }
-                Err(_) => {
-                    last_err = Some(OpenStackTransportError::ConnectTimedOut(format!(
-                        "{host}:{port} did not complete a TLS connection within {connect_secs} seconds."
-                    )));
-                    continue;
-                }
-            };
-
-            // Notify certificate observer BEFORE judging so expired/untrusted certs are recorded!
-            let cert_info = captured.lock().clone();
-            if let Some(info) = cert_info.as_ref() {
-                if let Some(observer) = self.on_certificate.as_ref() {
-                    if !info.der.is_empty() {
-                        let desc = describe_der_certificate(
-                            &info.der,
-                            if info.authorized {
-                                None
-                            } else {
-                                info.authorization_error.as_deref()
-                            },
-                        );
-                        observer(OpenStackPresentedCertificate::from_vmware(
-                            desc,
-                            host.to_string(),
-                            port,
-                        ));
-                    }
-                }
-            }
-
-            // Judge certificate BEFORE any HTTP bytes are written!
-            let verdict = match cert_info {
-                Some(info) => judge_openstack_certificate(
-                    &info.der,
-                    info.authorized,
-                    info.authorization_error.as_deref(),
-                    &self.trusted_fingerprints,
-                    host,
+    fn build_https_client(&self, host: &str, port: u16, pinned: Vec<IpAddr>) -> PinnedHttpClient {
+        let observer = self.on_certificate.as_ref().map(|cb| {
+            let cb = Arc::clone(cb);
+            let host_owned = host.to_string();
+            let adapted: pinned_tls::CertificateObserver = Arc::new(move |cert| {
+                cb(OpenStackPresentedCertificate::from_vmware(
+                    cert.clone(),
+                    host_owned.clone(),
                     port,
-                ),
-                None => judge_openstack_certificate(
-                    &[],
-                    false,
-                    Some("no certificate"),
-                    &self.trusted_fingerprints,
-                    host,
-                    port,
-                ),
-            };
-            if let Err(cert_err) = verdict {
-                drop(tls_stream);
-                return Err(cert_err);
-            }
-
-            let (sender, conn) = http1::handshake(TokioIo::new(tls_stream))
-                .await
-                .map_err(|e| OpenStackTransportError::ConnectionFailed {
-                    code: "ECONNRESET".to_string(),
-                    message: e.to_string(),
-                })?;
-            tokio::spawn(async move {
-                let _ = conn.await;
+                ));
             });
-            return Ok(sender);
-        }
-
-        Err(
-            last_err.unwrap_or_else(|| OpenStackTransportError::ConnectionFailed {
-                code: "ENOADDR".to_string(),
-                message: format!("{host} has no address to connect to."),
-            }),
-        )
+            adapted
+        });
+        PinnedHttpClient::new(PinnedHttpConfig {
+            host: host.to_string(),
+            port,
+            pinned_addresses: pinned,
+            scheme: TransportScheme::Https {
+                pin_policy: PinPolicy::from_list(self.trusted_fingerprints.clone()),
+                trusted_cas: self.trusted_cas.clone(),
+                on_certificate: observer,
+            },
+            connect_timeout: self.connect_timeout,
+            default_request_timeout: Duration::from_secs(30),
+            max_response_bytes: self.max_response_bytes,
+            send_accept_encoding_identity: true,
+            send_connection_keep_alive: false,
+        })
     }
 
-    async fn send_on_sender(
-        &self,
-        sender: &mut SendRequest<Full<Bytes>>,
-        url: &Url,
-        request: &OpenStackHttpRequest,
-    ) -> Result<OpenStackHttpResponse, OpenStackTransportError> {
-        let method = Method::from_bytes(request.method.as_bytes()).map_err(|_| {
-            OpenStackTransportError::EndpointRefused {
-                kind: "invalid",
-                message: format!("invalid HTTP method: {}", request.method),
-            }
-        })?;
-        let path_and_query = match url.query() {
+    fn build_pinned_request(url: &Url, request: OpenStackHttpRequest) -> PinnedHttpRequest {
+        let path = match url.query() {
             Some(q) => format!("{}?{q}", url.path()),
             None => url.path().to_string(),
         };
-        let host_header = match url.port() {
+        PinnedHttpRequest {
+            method: request.method,
+            path,
+            headers: request.headers,
+            body: request.body,
+            timeout_override: Some(Duration::from_millis(request.timeout_in_ms.max(1))),
+        }
+    }
+
+    fn host_display(url: &Url) -> String {
+        match url.port() {
             Some(p) => format!("{}:{p}", url.host_str().unwrap_or_default()),
             None => url.host_str().unwrap_or_default().to_string(),
-        };
-        let body_bytes = request
-            .body
-            .as_deref()
-            .map(|s| Bytes::copy_from_slice(s.as_bytes()))
-            .unwrap_or_default();
-
-        let mut builder = http::Request::builder()
-            .method(method)
-            .uri(if path_and_query.is_empty() {
-                "/"
-            } else {
-                path_and_query.as_str()
-            })
-            .header(http::header::HOST, &host_header)
-            .header(http::header::ACCEPT_ENCODING, "identity");
-        if request.body.is_some() {
-            builder = builder.header(http::header::CONTENT_LENGTH, body_bytes.len());
         }
-        for (k, v) in &request.headers {
-            if let (Ok(name), Ok(val)) = (
-                HeaderName::from_bytes(k.as_bytes()),
-                HeaderValue::from_str(v),
-            ) {
-                builder = builder.header(name, val);
-            }
-        }
-        let req = builder.body(Full::new(body_bytes)).map_err(|e| {
-            OpenStackTransportError::ConnectionFailed {
-                code: "EINVAL".to_string(),
-                message: e.to_string(),
-            }
-        })?;
-
-        let timeout_dur = Duration::from_millis(request.timeout_in_ms.max(1));
-        let timeout_secs = (request.timeout_in_ms as f64 / 1000.0).round().max(1.0) as u64;
-        let max_bytes = self.max_response_bytes;
-        let host_display = host_header.clone();
-
-        tokio::time::timeout(timeout_dur, async {
-            let resp = sender.send_request(req).await.map_err(|e| {
-                OpenStackTransportError::ConnectionFailed {
-                    code: "ECONNRESET".to_string(),
-                    message: e.to_string(),
-                }
-            })?;
-            let status = resp.status().as_u16();
-            let mut headers: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for (k, v) in resp.headers() {
-                if let Ok(text) = v.to_str() {
-                    headers
-                        .entry(k.as_str().to_ascii_lowercase())
-                        .or_default()
-                        .push(text.to_string());
-                }
-            }
-            let mut body_stream = resp.into_body();
-            let mut collected: Vec<u8> = Vec::new();
-            while let Some(frame_res) = body_stream.frame().await {
-                let frame = frame_res.map_err(|e| OpenStackTransportError::ConnectionFailed {
-                    code: "ECONNRESET".to_string(),
-                    message: e.to_string(),
-                })?;
-                if let Some(chunk) = frame.data_ref() {
-                    if collected.len().saturating_add(chunk.len()) > max_bytes {
-                        let mib = (max_bytes / (1024 * 1024)).max(1);
-                        return Err(OpenStackTransportError::ResponseTooLarge(format!(
-                            "{host_display} answered with more than {mib} MiB."
-                        )));
-                    }
-                    collected.extend_from_slice(chunk);
-                }
-            }
-            Ok(OpenStackHttpResponse {
-                status,
-                headers,
-                body: String::from_utf8_lossy(&collected).into_owned(),
-            })
-        })
-        .await
-        .map_err(|_| {
-            OpenStackTransportError::RequestTimedOut(format!(
-                "{host_display} did not answer within {timeout_secs} seconds."
-            ))
-        })?
     }
 
     async fn send_plain_swift_recon(
         &self,
         url: &Url,
-        request: &OpenStackHttpRequest,
+        request: OpenStackHttpRequest,
     ) -> Result<OpenStackHttpResponse, OpenStackTransportError> {
         let origin = url.origin().ascii_serialization();
         let pinned = self.resolve_origin(&origin).await?;
-        let Some(&ip) = pinned.first() else {
-            return Err(OpenStackTransportError::ConnectionFailed {
-                code: "ENOADDR".to_string(),
-                message: "Swift recon host resolved to no address.".to_string(),
-            });
-        };
         let host = url
             .host_str()
             .unwrap_or_default()
             .trim_start_matches('[')
             .trim_end_matches(']');
         let port = url.port().unwrap_or(80);
-        let tcp = tokio::time::timeout(
-            self.connect_timeout,
-            TcpStream::connect(SocketAddr::new(ip, port)),
-        )
-        .await
-        .map_err(|_| {
-            OpenStackTransportError::ConnectTimedOut(format!(
-                "{host}:{port} did not connect in time."
-            ))
-        })?
-        .map_err(|e| classify_io_error(host, port, &e))?;
-
-        let (mut sender, conn) = http1::handshake(TokioIo::new(tcp)).await.map_err(|e| {
-            OpenStackTransportError::ConnectionFailed {
-                code: "ECONNRESET".to_string(),
-                message: e.to_string(),
-            }
-        })?;
-        tokio::spawn(async move {
-            let _ = conn.await;
+        let host_display = Self::host_display(url);
+        let client = PinnedHttpClient::new(PinnedHttpConfig {
+            host: host.to_string(),
+            port,
+            pinned_addresses: pinned,
+            scheme: TransportScheme::PlainHttp,
+            connect_timeout: self.connect_timeout,
+            default_request_timeout: Duration::from_secs(30),
+            max_response_bytes: self.max_response_bytes,
+            send_accept_encoding_identity: true,
+            send_connection_keep_alive: false,
         });
-        self.send_on_sender(&mut sender, url, request).await
+        let resp = client
+            .send(&Self::build_pinned_request(url, request))
+            .await
+            .map_err(|err| map_pinned_error(host, port, &host_display, err))?;
+        Ok(OpenStackHttpResponse {
+            status: resp.status,
+            headers: resp.headers,
+            body: resp.body,
+        })
     }
 }
 
@@ -964,7 +715,7 @@ impl OpenStackTransport for LiveOpenStackTransport {
                     kind: "invalid",
                     message: format!("Invalid URL: {}", request.url),
                 })?;
-            return self.send_plain_swift_recon(&url, &request).await;
+            return self.send_plain_swift_recon(&url, request).await;
         }
 
         if let Some(refusal) = get_catalog_url_refusal(&request.url) {
@@ -989,72 +740,25 @@ impl OpenStackTransport for LiveOpenStackTransport {
         let origin = url.origin().ascii_serialization();
         let pinned = self.resolve_origin(&origin).await?;
         let pool_key = format!("{host}:{port}");
+        let host_display = Self::host_display(&url);
 
-        let slot = {
-            let mut map = self.senders.lock().await;
+        let client = {
+            let mut map = self.clients.lock().await;
             Arc::clone(
                 map.entry(pool_key)
-                    .or_insert_with(|| Arc::new(AsyncMutex::new(None))),
+                    .or_insert_with(|| Arc::new(self.build_https_client(&host, port, pinned))),
             )
         };
 
-        let mut guard = slot.lock().await;
-        if let Some(existing) = guard.as_mut() {
-            if !existing.is_closed() {
-                match self.send_on_sender(existing, &url, &request).await {
-                    Ok(resp) => return Ok(resp),
-                    Err(OpenStackTransportError::ConnectionFailed { .. }) => {
-                        *guard = None;
-                    }
-                    Err(err) => return Err(err),
-                }
-            } else {
-                *guard = None;
-            }
-        }
-
-        let mut fresh = self.open_https_sender(&host, port, &pinned).await?;
-        let res = self.send_on_sender(&mut fresh, &url, &request).await;
-        if res.is_ok() && !fresh.is_closed() {
-            *guard = Some(fresh);
-        }
-        res
-    }
-}
-
-fn classify_io_error(host: &str, port: u16, err: &std::io::Error) -> OpenStackTransportError {
-    let where_str = format!("{host}:{port}");
-    match err.kind() {
-        ErrorKind::ConnectionRefused => OpenStackTransportError::ConnectionRefused(format!(
-            "{where_str} refused the connection: nothing listens on port {port} there."
-        )),
-        ErrorKind::TimedOut => {
-            OpenStackTransportError::ConnectTimedOut(format!("{where_str} timed out (ETIMEDOUT)."))
-        }
-        ErrorKind::ConnectionReset => OpenStackTransportError::ConnectionFailed {
-            code: "ECONNRESET".to_string(),
-            message: err.to_string(),
-        },
-        ErrorKind::ConnectionAborted => OpenStackTransportError::ConnectionFailed {
-            code: "ECONNABORTED".to_string(),
-            message: err.to_string(),
-        },
-        ErrorKind::BrokenPipe => OpenStackTransportError::ConnectionFailed {
-            code: "EPIPE".to_string(),
-            message: err.to_string(),
-        },
-        ErrorKind::HostUnreachable => OpenStackTransportError::ConnectionFailed {
-            code: "EHOSTUNREACH".to_string(),
-            message: err.to_string(),
-        },
-        ErrorKind::NetworkUnreachable => OpenStackTransportError::ConnectionFailed {
-            code: "ENETUNREACH".to_string(),
-            message: err.to_string(),
-        },
-        _ => OpenStackTransportError::ConnectionFailed {
-            code: "ECONNRESET".to_string(),
-            message: err.to_string(),
-        },
+        let resp = client
+            .send(&Self::build_pinned_request(&url, request))
+            .await
+            .map_err(|err| map_pinned_error(&host, port, &host_display, err))?;
+        Ok(OpenStackHttpResponse {
+            status: resp.status,
+            headers: resp.headers,
+            body: resp.body,
+        })
     }
 }
 
