@@ -325,7 +325,15 @@ fn native_member_methods(handle: &NativeHandle, name: &str) -> JsValue {
                 "sign", "hypot", "fround", "imul", "clz32",
             ]
         }
-        NativeHandle::BuiltinFn(Builtin::String) => &["fromCharCode", "fromCodePoint", "raw"],
+        NativeHandle::BuiltinFn(Builtin::String) => &[
+            "fromCharCode",
+            "fromCodePoint",
+            "raw",
+            "call",
+            "apply",
+            "bind",
+            "toString",
+        ],
         NativeHandle::BuiltinFn(Builtin::Number) => {
             let constant = match name {
                 "MAX_SAFE_INTEGER" => 9_007_199_254_740_991.0,
@@ -348,6 +356,10 @@ fn native_member_methods(handle: &NativeHandle, name: &str) -> JsValue {
                 "isSafeInteger",
                 "parseInt",
                 "parseFloat",
+                "call",
+                "apply",
+                "bind",
+                "toString",
             ]
         }
         NativeHandle::ObjectNs => &[

@@ -374,10 +374,7 @@ async fn assert_in_project(
     .bind(project_id)
     .fetch_all(pool)
     .await
-    .map_err(|error| {
-        tracing::error!(table, error = %error, "an owner rule preview's records could not be read");
-        DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
-    })?;
+    .map_err(|error| crate::pg::pg_failed(table, error))?;
     if wanted.len() == ids.len() && wanted.iter().all(|id| found.contains(id)) {
         return Ok(());
     }

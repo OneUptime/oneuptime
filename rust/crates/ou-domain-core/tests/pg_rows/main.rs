@@ -24,7 +24,8 @@ use ou_auth::{AuthConfig, HttpProtocol};
 use ou_db_pg::{AccessChange, AccessChangeAnnouncer, PlanType, RehashOnUse};
 use ou_domain_core::pg_store::{
     hidden_products_of, onboarding_state_json, onboarding_state_of, visible_products_of,
-    PgCoreStore, API_KEY_WITHOUT_END_MS, REFERS_TO_NOTHING_MESSAGE, STORE_UNAVAILABLE_MESSAGE,
+    PgCoreStore, API_KEY_WITHOUT_END_MS, REFERS_TO_NOTHING_MESSAGE, SIGNED_IN_WITHOUT_SSO_REASON,
+    SIGN_IN_SETTINGS_CLEARED_REASON, STORE_UNAVAILABLE_MESSAGE,
 };
 use ou_domain_core::{
     ApiKeyRecord, DomainError, GlobalConfigStore, MemberOnboardingState, PasswordRehash,
@@ -735,12 +736,25 @@ async fn sessions_are_ou_auths_and_end_as_node_ends_them() -> TestResult {
     .await?;
     assert_eq!(reason, "Too many failed re-authentications");
 
-    // Ending the sessions without SSO leaves the SSO one.
+    // Unrelated `upsert_user` with `sessions_without_sso == 0` must NEVER
+    // implicitly revoke a live non-SSO session opened concurrently (#16137).
+    let mut stale_snapshot = store.get_user(USER).await?.ok_or("no user")?;
+    assert_eq!(stale_snapshot.sessions_without_sso, 0);
     let again = identity.create_session(USER, true, None, None).await?;
-    let mut user = store.get_user(USER).await?.ok_or("no user")?;
-    assert_eq!(user.sessions_without_sso, 1);
-    user.sessions_without_sso = 0;
-    store.upsert_user(user).await?;
+    stale_snapshot.name = "Olive Renamed".to_string();
+    store.upsert_user(stale_snapshot).await?;
+    assert!(
+        !identity
+            .find_session_by_id(&again.id)
+            .await?
+            .ok_or("no session")?
+            .is_revoked,
+        "unrelated upsert_user must never revoke a concurrent non-SSO session"
+    );
+
+    // Explicit `end_sessions_without_sso` ends non-SSO sessions and leaves SSO.
+    assert_eq!(store.count_people_with_sessions_without_sso().await?, 1);
+    assert_eq!(store.end_sessions_without_sso().await?, 1);
     assert!(
         identity
             .find_session_by_id(&again.id)
@@ -760,7 +774,24 @@ async fn sessions_are_ou_auths_and_end_as_node_ends_them() -> TestResult {
             .bind(Uuid::parse_str(&again.id)?)
             .fetch_one(&pool)
             .await?;
-    assert_eq!(reason, "Signed in without SSO");
+    assert_eq!(reason, SIGNED_IN_WITHOUT_SSO_REASON);
+
+    // Explicit per-user `end_user_sessions_without_sso` uses SignInSettingsCleared's reason.
+    let cleared_session = identity.create_session(USER, true, None, None).await?;
+    assert_eq!(store.end_user_sessions_without_sso(USER).await?, 1);
+    assert!(
+        identity
+            .find_session_by_id(&cleared_session.id)
+            .await?
+            .ok_or("no session")?
+            .is_revoked
+    );
+    let clear_reason: String =
+        sqlx::query_scalar(r#"SELECT "revokedReason" FROM "UserSession" WHERE "_id" = $1"#)
+            .bind(Uuid::parse_str(&cleared_session.id)?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(clear_reason, SIGN_IN_SETTINGS_CLEARED_REASON);
     Ok(())
 }
 
@@ -800,15 +831,21 @@ async fn the_sessions_ended_are_announced_to_every_server() -> TestResult {
     assert!(announced.taken().is_empty(), "neither session was live");
 
     // Ending those without SSO says which, newest first.
-    let mut user = store.get_user(USER).await?.ok_or("no user")?;
+    let user = store.get_user(USER).await?.ok_or("no user")?;
     assert_eq!(user.sessions_without_sso, 2);
-    user.sessions_without_sso = 0;
-    store.upsert_user(user.clone()).await?;
+    assert_eq!(store.end_sessions_without_sso().await?, 2);
     assert_eq!(
         announced.taken(),
         vec![sessions_ended(&[&newer.id, &older.id])]
     );
-    store.upsert_user(user).await?;
+    assert_eq!(store.end_sessions_without_sso().await?, 0);
+    assert!(announced.taken().is_empty(), "none was left to end");
+
+    // Per-user non-SSO session end also announces newest first.
+    let per_user = identity.create_session(USER, true, None, None).await?;
+    assert_eq!(store.end_user_sessions_without_sso(USER).await?, 1);
+    assert_eq!(announced.taken(), vec![sessions_ended(&[&per_user.id])]);
+    assert_eq!(store.end_user_sessions_without_sso(USER).await?, 0);
     assert!(announced.taken().is_empty(), "none was left to end");
     Ok(())
 }

@@ -55,7 +55,8 @@ fn joined(parts: &[Statement], separator: &str) -> Statement {
 }
 
 /// A rule's value as `ILIKE` reads it, and whether it holds a wildcard (`sigmaPatternToLike`):
-/// `*` is any text, `?` one character, and a backslash takes the next as it is.
+/// `*` is any text, `?` one character, and a backslash escapes `*`, `?`, or `\`; before any
+/// other character (such as a Windows path separator in `\cmd.exe`), `\` is literal.
 pub fn pattern_to_like(value: &str) -> (String, bool) {
     let mut pattern = String::new();
     let mut has_wildcard = false;
@@ -65,10 +66,16 @@ pub fn pattern_to_like(value: &str) -> (String, bool) {
         }
         pattern.push(character);
     };
-    let mut characters = value.chars();
+    let mut characters = value.chars().peekable();
     while let Some(character) = characters.next() {
         match character {
-            '\\' => push(&mut pattern, characters.next().unwrap_or('\\')),
+            '\\' => match characters.peek().copied() {
+                Some(escaped @ ('*' | '?' | '\\')) => {
+                    characters.next();
+                    push(&mut pattern, escaped);
+                }
+                _ => push(&mut pattern, '\\'),
+            },
             '*' => {
                 pattern.push('%');
                 has_wildcard = true;
@@ -254,7 +261,8 @@ impl Compared {
                     stmt
                 }
                 SigmaField::Number(_) => Self::with(&self.raw, " = 0"),
-                _ => Self::with(&self.raw, " = ''"),
+                SigmaField::Array(column) => sql(format!("empty({column})")),
+                SigmaField::Text(_) => Self::with(&self.raw, " = ''"),
             });
         }
         if requirement.has("exists") {
@@ -266,7 +274,16 @@ impl Compared {
                     stmt.append(&Self::has_attribute(key));
                     stmt
                 }
-                _ => Self::with(&self.raw, if wants_it { " != ''" } else { " = ''" }),
+                SigmaField::Number(_) => {
+                    Self::with(&self.raw, if wants_it { " != 0" } else { " = 0" })
+                }
+                SigmaField::Array(column) => sql(format!(
+                    "{}({column})",
+                    if wants_it { "notEmpty" } else { "empty" }
+                )),
+                SigmaField::Text(_) => {
+                    Self::with(&self.raw, if wants_it { " != ''" } else { " = ''" })
+                }
             });
         }
         let text = value.to_text();
@@ -354,19 +371,16 @@ impl Compared {
     }
 }
 
-/// A value and, for one written with dashes, the same with slashes: how a Windows command takes
-/// its options either way.
-fn with_slashes(values: &[SigmaValue]) -> Vec<SigmaValue> {
-    values
-        .iter()
-        .flat_map(|value| {
-            let text = value.to_text();
-            let slashed = text
-                .contains('-')
-                .then(|| SigmaValue::Text(text.replace('-', "/")));
-            std::iter::once(SigmaValue::Text(text)).chain(slashed)
-        })
-        .collect()
+/// A value and, when it contains dashes, the same with slashes: how a Windows command takes its
+/// options either way.
+fn windash_variants(value: &SigmaValue) -> Vec<SigmaValue> {
+    let text = value.to_text();
+    if text.contains('-') {
+        let slashed = text.replace('-', "/");
+        vec![SigmaValue::Text(text), SigmaValue::Text(slashed)]
+    } else {
+        vec![SigmaValue::Text(text)]
+    }
 }
 
 struct Compiler<'a> {
@@ -399,17 +413,26 @@ impl Compiler<'_> {
                 .collect::<Result<Vec<_>, _>>()?;
             return Ok(joined(&parts, " OR "));
         }
-        let slashed;
-        let values = if requirement.has("windash") {
-            slashed = with_slashes(&requirement.values);
-            &slashed
-        } else {
-            &requirement.values
-        };
-        let parts = values
-            .iter()
-            .map(|value| field.value(requirement, value))
-            .collect::<Result<Vec<_>, _>>()?;
+        let is_windash = requirement.has("windash");
+        let mut parts = Vec::with_capacity(requirement.values.len());
+        for value in &requirement.values {
+            if !is_windash {
+                parts.push(field.value(requirement, value)?);
+                continue;
+            }
+            let variants = windash_variants(value);
+            let variant_parts = variants
+                .iter()
+                .map(|variant| field.value(requirement, variant))
+                .collect::<Result<Vec<_>, _>>()?;
+            if variant_parts.len() == 1 {
+                if let Some(only) = variant_parts.into_iter().next() {
+                    parts.push(only);
+                }
+            } else {
+                parts.push(joined(&variant_parts, " OR "));
+            }
+        }
         Ok(joined(
             &parts,
             if requirement.has("all") {
@@ -565,7 +588,7 @@ mod tests {
             ("User|cased: A*", "principalUser LIKE 'A%'"),
             (
                 "Image|endswith: '\\cmd.exe'",
-                "processPath ILIKE '%cmd.exe'",
+                "processPath ILIKE '%\\\\cmd.exe'",
             ),
             ("message|contains: 50%", "message ILIKE '%50\\%%'"),
             ("host|startswith: web", "principalHost ILIKE 'web%'"),
@@ -584,9 +607,14 @@ mod tests {
             ("message|re: '^a.*b$'", "match(message, '^a.*b$'"),
             ("User: null", "principalUser = ''"),
             ("targetPort: null", "targetPort = 0"),
+            ("observables: null", "empty(observables"),
             ("EventID: null", "NOT mapContains(attributes, 'EventID'"),
             ("EventID|exists: true", "mapContains(attributes, 'EventID'"),
             ("User|exists: false", "principalUser = ''"),
+            ("targetPort|exists: true", "targetPort != 0"),
+            ("targetPort|exists: false", "targetPort = 0"),
+            ("observables|exists: true", "notEmpty(observables"),
+            ("observables|exists: false", "empty(observables"),
         ] {
             assert_eq!(field(line), condition, "{line}");
         }
@@ -599,6 +627,21 @@ mod tests {
         assert!(
             either.contains("'% -enc%'") && either.contains("'% /enc%'"),
             "{either}"
+        );
+        let windash_all = compiled(
+            "  s:\n    cmdline|windash|contains|all:\n      - '-enc'\n      - '-nop'\n  condition: s",
+        );
+        assert_eq!(
+            windash_all,
+            "(((((processCommandLine ILIKE '%-enc%') OR (processCommandLine ILIKE '%/enc%')) AND ((processCommandLine ILIKE '%-nop%') OR (processCommandLine ILIKE '%/nop%')))))"
+        );
+        assert_eq!(
+            pattern_to_like(r"a\*b\?c\\d"),
+            (r"a*b?c\\d".to_string(), false)
+        );
+        assert_eq!(
+            pattern_to_like(r"\Windows\System32\cmd.exe"),
+            (r"\\Windows\\System32\\cmd.exe".to_string(), false)
         );
         let wrong = parse_rule("detection:\n  s:\n    user|gt: ten\n  condition: s")?;
         assert!(compile(&wrong)

@@ -116,20 +116,17 @@ pub(super) async fn cloud_connection_test(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, props, mut payload) =
+    let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, false).await?;
     assert_can_operate_cloud(&props, &project_id)?;
-    payload.insert("_projectId".to_string(), json!(project_id));
-    payload.insert(
-        "_encryptionSecret".to_string(),
-        json!(state.config.encryption_secret),
-    );
-    if let Some(ref prev) = state.config.previous_encryption_secret {
-        payload.insert("_previousEncryptionSecret".to_string(), json!(prev));
-    }
+    let ctx = ConnectionTestContext {
+        project_id: Some(project_id),
+        encryption_secret: Some(state.config.encryption_secret.clone()),
+        previous_encryption_secret: state.config.previous_encryption_secret.clone(),
+    };
     let res = state
         .cloud_client
-        .test_connection(&Value::Object(payload))
+        .test_connection(&ctx, &Value::Object(payload))
         .await?;
     Ok(Json(res))
 }
@@ -283,20 +280,14 @@ pub(super) async fn cloud_metrics_published(
         .await?
         .ok_or_else(|| DomainError::BadData(CLOUD_RESOURCE_NOT_FOUND_MESSAGE.to_string()))?;
     let can_edit = assert_can_change_cloud_reads(&props, &project_id).is_ok();
-    let added_for_resource = get_cloud_added_metrics_of_resource(
-        &ctx.added_metrics,
-        &ctx.resource_type,
-        &ctx.resource_id,
-    );
-    Ok(Json(json!({
-        "provider": ctx.provider,
-        "resourceType": ctx.resource_type,
-        "metrics": [],
-        "resourcesOfType": ctx.sibling_resources.len(),
-        "readIntervalInMinutes": ctx.read_interval_in_minutes,
-        "addedForResource": added_for_resource,
-        "canEdit": can_edit,
-    })))
+    let answer = crate::cloud_reads::published_metrics::list_published_metrics(
+        &state,
+        &project_id,
+        &ctx,
+        can_edit,
+    )
+    .await?;
+    Ok(Json(answer))
 }
 
 pub(super) async fn cloud_metrics_add(

@@ -121,7 +121,7 @@ pub mod workflow;
 pub mod workspace_project_auth_token;
 pub mod xcp_ng_events;
 
-pub use deps::{DashboardUrl, HookCache, ModelHookDeps};
+pub use deps::{DashboardUrl, HookCache, ModelHookDeps, UserSeatLimitChecker};
 use ou_db_pg::{HookRegistryError, ModelHooks, PgHookRegistry};
 pub use private_user_invitations::{
     InvitationCount, InvitationDecision, PrivateUserInvitation, PrivateUserInvitations,
@@ -180,10 +180,13 @@ fn cloud_account_and_platform_hooks(
         ),
         (
             account_writes::USER_TABLE,
-            Arc::new(account_writes::AccountWriteHooks::new(
-                deps.cache.clone(),
-                deps.access_changes.clone(),
-            )),
+            Arc::new(
+                account_writes::AccountWriteHooks::new(
+                    deps.cache.clone(),
+                    deps.access_changes.clone(),
+                )
+                .with_seat_limit_checker(deps.seat_limit_checker.clone()),
+            ),
         ),
         (
             "ApiKeyPermission",

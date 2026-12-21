@@ -10,7 +10,7 @@
 //!   and `"Worker"` queue `read_now`.
 
 pub(super) use crate::cloud_parity::normalize_cloud_provider;
-pub(super) use crate::state::{CloudConnectionClient, ControllerProber};
+pub(super) use crate::state::{CloudConnectionClient, ConnectionTestContext, ControllerProber};
 pub(super) use crate::DomainError;
 pub(super) use async_trait::async_trait;
 pub(super) use aws_lc_rs::rand::SystemRandom;
@@ -247,14 +247,6 @@ fn str_field<'a>(map: &'a Map<String, Value>, key: &str) -> &'a str {
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("")
-}
-
-fn payload_internal_str<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
-    payload
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
 }
 
 /// The queue job that reads one connection (the schedulers' `jobOf`): its payload is ids only,

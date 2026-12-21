@@ -1711,3 +1711,74 @@ async fn record_failure(
     )
     .await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration as StdDuration;
+
+    #[test]
+    fn helpers_handle_deadlines_encryption_fallbacks_truncation_and_timeouts() {
+        assert!(!has_room_for(
+            &JobDeadline::with_timeout(StdDuration::ZERO),
+            1_000
+        ));
+        assert!(has_room_for(&JobDeadline::none(), 1_000));
+        assert!(has_room_for(
+            &JobDeadline::with_timeout(StdDuration::from_secs(60)),
+            1_000
+        ));
+
+        assert_eq!(decode_encrypted(None, "sec", None), "");
+        assert_eq!(decode_encrypted(Some("  "), "sec", None), "");
+        assert_eq!(
+            decode_encrypted(Some("plain-text"), "sec", None),
+            "plain-text"
+        );
+        assert!(encode_request_names(&[], "sec").is_none());
+
+        let long_reason = "x".repeat(MAX_FAILURE_REASON_LEN + 25);
+        assert_eq!(
+            truncate_failure_reason(&long_reason).chars().count(),
+            MAX_FAILURE_REASON_LEN
+        );
+        assert_eq!(truncate_failure_reason("short"), "short");
+
+        let req_malformed = OpenErasureRequest {
+            id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            user_to_erase: None,
+            names_to_erase: Some(
+                serde_json::json!([
+                    "not-an-obj",
+                    {"named": "a"},
+                    {"hashed": "b"},
+                    {"named": "same", "hashed": "same"},
+                    {"named": "alice", "hashed": "[HASHED:0123456789abcdef]"}
+                ])
+                .to_string(),
+            ),
+            progress: None,
+            tokens: Vec::new(),
+            status: "InProgress".to_string(),
+            requested_at: None,
+            attempts: 1,
+            counts: ErasureCounts::default(),
+            failure_reason: None,
+            updated_at: None,
+        };
+        let parsed_names = read_request_names(&req_malformed, "sec", None);
+        assert_eq!(parsed_names.len(), 1);
+        assert_eq!(parsed_names[0].named, "alice");
+        assert!(typed_names(&req_malformed, "sec", None).is_empty());
+
+        let timeout_err = RequestError::ReadTimeout("t".to_string());
+        assert!(timeout_err.is_read_timeout());
+        assert_eq!(timeout_err.message(), "t");
+        let other_err = RequestError::Other("o".to_string());
+        assert!(!other_err.is_read_timeout());
+        assert!(is_clickhouse_timeout(&ClickHouseError::Http(
+            "TIMEOUT_EXCEEDED: max_execution_time".to_string(),
+        )));
+    }
+}

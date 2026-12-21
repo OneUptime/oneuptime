@@ -51,7 +51,7 @@ const TOKEN_LIFETIME_IN_SECONDS: i64 = 59 * 60;
 const SNOWFLAKE_ACCOUNT_USAGE_LATENCY_IN_SECONDS: u64 = 6 * 60 * 60;
 
 /// Parsed Snowflake connection (`SnowflakeConnection`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SnowflakeConnection {
     pub account: String,
     pub user: String,
@@ -59,6 +59,18 @@ pub struct SnowflakeConnection {
     pub database: String,
     pub warehouse: Option<String>,
     pub role: Option<String>,
+}
+
+impl std::fmt::Debug for SnowflakeConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SnowflakeConnection")
+            .field("account", &self.account)
+            .field("user", &self.user)
+            .field("database", &self.database)
+            .field("warehouse", &self.warehouse)
+            .field("role", &self.role)
+            .finish_non_exhaustive()
+    }
 }
 
 fn is_valid_account(account: &str) -> bool {
@@ -1439,5 +1451,20 @@ mod tests {
         );
         assert_eq!(snowflake_identifier("ORDERS"), "ORDERS");
         assert_eq!(snowflake_identifier("my orders"), "\"my orders\"");
+    }
+
+    #[test]
+    fn debug_redacts_private_key() {
+        let conn = SnowflakeConnection {
+            account: "xy12345.us-east-1".to_string(),
+            user: "reader".to_string(),
+            private_key: "SUPER_SECRET_PEM_KEY_SENTINEL".to_string(),
+            database: "ANALYTICS".to_string(),
+            warehouse: Some("COMPUTE_WH".to_string()),
+            role: Some("READER".to_string()),
+        };
+        let rendered = format!("{conn:?}");
+        assert!(rendered.contains("xy12345.us-east-1"));
+        assert!(!rendered.contains("SUPER_SECRET_PEM_KEY_SENTINEL"));
     }
 }

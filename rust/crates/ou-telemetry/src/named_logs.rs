@@ -7,20 +7,29 @@ use crate::auth::BudgetSignal;
 use crate::correlation::{entity_key, EntityType};
 use crate::drop_filter_drops::DropFilterSignal;
 use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
-use crate::otlp_codec::{format_retention_date, LogItemV3, ScalarEntityKeys};
+use crate::otlp_codec::{
+    format_retention_date, LogItemV3, ScalarEntityKeys, SecurityAddressVaultV1, SecurityUserVaultV1,
+};
 use crate::otlp_http::{count_dropped, OtlpIngestService, ProjectPipelineConfig};
 use crate::pipelines::{
     CompiledDropFilter, CompiledScrubRule, LogDropFilterService, LogPipelineService,
     LogScrubRuleService, ScrubRulesUnreadableError, ScrubSidecars,
+};
+use crate::security_vault::{
+    flush_security_vaults, spawn_bounded_vault_flush, SecurityVaultSignal,
 };
 use crate::service_resolution::{
     log_severity_retention_bucket, resolve_telemetry_retention_days, ServiceResolutionError,
     TelemetryPillar, SERVICE_ENTITY_TYPE,
 };
 use crate::syslog_raw_copies;
+use crate::wal_writer::WalBatchWriter;
 use chrono::{DateTime, Utc};
+use parking_lot::Mutex;
 use serde_json::Value;
+use sqlx::PgPool;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The telemetry service a name-only source's logs are filed under (`TelemetryServiceMetadata`):
 /// its `Service` row, the one entity key such a source can see, and how long its logs are kept.
@@ -60,6 +69,12 @@ impl NamedService {
     }
 }
 
+#[derive(Debug, Default)]
+struct NamedLogVaultBuffer {
+    address_rows: Vec<SecurityAddressVaultV1>,
+    user_rows: Vec<SecurityUserVaultV1>,
+}
+
 /// A project's log processing for one batch (`LogProcessingContext`): its drop filters, its
 /// scrub rules and its pipelines, read once, and how long its logs are kept.
 #[derive(Debug)]
@@ -68,9 +83,38 @@ pub struct NamedLogProcessing {
     config: ProjectPipelineConfig,
     drop_filters: Vec<CompiledDropFilter>,
     scrub_rules: Vec<CompiledScrubRule>,
+    capture_addresses: bool,
+    capture_users: bool,
+    vault_buffer: Mutex<NamedLogVaultBuffer>,
+    wal_writer: Arc<WalBatchWriter>,
+    pg_pool: Option<PgPool>,
 }
 
 impl NamedLogProcessing {
+    /// Explicitly flushes accumulated `SecurityAddressVaultV1` and `SecurityUserVaultV1` rows
+    /// for this batch into the WAL writer (awaited). Calling this drains the buffer so `Drop`
+    /// will not flush a second time.
+    pub async fn flush_vaults(&self) {
+        let (address_rows, user_rows) = {
+            let mut guard = self.vault_buffer.lock();
+            (
+                std::mem::take(&mut guard.address_rows),
+                std::mem::take(&mut guard.user_rows),
+            )
+        };
+        if address_rows.is_empty() && user_rows.is_empty() {
+            return;
+        }
+        flush_security_vaults(
+            self.wal_writer.as_ref(),
+            self.pg_pool.as_ref(),
+            &self.project_id,
+            &address_rows,
+            &user_rows,
+        )
+        .await;
+    }
+
     /// How many days a log of `service` at `severity_text` (`severity_number`) is kept
     /// (`resolveTelemetryRetentionInDays` for the logs pillar, by the log's severity): the
     /// service's own setting, else the project's, held to the project's cap.
@@ -90,6 +134,28 @@ impl NamedLogProcessing {
             (self.config.retention_days > 0).then_some(self.config.retention_days),
             self.config.max_retention_days,
         )
+    }
+}
+
+impl Drop for NamedLogProcessing {
+    fn drop(&mut self) {
+        let (address_rows, user_rows) = {
+            let guard = self.vault_buffer.get_mut();
+            (
+                std::mem::take(&mut guard.address_rows),
+                std::mem::take(&mut guard.user_rows),
+            )
+        };
+        if address_rows.is_empty() && user_rows.is_empty() {
+            return;
+        }
+        spawn_bounded_vault_flush(
+            Arc::clone(&self.wal_writer),
+            self.pg_pool.clone(),
+            self.project_id.clone(),
+            address_rows,
+            user_rows,
+        );
     }
 }
 
@@ -156,11 +222,24 @@ impl OtlpIngestService {
             config.log_drop_filters.clone(),
             config.security_events_reads_logs,
         );
+        let (capture_addresses, capture_users) = self
+            .vault_capture_flags(
+                project_id,
+                SecurityVaultSignal::Log,
+                &scrub_rules,
+                config.security_events_reads_logs,
+            )
+            .await;
         Ok(NamedLogProcessing {
             project_id: project_id.to_string(),
             config,
             drop_filters,
             scrub_rules,
+            capture_addresses,
+            capture_users,
+            vault_buffer: Mutex::new(NamedLogVaultBuffer::default()),
+            wal_writer: Arc::clone(&self.wal_writer),
+            pg_pool: self.service_resolver.pg_pool().cloned(),
         })
     }
 
@@ -183,15 +262,29 @@ impl OtlpIngestService {
         }
         if !processing.scrub_rules.is_empty() {
             let secret = self.encryption_secret.as_str();
+            let mut row_sidecars =
+                ScrubSidecars::for_vaults(processing.capture_addresses, processing.capture_users);
             syslog_raw_copies::scrub_log(&mut log, &mut |row: &mut LogItemV3| {
                 LogScrubRuleService::scrub_log(
                     row,
                     &processing.scrub_rules,
                     secret,
                     now,
-                    &mut *sidecars,
+                    &mut row_sidecars,
                 );
             });
+            sidecars.value_counts.extend(row_sidecars.value_counts);
+            if !row_sidecars.address_vault.is_empty() || !row_sidecars.user_vault.is_empty() {
+                let mut buf = processing.vault_buffer.lock();
+                for entry in &row_sidecars.address_vault {
+                    buf.address_rows.push(entry.clone());
+                }
+                for entry in &row_sidecars.user_vault {
+                    buf.user_rows.push(entry.clone());
+                }
+                sidecars.address_vault.extend(row_sidecars.address_vault);
+                sidecars.user_vault.extend(row_sidecars.user_vault);
+            }
         }
         if !processing.config.log_pipelines.is_empty() {
             LogPipelineService::process_log(&mut log, &processing.config.log_pipelines);

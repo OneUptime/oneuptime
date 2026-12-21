@@ -566,3 +566,56 @@ async fn local_cache_prunes_expired_locks_and_ephemeral_channels() -> TestResult
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn valkey_hash_and_stream_helpers_operate_atomically() -> TestResult {
+    let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") else {
+        return Ok(());
+    };
+    let valkey = ValkeyCacheBackend::connect(&url).await?;
+    let prefix = format!("ou-cache-da23-{}", Uuid::new_v4().simple());
+    let hash_key = format!("{prefix}:hash");
+    let stream_key = format!("{prefix}:stream");
+
+    let len1 = valkey
+        .hash_set_with_expiry_and_len(&hash_key, "r1", "v1", Duration::from_secs(60))
+        .await?;
+    assert_eq!(len1, 1);
+    let len2 = valkey
+        .hash_set_with_expiry_and_len(&hash_key, "r2", "v2", Duration::from_secs(60))
+        .await?;
+    assert_eq!(len2, 2);
+
+    assert_eq!(valkey.hash_get(&hash_key, "r1").await?, Some("v1".into()));
+    assert_eq!(valkey.hash_get(&hash_key, "missing").await?, None);
+    let entries = valkey.hash_entries(&hash_key).await?;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.get("r2").map(String::as_str), Some("v2"));
+
+    let removed = valkey
+        .hash_delete(&hash_key, &["r1".to_string(), "missing".to_string()])
+        .await?;
+    assert_eq!(removed, 1);
+    assert_eq!(valkey.hash_get(&hash_key, "r1").await?, None);
+
+    let added = valkey
+        .stream_add_capped_with_expiry(
+            &stream_key,
+            "line",
+            &["first".to_string(), "second".to_string()],
+            100,
+            Duration::from_secs(60),
+        )
+        .await?;
+    assert_eq!(added, 2);
+    let stream_rows = valkey.xrevrange(&stream_key, "+", "-", 10).await?;
+    assert_eq!(stream_rows.len(), 2);
+    assert_eq!(
+        stream_rows[0].1,
+        vec![("line".to_string(), "second".to_string())]
+    );
+
+    valkey.delete(&hash_key).await?;
+    valkey.delete(&stream_key).await?;
+    Ok(())
+}

@@ -451,8 +451,20 @@ pub async fn open_sip_transport(
             match read_half.read(&mut chunk).await {
                 Ok(0) | Err(_) => break,
                 Ok(len) => {
+                    if stream_buf.len().saturating_add(len)
+                        > crate::sip_message::MAX_SIP_STREAM_BUFFER_BYTES
+                    {
+                        tracing::warn!(
+                            "Closing outbound SIP TCP/TLS stream after exceeding {} byte buffer cap",
+                            crate::sip_message::MAX_SIP_STREAM_BUFFER_BYTES
+                        );
+                        break;
+                    }
                     stream_buf.extend_from_slice(chunk.get(..len).unwrap_or_default());
                     let (parsed, remainder) = extract_sip_stream_messages(&stream_buf);
+                    if remainder.len() > crate::sip_message::MAX_SIP_STREAM_BUFFER_BYTES {
+                        break;
+                    }
                     stream_buf = remainder;
                     for message in parsed {
                         let _ = sink.send(Arc::new(message));

@@ -7,6 +7,7 @@ pub mod figures;
 pub mod intl;
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
@@ -81,23 +82,24 @@ pub fn to_supported_language(code: &str) -> Option<&'static str> {
     if trimmed.is_empty() {
         return None;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if matches!(lower.as_str(), "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant")
-        || lower.starts_with("zh-hant-")
-        || lower.starts_with("zh_tw")
-        || lower.starts_with("zh_hk")
+    let normalized = trimmed.to_ascii_lowercase().replace('_', "-");
+    if matches!(normalized.as_str(), "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant")
+        || normalized.starts_with("zh-tw-")
+        || normalized.starts_with("zh-hk-")
+        || normalized.starts_with("zh-mo-")
+        || normalized.starts_with("zh-hant-")
     {
         return Some("zh-TW");
     }
-    if lower == "zh" || lower.starts_with("zh-") || lower.starts_with("zh_") {
+    if normalized == "zh" || normalized.starts_with("zh-") {
         return Some("zh-CN");
     }
     for &supported in SUPPORTED_LOCALES {
-        if supported.eq_ignore_ascii_case(&lower) {
+        if supported.eq_ignore_ascii_case(&normalized) {
             return Some(supported);
         }
     }
-    let base = lower.split(['-', '_']).next().unwrap_or("");
+    let base = normalized.split('-').next().unwrap_or("");
     if matches!(base, "no" | "nb" | "nn") {
         return Some("no");
     }
@@ -223,9 +225,13 @@ impl ServerTranslator {
     }
 
     /// Translates a static string key, falling back to `english` if untranslated.
+    /// Untranslated English fallback strings keep English typography (`DEFAULT_LANGUAGE`),
+    /// matching [`Self::translate_template`] and [`Self::translate_plural`].
     pub fn translate_text(&self, english: &str) -> String {
-        let raw = self.lookup(english).unwrap_or(english);
-        apply_typography(self.language, raw)
+        match self.lookup(english) {
+            Some(raw) => apply_typography(self.language, raw),
+            None => apply_typography(DEFAULT_LANGUAGE, english),
+        }
     }
 
     /// Translates a template with `{{ key }}` interpolation, all-or-nothing English fallback,
@@ -309,32 +315,82 @@ fn is_url_or_mailto(val: &str) -> bool {
     lower.starts_with("http:") || lower.starts_with("https:") || lower.starts_with("mailto:")
 }
 
-fn fill_template(template: &str, values: &[(&str, &str)], isolate_rtl: bool) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some(start) = rest.find("{{") {
-        out.push_str(&rest[..start]);
-        let after_open = &rest[start + 2..];
-        let Some(end) = after_open.find("}}") else {
-            out.push_str(&rest[start..]);
-            return out;
-        };
-        let key = after_open[..end].trim();
-        if let Some((_, val)) = values.iter().find(|(k, _)| *k == key) {
-            if isolate_rtl && !val.is_empty() && !is_url_or_mailto(val) {
-                out.push('\u{2068}');
-                out.push_str(val);
-                out.push('\u{2069}');
-            } else {
-                out.push_str(val);
+fn is_js_whitespace(ch: char) -> bool {
+    matches!(
+        ch,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
+/// Matches a single `{{ key }}` placeholder starting at byte offset `at`, returning `(key, end_byte)`.
+pub fn placeholder_at(text: &str, at: usize) -> Option<(&str, usize)> {
+    let rest = text.get(at..)?.strip_prefix("{{")?;
+    let inner = rest.trim_start_matches(is_js_whitespace);
+    let name_len = inner
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+        .unwrap_or(inner.len());
+    let (name, after) = inner.split_at(name_len);
+    let closing = after
+        .trim_start_matches(is_js_whitespace)
+        .strip_prefix("}}")?;
+    (!name.is_empty()).then(|| (name, text.len() - closing.len()))
+}
+
+/// Finds every non-overlapping `{{ key }}` placeholder in `text`, leftmost first, where `key`
+/// matches `[A-Za-z0-9_.]+` surrounded by optional JavaScript whitespace (`/\{\{\s*([\w.]+)\s*\}\}/g`).
+///
+/// Returns `(start_byte, key, end_byte)` for each match.
+pub fn find_placeholders(text: &str) -> Vec<(usize, &str, usize)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(offset) = text.get(from..).and_then(|rest| rest.find("{{")) {
+        let at = from + offset;
+        match placeholder_at(text, at) {
+            Some((name, end)) => {
+                found.push((at, name, end));
+                from = end;
             }
-        } else {
-            out.push_str(&rest[start..start + 2 + end + 2]);
+            None => from = at + 1,
         }
-        rest = &after_open[end + 2..];
     }
-    out.push_str(rest);
+    found
+}
+
+/// Replaces each `{{ key }}` placeholder in `template` whose key `resolve` maps to `Some(value)`,
+/// leaving unknown or malformed placeholders untouched in a single pass.
+pub fn fill_placeholders<'a, F>(template: &str, mut resolve: F) -> String
+where
+    F: FnMut(&str) -> Option<Cow<'a, str>>,
+{
+    let mut out = String::with_capacity(template.len());
+    let mut cursor = 0;
+    for (start, key, end) in find_placeholders(template) {
+        if let Some(value) = resolve(key) {
+            out.push_str(template.get(cursor..start).unwrap_or_default());
+            out.push_str(&value);
+            cursor = end;
+        }
+    }
+    out.push_str(template.get(cursor..).unwrap_or_default());
     out
+}
+
+fn fill_template(template: &str, values: &[(&str, &str)], isolate_rtl: bool) -> String {
+    fill_placeholders(template, |key| {
+        let (_, val) = values.iter().find(|(k, _)| *k == key)?;
+        if isolate_rtl && !val.is_empty() && !is_url_or_mailto(val) {
+            Some(Cow::Owned(format!("\u{2068}{val}\u{2069}")))
+        } else {
+            Some(Cow::Borrowed(*val))
+        }
+    })
 }
 
 fn apply_typography(language: &str, text: &str) -> String {
@@ -557,7 +613,10 @@ mod tests {
             fr.translate_plural("{{count}} backup code", "{{count}} backup codes", 3, &[]);
         assert!(fr_plural_1.contains('1'));
         assert!(fr_plural_3.contains('3'));
-        assert_eq!(fr.translate_text("Hello !"), "Hello\u{202F}!");
+        // Untranslated English strings must NOT have French typography applied.
+        assert_eq!(fr.translate_text("Hello !"), "Hello !");
+        assert_eq!(fr.translate_text("Status : OK ?"), "Status : OK ?");
+        assert_eq!(apply_typography("fr", "Hello !"), "Hello\u{202F}!");
 
         let ru = ServerTranslator::for_reader(Some("ru"));
         assert!(ru
@@ -578,11 +637,29 @@ mod tests {
             .contains('1'));
 
         let fa = ServerTranslator::for_reader(Some("fa"));
-        assert_eq!(fa.translate_text("A \u{00B7} B"), "A \u{2022} B");
+        // Untranslated English fallback keeps its original separator, while Persian typography transforms translated strings.
+        assert_eq!(fa.translate_text("API \u{00B7} EU"), "API \u{00B7} EU");
+        assert_eq!(apply_typography("fa", "A \u{00B7} B"), "A \u{2022} B");
         assert_eq!(email_start(Some("fa")), "right");
         assert_eq!(email_end(Some("fa")), "left");
         assert_eq!(email_start(Some("en")), "left");
         assert_eq!(email_end(Some("en")), "right");
+
+        // Traditional Chinese tags with underscores or subtags map to zh-TW, never zh-CN.
+        for tag in [
+            "zh_Hant",
+            "zh_MO",
+            "zh_Hant_TW",
+            "zh_Hant_HK",
+            "zh-TW-u-ca-roc",
+            "zh-HK-x-private",
+            "zh-MO-u-nu-hanidec",
+        ] {
+            assert_eq!(to_supported_language(tag), Some("zh-TW"), "{tag}");
+        }
+        for tag in ["zh", "zh-CN", "zh_CN", "zh-Hans", "zh_Hans_CN", "zh-SG"] {
+            assert_eq!(to_supported_language(tag), Some("zh-CN"), "{tag}");
+        }
 
         // Unclosed brace & missing placeholder stay literal
         assert_eq!(
@@ -599,5 +676,26 @@ mod tests {
         let es = ServerTranslator::for_reader(Some("es"));
         assert!(!es.translate_plural("1 item", "Status", 1, &[]).is_empty());
         assert_eq!(from_accept_language("de-DE;extra=1;q=0.8"), Some("de"));
+    }
+
+    #[test]
+    fn placeholder_scanning_and_single_pass_substitution() {
+        assert_eq!(
+            find_placeholders("a {{ first }} {{{second.id}}} {{ bad key }} {{unclosed"),
+            vec![(2, "first", 13), (15, "second.id", 28)]
+        );
+        let filled = fill_placeholders(
+            "Hello {{ name }} ({{ user.id }}), keep {{missing}} and {{{name}}}",
+            |key| match key {
+                // Replacement text containing another placeholder must not be re-expanded.
+                "name" => Some(Cow::Borrowed("{{user.id}}")),
+                "user.id" => Some(Cow::Borrowed("42")),
+                _ => None,
+            },
+        );
+        assert_eq!(
+            filled,
+            "Hello {{user.id}} (42), keep {{missing}} and {{{user.id}}}"
+        );
     }
 }

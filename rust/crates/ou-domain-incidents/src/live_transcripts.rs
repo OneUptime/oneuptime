@@ -12,7 +12,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::Utc;
+use ou_cache::redis_semaphore::Semaphore;
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
+use ou_notifications::video_calls::{
+    UnifiedVideoCallTokenStore, VideoCallProviderEndpoints, VideoCallTokenError,
+};
 use reqwest::StatusCode;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -47,7 +52,10 @@ pub struct PgTranscriptProvider {
     pool: PgPool,
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
+    endpoints: VideoCallProviderEndpoints,
+    locks: Option<Semaphore>,
     zoom_api_base_url: String,
+    zoom_api_base_overridden: bool,
     teams_api_base_url: String,
     google_meet_api_base_url: String,
     ssrf_policy: SsrfPolicy,
@@ -82,21 +90,54 @@ impl PgTranscriptProvider {
                     .build()
                     .unwrap_or_default()
             });
+        let endpoints = VideoCallProviderEndpoints::from_env();
+        let zoom_api_base_url = endpoints
+            .zoom_api_base_url
+            .trim_end_matches('/')
+            .to_string();
+        let teams_api_base_url = format!(
+            "{}/v1.0",
+            endpoints.microsoft_graph_origin.trim_end_matches('/')
+        );
         Self {
             pool,
             encryption_secret: encryption_secret.into(),
             previous_encryption_secret: previous_encryption_secret.filter(|s| !s.is_empty()),
-            zoom_api_base_url: DEFAULT_ZOOM_API_BASE_URL.to_string(),
-            teams_api_base_url: DEFAULT_TEAMS_API_BASE_URL.to_string(),
+            endpoints,
+            locks: None,
+            zoom_api_base_url: if zoom_api_base_url.is_empty() {
+                DEFAULT_ZOOM_API_BASE_URL.to_string()
+            } else {
+                zoom_api_base_url
+            },
+            zoom_api_base_overridden: false,
+            teams_api_base_url: if teams_api_base_url == "/v1.0" {
+                DEFAULT_TEAMS_API_BASE_URL.to_string()
+            } else {
+                teams_api_base_url
+            },
             google_meet_api_base_url: DEFAULT_GOOGLE_MEET_API_BASE_URL.to_string(),
             ssrf_policy: SsrfPolicy::default(),
             http_client,
         }
     }
 
+    /// Overrides the OAuth / AppCredentials provider endpoints (for tests).
+    pub fn with_endpoints(mut self, endpoints: VideoCallProviderEndpoints) -> Self {
+        self.endpoints = endpoints;
+        self
+    }
+
+    /// Wires a distributed Valkey [`Semaphore`] to serialize per-account OAuth token refreshes.
+    pub fn with_locks(mut self, locks: Semaphore) -> Self {
+        self.locks = Some(locks);
+        self
+    }
+
     /// Overrides the Zoom API base URL (for tests).
     pub fn with_zoom_base_url(mut self, url: impl Into<String>) -> Self {
         self.zoom_api_base_url = url.into().trim_end_matches('/').to_string();
+        self.zoom_api_base_overridden = true;
         self
     }
 
@@ -203,6 +244,7 @@ impl PgTranscriptProvider {
         meeting_id: &str,
         access_token: &str,
         granted_scope: Option<&str>,
+        api_base_url: Option<&str>,
     ) -> Result<ProviderTranscriptResult, DomainError> {
         if let Some(scope) = granted_scope {
             let trimmed = scope.trim();
@@ -213,11 +255,17 @@ impl PgTranscriptProvider {
                 });
             }
         }
+        let zoom_base = if self.zoom_api_base_overridden {
+            self.zoom_api_base_url.as_str()
+        } else {
+            api_base_url
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.trim_end_matches('/'))
+                .unwrap_or(self.zoom_api_base_url.as_str())
+        };
         let encoded_meeting = encode_path_segment(meeting_id);
-        let url = format!(
-            "{}/meetings/{encoded_meeting}/recordings",
-            self.zoom_api_base_url
-        );
+        let url = format!("{zoom_base}/meetings/{encoded_meeting}/recordings");
         let (status, body) = self
             .fetch_url_text(&url, access_token, "application/json")
             .await?;
@@ -305,10 +353,11 @@ impl PgTranscriptProvider {
         &self,
         meeting_id: &str,
         access_token: &str,
+        organizer_path: &str,
     ) -> Result<ProviderTranscriptResult, DomainError> {
         let encoded_meeting = encode_path_segment(meeting_id);
         let list_url = format!(
-            "{}/me/onlineMeetings/{encoded_meeting}/transcripts",
+            "{}{organizer_path}/onlineMeetings/{encoded_meeting}/transcripts",
             self.teams_api_base_url
         );
         let (status, body) = self
@@ -346,7 +395,7 @@ impl PgTranscriptProvider {
 
         let encoded_tid = encode_path_segment(transcript_id);
         let content_url = format!(
-            "{}/me/onlineMeetings/{encoded_meeting}/transcripts/{encoded_tid}/content?$format=text/vtt",
+            "{}{organizer_path}/onlineMeetings/{encoded_meeting}/transcripts/{encoded_tid}/content?$format=text/vtt",
             self.teams_api_base_url
         );
         let (dl_status, text) = self
@@ -518,21 +567,11 @@ impl TranscriptProvider for PgTranscriptProvider {
             .try_get::<String, _>("provider")
             .unwrap_or_else(|_| call.provider.clone());
 
-        let connection_secrets: Option<String> = if let Some(conn_id) = connection_id {
-            sqlx::query_scalar::<_, Option<String>>(
-                r#"SELECT "secrets"
-                   FROM "VideoCallConnection"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(conn_id)
-            .bind(project_uuid)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|err| DomainError::Internal(format!("Database error: {err}")))?
-            .flatten()
+        let resolved_conn_id: Option<Uuid> = if let Some(conn_id) = connection_id {
+            Some(conn_id)
         } else {
-            sqlx::query_scalar::<_, Option<String>>(
-                r#"SELECT "secrets"
+            sqlx::query_scalar::<_, Uuid>(
+                r#"SELECT "_id"
                    FROM "VideoCallConnection"
                    WHERE "projectId" = $1 AND LOWER("provider") = LOWER($2) AND "deletedAt" IS NULL
                    ORDER BY "updatedAt" DESC, "_id" ASC
@@ -543,30 +582,110 @@ impl TranscriptProvider for PgTranscriptProvider {
             .fetch_optional(&self.pool)
             .await
             .map_err(|err| DomainError::Internal(format!("Database error: {err}")))?
-            .flatten()
         };
 
-        let secrets = self.decrypt_secrets(connection_secrets);
-        let access_token = secrets.as_ref().and_then(|v| {
-            v.get("accessToken")
-                .or_else(|| v.get("access_token"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-        });
-        let granted_scope = secrets.as_ref().and_then(|v| {
-            v.get("grantedScope")
-                .or_else(|| v.get("scope"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-        });
-
-        let Some(token) = access_token else {
+        let Some(resolved_conn_id) = resolved_conn_id else {
             return Ok(ProviderTranscriptResult::Unavailable {
                 reason: TRANSCRIPT_NOT_ASKED_REASON.to_string(),
                 message: TRANSCRIPT_NOT_ASKED_MESSAGE.to_string(),
             });
+        };
+
+        let mut token_store = UnifiedVideoCallTokenStore::new(
+            self.endpoints.clone(),
+            self.encryption_secret.clone(),
+            self.previous_encryption_secret.clone(),
+        )
+        .with_ssrf_policy(self.ssrf_policy.clone());
+        if let Some(ref sem) = self.locks {
+            token_store = token_store.with_locks(sem.clone());
+        }
+
+        let (token, granted_scope, zoom_api_base_url, organizer_path) = match token_store
+            .get_access_token(&self.pool, resolved_conn_id, Some(project_uuid), Utc::now())
+            .await
+        {
+            Ok(resolved) => {
+                let organizer_path = if !resolved.auth_method.eq_ignore_ascii_case("OAuth") {
+                    match resolved
+                        .organizer_user_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(uid) => format!("/users/{}", encode_path_segment(uid)),
+                        None => "/me".to_string(),
+                    }
+                } else {
+                    "/me".to_string()
+                };
+                (
+                    resolved.access_token,
+                    resolved.granted_scope,
+                    resolved.api_base_url,
+                    organizer_path,
+                )
+            }
+            Err(VideoCallTokenError::NotFound(_)) => {
+                return Ok(ProviderTranscriptResult::Unavailable {
+                    reason: TRANSCRIPT_NOT_ASKED_REASON.to_string(),
+                    message: TRANSCRIPT_NOT_ASKED_MESSAGE.to_string(),
+                });
+            }
+            Err(VideoCallTokenError::MissingCredential(msg)) => {
+                // Legacy static-token compatibility for non-OAuth fixtures that store only
+                // `secrets.accessToken` without AppCredentials fields.
+                let fallback_row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+                    r#"SELECT "authMethod", "secrets"
+                       FROM "VideoCallConnection"
+                       WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+                       LIMIT 1"#,
+                )
+                .bind(resolved_conn_id)
+                .bind(project_uuid)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|err| DomainError::Internal(format!("Database error: {err}")))?;
+                let (auth_method, stored_secrets) = fallback_row.unwrap_or((None, None));
+                let is_oauth = auth_method
+                    .as_deref()
+                    .is_some_and(|m| m.eq_ignore_ascii_case("OAuth"));
+                let decrypted = self.decrypt_secrets(stored_secrets);
+                let legacy_token = (!is_oauth)
+                    .then(|| {
+                        decrypted.as_ref().and_then(|v| {
+                            v.get("accessToken")
+                                .or_else(|| v.get("access_token"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string)
+                        })
+                    })
+                    .flatten();
+                let Some(tok) = legacy_token else {
+                    return Ok(ProviderTranscriptResult::Unavailable {
+                        reason: "PermissionMissing".to_string(),
+                        message: msg,
+                    });
+                };
+                let scope = decrypted.as_ref().and_then(|v| {
+                    v.get("grantedScope")
+                        .or_else(|| v.get("scope"))
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                });
+                (tok, scope, None, "/me".to_string())
+            }
+            Err(err) if err.is_permanent_refusal() => {
+                return Ok(ProviderTranscriptResult::Unavailable {
+                    reason: "PermissionMissing".to_string(),
+                    message: err.to_meeting_string(),
+                });
+            }
+            Err(err) => {
+                return Err(DomainError::ServiceUnavailable(err.to_meeting_string()));
+            }
         };
 
         let normalized_provider = provider_name
@@ -575,10 +694,18 @@ impl TranscriptProvider for PgTranscriptProvider {
             .replace([' ', '-', '_'], "");
         match normalized_provider.as_str() {
             "zoom" => {
-                self.fetch_zoom_transcript(&meeting_id, &token, granted_scope.as_deref())
+                self.fetch_zoom_transcript(
+                    &meeting_id,
+                    &token,
+                    granted_scope.as_deref(),
+                    zoom_api_base_url.as_deref(),
+                )
+                .await
+            }
+            "microsoftteams" | "teams" => {
+                self.fetch_teams_transcript(&meeting_id, &token, &organizer_path)
                     .await
             }
-            "microsoftteams" | "teams" => self.fetch_teams_transcript(&meeting_id, &token).await,
             "googlemeet" | "meet" => self.fetch_google_meet_transcript(&meeting_id, &token).await,
             _ => Ok(ProviderTranscriptResult::Unavailable {
                 reason: TRANSCRIPT_NOT_ASKED_REASON.to_string(),

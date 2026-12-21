@@ -31,9 +31,9 @@ ARG POSTGRES_TOOLS_IMAGE=mirror.gcr.io/library/postgres:18-bookworm
 
 # ---------------------------------------------------------------------------
 # The frontends: packages/App/Dockerfile.tpl's base and community-build
-# stages, up to the bundles, the docs' stylesheets and the vendored assets.
-# Left out: the data-security model (FetchDataSecurityModel.js), which only
-# the Node server reads, and compile-server, the Node server itself.
+# stages, up to the bundles, the docs' stylesheets, the vendored assets, and
+# Data Security's pinned names-and-addresses NER model (/usr/src/DataSecurityModel).
+# Left out: compile-server, the Node server itself.
 # The base image is named here rather than through an ARG, so
 # build_docker_images.sh can pull it from Docker Hub in its place.
 # ---------------------------------------------------------------------------
@@ -56,6 +56,14 @@ RUN apk upgrade --no-cache \
 SHELL ["/bin/bash", "-c"]
 
 RUN mkdir /usr/src
+# Data Security's local names-and-addresses NER model (ou-data-classifier::ner_model):
+# fetched from the revision name_address_model.json pins and checked against each
+# file's exact byte size and SHA-256 (any mismatch stops the build), into
+# /usr/src/DataSecurityModel. Before Common's sources so code edits do not re-fetch.
+COPY ./rust/crates/ou-data-classifier/src/ner_model/name_address_model.json /tmp/NameAddressModel.json
+COPY ./Scripts/Docker/FetchDataSecurityModel.js /tmp/FetchDataSecurityModel.js
+RUN node /tmp/FetchDataSecurityModel.js --manifest /tmp/NameAddressModel.json \
+    && rm /tmp/FetchDataSecurityModel.js /tmp/NameAddressModel.json
 WORKDIR /usr/src/Common
 COPY ./packages/Common/package*.json /usr/src/Common/
 RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline
@@ -294,6 +302,8 @@ COPY --from=frontends /usr/src/app/FeatureSet/APIReference/build /usr/src/app/Fe
 # images, and mermaid.
 COPY --from=frontends /usr/src/Common/Static /usr/src/Common/Static
 COPY --from=frontends /usr/src/Common/build/mermaid-browser /usr/src/Common/build/mermaid-browser
+# Data Security's pinned local names-and-addresses NER model.
+COPY --from=frontends /usr/src/DataSecurityModel /usr/src/DataSecurityModel
 
 # What /install serves, where the Node image keeps it.
 COPY ./LICENSE ./NOTICE /usr/src/

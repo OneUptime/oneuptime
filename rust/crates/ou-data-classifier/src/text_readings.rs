@@ -655,4 +655,66 @@ mod tests {
         );
         assert_eq!(merge_ranges(Vec::new()), []);
     }
+
+    #[test]
+    fn find_in_every_reading_and_find_detector_ranges_cover_context_and_hints() {
+        let raw = JsString::from("contact ann%40acme.io and ssn 123-45-6789");
+        let readings = TextReadings::new(raw.as_js());
+        let found = find_in_every_reading(&readings, ReadingNeeds::EVERY, |text| {
+            text.index_of("ann@acme.io", 0)
+                .map(|start| vec![(start, start + "ann@acme.io".len())])
+                .unwrap_or_default()
+        });
+        assert_eq!(found, vec![(8, 21)]);
+
+        let detectors = crate::detectors::built_in_detectors();
+        let email_det = detectors
+            .iter()
+            .find(|d| d.data_type_id() == "email-address")
+            .cloned();
+        let sort_det = detectors
+            .iter()
+            .find(|d| d.data_type_id() == "uk-sort-code")
+            .cloned();
+        assert!(email_det.is_some());
+        assert!(sort_det.is_some());
+        if let (Some(email_det), Some(sort_det)) = (email_det, sort_det) {
+            let empty_hints = HashSet::new();
+            let ranges =
+                find_detector_ranges(std::slice::from_ref(&email_det), &readings, &empty_hints);
+            assert_eq!(ranges, vec![(8, 21)]);
+            assert!(accepted_ranges_in(&email_det, JsString::from("").as_js()).is_empty());
+
+            // Context-requiring detector with keyword near match hits `is_word_near`.
+            let named_sort = JsString::from("sort code 12-34-56");
+            let named_readings = TextReadings::new(named_sort.as_js());
+            assert!(holds_words_of(&named_readings, &sort_det));
+            assert_eq!(
+                find_detector_ranges(
+                    std::slice::from_ref(&sort_det),
+                    &named_readings,
+                    &empty_hints,
+                ),
+                vec![(10, 18)]
+            );
+
+            // Context-requiring detector without keywords finds nothing; with field-name hint,
+            // field_shape fallback matches the whole trimmed value even without dashes.
+            let plain_sort = JsString::from("  123456  ");
+            let plain_readings = TextReadings::new(plain_sort.as_js());
+            assert!(!holds_words_of(&plain_readings, &sort_det));
+            assert!(find_detector_ranges(
+                std::slice::from_ref(&sort_det),
+                &plain_readings,
+                &empty_hints,
+            )
+            .is_empty());
+            let hinted: HashSet<String> =
+                [sort_det.data_type_id().to_string()].into_iter().collect();
+            assert_eq!(
+                find_detector_ranges(&[sort_det], &plain_readings, &hinted),
+                vec![(2, 8)]
+            );
+        }
+    }
 }

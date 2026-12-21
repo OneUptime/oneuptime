@@ -6,7 +6,7 @@ use crate::telemetry_read_scope::TelemetryScope;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -81,6 +81,13 @@ pub struct PgClickHouseToolExecutor {
         Option<Arc<dyn crate::incidents_tool_reads::IncidentsToolReader>>,
     /// What reads connected code repositories, when not the ones the server installed.
     pub(super) code_readers: Option<Arc<crate::code_task::RepositoryReaders>>,
+    /// What searches/reads OneUptime documentation (`search_docs`, `read_docs`), when not the
+    /// process-wide reader installed by `ou-app`.
+    pub(super) docs_tool_reader: Option<Arc<dyn crate::docs_tool_reads::DocsToolReader>>,
+    /// What writes code changes/pull requests (`open_code_pull_request`, `commit_code_to_branch`).
+    pub(super) code_writer: Option<Arc<dyn CodeWriteBackend>>,
+    /// What executes cloud remediation responses on Data Security stores (`respond_on_data_store`).
+    pub(super) data_store_responder: Option<Arc<dyn DataStoreResponseBackend>>,
     /// When executing on behalf of a viewer, authorizes parent infrastructure resource lookups
     /// through `PgService` under the viewer's `InteractionProps`.
     pub(super) viewer_resource_access:
@@ -94,6 +101,54 @@ pub struct PgClickHouseToolExecutor {
     pub(super) reads_company_ai_chats: bool,
     /// Relays on-call policy runs created by `page_on_call_policy` into the record's feed.
     pub(super) run_feed: OnCallRunFeedRelay,
+}
+
+/// Structured ClickHouse `SELECT` query executed by [`PgClickHouseToolExecutor::run_ch_select`].
+///
+/// Carrying the target table and structured `WHERE` predicates explicitly ensures tenant
+/// (`projectId`), viewer telemetry scopes (`telemetry_scopes`), and company AI chat privacy
+/// (`without_company_ai_chats`) are applied deterministically without substring-parsing SQL
+/// literals (which broke whenever a user search string contained `" FROM "` or `projectId = '...'`).
+#[derive(Debug, Clone)]
+pub struct ChSelectQuery {
+    /// Comma-separated projection list (after `SELECT `).
+    pub select: String,
+    /// ClickHouse table queried after `FROM `.
+    pub table: &'static str,
+    /// Optional table name used to look up `telemetry_scopes` when it differs from `table`
+    /// (for example, `MetricBaselineHourly` is authorized under `MetricItemV3`, and
+    /// `ProfileSampleItemV3` is authorized under `ProfileItemV3`).
+    pub scope_table: Option<&'static str>,
+    /// Additional `WHERE` predicates (AND-ed after `projectId`, telemetry scopes, and company AI
+    /// chat exclusions). Any predicate containing `OR` is parenthesized automatically.
+    pub conditions: Vec<String>,
+    /// Optional trailing clause (`GROUP BY ... ORDER BY ... LIMIT ...`).
+    pub suffix: String,
+}
+
+impl ChSelectQuery {
+    /// Creates a structured `SELECT` query targeting `table`.
+    pub fn new(
+        select: impl Into<String>,
+        table: &'static str,
+        conditions: Vec<String>,
+        suffix: impl Into<String>,
+    ) -> Self {
+        Self {
+            select: select.into(),
+            table,
+            scope_table: None,
+            conditions,
+            suffix: suffix.into(),
+        }
+    }
+
+    /// Sets an alternate table name for `telemetry_scopes` authorization.
+    #[must_use]
+    pub fn with_scope_table(mut self, scope_table: &'static str) -> Self {
+        self.scope_table = Some(scope_table);
+        self
+    }
 }
 
 /// Why a read of spans is not run: which services' chats it must leave out could not be read,
@@ -126,6 +181,9 @@ impl PgClickHouseToolExecutor {
             cloud_live_reader: None,
             incidents_tool_reader: None,
             code_readers: None,
+            docs_tool_reader: None,
+            code_writer: None,
+            data_store_responder: None,
             viewer_resource_access: None,
             live_reads: Arc::default(),
             reads_company_ai_chats: false,
@@ -149,45 +207,6 @@ impl PgClickHouseToolExecutor {
         self
     }
 
-    /// `sql`, the project's company AI tools' services left out when it reads spans and the
-    /// tools may not read those chats (`LlmConversationPrivacy`): beside the project's
-    /// condition, as a scope goes. A read of spans of any other shape is refused.
-    pub(super) async fn without_company_ai_chats(&self, sql: String) -> Result<String, String> {
-        if self.reads_company_ai_chats || !sql.contains(SPANS_TABLE) {
-            return Ok(sql);
-        }
-        let refused = || COMPANY_AI_CHATS_NOT_LEFT_OUT_MESSAGE.to_string();
-        let project = format!("projectId = '{}'", self.caller.project_id);
-        if ch_table_of(&sql).as_deref() != Some(SPANS_TABLE)
-            || sql.matches(project.as_str()).count() != 1
-        {
-            return Err(refused());
-        }
-        let restricted =
-            crate::insight_scan::restricted_service_ids(&self.pool, self.caller.project_id)
-                .await
-                .map_err(|error| {
-                    tracing::warn!(%error, "the company AI tools' services were not read");
-                    refused()
-                })?;
-        if restricted.is_empty() {
-            return Ok(sql);
-        }
-        let mut left_out: Vec<String> = restricted
-            .iter()
-            .map(|id| format!("'{}'", ch_escape(&id.to_lowercase())))
-            .collect();
-        left_out.sort();
-        Ok(sql.replacen(
-            project.as_str(),
-            &format!(
-                "{project} AND primaryEntityId NOT IN ({})",
-                left_out.join(", ")
-            ),
-            1,
-        ))
-    }
-
     /// Reads telemetry only from the resources `scopes` lets the person the tools run for read,
     /// table by table (Node's `ToolArgs.scopeServiceIds`): a query of a table `scopes` does not
     /// name is not run.
@@ -197,26 +216,72 @@ impl PgClickHouseToolExecutor {
         self
     }
 
-    /// `sql`, held to the resources whose telemetry the tools may read: its table's scope goes
-    /// beside its project's condition, the one place every telemetry query names its project.
-    /// A query whose table has no scope, or that is not of that shape, is refused.
-    pub(super) fn scoped_ch_sql(&self, sql: &str) -> Result<String, String> {
-        let Some(scopes) = &self.telemetry_scopes else {
-            return Ok(sql.to_string());
+    /// Renders a structured [`ChSelectQuery`] with mandatory `projectId`, `telemetry_scopes`,
+    /// and company AI chat (`LlmConversationPrivacy`) filters applied directly on the query
+    /// structure rather than substring-parsing rendered SQL.
+    pub(super) async fn build_ch_select_sql(
+        &self,
+        query: &ChSelectQuery,
+    ) -> Result<String, String> {
+        if query.table.is_empty()
+            || !query
+                .table
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err(TELEMETRY_NOT_HELD_MESSAGE.to_string());
+        }
+        let mut all_conds = vec![format!("projectId = '{}'", self.caller.project_id)];
+        if let Some(scopes) = &self.telemetry_scopes {
+            let auth_table = query.scope_table.unwrap_or(query.table);
+            let scope = scopes
+                .get(auth_table)
+                .ok_or_else(|| TELEMETRY_NOT_HELD_MESSAGE.to_string())?;
+            if !scope.is_project_wide() {
+                all_conds.extend(scope.conditions());
+            }
+        }
+        if !self.reads_company_ai_chats && query.table == SPANS_TABLE {
+            let restricted =
+                crate::insight_scan::restricted_service_ids(&self.pool, self.caller.project_id)
+                    .await
+                    .map_err(|error| {
+                        tracing::warn!(%error, "the company AI tools' services were not read");
+                        COMPANY_AI_CHATS_NOT_LEFT_OUT_MESSAGE.to_string()
+                    })?;
+            if !restricted.is_empty() {
+                let mut left_out: Vec<String> = restricted
+                    .iter()
+                    .map(|id| format!("'{}'", ch_escape(&id.to_lowercase())))
+                    .collect();
+                left_out.sort();
+                all_conds.push(format!("primaryEntityId NOT IN ({})", left_out.join(", ")));
+            }
+        }
+        for cond in &query.conditions {
+            let trimmed = cond.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.to_ascii_uppercase().contains(" OR ") {
+                all_conds.push(format!("({trimmed})"));
+            } else {
+                all_conds.push(trimmed.to_string());
+            }
+        }
+        let suffix = query.suffix.trim();
+        let space_suffix = if suffix.is_empty() {
+            String::new()
+        } else {
+            format!(" {suffix}")
         };
-        let not_held = || TELEMETRY_NOT_HELD_MESSAGE.to_string();
-        let table = ch_table_of(sql).ok_or_else(not_held)?;
-        let scope = scopes.get(&table).ok_or_else(not_held)?;
-        if scope.is_project_wide() {
-            return Ok(sql.to_string());
-        }
-        let project = format!("projectId = '{}'", self.caller.project_id);
-        if sql.matches(project.as_str()).count() != 1 {
-            return Err(not_held());
-        }
-        let mut held = vec![project.clone()];
-        held.extend(scope.conditions());
-        Ok(sql.replacen(project.as_str(), &held.join(" AND "), 1))
+        Ok(format!(
+            "SELECT {} FROM {} WHERE {}{}",
+            query.select.trim(),
+            query.table,
+            all_conds.join(" AND "),
+            space_suffix,
+        ))
     }
 
     /// Reads cloud accounts live through `reader` rather than the server's.
@@ -243,6 +308,33 @@ impl PgClickHouseToolExecutor {
     #[must_use]
     pub fn with_code_readers(mut self, readers: Arc<crate::code_task::RepositoryReaders>) -> Self {
         self.code_readers = Some(readers);
+        self
+    }
+
+    /// Searches and reads OneUptime documentation through `reader` rather than the server's.
+    #[must_use]
+    pub fn with_docs_tool_reader(
+        mut self,
+        reader: Arc<dyn crate::docs_tool_reads::DocsToolReader>,
+    ) -> Self {
+        self.docs_tool_reader = Some(reader);
+        self
+    }
+
+    /// Writes code commits and pull requests through `writer` rather than the server's.
+    #[must_use]
+    pub fn with_code_writer(mut self, writer: Arc<dyn CodeWriteBackend>) -> Self {
+        self.code_writer = Some(writer);
+        self
+    }
+
+    /// Executes cloud Data Security store responses through `responder` rather than the server's.
+    #[must_use]
+    pub fn with_data_store_responder(
+        mut self,
+        responder: Arc<dyn DataStoreResponseBackend>,
+    ) -> Self {
+        self.data_store_responder = Some(responder);
         self
     }
 
@@ -299,18 +391,6 @@ impl PgClickHouseToolExecutor {
         if let Some(outcome) = self.dispatch_write_tool(tool_name, args).await {
             return outcome;
         }
-        if write_set.contains(tool_name) {
-            return Ok(json_outcome(
-                json!({
-                    "status": "approval_required",
-                    "tool": tool_name,
-                    "projectId": self.caller.project_id.to_string(),
-                    "arguments": args,
-                    "message": format!("Action '{tool_name}' validated and ready for confirmed execution.")
-                }),
-                1,
-            ));
-        }
         Err(format!("Unknown AI tool '{tool_name}'."))
     }
 
@@ -342,7 +422,7 @@ impl PgClickHouseToolExecutor {
             "query_cloud_accounts" => {
                 self.tool_simple_table_query(
                     "CloudAccount",
-                    &["_id", "name", "provider", "accountIdentifier"],
+                    &["_id", "name", "provider", "accountId"],
                     args,
                 )
                 .await
@@ -350,7 +430,13 @@ impl PgClickHouseToolExecutor {
             "query_cloud_resource" => {
                 self.tool_simple_table_query(
                     "CloudResource",
-                    &["_id", "name", "resourceType", "provider", "region"],
+                    &[
+                        "_id",
+                        "name",
+                        "cloudResourceType",
+                        "cloudProvider",
+                        "cloudRegion",
+                    ],
                     args,
                 )
                 .await
@@ -434,7 +520,14 @@ impl PgClickHouseToolExecutor {
             "query_security_cases" => {
                 self.tool_simple_table_query(
                     "SecurityCase",
-                    &["_id", "title", "status", "severity", "createdAt"],
+                    &[
+                        "_id",
+                        "title",
+                        "securityCaseStatusId",
+                        "securityCasePriorityId",
+                        "verdict",
+                        "createdAt",
+                    ],
                     args,
                 )
                 .await
@@ -474,7 +567,7 @@ impl PgClickHouseToolExecutor {
             "query_data_security_proposals" => {
                 self.tool_simple_table_query(
                     "DataSecurityAiProposal",
-                    &["_id", "title", "status", "proposalType"],
+                    &["_id", "title", "status", "kind"],
                     args,
                 )
                 .await
@@ -502,9 +595,9 @@ impl PgClickHouseToolExecutor {
             }
             "find_workflow_components" => self.tool_find_workflow_components(args).await,
             "check_workflow_draft" => Ok(Self::tool_check_workflow_draft(args)),
-            "draft_data_security_rule" => self.tool_draft_data_security_rule(args),
+            "draft_data_security_rule" => self.tool_draft_data_security_rule(args).await,
             "search_docs" | "read_docs" | "find_dashboard_page" => {
-                self.tool_help_navigation(tool_name, args)
+                self.tool_help_navigation(tool_name, args).await
             }
             _ => return None,
         })
@@ -571,6 +664,8 @@ impl PgClickHouseToolExecutor {
             "create_alert" => self.tool_create_alert(args).await,
             "acknowledge_alert" => self.tool_transition_alert(args, true).await,
             "resolve_alert" => self.tool_transition_alert(args, false).await,
+            "add_incident_affected_resources" => self.tool_add_affected_resources(args, true).await,
+            "add_alert_affected_resources" => self.tool_add_affected_resources(args, false).await,
             "create_incident_note" => self.tool_create_incident_note(args, false).await,
             "post_incident_status_update" => self.tool_create_incident_note(args, true).await,
             "create_alert_note" => self.tool_create_alert_note(args).await,
@@ -579,6 +674,20 @@ impl PgClickHouseToolExecutor {
             "run_runbook" => self.tool_run_runbook(args).await,
             "page_on_call_policy" => self.tool_page_on_call_policy(args).await,
             "add_security_case_note" => self.tool_add_security_case_note(args).await,
+            "run_security_playbook" => self.tool_run_security_playbook(args).await,
+            "scrub_data_security_finding" => self.tool_scrub_data_security_finding(args).await,
+            "judge_data_security_finding" => self.tool_judge_data_security_finding(args).await,
+            "change_data_security_issue" => self.tool_change_data_security_issue(args).await,
+            "set_data_store_owners" => self.tool_set_data_store_owners(args).await,
+            "save_data_security_rule" => self.tool_save_data_security_rule(args).await,
+            "respond_on_data_store" => self.tool_respond_on_data_store(args).await,
+            "fix_data_security_issue_with_ai" => {
+                self.tool_fix_data_security_issue_with_ai(args).await
+            }
+            "decide_data_security_proposal" => self.tool_decide_data_security_proposal(args).await,
+            "open_code_pull_request" => self.tool_open_code_pull_request(args).await,
+            "commit_code_to_branch" => self.tool_commit_code_to_branch(args).await,
+            "update_workflow" => self.tool_update_workflow(args).await,
             "invite_people" => {
                 self.run_setup_action(&crate::setup_actions::invite::InvitePeople, args)
                     .await
@@ -710,6 +819,28 @@ impl ObservabilityToolExecutor for ProjectScopedToolExecutor {
     fn for_company_ai_chat_readers(&self) -> Option<Arc<dyn ObservabilityToolExecutor>> {
         Some(Arc::new(self.clone().reading_company_ai_chats()))
     }
+
+    fn is_live_toolbox(&self) -> bool {
+        true
+    }
+
+    fn for_viewer(
+        &self,
+        service: Arc<ou_db_pg::PgService>,
+        props: ou_db_pg::InteractionProps,
+        project_id: Uuid,
+    ) -> Option<Arc<dyn ObservabilityToolExecutor>> {
+        Some(Arc::new(
+            crate::evidence_for_viewer::ViewerScopedToolExecutor::new(
+                self.pool.clone(),
+                service,
+                self.clickhouse.clone(),
+                None,
+                props,
+                project_id,
+            ),
+        ))
+    }
 }
 
 #[async_trait]
@@ -732,21 +863,6 @@ impl ObservabilityToolExecutor for PgClickHouseToolExecutor {
                 self.timeout.as_secs()
             )),
         }
-    }
-}
-
-/// The one table a telemetry query reads: what follows its only ` FROM `; none for a query that
-/// reads more than one, or none.
-pub(super) fn ch_table_of(sql: &str) -> Option<String> {
-    let mut tables = sql.match_indices(" FROM ").map(|(at, from)| {
-        sql[at + from.len()..]
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect::<String>()
-    });
-    match (tables.next(), tables.next()) {
-        (Some(table), None) if !table.is_empty() => Some(table),
-        _ => None,
     }
 }
 
@@ -820,4 +936,31 @@ pub(super) fn ch_time_window(args: &Value, default_minutes: i64) -> (String, Str
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or(now);
     (start.to_rfc3339(), end.to_rfc3339())
+}
+
+#[cfg(test)]
+mod dispatch_coverage_tests {
+    use super::{ALL_AI_READ_TOOL_NAMES, ALL_AI_WRITE_TOOL_NAMES, RUN_ONLY_AI_TOOL_NAMES};
+
+    #[test]
+    fn every_catalog_tool_is_explicitly_dispatched_without_synthetic_fallback() {
+        let src = include_str!("executor.rs");
+        let missing: Vec<&str> = ALL_AI_READ_TOOL_NAMES
+            .iter()
+            .chain(ALL_AI_WRITE_TOOL_NAMES.iter())
+            .chain(RUN_ONLY_AI_TOOL_NAMES.iter())
+            .copied()
+            .filter(|name| !src.contains(&format!("\"{name}\"")))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "Catalog tools missing explicit dispatch in toolbox/executor.rs: {missing:?}"
+        );
+        // Split literal so this test file itself doesn't self-match if scanned.
+        let fake_status = concat!("approval_", "required");
+        assert!(
+            !src.contains(fake_status),
+            "toolbox/executor.rs must never return synthetic {fake_status} placeholders"
+        );
+    }
 }

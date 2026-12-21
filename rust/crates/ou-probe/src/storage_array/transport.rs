@@ -2,16 +2,16 @@
 //! for storage array pollers (`StorageArrayTransport.ts` & `StorageArrayCollectionErrors.ts`
 //! at `9d77202ce4e`).
 
+use crate::pinned_tls::{
+    self, CertRejection, PinPolicy, PinnedHttpClient, PinnedHttpConfig, PinnedHttpError,
+    PinnedHttpRequest, ResolveAddressError, TransportScheme,
+};
 use crate::storage_array::types::{
     StorageArrayAddress, StorageArrayCollectionErrorCode, StorageArrayPresentedCertificate,
     STORAGE_ARRAY_COLLECTION_MAX_PAYLOAD_BYTES, STORAGE_ARRAY_CONNECT_TIMEOUT,
     STORAGE_ARRAY_MAX_RESPONSE_BYTES, STORAGE_ARRAY_REQUEST_TIMEOUT,
 };
 use crate::trusted_ca::TrustedCas;
-use crate::vmware::tls::{
-    resolve_vcenter_addresses, VSphereHttpRequest, VSphereHttpTransport, VSphereTransport,
-    VSphereTransportError,
-};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
@@ -68,42 +68,85 @@ pub enum StorageArrayTransportError {
     TlsFailed(String),
 }
 
-impl From<VSphereTransportError> for StorageArrayTransportError {
-    fn from(err: VSphereTransportError) -> Self {
-        match err {
-            VSphereTransportError::AddressNotFound(detail) => Self::AddressNotFound {
-                host: String::new(),
-                detail,
-            },
-            VSphereTransportError::AddressNotAllowed(detail) => Self::AddressNotAllowed {
-                host: String::new(),
-                detail,
-            },
-            VSphereTransportError::CertificateUntrusted { message, cert } => {
-                Self::CertificateUntrusted {
-                    message,
-                    presented: cert,
-                }
-            }
-            VSphereTransportError::CertificateChanged { message, cert } => {
-                Self::CertificateChanged {
-                    message,
-                    presented: cert,
-                }
-            }
-            VSphereTransportError::ConnectionRefused(message) => Self::ConnectionFailed {
-                code: "ECONNREFUSED".to_string(),
+fn map_pinned_error(host: &str, err: PinnedHttpError) -> StorageArrayTransportError {
+    match err {
+        PinnedHttpError::CertificateRejected(CertRejection::Untrusted { cert, reason }) => {
+            let message = if cert.fingerprint256.is_empty() {
+                format!("{host} presented no certificate.")
+            } else {
+                let subject_label = if cert.subject.is_empty() {
+                    "an unnamed subject"
+                } else {
+                    cert.subject.as_str()
+                };
+                let issuer_label = if cert.issuer.is_empty() {
+                    "an unnamed issuer"
+                } else {
+                    cert.issuer.as_str()
+                };
+                format!(
+                    "{host}'s certificate is not trusted by the probe ({reason}). Issued to {subject_label} by {issuer_label}, SHA-256 {}. Nothing was sent. Check this fingerprint against vCenter's certificate and trust it.",
+                    cert.fingerprint256
+                )
+            };
+            StorageArrayTransportError::CertificateUntrusted {
                 message,
-            },
-            VSphereTransportError::ConnectionTimedOut(msg) => Self::ConnectionTimedOut(msg),
-            VSphereTransportError::RequestTimedOut(msg) => Self::RequestTimedOut(msg),
-            VSphereTransportError::ResponseTooLarge(msg) => Self::ResponseTooLarge(msg),
-            VSphereTransportError::ConnectionFailed { code, message } => Self::ConnectionFailed {
-                code: code.to_string(),
-                message,
-            },
-            VSphereTransportError::TlsFailed(msg) => Self::TlsFailed(msg),
+                presented: cert,
+            }
         }
+        PinnedHttpError::CertificateRejected(CertRejection::Changed {
+            cert,
+            expected_fingerprints,
+        }) => {
+            let trusted_norm = expected_fingerprints
+                .first()
+                .map(String::as_str)
+                .unwrap_or_default();
+            StorageArrayTransportError::CertificateChanged {
+                message: format!(
+                    "{host} presented a different certificate from the one trusted for it (SHA-256 {}, trusted {trusted_norm}). Nothing was sent. If vCenter's certificate was renewed, check the new fingerprint and trust it.",
+                    cert.fingerprint256
+                ),
+                presented: cert,
+            }
+        }
+        PinnedHttpError::ConnectionRefused {
+            host, port, detail, ..
+        } => StorageArrayTransportError::ConnectionFailed {
+            code: "ECONNREFUSED".to_string(),
+            message: format!("{host}:{port} refused the connection: {detail}"),
+        },
+        PinnedHttpError::ConnectTimedOut {
+            host,
+            port,
+            timeout,
+        } => StorageArrayTransportError::ConnectionTimedOut(format!(
+            "{host}:{port} did not complete a TLS connection within {} seconds.",
+            timeout.as_secs().max(1)
+        )),
+        PinnedHttpError::RequestTimedOut { path, timeout, .. } => {
+            StorageArrayTransportError::RequestTimedOut(format!(
+                "vSphere did not answer {path} within {} seconds.",
+                timeout.as_secs().max(1)
+            ))
+        }
+        PinnedHttpError::ResponseTooLarge { max_bytes, .. } => {
+            let mib = (max_bytes / (1024 * 1024)).max(1);
+            StorageArrayTransportError::ResponseTooLarge(format!(
+                "vSphere's answer is larger than {mib} MiB."
+            ))
+        }
+        PinnedHttpError::ConnectionFailed { code, detail, .. } => {
+            StorageArrayTransportError::ConnectionFailed {
+                code: code.to_string(),
+                message: detail,
+            }
+        }
+        PinnedHttpError::TlsFailed { detail, .. } => StorageArrayTransportError::TlsFailed(detail),
+        PinnedHttpError::InvalidRequest(message) => StorageArrayTransportError::ConnectionFailed {
+            code: "EINVAL".to_string(),
+            message,
+        },
     }
 }
 
@@ -256,10 +299,11 @@ pub trait StorageArrayTransport: Send + Sync + fmt::Debug {
     ) -> Result<StorageArrayHttpResponse, StorageArrayTransportError>;
 }
 
-/// Live verified HTTPS/1.1 keep-alive transport reusing [`VSphereHttpTransport`].
+/// Live verified HTTPS/1.1 keep-alive transport backed by [`PinnedHttpClient`].
 #[derive(Debug)]
 pub struct LiveStorageArrayTransport {
-    inner: VSphereHttpTransport,
+    host: String,
+    inner: PinnedHttpClient,
 }
 
 impl LiveStorageArrayTransport {
@@ -269,19 +313,25 @@ impl LiveStorageArrayTransport {
         trusted_fingerprint: Option<String>,
         trusted_cas: TrustedCas,
     ) -> Self {
-        let inner = VSphereHttpTransport::new(
-            address.host.clone(),
-            address.port,
+        let inner = PinnedHttpClient::new(PinnedHttpConfig {
+            host: address.host.clone(),
+            port: address.port,
             pinned_addresses,
-            trusted_fingerprint,
-            trusted_cas,
-        )
-        .with_limits(
-            STORAGE_ARRAY_CONNECT_TIMEOUT,
-            STORAGE_ARRAY_REQUEST_TIMEOUT,
-            STORAGE_ARRAY_MAX_RESPONSE_BYTES,
-        );
-        Self { inner }
+            scheme: TransportScheme::Https {
+                pin_policy: PinPolicy::from_optional(trusted_fingerprint),
+                trusted_cas,
+                on_certificate: None,
+            },
+            connect_timeout: STORAGE_ARRAY_CONNECT_TIMEOUT,
+            default_request_timeout: STORAGE_ARRAY_REQUEST_TIMEOUT,
+            max_response_bytes: STORAGE_ARRAY_MAX_RESPONSE_BYTES,
+            send_accept_encoding_identity: false,
+            send_connection_keep_alive: false,
+        });
+        Self {
+            host: address.host.clone(),
+            inner,
+        }
     }
 }
 
@@ -293,14 +343,15 @@ impl StorageArrayTransport for LiveStorageArrayTransport {
     ) -> Result<StorageArrayHttpResponse, StorageArrayTransportError> {
         let resp = self
             .inner
-            .send(VSphereHttpRequest {
+            .send(&PinnedHttpRequest {
                 method: request.method,
                 path: request.path,
                 headers: request.headers,
                 body: request.body,
+                timeout_override: None,
             })
             .await
-            .map_err(StorageArrayTransportError::from)?;
+            .map_err(|err| map_pinned_error(&self.host, err))?;
         Ok(StorageArrayHttpResponse {
             status: resp.status,
             headers: resp.headers,
@@ -315,9 +366,26 @@ pub async fn resolve_storage_array_addresses(
     host: &str,
     port: u16,
 ) -> Result<Vec<IpAddr>, StorageArrayTransportError> {
-    resolve_vcenter_addresses(host, port)
+    pinned_tls::resolve_pinned_addresses(host, port, None)
         .await
-        .map_err(StorageArrayTransportError::from)
+        .map_err(|err| match err {
+            ResolveAddressError::EmptyHost | ResolveAddressError::ForbiddenAddress { .. } => {
+                StorageArrayTransportError::AddressNotAllowed {
+                    host: host.to_string(),
+                    detail: format!("{host} resolved to a forbidden address."),
+                }
+            }
+            ResolveAddressError::NotFound { detail, .. } => {
+                StorageArrayTransportError::AddressNotFound {
+                    host: host.to_string(),
+                    detail,
+                }
+            }
+            ResolveAddressError::TimedOut { .. } => StorageArrayTransportError::AddressNotFound {
+                host: host.to_string(),
+                detail: format!("DNS lookup for {host} timed out."),
+            },
+        })
 }
 
 pub type ResolveStorageArrayFn = Arc<

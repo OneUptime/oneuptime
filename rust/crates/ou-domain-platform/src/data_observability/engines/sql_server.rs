@@ -183,7 +183,8 @@ pub fn parse_sql_server_connection_string(
 }
 
 /// Rewrites Node `mssql` parameter names (`@p0`, `@p1`, ...) to `tiberius` positional parameters
-/// (`@P1`, `@P2`, ...) outside single-quoted string literals.
+/// (`@P1`, `@P2`, ...) outside single-quoted string literals, quoted/bracketed identifiers,
+/// `-- ...` line comments, and `/* ... */` (including nested T-SQL) block comments.
 pub fn rewrite_mssql_params_to_tiberius(sql: &str, param_count: usize) -> String {
     if param_count == 0 {
         return sql.to_string();
@@ -191,20 +192,109 @@ pub fn rewrite_mssql_params_to_tiberius(sql: &str, param_count: usize) -> String
     let bytes = sql.as_bytes();
     let mut out = String::with_capacity(sql.len());
     let mut i = 0usize;
-    let mut in_single_quote = false;
     while i < bytes.len() {
         let b = bytes[i];
-        if b == b'\'' {
-            in_single_quote = !in_single_quote;
-            out.push('\'');
-            i += 1;
+        // Line comment `-- ... \n`
+        if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            let start = i;
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'\n' {
+                i += 1;
+            }
+            out.push_str(&sql[start..i]);
             continue;
         }
-        if !in_single_quote
-            && b == b'@'
-            && i + 2 < bytes.len()
-            && (bytes[i + 1] == b'p' || bytes[i + 1] == b'P')
-        {
+        // Block comment `/* ... */` (T-SQL allows nested block comments).
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let start = i;
+            i += 2;
+            let mut depth = 1usize;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else if let Some(ch) = sql[i..].chars().next() {
+                    i += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            out.push_str(&sql[start..i]);
+            continue;
+        }
+        // Single-quoted string literal `'...'` with `''` escapes.
+        if b == b'\'' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\'' {
+                    if bytes.get(i + 1) == Some(&b'\'') {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                if let Some(ch) = sql[i..].chars().next() {
+                    i += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            out.push_str(&sql[start..i]);
+            continue;
+        }
+        // Double-quoted identifier `"..."` with `""` escapes.
+        if b == b'"' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'"' {
+                    if bytes.get(i + 1) == Some(&b'"') {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                if let Some(ch) = sql[i..].chars().next() {
+                    i += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            out.push_str(&sql[start..i]);
+            continue;
+        }
+        // Bracketed identifier `[...]` with `]]` escapes.
+        if b == b'[' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b']' {
+                    if bytes.get(i + 1) == Some(&b']') {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                if let Some(ch) = sql[i..].chars().next() {
+                    i += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            out.push_str(&sql[start..i]);
+            continue;
+        }
+        if b == b'@' && i + 2 < bytes.len() && (bytes[i + 1] == b'p' || bytes[i + 1] == b'P') {
             let mut j = i + 2;
             while j < bytes.len() && bytes[j].is_ascii_digit() {
                 j += 1;
@@ -294,9 +384,12 @@ enum SqlServerParam<'a> {
     Text(&'a str),
 }
 
+const SQL_SERVER_CONNECTION_CLOSED: &str =
+    "The SQL Server connection was closed after a previous statement timed out or failed.";
+
 /// SQL Server catalog session (`SqlServerCatalog`).
 pub struct SqlServerCatalog {
-    client: TdsClient<Compat<TcpStream>>,
+    client: Option<TdsClient<Compat<TcpStream>>>,
 }
 
 impl SqlServerCatalog {
@@ -345,7 +438,11 @@ impl SqlServerCatalog {
                     .map_err(|e| e.to_string())
             };
             match tokio::time::timeout(CONNECT_TIMEOUT, connect).await {
-                Ok(Ok(client)) => return Ok(Self { client }),
+                Ok(Ok(client)) => {
+                    return Ok(Self {
+                        client: Some(client),
+                    })
+                }
                 Ok(Err(err)) => last_error = Some(err),
                 Err(_) => last_error = Some("Connecting timed out.".to_string()),
             }
@@ -360,6 +457,9 @@ impl SqlServerCatalog {
         sql: &str,
         params: &[SqlServerParam<'_>],
     ) -> Result<Vec<Row>, EngineError> {
+        let Some(client) = self.client.as_mut() else {
+            return Err(EngineError::plain(SQL_SERVER_CONNECTION_CLOSED));
+        };
         let rewritten = rewrite_mssql_params_to_tiberius(sql, params.len());
         let prefixed = format!(
             "SET LOCK_TIMEOUT {LOCK_TIMEOUT_IN_MS}; SET DEADLOCK_PRIORITY LOW; {rewritten}"
@@ -372,17 +472,23 @@ impl SqlServerCatalog {
                     SqlServerParam::Text(s) => query.bind(*s),
                 }
             }
-            let rows = query
-                .query(&mut self.client)
-                .await?
-                .into_first_result()
-                .await?;
+            let rows = query.query(client).await?.into_first_result().await?;
             Ok::<Vec<Row>, tiberius::error::Error>(rows.iter().map(tiberius_row).collect())
         };
         match tokio::time::timeout(STATEMENT_TIMEOUT, fut).await {
             Ok(Ok(rows)) => Ok(rows),
-            Ok(Err(err)) => Err(EngineError::plain(err.to_string())),
-            Err(_) => Err(EngineError::plain("SQL Server statement timed out.")),
+            Ok(Err(err)) => {
+                // Only clean TDS server error tokens leave the wire framing synchronized; any
+                // I/O, TLS, or protocol error leaves the connection poisoned and must drop it.
+                if !matches!(err, tiberius::error::Error::Server(_)) {
+                    self.client = None;
+                }
+                Err(EngineError::plain(err.to_string()))
+            }
+            Err(_) => {
+                self.client = None;
+                Err(EngineError::plain("SQL Server statement timed out."))
+            }
         }
     }
 }
@@ -621,8 +727,10 @@ impl CatalogSession for SqlServerCatalog {
         self.run(sql, &bound).await
     }
 
-    async fn close(self: Box<Self>) {
-        let _ = tokio::time::timeout(CONNECT_TIMEOUT, self.client.close()).await;
+    async fn close(mut self: Box<Self>) {
+        if let Some(client) = self.client.take() {
+            let _ = tokio::time::timeout(CONNECT_TIMEOUT, client.close()).await;
+        }
     }
 }
 
@@ -672,14 +780,46 @@ mod tests {
     }
 
     #[test]
-    fn rewrites_mssql_params_preserving_string_literals() {
+    fn rewrites_mssql_params_preserving_string_literals_identifiers_and_comments() {
         assert_eq!(
             rewrite_mssql_params_to_tiberius(
-                "SELECT '@p0', col FROM t WHERE a = @p0 AND b = @p1",
+                "SELECT '@p0', 'it''s @p0', col FROM t WHERE a = @p0 AND b = @p1",
                 2
             ),
-            "SELECT '@p0', col FROM t WHERE a = @P1 AND b = @P2"
+            "SELECT '@p0', 'it''s @p0', col FROM t WHERE a = @P1 AND b = @P2"
         );
+        // Apostrophe inside `--` line comment must not suppress parameter rewriting below it.
+        assert_eq!(
+            rewrite_mssql_params_to_tiberius("-- don't break @p0\nSELECT @p0, @p1", 2),
+            "-- don't break @p0\nSELECT @P1, @P2"
+        );
+        // Apostrophe inside `/* ... */` (including nested T-SQL block comments) must not suppress rewriting.
+        assert_eq!(
+            rewrite_mssql_params_to_tiberius(
+                "/* don't touch @p0 /* nested ' @p1 */ still comment */ SELECT @p0, @p1",
+                2
+            ),
+            "/* don't touch @p0 /* nested ' @p1 */ still comment */ SELECT @P1, @P2"
+        );
+        // Bracketed and double-quoted identifiers keep their text verbatim.
+        assert_eq!(
+            rewrite_mssql_params_to_tiberius(
+                "SELECT [@p0], \"@p0\" FROM [it's]]ok] WHERE x = @p0",
+                1
+            ),
+            "SELECT [@p0], \"@p0\" FROM [it's]]ok] WHERE x = @P1"
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_sql_server_catalog_fails_fast_instead_of_reusing_poisoned_connection() {
+        let mut catalog = SqlServerCatalog { client: None };
+        let err = catalog
+            .run("SELECT 1", &[])
+            .await
+            .err()
+            .map(EngineError::into_message);
+        assert_eq!(err.as_deref(), Some(SQL_SERVER_CONNECTION_CLOSED));
     }
 
     #[test]

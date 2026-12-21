@@ -468,21 +468,36 @@ pub fn escape_expression(value: &JsValue<'_>) -> String {
     }
 }
 
-/// `text` with the characters Handlebars escapes written as entities.
+/// `text` with the seven characters `Handlebars.Utils.escapeExpression` escapes
+/// (`&`, `<`, `>`, `"`, `'` as `&#x27;`, `` ` `` as `&#x60;`, `=` as `&#x3D;`).
+///
+/// Kept distinct from [`ou_config::escape::escape_html`] because Handlebars.js
+/// emits `&#x27;` rather than `&#39;` and also escapes backticks and `=`.
 pub fn escape_html(text: &str) -> String {
+    let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#x27;"),
-            '`' => out.push_str("&#x60;"),
-            '=' => out.push_str("&#x3D;"),
-            other => out.push(other),
-        }
+    let mut pending = 0;
+
+    for (i, &b) in bytes.iter().enumerate() {
+        let replacement = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#x27;",
+            b'`' => "&#x60;",
+            b'=' => "&#x3D;",
+            _ => continue,
+        };
+        out.push_str(&text[pending..i]);
+        out.push_str(replacement);
+        pending = i + 1;
     }
+
+    if pending == 0 {
+        return text.to_owned();
+    }
+    out.push_str(&text[pending..]);
     out
 }
 

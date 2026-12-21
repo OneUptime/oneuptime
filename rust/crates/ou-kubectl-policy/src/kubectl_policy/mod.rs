@@ -798,3 +798,37 @@ pub(super) const KIND_ALIASES: &[(&str, &str)] = &[
     ("prioritylevelconfigurations", "prioritylevelconfiguration"),
     ("prioritylevelconfiguration", "prioritylevelconfiguration"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_string()).collect()
+    }
+
+    #[test]
+    fn kubectl_command_tier_names_and_basic_tiering() {
+        assert_eq!(KubectlCommandTier::Read.as_str(), "Read");
+        assert_eq!(KubectlCommandTier::SafeWrite.as_str(), "SafeWrite");
+        assert_eq!(KubectlCommandTier::RiskyWrite.as_str(), "RiskyWrite");
+        assert_eq!(KubectlCommandTier::Denied.as_str(), "Denied");
+
+        assert_eq!(
+            evaluate_args(&s(&["get", "pods", "-n", "app"])).tier,
+            KubectlCommandTier::Read
+        );
+        assert_eq!(
+            evaluate_args(&s(&["rollout", "restart", "deployment/web", "-n", "app"])).tier,
+            KubectlCommandTier::SafeWrite
+        );
+        assert_eq!(
+            evaluate_args(&s(&["delete", "deployment/web", "-n", "app"])).tier,
+            KubectlCommandTier::RiskyWrite
+        );
+        assert_eq!(
+            evaluate_args(&s(&["get", "secrets", "-n", "app"])).tier,
+            KubectlCommandTier::Denied
+        );
+    }
+}

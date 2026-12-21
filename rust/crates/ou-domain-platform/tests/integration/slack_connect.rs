@@ -21,9 +21,16 @@ use axum::routing::post;
 use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use chrono::{Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
+use ou_domain_platform::oauth_state::{
+    create_connect_request, WorkspaceConnectRequestData, WorkspaceConnectRequestSlackPlace,
+    WorkspacePendingAction, WorkspacePendingActionKind,
+};
 use ou_domain_platform::pg_store::PgPlatformStore;
-use ou_domain_platform::slack_connect::{manifest_scopes, SlackConnectApp, APP_MANIFEST};
+use ou_domain_platform::slack_connect::{
+    manifest_scopes, SlackConnectApp, APP_MANIFEST, CONNECT_REQUEST_GONE_MESSAGE,
+};
 use ou_domain_platform::state::{
     InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
     PlatformDomainState, PlatformStore,
@@ -61,9 +68,17 @@ struct FakeSlackState {
     org_teams: Mutex<Vec<(String, String)>>,
     /// `auth.test` responses by Bearer token -> (team_id, enterprise_id).
     auth_test_by_token: Mutex<HashMap<String, (String, String)>>,
+    /// Ephemeral replies posted to `chat.postEphemeral`.
+    ephemeral_posts: Mutex<Vec<Value>>,
 }
 
 impl FakeSlackState {
+    fn ephemeral_posts(&self) -> Vec<Value> {
+        self.ephemeral_posts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
     fn publishes(&self) -> Vec<RecordedPublish> {
         self.publishes
             .lock()
@@ -211,6 +226,7 @@ async fn openid_token(State(slack): State<Arc<FakeSlackState>>, body: String) ->
     remember(&slack.forms, "openid.connect.token", &form);
     let (team, user) = match form.get("code").map(String::as_str) {
         Some("member-code") => ("T1", "UMEMBER"),
+        Some("other-member-code") => ("T1", "UOTHER"),
         Some("new-org-ws-code") => ("TNEW", "UNEWWS"),
         Some("stranger-code") => ("T9", "USTRANGER"),
         _ => return Json(json!({ "ok": false, "error": "invalid_code" })),
@@ -323,6 +339,18 @@ async fn views_publish(
     (StatusCode::OK, Json(json!({ "ok": true })))
 }
 
+async fn chat_post_ephemeral(
+    State(slack): State<Arc<FakeSlackState>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    slack
+        .ephemeral_posts
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(body);
+    Json(json!({ "ok": true }))
+}
+
 async fn fake_slack(slack: Arc<FakeSlackState>) -> TestResult<String> {
     let app = Router::new()
         .route("/api/oauth.v2.access", post(oauth_access))
@@ -330,6 +358,7 @@ async fn fake_slack(slack: Arc<FakeSlackState>) -> TestResult<String> {
         .route("/api/auth.teams.list", post(auth_teams_list))
         .route("/api/auth.test", post(auth_test))
         .route("/api/views.publish", post(views_publish))
+        .route("/api/chat.postEphemeral", post(chat_post_ephemeral))
         .with_state(slack);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
@@ -405,8 +434,8 @@ async fn seed(pool: &PgPool, project: Uuid, user: Uuid, permission: &str) -> Tes
 }
 
 /// A platform on `pool` with the Slack app the documented settings set up,
-/// talking to the fake Slack at `base`.
-fn platform(pool: &PgPool, base: &str) -> Router {
+/// talking to the fake Slack at `base`, returning both shared state and router.
+fn platform_with_state(pool: &PgPool, base: &str) -> (Arc<PlatformDomainState>, Router) {
     let env = EnvSource::from_pairs([
         ("SLACK_APP_CLIENT_ID", CLIENT_ID),
         ("SLACK_APP_CLIENT_SECRET", CLIENT_SECRET),
@@ -429,7 +458,15 @@ fn platform(pool: &PgPool, base: &str) -> Router {
         },
         ..SlackConnectApp::from_env(&env)
     };
-    common::router(Arc::new(state))
+    let state = Arc::new(state);
+    let router = common::router(Arc::clone(&state));
+    (state, router)
+}
+
+/// A platform on `pool` with the Slack app the documented settings set up,
+/// talking to the fake Slack at `base`.
+fn platform(pool: &PgPool, base: &str) -> Router {
+    platform_with_state(pool, base).1
 }
 
 fn query_param(url: &str, name: &str) -> Option<String> {
@@ -1335,5 +1372,279 @@ async fn slack_enterprise_grid_install_upgrade_reinstall_and_signin_refresh() ->
         .await?
         .ok_or("unrelated connection missing")?;
     assert_eq!(still_ws, "TOTHER");
+    Ok(())
+}
+
+#[tokio::test]
+async fn slack_connect_request_completes_pending_acknowledge_and_enforces_single_use_and_account_match(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let slack = Arc::new(FakeSlackState::default());
+    let base = fake_slack(Arc::clone(&slack)).await?;
+    let (state, router) = platform_with_state(&pool, &base);
+    let (project, other_project, admin, member) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    seed(&pool, project, admin, "ProjectAdmin").await?;
+    seed(&pool, project, member, "ProjectMember").await?;
+    let (project_id, admin_id, member_id) =
+        (project.to_string(), admin.to_string(), member.to_string());
+    let admin_headers = user_headers(&admin_id, &project_id);
+    let member_hdrs = member_headers(&member_id, &project_id, "ProjectMember");
+
+    // Connect the project to Slack workspace T1 first.
+    let (install_url, install_cookie) = start(
+        &router,
+        "/api/slack/install-url?from=project-settings",
+        &admin_headers,
+    )
+    .await?;
+    let installed = come_back(
+        &router,
+        &format!("/api/slack/auth/{project_id}/{admin_id}"),
+        "install-code",
+        &install_url,
+        &install_cookie,
+    )
+    .await?;
+    assert!(!installed.contains("error="), "{installed}");
+
+    // Seed Incident states (Created order 1, Acknowledged order 2), severity, and open Incident.
+    let created_state_id = Uuid::new_v4();
+    let ack_state_id = Uuid::new_v4();
+    let severity_id = Uuid::new_v4();
+    let incident_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color",
+               "order", "isCreatedState", "isAcknowledgedState", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Created', $3, '#ef4444', 1, true, false, NOW(), NOW()),
+                  ($4, 1, $2, 'Acknowledged', $5, '#f59e0b', 2, false, true, NOW(), NOW())"#,
+    )
+    .bind(created_state_id)
+    .bind(project)
+    .bind(format!("is-created-{}", created_state_id.simple()))
+    .bind(ack_state_id)
+    .bind(format!("is-ack-{}", ack_state_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color",
+               "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Critical', $3, '#dc2626', 1, NOW(), NOW())"#,
+    )
+    .bind(severity_id)
+    .bind(project)
+    .bind(format!("isev-{}", severity_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+               "currentIncidentStateId", "incidentSeverityId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'API latency spike', $3, $4, $5, NOW(), NOW())"#,
+    )
+    .bind(incident_id)
+    .bind(project)
+    .bind(format!("inc-{}", incident_id.simple()))
+    .bind(created_state_id)
+    .bind(severity_id)
+    .execute(&pool)
+    .await?;
+
+    // 1. Expired and wrong-project ?connect= tokens are rejected with 400 CONNECT_REQUEST_GONE_MESSAGE.
+    let expired_token = create_connect_request(
+        state.workspace_cache.as_ref(),
+        Utc::now() - ChronoDuration::minutes(31),
+        WorkspaceConnectRequestData {
+            workspace_type: "Slack".to_owned(),
+            project_id: project_id.clone(),
+            workspace_user_id: "UMEMBER".to_owned(),
+            purpose: "acknowledge this incident".to_owned(),
+            pending_action: None,
+            again: None,
+            slack: None,
+            teams: None,
+        },
+    )
+    .await
+    .map_err(|e| format!("create expired request: {e}"))?;
+    let expired_res = send(
+        &router,
+        Method::GET,
+        &format!("/api/slack/sign-in-url?connect={expired_token}"),
+        &member_hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(expired_res.status, StatusCode::BAD_REQUEST);
+    assert!(
+        expired_res.text()?.contains(CONNECT_REQUEST_GONE_MESSAGE),
+        "expired connect token should return CONNECT_REQUEST_GONE_MESSAGE"
+    );
+
+    let other_project_token = create_connect_request(
+        state.workspace_cache.as_ref(),
+        Utc::now(),
+        WorkspaceConnectRequestData {
+            workspace_type: "Slack".to_owned(),
+            project_id: other_project.to_string(),
+            workspace_user_id: "UMEMBER".to_owned(),
+            purpose: "acknowledge this incident".to_owned(),
+            pending_action: None,
+            again: None,
+            slack: None,
+            teams: None,
+        },
+    )
+    .await
+    .map_err(|e| format!("create other-project request: {e}"))?;
+    let other_proj_res = send(
+        &router,
+        Method::GET,
+        &format!("/api/slack/sign-in-url?connect={other_project_token}"),
+        &member_hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(other_proj_res.status, StatusCode::BAD_REQUEST);
+    assert!(other_proj_res
+        .text()?
+        .contains(CONNECT_REQUEST_GONE_MESSAGE));
+
+    // 2. Valid ?connect= request with pending Acknowledge action.
+    let connect_token = create_connect_request(
+        state.workspace_cache.as_ref(),
+        Utc::now(),
+        WorkspaceConnectRequestData {
+            workspace_type: "Slack".to_owned(),
+            project_id: project_id.clone(),
+            workspace_user_id: "UMEMBER".to_owned(),
+            purpose: "acknowledge this incident".to_owned(),
+            pending_action: Some(WorkspacePendingAction {
+                kind: WorkspacePendingActionKind::Acknowledge,
+                event_type: "Incident".to_owned(),
+                event_id: incident_id.to_string(),
+                message: None,
+                public_note_approval: None,
+            }),
+            again: None,
+            slack: Some(WorkspaceConnectRequestSlackPlace {
+                team_id: Some("T1".to_owned()),
+                channel_id: Some("C12345".to_owned()),
+                thread_ts: None,
+                response_url: None,
+                direct_message_channel_id: None,
+            }),
+            teams: None,
+        },
+    )
+    .await
+    .map_err(|e| format!("create valid request: {e}"))?;
+
+    // 3. Signing in with a different Slack user (UOTHER != UMEMBER) is refused BEFORE saving
+    //    any account link and leaves the connect token unspent.
+    let sign_in_callback = format!("/api/slack/auth/{project_id}/{member_id}/user");
+    let (wrong_user_url, wrong_user_cookie) = start(
+        &router,
+        &format!("/api/slack/sign-in-url?connect={connect_token}"),
+        &member_hdrs,
+    )
+    .await?;
+    let wrong_user_landed = come_back(
+        &router,
+        &sign_in_callback,
+        "other-member-code",
+        &wrong_user_url,
+        &wrong_user_cookie,
+    )
+    .await?;
+    assert!(
+        wrong_user_landed.contains("error=slack-other-account"),
+        "wrong Slack user must redirect with error=slack-other-account, got: {wrong_user_landed}"
+    );
+    assert!(
+        account(&pool, project, member).await?.is_none(),
+        "wrong Slack user must not save any WorkspaceUserAuthToken"
+    );
+
+    // 4. Signing in with the matching Slack user (UMEMBER) links the account, spends the token,
+    //    executes the pending Acknowledge action, posts an ephemeral reply, and redirects with pressed=done.
+    let (good_url, good_cookie) = start(
+        &router,
+        &format!("/api/slack/sign-in-url?connect={connect_token}"),
+        &member_hdrs,
+    )
+    .await?;
+    let good_landed = come_back(
+        &router,
+        &sign_in_callback,
+        "member-code",
+        &good_url,
+        &good_cookie,
+    )
+    .await?;
+    assert_eq!(
+        query_param(&good_landed, "pressed").as_deref(),
+        Some("done"),
+        "expected pressed=done in redirect: {good_landed}"
+    );
+    assert_eq!(
+        query_param(&good_landed, "slackChannel").as_deref(),
+        Some("C12345")
+    );
+    assert_eq!(
+        query_param(&good_landed, "slackTeam").as_deref(),
+        Some("T1")
+    );
+    let (linked_user, _) = account(&pool, project, member)
+        .await?
+        .ok_or("member Slack account link missing")?;
+    assert_eq!(linked_user, "UMEMBER");
+
+    let timeline_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentStateTimeline"
+           WHERE "projectId" = $1 AND "incidentId" = $2 AND "incidentStateId" = $3
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project)
+    .bind(incident_id)
+    .bind(ack_state_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        timeline_count, 1,
+        "pending Acknowledge action must insert an IncidentStateTimeline row"
+    );
+
+    let ephemerals = slack.ephemeral_posts();
+    assert_eq!(
+        ephemerals.len(),
+        1,
+        "expected 1 ephemeral confirmation post"
+    );
+    assert_eq!(ephemerals[0]["channel"], "C12345");
+    assert_eq!(ephemerals[0]["user"], "UMEMBER");
+    assert!(
+        ephemerals[0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Acknowledged"),
+        "unexpected ephemeral text: {:?}",
+        ephemerals[0]
+    );
+
+    // 5. Replaying the already-spent connect token fails with 400 CONNECT_REQUEST_GONE_MESSAGE.
+    let replay = send(
+        &router,
+        Method::GET,
+        &format!("/api/slack/sign-in-url?connect={connect_token}"),
+        &member_hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(replay.status, StatusCode::BAD_REQUEST);
+    assert!(replay.text()?.contains(CONNECT_REQUEST_GONE_MESSAGE));
     Ok(())
 }

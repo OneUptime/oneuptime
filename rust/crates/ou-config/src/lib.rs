@@ -1453,6 +1453,8 @@ mod tests {
         assert_eq!(env.get("PORT"), Some("3002"));
         assert_eq!(env.get("PLAIN"), Some("existing-wins"));
         assert_eq!(env.get("DATABASE_PASSWORD"), Some("s3cr3t-value"));
+        record_invalid_setting("   ");
+        let _ = invalid_settings();
 
         // Existing value is replaced when NAME_FILE is set (file wins per SecretFiles.ts)
         let secret_file_2 = dir.path().join("enc_secret.txt");

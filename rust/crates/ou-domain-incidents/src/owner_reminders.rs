@@ -17,14 +17,11 @@
 //! the owners only, or the channels only, which get a status check-in instead and no owner is
 //! told. The incident's card carries the rule's own words (`reminderMessage`), names every
 //! resource the incident affects (`LinkedAffectedResources`), and has Join call, Add Note and
-//! View Incident buttons under it in Slack, and Join call and View Incident in Microsoft Teams.
+//! View Incident buttons under it in Slack and in Microsoft Teams.
 //!
 //! A reminder moved on starts the record's On Update workflows that watch its reminder columns,
 //! and only those (`OwnerReminderBacklog.startWorkflowsWatching`): a workflow that escalates at
 //! the third reminder.
-//!
-//! Not yet as in Node (`ou_workers::not_ported`): an Add Note button under the incident's card
-//! in Microsoft Teams, where a press of one opens no note dialog yet.
 
 use crate::rules::{
     find_matching_reminder_rule, has_reached_reminder_stop_state, MatchedReminderRule,

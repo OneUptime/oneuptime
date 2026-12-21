@@ -3,6 +3,7 @@
 #[path = "../f5_common/mod.rs"]
 mod f5_common;
 
+mod audit_coverage_pg;
 mod f4_email;
 mod f4_mobile_sso;
 mod f4_oidc;

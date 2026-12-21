@@ -9,71 +9,6 @@ use super::*;
 pub(super) const REDSHIFT_SCHEMA_FILTER: &str =
     "NOT IN ('pg_catalog', 'information_schema', 'pg_internal', 'pg_automv', 'catalog_history')";
 
-pub(super) fn pg_row_to_agent_row(row: &PgRow) -> Row {
-    Row {
-        cells: row
-            .columns()
-            .iter()
-            .enumerate()
-            .map(|(idx, col)| {
-                let name = col.name().to_string();
-                let cell = pg_cell(row, idx, col.type_info().name());
-                (name, cell)
-            })
-            .collect(),
-    }
-}
-
-pub(super) fn pg_cell(row: &PgRow, index: usize, type_name: &str) -> Cell {
-    let Ok(raw) = row.try_get_raw(index) else {
-        return Cell::Null;
-    };
-    if raw.is_null() {
-        return Cell::Null;
-    }
-    let is_text = raw.format() == PgValueFormat::Text;
-    let text = || raw.as_str().ok().map(str::to_string);
-    let bytes = || raw.as_bytes().ok();
-    match type_name {
-        "BOOL" => row.try_get::<bool, _>(index).map_or(Cell::Null, Cell::Bool),
-        "INT2" => row
-            .try_get::<i16, _>(index)
-            .map_or(Cell::Null, |v| Cell::Int(i64::from(v))),
-        "INT4" => row
-            .try_get::<i32, _>(index)
-            .map_or(Cell::Null, |v| Cell::Int(i64::from(v))),
-        "INT8" => row.try_get::<i64, _>(index).map_or(Cell::Null, Cell::Int),
-        "FLOAT4" => row
-            .try_get::<f32, _>(index)
-            .map_or(Cell::Null, |v| Cell::Float(f64::from(v))),
-        "FLOAT8" => row.try_get::<f64, _>(index).map_or(Cell::Null, Cell::Float),
-        "NUMERIC" => if is_text {
-            text()
-        } else {
-            bytes().and_then(ou_database_agent::session::pg_numeric_text)
-        }
-        .map_or(Cell::Null, Cell::Decimal),
-        "TIMESTAMPTZ" => row
-            .try_get::<DateTime<Utc>, _>(index)
-            .map_or(Cell::Null, Cell::Time),
-        "TIMESTAMP" => row
-            .try_get::<NaiveDateTime, _>(index)
-            .map_or(Cell::Null, |at| Cell::Time(at.and_utc())),
-        "DATE" => row
-            .try_get::<NaiveDate, _>(index)
-            .ok()
-            .and_then(|d| d.and_hms_opt(0, 0, 0))
-            .map_or(Cell::Null, |at| Cell::Time(at.and_utc())),
-        _ => match bytes() {
-            Some(b) => match std::str::from_utf8(b) {
-                Ok(t) => Cell::Text(t.to_string()),
-                Err(_) => Cell::Bytes(b.to_vec()),
-            },
-            None => Cell::Null,
-        },
-    }
-}
-
 pub(super) async fn redshift_rows(
     conn: &mut PgConnection,
     sql: &str,
@@ -140,6 +75,23 @@ pub(super) fn redshift_tables_sql(with_info: bool) -> String {
     }
 }
 
+pub(super) async fn set_redshift_statement_timeout(
+    conn: &mut PgConnection,
+    timeout: Duration,
+) -> Result<(), String> {
+    let sql = format!("SET statement_timeout TO {}", timeout.as_millis());
+    let inner = tokio::time::timeout(timeout, conn.execute(sqlx::raw_sql(AssertSqlSafe(sql))))
+        .await
+        .map_err(|_| "Setting Redshift statement_timeout timed out.".to_string())?;
+    inner.map_err(|e| {
+        format!(
+            "Setting Redshift statement_timeout failed: {}",
+            SessionError::from(e)
+        )
+    })?;
+    Ok(())
+}
+
 pub(super) async fn collect_redshift(
     connection_string: &str,
     work: &DataObservabilityProbeStoreWork,
@@ -156,19 +108,9 @@ pub(super) async fn collect_redshift(
         .map_err(|_| "Connecting to Redshift timed out.".to_string())?
         .map_err(|e| SessionError::from(e).to_string())?;
 
-    if let Err(err) = tokio::time::timeout(
-        STATEMENT_TIMEOUT,
-        conn.execute(sqlx::raw_sql(AssertSqlSafe(format!(
-            "SET statement_timeout TO {}",
-            STATEMENT_TIMEOUT.as_millis()
-        )))),
-    )
-    .await
-    {
+    if let Err(err) = set_redshift_statement_timeout(&mut conn, STATEMENT_TIMEOUT).await {
         let _ = conn.close().await;
-        return Err(format!(
-            "Setting Redshift statement_timeout timed out: {err}"
-        ));
+        return Err(err);
     }
 
     let collected_at = Utc::now();

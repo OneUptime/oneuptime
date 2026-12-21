@@ -9,7 +9,7 @@
 //! it is refused, never answered as done.
 
 mod ask_ai;
-mod auto_remediation;
+pub(crate) mod auto_remediation;
 
 use std::cmp::Ordering;
 use std::collections::HashSet;

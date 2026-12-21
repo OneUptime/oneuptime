@@ -1,0 +1,867 @@
+//! Operational write actions offered in Ask AI (`#16117`): all 28 non-setup write tools from
+//! Node's `Toolbox/{IncidentWriteTools,AlertWriteTools,NoteWriteTools,AIActionTools,AIMetaTools,
+//! SecurityCaseTools,DataSecurity*ActionTools,DataSecurityRuleTools,DataSecurityProposalTools,
+//! CodeWriteTools,WorkflowBuilderTools}.ts`.
+//!
+//! Each action implements [`SetupAction`] (with `is_setup_action() == false`) so it participates
+//! in Ask AI's `AskForApproval` / `AutoRun` / `ReadOnly` lifecycle, RBAC & product gates,
+//! approval cards, `respond-to-approval`, and `UnifiedApproval` inbox resume flow, executing
+//! exclusively through [`PgClickHouseToolExecutor`] backed by [`ou_db_pg::PgService`] under the
+//! signed-in person's [`ou_db_pg::InteractionProps`].
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
+
+use async_trait::async_trait;
+use ou_db_pg::find_table;
+use ou_db_pg::server_products::ProductKey;
+use serde_json::{json, Map, Value};
+
+use crate::agentic::ObservabilityToolExecutor;
+use crate::setup_actions::words::{CardWords, Sentence, SentenceValue};
+use crate::setup_actions::{
+    create_permissions, delete_permissions, read_permissions, update_permissions, ActionFailure,
+    ActionResult, Prepared, SetupAction, SetupActionContext, SetupRefusal,
+};
+use crate::toolbox::{build_all_tool_metadata, PgClickHouseToolExecutor, ToolCallerContext};
+
+/// Who may start a runbook execution (`RUNBOOK_RUN_PERMISSIONS` in `RunbookRunPermissions.ts`).
+const RUNBOOK_RUN_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "CreateRunbookExecution",
+    "ProjectMember",
+    "RunbookAdmin",
+    "RunbookMember",
+];
+
+/// Who may create a telemetry scrub rule (`DATA_SECURITY_SCRUB_PERMISSIONS`).
+const DATA_SECURITY_SCRUB_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "CreateProjectLogScrubRule",
+    "CreateProjectTraceScrubRule",
+    "CreateProjectMetricPipelineRule",
+];
+
+/// Who may change a Data Security issue (`DATA_SECURITY_ISSUE_PERMISSIONS`).
+const DATA_SECURITY_ISSUE_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "SecurityAdmin",
+    "SecurityMember",
+    "EditDataSecurityIssue",
+];
+
+/// Who may operate a Data Security store (`DATA_SECURITY_OPERATE_PERMISSIONS`).
+const DATA_SECURITY_OPERATE_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "SecurityAdmin",
+    "SecurityMember",
+    "EditDataStore",
+];
+
+/// Cached tool schemas from [`build_all_tool_metadata`] so each operational action uses the
+/// exact canonical toolbox JSON schema without duplicating schema definitions.
+static TOOL_SCHEMAS: OnceLock<HashMap<String, Value>> = OnceLock::new();
+
+fn schema_for(tool_name: &str) -> Value {
+    let map = TOOL_SCHEMAS.get_or_init(|| {
+        build_all_tool_metadata()
+            .into_iter()
+            .map(|meta| (meta.name, meta.input_schema))
+            .collect()
+    });
+    map.get(tool_name)
+        .cloned()
+        .unwrap_or_else(|| json!({ "type": "object", "properties": {} }))
+}
+
+fn non_empty_str<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn union_permissions(groups: &[Vec<&'static str>]) -> Vec<&'static str> {
+    let mut seen: HashSet<&'static str> = HashSet::new();
+    let mut out = Vec::new();
+    for group in groups {
+        for &perm in group {
+            if seen.insert(perm) {
+                out.push(perm);
+            }
+        }
+    }
+    out
+}
+
+/// Permission rule matching Node's `requiredPermissions` / `getRequiredPermissionGroups`.
+#[derive(Debug, Clone, Copy)]
+enum PermissionRule {
+    TableCreate(&'static str),
+    TableCreateWithInitialState {
+        record: &'static str,
+        timeline: &'static str,
+    },
+    TableUpdate(&'static str),
+    TableRead(&'static str),
+    StaticList(&'static [&'static str]),
+    StartInvestigation,
+    SetDataStoreOwners,
+    SaveDataSecurityRule,
+}
+
+impl PermissionRule {
+    fn groups(self, args: &Map<String, Value>) -> Vec<Vec<&'static str>> {
+        match self {
+            Self::TableCreate(table) => vec![create_permissions(table)],
+            Self::TableCreateWithInitialState { record, timeline } => {
+                if non_empty_str(args, "initialState").is_some() {
+                    vec![create_permissions(record), create_permissions(timeline)]
+                } else {
+                    vec![create_permissions(record)]
+                }
+            }
+            Self::TableUpdate(table) => vec![update_permissions(table)],
+            Self::TableRead(table) => vec![read_permissions(table)],
+            Self::StaticList(perms) => vec![perms.to_vec()],
+            Self::StartInvestigation => vec![union_permissions(&[
+                update_permissions("Incident"),
+                update_permissions("Alert"),
+            ])],
+            Self::SetDataStoreOwners => vec![union_permissions(&[
+                create_permissions("DataStoreOwnerUser"),
+                create_permissions("DataStoreOwnerTeam"),
+                delete_permissions("DataStoreOwnerUser"),
+                delete_permissions("DataStoreOwnerTeam"),
+            ])],
+            Self::SaveDataSecurityRule => vec![union_permissions(&[
+                create_permissions("DataSecurityResidencyRule"),
+                create_permissions("DataStoreOwnerRule"),
+                create_permissions("DataStoreLabelRule"),
+            ])],
+        }
+    }
+}
+
+/// When an operational action asks for approval even in `AutoRun` (`AIAlwaysAskChanges.ts`).
+#[derive(Debug, Clone, Copy)]
+enum AlwaysAskRule {
+    Never,
+    Always,
+    ChangeDataSecurityIssue,
+    JudgeDataSecurityFinding,
+}
+
+async fn critical_issues_page_in_project(ctx: &SetupActionContext) -> bool {
+    let Some(table) = find_table("DataSecuritySetting") else {
+        return true;
+    };
+    let mut query = Map::new();
+    query.insert(
+        "projectId".to_string(),
+        Value::String(ctx.project_id.to_string()),
+    );
+    let mut select = Map::new();
+    select.insert(
+        "raiseAlertsForCriticalIssues".to_string(),
+        Value::Bool(true),
+    );
+    select.insert(
+        "declareIncidentsForCriticalIssues".to_string(),
+        Value::Bool(true),
+    );
+    match ctx
+        .service
+        .find_by(table, query, Some(&select), None, 0, 1, &ctx.props, false)
+        .await
+    {
+        Ok(found) => {
+            let Some(row) = found.rows.first() else {
+                return false;
+            };
+            row.get("raiseAlertsForCriticalIssues")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || row
+                    .get("declareIncidentsForCriticalIssues")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+        }
+        Err(error) => {
+            tracing::debug!(
+                %error,
+                "Ask AI could not read whether Critical Data Security issues page anyone; failing closed to ask"
+            );
+            true
+        }
+    }
+}
+
+impl AlwaysAskRule {
+    async fn asks_in_every_mode(self, args: &Map<String, Value>, ctx: &SetupActionContext) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Always => true,
+            Self::ChangeDataSecurityIssue => {
+                let Some(raw) = non_empty_str(args, "change") else {
+                    return true;
+                };
+                let normalized = raw.to_ascii_lowercase().replace([' ', '_'], "-");
+                !matches!(normalized.as_str(), "reopen" | "assign" | "unassign")
+            }
+            Self::JudgeDataSecurityFinding => {
+                let Some(raw) = non_empty_str(args, "decision") else {
+                    return true;
+                };
+                let normalized = raw.to_ascii_lowercase().replace([' ', '_'], "-");
+                if matches!(normalized.as_str(), "confirm" | "confirmed" | "sensitive") {
+                    critical_issues_page_in_project(ctx).await
+                } else {
+                    true
+                }
+            }
+        }
+    }
+}
+
+/// One of Ask AI's 28 operational write actions.
+#[derive(Debug)]
+pub(super) struct OperationalAction {
+    name: &'static str,
+    description: &'static str,
+    permissions: PermissionRule,
+    products: &'static [ProductKey],
+    takes_only_its_schema: bool,
+    always_ask: AlwaysAskRule,
+}
+
+fn text_sentence(template: &'static str, key: &'static str, value: &str) -> Sentence {
+    Sentence::of(
+        template,
+        vec![(key, SentenceValue::Text(value.to_string()))],
+    )
+}
+
+fn title_for(name: &'static str, args: &Map<String, Value>) -> Sentence {
+    match name {
+        "create_incident" => match non_empty_str(args, "title") {
+            Some(title) => text_sentence("Declare incident: {{title}}", "title", title),
+            None => Sentence::plain("Declare incident"),
+        },
+        "acknowledge_incident" => match non_empty_str(args, "incidentId") {
+            Some(id) => text_sentence("Acknowledge incident {{id}}", "id", id),
+            None => Sentence::plain("Acknowledge incident"),
+        },
+        "resolve_incident" => match non_empty_str(args, "incidentId") {
+            Some(id) => text_sentence("Resolve incident {{id}}", "id", id),
+            None => Sentence::plain("Resolve incident"),
+        },
+        "create_alert" => match non_empty_str(args, "title") {
+            Some(title) => text_sentence("Create alert: {{title}}", "title", title),
+            None => Sentence::plain("Create alert"),
+        },
+        "acknowledge_alert" => match non_empty_str(args, "alertId") {
+            Some(id) => text_sentence("Acknowledge alert {{id}}", "id", id),
+            None => Sentence::plain("Acknowledge alert"),
+        },
+        "resolve_alert" => match non_empty_str(args, "alertId") {
+            Some(id) => text_sentence("Resolve alert {{id}}", "id", id),
+            None => Sentence::plain("Resolve alert"),
+        },
+        "add_incident_affected_resources" => Sentence::plain("Link affected resources to incident"),
+        "add_alert_affected_resources" => Sentence::plain("Link affected resources to alert"),
+        "page_on_call_policy" => match non_empty_str(args, "onCallDutyPolicyId") {
+            Some(id) => text_sentence("Page on-call policy {{id}}", "id", id),
+            None => Sentence::plain("Page on-call policy"),
+        },
+        "run_runbook" => match non_empty_str(args, "runbookId") {
+            Some(id) => text_sentence("Run runbook {{id}}", "id", id),
+            None => Sentence::plain("Run runbook"),
+        },
+        "post_incident_status_update" => Sentence::plain("Post incident status update"),
+        "change_incident_severity" => match non_empty_str(args, "severityName") {
+            Some(severity) => text_sentence(
+                "Change incident severity to {{severity}}",
+                "severity",
+                severity,
+            ),
+            None => Sentence::plain("Change incident severity"),
+        },
+        "create_incident_note" => Sentence::plain("Add internal note to incident"),
+        "create_alert_note" => Sentence::plain("Add internal note to alert"),
+        "start_investigation" => Sentence::plain("Start AI investigation"),
+        "add_security_case_note" => Sentence::plain("Add note to security case"),
+        "run_security_playbook" => Sentence::plain("Run security playbook"),
+        "scrub_data_security_finding" => Sentence::plain("Scrub Data Security finding"),
+        "judge_data_security_finding" => match non_empty_str(args, "decision") {
+            Some(decision) => text_sentence(
+                "Mark Data Security finding as {{decision}}",
+                "decision",
+                decision,
+            ),
+            None => Sentence::plain("Judge Data Security finding"),
+        },
+        "change_data_security_issue" => match non_empty_str(args, "change") {
+            Some(change) => {
+                text_sentence("Update Data Security issue ({{change}})", "change", change)
+            }
+            None => Sentence::plain("Update Data Security issue"),
+        },
+        "set_data_store_owners" => Sentence::plain("Update Data Security store owners"),
+        "save_data_security_rule" => match non_empty_str(args, "name") {
+            Some(rule_name) => {
+                text_sentence("Save Data Security rule: {{name}}", "name", rule_name)
+            }
+            None => Sentence::plain("Save Data Security rule"),
+        },
+        "respond_on_data_store" => match non_empty_str(args, "action") {
+            Some(action) => text_sentence("Run {{action}} on data store", "action", action),
+            None => Sentence::plain("Respond on data store"),
+        },
+        "fix_data_security_issue_with_ai" => Sentence::plain("Fix Data Security issue with AI"),
+        "decide_data_security_proposal" => match non_empty_str(args, "decision") {
+            Some(decision) => text_sentence(
+                "Decide Data Security proposal ({{decision}})",
+                "decision",
+                decision,
+            ),
+            None => Sentence::plain("Decide Data Security proposal"),
+        },
+        "open_code_pull_request" => match non_empty_str(args, "title") {
+            Some(title) => text_sentence("Open pull request: {{title}}", "title", title),
+            None => Sentence::plain("Open pull request"),
+        },
+        "commit_code_to_branch" => match non_empty_str(args, "branchName") {
+            Some(branch) => text_sentence("Commit code to branch {{branch}}", "branch", branch),
+            None => Sentence::plain("Commit code to branch"),
+        },
+        "update_workflow" => match non_empty_str(args, "name") {
+            Some(workflow_name) => {
+                text_sentence("Update workflow: {{name}}", "name", workflow_name)
+            }
+            None => Sentence::plain("Update workflow"),
+        },
+        other => Sentence::plain(other),
+    }
+}
+
+fn map_tool_failure(message: String) -> ActionFailure {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("do not have permissions")
+        || lower.contains("not authorized")
+        || lower.contains("permission denied")
+        || lower.contains("not allowed")
+    {
+        ActionFailure::NotAuthorized(message)
+    } else if lower.contains("payment required") || lower.contains("upgrade your plan") {
+        ActionFailure::PaymentRequired(message)
+    } else {
+        ActionFailure::BadData(message)
+    }
+}
+
+#[async_trait]
+impl SetupAction for OperationalAction {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn description(&self) -> &'static str {
+        self.description
+    }
+
+    fn input_schema(&self) -> Value {
+        schema_for(self.name)
+    }
+
+    fn required_permission_groups(&self, args: &Map<String, Value>) -> Vec<Vec<&'static str>> {
+        self.permissions.groups(args)
+    }
+
+    fn products(&self) -> &'static [ProductKey] {
+        self.products
+    }
+
+    fn plan_order(&self) -> u32 {
+        u32::MAX
+    }
+
+    fn is_setup_action(&self) -> bool {
+        false
+    }
+
+    fn takes_only_its_schema(&self) -> bool {
+        self.takes_only_its_schema
+    }
+
+    async fn asks_in_every_mode(
+        &self,
+        args: &Map<String, Value>,
+        ctx: &SetupActionContext,
+    ) -> bool {
+        self.always_ask.asks_in_every_mode(args, ctx).await
+    }
+
+    fn title(&self, args: &Map<String, Value>) -> Sentence {
+        title_for(self.name, args)
+    }
+
+    async fn prepare(&self, args: Map<String, Value>, _ctx: &SetupActionContext) -> Prepared {
+        Prepared {
+            arguments: args,
+            words: CardWords::default(),
+        }
+    }
+
+    async fn check(
+        &self,
+        _args: &Map<String, Value>,
+        _ctx: &SetupActionContext,
+    ) -> Option<SetupRefusal> {
+        None
+    }
+
+    async fn execute(
+        &self,
+        args: &Map<String, Value>,
+        ctx: &SetupActionContext,
+    ) -> Result<ActionResult, ActionFailure> {
+        let executor = PgClickHouseToolExecutor::new(
+            ctx.pool.clone(),
+            None,
+            ToolCallerContext {
+                project_id: ctx.project_id,
+                user_id: ctx.user_id(),
+                ai_run_id: None,
+                allow_mutations: true,
+                allowed_label_ids: Vec::new(),
+                shared_report_of: None,
+            },
+        )
+        .with_record_writer(Arc::clone(&ctx.service), ctx.props.clone())
+        .with_viewer_resource_access(Arc::clone(&ctx.service), ctx.props.clone())
+        .with_run_feed(ctx.run_feed.clone());
+
+        let outcome = executor
+            .execute_observability_tool(&ctx.project_id.to_string(), self.name, args)
+            .await
+            .map_err(map_tool_failure)?;
+
+        if !outcome.success {
+            let message = outcome
+                .error_message
+                .filter(|msg| !msg.is_empty())
+                .unwrap_or(outcome.text);
+            return Err(map_tool_failure(message));
+        }
+
+        Ok(ActionResult {
+            text_for_llm: outcome.text,
+            row_count: outcome.row_count.unwrap_or(1),
+            citation: self.title(args),
+            citation_target: None,
+            card: None,
+        })
+    }
+}
+
+static CREATE_INCIDENT: OperationalAction = OperationalAction {
+    name: "create_incident",
+    description: "Declare a new incident in this project.",
+    permissions: PermissionRule::TableCreateWithInitialState {
+        record: "Incident",
+        timeline: "IncidentStateTimeline",
+    },
+    products: &[ProductKey::Incidents],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static ACKNOWLEDGE_INCIDENT: OperationalAction = OperationalAction {
+    name: "acknowledge_incident",
+    description: "Move an incident to its Acknowledged state.",
+    permissions: PermissionRule::TableCreate("IncidentStateTimeline"),
+    products: &[ProductKey::Incidents],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static RESOLVE_INCIDENT: OperationalAction = OperationalAction {
+    name: "resolve_incident",
+    description: "Move an incident to its Resolved state.",
+    permissions: PermissionRule::TableCreate("IncidentStateTimeline"),
+    products: &[ProductKey::Incidents],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static CREATE_ALERT: OperationalAction = OperationalAction {
+    name: "create_alert",
+    description: "Raise a new alert in this project.",
+    permissions: PermissionRule::TableCreateWithInitialState {
+        record: "Alert",
+        timeline: "AlertStateTimeline",
+    },
+    products: &[ProductKey::Alerts],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static ACKNOWLEDGE_ALERT: OperationalAction = OperationalAction {
+    name: "acknowledge_alert",
+    description: "Move an alert to its Acknowledged state.",
+    permissions: PermissionRule::TableCreate("AlertStateTimeline"),
+    products: &[ProductKey::Alerts],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static RESOLVE_ALERT: OperationalAction = OperationalAction {
+    name: "resolve_alert",
+    description: "Move an alert to its Resolved state.",
+    permissions: PermissionRule::TableCreate("AlertStateTimeline"),
+    products: &[ProductKey::Alerts],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static ADD_INCIDENT_AFFECTED_RESOURCES: OperationalAction = OperationalAction {
+    name: "add_incident_affected_resources",
+    description: "Attach affected monitors, hosts, or services to an incident.",
+    permissions: PermissionRule::TableUpdate("Incident"),
+    products: &[ProductKey::Incidents],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static ADD_ALERT_AFFECTED_RESOURCES: OperationalAction = OperationalAction {
+    name: "add_alert_affected_resources",
+    description: "Attach affected resources to an alert.",
+    permissions: PermissionRule::TableUpdate("Alert"),
+    products: &[ProductKey::Alerts],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static PAGE_ON_CALL_POLICY: OperationalAction = OperationalAction {
+    name: "page_on_call_policy",
+    description: "Execute an on-call duty policy to page responders for an incident.",
+    permissions: PermissionRule::TableCreate("OnCallDutyPolicyExecutionLog"),
+    products: &[ProductKey::OnCall],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static RUN_RUNBOOK: OperationalAction = OperationalAction {
+    name: "run_runbook",
+    description: "Start a runbook execution optionally linked to an incident.",
+    permissions: PermissionRule::StaticList(RUNBOOK_RUN_PERMISSIONS),
+    products: &[ProductKey::Runbooks],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static POST_INCIDENT_STATUS_UPDATE: OperationalAction = OperationalAction {
+    name: "post_incident_status_update",
+    description: "Post a public status update note on an incident.",
+    permissions: PermissionRule::TableCreate("IncidentPublicNote"),
+    products: &[ProductKey::Incidents],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static CHANGE_INCIDENT_SEVERITY: OperationalAction = OperationalAction {
+    name: "change_incident_severity",
+    description: "Change an incident's severity.",
+    permissions: PermissionRule::TableUpdate("Incident"),
+    products: &[ProductKey::Incidents],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static CREATE_INCIDENT_NOTE: OperationalAction = OperationalAction {
+    name: "create_incident_note",
+    description: "Add a private internal note to an incident.",
+    permissions: PermissionRule::TableCreate("IncidentInternalNote"),
+    products: &[ProductKey::Incidents],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static CREATE_ALERT_NOTE: OperationalAction = OperationalAction {
+    name: "create_alert_note",
+    description: "Add a private internal note to an alert.",
+    permissions: PermissionRule::TableCreate("AlertInternalNote"),
+    products: &[ProductKey::Alerts],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static START_INVESTIGATION: OperationalAction = OperationalAction {
+    name: "start_investigation",
+    description: "Enqueue an autonomous AI investigation for an incident or alert.",
+    permissions: PermissionRule::StartInvestigation,
+    products: &[],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static ADD_SECURITY_CASE_NOTE: OperationalAction = OperationalAction {
+    name: "add_security_case_note",
+    description: "Add an investigator note to a Security Case.",
+    permissions: PermissionRule::TableCreate("SecurityCaseNote"),
+    products: &[ProductKey::SecurityEvents],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static RUN_SECURITY_PLAYBOOK: OperationalAction = OperationalAction {
+    name: "run_security_playbook",
+    description: "Start a security response playbook on a Security Case.",
+    permissions: PermissionRule::TableCreate("SecurityPlaybookRun"),
+    products: &[ProductKey::SecurityEvents],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static SCRUB_DATA_SECURITY_FINDING: OperationalAction = OperationalAction {
+    name: "scrub_data_security_finding",
+    description: "Create a telemetry scrub rule from a Data Security finding.",
+    permissions: PermissionRule::StaticList(DATA_SECURITY_SCRUB_PERMISSIONS),
+    products: &[ProductKey::DataSecurity],
+    takes_only_its_schema: true,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static JUDGE_DATA_SECURITY_FINDING: OperationalAction = OperationalAction {
+    name: "judge_data_security_finding",
+    description: "Confirm or mark a Data Security finding as Not Sensitive.",
+    permissions: PermissionRule::TableUpdate("DataStoreFinding"),
+    products: &[ProductKey::DataSecurity],
+    takes_only_its_schema: true,
+    always_ask: AlwaysAskRule::JudgeDataSecurityFinding,
+};
+
+static CHANGE_DATA_SECURITY_ISSUE: OperationalAction = OperationalAction {
+    name: "change_data_security_issue",
+    description: "Accept risk, dismiss, reopen, or assign a Data Security issue.",
+    permissions: PermissionRule::StaticList(DATA_SECURITY_ISSUE_PERMISSIONS),
+    products: &[ProductKey::DataSecurity],
+    takes_only_its_schema: true,
+    always_ask: AlwaysAskRule::ChangeDataSecurityIssue,
+};
+
+static SET_DATA_STORE_OWNERS: OperationalAction = OperationalAction {
+    name: "set_data_store_owners",
+    description: "Add or remove user/team owners on a Data Security data store.",
+    permissions: PermissionRule::SetDataStoreOwners,
+    products: &[ProductKey::DataSecurity],
+    takes_only_its_schema: true,
+    always_ask: AlwaysAskRule::Always,
+};
+
+static SAVE_DATA_SECURITY_RULE: OperationalAction = OperationalAction {
+    name: "save_data_security_rule",
+    description: "Save a drafted Data Security residency, label, or owner rule.",
+    permissions: PermissionRule::SaveDataSecurityRule,
+    products: &[ProductKey::DataSecurity],
+    takes_only_its_schema: true,
+    always_ask: AlwaysAskRule::Always,
+};
+
+static RESPOND_ON_DATA_STORE: OperationalAction = OperationalAction {
+    name: "respond_on_data_store",
+    description: "Execute a cloud remediation response action on a Data Security data store.",
+    permissions: PermissionRule::StaticList(DATA_SECURITY_OPERATE_PERMISSIONS),
+    products: &[ProductKey::DataSecurity],
+    takes_only_its_schema: true,
+    always_ask: AlwaysAskRule::Always,
+};
+
+static FIX_DATA_SECURITY_ISSUE_WITH_AI: OperationalAction = OperationalAction {
+    name: "fix_data_security_issue_with_ai",
+    description: "Launch an AI Code Fix task for a Data Security issue.",
+    permissions: PermissionRule::StaticList(DATA_SECURITY_ISSUE_PERMISSIONS),
+    products: &[ProductKey::DataSecurity, ProductKey::Code],
+    takes_only_its_schema: true,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static DECIDE_DATA_SECURITY_PROPOSAL: OperationalAction = OperationalAction {
+    name: "decide_data_security_proposal",
+    description: "Approve or dismiss a pending Data Security AI proposal.",
+    permissions: PermissionRule::TableRead("DataSecurityAiProposal"),
+    products: &[ProductKey::DataSecurity],
+    takes_only_its_schema: true,
+    always_ask: AlwaysAskRule::Always,
+};
+
+static OPEN_CODE_PULL_REQUEST: OperationalAction = OperationalAction {
+    name: "open_code_pull_request",
+    description:
+        "Create a branch, commit code changes, and open a pull request on a connected repository.",
+    permissions: PermissionRule::TableUpdate("CodeRepository"),
+    products: &[ProductKey::Code],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static COMMIT_CODE_TO_BRANCH: OperationalAction = OperationalAction {
+    name: "commit_code_to_branch",
+    description: "Commit code changes to an existing non-protected branch.",
+    permissions: PermissionRule::TableUpdate("CodeRepository"),
+    products: &[ProductKey::Code],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+static UPDATE_WORKFLOW: OperationalAction = OperationalAction {
+    name: "update_workflow",
+    description: "Update an existing OneUptime automation workflow.",
+    permissions: PermissionRule::TableUpdate("Workflow"),
+    products: &[ProductKey::Workflows],
+    takes_only_its_schema: false,
+    always_ask: AlwaysAskRule::Never,
+};
+
+/// All 28 operational write actions offered in Ask AI alongside the 12 setup actions.
+pub(super) static OPERATIONAL_ACTIONS: [&dyn SetupAction; 28] = [
+    &CREATE_INCIDENT,
+    &ACKNOWLEDGE_INCIDENT,
+    &RESOLVE_INCIDENT,
+    &CREATE_ALERT,
+    &ACKNOWLEDGE_ALERT,
+    &RESOLVE_ALERT,
+    &ADD_INCIDENT_AFFECTED_RESOURCES,
+    &ADD_ALERT_AFFECTED_RESOURCES,
+    &PAGE_ON_CALL_POLICY,
+    &RUN_RUNBOOK,
+    &POST_INCIDENT_STATUS_UPDATE,
+    &CHANGE_INCIDENT_SEVERITY,
+    &CREATE_INCIDENT_NOTE,
+    &CREATE_ALERT_NOTE,
+    &START_INVESTIGATION,
+    &ADD_SECURITY_CASE_NOTE,
+    &RUN_SECURITY_PLAYBOOK,
+    &SCRUB_DATA_SECURITY_FINDING,
+    &JUDGE_DATA_SECURITY_FINDING,
+    &CHANGE_DATA_SECURITY_ISSUE,
+    &SET_DATA_STORE_OWNERS,
+    &SAVE_DATA_SECURITY_RULE,
+    &RESPOND_ON_DATA_STORE,
+    &FIX_DATA_SECURITY_ISSUE_WITH_AI,
+    &DECIDE_DATA_SECURITY_PROPOSAL,
+    &OPEN_CODE_PULL_REQUEST,
+    &COMMIT_CODE_TO_BRANCH,
+    &UPDATE_WORKFLOW,
+];
+
+/// Finds an operational action by tool name.
+pub(super) fn operational_action(name: &str) -> Option<&'static dyn SetupAction> {
+    OPERATIONAL_ACTIONS
+        .iter()
+        .copied()
+        .find(|action| action.name() == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::setup_actions::ACTIONS;
+    use crate::toolbox::ALL_AI_WRITE_TOOL_NAMES;
+
+    #[test]
+    fn setup_plus_operational_actions_cover_every_write_tool_without_duplicates() {
+        let mut names: HashSet<&str> = HashSet::new();
+        for action in ACTIONS.iter().chain(OPERATIONAL_ACTIONS.iter()) {
+            assert!(
+                names.insert(action.name()),
+                "duplicate Ask AI action {}",
+                action.name()
+            );
+        }
+        let expected: HashSet<&str> = ALL_AI_WRITE_TOOL_NAMES.iter().copied().collect();
+        assert_eq!(names, expected);
+        assert_eq!(OPERATIONAL_ACTIONS.len(), 28);
+    }
+
+    #[test]
+    fn every_operational_action_has_permissions_schema_and_non_setup_flag() {
+        for action in OPERATIONAL_ACTIONS {
+            assert!(
+                !action.is_setup_action(),
+                "{} must not be marked as a setup action",
+                action.name()
+            );
+            let groups = action.required_permission_groups(&Map::new());
+            assert!(
+                !groups.is_empty() && groups.iter().all(|g| !g.is_empty()),
+                "{} must require at least one non-empty permission group",
+                action.name()
+            );
+            let schema = action.input_schema();
+            assert_eq!(
+                schema.get("type").and_then(Value::as_str),
+                Some("object"),
+                "{} must expose an object JSON schema",
+                action.name()
+            );
+        }
+        // create_incident and create_alert add a second permission group when initialState is set.
+        let mut with_initial = Map::new();
+        with_initial.insert("initialState".to_string(), json!("Resolved"));
+        assert_eq!(
+            CREATE_INCIDENT
+                .required_permission_groups(&Map::new())
+                .len(),
+            1
+        );
+        assert_eq!(
+            CREATE_INCIDENT
+                .required_permission_groups(&with_initial)
+                .len(),
+            2
+        );
+        assert_eq!(
+            CREATE_ALERT.required_permission_groups(&Map::new()).len(),
+            1
+        );
+        assert_eq!(
+            CREATE_ALERT.required_permission_groups(&with_initial).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn save_data_security_rule_schema_preserves_rule_fields() {
+        let schema = SAVE_DATA_SECURITY_RULE.input_schema();
+        let props = schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        for key in [
+            "kind",
+            "name",
+            "description",
+            "dataCategories",
+            "subjectCountries",
+            "allowedRegions",
+            "nameRegexPattern",
+            "descriptionRegexPattern",
+            "cloudTagPattern",
+            "matchLabels",
+            "owners",
+            "labelsToAdd",
+        ] {
+            assert!(
+                props.contains_key(key),
+                "save_data_security_rule schema missing {key}"
+            );
+        }
+    }
+}

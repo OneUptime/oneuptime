@@ -14,11 +14,10 @@
 //!    is deleted; what OneUptime AI proposed for one with no open issue left, and still waits,
 //!    expires.
 //!
-//! OneUptime AI names each open group after it ([`super::ai::group_naming`], run by
-//! [`super::ai::executor`]'s `DataSecurity:GroupIssues`). Node also looked for the code that
-//! declares a group's stores in the project's repositories, and had OneUptime AI propose each
-//! group's fix: nothing here does yet (`DataSecurity:GroupIssues` in `ou_workers::not_ported`). A
-//! group keeps the code a Node server found for it.
+//! OneUptime AI names each open group after it ([`super::ai::group_naming`]), looks up the code
+//! declaring its stores in the project's repositories (`ou_code_host::declared_code`), and
+//! proposes each group's fix ([`super::ai::group_proposals`], run by [`super::ai::executor`]'s
+//! `DataSecurity:GroupIssues`).
 
 use super::ai::dossier::declared_code_kind_name;
 use super::ai::group_timelines::{expire_waiting_for_group, GroupProposalExpiry};

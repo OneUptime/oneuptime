@@ -29,8 +29,8 @@ use crate::sdp::{
     SdpCryptoAttribute, SdpOfferInput,
 };
 use crate::sip_message::{
-    extract_tag_from_header, parse_cseq_header, serialize_sip_request, serialize_sip_response,
-    SipMessage,
+    contains_sip_ctl, extract_tag_from_header, parse_cseq_header, serialize_sip_request,
+    serialize_sip_response, SipMessage,
 };
 use crate::srtp::{scrub_sdp_crypto_keys, SipSrtpMode, SrtpContext};
 use crate::transport::{open_sip_transport, wait_for_message, SipEndpointConfig, SipTransport};
@@ -488,9 +488,28 @@ impl SipClient {
         }
     }
 
+    fn validate_sip_header_fields(&self, call_id: Option<&str>) -> Result<(), GatewayError> {
+        let domain = self.endpoint.domain_or_host();
+        if contains_sip_ctl(&self.endpoint.pbx_host)
+            || contains_sip_ctl(domain)
+            || self
+                .endpoint
+                .username
+                .as_deref()
+                .is_some_and(contains_sip_ctl)
+            || call_id.is_some_and(contains_sip_ctl)
+        {
+            return Err(GatewayError::Message(
+                "Invalid SIP parameter: control characters (CR/LF/NUL) are not allowed.".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Asks the PBX `OPTIONS` (`pingOptions`): any answer from 200 to 499 is
     /// a PBX that is there.
     pub async fn ping_options(&self, timeout_ms: u64) -> Result<PingResult, GatewayError> {
+        self.validate_sip_header_fields(None)?;
         let transport = open_sip_transport(&self.endpoint, timeout_ms).await?;
         let domain = self.endpoint.domain_or_host();
         let call_id = format!("{}@{}", Uuid::new_v4(), transport.local_address);
@@ -576,6 +595,7 @@ impl SipClient {
     /// An error only when the transport to the PBX cannot be opened; how
     /// anything after that went is the result.
     pub async fn place_call(&self, input: SipCallInput) -> Result<SipCallResult, GatewayError> {
+        self.validate_sip_header_fields(input.call_id.as_deref())?;
         let started_at = Instant::now();
         let ring_timeout = Duration::from_millis(js::timer_delay_ms(
             input.ring_timeout_ms.unwrap_or(30_000.0),
@@ -1135,10 +1155,9 @@ impl SipClient {
                     }
                     Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                        // The transport is gone: only the caller can end the bridge now.
-                        abort.cancelled().await;
-                        let _ = transport.send(&dialog.bye(cseq, &bye_to)).await;
-                        break true;
+                        // The callee TCP/TLS transport dropped: end the bridge immediately so the
+                        // inbound call policy can advance instead of hanging until caller hangup.
+                        break false;
                     }
                 },
             }

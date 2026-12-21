@@ -28,6 +28,7 @@ use crate::custom_domain_certificates::CustomDomainServices;
 use crate::custom_domains::LiveDomainVerifier;
 use crate::github::LiveGitHubClient;
 use crate::live_clients::{LiveCloudConnectionClient, LiveControllerProber};
+#[cfg(any(test, feature = "testkit"))]
 use crate::not_served::NotServed;
 #[cfg(any(test, feature = "testkit"))]
 use crate::reauthentication::InMemoryReauthenticationStore;
@@ -43,6 +44,7 @@ use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 #[cfg(any(test, feature = "testkit"))]
 use ou_auth::passkeys::InMemoryChallengeStore;
 use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore};
+use ou_auth::server_sending::{NoSeatLimit, SeatLimitChecker};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
 use ou_billing::{BillingProvider, BillingService, BillingSettings, SubscriptionPlans};
@@ -447,6 +449,9 @@ pub struct CoreDomainState {
     pub mail: Option<Arc<ou_notifications::email_service::MailService>>,
     /// Which Enterprise Edition features work now: none on the Community Edition.
     pub enterprise_features: Arc<dyn EnterpriseFeatures>,
+    /// Enterprise license seat-limit checker enforced when creating missing users via
+    /// admin bulk profile import (`#16133`). Defaults to [`NoSeatLimit`].
+    pub seat_limit_checker: Arc<dyn SeatLimitChecker>,
     /// What the product feedback routes count in this process: each person's
     /// answers an hour, and how much Give feedback is emailed.
     pub product_feedback_limits: Arc<crate::product_feedback::ProductFeedbackLimits>,
@@ -524,6 +529,7 @@ impl CoreDomainState {
             permissions: PermissionRefreshRelay::new(),
             mail: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
+            seat_limit_checker: Arc::new(NoSeatLimit),
             product_feedback_limits: Arc::default(),
             saas_analytics: Arc::default(),
             device_management_transport: None,
@@ -570,9 +576,10 @@ impl CoreDomainState {
     /// replica, or before a restart, is answered on another. The attempt
     /// limits and the proxy hops a client's address is read through are the
     /// ones `env` sets (`IDENTITY_LOGIN_RATE_LIMIT` and its kin,
-    /// `TRUSTED_PROXY_HOPS`). What
-    /// it has no port of yet refuses ([`NotServed`]), and account mail is
-    /// not sent ([`UndeliveredAccountMailer`]).
+    /// `TRUSTED_PROXY_HOPS`). Wires live domain, monitor-refresh, GitHub,
+    /// controller, and cloud providers where their dependencies are configured,
+    /// and refuses unconfigured optional providers until the host wires them
+    /// (for example `ai_converter` and `account_mailer`).
     pub fn with_refusing_providers<C>(
         config: CoreDomainConfig,
         auth: Arc<dyn AuthResolver>,
@@ -583,7 +590,10 @@ impl CoreDomainState {
     where
         C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
     {
+        #[cfg(any(test, feature = "testkit"))]
         let not_served = Arc::new(NotServed);
+        #[cfg(not(any(test, feature = "testkit")))]
+        let not_served = Arc::new(UnconfiguredProviders);
         let plan_vars: Vec<(&str, String)> = [
             "SUBSCRIPTION_PLAN_FREE",
             "SUBSCRIPTION_PLAN_BASIC",
@@ -698,6 +708,7 @@ impl CoreDomainState {
             permissions: PermissionRefreshRelay::new(),
             mail: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
+            seat_limit_checker: Arc::new(NoSeatLimit),
             product_feedback_limits: Arc::default(),
             saas_analytics: Arc::new(crate::saas_analytics::SaasAnalytics::from_env(env, false)),
             device_management_transport: None,
@@ -735,6 +746,13 @@ impl CoreDomainState {
     #[must_use]
     pub fn with_clickhouse(mut self, clickhouse: Arc<ClickHouseClient>) -> Self {
         self.clickhouse = Some(clickhouse);
+        self
+    }
+
+    /// Attaches an Enterprise seat-limit checker (`#16133`).
+    #[must_use]
+    pub fn with_seat_limit_checker(mut self, checker: Arc<dyn SeatLimitChecker>) -> Self {
+        self.seat_limit_checker = checker;
         self
     }
 
@@ -777,6 +795,95 @@ impl CoreDomainState {
     }
 }
 
+#[cfg(not(any(test, feature = "testkit")))]
+#[derive(Debug, Clone, Copy, Default)]
+struct UnconfiguredProviders;
+
+#[cfg(not(any(test, feature = "testkit")))]
+#[async_trait]
+impl AiQueryConverter for UnconfiguredProviders {
+    async fn convert_query(
+        &self,
+        _project_id: &str,
+        _user_id: Option<&str>,
+        _body: &Value,
+        _is_for_monitor: bool,
+    ) -> Result<Value, DomainError> {
+        Err(DomainError::BadData(
+            "OneUptime AI query conversion is not configured on this server.".to_string(),
+        ))
+    }
+}
+
+#[cfg(not(any(test, feature = "testkit")))]
+#[async_trait]
+impl ControllerProber for UnconfiguredProviders {
+    async fn test_connection(
+        &self,
+        _ctx: &ConnectionTestContext,
+        _payload: &Value,
+    ) -> Result<Value, DomainError> {
+        Err(DomainError::BadData(
+            "Network controller probing requires a configured PostgreSQL store.".to_string(),
+        ))
+    }
+
+    async fn read_now(
+        &self,
+        _project_id: &str,
+        _connection_id: &str,
+    ) -> Result<Value, DomainError> {
+        Err(DomainError::BadData(
+            "Reading a network controller requires a configured PostgreSQL store.".to_string(),
+        ))
+    }
+}
+
+#[cfg(not(any(test, feature = "testkit")))]
+#[async_trait]
+impl CloudConnectionClient for UnconfiguredProviders {
+    async fn test_connection(
+        &self,
+        _ctx: &ConnectionTestContext,
+        _payload: &Value,
+    ) -> Result<Value, DomainError> {
+        Err(DomainError::BadData(
+            "Cloud connection testing requires a configured PostgreSQL store.".to_string(),
+        ))
+    }
+
+    async fn read_now(
+        &self,
+        _project_id: &str,
+        _connection_id: &str,
+    ) -> Result<Value, DomainError> {
+        Err(DomainError::BadData(
+            "Reading a cloud connection requires a configured PostgreSQL store.".to_string(),
+        ))
+    }
+
+    async fn run_ai_access_test(
+        &self,
+        _project_id: &str,
+        _resource_type: &str,
+        _resource_id: &str,
+    ) -> Result<Vec<Value>, DomainError> {
+        Err(DomainError::BadData(
+            "Testing resource AI access requires a configured PostgreSQL store.".to_string(),
+        ))
+    }
+}
+
+#[cfg(not(any(test, feature = "testkit")))]
+#[async_trait]
+impl GitHubClient for UnconfiguredProviders {
+    async fn list_installation_choices(&self, _user_id: &str) -> Result<Vec<Value>, DomainError> {
+        Err(DomainError::BadData(
+            "GitHub App integration is not configured on this server.".to_string(),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -809,5 +916,15 @@ mod tests {
         assert!(!user_dbg.contains("challenge-secret-xyz"));
         assert!(!user_dbg.contains("reset-token-secret"));
         assert!(!user_dbg.contains("JBSWY3DPEHPK3PXP"));
+
+        let ctx = ConnectionTestContext {
+            project_id: Some("11111111-1111-4111-8111-111111111111".to_string()),
+            encryption_secret: Some("primary-secret-value".to_string()),
+            previous_encryption_secret: Some("previous-secret-value".to_string()),
+        };
+        let ctx_dbg = format!("{ctx:?}");
+        assert!(ctx_dbg.contains("[REDACTED]"));
+        assert!(!ctx_dbg.contains("primary-secret-value"));
+        assert!(!ctx_dbg.contains("previous-secret-value"));
     }
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::build_router_without_webauthn;
+use crate::build_router;
 use crate::state::{CoreDomainConfig, CoreStore, InMemoryCoreStore};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -164,7 +164,7 @@ async fn post_global_runners_requires_auth_ignores_caller_query_and_hides_privat
         Arc::clone(&resolver) as Arc<dyn AuthResolver>,
         Arc::clone(&store) as Arc<dyn CoreStore>,
     ));
-    let app = build_router_without_webauthn(state);
+    let app = build_router(state);
 
     // Anonymous -> 401
     let unauth_req = Request::builder()

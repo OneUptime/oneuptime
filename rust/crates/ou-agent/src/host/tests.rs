@@ -1233,3 +1233,30 @@ fn bsd_metric_parsers_handle_freebsd_and_openbsd_formats() -> TestResult {
     assert_eq!(parse_bsd_boottime("", 1700000000), None);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn run_command_with_timeout_returns_output_and_kills_stalled_subprocesses() {
+    let ok = run_command_with_timeout(
+        "/bin/sh",
+        &["-c", "printf hello-metrics"],
+        Duration::from_secs(5),
+    );
+    assert_eq!(ok.as_deref(), Some("hello-metrics"));
+
+    let failed = run_command_with_timeout("/bin/sh", &["-c", "exit 1"], Duration::from_secs(5));
+    assert_eq!(failed, None);
+
+    let started = Instant::now();
+    let timed_out = run_command_with_timeout(
+        "/bin/sh",
+        &["-c", "exec sleep 10"],
+        Duration::from_millis(150),
+    );
+    assert_eq!(timed_out, None);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "stalled subprocess should be killed promptly, took {:?}",
+        started.elapsed()
+    );
+}

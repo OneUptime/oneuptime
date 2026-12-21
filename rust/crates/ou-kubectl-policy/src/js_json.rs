@@ -7,6 +7,7 @@
 //! checked and its contents dropped, so no input nests the reader's own
 //! stack or its drop.
 
+use serde_json::Value;
 use std::collections::HashMap;
 
 /// A parsed JSON value.
@@ -309,8 +310,7 @@ pub fn js_value_string(value: Option<&serde_json::Value>) -> String {
 
 /// A stored JSON value as JavaScript holds it: an object's array-index keys
 /// first, in numeric order, then the rest in the order they are stored in.
-pub fn from_value(value: &serde_json::Value) -> JsJson {
-    use serde_json::Value;
+pub fn from_value(value: &Value) -> JsJson {
     match value {
         Value::Null => JsJson::Null,
         Value::Bool(flag) => JsJson::Bool(*flag),
@@ -452,6 +452,48 @@ mod tests {
             json_stringify(&from_value(&stored)),
             r#"{"1":{},"a":null,"b":[null,false]}"#
         );
+        assert_eq!(js_value_string(None), "undefined");
+        assert_eq!(js_value_string(Some(&serde_json::json!(true))), "true");
+        assert_eq!(
+            js_value_string(Some(&serde_json::json!([1, "a", null]))),
+            "1,a,"
+        );
+        assert_eq!(
+            encode_uri_component("a b/c?d=1&e=~*'()-_."),
+            "a%20b%2Fc%3Fd%3D1%26e%3D~*'()-_."
+        );
+
+        // Parser covers escapes, surrogates, numbers, duplicate keys, array-index ordering,
+        // deep nesting -> JsJson::Deep, and malformed JSON rejections.
+        let parsed = parse(
+            r#"{"b":1,"a":"hi\n\t\r\b\f\"\\\/\u0041\uD83D\uDE00","2":true,"b":3.5e2,"arr":[0,-1,1e21,1e-7]}"#,
+            8,
+        );
+        assert!(parsed.is_some());
+        if let Some(val) = parsed {
+            let rendered = json_stringify(&val);
+            assert!(rendered.starts_with(r#"{"2":true,"b":350,"a":"#));
+        }
+        assert_eq!(
+            parse(r#"[[[1]]]"#, 1),
+            Some(JsJson::Array(vec![JsJson::Deep]))
+        );
+        for bad in [
+            "",
+            "{",
+            "[1,]",
+            r#"{"a":}"#,
+            r#""unterminated"#,
+            r#""\q""#,
+            r#""\u123""#,
+            "tru",
+            "01",
+            "1.",
+            "1e",
+            "1 2",
+        ] {
+            assert!(parse(bad, 8).is_none(), "expected parse error for {bad}");
+        }
         Ok(())
     }
 }

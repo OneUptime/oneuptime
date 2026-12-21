@@ -647,7 +647,14 @@ async fn rederive_one_series_severity(
                 markdown,
             )
             .display_color(GRAY_500);
-            let _ = create_alert_feed_item(service, item).await;
+            if let Err(error) = create_alert_feed_item(service, item).await {
+                tracing::warn!(
+                    %project_id,
+                    alert_id = %record.id,
+                    %error,
+                    "SecurityUserErasureRederive: could not write alert severity feed item"
+                );
+            }
             if let Err(error) = refresh_reminder_schedule(
                 pool,
                 ReminderRecordKind::Alert,
@@ -672,7 +679,14 @@ async fn rederive_one_series_severity(
                 markdown,
             )
             .display_color(GRAY_500);
-            let _ = create_incident_feed_item(service, item).await;
+            if let Err(error) = create_incident_feed_item(service, item).await {
+                tracing::warn!(
+                    %project_id,
+                    incident_id = %record.id,
+                    %error,
+                    "SecurityUserErasureRederive: could not write incident severity feed item"
+                );
+            }
             if let Err(error) = refresh_reminder_schedule(
                 pool,
                 ReminderRecordKind::Incident,

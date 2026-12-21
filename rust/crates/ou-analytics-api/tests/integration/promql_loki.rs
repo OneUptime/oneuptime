@@ -12,6 +12,7 @@ use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_db_ch::Statement;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// ClickHouse's answer to a query it stopped at its `max_execution_time`, as
 /// the server sends it: ou-db-ch tells a timeout by its code and type, as Node does.
@@ -2053,5 +2054,305 @@ async fn a_projects_compatible_queries_are_held_to_a_rate() -> Result<(), Box<dy
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
+    Ok(())
+}
+
+#[tokio::test]
+async fn promql_float_eq_metadata_multi_match_loki_window_and_error_propagation_live(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+
+    let project_id = uuid::Uuid::new_v4();
+    let project_str = project_id.to_string();
+    let app_id = uuid::Uuid::new_v4();
+    let now = Utc::now();
+    // Align to an exact minute boundary so sliding-window timestamps are deterministic.
+    let base_secs = (now.timestamp() / 60) * 60 - 600;
+    let keep_ret = (now + chrono::Duration::days(30))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+           VALUES ($1, NOW(), NOW(), 1, 'PromAudit', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("prom-audit-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "RumApplication" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "appIdentifier")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'WebApp', $3, $3)"#,
+    )
+    .bind(app_id)
+    .bind(project_id)
+    .bind(format!("webapp-{}", app_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    // Seed MetricType catalog rows in Postgres: one monotonic Sum (counter) and one non-monotonic Sum (gauge).
+    sqlx::query(
+        r#"INSERT INTO "MetricType" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "description", "unit", "isMonotonic")
+           VALUES
+             ($1, NOW(), NOW(), 1, $2, 'http_requests_total', 'Total HTTP requests served', '1', TRUE),
+             ($3, NOW(), NOW(), 1, $2, 'queue_depth', 'Active queue items (up-down sum)', 's', FALSE)"#,
+    )
+    .bind(uuid::Uuid::new_v4())
+    .bind(project_id)
+    .bind(uuid::Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+
+    let t0_str = Utc
+        .timestamp_opt(base_secs + 60, 0)
+        .single()
+        .ok_or("t0")?
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    ch_client
+        .execute(&format!(
+            "INSERT INTO `{}`.MetricItemV3 \
+             (projectId, name, time, metricPointType, isMonotonic, value, attributes, attributeKeys, retentionDate) VALUES \
+             ('{project_str}', 'http_requests_total', '{t0_str}', 'Sum', true, 1e-20, {{'env': 'prod', 'team': 'core'}}, ['env', 'team'], '{keep_ret}'), \
+             ('{project_str}', 'queue_depth', '{t0_str}', 'Sum', false, 5.0, {{'env': 'stage', 'region': 'eu'}}, ['env', 'region'], '{keep_ret}'), \
+             ('{project_str}', 'unrelated_metric', '{t0_str}', 'Gauge', false, 1.0, {{'env': 'dev', 'secret_lbl': 'hidden'}}, ['env', 'secret_lbl'], '{keep_ret}')",
+            ch_client.database()
+        ))
+        .await?;
+
+    // Insert 2 logs per minute across 6 consecutive minutes for Loki sliding window [5m] @ step=1m.
+    let mut log_values = Vec::new();
+    for m in 0..6_i64 {
+        let ts = Utc
+            .timestamp_opt(base_secs + m * 60 + 15, 0)
+            .single()
+            .ok_or("log ts")?
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        for _ in 0..2 {
+            log_values.push(format!(
+                "('{project_str}', '{ts}', 'Error', 'msg=\"café 🚀\"', {{'service': 'api'}}, '{keep_ret}')"
+            ));
+        }
+    }
+    ch_client
+        .execute(&format!(
+            "INSERT INTO `{}`.LogItemV3 \
+             (projectId, time, severityText, body, attributes, retentionDate) VALUES {}",
+            ch_client.database(),
+            log_values.join(", ")
+        ))
+        .await?;
+
+    let state = Arc::new(
+        ou_analytics_api::AnalyticsApiState::new(
+            ch_client.clone(),
+            Arc::new(common::HeaderCallers),
+        )
+        .with_pg_pool(pool.clone()),
+    );
+    let router = ou_analytics_api::analytics_router(state);
+    let hdrs = [
+        ("tenantid", project_str.as_str()),
+        ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+        ("x-ou-permissions", "ProjectOwner"),
+    ];
+
+    // 1. Exact IEEE-754 PromQL float equality: 1e-20 == 0 is 0, 1e-20 != 0 is 1, (0/0) != (0/0) is 1.
+    let (st_eq, eq_body) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/prometheus/api/v1/query?query=http_requests_total%20%3D%3D%20bool%200&time={}",
+            base_secs + 120
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_eq, StatusCode::OK, "{eq_body}");
+    let eq_val: Value = serde_json::from_str(&eq_body)?;
+    assert_eq!(eq_val["data"]["result"][0]["value"][1], json!("0"));
+
+    let (st_neq, neq_body) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/prometheus/api/v1/query?query=http_requests_total%20!%3D%20bool%200&time={}",
+            base_secs + 120
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_neq, StatusCode::OK, "{neq_body}");
+    let neq_val: Value = serde_json::from_str(&neq_body)?;
+    assert_eq!(neq_val["data"]["result"][0]["value"][1], json!("1"));
+
+    let (st_nan, nan_body) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/prometheus/api/v1/query?query=(0%2F0)%20!%3D%20bool%20(0%2F0)&time={}",
+            base_secs + 120
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_nan, StatusCode::OK, "{nan_body}");
+    let nan_val: Value = serde_json::from_str(&nan_body)?;
+    assert_eq!(nan_val["data"]["result"][0]["value"][1], json!("1"));
+
+    // 2. Prometheus /api/v1/metadata reads PG MetricType help/unit and classifies non-monotonic Sum as gauge.
+    let (st_meta, meta_body) = send_json(
+        &router,
+        Method::GET,
+        "/prometheus/api/v1/metadata",
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_meta, StatusCode::OK, "{meta_body}");
+    let meta: Value = serde_json::from_str(&meta_body)?;
+    assert_eq!(
+        meta["data"]["http_requests_total"][0],
+        json!({ "type": "counter", "help": "Total HTTP requests served", "unit": "" })
+    );
+    assert_eq!(
+        meta["data"]["queue_depth"][0],
+        json!({ "type": "gauge", "help": "Active queue items (up-down sum)", "unit": "seconds" })
+    );
+
+    // 3. Repeated match[] selectors AND label matchers work across /series, /labels, /label/{name}/values.
+    let multi_q = format!(
+        "match%5B%5D=http_requests_total%7Benv%3D%22prod%22%7D&match%5B%5D=queue_depth%7Benv%3D%22stage%22%7D&start={}&end={}",
+        base_secs,
+        base_secs + 300
+    );
+    let (st_ser, ser_body) = send_json(
+        &router,
+        Method::GET,
+        &format!("/prometheus/api/v1/series?{multi_q}"),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_ser, StatusCode::OK, "{ser_body}");
+    let ser_arr = serde_json::from_str::<Value>(&ser_body)?["data"]
+        .as_array()
+        .cloned()
+        .ok_or("series array")?;
+    assert_eq!(
+        ser_arr.len(),
+        2,
+        "both match[] selectors should be returned: {ser_arr:?}"
+    );
+
+    let (st_lbl, lbl_body) = send_json(
+        &router,
+        Method::GET,
+        &format!("/prometheus/api/v1/labels?{multi_q}"),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_lbl, StatusCode::OK, "{lbl_body}");
+    let lbls = serde_json::from_str::<Value>(&lbl_body)?["data"]
+        .as_array()
+        .cloned()
+        .ok_or("labels array")?;
+    assert!(lbls.contains(&json!("team")) && lbls.contains(&json!("region")));
+    assert!(
+        !lbls.contains(&json!("secret_lbl")),
+        "unmatched metric's label must not leak: {lbls:?}"
+    );
+
+    let (st_vals, vals_body) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/prometheus/api/v1/label/env/values?match%5B%5D=http_requests_total%7Bteam%3D%22core%22%7D&start={}&end={}",
+            base_secs,
+            base_secs + 300
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_vals, StatusCode::OK, "{vals_body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&vals_body)?["data"],
+        json!(["prod"])
+    );
+
+    // 4. Loki /query_range sliding window: count_over_time({service="api"}[5m]) with step=1m
+    //    sums all 5 minutes (10 logs), not just 1 minute (2 logs).
+    let (st_loki, loki_body) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/loki/loki/api/v1/query_range?query=count_over_time(%7Bservice%3D%22api%22%7D%5B5m%5D)&start={}&end={}&step=1m",
+            base_secs + 300,
+            base_secs + 360
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_loki, StatusCode::OK, "{loki_body}");
+    let loki_val: Value = serde_json::from_str(&loki_body)?;
+    let loki_pts = loki_val["data"]["result"][0]["values"]
+        .as_array()
+        .ok_or("loki matrix points")?;
+    assert_eq!(loki_pts.len(), 2, "{loki_val}");
+    assert_eq!(loki_pts[0][1], json!("10"));
+    assert_eq!(loki_pts[1][1], json!("10"));
+
+    // 5. Swallowed ClickHouse error in rum_pa_summary and Postgres error in exceptions_monitor_preview
+    //    now propagate as 500 instead of silently returning empty/zeroed 200 OK.
+    ch_client
+        .execute(&format!(
+            "DROP TABLE `{}`.RumProductAnalyticsUserV1",
+            ch_client.database()
+        ))
+        .await?;
+    let (st_pa_err, pa_err_body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/summary",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id.to_string(),
+            "startTime": (now - chrono::Duration::hours(1)).to_rfc3339(),
+            "endTime": now.to_rfc3339()
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_pa_err,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "ClickHouse error in rum_pa_summary must return 500: {pa_err_body}"
+    );
+
+    sqlx::query(r#"DROP TABLE "TelemetryException" CASCADE"#)
+        .execute(&pool)
+        .await?;
+    let (st_exc_err, exc_err_body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/exceptions/monitor-preview",
+        &hdrs,
+        Some(json!({ "lastXSecondsOfExceptions": 300 })),
+    )
+    .await?;
+    assert_eq!(
+        st_exc_err,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Postgres error in exceptions_monitor_preview must return 500: {exc_err_body}"
+    );
+
+    pool.close().await;
     Ok(())
 }

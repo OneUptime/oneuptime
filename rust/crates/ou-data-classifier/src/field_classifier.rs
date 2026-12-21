@@ -599,5 +599,10 @@ mod tests {
             ["a", "b"]
         );
         assert!(values_for_model("title", &values(&["a"]), false).is_empty());
+        let opts = FieldOptions::default();
+        assert!(format!("{opts:?}").contains("FieldOptions"));
+        let serialized = serde_json::to_string(&found[0]);
+        assert!(serialized.is_ok());
+        assert!(serialized.is_ok_and(|s| !s.contains("foundByContext")));
     }
 }

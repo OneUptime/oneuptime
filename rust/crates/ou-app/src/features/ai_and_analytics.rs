@@ -16,7 +16,6 @@ use ou_analytics_api::scope::SnappedWindowCache;
 use ou_analytics_api::telemetry_exception_ai::{
     build_telemetry_exception_ai_router, TelemetryExceptionAiState,
 };
-use ou_analytics_api::telemetry_exception_api::build_telemetry_exception_dashboard_summary_router;
 use ou_analytics_api::{analytics_router, AnalyticsApiState, AnalyticsRealtimeEmitter};
 use ou_base_api::AuthResolver;
 use ou_config::{DatastoreConfig, EnvSource, FeatureSet};
@@ -881,9 +880,7 @@ pub(super) fn analytics(
         exception_ai.readiness,
     )
     .with_fixes(fixes);
-    let router = analytics_router(Arc::clone(&state))
-        .merge(build_telemetry_exception_dashboard_summary_router(state))
-        .merge(build_telemetry_exception_ai_router(exception_ai));
+    let router = analytics_router(state).merge(build_telemetry_exception_ai_router(exception_ai));
     builder.mount(
         feature_set,
         ANALYTICS_ROUTER,

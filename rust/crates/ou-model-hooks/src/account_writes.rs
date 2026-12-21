@@ -19,7 +19,7 @@
 //! What OneUptime writes itself (root: a reset link, single sign-on, SCIM, the Admin
 //! Dashboard's own routes) is not asked to confirm, and ends the same sessions.
 
-use crate::deps::HookCache;
+use crate::deps::{HookCache, UserSeatLimitChecker};
 use crate::js;
 use crate::resource_defaults::validate_new_password;
 use crate::user_totp_auth::{
@@ -90,12 +90,14 @@ const WRONG_CODE_KINDS: [&str; 2] = ["authenticator-code", "backup-code"];
 pub struct AccountWriteHooks {
     cache: Option<Arc<dyn HookCache>>,
     access_changes: AccessChangeRelay,
+    seat_limit_checker: Option<Arc<dyn UserSeatLimitChecker>>,
 }
 
 impl std::fmt::Debug for AccountWriteHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AccountWriteHooks")
             .field("cache", &self.cache.is_some())
+            .field("seat_limit_checker", &self.seat_limit_checker.is_some())
             .finish()
     }
 }
@@ -106,7 +108,17 @@ impl AccountWriteHooks {
         Self {
             cache,
             access_changes,
+            seat_limit_checker: None,
         }
+    }
+
+    /// Attaches an Enterprise seat-limit checker enforced on every `User` create (`#16133`).
+    pub fn with_seat_limit_checker(
+        mut self,
+        checker: Option<Arc<dyn UserSeatLimitChecker>>,
+    ) -> Self {
+        self.seat_limit_checker = checker;
+        self
     }
 
     async fn confirmed(
@@ -511,6 +523,11 @@ impl ModelHooks for AccountWriteHooks {
                 .await?;
         }
         validate_new_password(create_by.data.get("password"))?;
+        // Enterprise seat limit (`UserService.onBeforeCreate`, #16133): intentionally enforced
+        // even for `is_root` writes because team invitations create invited users as root.
+        if let Some(checker) = &self.seat_limit_checker {
+            checker.assert_seat_available_for_new_user().await?;
+        }
         Ok(OnCreate::new(create_by))
     }
 
@@ -588,23 +605,15 @@ impl ModelHooks for AccountWriteHooks {
 
         // A reset or sign-in link goes with the address it was sent to: whoever reads the old
         // mailbox could otherwise take the account after it has moved. A person's own new
-        // address is not written yet, so theirs stay (`UserEmailChangeHooks`).
+        // address is not written yet, so theirs stay (`UserEmailChangeHooks`). Writing these
+        // through `server_set_columns` commits them in the same atomic `UPDATE` statement as the
+        // email change so a failed update (e.g. duplicate email) never burns active links (#16132).
         if new_email.is_some() && (props.is_root || props.is_master_admin) {
-            let moving: Vec<String> = rows
+            let any_moving = rows
                 .iter()
-                .filter(|row| changes_email(row, new_email.as_deref()))
-                .filter_map(id_of)
-                .collect();
-            if !moving.is_empty() {
-                let mut unhooked = root();
-                unhooked.ignore_hooks = true;
-                let query = Map::from_iter([(
-                    "_id".to_string(),
-                    json!({ "_type": "Includes", "value": moving }),
-                )]);
-                ctx.service
-                    .update_by(ctx.table, UpdateBy::new(query, no_links(), unhooked))
-                    .await?;
+                .any(|row| changes_email(row, new_email.as_deref()));
+            if any_moving {
+                update_by.server_set_columns.extend(no_links());
             }
         }
         if changes_password {

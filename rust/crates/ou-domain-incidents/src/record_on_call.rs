@@ -29,6 +29,7 @@ use crate::paging_feed::run_text::{
 };
 use crate::paging_feed::runs::tell_run;
 use crate::paging_feed::{PagingFeedDeps, RunFeedNews};
+use crate::pg::pg_err;
 use crate::pg::PgOnCallStore;
 use crate::policy_runs::ai_holds::{AI_HOLD_HANDED_OFF, AI_HOLD_HOLDING};
 use crate::policy_runs::execute_pending::{
@@ -498,6 +499,8 @@ async fn schedule_single_candidate_policy(
             created_at: ctx.now,
             passed_on_user_ids: Vec::new(),
             is_test_page: false,
+            test_page_record_kind: None,
+            test_page_severity_id: None,
             started_by_user_id: None,
             walks_escalation: false,
             is_observer_page,
@@ -699,20 +702,22 @@ async fn load_record_snapshot(
         .bind(project_id)
         .fetch_optional(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("record_on_call"))?;
     let Some(row) = row else {
         return Ok(None);
     };
 
     let title: String = row
         .try_get::<Option<String>, _>("title")
-        .map_err(pg_failed)?
+        .map_err(pg_err("record_on_call"))?
         .unwrap_or_default();
     let description: String = row
         .try_get::<Option<String>, _>("description")
-        .map_err(pg_failed)?
+        .map_err(pg_err("record_on_call"))?
         .unwrap_or_default();
-    let severity_id: Option<Uuid> = row.try_get("severity_id").map_err(pg_failed)?;
+    let severity_id: Option<Uuid> = row
+        .try_get("severity_id")
+        .map_err(pg_err("record_on_call"))?;
     let created_by_user_id: Option<Uuid> = row.try_get("createdByUserId").ok().flatten();
     let created_by_actor_type: Option<String> = row.try_get("createdByActorType").ok().flatten();
     let is_created_by_person = created_by_user_id.is_some()
@@ -731,7 +736,7 @@ async fn load_record_snapshot(
             .bind(record_id)
             .fetch_all(pool)
             .await
-            .map_err(pg_failed)?
+            .map_err(pg_err("record_on_call"))?
             .into_iter()
             .collect();
 
@@ -764,7 +769,7 @@ async fn load_incident_monitors(
     .bind(incident_id)
     .fetch_all(pool)
     .await
-    .map_err(pg_failed)?;
+    .map_err(pg_err("record_on_call"))?;
     hydrate_monitor_labels(pool, rows).await
 }
 
@@ -781,7 +786,7 @@ async fn load_alert_monitors(
     .bind(alert_id)
     .fetch_all(pool)
     .await
-    .map_err(pg_failed)?;
+    .map_err(pg_err("record_on_call"))?;
     hydrate_monitor_labels(pool, rows).await
 }
 
@@ -795,14 +800,14 @@ async fn hydrate_monitor_labels(
     let mut monitors = Vec::with_capacity(rows.len());
     let mut ids = Vec::with_capacity(rows.len());
     for row in rows {
-        let id: Uuid = row.try_get("_id").map_err(pg_failed)?;
+        let id: Uuid = row.try_get("_id").map_err(pg_err("record_on_call"))?;
         let name: String = row
             .try_get::<Option<String>, _>("name")
-            .map_err(pg_failed)?
+            .map_err(pg_err("record_on_call"))?
             .unwrap_or_default();
         let description: String = row
             .try_get::<Option<String>, _>("description")
-            .map_err(pg_failed)?
+            .map_err(pg_err("record_on_call"))?
             .unwrap_or_default();
         ids.push(id);
         monitors.push(MonitorInfo {
@@ -818,7 +823,7 @@ async fn hydrate_monitor_labels(
     .bind(&ids)
     .fetch_all(pool)
     .await
-    .map_err(pg_failed)?;
+    .map_err(pg_err("record_on_call"))?;
     let mut by_monitor: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
     for (mid, lid) in label_pairs {
         by_monitor.entry(mid).or_default().insert(lid);
@@ -848,7 +853,7 @@ async fn load_attached_policy_ids(
         .bind(record_id)
         .fetch_all(pool)
         .await
-        .map_err(pg_failed)
+        .map_err(pg_err("record_on_call"))
 }
 
 async fn load_enabled_on_call_rules(
@@ -884,14 +889,14 @@ async fn load_enabled_on_call_rules(
         .bind(project_id)
         .fetch_all(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("record_on_call"))?;
     if rows.is_empty() {
         return Ok(Vec::new());
     }
 
     let mut rule_ids: Vec<Uuid> = Vec::with_capacity(rows.len());
     for row in &rows {
-        rule_ids.push(row.try_get("_id").map_err(pg_failed)?);
+        rule_ids.push(row.try_get("_id").map_err(pg_err("record_on_call"))?);
     }
 
     let policies_by_rule = load_rule_uuid_join_vec(
@@ -935,12 +940,12 @@ async fn load_enabled_on_call_rules(
 
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        let id: Uuid = row.try_get("_id").map_err(pg_failed)?;
+        let id: Uuid = row.try_get("_id").map_err(pg_err("record_on_call"))?;
         let name: String = row
             .try_get::<Option<String>, _>("name")
-            .map_err(pg_failed)?
+            .map_err(pg_err("record_on_call"))?
             .unwrap_or_default();
-        let page_as: Option<String> = row.try_get("pageAs").map_err(pg_failed)?;
+        let page_as: Option<String> = row.try_get("pageAs").map_err(pg_err("record_on_call"))?;
         let page_as_observers = page_as
             .as_deref()
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("Observers"));
@@ -951,22 +956,22 @@ async fn load_enabled_on_call_rules(
             .unwrap_or_else(|| "Right Away".to_string());
         let ai_hold_time_in_minutes: Option<i32> =
             row.try_get("aiHoldTimeInMinutes").ok().flatten();
-        let criteria: Option<Value> = row.try_get("criteria").map_err(pg_failed)?;
+        let criteria: Option<Value> = row.try_get("criteria").map_err(pg_err("record_on_call"))?;
         let title_pattern: Option<String> = row
             .try_get::<Option<String>, _>("titlePattern")
-            .map_err(pg_failed)?
+            .map_err(pg_err("record_on_call"))?
             .filter(|s| !s.trim().is_empty());
         let description_pattern: Option<String> = row
             .try_get::<Option<String>, _>("descPattern")
-            .map_err(pg_failed)?
+            .map_err(pg_err("record_on_call"))?
             .filter(|s| !s.trim().is_empty());
         let monitor_name_pattern: Option<String> = row
             .try_get::<Option<String>, _>("monitorNamePattern")
-            .map_err(pg_failed)?
+            .map_err(pg_err("record_on_call"))?
             .filter(|s| !s.trim().is_empty());
         let monitor_description_pattern: Option<String> = row
             .try_get::<Option<String>, _>("monitorDescriptionPattern")
-            .map_err(pg_failed)?
+            .map_err(pg_err("record_on_call"))?
             .filter(|s| !s.trim().is_empty());
 
         out.push(LoadedOnCallRule {
@@ -1007,7 +1012,7 @@ async fn load_rule_uuid_join_vec(
         .bind(rule_ids)
         .fetch_all(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("record_on_call"))?;
     let mut map: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
     for (rid, tid) in pairs {
         let entry = map.entry(rid).or_default();
@@ -1034,7 +1039,7 @@ async fn load_rule_uuid_join_set(
         .bind(rule_ids)
         .fetch_all(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("record_on_call"))?;
     let mut map: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
     for (rid, tid) in pairs {
         map.entry(rid).or_default().insert(tid);
@@ -1387,7 +1392,7 @@ async fn load_policy_archive_flags(
     .bind(policy_ids)
     .fetch_all(pool)
     .await
-    .map_err(pg_failed)?;
+    .map_err(pg_err("record_on_call"))?;
     Ok(rows.into_iter().collect())
 }
 
@@ -1417,7 +1422,7 @@ async fn stamp_on_call_policies_started(
         .bind(now)
         .fetch_optional(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("record_on_call"))?;
     Ok(claimed.is_some())
 }
 
@@ -1438,7 +1443,7 @@ async fn load_already_started_policy_ids(
         .bind(record_id)
         .fetch_all(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("record_on_call"))?;
     Ok(ids.into_iter().collect())
 }
 
@@ -1486,7 +1491,7 @@ pub async fn on_record_state_changed(
         .bind(record_id)
         .execute(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("record_on_call"))?;
 
         // A run that waited never paged; one only its answer ends (a page again, an observer's
         // page, a page started by hand) ended because its record is resolved
@@ -1518,7 +1523,7 @@ pub async fn on_record_state_changed(
         .bind(run_record_handled_message(spec.pending_kind.noun()))
         .fetch_all(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("record_on_call"))?;
         tell_runs_ended(feed, &ended).await;
 
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1538,7 +1543,7 @@ pub async fn on_record_state_changed(
         .bind(now)
         .execute(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("record_on_call"))?;
     } else if is_ack {
         // Record acknowledged (including custom states placed after Acknowledged and before
         // Resolved): start/keep acknowledgement timeout clock on eligible policies
@@ -1562,7 +1567,7 @@ pub async fn on_record_state_changed(
         .bind(now)
         .execute(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("record_on_call"))?;
 
         let ended: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "OnCallDutyPolicyExecutionLog"
@@ -1587,7 +1592,7 @@ pub async fn on_record_state_changed(
         .bind(run_record_handled_message(spec.pending_kind.noun()))
         .fetch_all(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("record_on_call"))?;
         tell_runs_ended(feed, &ended).await;
 
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1607,7 +1612,7 @@ pub async fn on_record_state_changed(
         .bind(now)
         .execute(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("record_on_call"))?;
     } else {
         // Record reopened / moved back before acknowledged: clear any armed ack timeout clock.
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1624,7 +1629,7 @@ pub async fn on_record_state_changed(
         .bind(record_id)
         .execute(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("record_on_call"))?;
     }
 
     Ok(())
@@ -1687,7 +1692,7 @@ pub async fn reevaluate_waiting_runs_on_record_change_with_feed(
     .bind(record_id)
     .fetch_all(pool)
     .await
-    .map_err(pg_failed)?;
+    .map_err(pg_err("record_on_call"))?;
 
     let startable: Vec<(Uuid, Uuid, Option<String>)> = waiting_rows
         .into_iter()
@@ -1793,7 +1798,7 @@ pub async fn reevaluate_waiting_runs_on_record_change_with_feed(
         .bind(new_ai_hold)
         .execute(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("record_on_call"))?;
         if res.rows_affected() > 0 {
             released = released.saturating_add(res.rows_affected());
             if let Some(feed_deps) = feed {
@@ -1812,11 +1817,6 @@ async fn tell_runs_ended(feed: Option<PagingFeedDeps<'_>>, ended: &[Uuid]) {
             tell_run(feed, *run_id, RunFeedNews::StatusWritten).await;
         }
     }
-}
-
-fn pg_failed(err: sqlx::Error) -> DomainError {
-    tracing::error!(error = %err, "record_on_call: database error");
-    DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
 }
 
 #[cfg(test)]

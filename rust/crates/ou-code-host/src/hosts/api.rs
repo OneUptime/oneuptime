@@ -194,8 +194,10 @@ impl CodeHostApiClient {
         .await
     }
 
-    /// One request to the API, and its answer. A server error or no answer is asked again
-    /// twice; every error is in words a person can act on.
+    /// One request to the API, and its answer. Idempotent requests (`GET`, `PUT`, `DELETE`) are
+    /// retried up to twice on a server error or missing answer; non-idempotent writes (`POST`,
+    /// `PATCH`) are never retried automatically so token minting and PR/comment creation cannot
+    /// duplicate or orphan resources (`#16122`). Every error is in words a person can act on.
     pub async fn request(
         &self,
         method: CodeHostHttpMethod,
@@ -225,12 +227,14 @@ impl CodeHostApiClient {
             body: body.map(Value::to_string),
             timeout: self.timeout,
         };
+        let can_retry = method.is_idempotent();
         let mut failure_retries = 0u32;
         loop {
             let response = match self.transport.send(request.clone()).await {
                 Ok(response) => response,
                 Err(error) => {
-                    if error.kind == CodeHostHttpErrorKind::Unavailable
+                    if can_retry
+                        && error.kind == CodeHostHttpErrorKind::Unavailable
                         && failure_retries < CODE_HOST_MAX_FAILURE_RETRIES
                     {
                         tokio::time::sleep((self.back_off)(failure_retries)).await;
@@ -264,7 +268,7 @@ impl CodeHostApiClient {
                     status,
                 });
             }
-            if status >= 500 && failure_retries < CODE_HOST_MAX_FAILURE_RETRIES {
+            if can_retry && status >= 500 && failure_retries < CODE_HOST_MAX_FAILURE_RETRIES {
                 tokio::time::sleep((self.back_off)(failure_retries)).await;
                 failure_retries += 1;
                 continue;
@@ -698,5 +702,62 @@ mod tests {
             )
             .await
             .is_ok());
+    }
+
+    #[tokio::test]
+    async fn non_idempotent_post_never_retries_on_5xx_or_timeout() {
+        let body = serde_json::json!({ "name": "oneuptime-run-1" });
+        // 502 on POST must fail on attempt 1 (0 retries) so GitLab token minting / comments never duplicate.
+        let (transport, client) = scripted(vec![answer(502, ""), answer(200, "{}")]);
+        let refused = client
+            .post_json("/projects/1/access_tokens", &body)
+            .await
+            .err();
+        assert_eq!(
+            refused.map(|e| (e.kind, e.status)),
+            Some((CodeHostHttpErrorKind::Unavailable, Some(502)))
+        );
+        assert_eq!(
+            transport.asked.lock().map(|asked| asked.len()).unwrap_or(0),
+            1
+        );
+
+        // Transport timeout (Unavailable) on POST must also fail on attempt 1 (0 retries).
+        let (transport, client) = scripted(vec![
+            Err(CodeHostHttpError::new(
+                CodeHostHttpErrorKind::Unavailable,
+                "gitlab.example.com did not answer in time.",
+            )),
+            answer(200, "{}"),
+        ]);
+        let refused = client
+            .post_json("/projects/1/merge_requests/5/notes", &body)
+            .await
+            .err();
+        assert_eq!(
+            refused.map(|e| e.kind),
+            Some(CodeHostHttpErrorKind::Unavailable)
+        );
+        assert_eq!(
+            transport.asked.lock().map(|asked| asked.len()).unwrap_or(0),
+            1
+        );
+
+        // Idempotent DELETE still retries on 502 and succeeds on attempt 2.
+        let (transport, client) = scripted(vec![answer(502, ""), answer(204, "")]);
+        assert!(client
+            .request(
+                CodeHostHttpMethod::Delete,
+                "/projects/1/access_tokens/2",
+                Vec::new(),
+                None,
+                false
+            )
+            .await
+            .is_ok());
+        assert_eq!(
+            transport.asked.lock().map(|asked| asked.len()).unwrap_or(0),
+            2
+        );
     }
 }

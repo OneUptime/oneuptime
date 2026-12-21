@@ -12,6 +12,7 @@
 //! - `sftp://user@host[:port][/path]`: SFTP over SSH via pinned `rclone`
 //!   container (`rclone/rclone:1.68.2`) with secrets passed in env vars only.
 
+use std::fmt;
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -47,7 +48,7 @@ const SALTED_HEADER: &[u8; 8] = b"Salted__";
 const PBKDF2_ITERATIONS: u32 = 600_000;
 
 /// Parsed, validated off-site backup destination.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum OffsiteDestination {
     /// A mounted folder on this server.
     Local {
@@ -86,6 +87,51 @@ pub enum OffsiteDestination {
         /// Optional `IMAGE_REGISTRY` prefix for the rclone image.
         image_registry: String,
     },
+}
+
+impl fmt::Debug for OffsiteDestination {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Local { path } => f.debug_struct("Local").field("path", path).finish(),
+            Self::S3 {
+                bucket,
+                prefix,
+                region,
+                endpoint,
+                access_key_id,
+                secret_access_key,
+            } => f
+                .debug_struct("S3")
+                .field("bucket", bucket)
+                .field("prefix", prefix)
+                .field("region", region)
+                .field("endpoint", endpoint)
+                .field("access_key_id", access_key_id)
+                .field(
+                    "secret_access_key",
+                    &secret_access_key.as_ref().map(|_| "[REDACTED]"),
+                )
+                .finish(),
+            Self::Sftp {
+                user,
+                host,
+                port,
+                path,
+                ssh_key,
+                known_hosts,
+                image_registry,
+            } => f
+                .debug_struct("Sftp")
+                .field("user", user)
+                .field("host", host)
+                .field("port", port)
+                .field("path", path)
+                .field("ssh_key", ssh_key)
+                .field("known_hosts", known_hosts)
+                .field("image_registry", image_registry)
+                .finish(),
+        }
+    }
 }
 
 impl OffsiteDestination {
@@ -1873,4 +1919,28 @@ pub async fn test_destination(
         "npm run backup wrote, read, listed and deleted a test file at {shown}."
     ));
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offsite_destination_debug_redacts_s3_secret_access_key() {
+        let s3 = OffsiteDestination::S3 {
+            bucket: "backups".to_string(),
+            prefix: "prod".to_string(),
+            region: "us-east-1".to_string(),
+            endpoint: Some("https://minio.local".to_string()),
+            access_key_id: Some("AKIAEXAMPLE".to_string()),
+            secret_access_key: Some("wJalrXUtnFEMI/K7MDENG/bPxRfiCYSECRETKEY".to_string()),
+        };
+        let debug_text = format!("{s3:?}");
+        assert!(
+            !debug_text.contains("wJalrXUtnFEMI/K7MDENG/bPxRfiCYSECRETKEY"),
+            "Debug must redact S3 secret_access_key: {debug_text}"
+        );
+        assert!(debug_text.contains("[REDACTED]"), "{debug_text}");
+        assert!(debug_text.contains("AKIAEXAMPLE"), "{debug_text}");
+    }
 }

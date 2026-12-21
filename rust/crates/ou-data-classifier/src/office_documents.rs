@@ -704,3 +704,272 @@ pub fn read_workbook(
         is_partial,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        for (name, data) in entries {
+            let local_offset = out.len() as u32;
+            let len = data.len() as u32;
+            let name_bytes = name.as_bytes();
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0x0800u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(data);
+
+            cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0x0800u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&len.to_le_bytes());
+            cd.extend_from_slice(&len.to_le_bytes());
+            cd.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&local_offset.to_le_bytes());
+            cd.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = cd.len() as u32;
+        out.extend_from_slice(&cd);
+        let count = entries.len() as u16;
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn xml_walker_and_attribute_reader_handle_comments_cdata_pis_and_edge_cases() {
+        let mut texts = Vec::new();
+        walk_xml(
+            "<?xml version=\"1.0\"?><!DOCTYPE doc><!-- ignored --><root a = 'x&amp;y' b=unquoted><![CDATA[raw <text>]]>tail",
+            |ev| match ev {
+                XmlEvent::Open { tag, .. } => {
+                    assert_eq!(get_xml_attribute(tag, "a").as_deref(), Some("x&y"));
+                    assert_eq!(get_xml_attribute(tag, "b"), None);
+                    assert_eq!(get_xml_attribute(tag, "missing"), None);
+                }
+                XmlEvent::Text(t) => texts.push(t.to_string()),
+                XmlEvent::Close(_) => {}
+            },
+        );
+        assert_eq!(texts, vec!["raw <text>", "tail"]);
+
+        // Truncated constructs terminate cleanly without panicking.
+        for truncated in [
+            "<!-- unclosed comment",
+            "<![CDATA[unclosed cdata",
+            "<?xml unclosed",
+            "<unclosed attr=\"x\"",
+        ] {
+            let mut events = 0usize;
+            walk_xml(truncated, |_| events += 1);
+            assert_eq!(events, 0, "{truncated}");
+        }
+    }
+
+    #[test]
+    fn detects_office_kinds_and_reads_word_powerpoint_and_excel_workbooks() -> Result<(), ZipError>
+    {
+        // Word document with document.xml, header1.xml, footnotes.xml, tabs and breaks.
+        let docx_bytes = make_stored_zip(&[
+            (
+                "word/header1.xml",
+                b"<w:hdr><w:p><w:r><w:t>Confidential Header</w:t></w:r></w:p></w:hdr>",
+            ),
+            (
+                "word/document.xml",
+                b"<w:document><w:body><w:p><w:r><w:t>Hello</w:t><w:tab/><w:t>World</w:t><w:br/><w:t>Line2</w:t></w:r></w:p></w:body></w:document>",
+            ),
+            (
+                "word/footnotes.xml",
+                b"<w:footnotes><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:footnotes>",
+            ),
+            ("word/styles.xml", b"<w:styles/>"),
+        ]);
+        let mut zip = ZipReader::open(&docx_bytes)?;
+        assert_eq!(get_office_kind(&zip, "docx"), Some(OfficeKind::Word));
+        assert_eq!(get_office_kind(&zip, ""), Some(OfficeKind::Word));
+        let doc = read_word_document(&mut zip)?;
+        assert!(doc.text.contains("Hello\tWorld\nLine2"));
+        assert!(doc.text.contains("Confidential Header"));
+        assert!(doc.text.contains("Note"));
+        assert!(!doc.is_partial);
+
+        // PowerPoint slides + speaker notes.
+        let pptx_bytes = make_stored_zip(&[
+            ("ppt/presentation.xml", b"<p:presentation/>"),
+            (
+                "ppt/slides/slide2.xml",
+                b"<p:sld><a:p><a:r><a:t>Slide Two</a:t></a:r></a:p></p:sld>",
+            ),
+            (
+                "ppt/slides/slide1.xml",
+                b"<p:sld><a:p><a:r><a:t>Slide One</a:t><a:tab/><a:br/></a:r></a:p></p:sld>",
+            ),
+            (
+                "ppt/notesSlides/notesSlide1.xml",
+                b"<p:notes><a:p><a:r><a:t>Speaker note</a:t></a:r></a:p></p:notes>",
+            ),
+        ]);
+        let mut zip = ZipReader::open(&pptx_bytes)?;
+        assert_eq!(get_office_kind(&zip, "pptx"), Some(OfficeKind::PowerPoint));
+        assert_eq!(get_office_kind(&zip, ""), Some(OfficeKind::PowerPoint));
+        let pres = read_presentation(&mut zip)?;
+        assert!(pres.text.contains("Slide One"));
+        assert!(pres.text.contains("Slide Two"));
+        assert!(pres.text.contains("Speaker note"));
+
+        // Excel workbook with shared strings (including phonetic <rPh> skipped), rels (both
+        // relative and leading-slash targets), boolean cells, inline strings, implicit column
+        // refs, dimension range, and empty sheet.
+        let shared =
+            b"<sst><si><t>email</t><rPh><t>ignored</t></rPh></si><si><t>ann@acme.io</t></si></sst>";
+        let workbook = b"<workbook><sheets><sheet name=\"Users\" r:id=\"rId1\"/><sheet name=\"Extra\" r:id=\"rId2\"/><sheet name=\"Empty\" r:id=\"rId3\"/></sheets></workbook>";
+        let rels = b"<Relationships><Relationship Id=\"rId1\" Target=\"./worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Target=\"/xl/worksheets/sheet2.xml\"/><Relationship Id=\"rId3\" Target=\"worksheets/sheet3.xml\"/></Relationships>";
+        let sheet1 = b"<worksheet><dimension ref=\"A1:D10\"/><sheetData><row><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"inlineStr\"><is><t>active</t></is></c><c t=\"inlineStr\"><is><t>flag</t></is></c></row><row><c r=\"A2\" t=\"s\"><v>1</v></c><c r=\"B2\" t=\"b\"><v>1</v></c><c t=\"b\"><v>0</v></c></row></sheetData></worksheet>";
+        let sheet2 =
+            b"<worksheet><sheetData><row><c r=\"AA1\"><v>val</v></c></row></sheetData></worksheet>";
+        let sheet3 = b"<worksheet><sheetData/></worksheet>";
+        let xlsx_bytes = make_stored_zip(&[
+            ("xl/workbook.xml", workbook),
+            ("xl/_rels/workbook.xml.rels", rels),
+            ("xl/sharedStrings.xml", shared),
+            ("xl/worksheets/sheet1.xml", sheet1),
+            ("xl/worksheets/sheet2.xml", sheet2),
+            ("xl/worksheets/sheet3.xml", sheet3),
+        ]);
+        let mut zip = ZipReader::open(&xlsx_bytes)?;
+        assert_eq!(get_office_kind(&zip, "xlsx"), Some(OfficeKind::Excel));
+        assert_eq!(get_office_kind(&zip, ""), Some(OfficeKind::Excel));
+        let table = read_workbook(&mut zip, |_| false)?;
+        assert!(table.records >= 10);
+        assert!(table.warnings.is_empty());
+        assert!(table
+            .collector
+            .fields()
+            .iter()
+            .any(|f| f.path == "Users.email"));
+
+        // Fallback sheet discovery without workbook.xml.rels, plus unknown ZIP kind.
+        let fallback_xlsx = make_stored_zip(&[
+            ("xl/worksheets/sheet2.xml", sheet2),
+            ("xl/worksheets/sheet1.xml", sheet1),
+        ]);
+        let mut zip = ZipReader::open(&fallback_xlsx)?;
+        assert_eq!(get_office_kind(&zip, ""), None);
+        let _ = read_workbook(&mut zip, |_| false)?;
+        assert_eq!(dimension_last_row("A1"), 0);
+        assert_eq!(dimension_last_row("A1:123"), 0);
+        assert_eq!(dimension_last_row("A1:Bnotnum"), 0);
+        assert_eq!(column_letters(27), "AA");
+        assert!(!is_word_text_part("other/document.xml"));
+        assert!(!is_word_text_part("word/document.bin"));
+        assert!(is_word_text_part("word/header12.xml"));
+        assert_eq!(
+            numbered_part("xl/worksheets/sheetabc.xml", "xl/worksheets/sheet", ".xml"),
+            None
+        );
+
+        // Workbook with > MAX_SHEETS triggers partial warning; leading-slash rel target resolves.
+        let mut many_entries: Vec<(String, Vec<u8>)> = Vec::new();
+        for i in 1..=(MAX_SHEETS + 2) {
+            many_entries.push((
+                format!("xl/worksheets/sheet{i}.xml"),
+                b"<worksheet><sheetData><row><c r=\"A1\" t=\"inlineStr\"><is><t>v</t></is></c></row></sheetData></worksheet>".to_vec(),
+            ));
+        }
+        let borrowed: Vec<(&str, &[u8])> = many_entries
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_slice()))
+            .collect();
+        let many_zip = make_stored_zip(&borrowed);
+        let mut zip = ZipReader::open(&many_zip)?;
+        let table = read_workbook(&mut zip, |_| false)?;
+        assert!(table.is_partial);
+        assert!(table.warnings.iter().any(|w| w.contains("Only the first")));
+
+        // Leading-slash rel target and missing sheet target are handled cleanly.
+        let slash_wb = b"<workbook><sheets><sheet name=\"Root\" r:id=\"rId1\"/><sheet name=\"Ghost\" r:id=\"rId2\"/></sheets></workbook>";
+        let slash_rels = b"<Relationships><Relationship Id=\"rId1\" Target=\"/xl/worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Target=\"worksheets/missing.xml\"/></Relationships>";
+        let slash_zip = make_stored_zip(&[
+            ("xl/workbook.xml", slash_wb),
+            ("xl/_rels/workbook.xml.rels", slash_rels),
+            ("xl/worksheets/sheet1.xml", sheet1),
+        ]);
+        let mut zip = ZipReader::open(&slash_zip)?;
+        let table = read_workbook(&mut zip, |_| false)?;
+        assert_eq!(table.records, 9);
+
+        // Oversized Word doc hits MAX_SCANNED_TEXT_LENGTH truncation across parts, and corrupt
+        // deflated entries in Word / Excel produce warnings rather than failing the whole read.
+        let big_para = format!(
+            "<w:document><w:body><w:p><w:r><w:t>{}</w:t><w:tab/><w:br/></w:r></w:p></w:body></w:document>",
+            "x".repeat(MAX_SCANNED_TEXT_LENGTH + 10)
+        );
+        let big_docx = make_stored_zip(&[
+            ("word/document.xml", big_para.as_bytes()),
+            (
+                "word/footnotes.xml",
+                b"<w:footnotes><w:p><w:t>skipped</w:t></w:p></w:footnotes>",
+            ),
+        ]);
+        let mut zip = ZipReader::open(&big_docx)?;
+        let doc = read_word_document(&mut zip)?;
+        assert!(doc.is_partial);
+
+        // Corrupt deflated entries (method=8 with invalid deflate payload) trigger read warnings.
+        let make_corrupt_zip = |names: &[&str]| -> Vec<u8> {
+            let mut out = Vec::new();
+            for name in names {
+                out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+                out.extend_from_slice(&20u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&8u16.to_le_bytes()); // DEFLATED
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&4u32.to_le_bytes()); // comp
+                out.extend_from_slice(&4u32.to_le_bytes()); // uncomp
+                out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(name.as_bytes());
+                out.extend_from_slice(&[0xff, 0xff, 0xff, 0xff]);
+            }
+            out
+        };
+        let bad_word = make_corrupt_zip(&["word/document.xml"]);
+        let mut zip = ZipReader::open(&bad_word)?;
+        let doc = read_word_document(&mut zip)?;
+        assert!(doc.warnings.iter().any(|w| w.contains("could not be read")));
+        let bad_xlsx = make_corrupt_zip(&["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"]);
+        let mut zip = ZipReader::open(&bad_xlsx)?;
+        let table = read_workbook(&mut zip, |_| false)?;
+        assert!(table.warnings.iter().any(|w| w.contains("shared strings")));
+        assert!(table.warnings.iter().any(|w| w.contains("The sheet")));
+        Ok(())
+    }
+}

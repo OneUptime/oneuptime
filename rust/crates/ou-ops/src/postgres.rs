@@ -3,7 +3,10 @@
 //! folder of this server's own (`--postgres-tools`), whose major version must
 //! read and write the same dumps.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
+
+use url::Url;
 
 use crate::encryption_key_check::{KEY_CHECK_TABLE, PENDING_REHASH_TABLE, SAMPLE_TABLES};
 use crate::runner::Command;
@@ -50,7 +53,7 @@ pub fn postgres_image(env: &Environment) -> String {
 }
 
 /// A database to connect to, as the scripts name it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PgTarget {
     /// Its host, as config.env says it.
     pub host: String,
@@ -64,18 +67,47 @@ pub struct PgTarget {
     pub password: String,
 }
 
+impl fmt::Debug for PgTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgTarget")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("name", &self.name)
+            .field("user", &self.user)
+            .field("password", &"[REDACTED]")
+            .finish()
+    }
+}
+
 impl PgTarget {
     /// `postgresql://user@host:port/name`, as pg_dump is given it.
     pub fn url(&self) -> String {
         self.url_of(&self.name)
     }
 
-    /// The URL of another database on the same server.
+    /// The URL of another database on the same server, with username, IPv6 host,
+    /// and database name escaped via [`url::Url`] (`#16155`).
     pub fn url_of(&self, database: &str) -> String {
-        format!(
-            "postgresql://{}@{}:{}/{database}",
-            self.user, self.host, self.port
-        )
+        let Ok(mut url) = Url::parse("postgresql://localhost") else {
+            return String::new();
+        };
+        let host_value = if self.host.contains(':') && !self.host.starts_with('[') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        let _ = url.set_host(Some(&host_value));
+        if let Ok(port) = self.port.parse::<u16>() {
+            let _ = url.set_port(Some(port));
+        }
+        if !self.user.is_empty() {
+            let _ = url.set_username(&self.user);
+        }
+        if let Ok(mut segments) = url.path_segments_mut() {
+            segments.clear();
+            segments.push(database);
+        }
+        url.into()
     }
 }
 
@@ -273,5 +305,35 @@ impl PgTools {
             Some(&target.password),
             Network::HostAndDockerName,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pg_target_escapes_ipv6_user_and_database_and_redacts_debug_password() {
+        let target = PgTarget {
+            host: "::1".to_string(),
+            port: "5432".to_string(),
+            name: "one/uptime?a#b%20".to_string(),
+            user: "ops@corp:admin".to_string(),
+            password: "super-secret-pg-password".to_string(),
+        };
+        assert_eq!(
+            target.url(),
+            "postgresql://ops%40corp%3Aadmin@[::1]:5432/one%2Fuptime%3Fa%23b%2520"
+        );
+        assert_eq!(
+            target.url_of("postgres"),
+            "postgresql://ops%40corp%3Aadmin@[::1]:5432/postgres"
+        );
+        let debug_text = format!("{target:?}");
+        assert!(
+            !debug_text.contains("super-secret-pg-password"),
+            "Debug must redact PgTarget password: {debug_text}"
+        );
+        assert!(debug_text.contains("[REDACTED]"), "{debug_text}");
     }
 }

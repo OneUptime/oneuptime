@@ -13,12 +13,12 @@
 //! the caller reads them.
 
 use crate::caller::RequestHeaders;
+use crate::caller_guard::{first_refusal, CallerGuard, Check};
 use crate::custom_domain_readiness::no_cache_json;
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::security_block_destinations::{find_for_project, Holder};
 use crate::security_data_hooks::security_block_rules::{value_key, Reach, VALUE_MAX_LENGTH};
 use crate::state::PlatformDomainState;
-use crate::unserved::{first_refusal, Check, Unserved};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
@@ -38,20 +38,16 @@ pub(crate) const FOR_VALUES_MAX: usize = 50;
 /// (`SECURITY_BLOCK_CONFIRMATION_MAX_AGE_IN_MS`).
 pub(crate) const CONFIRMATION_MAX_AGE_MINUTES: i64 = 10;
 
-/// Who may ask, in Node's order and words; a server without the database to read it from says it
-/// does not serve them.
-pub(crate) static BLOCKLIST_READ: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanRead(
-            "SecurityBlock",
-            "Reading where the blocklist is enforced takes a role that can read the blocklist.",
-        ),
-    ],
-    "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
-);
+/// Who may ask, in Node's order and words.
+pub(crate) static BLOCKLIST_READ: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::SecurityEvents),
+    Check::Principal,
+    Check::CanRead(
+        "SecurityBlock",
+        "Reading where the blocklist is enforced takes a role that can read the blocklist.",
+    ),
+]);
 
 /// A holder as the plan reads it (`SecurityBlockHolder`).
 fn holder_json(holder: &Holder) -> Map<String, Value> {
@@ -98,9 +94,7 @@ async fn asked(
         .and_then(|id| Uuid::parse_str(&id).ok());
     match (state.store.pg_pool(), project) {
         (Some(pool), Some(project)) => Ok((props, project, pool.clone())),
-        _ => Err(BLOCKLIST_READ
-            .answer_with_state(state, headers, &no_params, body)
-            .await),
+        _ => Err(BLOCKLIST_READ.unavailable_response()),
     }
 }
 

@@ -3,6 +3,9 @@
 use super::sampling::*;
 use super::*;
 use crate::data_security::content_scan::findings::{record_telemetry_scan, ScanOf};
+use crate::data_security::content_scan::model_files::{
+    create_server_model_context, recognize_fields_async,
+};
 use crate::data_security::content_scan::sampler::ContentScanResult;
 use crate::data_security::content_scan::setup::{scan_setup, ScanSetup};
 use crate::data_security::data_type_proving::get_telemetry_shadow_detectors;
@@ -25,8 +28,9 @@ use ou_data_classifier::content_fields::{
     DataStoreLocationKind, FindingSampleRecord, LocationFindings,
 };
 use ou_data_classifier::data_confidence::DataConfidence;
-use ou_data_classifier::field_classifier::{classify_field_with, FieldOptions};
+use ou_data_classifier::field_classifier::{classify_field_with, FieldOptions, ModelRecognitions};
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
+use ou_data_classifier::ner_model::{get_model_warnings, BudgetScope};
 use ou_data_classifier::password_hashes::find_plaintext_password_fields;
 use ou_data_classifier::shadow_count::{
     count_shadow_field, shadow_store_key, ShadowCounts, ShadowDetector,
@@ -241,7 +245,7 @@ pub(super) fn share_unplaced_attributes_by_owner(scans: &mut [TelemetryStoreScan
     }
 }
 
-pub(super) fn finalize_sample(
+pub(super) async fn finalize_sample(
     sample: StoreSample,
     setup: &ScanSetup,
     shadow_detectors: &[ShadowDetector],
@@ -254,14 +258,35 @@ pub(super) fn finalize_sample(
     let mut unplaced_fields: Vec<UnplacedField> = Vec::new();
     let neighbour_names_owned: Vec<String> = sample.location_kinds.keys().cloned().collect();
     let neighbour_refs: Vec<&str> = neighbour_names_owned.iter().map(String::as_str).collect();
+    let model_store_key = format!("{}:{}", sample.kind, sample.owner_id);
 
-    let field_options = FieldOptions {
-        max_matched_value_indexes: MAX_FINDING_SAMPLE_RECORDS,
-        ..FieldOptions::default()
+    let recognitions = if setup.model.is_some() {
+        let owned_fields: Vec<(String, Vec<FieldValue>, bool)> = collected
+            .iter()
+            .map(|f| {
+                let path = f.path.to_string();
+                let is_body =
+                    sample.location_kinds.get(&path) == Some(&DataStoreLocationKind::Body);
+                (path, f.values.clone(), is_body)
+            })
+            .collect();
+        recognize_fields_async(setup.model.as_ref(), &model_store_key, owned_fields).await
+    } else {
+        None
     };
 
     for field in collected {
         let path = field.path.to_string();
+        let location_kind = sample
+            .location_kinds
+            .get(&path)
+            .copied()
+            .unwrap_or(DataStoreLocationKind::Attribute);
+        let field_options = FieldOptions {
+            max_matched_value_indexes: MAX_FINDING_SAMPLE_RECORDS,
+            recognitions: recognitions.as_ref().map(|r| r as &dyn ModelRecognitions),
+            read_with_model: location_kind == DataStoreLocationKind::Body,
+        };
         count_shadow_field(&mut shadow_counts, shadow_detectors, &path, &field.values);
         let classifications =
             classify_field_with(&path, &field.values, &setup.scanner, &field_options);
@@ -269,6 +294,7 @@ pub(super) fn finalize_sample(
             for classification in &classifications {
                 if classification.found.confidence == DataConfidence::High
                     && !classification.is_free_text
+                    && !classification.found_by_model
                 {
                     for val in &field.values {
                         if let FieldValue::Text(text) = val {
@@ -282,11 +308,6 @@ pub(super) fn finalize_sample(
                     }
                 }
             }
-            let location_kind = sample
-                .location_kinds
-                .get(&path)
-                .copied()
-                .unwrap_or(DataStoreLocationKind::Attribute);
             let sample_records = sample_records_by_data_type(
                 &classifications,
                 sample.records_by_location.get(&path).map(Vec::as_slice),
@@ -301,11 +322,6 @@ pub(super) fn finalize_sample(
             continue;
         }
 
-        let location_kind = sample
-            .location_kinds
-            .get(&path)
-            .copied()
-            .unwrap_or(DataStoreLocationKind::Attribute);
         if let Some(unplaced) =
             describe_unplaced_attribute(&path, location_kind, &field.values, &neighbour_refs)
         {
@@ -354,6 +370,7 @@ pub(super) fn finalize_sample(
             "The telemetry scan reached its byte budget before every record was read.".to_string(),
         );
     }
+    warnings.extend(get_model_warnings(setup.model.as_ref(), &model_store_key));
 
     let next_state = sample.metric_cursor.map(|cursor| {
         let mut state = Map::new();
@@ -506,25 +523,23 @@ pub async fn scan_project_telemetry(
     let owner_names = read_owner_names(pool, project_id, &state.stores).await;
     let shadow_detectors_by_store =
         get_telemetry_shadow_detectors(pool, project_id, &setup.allowed_values).await;
-    let mut scans: Vec<TelemetryStoreScan> = state
-        .stores
-        .into_iter()
-        .map(|(_, sample)| {
-            let service_id = sample.owner_id.clone();
-            let store_kind = sample.kind;
-            let service_name = owner_names.get(&service_id.to_lowercase()).cloned();
-            let store_key = shadow_store_key(store_kind, &service_id);
-            let detectors = shadow_detectors_by_store
-                .get(&store_key)
-                .map_or(&[][..], Vec::as_slice);
-            TelemetryStoreScan {
-                service_id,
-                service_name,
-                kind: store_kind,
-                result: finalize_sample(sample, setup, detectors),
-            }
-        })
-        .collect();
+    let mut scans: Vec<TelemetryStoreScan> = Vec::with_capacity(state.stores.len());
+    for (_, sample) in state.stores {
+        let service_id = sample.owner_id.clone();
+        let store_kind = sample.kind;
+        let service_name = owner_names.get(&service_id.to_lowercase()).cloned();
+        let store_key = shadow_store_key(store_kind, &service_id);
+        let detectors = shadow_detectors_by_store
+            .get(&store_key)
+            .map_or(&[][..], Vec::as_slice);
+        let result = finalize_sample(sample, setup, detectors).await;
+        scans.push(TelemetryStoreScan {
+            service_id,
+            service_name,
+            kind: store_kind,
+            result,
+        });
+    }
     share_unplaced_attributes_by_owner(&mut scans);
     scans
 }
@@ -644,7 +659,7 @@ pub async fn scan_project_telemetry_job(
         return Ok(TelemetryScanOutcome::default());
     }
 
-    let setup = scan_setup(
+    let mut setup = scan_setup(
         &deps.pool,
         project_id,
         deps.service.encryption_secret(),
@@ -655,6 +670,9 @@ pub async fn scan_project_telemetry_job(
     if !setup.is_telemetry_scan_enabled {
         return Ok(TelemetryScanOutcome::default());
     }
+    setup.model =
+        create_server_model_context(setup.wants_telemetry_model, BudgetScope::Telemetry, None)
+            .await;
 
     let owners_not_scanned = match telemetry_owners_not_scanned(&deps.pool, project_id).await {
         Ok(map) => map,

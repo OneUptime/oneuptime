@@ -14,6 +14,7 @@
 //!   `sum`/`avg`/`min`/`max`/`count` with `by`/`without`, binary arithmetic,
 //!   and scalar constants).
 
+use crate::infra_scoping::{ch_quote, ch_ts};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
 use serde::{Deserialize, Serialize};
@@ -1645,6 +1646,50 @@ fn combine_prom_binary(
     out
 }
 
+fn anchor_promql_regex(pattern: &str) -> String {
+    format!("^(?:{pattern})$")
+}
+
+fn promql_matcher_clauses(metric_name: Option<&str>, matchers: &[LabelMatcher]) -> Vec<String> {
+    let mut clauses = Vec::new();
+    let mut effective_name = metric_name.map(ToString::to_string);
+    for m in matchers {
+        if m.name == "__name__" {
+            match m.op {
+                LabelMatchOp::Eq => effective_name = Some(m.value.clone()),
+                LabelMatchOp::Neq => clauses.push(format!("name != {}", ch_quote(&m.value))),
+                LabelMatchOp::Regex => clauses.push(format!(
+                    "match(name, {})",
+                    ch_quote(&anchor_promql_regex(&m.value))
+                )),
+                LabelMatchOp::NotRegex => clauses.push(format!(
+                    "NOT match(name, {})",
+                    ch_quote(&anchor_promql_regex(&m.value))
+                )),
+            }
+            continue;
+        }
+        let col = format!("attributes[{}]", ch_quote(&m.name));
+        let clause = match m.op {
+            LabelMatchOp::Eq => format!("{col} = {}", ch_quote(&m.value)),
+            LabelMatchOp::Neq => format!("{col} != {}", ch_quote(&m.value)),
+            LabelMatchOp::Regex => {
+                format!("match({col}, {})", ch_quote(&anchor_promql_regex(&m.value)))
+            }
+            LabelMatchOp::NotRegex => format!(
+                "NOT match({col}, {})",
+                ch_quote(&anchor_promql_regex(&m.value))
+            ),
+        };
+        clauses.push(clause);
+    }
+
+    if let Some(name) = effective_name {
+        clauses.push(format!("name = {}", ch_quote(&name)));
+    }
+    clauses
+}
+
 async fn fetch_selector_series(
     client: &ClickHouseClient,
     project_id: Uuid,
@@ -1677,32 +1722,7 @@ async fn fetch_selector_series(
         clauses.push(format!("primaryEntityId IN ({in_list})"));
     }
 
-    let mut effective_name = metric_name.map(ToString::to_string);
-    for m in matchers {
-        if m.name == "__name__" {
-            match m.op {
-                LabelMatchOp::Eq => effective_name = Some(m.value.clone()),
-                LabelMatchOp::Neq => clauses.push(format!("name != {}", ch_quote(&m.value))),
-                LabelMatchOp::Regex => clauses.push(format!("match(name, {})", ch_quote(&m.value))),
-                LabelMatchOp::NotRegex => {
-                    clauses.push(format!("NOT match(name, {})", ch_quote(&m.value)))
-                }
-            }
-            continue;
-        }
-        let col = format!("attributes[{}]", ch_quote(&m.name));
-        let clause = match m.op {
-            LabelMatchOp::Eq => format!("{col} = {}", ch_quote(&m.value)),
-            LabelMatchOp::Neq => format!("{col} != {}", ch_quote(&m.value)),
-            LabelMatchOp::Regex => format!("match({col}, {})", ch_quote(&m.value)),
-            LabelMatchOp::NotRegex => format!("NOT match({col}, {})", ch_quote(&m.value)),
-        };
-        clauses.push(clause);
-    }
-
-    if let Some(name) = effective_name {
-        clauses.push(format!("name = {}", ch_quote(&name)));
-    }
+    clauses.extend(promql_matcher_clauses(metric_name, matchers));
 
     let sql = format!(
         "SELECT toUnixTimestamp64Milli(time) AS tsMs, value, attributes \
@@ -1814,17 +1834,6 @@ fn ms_to_rfc3339(ms: i64) -> String {
     DateTime::from_timestamp_millis(ms)
         .unwrap_or_else(Utc::now)
         .to_rfc3339()
-}
-
-fn ch_quote(raw: &str) -> String {
-    ou_db_ch::quote_clickhouse_string(raw)
-}
-
-fn ch_ts(dt: DateTime<Utc>) -> String {
-    format!(
-        "toDateTime64('{}', 6, 'UTC')",
-        dt.format("%Y-%m-%d %H:%M:%S%.6f")
-    )
 }
 
 #[cfg(test)]
@@ -2004,5 +2013,41 @@ mod tests {
             );
         }
         assert_eq!(parse_promql_duration_secs("290y"), Some(290 * 365 * 86_400));
+    }
+
+    #[test]
+    fn promql_regex_matchers_are_full_string_anchored_in_sql_clauses() {
+        let matchers = vec![
+            LabelMatcher {
+                name: "__name__".to_string(),
+                op: LabelMatchOp::Regex,
+                value: "http_requests_total".to_string(),
+            },
+            LabelMatcher {
+                name: "env".to_string(),
+                op: LabelMatchOp::Regex,
+                value: "prod|staging".to_string(),
+            },
+            LabelMatcher {
+                name: "status".to_string(),
+                op: LabelMatchOp::NotRegex,
+                value: "2..".to_string(),
+            },
+            LabelMatcher {
+                name: "empty".to_string(),
+                op: LabelMatchOp::Regex,
+                value: String::new(),
+            },
+        ];
+        let clauses = promql_matcher_clauses(None, &matchers);
+        assert_eq!(
+            clauses,
+            vec![
+                "match(name, '^(?:http_requests_total)$')".to_string(),
+                "match(attributes['env'], '^(?:prod|staging)$')".to_string(),
+                "NOT match(attributes['status'], '^(?:2..)$')".to_string(),
+                "match(attributes['empty'], '^(?:)$')".to_string(),
+            ]
+        );
     }
 }

@@ -1,6 +1,6 @@
 //! Integration tests for `oneuptime-agent`.
 
-use std::io::{BufRead, BufReader, Lines};
+use std::io::{BufRead, BufReader, Lines, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 
@@ -271,4 +271,67 @@ fn daemon_exits_cleanly_on_sigterm() -> TestResult {
 #[test]
 fn daemon_exits_cleanly_on_sigint() -> TestResult {
     stop_daemon_with("-INT")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn service_lifecycle_logging_and_resource_ai_parse_reach_via_binary() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("config.json");
+    let unit_dir = dir.path().join("systemd");
+    let systemd_runs = dir.path().join("run-systemd-system");
+    std::fs::create_dir_all(&systemd_runs)?;
+    configure(&config, &unit_dir)?;
+
+    let run = |systemctl: &str, args: &[&str]| {
+        Command::new(BIN)
+            .env("ONEUPTIME_AGENT_CONFIG_PATH", &config)
+            .env("ONEUPTIME_AGENT_LOG_PATH", log_file(&config))
+            .env("ONEUPTIME_AGENT_SYSTEMD_UNIT_DIR", &unit_dir)
+            .env("ONEUPTIME_AGENT_SYSTEMD_RUNTIME_DIR", &systemd_runs)
+            .env("ONEUPTIME_AGENT_SYSTEMCTL_BIN", systemctl)
+            .args(args)
+            .output()
+    };
+
+    for sub in [
+        &["start"][..],
+        &["stop"][..],
+        &["restart"][..],
+        &["status"][..],
+        &["logs", "-n", "5"][..],
+    ] {
+        let out = run("echo", sub)?;
+        assert!(out.status.success(), "{sub:?}: {out:?}");
+    }
+
+    // Failing service command writes a `<cmd> failed:` line to the agent log.
+    let fail = run("false", &["stop"])?;
+    assert!(!fail.status.success());
+    let log_text = std::fs::read_to_string(log_file(&config))?;
+    assert!(log_text.contains("stop failed:"), "{log_text}");
+
+    let uninstall = run("echo", &["uninstall"])?;
+    assert!(uninstall.status.success(), "{uninstall:?}");
+    assert!(!config.exists());
+
+    // `resource-ai parse-reach` reads stdin and prints JSON reach output.
+    let mut child = Command::new(BIN)
+        .args(["resource-ai", "parse-reach"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(
+            b"oneuptime-openstack-reach route server reboot\noneuptime-openstack-reach kind changes\noneuptime-openstack-reach complete yes\n",
+        )?;
+    }
+    let out = child.wait_with_output()?;
+    assert!(out.status.success(), "{out:?}");
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(parsed["route"], "server reboot", "{parsed}");
+    assert_eq!(parsed["kind"], "changes", "{parsed}");
+    assert_eq!(parsed["isComplete"], true, "{parsed}");
+    Ok(())
 }

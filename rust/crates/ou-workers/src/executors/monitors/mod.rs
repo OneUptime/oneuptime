@@ -318,7 +318,8 @@ pub(super) async fn fail_template_change(
                "progress" = $4,
                "completedAt" = NOW(),
                "updatedAt" = NOW()
-           WHERE "_id" = $1"#,
+           WHERE "_id" = $1
+             AND "status" NOT IN ('Completed', 'Cancelled')"#,
     )
     .bind(change_id)
     .bind(message)
@@ -404,7 +405,46 @@ pub(super) async fn run_template_changes(
     Ok(processed_changes)
 }
 
+fn template_change_advisory_lock_key(change_id: Uuid) -> i64 {
+    let bytes = change_id.as_bytes();
+    let hi = i64::from_be_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ]);
+    let lo = i64::from_be_bytes([
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+    ]);
+    // Domain-separated XOR hash for MonitorTemplateChange advisory locking.
+    hi ^ lo ^ 0x4d54_4348_4c4f_434b_i64
+}
+
 pub(super) async fn execute_single_template_change(
+    deps: &ExecutorDeps,
+    change_id: Uuid,
+    deadline: &JobDeadline,
+) -> Result<bool, HandlerError> {
+    // Serialize concurrent rollouts of the same MonitorTemplateChange across worker pods
+    // using a PostgreSQL session advisory lock on a pinned connection (#16143).
+    let lock_key = template_change_advisory_lock_key(change_id);
+    let mut lock_conn = deps.pool.acquire().await.map_err(failed)?;
+    let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+        .bind(lock_key)
+        .fetch_one(&mut *lock_conn)
+        .await
+        .map_err(failed)?;
+    if !acquired {
+        return Ok(false);
+    }
+
+    let result = run_claimed_template_change(deps, change_id, deadline).await;
+    let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(lock_key)
+        .execute(&mut *lock_conn)
+        .await;
+    drop(lock_conn);
+    result
+}
+
+async fn run_claimed_template_change(
     deps: &ExecutorDeps,
     change_id: Uuid,
     deadline: &JobDeadline,
@@ -416,7 +456,10 @@ pub(super) async fn execute_single_template_change(
                "updatedAt" = NOW()
            WHERE "_id" = $1
              AND "deletedAt" IS NULL
-             AND "status" IN ('Pending', 'Queued', 'Running')
+             AND (
+                 "status" IN ('Pending', 'Queued')
+                 OR ("status" = 'Running' AND COALESCE("resumeCount", 0) > 0)
+             )
            RETURNING "projectId", "monitorTemplateId", "monitorTemplateName",
                      "settings", "monitorIds", "results", "progress",
                      "stopRequestedAt", "networkDeviceAutoImportRuleId""#,
@@ -723,8 +766,7 @@ pub(super) async fn load_monitor_template_for_worker(
     )
     .bind(template_id)
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    .await?;
 
     Ok(Some(LoadedTemplate {
         id: row.try_get("_id")?,

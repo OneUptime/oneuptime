@@ -425,6 +425,81 @@ async fn an_address_and_a_profile_a_server_admin_changed_are_told_to_their_perso
     Ok(())
 }
 
+async fn verifying_email_via_user_update_seeds_default_notification_settings(
+    world: &World,
+) -> TestResult {
+    let admin = world.person("verify-admin", (true, true)).await?;
+    let member = world.person("verify-member", (false, true)).await?;
+    sqlx::query(r#"UPDATE "User" SET "isEmailVerified" = false WHERE "_id" = $1::uuid"#)
+        .bind(&member.id)
+        .execute(&world.pool)
+        .await?;
+    let project_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Verify Proj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("verify-proj-{project_id}"))
+    .execute(&world.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, 'Ops', $3)"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .bind(format!("ops-{team_id}"))
+    .execute(&world.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES (gen_random_uuid(), 1, $1, $2, $3::uuid, true)"#,
+    )
+    .bind(project_id)
+    .bind(team_id)
+    .bind(&member.id)
+    .execute(&world.pool)
+    .await?;
+
+    world
+        .saves(&admin, &member, json!({ "isEmailVerified": true }), 0)
+        .await?;
+
+    let email_rows: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserEmail" WHERE "projectId" = $1 AND "userId" = $2::uuid AND "isVerified" = true"#,
+    )
+    .bind(project_id)
+    .bind(&member.id)
+    .fetch_one(&world.pool)
+    .await?;
+    let rule_rows: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserNotificationRule" WHERE "projectId" = $1 AND "userId" = $2::uuid"#,
+    )
+    .bind(project_id)
+    .bind(&member.id)
+    .fetch_one(&world.pool)
+    .await?;
+    let setting_rows: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserNotificationSetting" WHERE "projectId" = $1 AND "userId" = $2::uuid"#,
+    )
+    .bind(project_id)
+    .bind(&member.id)
+    .fetch_one(&world.pool)
+    .await?;
+    let reminder_rows: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserOnCallShiftReminder" WHERE "projectId" = $1 AND "userId" = $2::uuid"#,
+    )
+    .bind(project_id)
+    .bind(&member.id)
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(email_rows, 1);
+    assert_eq!(rule_rows, 4);
+    assert_eq!(setting_rows, 55);
+    assert_eq!(reminder_rows, 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_accounts_person_is_emailed_what_changed_of_it() -> TestResult {
     let Some(world) = world().await? else {
@@ -432,5 +507,6 @@ async fn an_accounts_person_is_emailed_what_changed_of_it() -> TestResult {
     };
     a_new_address_is_emailed_its_link_or_that_it_is_taken(&world).await?;
     a_changed_password_is_told_to_its_person_and_a_first_one_is_not(&world).await?;
-    an_address_and_a_profile_a_server_admin_changed_are_told_to_their_person(&world).await
+    an_address_and_a_profile_a_server_admin_changed_are_told_to_their_person(&world).await?;
+    verifying_email_via_user_update_seeds_default_notification_settings(&world).await
 }

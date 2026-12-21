@@ -632,25 +632,22 @@ impl RbacEngine {
         self.check_billing_permissions(table, props, op, update_data)?;
 
         // Tenant isolation pin
+        let mut tenant_excluded = false;
         if let Some(tc) = table.tenant_column {
             if let Some(ref tid) = tenant_id {
                 let tid_uuid = validate_uuid(tid)?;
-                // Cross-tenant protection: if caller passed a DIFFERENT tenant in query, never widen!
+                let tid_str = tid_uuid.to_string();
+                // Cross-tenant & filter-preserving protection (#16131): evaluate any filter on the
+                // tenant column via `projects_the_filter_keeps`. When `tid_uuid` is excluded,
+                // keep running all table/query/select/sort RBAC checks so unauthorized callers still
+                // receive `NotAuthorized`, and force `ScopePredicate::False` at the end.
                 if let Some(existing_val) = query.get(tc) {
-                    if let Ok(req_uuid) = extract_uuid(existing_val) {
-                        if req_uuid != tid_uuid {
-                            return Ok(RbacQueryResult {
-                                branches: vec![ScopedQueryBranch {
-                                    query,
-                                    scope_predicates: vec![ScopePredicate::False],
-                                }],
-                                withholding: ColumnWithholdingPlan::default(),
-                                withholding_by_tenant: Vec::new(),
-                            });
-                        }
+                    let kept = projects_the_filter_keeps(table, existing_val)?;
+                    if !kept.keeps(&tid_str) {
+                        tenant_excluded = true;
                     }
                 }
-                query.insert(tc.to_string(), Value::String(tid_uuid.to_string()));
+                query.insert(tc.to_string(), Value::String(tid_str));
             } else if !table.allow_user_query_without_tenant
                 && !Self::table_permissions(table, op).contains(&"Public")
             {
@@ -729,6 +726,10 @@ impl RbacEngine {
                     return Err(self.deny(props, refusal));
                 }
             }
+        }
+
+        if tenant_excluded {
+            scope_predicates = vec![ScopePredicate::False];
         }
 
         Ok(RbacQueryResult {

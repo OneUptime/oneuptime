@@ -21,7 +21,7 @@ use ou_domain_core::cloud_savings::cloud::{
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::cloud_savings::target::is_aws_region;
 use ou_domain_core::cloud_savings::xml::{read_children, read_tag};
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use ou_http_kit::encode_uri_component;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -53,17 +53,6 @@ const CLOUD_ACCOUNTS_MAX: i64 = 50;
 const NO_SUCH_ENTITY: &str = "NoSuchEntity";
 const CLOUDTRAIL_LOOKUP_TARGET: &str =
     "com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101.LookupEvents";
-
-const JS_ENCODE_URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'!')
-    .remove(b'~')
-    .remove(b'*')
-    .remove(b'\'')
-    .remove(b'(')
-    .remove(b')');
 
 /// AWS partition (`AwsPartition`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,7 +135,7 @@ pub fn get_aws_iam_user_url(partition: AwsPartition, user_name: &str) -> String 
     format!(
         "https://{}/iam/home#/users/details/{}",
         partition.console_host(),
-        utf8_percent_encode(user_name, JS_ENCODE_URI_COMPONENT)
+        encode_uri_component(user_name)
     )
 }
 
@@ -155,7 +144,7 @@ pub fn get_aws_iam_role_url(partition: AwsPartition, role_name: &str) -> String 
     format!(
         "https://{}/iam/home#/roles/details/{}",
         partition.console_host(),
-        utf8_percent_encode(role_name, JS_ENCODE_URI_COMPONENT)
+        encode_uri_component(role_name)
     )
 }
 

@@ -495,4 +495,36 @@ mod tests {
             assert!(!is_placeholder_digits(js(real).as_js()), "{real}");
         }
     }
+
+    #[test]
+    fn quick_checks_and_detector_metadata_accessors_work() {
+        let def_both = DetectorDefinition {
+            quick_check: Some(QuickCheck::both(&["token"], &["secret"]).in_lower_case()),
+            ..DetectorDefinition::of("test-both", "token")
+        };
+        let det = DataTypeDetector::from(&def_both);
+        assert!(det.is_compiled());
+        assert!(det.passes_quick_check(js("TOKEN and SECRET").as_js()));
+        assert!(!det.passes_quick_check(js("TOKEN only").as_js()));
+        assert!(matches!(
+            QuickCheck::Digit.in_lower_case(),
+            QuickCheck::Digit
+        ));
+
+        let def_digit = DetectorDefinition {
+            quick_check: Some(QuickCheck::Digit),
+            ..DetectorDefinition::of("test-digit", "[0-9]+")
+        };
+        let det_digit = DataTypeDetector::from(&def_digit);
+        assert!(det_digit.passes_quick_check(js("id=42").as_js()));
+        assert!(!det_digit.passes_quick_check(js("no digits").as_js()));
+        assert!(det_digit.field_value_pattern().is_none());
+
+        let def_plain = DetectorDefinition::of("test-plain", "abc");
+        let det_plain = DataTypeDetector::from(&def_plain);
+        assert!(det_plain.passes_quick_check(js("anything").as_js()));
+        assert_eq!(det_plain.value_group(), 0);
+        assert!(det_plain.keywords().is_empty());
+        assert!(det_plain.negative_keywords().is_empty());
+    }
 }

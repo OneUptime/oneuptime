@@ -812,8 +812,13 @@ async fn a_project_is_asked_as_the_api_asks_it(world: &World) -> TestResult {
         .inner
         .mark_sso_satisfied(&person.user_id, &sso);
     assert!(allowed(&world.join(&token, &sso, None).await?).is_some());
-    // Not a member, however they signed in.
+    // Not a member, even BEFORE satisfying SSO: must return NotAuthorized (identical to a
+    // nonexistent or non-SSO project), never SsoRequired (no cross-tenant SSO oracle).
     let stranger = world.person(false).await?;
+    assert_eq!(
+        world.join(&world.token(&stranger)?, &sso, None).await?,
+        HandshakeAuthResult::NotAuthorized
+    );
     world
         .resolver
         .inner

@@ -4,18 +4,53 @@
 
 // UX rule: Docs/ux/README.md#asking-people
 
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
-use axum::Router;
+use axum::routing::post as axum_post;
+use axum::{Json, Router};
 use http_body_util::BodyExt;
 use ou_frontend_host::docs::{
-    load_docs_locales, render_docs_markdown, DocsContentStore, DocsEngine, DocsNavGroup,
-    DocsNavLink, DocsPlaceholderContext, DocsScreenManifest,
+    load_docs_locales, render_docs_markdown, DocsAnalyticsEvent, DocsAnalyticsSink,
+    DocsContentStore, DocsEdition, DocsEngine, DocsNavGroup, DocsNavLink, DocsPlaceholderContext,
+    DocsScreenManifest, PostHogDocsAnalyticsSink, DOCS_FEEDBACK_GIVEN_EVENT,
+    DOCS_SEARCH_FOUND_NOTHING_EVENT,
 };
+use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::future::IntoFuture;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 use tower::ServiceExt;
+use uuid::Uuid;
+
+#[derive(Default)]
+struct RecordingAnalyticsSink {
+    events: Mutex<Vec<DocsAnalyticsEvent>>,
+}
+
+#[async_trait]
+impl DocsAnalyticsSink for RecordingAnalyticsSink {
+    async fn capture(&self, event: DocsAnalyticsEvent) {
+        self.events.lock().push(event);
+    }
+}
+
+struct CountingAnalyticsSink {
+    count: AtomicUsize,
+}
+
+#[async_trait]
+impl DocsAnalyticsSink for CountingAnalyticsSink {
+    async fn capture(&self, _event: DocsAnalyticsEvent) {
+        self.count.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1164,10 +1199,12 @@ async fn docs_answers_are_kept_for_the_servers_admins_while_a_master_admin_keeps
 
 #[tokio::test]
 async fn reports_are_taken_as_docs_feedback_and_docs_search_report_take_them() -> TestResult {
-    use ou_frontend_host::docs::DocsSearchFoundNothing;
-    let mut engine = engine_with(nav(), &monitor_pages());
-    engine.analytics_configured = true;
-    let engine = Arc::new(engine);
+    let sink = Arc::new(RecordingAnalyticsSink::default());
+    let engine = Arc::new(
+        engine_with(nav(), &monitor_pages())
+            .with_edition(DocsEdition::Cloud)
+            .with_analytics_sink(Arc::clone(&sink) as Arc<dyn DocsAnalyticsSink>),
+    );
     let app = Arc::clone(&engine).into_router();
 
     // A no with one of the reasons, read in German; a yes in a language the docs
@@ -1205,21 +1242,25 @@ async fn reports_are_taken_as_docs_feedback_and_docs_search_report_take_them() -
     assert_eq!(report.status, StatusCode::NO_CONTENT);
     let english = post_json(&app, "/docs/search/found-nothing", r#"{"query":"helm"}"#).await?;
     assert_eq!(english.status, StatusCode::NO_CONTENT);
-    assert_eq!(
-        engine.recorded_found_nothing.read().clone(),
-        vec![
-            DocsSearchFoundNothing {
-                scrubbed_query: "kubernetes".to_string(),
-                query_length: 10,
-                language: "fr".to_string(),
-            },
-            DocsSearchFoundNothing {
-                scrubbed_query: "helm".to_string(),
-                query_length: 4,
-                language: "en".to_string(),
-            },
-        ]
-    );
+    let recorded = sink.events.lock().clone();
+    assert_eq!(recorded.len(), 4);
+    assert_eq!(recorded[0].event, DOCS_FEEDBACK_GIVEN_EVENT);
+    assert_eq!(recorded[0].properties["page"], "monitor/api-monitor");
+    assert_eq!(recorded[0].properties["is_helpful"], false);
+    assert_eq!(recorded[0].properties["reason"], "missing");
+    assert_eq!(recorded[0].properties["language"], "de");
+    assert_eq!(recorded[1].event, DOCS_FEEDBACK_GIVEN_EVENT);
+    assert_eq!(recorded[1].properties["is_helpful"], true);
+    assert!(recorded[1].properties.get("reason").is_none());
+    assert_eq!(recorded[1].properties["language"], "en");
+    assert_eq!(recorded[2].event, DOCS_SEARCH_FOUND_NOTHING_EVENT);
+    assert_eq!(recorded[2].properties["query"], "kubernetes");
+    assert_eq!(recorded[2].properties["query_length"], 10);
+    assert_eq!(recorded[2].properties["language"], "fr");
+    assert_eq!(recorded[3].event, DOCS_SEARCH_FOUND_NOTHING_EVENT);
+    assert_eq!(recorded[3].properties["query"], "helm");
+    assert_eq!(recorded[3].properties["query_length"], 4);
+    assert_eq!(recorded[3].properties["language"], "en");
 
     // At most 2 KiB, sent and inflated (413); a body that does not inflate or
     // parse is refused (400).
@@ -1235,7 +1276,7 @@ async fn reports_are_taken_as_docs_feedback_and_docs_search_report_take_them() -
         let not_json = post_raw(&app, uri, false, b"not json".to_vec()).await?;
         assert_eq!(not_json.status, StatusCode::BAD_REQUEST, "{uri}");
     }
-    assert_eq!(engine.recorded_found_nothing.read().len(), 2);
+    assert_eq!(sink.events.lock().len(), 4);
 
     // Where no analytics is set up, an answer is taken and dropped.
     let quiet = router(engine_with(nav(), &monitor_pages()));
@@ -1718,20 +1759,23 @@ async fn a_markdown_page_that_is_not_there_is_an_empty_html_404() -> TestResult 
 async fn a_search_report_is_measured_as_javascript_measures_text() -> TestResult {
     // DocsSearchReport.read: query.slice(0, 500).trim(), at least 2 long, in UTF-16
     // units: "😀" is 2 long, and 300 of them are cut to 250.
-    let mut engine = engine_with(nav(), &monitor_pages());
-    engine.analytics_configured = true;
-    let engine = Arc::new(engine);
+    let sink = Arc::new(RecordingAnalyticsSink::default());
+    let engine = Arc::new(
+        engine_with(nav(), &monitor_pages())
+            .with_edition(DocsEdition::Cloud)
+            .with_analytics_sink(Arc::clone(&sink) as Arc<dyn DocsAnalyticsSink>),
+    );
     let app = Arc::clone(&engine).into_router();
     let emoji = post_json(&app, "/docs/search/found-nothing", r#"{"query":"😀"}"#).await?;
     assert_eq!(emoji.status, StatusCode::NO_CONTENT);
     let many = format!(r#"{{"query":"{}"}}"#, "😀".repeat(300));
     let cut = post_json(&app, "/docs/search/found-nothing", &many).await?;
     assert_eq!(cut.status, StatusCode::NO_CONTENT);
-    let lengths: Vec<usize> = engine
-        .recorded_found_nothing
-        .read()
+    let lengths: Vec<u64> = sink
+        .events
+        .lock()
         .iter()
-        .map(|report| report.query_length)
+        .filter_map(|event| event.properties.get("query_length")?.as_u64())
         .collect();
     assert_eq!(lengths, vec![2, 500]);
     Ok(())
@@ -2683,5 +2727,183 @@ async fn pages_follow_the_servers_help_and_support_settings() -> TestResult {
         always.contains(r#"data-reference-github href="https://github.com/oneuptime/oneuptime""#)
     );
     assert!(always.contains(r#"data-reference-chat="oneuptime""#));
+    Ok(())
+}
+
+/// Verifies `#16153`:
+/// 1. `PostHogDocsAnalyticsSink` posts the exact `docs/feedback_given` and
+///    `docs/search_found_nothing` JSON payloads to `{ANALYTICS_HOST}/capture/` with PII scrubbed,
+///    anonymous UUID `distinct_id`, and `$process_person_profile: false`.
+/// 2. Cloud-only search words are omitted on self-hosted editions.
+/// 3. High-volume unauthenticated traffic keeps O(1) memory with no unbounded `Vec`.
+/// 4. `/docs/static/*?v=<hash>` reuses `DocsStaticUrls`'s cached SHA-256 prefixes.
+#[tokio::test]
+async fn docs_analytics_posts_exact_posthog_payloads_and_caches_static_hashes() -> TestResult {
+    let (tx, mut rx) = mpsc::unbounded_channel::<serde_json::Value>();
+    let mock_posthog = Router::new().route(
+        "/capture/",
+        axum_post(move |Json(body): Json<serde_json::Value>| {
+            let tx = tx.clone();
+            async move {
+                let _ = tx.send(body);
+                StatusCode::OK
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let host = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(axum::serve(listener, mock_posthog).into_future());
+
+    // 1. Cloud edition: feedback + found-nothing with PII scrubbed (keeping `k8s`).
+    let sink = Arc::new(PostHogDocsAnalyticsSink::new(&host, "phc_test_key_123"));
+    let cloud_app = router(
+        engine_with(nav(), &monitor_pages())
+            .with_edition(DocsEdition::Cloud)
+            .with_analytics_sink(sink),
+    );
+    assert_eq!(
+        post_json(
+            &cloud_app,
+            "/docs/feedback",
+            r#"{"page":"monitor/api-monitor","isHelpful":false,"reason":"unclear","language":"es"}"#,
+        )
+        .await?
+        .status,
+        StatusCode::NO_CONTENT
+    );
+    let fb_payload = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await?
+        .ok_or("missing feedback PostHog event")?;
+    assert_eq!(fb_payload["api_key"], "phc_test_key_123");
+    assert_eq!(fb_payload["event"], DOCS_FEEDBACK_GIVEN_EVENT);
+    let fb_id = fb_payload["distinct_id"]
+        .as_str()
+        .ok_or("missing feedback distinct_id")?;
+    assert!(Uuid::parse_str(fb_id).is_ok());
+    assert_eq!(fb_payload["properties"]["source"], "oneuptime-docs");
+    assert_eq!(fb_payload["properties"]["$process_person_profile"], false);
+    assert_eq!(fb_payload["properties"]["page"], "monitor/api-monitor");
+    assert_eq!(fb_payload["properties"]["is_helpful"], false);
+    assert_eq!(fb_payload["properties"]["reason"], "unclear");
+    assert_eq!(fb_payload["properties"]["edition"], "cloud");
+    assert_eq!(fb_payload["properties"]["language"], "es");
+
+    let raw_query = "alice@acme.com k8s 10.0.0.4 https://internal.example setup";
+    assert_eq!(
+        post_json(
+            &cloud_app,
+            "/docs/search/found-nothing",
+            &serde_json::json!({ "query": raw_query, "language": "fr" }).to_string(),
+        )
+        .await?
+        .status,
+        StatusCode::NO_CONTENT
+    );
+    let search_payload = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await?
+        .ok_or("missing search PostHog event")?;
+    assert_eq!(search_payload["api_key"], "phc_test_key_123");
+    assert_eq!(search_payload["event"], DOCS_SEARCH_FOUND_NOTHING_EVENT);
+    let search_id = search_payload["distinct_id"]
+        .as_str()
+        .ok_or("missing search distinct_id")?;
+    assert!(Uuid::parse_str(search_id).is_ok());
+    assert_ne!(fb_id, search_id);
+    assert_eq!(search_payload["properties"]["source"], "oneuptime-docs");
+    assert_eq!(
+        search_payload["properties"]["$process_person_profile"],
+        false
+    );
+    assert_eq!(search_payload["properties"]["query"], "k8s setup");
+    assert_eq!(
+        search_payload["properties"]["query_length"],
+        raw_query.len()
+    );
+    assert_eq!(search_payload["properties"]["edition"], "cloud");
+    assert_eq!(search_payload["properties"]["language"], "fr");
+
+    // 2. Non-Cloud edition omits Cloud-only `query` words while keeping `query_length`.
+    let ent_sink = Arc::new(PostHogDocsAnalyticsSink::new(&host, "phc_ent_key"));
+    let ent_app = router(
+        engine_with(nav(), &monitor_pages())
+            .with_edition(DocsEdition::Enterprise)
+            .with_analytics_sink(ent_sink),
+    );
+    assert_eq!(
+        post_json(
+            &ent_app,
+            "/docs/search/found-nothing",
+            r#"{"query":"kubernetes ingress","language":"en"}"#,
+        )
+        .await?
+        .status,
+        StatusCode::NO_CONTENT
+    );
+    let ent_payload = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await?
+        .ok_or("missing enterprise search PostHog event")?;
+    assert_eq!(ent_payload["properties"]["edition"], "enterprise");
+    assert_eq!(ent_payload["properties"]["query_length"], 18);
+    assert!(ent_payload["properties"].get("query").is_none());
+
+    server.abort();
+
+    // 3. Constant-memory streaming: 10,000 unauthenticated POSTs do not accumulate in DocsEngine.
+    let counter = Arc::new(CountingAnalyticsSink {
+        count: AtomicUsize::new(0),
+    });
+    let flood_app = router(
+        engine_with(nav(), &monitor_pages())
+            .with_edition(DocsEdition::Cloud)
+            .with_analytics_sink(Arc::clone(&counter) as Arc<dyn DocsAnalyticsSink>),
+    );
+    for _ in 0..10_000 {
+        let resp = post_json(
+            &flood_app,
+            "/docs/search/found-nothing",
+            r#"{"query":"helm chart"}"#,
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(counter.count.load(Ordering::Relaxed), 10_000);
+
+    // 4. Cached static asset SHA-256 lookup matches `?v=` and invalidates when file changes.
+    let static_dir = tempfile::tempdir()?;
+    std::fs::create_dir_all(static_dir.path().join("js"))?;
+    let js_path = static_dir.path().join("js/docs.js");
+    std::fs::write(&js_path, b"console.log('v1');")?;
+    let hash_v1 = hex::encode(&Sha256::digest(b"console.log('v1');")[..6]);
+    let static_app = router(DocsEngine::new(
+        "https://oneuptime.com",
+        nav(),
+        DocsContentStore {
+            content_root: None,
+            static_root: Some(static_dir.path().to_path_buf()),
+            memory_pages: HashMap::new(),
+        },
+        DocsPlaceholderContext::default(),
+        DocsScreenManifest::default(),
+        HashMap::new(),
+    ));
+    let hit = get(&static_app, &format!("/docs/static/js/docs.js?v={hash_v1}")).await?;
+    assert_eq!(hit.status, StatusCode::OK);
+    assert_eq!(
+        hit.header("cache-control"),
+        Some("public, max-age=31536000, immutable")
+    );
+    let wrong = get(&static_app, "/docs/static/js/docs.js?v=000000000000").await?;
+    assert_eq!(wrong.header("cache-control"), Some("public, max-age=0"));
+
+    // Updating the file changes its size/mtime stamp, invalidating the cached hash.
+    std::fs::write(&js_path, b"console.log('version-two-updated');")?;
+    let hash_v2 = hex::encode(&Sha256::digest(b"console.log('version-two-updated');")[..6]);
+    let stale_v1 = get(&static_app, &format!("/docs/static/js/docs.js?v={hash_v1}")).await?;
+    assert_eq!(stale_v1.header("cache-control"), Some("public, max-age=0"));
+    let hit_v2 = get(&static_app, &format!("/docs/static/js/docs.js?v={hash_v2}")).await?;
+    assert_eq!(
+        hit_v2.header("cache-control"),
+        Some("public, max-age=31536000, immutable")
+    );
     Ok(())
 }

@@ -9,6 +9,9 @@
 //! Database Agent builds ([`ou_database_agent::statements`]).
 
 use crate::data_observability::check_rules::check_custom_sql_for_dialect;
+use crate::data_observability::mongo_checks::{
+    build_mongo_check_statement, build_mongo_latest_statement,
+};
 use ou_database_agent::check_types::{
     is_query_check_type, is_sampleable_check_type, AVERAGE, CUSTOM_SQL, DISTINCT_COUNT,
     DUPLICATE_PERCENT, FAILING_ROWS, FAILING_ROW_CHECK_TYPES, FORMAT_MISMATCH_PERCENT,
@@ -399,7 +402,7 @@ pub fn build_data_check_statement(
     target: &DataCheckTarget,
 ) -> Result<DataCheckStatement, String> {
     if engine == "mongodb" {
-        return refuse("MongoDB checks are aggregation pipelines this server does not build yet.");
+        return build_mongo_check_statement(target);
     }
     if engine == "dataverse" {
         return build_data_check_statement("sqlserver", &for_dataverse(target)?);
@@ -573,9 +576,7 @@ pub fn build_freshness_statement(
     column_name: &str,
 ) -> Result<String, String> {
     if engine == "mongodb" {
-        return refuse(
-            "MongoDB freshness reads are aggregation pipelines this server does not build yet.",
-        );
+        return build_mongo_latest_statement(schema_name, table_name, column_name);
     }
     let engine = if engine == "dataverse" {
         "sqlserver"

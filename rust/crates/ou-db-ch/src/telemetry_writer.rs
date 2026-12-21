@@ -320,6 +320,10 @@ fn envelope_body(table: &str, rows: &[u8]) -> Result<Vec<u8>, ClickHouseError> {
 mod tests {
     use super::*;
     use crate::is_permanent_clickhouse_insert_error;
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     #[test]
     fn the_settings_are_read_as_the_node_release_read_them() {
@@ -402,6 +406,97 @@ mod tests {
             token_of("LogItemV3", rows),
             token_of("LogItemV3", b"{\"a\":2}\n")
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn handoff_settings_and_split_delivery_send_from_header_and_close_connection(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut warnings = Vec::new();
+        let empty = EnvSource::from_pairs([("", ""); 0]);
+        assert_eq!(
+            TelemetryWriterSettings::handoff_from_env(&empty, &mut warnings),
+            None
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let received: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&received);
+        let server = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut raw = Vec::new();
+                let mut buf = [0_u8; 4096];
+                while let Ok(n) = sock.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&raw[..pos]).to_string();
+                        let header = |name: &str| {
+                            head.lines()
+                                .filter_map(|l| l.split_once(':'))
+                                .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+                                .map(|(_, v)| v.trim().to_string())
+                                .unwrap_or_default()
+                        };
+                        let len: usize = header("content-length").parse().unwrap_or(0);
+                        let body_start = pos + 4;
+                        while raw.len() < body_start + len {
+                            let Ok(m) = sock.read(&mut buf).await else {
+                                break;
+                            };
+                            if m == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&buf[..m]);
+                        }
+                        let path = head
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().nth(1))
+                            .unwrap_or_default()
+                            .to_string();
+                        seen.lock().push((
+                            path,
+                            header(TELEMETRY_WAL_HANDOFF_FROM_HEADER),
+                            header("connection"),
+                        ));
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                            )
+                            .await;
+                        break;
+                    }
+                }
+            }
+        });
+
+        let env = EnvSource::from_pairs([
+            ("TELEMETRY_WAL_HANDOFF_URL", format!("http://{addr}/")),
+            ("TELEMETRY_WRITER_MAX_BODY_BYTES", "20".to_string()),
+            ("TELEMETRY_WRITER_COMPRESS", "false".to_string()),
+        ]);
+        let settings = TelemetryWriterSettings::handoff_from_env(&env, &mut warnings)
+            .ok_or("handoff settings expected")?;
+        let client = TelemetryWriterClient::new(settings, "cluster-key")?;
+        assert_eq!(client.url(), format!("http://{addr}"));
+
+        // 4 lines > 20 bytes forces splitting across multiple handoff POSTs.
+        let rows = b"{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n{\"n\":4}\n";
+        client.hand_off("LogItemV3", rows, "replica-1").await?;
+
+        let posts = received.lock().clone();
+        assert_eq!(posts.len(), 2);
+        for (path, from, conn) in &posts {
+            assert_eq!(path, TELEMETRY_WAL_HANDOFF_ROUTE);
+            assert_eq!(from, "replica-1");
+            assert!(conn.eq_ignore_ascii_case("close"));
+        }
+
+        server.abort();
         Ok(())
     }
 }

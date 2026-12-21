@@ -6,10 +6,10 @@
 //! filtered away by the week it does not.
 
 use super::{summary, PersonReadiness, ReadinessSummary, Status};
-use crate::link_pages::escape_html;
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
+use ou_config::escape::escape_html;
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};

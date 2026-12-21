@@ -248,6 +248,12 @@ impl PgService {
                     .branches;
             }
         }
+        if !on_update.update_by.server_set_columns.is_empty() {
+            on_update
+                .update_by
+                .data
+                .extend(on_update.update_by.server_set_columns.clone());
+        }
 
         let branches = narrowed(branches, &on_update.update_by.narrowed_by);
         // A record OneUptime renames for the person takes the next free numbered name when its

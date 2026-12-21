@@ -7,6 +7,7 @@
 //! permission to read the blocklist; the case is read as the caller reads it.
 
 use crate::caller::RequestHeaders;
+use crate::caller_guard::{first_refusal, CallerGuard, Check};
 use crate::custom_domain_readiness::no_cache_json;
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::security_automatic_response::repeat_offenders::{
@@ -16,7 +17,6 @@ use crate::security_automatic_response::signed_in::address_spellings;
 use crate::security_data_hooks::network_address_block::is_single_address;
 use crate::security_data_hooks::security_block_rules::{read_asn, read_asn_number, read_value};
 use crate::state::PlatformDomainState;
-use crate::unserved::{first_refusal, Check, Unserved};
 use crate::PlatformError;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -49,20 +49,16 @@ pub(crate) const MAX_ADDRESSES_PER_READ: usize = 50;
 /// (`SECURITY_ATTACK_NETWORK_ASN_ATTRIBUTE`).
 pub(crate) const NETWORK_ASN_ATTRIBUTE: &str = "cloudflare.client.asn";
 
-/// Who may ask, in Node's order and words: the permission to read the blocklist. A server without
-/// the database to read it from says it does not serve the read.
-static REPEAT_OFFENDERS: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanRead(
-            "SecurityBlock",
-            "Reading where the blocklist is enforced takes a role that can read the blocklist.",
-        ),
-    ],
-    "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
-);
+/// Who may ask, in Node's order and words: the permission to read the blocklist.
+static REPEAT_OFFENDERS: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::SecurityEvents),
+    Check::Principal,
+    Check::CanRead(
+        "SecurityBlock",
+        "Reading where the blocklist is enforced takes a role that can read the blocklist.",
+    ),
+]);
 
 /// The addresses asked about, as blocks write them, each with every spelling an event may hold it
 /// in; a value that is no single address is left out (`getAddressSpellingsToRead`).
@@ -254,9 +250,7 @@ pub(crate) async fn post_repeat_offenders(
         .normalized_tenant_id()
         .and_then(|id| Uuid::parse_str(&id).ok());
     let (Some(pool), Some(project)) = (state.store.pg_pool(), project) else {
-        return REPEAT_OFFENDERS
-            .answer_with_state(&state, &headers, &no_params, &body)
-            .await;
+        return REPEAT_OFFENDERS.unavailable_response();
     };
     let values = asked_values(&body);
     let case_id = body

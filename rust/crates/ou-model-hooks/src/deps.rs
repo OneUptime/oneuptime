@@ -6,11 +6,12 @@
 use std::fmt;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use ou_cache::{CacheBackend, DistributedLock, PubSubBackend};
 use ou_config::{EnvSource, FreePlanLimits, SourceMapLimits};
 use ou_db_pg::server_products::ServerProductsSource;
 use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
-use ou_db_pg::{AccessChangeRelay, PermissionRefreshRelay};
+use ou_db_pg::{AccessChangeRelay, DbError, PermissionRefreshRelay};
 use sqlx::PgPool;
 
 use crate::js;
@@ -23,6 +24,15 @@ use ou_db_pg::private_user_invitations::PrivateUserInvitationsRelay;
 pub trait HookCache: CacheBackend + DistributedLock + PubSubBackend {}
 
 impl<T> HookCache for T where T: CacheBackend + DistributedLock + PubSubBackend + ?Sized {}
+
+/// Enterprise license seat-limit check invoked before creating a new `User`
+/// (`EnterpriseEdition.assertSeatAvailableForNewUser`, `#16133`).
+#[async_trait]
+pub trait UserSeatLimitChecker: Send + Sync + fmt::Debug {
+    /// Refuses creating another user with `DbError::BadData` when the installation's
+    /// Enterprise license has no seat left. No-op on Community Edition and Cloud.
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), DbError>;
+}
 
 /// What the hooks need beside the service each write runs through. A server without some
 /// part (a test's) leaves it at its default: billing off, no pool, no cache, the dashboard
@@ -66,6 +76,9 @@ pub struct ModelHookDeps {
     /// What sends a status page subscriber created through the API its confirmation or its
     /// welcome (`onCreateSuccess`): the app fills it once it has the status page domain.
     pub status_page_subscriber_messages: StatusPageSubscriberMessagesRelay,
+    /// Enterprise license seat-limit check invoked before creating any new `User` row
+    /// (`AccountWriteHooks::on_before_create`, `#16133`). `None` on Community Edition and Cloud.
+    pub seat_limit_checker: Option<Arc<dyn UserSeatLimitChecker>>,
 }
 
 impl fmt::Debug for ModelHookDeps {
@@ -172,6 +185,12 @@ impl ModelHookDeps {
         messages: StatusPageSubscriberMessagesRelay,
     ) -> Self {
         self.status_page_subscriber_messages = messages;
+        self
+    }
+
+    /// The same, enforcing Enterprise license seat limits through `checker` before creating users.
+    pub fn with_seat_limit_checker(mut self, checker: Arc<dyn UserSeatLimitChecker>) -> Self {
+        self.seat_limit_checker = Some(checker);
         self
     }
 }

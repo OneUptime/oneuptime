@@ -259,6 +259,53 @@ pub fn write_file_atomically(path: &Path, contents: &str, mode: u32) -> std::io:
     Ok(())
 }
 
+/// Writes `bytes` to a fresh `0o600` sibling temporary file (refusing to follow a
+/// pre-existing temp symlink via `create_new(true)`), syncs it, and atomically renames
+/// it over `path` so any pre-existing `0o644` file or symlink at `path` is replaced
+/// with an owner-only `0o600` regular file (`#16155`).
+pub fn write_bytes_atomically_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let folder = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let pid = std::process::id();
+    for attempt in 0u32..100 {
+        let temporary = folder.join(format!("{name}.tmp-{pid}-{attempt}"));
+        let opened = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(PRIVATE_MODE)
+            .open(&temporary);
+        let mut file = match opened {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let written = file
+            .set_permissions(Permissions::from_mode(PRIVATE_MODE))
+            .and_then(|()| file.write_all(bytes))
+            .and_then(|()| file.sync_all())
+            .and_then(|()| fs::rename(&temporary, path));
+        if let Err(error) = written {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        let _ = File::open(folder).and_then(|dir| dir.sync_all());
+        return Ok(());
+    }
+    Err(std::io::Error::new(
+        ErrorKind::AlreadyExists,
+        format!(
+            "Could not create a temporary file beside {} after 100 attempts.",
+            path.display()
+        ),
+    ))
+}
+
 fn write_temporary(
     temporary: &Path,
     contents: &str,
@@ -320,5 +367,45 @@ pub fn not_written_fix_of(error: &std::io::Error, command: &str) -> String {
         "ENOSPC" | "EDQUOT" => format!("Free up space on that disk, then run {command} again."),
         "EACCES" => format!("Run {command} again as the user that owns config.env and its folder."),
         _ => format!("Make config.env writable, then run {command} again."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_bytes_atomically_private_tightens_existing_0644_and_replaces_symlinks(
+    ) -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bundle = dir.path().join("oneuptime-support.tar.gz");
+
+        // Pre-create a world-readable 0o644 file at the destination path.
+        fs::write(&bundle, b"old-world-readable")?;
+        fs::set_permissions(&bundle, Permissions::from_mode(0o644))?;
+        assert_eq!(fs::metadata(&bundle)?.mode() & 0o777, 0o644);
+
+        write_bytes_atomically_private(&bundle, b"new-private-bundle")?;
+        assert_eq!(fs::read(&bundle)?, b"new-private-bundle");
+        assert_eq!(
+            fs::symlink_metadata(&bundle)?.mode() & 0o777,
+            PRIVATE_MODE,
+            "rewritten bundle must have mode 0o600"
+        );
+
+        // Pre-create a symlink at another path: rename must replace the symlink itself
+        // without modifying its target.
+        let decoy = dir.path().join("decoy.txt");
+        fs::write(&decoy, b"untouched")?;
+        let link = dir.path().join("bundle-link.tar.gz");
+        std::os::unix::fs::symlink(&decoy, &link)?;
+
+        write_bytes_atomically_private(&link, b"replaced-atomically")?;
+        let meta = fs::symlink_metadata(&link)?;
+        assert!(meta.file_type().is_file());
+        assert_eq!(meta.mode() & 0o777, PRIVATE_MODE);
+        assert_eq!(fs::read(&link)?, b"replaced-atomically");
+        assert_eq!(fs::read(&decoy)?, b"untouched");
+        Ok(())
     }
 }

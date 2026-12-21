@@ -17,6 +17,9 @@ use super::scanner::{
     TELEMETRY_SCAN_MAX_EVENT_NAME_LENGTH, TELEMETRY_SCAN_MAX_KEY_LENGTH,
     TELEMETRY_SCAN_MAX_METRIC_NAME_LENGTH,
 };
+use crate::data_security::content_scan::model_files::{
+    model_rereads_read_async, server_model_rereads_for_setup,
+};
 use crate::data_security::content_scan::setup::{scan_setup, ScanSetup};
 use crate::data_security::kinds::{kind, telemetry_store_key_owner, TELEMETRY_KINDS};
 use crate::data_security::rum_session_places::RUM_SESSION_TAGS_PREFIX;
@@ -29,9 +32,10 @@ use ou_data_classifier::custom_data_type_detector::is_custom_data_type_id;
 use ou_data_classifier::detector::DataTypeDetector;
 use ou_data_classifier::detector_prefilter::{data_type_prefilter, MAX_PREFILTER_RE2_SIZE};
 use ou_data_classifier::detectors::built_in_detectors_of;
-use ou_data_classifier::field_classifier::{classify_field_with, FieldOptions};
+use ou_data_classifier::field_classifier::{classify_field_with, FieldOptions, ModelRecognitions};
 use ou_data_classifier::field_name_hints::hinted_data_type_ids;
 use ou_data_classifier::js::JsString;
+use ou_data_classifier::ner_model::ModelRereads;
 use ou_data_classifier::query_string_names::QUERY_NAME_DATA_TYPE_ID;
 use ou_data_classifier::text_scanner::{Scanner, ScannerOptions};
 use ou_data_classifier::FieldValue;
@@ -79,6 +83,9 @@ pub const SERVICE_VERSION_ATTRIBUTE_KEY: &str = "resource.service.version";
 pub const SESSION_APP_VERSION_COLUMN: &str = "appVersion";
 /// Maximum read length for service/app version (`MAX_OCCURRENCE_VERSION_LENGTH`).
 pub const MAX_OCCURRENCE_VERSION_LENGTH: usize = 100;
+/// Values handed to the names-and-addresses model per round while looking for occurrences
+/// (`MODEL_REREAD_VALUES_PER_ROUND`).
+pub const MODEL_REREAD_VALUES_PER_ROUND: usize = 16;
 
 /// Error message when ClickHouse fails to read occurrence records.
 pub const OCCURRENCES_READ_FAILED_MESSAGE: &str =
@@ -1056,6 +1063,16 @@ pub fn build_occurrence_matcher<'a>(
     location: &'a str,
     setup: &'a ScanSetup,
 ) -> impl Fn(&str) -> Option<String> + 'a {
+    build_occurrence_matcher_with_model(data_type_id, location, setup, None)
+}
+
+/// Like [`build_occurrence_matcher`], using optional model recognitions for a model-made finding.
+pub fn build_occurrence_matcher_with_model<'a>(
+    data_type_id: &'a str,
+    location: &'a str,
+    setup: &'a ScanSetup,
+    recognitions: Option<&'a dyn ModelRecognitions>,
+) -> impl Fn(&str) -> Option<String> + 'a {
     let detectors: Vec<DataTypeDetector> = if is_custom_data_type_id(data_type_id) {
         setup
             .custom_detectors
@@ -1075,7 +1092,11 @@ pub fn build_occurrence_matcher<'a>(
         reads_query_string_names: Some(reads_query_string_names),
         ..ScannerOptions::default()
     });
-    let options = FieldOptions::default();
+    let options = FieldOptions {
+        recognitions,
+        read_with_model: recognitions.is_some(),
+        ..FieldOptions::default()
+    };
 
     move |value: &str| -> Option<String> {
         let sample = [FieldValue::from(value)];
@@ -1084,6 +1105,54 @@ pub fn build_occurrence_matcher<'a>(
             .find(|c| c.found.data_type_id == data_type_id && c.values_with_match > 0)
             .and_then(|c| c.found.masked_samples.into_iter().next())
     }
+}
+
+/// Distinct values at `location` across `rows` in visit order (`readValuesAtLocation`).
+pub fn read_values_at_location(
+    source: TelemetrySampleSource,
+    rows: &[Map<String, Value>],
+    location: &str,
+    caps: TelemetrySampleCaps,
+) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut values: Vec<String> = Vec::new();
+    for row in rows {
+        for value in read_telemetry_record_values(source, row, caps) {
+            if value.location == location && seen.insert(value.value.clone()) {
+                values.push(value.value);
+            }
+        }
+    }
+    values
+}
+
+/// Hands `values` to `model` in rounds of [`MODEL_REREAD_VALUES_PER_ROUND`] until `found_so_far`
+/// reaches `max`, the model's budget runs out, or every value is read (`readWithModelUntilFound`).
+pub async fn read_with_model_until_found<F>(
+    mut model: ModelRereads,
+    values: &[String],
+    found_so_far: F,
+    max: usize,
+) -> ModelRereads
+where
+    F: Fn(&ModelRereads) -> usize,
+{
+    let mut start = 0usize;
+    while start < values.len() {
+        let end = (start + MODEL_REREAD_VALUES_PER_ROUND).min(values.len());
+        model = model_rereads_read_async(model, values[start..end].to_vec()).await;
+        if model.is_out_of_time() || !model.is_available() {
+            if end < values.len() {
+                model = model_rereads_read_async(model, values[end..].to_vec()).await;
+            }
+            return model;
+        }
+        if found_so_far(&model) >= max {
+            return model;
+        }
+        start = end;
+    }
+    model
 }
 
 /// Masks a metric's name and reports whether it is safe to use as an explorer link key
@@ -1291,9 +1360,10 @@ pub async fn find_telemetry_finding_occurrences(
         .filter(|dt| dt.timestamp_millis() > 0)
         .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true));
 
-    // Only the local NER model can re-identify model-found entities; this Rust server does not
-    // bundle the ONNX model, so return ModelUnavailable without querying ClickHouse.
-    if is_found_by_model {
+    let mut model = server_model_rereads_for_setup(is_found_by_model, setup).await;
+
+    // Only the local NER model can tell its data: where it cannot run, nothing is read.
+    if model.as_ref().is_some_and(|m| !m.is_available()) {
         return Ok(FindingOccurrences {
             occurrences: Vec::new(),
             since: search.since.to_rfc3339_opts(SecondsFormat::Millis, true),
@@ -1309,8 +1379,9 @@ pub async fn find_telemetry_finding_occurrences(
 
     let caps = TelemetrySampleCaps::for_source(plan.source, None);
     let limit = get_occurrence_read_limit(plan, &search.records);
-    let prefilter = if search.source == OccurrencesSource::SampledRecords
-        && !is_kept_record_read_narrowed(plan)
+    let prefilter = if model.is_some()
+        || (search.source == OccurrencesSource::SampledRecords
+            && !is_kept_record_read_narrowed(plan))
     {
         None
     } else {
@@ -1383,46 +1454,78 @@ pub async fn find_telemetry_finding_occurrences(
         })
         .collect();
 
-    let matcher = build_occurrence_matcher(data_type_id, location, setup);
-    let excerpt_of = |val: &TelemetryRecordValue| {
-        build_occurrence_excerpt(BuildExcerptInput {
-            value: &val.value,
+    let read_rows_now = |active_model: Option<&ModelRereads>| {
+        let matcher = build_occurrence_matcher_with_model(
             data_type_id,
             location,
-            field: val.field.clone(),
-            event: val.event.clone(),
-            options: ExcerptOptions {
-                custom_detectors: &setup.custom_detectors,
-                extra_hints: &setup.extra_hints,
-                disabled_data_type_ids: &setup.disabled_data_type_ids,
-                allowed_values: &setup.allowed_values,
-            },
-            recognized: None,
-        })
+            setup,
+            active_model.map(|m| m as &dyn ModelRecognitions),
+        );
+        let excerpt_of = |val: &TelemetryRecordValue| {
+            let entities = active_model.and_then(|m| m.entities_in(&val.value));
+            build_occurrence_excerpt(BuildExcerptInput {
+                value: &val.value,
+                data_type_id,
+                location,
+                field: val.field.clone(),
+                event: val.event.clone(),
+                options: ExcerptOptions {
+                    custom_detectors: &setup.custom_detectors,
+                    extra_hints: &setup.extra_hints,
+                    disabled_data_type_ids: &setup.disabled_data_type_ids,
+                    allowed_values: &setup.allowed_values,
+                },
+                recognized: entities.as_deref(),
+            })
+        };
+        read_occurrence_rows(
+            plan,
+            &rows,
+            location,
+            owner_id,
+            caps,
+            matcher,
+            excerpt_of,
+            &setup.custom_detectors,
+            MAX_OCCURRENCES,
+        )
     };
 
-    let (occurrences, records_read) = read_occurrence_rows(
-        plan,
-        &rows,
-        location,
-        owner_id,
-        caps,
-        matcher,
-        excerpt_of,
-        &setup.custom_detectors,
-        MAX_OCCURRENCES,
-    );
+    if let Some(active_model) = model.take() {
+        let values = read_values_at_location(plan.source, &rows, location, caps);
+        let updated = read_with_model_until_found(
+            active_model,
+            &values,
+            |m| read_rows_now(Some(m)).0.len(),
+            MAX_OCCURRENCES,
+        )
+        .await;
+        model = Some(updated);
+    }
+
+    let (occurrences, records_read) = read_rows_now(model.as_ref());
+    let mut is_complete = rows.len() < limit;
+    let mut model_values_not_read = None;
+    if let Some(m) = &model {
+        if occurrences.len() < MAX_OCCURRENCES {
+            let not_read = m.values_not_read();
+            if not_read > 0 {
+                model_values_not_read = Some(not_read);
+                is_complete = false;
+            }
+        }
+    }
 
     Ok(FindingOccurrences {
         occurrences,
         since: search.since.to_rfc3339_opts(SecondsFormat::Millis, true),
         until: search.until.to_rfc3339_opts(SecondsFormat::Millis, true),
         records_read,
-        is_complete: rows.len() < limit,
+        is_complete,
         unavailable_reason: None,
         source: Some(search.source),
         last_seen_at: last_seen_iso,
-        model_values_not_read: None,
+        model_values_not_read,
     })
 }
 
@@ -1566,6 +1669,9 @@ pub async fn get_finding_occurrences(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data_security::content_scan::model_files::test_helpers::{
+        synthetic_test_model_rereads, synthetic_test_scan_setup,
+    };
     use serde_json::json;
 
     #[test]
@@ -1728,5 +1834,75 @@ mod tests {
             telemetry_store_owner_id(Some(kind::TELEMETRY_LOGS), Some(svc_id), None),
             Some(svc_id.to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn read_with_model_until_found_and_excerpt_masking_use_synthetic_onnx_model(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let setup = synthetic_test_scan_setup(None);
+        let model = synthetic_test_model_rereads(60_000.0)?;
+        let values = vec![
+            "order delivered by support team".to_string(),
+            "Ticket for Maria Gonzalez at 14 Calle Mayor, order delivered".to_string(),
+            "Ticket for Alice Vance at 22 Avenida Prado, order delivered".to_string(),
+        ];
+
+        let updated = read_with_model_until_found(
+            model,
+            &values,
+            |m| {
+                let matcher = build_occurrence_matcher_with_model(
+                    "person-name",
+                    "body",
+                    &setup,
+                    Some(m as &dyn ModelRecognitions),
+                );
+                values.iter().filter(|v| matcher(v).is_some()).count()
+            },
+            MAX_OCCURRENCES,
+        )
+        .await;
+
+        assert!(updated.is_available());
+        assert!(!updated.is_out_of_time());
+        assert_eq!(updated.values_not_read(), 0);
+
+        let matcher = build_occurrence_matcher_with_model(
+            "person-name",
+            "body",
+            &setup,
+            Some(&updated as &dyn ModelRecognitions),
+        );
+        assert!(matcher(&values[0]).is_none());
+        let matched = matcher(&values[1]).ok_or("expected person-name match")?;
+        assert!(!matched.contains("Maria Gonzalez"));
+
+        let entities = updated
+            .entities_in(&values[1])
+            .ok_or("expected cached model entities")?;
+        let excerpt = build_occurrence_excerpt(BuildExcerptInput {
+            value: &values[1],
+            data_type_id: "person-name",
+            location: "body",
+            field: None,
+            event: None,
+            options: ExcerptOptions {
+                custom_detectors: &setup.custom_detectors,
+                extra_hints: &setup.extra_hints,
+                disabled_data_type_ids: &setup.disabled_data_type_ids,
+                allowed_values: &setup.allowed_values,
+            },
+            recognized: Some(entities.as_slice()),
+        });
+        let rendered: String = excerpt.parts.iter().map(|p| p.text.as_str()).collect();
+        assert!(!rendered.contains("Maria Gonzalez"));
+        assert!(!rendered.contains("14 Calle Mayor"));
+
+        // Zero-budget rereads report unread values cleanly without panicking or guessing.
+        let zero_model = synthetic_test_model_rereads(0.0)?;
+        let out = read_with_model_until_found(zero_model, &values, |_| 0, MAX_OCCURRENCES).await;
+        assert!(out.is_out_of_time());
+        assert_eq!(out.values_not_read(), values.len());
+        Ok(())
     }
 }

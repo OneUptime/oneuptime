@@ -1,6 +1,8 @@
 //! PromQL range functions, aggregations, binary operations, and histogram quantiles.
 
 use super::*;
+use regex_automata::util::captures::Captures;
+use regex_automata::PatternID;
 
 pub(super) fn is_scalar_expr(expr: &PromExpr) -> bool {
     match expr {
@@ -24,36 +26,98 @@ pub(super) fn absent_labels_from_selector(selector: &VectorSelector) -> LabelMap
     labels
 }
 
+/// Applies PromQL `label_replace` regex matching and Go/Prometheus-compatible
+/// capture expansion (`$0`, `$1`, `${1}`, `$name`, `${name}`, `$$`) using the
+/// bounded `regex-automata` engine.
 pub(super) fn apply_simple_label_replace(
     src_val: &str,
     pattern: &str,
     replacement: &str,
 ) -> Option<String> {
-    let trimmed = pattern
-        .strip_prefix('^')
-        .unwrap_or(pattern)
-        .strip_suffix('$')
-        .unwrap_or(pattern);
-    if trimmed == "(.*)" || trimmed == "(.+)" {
-        if trimmed == "(.+)" && src_val.is_empty() {
-            return None;
-        }
-        return Some(replacement.replace("$1", src_val).replace("${1}", src_val));
-    }
-    if let Some((before, after)) = trimmed.split_once("(.*)") {
-        if src_val.starts_with(before)
-            && src_val.ends_with(after)
-            && src_val.len() >= before.len() + after.len()
-        {
-            let cap = &src_val[before.len()..src_val.len() - after.len()];
-            return Some(replacement.replace("$1", cap).replace("${1}", cap));
-        }
+    let re = compile_anchored_prom_regex(pattern)?;
+    let mut caps = re.create_captures();
+    re.captures(src_val, &mut caps);
+    if !caps.is_match() {
         return None;
     }
-    if simple_regex_full_match(trimmed, src_val) {
-        return Some(replacement.replace("$1", src_val).replace("${1}", src_val));
+    Some(expand_prom_replacement(replacement, src_val, &re, &caps))
+}
+
+fn expand_prom_replacement(
+    replacement: &str,
+    src_val: &str,
+    re: &regex_automata::meta::Regex,
+    caps: &Captures,
+) -> String {
+    let mut out = String::with_capacity(replacement.len());
+    let mut chars = replacement.char_indices().peekable();
+    while let Some((_, ch)) = chars.next() {
+        if ch != '$' {
+            out.push(ch);
+            continue;
+        }
+        let Some(&(next_idx, next_ch)) = chars.peek() else {
+            out.push('$');
+            break;
+        };
+        if next_ch == '$' {
+            chars.next();
+            out.push('$');
+            continue;
+        }
+        if next_ch == '{' {
+            chars.next();
+            let name_start = next_idx + 1;
+            let mut name_end = None;
+            for (i, c) in chars.by_ref() {
+                if c == '}' {
+                    name_end = Some(i);
+                    break;
+                }
+            }
+            if let Some(end) = name_end {
+                let name = &replacement[name_start..end];
+                push_capture_group(&mut out, name, src_val, re, caps);
+            } else {
+                out.push_str(&replacement[next_idx - 1..]);
+            }
+            continue;
+        }
+        if next_ch.is_ascii_alphanumeric() || next_ch == '_' {
+            let name_start = next_idx;
+            let mut name_end = replacement.len();
+            while let Some(&(i, c)) = chars.peek() {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    chars.next();
+                } else {
+                    name_end = i;
+                    break;
+                }
+            }
+            let name = &replacement[name_start..name_end];
+            push_capture_group(&mut out, name, src_val, re, caps);
+            continue;
+        }
+        out.push('$');
     }
-    None
+    out
+}
+
+fn push_capture_group(
+    out: &mut String,
+    name: &str,
+    src_val: &str,
+    re: &regex_automata::meta::Regex,
+    caps: &Captures,
+) {
+    let idx = if let Ok(num) = name.parse::<usize>() {
+        Some(num)
+    } else {
+        re.group_info().to_index(PatternID::ZERO, name)
+    };
+    if let Some(span) = idx.and_then(|i| caps.get_group(i)) {
+        out.push_str(&src_val[span.start..span.end]);
+    }
 }
 
 pub(super) fn sample_quantile(phi: f64, vals: &mut [f64]) -> Option<f64> {
@@ -437,8 +501,8 @@ fn apply_binary_scalar_op(op: BinaryOp, return_bool: bool, a: f64, b: f64) -> Op
         BinaryOp::Div => Some(a / b),
         BinaryOp::Mod => Some(a % b),
         BinaryOp::Pow => Some(a.powf(b)),
-        BinaryOp::Eq => cmp_val((a - b).abs() < f64::EPSILON),
-        BinaryOp::Neq => cmp_val((a - b).abs() >= f64::EPSILON),
+        BinaryOp::Eq => cmp_val(a == b),
+        BinaryOp::Neq => cmp_val(a != b),
         BinaryOp::Gt => cmp_val(a > b),
         BinaryOp::Gte => cmp_val(a >= b),
         BinaryOp::Lt => cmp_val(a < b),

@@ -38,8 +38,9 @@ use crate::connect_callback::{
 };
 use crate::dashboards_integrations::{json_error_response, pinned_json_call, platform_origin};
 use crate::oauth_state::{
-    self, ConnectCallbackError, ConnectProvider, ConnectStartPage, WorkspaceOAuthFlow,
-    WorkspaceOAuthStateRecord,
+    self, ConnectCallbackError, ConnectProvider, ConnectRequestOutcome, ConnectStartPage,
+    WorkspaceOAuthFlow, WorkspaceOAuthStateRecord, CONNECT_REQUEST_OUTCOME_QUERY_PARAM,
+    CONNECT_REQUEST_QUERY_PARAM,
 };
 use crate::state::PlatformDomainState;
 use crate::RequestHeaders;
@@ -69,6 +70,10 @@ const MAX_ORGANIZATION_TEXT: usize = 256;
 /// `MicrosoftTeamsAPI.CONNECT_PERMISSION_MESSAGE`.
 pub const TEAMS_CONNECT_PERMISSION_MESSAGE: &str =
     "You do not have permission to connect this project to Microsoft Teams.";
+
+/// `MicrosoftTeamsAPI.CONNECT_REQUEST_GONE_MESSAGE`.
+pub const TEAMS_CONNECT_REQUEST_GONE_MESSAGE: &str =
+    "This Connect button has expired or was already used. Press the button in Microsoft Teams again.";
 
 /// What a route that needs the app's client ID answers without it.
 const CLIENT_ID_NOT_SET: &str = "Microsoft Teams App Client ID is not set";
@@ -989,18 +994,12 @@ async fn complete_admin_consent(
         .and_then(|teams| teams.as_object().cloned())
         .unwrap_or_default();
     if available_teams.is_empty() {
-        let answer = graph_read(
+        let teams = tenant_teams(
             app,
-            &app.graph_url("/teams?$select=id,displayName"),
             &app_access_token,
-            "the teams read after admin consent",
+            app.graph_url("/teams?$select=id,displayName"),
         )
         .await?;
-        let teams = answer
-            .get("value")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
         if teams.is_empty() {
             return Err(refused(
                 ConnectCallbackError::TeamsNoTeams,
@@ -1066,6 +1065,30 @@ pub(crate) async fn sign_in_url(
     let Some(client_id) = app.client_id.as_deref() else {
         return json_error_response(StatusCode::BAD_REQUEST, CLIENT_ID_NOT_SET);
     };
+    let payload = if let Some(raw_token) = query.get(CONNECT_REQUEST_QUERY_PARAM) {
+        let valid = oauth_state::peek_connect_request(
+            state.workspace_cache.as_ref(),
+            state.config.now(),
+            raw_token,
+            "MicrosoftTeams",
+            &project.to_string(),
+        )
+        .await;
+        if valid.is_none() {
+            return json_error_response(
+                StatusCode::BAD_REQUEST,
+                TEAMS_CONNECT_REQUEST_GONE_MESSAGE,
+            );
+        }
+        let mut map = Map::new();
+        map.insert(
+            "connectToken".to_owned(),
+            Value::String(raw_token.trim().to_owned()),
+        );
+        Some(map)
+    } else {
+        None
+    };
     let project_tenant = match state.store.pg_pool() {
         Some(pool) => match project_connection(pool, project).await {
             Ok(connection) => connection.and_then(|c| c.tenant),
@@ -1076,7 +1099,7 @@ pub(crate) async fn sign_in_url(
         None => None,
     };
     let tenant = sign_in_tenant(project_tenant.as_deref(), app.app_tenant_id.as_deref());
-    let created = match oauth_state::create_oauth_state_for_tenant(
+    let created = match oauth_state::create_oauth_state_for_tenant_with_payload(
         state.oauth_state_cache.as_ref(),
         &state.config,
         headers,
@@ -1085,6 +1108,7 @@ pub(crate) async fn sign_in_url(
         &user.to_string(),
         ConnectStartPage::from_query(query.get("from").map(String::as_str)),
         false,
+        payload,
         tenant.clone(),
     )
     .await
@@ -1217,6 +1241,34 @@ async fn finish_user_sign_in(
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
         .ok_or_else(|| could_not_finish("Microsoft's profile named no account."))?;
+    // Started from a Connect button in Microsoft Teams: verify the Microsoft account signed in
+    // matches the Entra object ID that pressed it BEFORE saving any account link.
+    let connect_token = record
+        .payload
+        .as_ref()
+        .and_then(|p| p.get("connectToken"))
+        .and_then(Value::as_str);
+    let peeked_connect_request = match connect_token {
+        Some(token) => {
+            oauth_state::peek_connect_request(
+                state.workspace_cache.as_ref(),
+                state.config.now(),
+                token,
+                "MicrosoftTeams",
+                &record.project_id,
+            )
+            .await
+        }
+        None => None,
+    };
+    if let Some(ref req) = peeked_connect_request {
+        if !req.workspace_user_id.eq_ignore_ascii_case(teams_user_id) {
+            return Err(refused(
+                ConnectCallbackError::TeamsOtherAccount,
+                "The Microsoft account signed in is not the one that pressed the Connect button.",
+            ));
+        }
+    }
     let email = profile
         .get("mail")
         .and_then(Value::as_str)
@@ -1240,22 +1292,52 @@ async fn finish_user_sign_in(
     .await
     .map_err(|err| could_not_finish(err.to_string()))?;
 
+    let connect_outcome = match connect_token {
+        Some(token) => {
+            let spent = if peeked_connect_request.is_some() {
+                oauth_state::take_connect_request(
+                    state.workspace_lock_cache.as_ref(),
+                    state.config.now(),
+                    token,
+                    "MicrosoftTeams",
+                    &record.project_id,
+                )
+                .await
+            } else {
+                None
+            };
+            match spent {
+                None => Some(ConnectRequestOutcome::Expired),
+                Some(request) => {
+                    let (outcome, _answer_text) =
+                        oauth_state::complete_connect_request(state, pool, project, user, &request)
+                            .await;
+                    Some(outcome)
+                }
+            }
+        }
+        None => None,
+    };
+
     let consented = connection
         .as_ref()
         .is_some_and(|c| c.misc_data.get("adminConsentGranted") == Some(&Value::Bool(true)));
-    let params: &[(&str, &str)] = if consented {
+    let mut params: Vec<(&str, &str)> = Vec::new();
+    if consented {
         // Admin consent granted already: the teams are read again.
         refresh_teams(state, project, Some(user)).await?;
-        &[]
     } else {
-        &[("needAdminConsent", "true")]
-    };
+        params.push(("needAdminConsent", "true"));
+    }
+    if let Some(outcome) = connect_outcome {
+        params.push((CONNECT_REQUEST_OUTCOME_QUERY_PARAM, outcome.as_str()));
+    }
     let page = oauth_state::page_url(
         &state.config,
         ConnectProvider::MicrosoftTeams,
         &record.project_id,
         record.start_page,
-        params,
+        &params,
     );
     Ok(oauth_state::redirect_response(&page))
 }

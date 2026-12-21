@@ -1,6 +1,10 @@
+use super::sql_engines::build_mysql_connect_options;
 use super::sql_safety_and_net::*;
 use super::*;
 use chrono::{TimeZone, Utc};
+use ou_database_agent::statements::SqlReadOnlyDialect;
+use ou_http_kit::ssrf::AllowlistEntry;
+use sqlx::mysql::MySqlSslMode;
 use std::net::IpAddr;
 
 #[tokio::test]
@@ -139,4 +143,221 @@ async fn resolve_and_validate_url_blocks_cluster_hosts_gke_services_and_metadata
     )
     .await
     .is_err());
+}
+
+#[test]
+fn sql_query_guard_blocks_dialect_bypasses_and_dangerous_functions() {
+    // 1. MySQL `#` line-comment quote-smuggling & `--<non-ws>` bypasses.
+    for bad_mysql in [
+        "SELECT 1 # '\nINTO OUTFILE '/tmp/pwn' -- '",
+        "SELECT 1--1 INTO OUTFILE '/tmp/pwn'",
+        "SELECT 1 INTO DUMPFILE '/tmp/pwn'",
+        "SELECT LOAD_FILE('/etc/passwd')",
+        "SELECT * FROM users FOR UPDATE",
+        "SELECT * FROM users LOCK IN SHARE MODE",
+    ] {
+        assert!(
+            validate_read_only_sql_for_dialect(bad_mysql, SqlReadOnlyDialect::MySql).is_err(),
+            "MySQL guard must reject: {bad_mysql}"
+        );
+        assert!(
+            validate_read_only_sql(bad_mysql).is_err(),
+            "Generic guard must reject: {bad_mysql}"
+        );
+    }
+
+    // 2. PostgreSQL `[...]` array subscript bypass, row-locking `FOR SHARE`, and server-side functions.
+    for bad_pg in [
+        "SELECT (ARRAY[(SELECT pg_read_file('/etc/passwd'))])[1]",
+        "SELECT pg_ls_dir('/etc')",
+        "SELECT lo_import('/etc/passwd')",
+        "SELECT lo_export(1234, '/tmp/out')",
+        "SELECT * FROM dblink('host=127.0.0.1', 'SELECT 1') AS t(a int)",
+        "SELECT * FROM users FOR SHARE",
+        "SELECT * FROM users FOR KEY SHARE",
+        "SELECT [drop] FROM users",
+    ] {
+        assert!(
+            validate_read_only_sql_for_dialect(bad_pg, SqlReadOnlyDialect::Postgres).is_err(),
+            "Postgres guard must reject: {bad_pg}"
+        );
+    }
+
+    // 3. ClickHouse external/filesystem table functions blocked as calls, but normal columns allowed.
+    for bad_ch in [
+        "SELECT * FROM url('http://169.254.169.254/latest/meta-data/')",
+        "SELECT * FROM file('/etc/passwd')",
+        "SELECT * FROM s3('https://bucket/key')",
+        "SELECT * FROM remote('10.0.0.1', default, tbl)",
+        "SELECT * FROM remoteSecure('10.0.0.1', default, tbl)",
+    ] {
+        assert!(
+            validate_read_only_sql_for_dialect(bad_ch, SqlReadOnlyDialect::ClickHouse).is_err(),
+            "ClickHouse guard must reject: {bad_ch}"
+        );
+    }
+    assert!(validate_read_only_sql_for_dialect(
+        "SELECT url, file, remote, s3, share FROM logs",
+        SqlReadOnlyDialect::ClickHouse,
+    )
+    .is_ok());
+
+    // 4. MSSQL allows T-SQL `[...]` quoted identifiers while rejecting stacked / write statements.
+    assert!(validate_read_only_sql_for_dialect(
+        "SELECT [drop] FROM [users]",
+        SqlReadOnlyDialect::MsSql
+    )
+    .is_ok());
+    assert!(validate_read_only_sql_for_dialect(
+        "SELECT 1) AS x; DROP TABLE users",
+        SqlReadOnlyDialect::MsSql
+    )
+    .is_err());
+}
+
+#[test]
+fn mysql_connect_options_preserve_sni_and_verify_identity_over_pinned_ip() {
+    let base = build_mysql_connect_options(
+        "db.example.com",
+        3306,
+        Some("prod"),
+        Some("reader"),
+        Some("secret"),
+        true,
+        true,
+    );
+    let pinned = base.host("93.184.216.34");
+    assert_eq!(pinned.get_host(), "93.184.216.34");
+    assert!(matches!(
+        pinned.get_ssl_mode(),
+        MySqlSslMode::VerifyIdentity
+    ));
+    assert!(
+        format!("{pinned:?}").contains("db.example.com"),
+        "expected original SNI hostname to remain stored: {pinned:?}"
+    );
+
+    let insecure =
+        build_mysql_connect_options("db.example.com", 3306, None, None, None, true, false);
+    assert!(matches!(insecure.get_ssl_mode(), MySqlSslMode::Required));
+
+    let plain = build_mysql_connect_options("db.example.com", 3306, None, None, None, false, true);
+    assert!(matches!(plain.get_ssl_mode(), MySqlSslMode::Disabled));
+}
+
+#[tokio::test]
+async fn live_postgres_query_supports_show_and_explain_and_blocks_file_read(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Ok(pg_url) = std::env::var("OU_TEST_PG_URL") else {
+        return Ok(());
+    };
+    let parsed = url::Url::parse(&pg_url)?;
+    let host = parsed.host_str().unwrap_or("127.0.0.1").to_string();
+    let port = parsed.port().unwrap_or(5432);
+    let db_name = parsed.path().trim_start_matches('/').to_string();
+    let username = parsed.username().to_string();
+    let password = parsed.password().unwrap_or("").to_string();
+
+    let source = DataSourceRecord {
+        id: "ds-pg-live".to_string(),
+        project_id: "proj-pg-live".to_string(),
+        name: "Local PG".to_string(),
+        data_source_type: "PostgreSQL".to_string(),
+        endpoint: String::new(),
+        database_host: Some(host),
+        database_port: Some(port),
+        database_name: Some(db_name),
+        username: Some(username),
+        password: Some(password),
+        additional_options: Some(serde_json::json!({ "sslEnabled": false })),
+        ..DataSourceRecord::default()
+    };
+
+    let executor = LiveDataSourceExecutor::new(
+        None,
+        SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: vec![AllowlistEntry::ExactHost(
+                source.database_host.clone().unwrap_or_default(),
+            )],
+            ..SsrfPolicy::default()
+        },
+    );
+    let now = Utc::now();
+    let start = now - chrono::Duration::hours(1);
+
+    let show_res = executor
+        .query_postgres(
+            &source,
+            &DataSourceQueryRequest {
+                project_id: "proj-pg-live",
+                source: Some(&source),
+                query: "SHOW server_version",
+                result_kind: "Table",
+                start_date: start,
+                end_date: now,
+                step_in_seconds: None,
+                service_ids: None,
+                excluded_service_ids: None,
+                series_labels: None,
+            },
+        )
+        .await
+        .map_err(|e| format!("SHOW server_version failed: {e}"))?;
+    let show_rows = show_res.result["rows"]
+        .as_array()
+        .ok_or("SHOW rows array")?;
+    assert_eq!(show_rows.len(), 1);
+    assert!(show_rows[0]["server_version"]
+        .as_str()
+        .is_some_and(|v| !v.is_empty()));
+
+    let explain_res = executor
+        .query_postgres(
+            &source,
+            &DataSourceQueryRequest {
+                project_id: "proj-pg-live",
+                source: Some(&source),
+                query: "EXPLAIN SELECT 1",
+                result_kind: "Table",
+                start_date: start,
+                end_date: now,
+                step_in_seconds: None,
+                service_ids: None,
+                excluded_service_ids: None,
+                series_labels: None,
+            },
+        )
+        .await
+        .map_err(|e| format!("EXPLAIN SELECT 1 failed: {e}"))?;
+    let explain_rows = explain_res.result["rows"]
+        .as_array()
+        .ok_or("EXPLAIN rows array")?;
+    assert!(!explain_rows.is_empty());
+    assert!(explain_rows[0]["QUERY PLAN"]
+        .as_str()
+        .is_some_and(|p| p.contains("Result")));
+
+    let blocked = executor
+        .query_postgres(
+            &source,
+            &DataSourceQueryRequest {
+                project_id: "proj-pg-live",
+                source: Some(&source),
+                query: "SELECT (ARRAY[(SELECT pg_read_file('/etc/passwd'))])[1]",
+                result_kind: "Table",
+                start_date: start,
+                end_date: now,
+                step_in_seconds: None,
+                service_ids: None,
+                excluded_service_ids: None,
+                series_labels: None,
+            },
+        )
+        .await;
+    assert!(
+        blocked.is_err(),
+        "pg_read_file inside ARRAY[...] must be rejected"
+    );
+    Ok(())
 }

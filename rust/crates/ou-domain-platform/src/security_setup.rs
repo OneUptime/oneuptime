@@ -15,6 +15,7 @@
 //!   joined case.
 
 use crate::caller::RequestHeaders;
+use crate::caller_guard::{first_refusal, Check, Envelope, Model, Permissions};
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::detection_rule_evaluator::evaluate_rule_for_setup_test;
 use crate::refused_telemetry::{
@@ -38,7 +39,6 @@ use crate::security_rule_library::{
 };
 use crate::security_signals::security_case_grouping_key;
 use crate::state::PlatformDomainState;
-use crate::unserved::{first_refusal, Check, Envelope, Model, Permissions};
 use crate::PlatformError;
 use axum::body::Bytes;
 use axum::extract::State;

@@ -34,6 +34,9 @@ pub const DEFAULT_DOCKER_SOCKET: &str = "/var/run/docker.sock";
 /// Default Podman Unix socket path.
 pub const DEFAULT_PODMAN_SOCKET: &str = "/run/podman/podman.sock";
 
+/// Maximum HTTP/1.1 response size read from a Docker/Podman Unix socket (`16 MiB`).
+pub const MAX_DOCKER_HTTP_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
 /// Exact 9 container classifier labels promoted to `container.label.<key>` resource attributes.
 pub const CONTAINER_CLASSIFIER_LABEL_KEYS: &[&str] = &[
     "com.docker.compose.oneoff",
@@ -133,7 +136,13 @@ impl UnixSocketHttpClient {
             stream.write_all(raw_req.as_bytes()).await?;
             stream.shutdown().await?;
             let mut buf = Vec::new();
-            stream.read_to_end(&mut buf).await?;
+            let limit = (MAX_DOCKER_HTTP_RESPONSE_BYTES as u64).saturating_add(1);
+            (&mut stream).take(limit).read_to_end(&mut buf).await?;
+            if buf.len() > MAX_DOCKER_HTTP_RESPONSE_BYTES {
+                return Err(AgentError::Http(format!(
+                    "docker socket response exceeded {MAX_DOCKER_HTTP_RESPONSE_BYTES} bytes limit"
+                )));
+            }
             parse_http1_response(&buf, method == "HEAD")
         };
         tokio::time::timeout(self.timeout, fut)
@@ -2217,6 +2226,52 @@ mod tests {
         assert!(gauges
             .to_string()
             .contains("docker.swarm.service.replicas.desired"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_http_client_caps_oversized_docker_socket_responses(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let sock_path = dir.path().join("docker.sock");
+        let listener = tokio::net::UnixListener::bind(&sock_path)?;
+
+        let server = tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf).await;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                MAX_DOCKER_HTTP_RESPONSE_BYTES + 65_536
+            );
+            let _ = stream.write_all(header.as_bytes()).await;
+            let chunk = vec![b'x'; 65_536];
+            let mut written = 0usize;
+            while written <= MAX_DOCKER_HTTP_RESPONSE_BYTES + 65_536 {
+                if stream.write_all(&chunk).await.is_err() {
+                    break;
+                }
+                written += chunk.len();
+            }
+            let _ = stream.shutdown().await;
+        });
+
+        let client =
+            UnixSocketHttpClient::new(&sock_path, None).with_timeout(Duration::from_secs(5));
+        let err = client
+            .request("GET", "/containers/json")
+            .await
+            .err()
+            .ok_or("expected oversized docker socket response to fail")?;
+        let msg = err.to_string();
+        assert!(
+            msg.contains("docker socket response exceeded"),
+            "unexpected error: {msg}"
+        );
+        server.abort();
         Ok(())
     }
 }

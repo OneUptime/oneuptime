@@ -5,12 +5,12 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
-use chrono::{TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::invitation_sso_sign_in::verify_expiring_invitation_token;
 use ou_base_api::ProjectAuthState;
 use ou_billing::{
-    BillingError, BillingProvider, BillingSubscription, Invoice, InvoiceCharge,
+    BillingError, BillingProvider, BillingSubscription, ExtendTrialRequest, Invoice, InvoiceCharge,
     InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge, MarketplaceBalanceType,
     MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod,
     PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
@@ -20,7 +20,7 @@ use ou_db_pg::PlanType;
 use ou_domain_core::billing_projects::{
     PlanChanged, ProjectBillingHooks, ADMIN_INVOICE_NOT_FOUND_MESSAGE,
     ADMIN_INVOICE_OF_ANOTHER_PROJECT_MESSAGE, BILLING_DISABLED_NO_INVOICES_MESSAGE,
-    NO_PAYMENTS_METHODS_MESSAGE, PROJECT_ID_MISMATCH_MESSAGE,
+    NO_PAYMENTS_METHODS_MESSAGE, NO_USAGE_SUBSCRIPTION_MESSAGE, PROJECT_ID_MISMATCH_MESSAGE,
 };
 use ou_domain_core::projects::{
     CLEAR_PROJECT_PERSON_SIGN_IN_NOT_CLEARABLE_MESSAGE,
@@ -122,6 +122,7 @@ struct FakeBillingState {
     changed_plans: Vec<(String, String)>,
     changed_quantities: Vec<(String, u64, String)>,
     extended_trials: Vec<(String, u32)>,
+    extended_trial_dates: Vec<(String, Option<String>, DateTime<Utc>)>,
     voided_invoices: Vec<String>,
     canceled_subscriptions: Vec<String>,
     charges: Vec<(String, String, f64)>,
@@ -234,6 +235,17 @@ impl BillingProvider for FakeBilling {
             .push((subscription_id.to_string(), trial_days));
         Ok(now_unix_secs + i64::from(trial_days) * 86_400)
     }
+    async fn extend_trial_to_date(
+        &self,
+        request: ExtendTrialRequest<'_>,
+    ) -> Result<(), BillingError> {
+        self.state.lock().extended_trial_dates.push((
+            request.subscription_id.to_string(),
+            request.metered_subscription_id.map(str::to_string),
+            request.trial_ends_at,
+        ));
+        Ok(())
+    }
     async fn cancel_subscription(&self, subscription_id: &str) -> Result<(), BillingError> {
         self.state
             .lock()
@@ -264,8 +276,17 @@ impl BillingProvider for FakeBilling {
             collection_method: None,
         })
     }
-    async fn get_subscription_status(&self, _: &str) -> Result<SubscriptionStatus, BillingError> {
-        Ok(SubscriptionStatus::Active)
+    async fn get_subscription_status(&self, id: &str) -> Result<SubscriptionStatus, BillingError> {
+        let st = self.state.lock();
+        let is_extended = st
+            .extended_trial_dates
+            .iter()
+            .any(|(sub, metered, _)| sub == id || metered.as_deref() == Some(id));
+        if is_extended {
+            Ok(SubscriptionStatus::Trialing)
+        } else {
+            Ok(SubscriptionStatus::Active)
+        }
     }
     async fn list_subscription_statuses(
         &self,
@@ -666,7 +687,7 @@ async fn a_master_administrator_extends_a_trial_from_the_later_of_its_end_and_no
         .by_master()
         .json(json!({
             "data": {
-                "trialEndsAt": "2026-01-08T00:00:00.000Z",
+                "trialEndsAt": "2026-01-08T12:34:56.000Z",
                 "voidOpenInvoices": true,
             }
         }))
@@ -680,23 +701,49 @@ async fn a_master_administrator_extends_a_trial_from_the_later_of_its_end_and_no
             "failedToVoidInvoices": [],
         })
     );
+    let expected_end = Utc
+        .with_ymd_and_hms(2026, 1, 8, 12, 34, 56)
+        .single()
+        .ok_or("valid date")?;
     assert_eq!(
-        billing.state.lock().extended_trials,
-        vec![
-            ("sub_plan_1".to_string(), 7),
-            ("sub_metered_1".to_string(), 7),
-        ]
+        billing.state.lock().extended_trial_dates,
+        vec![(
+            "sub_plan_1".to_string(),
+            Some("sub_metered_1".to_string()),
+            expected_end,
+        )]
+    );
+    assert!(
+        billing.state.lock().extended_trials.is_empty(),
+        "must call exact-timestamp extend_trial_to_date instead of day-rounded extend_trial"
     );
     assert_eq!(billing.state.lock().voided_invoices, vec!["in_open_1"]);
     let saved = project(&fx, PROJECT).await?;
     assert_eq!(
         saved.trial_ends_at_ms,
-        Some(START_MS as i64 + 7 * 86_400_000)
+        Some(expected_end.timestamp_millis())
     );
     assert_eq!(
         saved.payment_provider_subscription_status.as_deref(),
         Some("trialing")
     );
+    assert_eq!(
+        saved
+            .payment_provider_metered_subscription_status
+            .as_deref(),
+        Some("trialing")
+    );
+
+    // Missing metered subscription must refuse with NO_USAGE_SUBSCRIPTION_MESSAGE (#16134).
+    let mut without_metered = saved;
+    without_metered.payment_provider_metered_subscription_id = None;
+    fx.store.upsert_project(without_metered).await?;
+    fx.put(&uri)
+        .by_master()
+        .json(json!({ "data": { "trialEndsAt": "2026-01-10T00:00:00.000Z" } }))
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, NO_USAGE_SUBSCRIPTION_MESSAGE);
 
     for (body, message) in [
         (json!({}), "Trial end date is required to extend the trial"),

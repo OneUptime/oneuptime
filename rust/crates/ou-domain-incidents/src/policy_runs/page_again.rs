@@ -21,6 +21,7 @@ use crate::escalation::{
     SENDING_NOTIFICATION_TO_USER_MESSAGE,
 };
 use crate::paging_feed::RunFeedNews;
+use crate::pg::pg_err;
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
@@ -233,7 +234,7 @@ async fn fetch_running_clocks(pool: &PgPool) -> Result<Vec<ClockRunRow>, DomainE
     )
     .fetch_all(pool)
     .await
-    .map_err(pg_failed)?;
+    .map_err(pg_err("page_again_after_ack_timeout"))?;
 
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
@@ -247,30 +248,51 @@ async fn fetch_running_clocks(pool: &PgPool) -> Result<Vec<ClockRunRow>, DomainE
             ),
             ("triggeredByAlertEpisodeId", PendingRecordKind::AlertEpisode),
         ] {
-            if let Some(rid) = row.try_get::<Option<Uuid>, _>(col).map_err(pg_failed)? {
+            if let Some(rid) = row
+                .try_get::<Option<Uuid>, _>(col)
+                .map_err(pg_err("page_again_after_ack_timeout"))?
+            {
                 record = Some((kind, rid));
                 break;
             }
         }
         out.push(ClockRunRow {
-            id: row.try_get("_id").map_err(pg_failed)?,
-            project_id: row.try_get("projectId").map_err(pg_failed)?,
-            on_call_duty_policy_id: row.try_get("onCallDutyPolicyId").map_err(pg_failed)?,
+            id: row
+                .try_get("_id")
+                .map_err(pg_err("page_again_after_ack_timeout"))?,
+            project_id: row
+                .try_get("projectId")
+                .map_err(pg_err("page_again_after_ack_timeout"))?,
+            on_call_duty_policy_id: row
+                .try_get("onCallDutyPolicyId")
+                .map_err(pg_err("page_again_after_ack_timeout"))?,
             clock_started_at: row
                 .try_get("acknowledgementTimeoutStartedAt")
-                .map_err(pg_failed)?,
-            acknowledged_by_user_id: row.try_get("acknowledgedByUserId").map_err(pg_failed)?,
+                .map_err(pg_err("page_again_after_ack_timeout"))?,
+            acknowledged_by_user_id: row
+                .try_get("acknowledgedByUserId")
+                .map_err(pg_err("page_again_after_ack_timeout"))?,
             last_executed_rule_id: row
                 .try_get("lastExecutedEscalationRuleId")
-                .map_err(pg_failed)?,
-            user_notification_event_type: row.try_get("event_type").map_err(pg_failed)?,
-            is_observer_page: row.try_get("is_observer_page").map_err(pg_failed)?,
+                .map_err(pg_err("page_again_after_ack_timeout"))?,
+            user_notification_event_type: row
+                .try_get("event_type")
+                .map_err(pg_err("page_again_after_ack_timeout"))?,
+            is_observer_page: row
+                .try_get("is_observer_page")
+                .map_err(pg_err("page_again_after_ack_timeout"))?,
             policy_timeout_mins: row
                 .try_get("acknowledgementTimeoutInMinutes")
-                .map_err(pg_failed)?,
-            policy_updated_at: row.try_get("policy_updated_at").map_err(pg_failed)?,
-            policy_is_archived: row.try_get("policy_is_archived").map_err(pg_failed)?,
-            policy_exists: row.try_get("policy_exists").map_err(pg_failed)?,
+                .map_err(pg_err("page_again_after_ack_timeout"))?,
+            policy_updated_at: row
+                .try_get("policy_updated_at")
+                .map_err(pg_err("page_again_after_ack_timeout"))?,
+            policy_is_archived: row
+                .try_get("policy_is_archived")
+                .map_err(pg_err("page_again_after_ack_timeout"))?,
+            policy_exists: row
+                .try_get("policy_exists")
+                .map_err(pg_err("page_again_after_ack_timeout"))?,
             record,
         });
     }
@@ -624,7 +646,7 @@ async fn stop_ack_timeout_clock(
     .bind(expected_started_at)
     .execute(pool)
     .await
-    .map_err(pg_failed)?;
+    .map_err(pg_err("page_again_after_ack_timeout"))?;
     Ok(res.rows_affected() > 0)
 }
 
@@ -646,7 +668,7 @@ async fn restore_ack_timeout_clock(
     .bind(started_at)
     .execute(pool)
     .await
-    .map_err(pg_failed)?;
+    .map_err(pg_err("page_again_after_ack_timeout"))?;
     Ok(res.rows_affected() > 0)
 }
 
@@ -669,7 +691,7 @@ async fn count_pages_again(
         .bind(record_id)
         .fetch_one(pool)
         .await
-        .map_err(pg_failed)
+        .map_err(pg_err("page_again_after_ack_timeout"))
 }
 
 async fn has_active_paging_run(
@@ -693,7 +715,7 @@ async fn has_active_paging_run(
         .bind(record_id)
         .fetch_one(pool)
         .await
-        .map_err(pg_failed)
+        .map_err(pg_err("page_again_after_ack_timeout"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -735,7 +757,7 @@ async fn insert_page_again_run(
         .bind(record_id)
         .execute(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("page_again_after_ack_timeout"))?;
     Ok(())
 }
 
@@ -753,12 +775,14 @@ async fn find_matching_page_again_run(
     .bind(orig_run_id)
     .fetch_optional(pool)
     .await
-    .map_err(pg_failed)?;
+    .map_err(pg_err("page_again_after_ack_timeout"))?;
 
     let Some(orig) = orig else {
         return Ok(None);
     };
-    let Some(policy_id): Option<Uuid> = orig.try_get("onCallDutyPolicyId").map_err(pg_failed)?
+    let Some(policy_id): Option<Uuid> = orig
+        .try_get("onCallDutyPolicyId")
+        .map_err(pg_err("page_again_after_ack_timeout"))?
     else {
         return Ok(None);
     };
@@ -772,7 +796,10 @@ async fn find_matching_page_again_run(
         ),
         ("triggeredByAlertEpisodeId", PendingRecordKind::AlertEpisode),
     ] {
-        if let Some(rid) = orig.try_get::<Option<Uuid>, _>(col).map_err(pg_failed)? {
+        if let Some(rid) = orig
+            .try_get::<Option<Uuid>, _>(col)
+            .map_err(pg_err("page_again_after_ack_timeout"))?
+        {
             record = Some((kind, rid));
             break;
         }
@@ -799,10 +826,5 @@ async fn find_matching_page_again_run(
         .bind(min_created)
         .fetch_optional(pool)
         .await
-        .map_err(pg_failed)
-}
-
-fn pg_failed(err: sqlx::Error) -> DomainError {
-    tracing::error!(error = %err, "page_again_after_ack_timeout: database error");
-    DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
+        .map_err(pg_err("page_again_after_ack_timeout"))
 }

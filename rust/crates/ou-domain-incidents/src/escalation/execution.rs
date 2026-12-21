@@ -1,4 +1,9 @@
 use super::*;
+use crate::policy_runs::in_flight::{
+    forget_level_in_flight, forget_move_on_in_flight, keep_level_in_flight, keep_move_on_in_flight,
+    LevelInFlight, MoveOnInFlight, PageStart, ScheduledSend,
+};
+use ou_cache::CacheBackend;
 
 impl EscalationEngine {
     /// Creates a new escalation engine wired to `oncall_store`, `dispatcher`, and `clock`.
@@ -209,6 +214,7 @@ impl EscalationEngine {
     /// Builds and persists the initial `ExecutionLogRecord` (`Waiting` when held until working
     /// hours, otherwise `Scheduled`). Shared by [`Self::start_execution_with_options`] and
     /// [`Self::schedule_execution_with_options`].
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn prepare_execution_log(
         &self,
         req: StartExecutionRequest,
@@ -216,8 +222,13 @@ impl EscalationEngine {
         is_observer_page: bool,
         hold_mode: RuleHoldMode,
         scheduled_wait_until: Option<DateTime<Utc>>,
+        test_page_record_kind: Option<String>,
+        test_page_severity_id: Option<String>,
     ) -> Result<(ExecutionLogRecord, Option<DateTime<Utc>>), DomainError> {
-        let now = self.clock.now();
+        let raw_now = self.clock.now();
+        // Truncate to milliseconds so `lastEscalationRuleExecutedAt` stored in Postgres matches
+        // Node's millisecond `MoveOnInFlight.claimedAt` JSON representation in Valkey.
+        let now = DateTime::from_timestamp_millis(raw_now.timestamp_millis()).unwrap_or(raw_now);
         let policy = self
             .oncall_store
             .get_policy(&req.on_call_duty_policy_id)
@@ -276,6 +287,16 @@ impl EscalationEngine {
             created_at: now,
             passed_on_user_ids: Vec::new(),
             is_test_page: req.is_test_page,
+            test_page_record_kind: if req.is_test_page {
+                Some(test_page_record_kind.unwrap_or_else(|| "Incident".to_string()))
+            } else {
+                None
+            },
+            test_page_severity_id: if req.is_test_page {
+                test_page_severity_id
+            } else {
+                None
+            },
             started_by_user_id: None,
             walks_escalation: req.is_test_page && walks_escalation && hold_until.is_none(),
             is_observer_page,
@@ -305,7 +326,10 @@ impl EscalationEngine {
         req: StartExecutionRequest,
         is_observer_page: bool,
     ) -> Result<ExecutionLogRecord, DomainError> {
-        let now = self.clock.now();
+        let raw_now = self.clock.now();
+        // Truncate to milliseconds so `lastEscalationRuleExecutedAt` stored in Postgres matches
+        // Node's millisecond `MoveOnInFlight.claimedAt` JSON representation in Valkey.
+        let now = DateTime::from_timestamp_millis(raw_now.timestamp_millis()).unwrap_or(raw_now);
         let (log, _) = self
             .prepare_execution_log(
                 req,
@@ -313,6 +337,8 @@ impl EscalationEngine {
                 is_observer_page,
                 RuleHoldMode::InspectPolicyRules,
                 Some(now),
+                None,
+                None,
             )
             .await?;
         Ok(log)
@@ -327,7 +353,10 @@ impl EscalationEngine {
         is_observer_page: bool,
         hold_until: Option<DateTime<Utc>>,
     ) -> Result<ExecutionLogRecord, DomainError> {
-        let now = self.clock.now();
+        let raw_now = self.clock.now();
+        // Truncate to milliseconds so `lastEscalationRuleExecutedAt` stored in Postgres matches
+        // Node's millisecond `MoveOnInFlight.claimedAt` JSON representation in Valkey.
+        let now = DateTime::from_timestamp_millis(raw_now.timestamp_millis()).unwrap_or(raw_now);
         let (log, _) = self
             .prepare_execution_log(
                 req,
@@ -335,6 +364,8 @@ impl EscalationEngine {
                 is_observer_page,
                 RuleHoldMode::Explicit(hold_until),
                 Some(now),
+                None,
+                None,
             )
             .await?;
         Ok(log)
@@ -364,6 +395,37 @@ impl EscalationEngine {
         walks_escalation: bool,
         is_observer_page: bool,
     ) -> Result<(ExecutionLogRecord, AdvanceOutcome), DomainError> {
+        self.start_execution_internal(req, walks_escalation, is_observer_page, None, None)
+            .await
+    }
+
+    /// Starts a policy test execution carrying explicit `test_page_record_kind` (`"Incident"` or
+    /// `"Alert"`) and optional `test_page_severity_id` (`OnCallDutyPolicyExecutionLogService.startPolicyTest`).
+    pub async fn start_test_execution_with_options(
+        &self,
+        req: StartExecutionRequest,
+        walks_escalation: bool,
+        test_page_record_kind: Option<String>,
+        test_page_severity_id: Option<String>,
+    ) -> Result<(ExecutionLogRecord, AdvanceOutcome), DomainError> {
+        self.start_execution_internal(
+            req,
+            walks_escalation,
+            false,
+            test_page_record_kind,
+            test_page_severity_id,
+        )
+        .await
+    }
+
+    async fn start_execution_internal(
+        &self,
+        req: StartExecutionRequest,
+        walks_escalation: bool,
+        is_observer_page: bool,
+        test_page_record_kind: Option<String>,
+        test_page_severity_id: Option<String>,
+    ) -> Result<(ExecutionLogRecord, AdvanceOutcome), DomainError> {
         let (mut log, hold_until) = self
             .prepare_execution_log(
                 req,
@@ -371,6 +433,8 @@ impl EscalationEngine {
                 is_observer_page,
                 RuleHoldMode::InspectPolicyRules,
                 None,
+                test_page_record_kind,
+                test_page_severity_id,
             )
             .await?;
 
@@ -410,13 +474,16 @@ impl EscalationEngine {
         Ok((updated, outcome))
     }
 
-    /// Wakes a `Waiting` execution whose `wait_until <= now` and advances it.
+    /// Wakes a `Waiting` execution whose `wait_until <= now` and advances it atomically.
     pub async fn wake_waiting_execution(
         &self,
         execution_log_id: &str,
     ) -> Result<AdvanceOutcome, DomainError> {
-        let now = self.clock.now();
-        let mut log = self
+        let raw_now = self.clock.now();
+        // Truncate to milliseconds so `lastEscalationRuleExecutedAt` stored in Postgres matches
+        // Node's millisecond `MoveOnInFlight.claimedAt` JSON representation in Valkey.
+        let now = DateTime::from_timestamp_millis(raw_now.timestamp_millis()).unwrap_or(raw_now);
+        let log = self
             .oncall_store
             .get_execution_log(execution_log_id)
             .await?
@@ -427,10 +494,18 @@ impl EscalationEngine {
             return Ok(unclaimed(log));
         }
         let wait_until = log.wait_until;
-        log.status = OnCallDutyPolicyStatus::Executing;
-        log.wait_until = None;
-        log.status_message = "Resumed from off-hours hold.".to_string();
-        self.oncall_store.upsert_execution_log(log).await?;
+        let claimed = self
+            .oncall_store
+            .claim_waiting_execution(execution_log_id, now, "Resumed from off-hours hold.")
+            .await?;
+        if !claimed {
+            let latest = self
+                .oncall_store
+                .get_execution_log(execution_log_id)
+                .await?
+                .unwrap_or(log);
+            return Ok(unclaimed(latest));
+        }
         let page_start = timing::current_page_start().unwrap_or_else(|| PageStartMoment {
             started_at: timing::get_due_moment(wait_until, now),
             start: PageStartKind::PageStarted,
@@ -462,8 +537,265 @@ impl EscalationEngine {
         target_rule_id: Option<&str>,
         immediate: bool,
     ) -> Result<AdvanceOutcome, DomainError> {
-        self.advance(execution_log_id, target_rule_id, immediate, None)
+        self.advance(execution_log_id, target_rule_id, immediate, None, None)
             .await
+    }
+
+    /// Moves an `Executing` run on while keeping `MoveOnInFlight` and `LevelInFlight` markers in
+    /// `cache` so mid-claim or mid-level crashes recover cleanly (`ExecutePendingExecutions`).
+    pub(crate) async fn advance_execution_with_cache(
+        &self,
+        execution_log_id: &str,
+        target_rule_id: Option<&str>,
+        immediate: bool,
+        cache: Option<&dyn CacheBackend>,
+    ) -> Result<AdvanceOutcome, DomainError> {
+        self.advance(execution_log_id, target_rule_id, immediate, None, cache)
+            .await
+    }
+
+    /// Resumes an escalation level whose paging stopped part way (`OnCallEscalationAdvance.resumeLevel`,
+    /// issue #8406): pages responders not yet paged since `level.started_at`, preserves the level's
+    /// original wait clock (`lastEscalationRuleExecutedAt`), and moves on at once if nobody was reached.
+    pub(crate) async fn resume_level(
+        &self,
+        execution_log_id: &str,
+        level: &LevelInFlight,
+        cache: Option<&dyn CacheBackend>,
+    ) -> Result<AdvanceOutcome, DomainError> {
+        let raw_now = self.clock.now();
+        // Truncate to milliseconds so `lastEscalationRuleExecutedAt` stored in Postgres matches
+        // Node's millisecond `MoveOnInFlight.claimedAt` JSON representation in Valkey.
+        let now = DateTime::from_timestamp_millis(raw_now.timestamp_millis()).unwrap_or(raw_now);
+        let Some(mut cur_log) = self
+            .oncall_store
+            .get_execution_log(execution_log_id)
+            .await?
+        else {
+            if let Some(c) = cache {
+                forget_level_in_flight(c, execution_log_id).await;
+            }
+            return Err(DomainError::NotFound(
+                "Execution log not found.".to_string(),
+            ));
+        };
+        if cur_log.status != OnCallDutyPolicyStatus::Executing
+            || !cur_log
+                .last_executed_escalation_rule_id
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(&level.rule_id))
+        {
+            if let Some(c) = cache {
+                forget_level_in_flight(c, &cur_log.id).await;
+            }
+            return Ok(unclaimed(cur_log));
+        }
+
+        let policy = self
+            .oncall_store
+            .get_policy(&cur_log.on_call_duty_policy_id)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("On-call duty policy not found.".to_string()))?;
+        let rules = self.oncall_store.list_escalation_rules(&policy.id).await?;
+        let Some(rule) = rules
+            .iter()
+            .find(|r| r.id.eq_ignore_ascii_case(&level.rule_id))
+            .cloned()
+        else {
+            cur_log.execute_next_escalation_rule_in_minutes = 0;
+            self.oncall_store
+                .upsert_execution_log(cur_log.clone())
+                .await?;
+            if let Some(c) = cache {
+                forget_level_in_flight(c, &cur_log.id).await;
+            }
+            return Ok(AdvanceOutcome {
+                execution_log_id: cur_log.id,
+                claimed: true,
+                status: cur_log.status,
+                executed_rule_id: None,
+                paged_user_ids: Vec::new(),
+                merged_user_ids: Vec::new(),
+                skipped_rule_ids: Vec::new(),
+                wait_until: None,
+            });
+        };
+
+        let overrides: Vec<UserOverrideRecord> = self
+            .oncall_store
+            .list_overrides(&cur_log.project_id)
+            .await?
+            .into_iter()
+            .map(|o| o.record)
+            .collect();
+        let passed_on_set: HashSet<String> = cur_log
+            .passed_on_user_ids
+            .iter()
+            .map(|u| u.to_lowercase())
+            .collect();
+        let (mut targets, _) = self
+            .resolve_rule_targets(&policy, &rule, &overrides, &passed_on_set, now)
+            .await?;
+
+        // Prepend `first_user_ids` (e.g. a page-again run's acknowledger), respecting pass-ons and
+        // project membership (`OnCallEscalationAdvance.resumeLevel`, issue #8471).
+        if !level.first_user_ids.is_empty() {
+            let mut prefix: Vec<String> = level
+                .first_user_ids
+                .iter()
+                .map(|u| u.to_lowercase())
+                .filter(|u| !passed_on_set.contains(u))
+                .collect();
+            if !prefix.is_empty() {
+                if let Some(accepted) = self
+                    .oncall_store
+                    .find_accepted_project_member_ids(&policy.project_id, &prefix)
+                    .await?
+                {
+                    prefix.retain(|u| accepted.contains(u));
+                }
+            }
+            let mut combined = Vec::with_capacity(prefix.len() + targets.len());
+            let mut seen = HashSet::new();
+            for uid in prefix.into_iter().chain(targets) {
+                if seen.insert(uid.to_lowercase()) {
+                    combined.push(uid);
+                }
+            }
+            targets = combined;
+        }
+
+        let mut active_level = level.clone();
+        active_level.stopped = false;
+        active_level.heartbeat_at = now;
+        if let Some(c) = cache {
+            keep_level_in_flight(c, &cur_log.id, &active_level).await;
+        }
+
+        let page_res = self
+            .page_level_since(
+                &mut cur_log,
+                &rule,
+                targets,
+                level.started_at,
+                now,
+                cache,
+                Some(&mut active_level),
+            )
+            .await;
+        let (paged_user_ids, merged_user_ids) = match page_res {
+            Ok(pair) => pair,
+            Err(err) => {
+                if let Some(c) = cache {
+                    active_level.stopped = true;
+                    active_level.heartbeat_at = self.clock.now();
+                    keep_level_in_flight(c, &cur_log.id, &active_level).await;
+                }
+                return Err(err);
+            }
+        };
+
+        if let Some(c) = cache {
+            forget_level_in_flight(c, &cur_log.id).await;
+        }
+
+        if paged_user_ids.is_empty() && merged_user_ids.is_empty() {
+            let message = if names_anybody(&rule) {
+                LEVEL_PAGED_NOBODY_MESSAGE
+            } else {
+                LEVEL_HAS_NO_RESPONDERS_MESSAGE
+            };
+            self.add_level_line(&cur_log, &rule, message, now).await?;
+            cur_log.execute_next_escalation_rule_in_minutes = 0;
+            self.oncall_store
+                .upsert_execution_log(cur_log.clone())
+                .await?;
+            return self.advance(&cur_log.id, None, true, None, cache).await;
+        }
+
+        if cur_log.execute_next_escalation_rule_in_minutes <= 0 {
+            cur_log.execute_next_escalation_rule_in_minutes = if cur_log.is_test_page {
+                rule.escalate_after_in_minutes.min(2)
+            } else {
+                rule.escalate_after_in_minutes
+            };
+        }
+        cur_log.status_message = format!("Executed level '{}'.", rule.name);
+        self.oncall_store
+            .upsert_execution_log(cur_log.clone())
+            .await?;
+        Ok(AdvanceOutcome {
+            execution_log_id: cur_log.id,
+            claimed: true,
+            status: cur_log.status,
+            executed_rule_id: Some(rule.id),
+            paged_user_ids,
+            merged_user_ids,
+            skipped_rule_ids: Vec::new(),
+            wait_until: None,
+        })
+    }
+
+    /// Starts a page-again run whose initial start failed or stopped before its first rule was
+    /// recorded (`OnCallDutyPolicyExecutionLogService.startHandedOverPageAgain`, issue #8514).
+    pub(crate) async fn start_handed_over_page_again(
+        &self,
+        execution_log_id: &str,
+        level: &LevelInFlight,
+        cache: Option<&dyn CacheBackend>,
+    ) -> Result<AdvanceOutcome, DomainError> {
+        let target_rule = level
+            .page_again
+            .as_ref()
+            .and_then(|again| again.start_at_rule_id.as_deref());
+        let ack_user_id = level
+            .page_again
+            .as_ref()
+            .and_then(|again| again.acknowledged_by_user_id.as_deref());
+        let outcome = self
+            .advance(execution_log_id, target_rule, true, None, cache)
+            .await?;
+        if let Some(ack_uid) = ack_user_id {
+            let already_paged = outcome
+                .paged_user_ids
+                .iter()
+                .chain(outcome.merged_user_ids.iter())
+                .any(|u| u.eq_ignore_ascii_case(ack_uid));
+            if !already_paged {
+                if let Some(mut cur_log) = self
+                    .oncall_store
+                    .get_execution_log(execution_log_id)
+                    .await?
+                {
+                    let accepted = self
+                        .oncall_store
+                        .find_accepted_project_member_ids(
+                            &cur_log.project_id,
+                            &[ack_uid.to_string()],
+                        )
+                        .await?;
+                    if accepted
+                        .as_ref()
+                        .is_none_or(|set| set.contains(&ack_uid.to_lowercase()))
+                    {
+                        let raw_now = self.clock.now();
+                        // Truncate to milliseconds so `lastEscalationRuleExecutedAt` stored in Postgres matches
+                        // Node's millisecond `MoveOnInFlight.claimedAt` JSON representation in Valkey.
+                        let now = DateTime::from_timestamp_millis(raw_now.timestamp_millis())
+                            .unwrap_or(raw_now);
+                        let person = PersonToPage {
+                            user_id: ack_uid.to_string(),
+                            rule: None,
+                            team_id: None,
+                            schedule_id: None,
+                            covering_for_user_id: None,
+                        };
+                        let _ = self.page_person(&mut cur_log, person, None, now).await;
+                    }
+                }
+            }
+        }
+        Ok(outcome)
     }
 
     /// Moves a run on at once from `level`, none of whose pages was delivered
@@ -490,7 +822,7 @@ impl EscalationEngine {
                 due_at: self.clock.now(),
                 schedule: SendSchedule::Escalation,
             },
-            self.advance(execution_log_id, None, true, Some(level)),
+            self.advance(execution_log_id, None, true, Some(level), None),
         )
         .await;
         if moved.is_err() {
@@ -533,8 +865,12 @@ impl EscalationEngine {
         target_rule_id: Option<&str>,
         immediate: bool,
         not_delivered: Option<&NotDeliveredLevel>,
+        cache: Option<&dyn CacheBackend>,
     ) -> Result<AdvanceOutcome, DomainError> {
-        let now = self.clock.now();
+        let raw_now = self.clock.now();
+        // Truncate to milliseconds so `lastEscalationRuleExecutedAt` stored in Postgres matches
+        // Node's millisecond `MoveOnInFlight.claimedAt` JSON representation in Valkey.
+        let now = DateTime::from_timestamp_millis(raw_now.timestamp_millis()).unwrap_or(raw_now);
         let log = self
             .oncall_store
             .get_execution_log(execution_log_id)
@@ -584,15 +920,93 @@ impl EscalationEngine {
             Some(prev) if now <= prev => prev + Duration::milliseconds(1),
             _ => now,
         };
-        if !self
+        let move_on_marker = MoveOnInFlight {
+            claimed_at: claim_at,
+            previous_last_escalation_rule_executed_at: prev_at,
+            last_executed_escalation_rule_id: log.last_executed_escalation_rule_id.clone(),
+            on_call_policy_execution_repeat_count: Some(
+                i64::from(log.executed_policy_repeats).saturating_add(1),
+            ),
+            passes_empty_level: false,
+        };
+        if let Some(c) = cache {
+            keep_move_on_in_flight(c, &log.id, &move_on_marker).await;
+        }
+        let claimed = match self
             .oncall_store
             .claim_escalation_advance(&log.id, prev_at, claim_at)
-            .await?
+            .await
         {
+            Ok(ok) => ok,
+            Err(err) => {
+                if let Some(c) = cache {
+                    forget_move_on_in_flight(c, &log.id).await;
+                }
+                return Err(err);
+            }
+        };
+        if !claimed {
+            if let Some(c) = cache {
+                forget_move_on_in_flight(c, &log.id).await;
+            }
             let latest = self.oncall_store.get_execution_log(&log.id).await?;
             return Ok(unclaimed(latest.unwrap_or(log)));
         }
-        let mut cur_log = log;
+        let before_claim = log.clone();
+        let res = self
+            .advance_claimed(
+                log,
+                &policy,
+                &rules,
+                target_rule_id,
+                not_delivered,
+                claim_at,
+                default_due_at,
+                now,
+                cache,
+            )
+            .await;
+        if let Some(c) = cache {
+            match &res {
+                Ok(_) => {
+                    forget_move_on_in_flight(c, &before_claim.id).await;
+                    forget_level_in_flight(c, &before_claim.id).await;
+                }
+                Err(_) => {
+                    self.give_back_move_from(&before_claim).await;
+                    let still_on_claim = self
+                        .oncall_store
+                        .get_execution_log(&before_claim.id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|cur| {
+                            cur.last_escalation_rule_executed_at == Some(claim_at)
+                                && cur.last_executed_escalation_rule_id
+                                    == before_claim.last_executed_escalation_rule_id
+                        });
+                    if !still_on_claim {
+                        forget_move_on_in_flight(c, &before_claim.id).await;
+                    }
+                }
+            }
+        }
+        res
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn advance_claimed(
+        &self,
+        mut cur_log: ExecutionLogRecord,
+        policy: &OnCallPolicyRecord,
+        rules: &[EscalationRuleRecord],
+        target_rule_id: Option<&str>,
+        not_delivered: Option<&NotDeliveredLevel>,
+        claim_at: DateTime<Utc>,
+        default_due_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+        cache: Option<&dyn CacheBackend>,
+    ) -> Result<AdvanceOutcome, DomainError> {
         cur_log.last_escalation_rule_executed_at = Some(claim_at);
         // The level none of whose pages was delivered says so, before the next: best-effort,
         // the next is paged regardless.
@@ -640,7 +1054,7 @@ impl EscalationEngine {
             Vec::new()
         } else {
             next_rules_after(
-                &rules,
+                rules,
                 cur_log.last_executed_escalation_rule_order,
                 cur_log.last_executed_escalation_rule_id.as_deref(),
             )
@@ -665,7 +1079,7 @@ impl EscalationEngine {
         loop {
             for rule in candidates {
                 let (targets, off_hours_end) = self
-                    .resolve_rule_targets(&policy, &rule, &overrides, &passed_on_set, now)
+                    .resolve_rule_targets(policy, &rule, &overrides, &passed_on_set, now)
                     .await?;
                 if let Some(oh) = off_hours_end {
                     earliest_off_hours = Some(earliest_off_hours.map_or(oh, |cur| cur.min(oh)));
@@ -678,31 +1092,39 @@ impl EscalationEngine {
                     .upsert_execution_log(cur_log.clone())
                     .await?;
 
-                let (paged_user_ids, merged_user_ids) = if timing::current_page_start().is_some() {
-                    self.page_level(&mut cur_log, &rule, targets, now).await?
-                } else if is_policy_repeat {
-                    let due_at =
-                        timing::current_scheduled_send().map_or(default_due_at, |send| send.due_at);
-                    timing::run_as_scheduled_send(
-                        ScheduledSendMoment {
-                            due_at,
-                            schedule: SendSchedule::PolicyRepeat,
-                        },
-                        self.page_level(&mut cur_log, &rule, targets, now),
+                let mut active_level =
+                    build_level_in_flight(&rule.id, now, default_due_at, is_policy_repeat);
+                if let Some(c) = cache {
+                    forget_move_on_in_flight(c, &cur_log.id).await;
+                    keep_level_in_flight(c, &cur_log.id, &active_level).await;
+                }
+
+                let page_res = self
+                    .page_level_timed(
+                        &mut cur_log,
+                        &rule,
+                        targets,
+                        now,
+                        default_due_at,
+                        is_policy_repeat,
+                        cache,
+                        Some(&mut active_level),
                     )
-                    .await?
-                } else if timing::current_scheduled_send().is_some() {
-                    self.page_level(&mut cur_log, &rule, targets, now).await?
-                } else {
-                    timing::run_as_scheduled_send(
-                        ScheduledSendMoment {
-                            due_at: default_due_at,
-                            schedule: SendSchedule::Escalation,
-                        },
-                        self.page_level(&mut cur_log, &rule, targets, now),
-                    )
-                    .await?
+                    .await;
+                let (paged_user_ids, merged_user_ids) = match page_res {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        if let Some(c) = cache {
+                            active_level.stopped = true;
+                            active_level.heartbeat_at = self.clock.now();
+                            keep_level_in_flight(c, &cur_log.id, &active_level).await;
+                        }
+                        return Err(err);
+                    }
                 };
+                if let Some(c) = cache {
+                    forget_level_in_flight(c, &cur_log.id).await;
+                }
 
                 if paged_user_ids.is_empty() && merged_user_ids.is_empty() {
                     // Nobody at this level could be paged: passed at once, with its line.
@@ -763,14 +1185,14 @@ impl EscalationEngine {
             if !pass_reached
                 || rules.is_empty()
                 || cur_log.is_test_page
-                || !may_repeat(&policy, &cur_log)
+                || !may_repeat(policy, &cur_log)
             {
                 break;
             }
             cur_log.executed_policy_repeats += 1;
             is_policy_repeat = true;
             pass_reached = false;
-            candidates = rules.clone();
+            candidates = rules.to_vec();
         }
 
         // A pass that reached nobody waits for the on-call hours of its schedules to begin.
@@ -804,6 +1226,80 @@ impl EscalationEngine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn page_level_timed(
+        &self,
+        cur_log: &mut ExecutionLogRecord,
+        rule: &EscalationRuleRecord,
+        targets: Vec<String>,
+        now: DateTime<Utc>,
+        default_due_at: DateTime<Utc>,
+        is_policy_repeat: bool,
+        cache: Option<&dyn CacheBackend>,
+        in_flight: Option<&mut LevelInFlight>,
+    ) -> Result<(Vec<String>, Vec<String>), DomainError> {
+        let level_started_at = cur_log.last_escalation_rule_executed_at.unwrap_or(now);
+        if timing::current_page_start().is_some() {
+            self.page_level_since(
+                cur_log,
+                rule,
+                targets,
+                level_started_at,
+                now,
+                cache,
+                in_flight,
+            )
+            .await
+        } else if is_policy_repeat {
+            let due_at =
+                timing::current_scheduled_send().map_or(default_due_at, |send| send.due_at);
+            timing::run_as_scheduled_send(
+                ScheduledSendMoment {
+                    due_at,
+                    schedule: SendSchedule::PolicyRepeat,
+                },
+                self.page_level_since(
+                    cur_log,
+                    rule,
+                    targets,
+                    level_started_at,
+                    now,
+                    cache,
+                    in_flight,
+                ),
+            )
+            .await
+        } else if timing::current_scheduled_send().is_some() {
+            self.page_level_since(
+                cur_log,
+                rule,
+                targets,
+                level_started_at,
+                now,
+                cache,
+                in_flight,
+            )
+            .await
+        } else {
+            timing::run_as_scheduled_send(
+                ScheduledSendMoment {
+                    due_at: default_due_at,
+                    schedule: SendSchedule::Escalation,
+                },
+                self.page_level_since(
+                    cur_log,
+                    rule,
+                    targets,
+                    level_started_at,
+                    now,
+                    cache,
+                    in_flight,
+                ),
+            )
+            .await
+        }
+    }
+
     /// Pages each of a level's `targets` in Node's order (`startRuleExecution`), and answers who
     /// was paged and whose page was merged.
     ///
@@ -815,12 +1311,16 @@ impl EscalationEngine {
     /// (`OnCallPageMerge.findCovers`), never into one of this run's own pages, never for a
     /// test page, and sends nothing. A page the dispatcher could not send did not go out
     /// (`isOnCallPageLineReached`): the person is not counted as paged.
-    pub(super) async fn page_level(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn page_level_since(
         &self,
         log: &mut ExecutionLogRecord,
         rule: &EscalationRuleRecord,
         targets: Vec<String>,
+        level_started_at: DateTime<Utc>,
         now: DateTime<Utc>,
+        cache: Option<&dyn CacheBackend>,
+        mut in_flight: Option<&mut LevelInFlight>,
     ) -> Result<(Vec<String>, Vec<String>), DomainError> {
         let mut paged_user_ids = Vec::new();
         let mut merged_user_ids = Vec::new();
@@ -831,7 +1331,6 @@ impl EscalationEngine {
         // Skip users who already have a non-error page created during THIS invocation of this
         // level (`created_at >= level_started_at`) so resuming after a mid-level crash never
         // double-pages, while a later policy repeat pass still re-pages cleanly (#14414 Finding 2).
-        let level_started_at = log.last_escalation_rule_executed_at.unwrap_or(now);
         let already_paged_this_level: HashSet<String> = existing_user_logs
             .iter()
             .filter(|ul| {
@@ -867,6 +1366,10 @@ impl EscalationEngine {
                 PersonPaged::Reached => paged_user_ids.push(uid),
                 PersonPaged::Merged { .. } => merged_user_ids.push(uid),
                 PersonPaged::NotSent => {}
+            }
+            if let (Some(c), Some(level)) = (cache, in_flight.as_deref_mut()) {
+                level.heartbeat_at = self.clock.now();
+                keep_level_in_flight(c, &log.id, level).await;
             }
         }
         // Record `firstPagedAt` on the Incident/Alert/Episode once the first real page goes out
@@ -1160,5 +1663,46 @@ impl EscalationEngine {
             RUN_WENT_THROUGH_EVERY_RULE_MESSAGE
         };
         Ok((OnCallDutyPolicyStatus::ExecutionCompleted, message))
+    }
+}
+
+fn build_level_in_flight(
+    rule_id: &str,
+    now: DateTime<Utc>,
+    default_due_at: DateTime<Utc>,
+    is_policy_repeat: bool,
+) -> LevelInFlight {
+    let page_start = timing::current_page_start().map(|ps| PageStart {
+        started_at: ps.started_at,
+        start: ps.start.as_str().to_string(),
+    });
+    let scheduled_send = if page_start.is_some() {
+        None
+    } else if is_policy_repeat {
+        let due_at = timing::current_scheduled_send().map_or(default_due_at, |s| s.due_at);
+        Some(ScheduledSend {
+            due_at,
+            schedule: SendSchedule::PolicyRepeat.as_str().to_string(),
+        })
+    } else if let Some(send) = timing::current_scheduled_send() {
+        Some(ScheduledSend {
+            due_at: send.due_at,
+            schedule: send.schedule.as_str().to_string(),
+        })
+    } else {
+        Some(ScheduledSend {
+            due_at: default_due_at,
+            schedule: SendSchedule::Escalation.as_str().to_string(),
+        })
+    };
+    LevelInFlight {
+        rule_id: rule_id.to_string(),
+        started_at: now,
+        heartbeat_at: now,
+        stopped: false,
+        first_user_ids: Vec::new(),
+        scheduled_send,
+        page_start,
+        page_again: None,
     }
 }

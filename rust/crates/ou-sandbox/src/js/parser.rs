@@ -946,6 +946,11 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        if catch_clause.is_none() && finally_block.is_none() {
+            return Err(SandboxError::SyntaxError(
+                "Missing catch or finally after try".to_string(),
+            ));
+        }
         Ok(Stmt::Try {
             try_block,
             catch_clause,

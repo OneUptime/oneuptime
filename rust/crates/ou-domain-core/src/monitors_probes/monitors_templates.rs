@@ -166,25 +166,25 @@ pub(super) async fn kubernetes_warning_events_monitors(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_member_may_read(&props, &project_id, &MONITOR, READ_MONITORS_REFUSED_MESSAGE)?;
-    let cluster_id = payload
-        .get("clusterId")
-        .and_then(Value::as_str)
-        .unwrap_or("default");
-    let monitors = state.store.list_monitors_in_project(&project_id).await?;
-    let matching: Vec<Value> = monitors
+    let cluster_identifier = parse_kubernetes_warning_events_request(&payload)?;
+    let reachable: Vec<MonitorRecord> = state
+        .store
+        .list_monitors_in_project(&project_id)
+        .await?
         .into_iter()
-        .filter(|m| m.monitor_type.eq_ignore_ascii_case("Kubernetes"))
-        .map(|m| json!({ "id": m.id, "name": m.name }))
+        .filter(|m| may_reach_record(&MONITOR, &props, DatabaseRequestType::Read, &m.label_ids))
         .collect();
-    Ok(Json(json!({
-        "clusterId": cluster_id,
-        "monitors": matching,
-    })))
+    let matching: Vec<Value> =
+        find_kubernetes_warning_events_monitors(reachable, &cluster_identifier)
+            .into_iter()
+            .map(|m| json!({ "_id": m.id, "name": m.name }))
+            .collect();
+    Ok(no_cache_json(json!({ "monitors": matching })))
 }
 
 pub(super) async fn host_service_monitors(
@@ -192,22 +192,34 @@ pub(super) async fn host_service_monitors(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_member_may_read(&props, &project_id, &MONITOR, READ_MONITORS_REFUSED_MESSAGE)?;
-    let host_id = payload.get("hostId").and_then(Value::as_str).unwrap_or("");
-    let monitors = state.store.list_monitors_in_project(&project_id).await?;
-    let matching: Vec<Value> = monitors
+    let subject = parse_host_service_monitors_request(&payload)?;
+    let reachable: Vec<MonitorRecord> = state
+        .store
+        .list_monitors_in_project(&project_id)
+        .await?
         .into_iter()
-        .filter(|m| m.monitor_type.eq_ignore_ascii_case("Server"))
-        .map(|m| json!({ "id": m.id, "name": m.name }))
+        .filter(|m| may_reach_record(&MONITOR, &props, DatabaseRequestType::Read, &m.label_ids))
         .collect();
-    Ok(Json(json!({
-        "hostId": host_id,
-        "monitors": matching,
-    })))
+    let matches = find_monitors_watching_host_service(reachable, &subject);
+    let statuses = if matches.is_empty() {
+        Vec::new()
+    } else {
+        state.store.list_monitor_statuses(&project_id).await?
+    };
+    let statuses_by_id: HashMap<String, &MonitorStatusRecord> = statuses
+        .iter()
+        .map(|s| (s.id.to_ascii_lowercase(), s))
+        .collect();
+    let serialized: Vec<Value> = matches
+        .iter()
+        .map(|entry| serialize_host_service_monitor_match(entry, &statuses_by_id))
+        .collect();
+    Ok(no_cache_json(json!({ "matches": serialized })))
 }
 
 pub(super) async fn series_open_records(

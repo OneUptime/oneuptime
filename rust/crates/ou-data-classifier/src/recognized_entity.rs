@@ -246,6 +246,59 @@ pub(crate) fn confidence_of_score(score: f64) -> DataConfidence {
 static PLUS_BETWEEN_LETTERS: LazyLock<Regex> =
     LazyLock::new(|| Regex::built_in(r"(?<=[\p{L}\p{M}])\+(?=\p{L})", "gu"));
 
+/// A text as the names-and-addresses model reads it, together with a mapping back to UTF-16
+/// offsets in the original written text (`ModelReading` in Node's `ModelTextReading.ts`).
+#[derive(Debug, Clone)]
+pub struct ModelReading {
+    /// The decoded text handed to the model.
+    pub text: String,
+    decoded: Option<PercentDecodedText>,
+}
+
+impl ModelReading {
+    /// Maps a UTF-16 code unit position in `self.text` back to its UTF-16 position in the
+    /// original written text.
+    pub fn to_written(&self, position: usize) -> usize {
+        self.decoded
+            .as_ref()
+            .map_or(position, |decoded| decoded.to_written(position))
+    }
+}
+
+/// Decodes percent-escapes and query-string `+` between letters for model input, preserving an
+/// exact UTF-16 offset mapping back to the written text (`readingForModel`).
+pub fn reading_for_model(text: &str) -> ModelReading {
+    let decoded = if text.contains('%') {
+        let js = JsString::from(text);
+        PercentDecodedText::read(js.as_js())
+    } else {
+        None
+    };
+    let readable = match &decoded {
+        Some(decoded) => JsString::from(decoded.readable()),
+        None => {
+            if !text.contains('+') {
+                return ModelReading {
+                    text: text.to_string(),
+                    decoded: None,
+                };
+            }
+            JsString::from(text)
+        }
+    };
+    let readable_str = if readable.as_js().includes("+") {
+        PLUS_BETWEEN_LETTERS
+            .replace_all(readable.as_js(), |_| JsString::from(" "))
+            .to_string()
+    } else {
+        readable.to_string()
+    };
+    ModelReading {
+        text: readable_str,
+        decoded,
+    }
+}
+
 /// A text as the names-and-addresses model reads it (#11034): as a URL is read, its percent-escapes
 /// read and a "+" between two letters as the space a query string means by it. A name the model
 /// finds there is judged as it reads: allowed, or a placeholder.

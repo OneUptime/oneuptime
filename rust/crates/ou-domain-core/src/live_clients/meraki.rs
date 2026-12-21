@@ -113,14 +113,26 @@ impl LiveControllerProber {
 
     async fn resolve_meraki_test_inputs(
         &self,
+        ctx: &ConnectionTestContext,
         payload: &Value,
     ) -> Result<Result<(Map<String, Value>, Map<String, Value>), Value>, DomainError> {
-        let primary_secret = payload_internal_str(payload, "_encryptionSecret")
+        let primary_secret = ctx
+            .encryption_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .or(self.encryption_secret.as_deref());
-        let previous_secret = payload_internal_str(payload, "_previousEncryptionSecret")
+        let previous_secret = ctx
+            .previous_encryption_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .or(self.previous_encryption_secret.as_deref());
-        let scoped_project_id = payload_internal_str(payload, "_projectId")
-            .or_else(|| payload_internal_str(payload, "projectId"))
+        let scoped_project_id = ctx
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .and_then(|s| Uuid::parse_str(s).ok());
 
         let incoming_config = parse_optional_object(payload.get("config"));
@@ -349,13 +361,17 @@ async fn probe_meraki_organization(
 
 #[async_trait]
 impl ControllerProber for LiveControllerProber {
-    async fn test_connection(&self, payload: &Value) -> Result<Value, DomainError> {
+    async fn test_connection(
+        &self,
+        ctx: &ConnectionTestContext,
+        payload: &Value,
+    ) -> Result<Value, DomainError> {
         let started = Instant::now();
-        let (merged_config, merged_secrets) = match self.resolve_meraki_test_inputs(payload).await?
-        {
-            Ok(pair) => pair,
-            Err(early_response) => return Ok(early_response),
-        };
+        let (merged_config, merged_secrets) =
+            match self.resolve_meraki_test_inputs(ctx, payload).await? {
+                Ok(pair) => pair,
+                Err(early_response) => return Ok(early_response),
+            };
 
         let raw_provider = payload
             .get("provider")

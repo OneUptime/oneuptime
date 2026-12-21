@@ -2,8 +2,7 @@
 //! - `#14486` Finding 6: User & TeamMember & MemberOnboarding API contracts
 //! - `#14486` Finding 7: Narrow SQL `UPDATE`s never clobber concurrent counters/balances
 //! - `#14407` #2 item 12: Billing metered `extend_trial` error propagation
-//! - `#14406` Finding 2: Generic `GET|POST /<model>/:id/usage` & `POST /<model>/usage`
-//!   across archivable value tables.
+//! - `#16132`/`#16133`/`#16137`: Auth/Enterprise/GlobalConfig live PG regressions.
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -11,6 +10,8 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use chrono::Utc;
 use http_body_util::BodyExt;
+use ou_auth::server_sending::SeatLimitChecker;
+use ou_auth::AuthError;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_billing::{
     BillingError, BillingProvider, BillingSubscription, Invoice, InvoiceCharge,
@@ -25,7 +26,11 @@ use ou_db_pg::{
     UserTenantAccessPermission,
 };
 use ou_domain_core::hooks::TeamMemberHooks;
-use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStore};
+use ou_domain_core::pg_store::{SIGNED_IN_WITHOUT_SSO_REASON, SIGN_IN_SETTINGS_CLEARED_REASON};
+use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStore, UserStore};
+use ou_model_hooks::{
+    register_model_hooks as register_base_model_hooks, ModelHookDeps, UserSeatLimitChecker,
+};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_log::EmailLogRow;
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -227,10 +232,11 @@ impl BillingProvider for FailingMeteredTrialBilling {
 struct TestHarness {
     app: Router,
     master_jwt: String,
+    master_session_id: String,
+    reauthentication: Arc<dyn ou_domain_core::reauthentication::ReauthenticationStore>,
     owner_jwt: String,
     editor_jwt: String,
     scoped_remover_jwt: String,
-    no_read_jwt: String,
 }
 
 async fn seed_and_build(
@@ -388,27 +394,31 @@ async fn seed_and_build_with(
         });
     }
 
+    let master_session_id = Uuid::new_v4().to_string();
+    let sign_with_session =
+        |uid: &str, is_master: bool, sid: String| -> Result<String, Box<dyn std::error::Error>> {
+            resolver.set_user_global_permissions(
+                uid,
+                UserGlobalAccessPermission {
+                    project_ids: vec![PROJECT_A.to_string(), PROJECT_B.to_string()],
+                    global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+                },
+            );
+            Ok(resolver.sign_user_jwt(&UserSessionClaims {
+                user_id: uid.to_string(),
+                is_master_admin: is_master,
+                session_id: Some(sid),
+                exp: Some(4_102_444_800),
+            })?)
+        };
     let sign = |uid: &str, is_master: bool| -> Result<String, Box<dyn std::error::Error>> {
-        resolver.set_user_global_permissions(
-            uid,
-            UserGlobalAccessPermission {
-                project_ids: vec![PROJECT_A.to_string(), PROJECT_B.to_string()],
-                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
-            },
-        );
-        Ok(resolver.sign_user_jwt(&UserSessionClaims {
-            user_id: uid.to_string(),
-            is_master_admin: is_master,
-            session_id: Some(Uuid::new_v4().to_string()),
-            exp: Some(4_102_444_800),
-        })?)
+        sign_with_session(uid, is_master, Uuid::new_v4().to_string())
     };
 
-    let master_jwt = sign(MASTER, true)?;
+    let master_jwt = sign_with_session(MASTER, true, master_session_id.clone())?;
     let owner_jwt = sign(OWNER, false)?;
     let editor_jwt = sign(EDITOR, false)?;
     let scoped_remover_jwt = sign(SCOPED_REMOVER, false)?;
-    let no_read_jwt = sign(NO_READ_USER, false)?;
 
     resolver.set_user_tenant_permissions(
         OWNER,
@@ -467,19 +477,18 @@ async fn seed_and_build_with(
         state.billing_provider = Some(provider);
     }
     customize(&mut state);
+    let reauthentication = Arc::clone(&state.reauthentication);
     let state = Arc::new(state);
-    let app = build_router(Arc::clone(&state)).nest(
-        "/api",
-        ou_domain_core::projects::archivable_usage_routes().with_state(state),
-    );
+    let app = build_router(state);
 
     Ok(TestHarness {
         app,
         master_jwt,
+        master_session_id,
+        reauthentication,
         owner_jwt,
         editor_jwt,
         scoped_remover_jwt,
-        no_read_jwt,
     })
 }
 
@@ -876,195 +885,6 @@ async fn the_starting_value_of_server_products_holds_until_an_admin_saves() -> T
     let (st, answer) = project_products(&h).await?;
     assert_eq!(st, StatusCode::OK, "{answer}");
     assert_eq!(answer["offOnServer"], json!({}), "{answer}");
-    Ok(())
-}
-
-#[tokio::test]
-async fn archivable_value_usage_routes_report_references_and_enforce_permissions() -> TestResult {
-    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let h = seed_and_build(&pool, None).await?;
-
-    // Seed IncidentState, two IncidentSeverities (one in use by an Incident, one unused),
-    // a Label attached to that Incident, and a MonitorStatus in use by a Monitor.
-    let state_id = Uuid::new_v4();
-    let sev_used_id = Uuid::new_v4();
-    let sev_free_id = Uuid::new_v4();
-    let label_id = Uuid::new_v4();
-    let mon_status_id = Uuid::new_v4();
-    let inc_id = Uuid::new_v4();
-    let mon_id = Uuid::new_v4();
-
-    sqlx::query(
-        r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "version")
-           VALUES ($1, $2, 'Investigating', 'inv-usage', '#e74c3c', 1, 1)"#,
-    )
-    .bind(state_id)
-    .bind(parse_id(PROJECT_A)?)
-    .execute(&pool)
-    .await?;
-
-    for (sid, name, slug, ord) in [
-        (sev_used_id, "SEV-1", "sev1-usage", 1_i32),
-        (sev_free_id, "SEV-4", "sev4-usage", 2_i32),
-    ] {
-        sqlx::query(
-            r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version")
-               VALUES ($1, $2, $3, $4, '#e74c3c', $5, 1)"#,
-        )
-        .bind(sid)
-        .bind(parse_id(PROJECT_A)?)
-        .bind(name)
-        .bind(slug)
-        .bind(ord)
-        .execute(&pool)
-        .await?;
-    }
-
-    sqlx::query(
-        r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version")
-           VALUES ($1, $2, 'Tier-1', 'tier1-usage', '#3498db', 1)"#,
-    )
-    .bind(label_id)
-    .bind(parse_id(PROJECT_A)?)
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug",
-           "currentIncidentStateId", "incidentSeverityId", "version")
-           VALUES ($1, $2, 'Outage', 'outage-usage', $3, $4, 1)"#,
-    )
-    .bind(inc_id)
-    .bind(parse_id(PROJECT_A)?)
-    .bind(state_id)
-    .bind(sev_used_id)
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ($1, $2)"#)
-        .bind(inc_id)
-        .bind(label_id)
-        .execute(&pool)
-        .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "version")
-           VALUES ($1, $2, 'Operational', 'op-usage', '#2ecc71', 1, 1)"#,
-    )
-    .bind(mon_status_id)
-    .bind(parse_id(PROJECT_A)?)
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType",
-           "currentMonitorStatusId", "version")
-           VALUES ($1, $2, 'API', 'api-usage', 'Manual', $3, 1)"#,
-    )
-    .bind(mon_id)
-    .bind(parse_id(PROJECT_A)?)
-    .bind(mon_status_id)
-    .execute(&pool)
-    .await?;
-
-    // 1. Permission refusal for a caller without ReadIncidentSeverity.
-    let (st, _) = send_json(
-        &h.app,
-        Method::GET,
-        &format!("/api/incident-severity/{sev_used_id}/usage"),
-        Some(&h.no_read_jwt),
-        Some(PROJECT_A),
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // 2. GET /api/incident-severity/:id/usage returns the Incident reference in `usage[]`.
-    let (st, usage) = send_json(
-        &h.app,
-        Method::GET,
-        &format!("/api/incident-severity/{sev_used_id}/usage"),
-        Some(&h.owner_jwt),
-        Some(PROJECT_A),
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "GET usage failed: {usage}");
-    let items = usage["usage"].as_array().ok_or("usage array")?;
-    assert!(
-        items
-            .iter()
-            .any(|p| p["tableName"] == "Incident" && p["count"] == 1 && p["effect"] == "Refused"),
-        "expected Incident Refused reference in usage: {usage}"
-    );
-
-    // 3. POST /api/incident-severity/usage with purpose="Delete" flags sev_used_id in refusedValueIds
-    //    while sev_free_id is not refused.
-    let (st, bulk_usage) = send_json(
-        &h.app,
-        Method::POST,
-        "/api/incident-severity/usage",
-        Some(&h.owner_jwt),
-        Some(PROJECT_A),
-        Some(json!({
-            "purpose": "Delete",
-            "ids": [sev_used_id.to_string(), sev_free_id.to_string()],
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "POST bulk usage failed: {bulk_usage}");
-    assert_eq!(
-        bulk_usage["refusedValueIds"],
-        json!([sev_used_id.to_string()])
-    );
-    assert!(
-        bulk_usage["refusedUsage"].as_array().is_some_and(|arr| arr
-            .iter()
-            .any(|p| p["tableName"] == "Incident" && p["count"] == 1)),
-        "expected refusedUsage Incident entry: {bulk_usage}"
-    );
-
-    // 4. POST /api/label/:id/usage reports RemovedFromList on Incident.
-    let (st, label_usage) = send_json(
-        &h.app,
-        Method::POST,
-        &format!("/api/label/{label_id}/usage"),
-        Some(&h.owner_jwt),
-        Some(PROJECT_A),
-        Some(json!({})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "POST label usage failed: {label_usage}");
-    let label_items = label_usage["usage"].as_array().ok_or("label usage array")?;
-    assert!(
-        label_items.iter().any(|p| {
-            p["tableName"] == "Incident" && p["count"] == 1 && p["effect"] == "RemovedFromList"
-        }),
-        "expected Incident RemovedFromList in label usage: {label_usage}"
-    );
-
-    // 5. POST /api/monitor-status/:id/usage reports Monitor reference.
-    let (st, ms_usage) = send_json(
-        &h.app,
-        Method::POST,
-        &format!("/api/monitor-status/{mon_status_id}/usage"),
-        Some(&h.owner_jwt),
-        Some(PROJECT_A),
-        Some(json!({})),
-    )
-    .await?;
-    assert_eq!(
-        st,
-        StatusCode::OK,
-        "POST monitor-status usage failed: {ms_usage}"
-    );
-    assert!(
-        ms_usage["usage"].as_array().is_some_and(|arr| arr
-            .iter()
-            .any(|p| p["tableName"] == "Monitor" && p["count"] == 1)),
-        "expected Monitor reference in monitor-status usage: {ms_usage}"
-    );
-
     Ok(())
 }
 
@@ -1471,5 +1291,493 @@ async fn team_member_invitation_hook_and_resend_report_truthful_delivery_result(
         .insert("email".to_string(), json!("nosmtp@acme.test"));
     let created2 = svc_no_smtp.create_with(tm_table, create_by2).await?.record;
     assert_eq!(created2.get("invitationEmailSent"), Some(&json!(false)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn admin_set_password_and_sign_in_clearing_clear_magic_link_token_on_postgres() -> TestResult
+{
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+    h.reauthentication
+        .set(
+            &format!("reauthentication:confirmed:{}", h.master_session_id),
+            json!({ "userId": MASTER, "confirmedAt": Utc::now().timestamp_millis() }).to_string(),
+            Duration::from_secs(600),
+        )
+        .await?;
+
+    // 1. Seed a live magic link token on TARGET, then run POST /api/user/:id/set-password.
+    sqlx::query(
+        r#"UPDATE "User"
+           SET "magicLinkToken" = 'hashed-magic-1',
+               "magicLinkExpires" = now() + interval '15 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(TARGET)?)
+    .execute(&pool)
+    .await?;
+
+    let (st, body) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/user/{TARGET}/set-password"),
+        Some(&h.master_jwt),
+        None,
+        Some(json!({ "password": "Brand-New-Strong-Admin-Pass-99!" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "admin set-password failed: {body}");
+
+    let (tok, exp): (Option<String>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        r#"SELECT "magicLinkToken", "magicLinkExpires" FROM "User" WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(TARGET)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((tok, exp), (None, None));
+
+    // 2. Re-seed a live magic link token on TARGET, then run POST /api/user/:id/clear-local-sign-in.
+    sqlx::query(
+        r#"UPDATE "User"
+           SET "magicLinkToken" = 'hashed-magic-2',
+               "magicLinkExpires" = now() + interval '15 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(TARGET)?)
+    .execute(&pool)
+    .await?;
+
+    let (st, body) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/user/{TARGET}/clear-local-sign-in"),
+        Some(&h.master_jwt),
+        None,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "clear-local-sign-in failed: {body}");
+
+    let (tok, exp): (Option<String>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        r#"SELECT "magicLinkToken", "magicLinkExpires" FROM "User" WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(TARGET)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((tok, exp), (None, None));
+
+    Ok(())
+}
+
+#[derive(Debug)]
+struct FullEnterpriseSeatLimit(&'static str);
+
+#[async_trait]
+impl SeatLimitChecker for FullEnterpriseSeatLimit {
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), AuthError> {
+        Err(AuthError::BadData(self.0.to_string()))
+    }
+}
+
+#[async_trait]
+impl UserSeatLimitChecker for FullEnterpriseSeatLimit {
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), DbError> {
+        Err(DbError::BadData(self.0.to_string()))
+    }
+}
+
+/// `#16133`: Enterprise seat limit blocks TeamMember invites for new emails (via
+/// `AccountWriteHooks::on_before_create`) and `bulk-update-profiles` (`createMissingUsers: true`),
+/// while `bulk-update-profiles` emails updated non-self accounts and skips self.
+#[tokio::test]
+async fn seat_limit_enforced_on_team_member_invite_and_bulk_update_profiles_emails_non_self(
+) -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    const SEAT_MSG: &str = "Your Enterprise license has reached its user seat limit.";
+    let mail_store = Arc::new(StubInviteEmailStore::default());
+    let transports = Arc::new(CapturingInviteTransports::default());
+    let mail = Arc::new(MailService::new(
+        mail_store,
+        transports.clone(),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    ));
+
+    let h = seed_and_build_with(&pool, None, |state| {
+        state.seat_limit_checker = Arc::new(FullEnterpriseSeatLimit(SEAT_MSG));
+        state.mail = Some(Arc::clone(&mail));
+    })
+    .await?;
+
+    // 1. TeamMember invite for a NEW email goes through `PgService::create_with("User")` ->
+    //    `AccountWriteHooks::on_before_create` refuses with SEAT_MSG and inserts neither User nor TeamMember.
+    let deps = ModelHookDeps::new()
+        .with_postgres(pool.clone())
+        .with_seat_limit_checker(Arc::new(FullEnterpriseSeatLimit(SEAT_MSG)));
+    let mut hooks = PgHookRegistry::new();
+    register_base_model_hooks(&mut hooks, &deps)?;
+    hooks.register(
+        "TeamMember",
+        Arc::new(TeamMemberHooks::default().with_mail_service(Arc::clone(&mail))),
+    )?;
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let tm_table = find_table("TeamMember").ok_or("TeamMember table")?;
+    let mut tm_data = Map::new();
+    tm_data.insert("projectId".to_string(), json!(PROJECT_A));
+    tm_data.insert("teamId".to_string(), json!(TEAM_BETA));
+    tm_data.insert("hasAcceptedInvitation".to_string(), json!(false));
+    let mut create_by = CreateBy::new(tm_data, InteractionProps::root());
+    create_by
+        .misc_data_props
+        .insert("email".to_string(), json!("capped-new@acme.test"));
+    let invite_err = svc
+        .create_with(tm_table, create_by)
+        .await
+        .err()
+        .ok_or("inviting a new email must fail when Enterprise seat limit is reached")?;
+    assert_eq!(invite_err.to_string(), SEAT_MSG);
+    let created_user_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "User" WHERE lower("email") = 'capped-new@acme.test'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(created_user_count, 0);
+
+    // 2. `POST /api/user/bulk-update-profiles` with `createMissingUsers: true`:
+    //    - missing user row fails into `failed` with SEAT_MSG (createdCount == 0),
+    //    - non-self existing user (`target@acme.test`) updates AND receives admin profile email,
+    //    - self (`master@acme.test`) updates AND receives NO email.
+    let (st, bulk_res) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/user/bulk-update-profiles",
+        Some(&h.master_jwt),
+        None,
+        Some(json!({
+            "csvText": "email,name,companyPhoneNumber,timezone,language\ntarget@acme.test,Taylor Bulk,+14155550177,America/New_York,fr\nmaster@acme.test,Master Self,,,\nbrandnew-capped@acme.test,Capped User,,UTC,en\n",
+            "createMissingUsers": true,
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "bulk-update-profiles failed: {bulk_res}"
+    );
+    assert_eq!(bulk_res["updatedCount"], 2);
+    assert_eq!(bulk_res["createdCount"], 0);
+    let failed_rows = bulk_res["failed"].as_array().ok_or("failed array")?;
+    assert_eq!(failed_rows.len(), 1, "{bulk_res}");
+    assert_eq!(failed_rows[0]["email"], "brandnew-capped@acme.test");
+    assert_eq!(failed_rows[0]["error"], SEAT_MSG);
+
+    let missing_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "User" WHERE lower("email") = 'brandnew-capped@acme.test'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(missing_count, 0);
+
+    let sent = transports.sent.lock();
+    assert_eq!(
+        sent.len(),
+        1,
+        "only non-self user should be emailed: {sent:?}"
+    );
+    assert_eq!(sent[0].0, "target@acme.test");
+    assert_eq!(sent[0].1, "Your profile was updated by an administrator");
+    assert!(sent[0].2.contains("Master Admin (master@acme.test)"));
+    assert!(sent[0].2.contains("Name, Phone Number, Timezone, Language"));
+    assert!(sent[0].2.contains("marked as added by an administrator"));
+    Ok(())
+}
+
+/// `#16137`: `global_config_*` SSO endpoints run targeted SQL without loading
+/// `"File"."file"` BYTEA blobs or overwriting `"User"` rows, and unrelated
+/// `PgCoreStore::upsert_user` calls never implicitly revoke concurrent non-SSO sessions.
+#[tokio::test]
+async fn global_config_sso_sql_paths_never_scan_files_or_clobber_users_and_upsert_preserves_sessions(
+) -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+    let store = PgCoreStore::new(pool.clone()).with_encryption_secret(ENCRYPTION_SECRET);
+
+    // Enable server-wide SSO requirement in GlobalConfig so /end and /clear are permitted.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "requireSsoForLogin" = true WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    // Clear seeded passwords on EDITOR, SCOPED_REMOVER, TARGET, PENDING_USER, NO_READ_USER
+    // so we control exact saved-setting kinds across every user.
+    sqlx::query(
+        r#"UPDATE "User" SET "password" = NULL, "enableTwoFactorAuth" = false,
+           "resetPasswordToken" = NULL, "resetPasswordExpires" = NULL
+           WHERE "_id" <> $1 AND "_id" <> $2"#,
+    )
+    .bind(parse_id(MASTER)?)
+    .bind(parse_id(OWNER)?)
+    .execute(&pool)
+    .await?;
+
+    // Attach a profile picture File row to OWNER so any full-table User+File scan would touch "File".
+    let pic_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "File" ("_id", "file", "name", "fileType", "slug", "isPublic", "createdByUserId", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'avatar.png', 'image/png', 'avatar-png', false, $3, 1, now(), now())"#,
+    )
+    .bind(pic_id)
+    .bind(vec![0x89u8, b'P', b'N', b'G', 1, 2, 3, 4])
+    .bind(parse_id(OWNER)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "User" SET "profilePictureId" = $1 WHERE "_id" = $2"#)
+        .bind(pic_id)
+        .bind(parse_id(OWNER)?)
+        .execute(&pool)
+        .await?;
+
+    // Seed diverse saved sign-in settings across non-master users:
+    // - OWNER: has password (already seeded)
+    // - EDITOR: active (future) resetPasswordToken only
+    // - SCOPED_REMOVER: expired resetPasswordToken only (must NOT count!)
+    // - TARGET: unused backup code only
+    // - PENDING_USER: used backup code only (must NOT count!)
+    // - NO_READ_USER: soft-deleted with password (must NOT count!)
+    sqlx::query(
+        r#"UPDATE "User" SET "resetPasswordToken" = 'future-tok', "resetPasswordExpires" = now() + interval '1 hour' WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(EDITOR)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "User" SET "resetPasswordToken" = 'expired-tok', "resetPasswordExpires" = now() - interval '1 hour' WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(SCOPED_REMOVER)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserTwoFactorBackupCode" ("_id", "userId", "codeHash", "usedAt", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'unused-hash', NULL, 1, now(), now()),
+                  ($3, $4, 'used-hash', now(), 1, now(), now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(parse_id(TARGET)?)
+    .bind(Uuid::new_v4())
+    .bind(parse_id(PENDING_USER)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "User" SET "password" = 'gone-pw', "deletedAt" = now() WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(NO_READ_USER)?)
+    .execute(&pool)
+    .await?;
+
+    // Seed live UserSessions:
+    // - MASTER: 1 non-SSO session (must be excluded & left alive!)
+    // - OWNER: 2 non-SSO sessions + 1 SSO session (only non-SSO revoked; counts as 1 person)
+    // - EDITOR: 1 non-SSO session (revoked; counts as 1 person)
+    let master_sess = Uuid::new_v4();
+    let owner_pw_1 = Uuid::new_v4();
+    let owner_pw_2 = Uuid::new_v4();
+    let owner_sso = Uuid::new_v4();
+    let editor_pw = Uuid::new_v4();
+    for (sid, uid, is_global) in [
+        (master_sess, MASTER, true),
+        (owner_pw_1, OWNER, true),
+        (owner_pw_2, OWNER, true),
+        (owner_sso, OWNER, false),
+        (editor_pw, EDITOR, true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "UserSession" ("_id", "userId", "refreshToken", "refreshTokenExpiresAt",
+               "isRevoked", "additionalInfo", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, now() + interval '7 days', false,
+                       jsonb_build_object('isGlobalLogin', $4), 1, now(), now())"#,
+        )
+        .bind(sid)
+        .bind(parse_id(uid)?)
+        .bind(Uuid::new_v4().simple().to_string())
+        .bind(is_global)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Snapshot OWNER's User version & updatedAt AND File scan count before calling global-config routes.
+    let (owner_ver_before, owner_upd_before): (i32, chrono::DateTime<Utc>) =
+        sqlx::query_as(r#"SELECT "version", "updatedAt" FROM "User" WHERE "_id" = $1"#)
+            .bind(parse_id(OWNER)?)
+            .fetch_one(&pool)
+            .await?;
+
+    // Flush pg_stat and snapshot scans on "File" before calling the 3 SQL-backed endpoints.
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(&pool)
+        .await?;
+    let file_scans_before: i64 = sqlx::query_scalar(
+        r#"SELECT (COALESCE(pg_stat_get_numscans('"File"'::regclass), 0)
+                  + COALESCE((SELECT SUM(pg_stat_get_numscans(indexrelid)) FROM pg_index WHERE indrelid = '"File"'::regclass), 0))::bigint"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    // 1. GET /api/global-config/sessions-without-sso -> 2 distinct people (OWNER + EDITOR)
+    let (st, body) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/global-config/sessions-without-sso",
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "peopleCount": 2 }));
+
+    // 2. GET /api/global-config/saved-sign-in-settings -> 3 people (OWNER, EDITOR, TARGET)
+    let (st, body) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/global-config/saved-sign-in-settings",
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "peopleCount": 3 }));
+
+    // 3. POST /api/global-config/sessions-without-sso/end -> 3 sessions ended, ZERO User writes!
+    let (st, body) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/global-config/sessions-without-sso/end",
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "sessionsEnded": 3 }));
+
+    // Verify "File" was NEVER scanned by any of the three SQL-backed endpoints.
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(&pool)
+        .await?;
+    let file_scans_after: i64 = sqlx::query_scalar(
+        r#"SELECT (COALESCE(pg_stat_get_numscans('"File"'::regclass), 0)
+                  + COALESCE((SELECT SUM(pg_stat_get_numscans(indexrelid)) FROM pg_index WHERE indrelid = '"File"'::regclass), 0))::bigint"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        file_scans_after, file_scans_before,
+        "global_config_* endpoints must never scan \"File\" rows"
+    );
+
+    // Verify OWNER's User row was untouched by /sessions-without-sso/end (no lost-update overwrite).
+    let (owner_ver_after, owner_upd_after): (i32, chrono::DateTime<Utc>) =
+        sqlx::query_as(r#"SELECT "version", "updatedAt" FROM "User" WHERE "_id" = $1"#)
+            .bind(parse_id(OWNER)?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(owner_ver_after, owner_ver_before);
+    assert_eq!(owner_upd_after, owner_upd_before);
+
+    // Verify exact revocation states and reasons.
+    let session_state = |sid: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (bool, Option<String>)>(
+                r#"SELECT "isRevoked", "revokedReason" FROM "UserSession" WHERE "_id" = $1"#,
+            )
+            .bind(sid)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    assert_eq!(session_state(master_sess).await?, (false, None));
+    assert_eq!(session_state(owner_sso).await?, (false, None));
+    assert_eq!(
+        session_state(owner_pw_1).await?,
+        (true, Some(SIGNED_IN_WITHOUT_SSO_REASON.to_string()))
+    );
+    assert_eq!(
+        session_state(owner_pw_2).await?,
+        (true, Some(SIGNED_IN_WITHOUT_SSO_REASON.to_string()))
+    );
+    assert_eq!(
+        session_state(editor_pw).await?,
+        (true, Some(SIGNED_IN_WITHOUT_SSO_REASON.to_string()))
+    );
+
+    // 4. Unrelated PgCoreStore::upsert_user on OWNER (whose snapshot has sessions_without_sso == 0)
+    //    must NEVER revoke a concurrently created live non-SSO session!
+    let mut owner_snapshot = store.get_user(OWNER).await?.ok_or("owner")?;
+    assert_eq!(owner_snapshot.sessions_without_sso, 0);
+    let concurrent_sess = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserSession" ("_id", "userId", "refreshToken", "refreshTokenExpiresAt",
+           "isRevoked", "additionalInfo", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, now() + interval '7 days', false,
+                   '{"isGlobalLogin": true}'::jsonb, 1, now(), now())"#,
+    )
+    .bind(concurrent_sess)
+    .bind(parse_id(OWNER)?)
+    .bind(Uuid::new_v4().simple().to_string())
+    .execute(&pool)
+    .await?;
+    owner_snapshot.name = "Owner Updated Concurrently".to_string();
+    store.upsert_user(owner_snapshot).await?;
+    assert_eq!(
+        session_state(concurrent_sess).await?,
+        (false, None),
+        "unrelated upsert_user must never revoke a newly opened non-SSO session"
+    );
+
+    // 5. POST /api/global-config/saved-sign-in-settings/clear clears the 3 covered people
+    //    (OWNER, EDITOR, TARGET) AND explicitly revokes OWNER's concurrent non-SSO session
+    //    with SignInSettingsCleared's reason.
+    let (st, body) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/global-config/saved-sign-in-settings/clear",
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "peopleCleared": 3 }));
+    assert_eq!(
+        session_state(concurrent_sess).await?,
+        (true, Some(SIGN_IN_SETTINGS_CLEARED_REASON.to_string()))
+    );
+    assert_eq!(session_state(owner_sso).await?, (false, None));
+    assert_eq!(session_state(master_sess).await?, (false, None));
+
+    // Remaining saved count is 0.
+    let (st, body) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/global-config/saved-sign-in-settings",
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "peopleCount": 0 }));
     Ok(())
 }

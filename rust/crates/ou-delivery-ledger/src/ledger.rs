@@ -19,7 +19,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use fred::interfaces::{ClientLike, LuaInterface};
+use fred::interfaces::ClientLike;
 use fred::types::{ClusterHash, CustomCommand, Value};
 use ou_cache::ValkeyCacheBackend;
 
@@ -45,19 +45,14 @@ const READ_TIMEOUT: Duration = Duration::from_secs(3);
 /// The longest a project's id is as the counts take it (`PROJECT_ID_TEXT`).
 const MAX_PROJECT_ID_LENGTH: usize = 64;
 
-/// One count, at once: by its minute and by its hour, and the project among
-/// those whose messages failed on its channel and settings, the ones of more
-/// than a day ago taken out (the Node release's `MULTI`).
-const WRITE_LUA: &str = "redis.call('HINCRBY', KEYS[1], ARGV[1], 1) \
-redis.call('EXPIRE', KEYS[1], ARGV[3]) \
-redis.call('HINCRBY', KEYS[2], ARGV[2], 1) \
-redis.call('EXPIRE', KEYS[2], ARGV[3]) \
-if KEYS[3] then \
-redis.call('ZADD', KEYS[3], ARGV[4], ARGV[5]) \
-redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', ARGV[6]) \
-redis.call('EXPIRE', KEYS[3], ARGV[3]) \
-end \
-return 1";
+/// A single-key Valkey command emitted by [`DeliveryLedger::write`]. Keeping every write
+/// command single-key lets `fred` route each key to its own hash slot on Valkey Cluster
+/// without `CROSSSLOT` errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WriteCommand {
+    name: &'static str,
+    args: Vec<String>,
+}
 
 /// One message, or one on-call policy run, to count
 /// (`NotificationDeliveryLedgerRecord`).
@@ -181,6 +176,77 @@ async fn bounded<T>(
     }
 }
 
+/// Builds the single-key Valkey commands for writing `record` under `prefix`. Returns `None`
+/// if the formatted ledger field cannot be read back by this release.
+fn build_write_commands(prefix: &str, record: &LedgerRecord) -> Option<Vec<WriteCommand>> {
+    let at_ms = record.at.unwrap_or_else(Utc::now).timestamp_millis();
+    let hour_ms = hour_start_ms(at_ms);
+    let minute_ms = at_ms.div_euclid(MINUTE_MS) * MINUTE_MS;
+    let mut key = record.key.clone();
+    if !key.outcome.is_failure() || !reason::is_kept(&key.reason) {
+        key.reason = String::new();
+    }
+    let field = key.to_field();
+    LedgerKey::parse_field(&field)?;
+
+    let minutes_key = format!("{prefix}{MINUTES_KEY_PREFIX}{hour_ms}");
+    let hours_key = format!("{prefix}{HOURS_KEY_PREFIX}{hour_ms}");
+    let ttl = TTL_SECS.to_string();
+    let mut commands = vec![
+        WriteCommand {
+            name: "HINCRBY",
+            args: vec![
+                minutes_key.clone(),
+                format!("{minute_ms}|{field}"),
+                "1".to_string(),
+            ],
+        },
+        WriteCommand {
+            name: "EXPIRE",
+            args: vec![minutes_key, ttl.clone()],
+        },
+        WriteCommand {
+            name: "HINCRBY",
+            args: vec![hours_key.clone(), field, "1".to_string()],
+        },
+        WriteCommand {
+            name: "EXPIRE",
+            args: vec![hours_key, ttl.clone()],
+        },
+    ];
+
+    let project = record
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| is_project_id(id) && key.outcome.is_failure());
+    if let Some(project) = project {
+        let failed_key = format!(
+            "{prefix}{FAILED_PROJECTS_KEY_PREFIX}{}:{}",
+            key.channel.as_str(),
+            key.config.as_str()
+        );
+        commands.push(WriteCommand {
+            name: "ZADD",
+            args: vec![failed_key.clone(), at_ms.to_string(), project.to_string()],
+        });
+        commands.push(WriteCommand {
+            name: "ZREMRANGEBYSCORE",
+            args: vec![
+                failed_key.clone(),
+                "-inf".to_string(),
+                (at_ms - DAY_MS).to_string(),
+            ],
+        });
+        commands.push(WriteCommand {
+            name: "EXPIRE",
+            args: vec![failed_key, ttl],
+        });
+    }
+
+    Some(commands)
+}
+
 impl DeliveryLedger {
     /// The counts in `valkey`, under the Node release's keys.
     pub fn new(valkey: Arc<ValkeyCacheBackend>) -> Self {
@@ -220,38 +286,30 @@ impl DeliveryLedger {
     /// project among those a failure affects. A reason is kept for a failure
     /// alone, and only one [`reason`] keeps; a field this release could not
     /// read back is never written.
+    ///
+    /// Every command is sent as a single-key command in a Valkey pipeline routed
+    /// with [`ClusterHash::FirstKey`] so Valkey Cluster never rejects writes with
+    /// `CROSSSLOT`.
     pub async fn write(&self, record: &LedgerRecord) -> Result<(), String> {
-        let at_ms = record.at.unwrap_or_else(Utc::now).timestamp_millis();
-        let hour_ms = hour_start_ms(at_ms);
-        let minute_ms = at_ms.div_euclid(MINUTE_MS) * MINUTE_MS;
-        let mut key = record.key.clone();
-        if !key.outcome.is_failure() || !reason::is_kept(&key.reason) {
-            key.reason = String::new();
-        }
-        let field = key.to_field();
-        if LedgerKey::parse_field(&field).is_none() {
+        let Some(commands) = build_write_commands(&self.prefix, record) else {
             return Ok(());
-        }
-        let mut keys = vec![self.minutes_key(hour_ms), self.hours_key(hour_ms)];
-        let mut args = vec![format!("{minute_ms}|{field}"), field, TTL_SECS.to_string()];
-        let project = record
-            .project_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| is_project_id(id) && key.outcome.is_failure());
-        if let Some(project) = project {
-            keys.push(self.failed_projects_key(key.channel, key.config));
-            args.push(at_ms.to_string());
-            args.push(project.to_string());
-            args.push((at_ms - DAY_MS).to_string());
-        }
+        };
         let client = self.valkey.client();
         bounded(WRITE_TIMEOUT, async {
-            client
-                .eval::<i64, _, _, _>(WRITE_LUA, keys, args)
-                .await
-                .map(|_| ())
-                .map_err(|err| err.to_string())
+            let pipeline = client.pipeline();
+            for cmd in commands {
+                pipeline
+                    .custom::<(), _>(
+                        CustomCommand::new_static(cmd.name, ClusterHash::FirstKey, false),
+                        cmd.args,
+                    )
+                    .await
+                    .map_err(|err| err.to_string())?;
+            }
+            for result in pipeline.try_all::<Value>().await {
+                result.map_err(|err| err.to_string())?;
+            }
+            Ok(())
         })
         .await
     }
@@ -456,5 +514,54 @@ mod tests {
         assert_eq!(counts.len(), 1);
         assert_eq!(counts[0].hour_ms, 7_200_000);
         assert_eq!(counts[0].key.outcome, DeliveryOutcome::Answered);
+    }
+
+    #[test]
+    fn write_commands_are_single_key_and_never_use_cross_slot_lua() {
+        let at = DateTime::from_timestamp_millis(1_760_000_000_000).unwrap_or_else(Utc::now);
+        let failure = LedgerRecord {
+            key: LedgerKey {
+                channel: DeliveryChannel::Sms,
+                config: DeliveryConfig::Project,
+                is_on_call_page: true,
+                outcome: DeliveryOutcome::Failed,
+                reason: "twilio:21211".to_string(),
+            },
+            project_id: Some("6f9619ff-8b86-d011-b42d-00c04fc964ff".to_string()),
+            at: Some(at),
+        };
+        let cmds = build_write_commands("p:", &failure).unwrap_or_default();
+        assert_eq!(cmds.len(), 7);
+        let names: Vec<&str> = cmds.iter().map(|c| c.name).collect();
+        assert_eq!(
+            names,
+            vec![
+                "HINCRBY",
+                "EXPIRE",
+                "HINCRBY",
+                "EXPIRE",
+                "ZADD",
+                "ZREMRANGEBYSCORE",
+                "EXPIRE",
+            ]
+        );
+        // Distinct keys (minutes, hours, failed-projects) are each updated by single-key commands.
+        assert_ne!(cmds[0].args[0], cmds[2].args[0]);
+        assert_ne!(cmds[0].args[0], cmds[4].args[0]);
+        assert_ne!(cmds[2].args[0], cmds[4].args[0]);
+
+        let success = LedgerRecord {
+            key: LedgerKey {
+                outcome: DeliveryOutcome::Sent,
+                ..failure.key
+            },
+            project_id: failure.project_id,
+            at: Some(at),
+        };
+        let success_cmds = build_write_commands("p:", &success).unwrap_or_default();
+        assert_eq!(success_cmds.len(), 4);
+        assert!(success_cmds
+            .iter()
+            .all(|c| matches!(c.name, "HINCRBY" | "EXPIRE")));
     }
 }

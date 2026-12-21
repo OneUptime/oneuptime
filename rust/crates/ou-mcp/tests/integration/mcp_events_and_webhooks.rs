@@ -4,7 +4,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -1194,6 +1194,273 @@ async fn sse_and_webhook_deliveries_redact_truncated_pem_private_keys() -> TestR
     }
 
     drop(body);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn valkey_concurrent_webhook_mutations_preserve_updates_enforce_cap_and_refuse_corrupt_json(
+) -> TestResult {
+    let valkey = ou_testkit::or_skip!(connect_valkey().await);
+    let project_id = format!("mcp-race-{}", Uuid::new_v4().simple());
+    let cache_key = webhook_store_cache_key(&project_id);
+    let lock_key = format!("{AGENT_WEBHOOK_STORE_NAMESPACE}-lock-{project_id}");
+
+    let dns: Arc<dyn WebhookDnsResolver> = Arc::new(StaticWebhookDnsResolver::new().with_host(
+        "hooks.example.com",
+        vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+    ));
+    let limits = BroadcasterLimits {
+        max_subscribers_per_project: 25,
+        max_total_subscribers: 100,
+        max_sse_queue_per_subscriber: 10,
+        max_webhooks_per_project: 8,
+    };
+
+    // Simulate two separate App replicas sharing one Valkey backend.
+    let cache_trait: Arc<dyn CacheBackend> = Arc::clone(&valkey) as Arc<dyn CacheBackend>;
+    let atomic_trait: Arc<dyn AtomicCacheBackend> =
+        Arc::clone(&valkey) as Arc<dyn AtomicCacheBackend>;
+    let replica_a = Arc::new(
+        McpEventBroadcaster::new()
+            .with_dns_resolver(Arc::clone(&dns))
+            .with_limits(limits)
+            .with_webhook_store(Arc::new(CacheAgentEventWebhookStore::with_cache(
+                Arc::clone(&cache_trait),
+                Some(Arc::clone(&atomic_trait)),
+            ))),
+    );
+    let replica_b = Arc::new(
+        McpEventBroadcaster::new()
+            .with_dns_resolver(Arc::clone(&dns))
+            .with_limits(limits)
+            .with_webhook_store(Arc::new(CacheAgentEventWebhookStore::with_cache(
+                Arc::clone(&cache_trait),
+                None, // exercises automatic Valkey downcast distributed lock too
+            ))),
+    );
+
+    // 1. 12 concurrent registrations across both replicas with cap 8: strictly 8 succeed, 0 lost.
+    let mut handles = Vec::new();
+    for idx in 0..12usize {
+        let b = if idx % 2 == 0 {
+            Arc::clone(&replica_a)
+        } else {
+            Arc::clone(&replica_b)
+        };
+        let pid = project_id.clone();
+        handles.push(tokio::spawn(async move {
+            b.register_webhook_subscription(RegisterWebhookRequest {
+                project_id: pid,
+                url: format!("https://hooks.example.com/hook-{idx}"),
+                secret: None,
+                event_types: None,
+                service_ids: None,
+                code_repository_ids: None,
+                enabled: Some(true),
+            })
+            .await
+        }));
+    }
+
+    let mut created_ids = Vec::new();
+    let mut cap_errors = 0usize;
+    for handle in handles {
+        match handle.await? {
+            Ok(sub) => created_ids.push(sub.id),
+            Err(WebhookRegistrationError::BadData(msg))
+                if msg.contains("Maximum agent event webhook subscriptions (8)") =>
+            {
+                cap_errors += 1;
+            }
+            Err(other) => return Err(format!("unexpected registration error: {other}").into()),
+        }
+    }
+    assert_eq!(
+        created_ids.len(),
+        8,
+        "expected exactly 8 successes under cap 8"
+    );
+    assert_eq!(cap_errors, 4, "expected exactly 4 cap refusals");
+    let listed = replica_a.list_webhook_subscriptions(&project_id).await?;
+    assert_eq!(
+        listed.len(),
+        8,
+        "0 lost updates across concurrent Valkey writes"
+    );
+
+    // 2. Concurrent deletes (4) + registrations (2) across both replicas -> exact final count 6.
+    let mut mixed_handles = Vec::new();
+    for id in created_ids.into_iter().take(4) {
+        let b = Arc::clone(&replica_a);
+        let pid = project_id.clone();
+        mixed_handles.push(tokio::spawn(async move {
+            let deleted = b.delete_webhook_subscription(&pid, &id).await?;
+            Ok::<bool, String>(deleted)
+        }));
+    }
+    for idx in 100..102usize {
+        let b = Arc::clone(&replica_b);
+        let pid = project_id.clone();
+        mixed_handles.push(tokio::spawn(async move {
+            b.register_webhook_subscription(RegisterWebhookRequest {
+                project_id: pid,
+                url: format!("https://hooks.example.com/new-{idx}"),
+                secret: None,
+                event_types: None,
+                service_ids: None,
+                code_repository_ids: None,
+                enabled: Some(true),
+            })
+            .await
+            .map(|_| true)
+            .map_err(|e| e.to_string())
+        }));
+    }
+    for handle in mixed_handles {
+        assert!(handle.await??);
+    }
+    let after_mixed = replica_b.list_webhook_subscriptions(&project_id).await?;
+    assert_eq!(after_mixed.len(), 6);
+
+    // 3. Corrupt JSON in Valkey must return Err on list & register and NEVER silently wipe the key.
+    valkey
+        .set(
+            &cache_key,
+            "{corrupt-not-json".to_string(),
+            Duration::from_secs(60),
+        )
+        .await?;
+    let list_err = replica_a
+        .list_webhook_subscriptions(&project_id)
+        .await
+        .err()
+        .ok_or("expected corrupt JSON to fail list")?;
+    assert!(
+        list_err.contains("Corrupt webhook subscriptions"),
+        "{list_err}"
+    );
+
+    let reg_err = replica_a
+        .register_webhook_subscription(RegisterWebhookRequest {
+            project_id: project_id.clone(),
+            url: "https://hooks.example.com/after-corrupt".to_string(),
+            secret: None,
+            event_types: None,
+            service_ids: None,
+            code_repository_ids: None,
+            enabled: Some(true),
+        })
+        .await
+        .err()
+        .ok_or("expected corrupt JSON to fail registration instead of wiping")?;
+    assert!(
+        matches!(reg_err, WebhookRegistrationError::Store(ref msg) if msg.contains("Corrupt webhook subscriptions")),
+        "unexpected error: {reg_err:?}"
+    );
+    let raw_after = valkey.get(&cache_key).await?;
+    assert_eq!(
+        raw_after.as_deref(),
+        Some("{corrupt-not-json"),
+        "corrupt cache entry must not be silently overwritten"
+    );
+
+    // Cleanup our Valkey keys cleanly.
+    let _ = valkey.delete(&cache_key).await;
+    let _ = valkey.delete(&lock_key).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn slow_webhook_does_not_head_of_line_block_fast_sibling_webhook() -> TestResult {
+    let fast_arrival_ms = Arc::new(Mutex::new(None::<u128>));
+    let started = Arc::new(Mutex::new(Instant::now()));
+
+    let fast_arrival_clone = Arc::clone(&fast_arrival_ms);
+    let started_clone = Arc::clone(&started);
+    let router = Router::new()
+        .route(
+            "/slow",
+            post(|| async {
+                tokio::time::sleep(Duration::from_millis(1_500)).await;
+                StatusCode::OK
+            }),
+        )
+        .route(
+            "/fast",
+            post(move || {
+                let arrival = Arc::clone(&fast_arrival_clone);
+                let start = Arc::clone(&started_clone);
+                async move {
+                    let elapsed = start.lock().elapsed().as_millis();
+                    *arrival.lock() = Some(elapsed);
+                    StatusCode::OK
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let port = addr.port();
+    let ssrf = SsrfPolicy {
+        allowed_protocols: vec!["http".to_string(), "https".to_string()],
+        allow_private_networks: true,
+        allowlist: vec![AllowlistEntry::ExactHost("receiver.test".to_string())],
+        opaque_errors: false,
+    };
+    let dns = Arc::new(DynamicDns::new(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]));
+    let broadcaster = McpEventBroadcaster::new()
+        .with_dns_resolver(dns)
+        .with_ssrf_policy(ssrf);
+
+    let project_id = format!("proj-concurrent-{}", Uuid::new_v4().simple());
+    // Register slow endpoint FIRST so serial delivery would force /fast to wait >= 1,500ms.
+    broadcaster
+        .register_webhook_subscription(RegisterWebhookRequest {
+            project_id: project_id.clone(),
+            url: format!("http://receiver.test:{port}/slow"),
+            secret: None,
+            event_types: Some(vec![McpClosedLoopEventType::FixVerified]),
+            service_ids: None,
+            code_repository_ids: None,
+            enabled: Some(true),
+        })
+        .await?;
+    broadcaster
+        .register_webhook_subscription(RegisterWebhookRequest {
+            project_id: project_id.clone(),
+            url: format!("http://receiver.test:{port}/fast"),
+            secret: None,
+            event_types: Some(vec![McpClosedLoopEventType::FixVerified]),
+            service_ids: None,
+            code_repository_ids: None,
+            enabled: Some(true),
+        })
+        .await?;
+
+    *started.lock() = Instant::now();
+    let res = broadcaster
+        .publish(make_event(
+            "ev-parallel-1",
+            &project_id,
+            McpClosedLoopEventType::FixVerified,
+        ))
+        .await;
+    assert_eq!(res.webhooks_dispatched, 2);
+    assert_eq!(res.webhooks_delivered, 2);
+
+    let fast_ms = fast_arrival_ms
+        .lock()
+        .ok_or("fast webhook was not called")?;
+    assert!(
+        fast_ms < 800,
+        "fast sibling webhook was head-of-line blocked by slow webhook (arrived after {fast_ms}ms)"
+    );
+
     server.abort();
     Ok(())
 }

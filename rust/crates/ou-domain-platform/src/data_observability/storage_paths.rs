@@ -14,6 +14,7 @@ use crate::data_observability::engines::http::{
 };
 use crate::data_observability::js::clamp_utf16;
 use crate::data_observability::table_health::{CollectedTable, TableHealthSnapshot};
+use crate::data_security::cloud::is_aws_region;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use http::Method;
@@ -387,18 +388,6 @@ fn is_s3_bucket_name(name: &str) -> bool {
             .iter()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
         && !name.contains("..")
-}
-
-fn is_aws_region(region: &str) -> bool {
-    let parts: Vec<&str> = region.split('-').collect();
-    parts.len() >= 3
-        && parts[0].len() == 2
-        && parts[0].bytes().all(|b| b.is_ascii_lowercase())
-        && parts[parts.len() - 1].len() == 1
-        && parts[parts.len() - 1].bytes().all(|b| b.is_ascii_digit())
-        && parts[1..parts.len() - 1]
-            .iter()
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase()))
 }
 
 fn is_account_id(value: &str) -> bool {

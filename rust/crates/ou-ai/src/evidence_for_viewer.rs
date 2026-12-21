@@ -14,18 +14,21 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use ou_db_pg::{find_table, DbError, HeldPermissions, InteractionProps, PgService, RbacEngine};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
-use crate::ask_ai::tools::read_permissions_of;
+use crate::ask_ai::tools::{read_permissions_of, reads_whole_table};
 use crate::incidents_tool_reads::{self, no_monitor_named};
 use crate::investigation_card::row_uuid;
 use crate::pipelines::AiState;
-use crate::telemetry_read_scope::TelemetryScope;
-use crate::toolbox::{PgClickHouseToolExecutor, ToolCallerContext, TELEMETRY_NOT_HELD_MESSAGE};
+use crate::telemetry_read_scope::{TelemetryReadScopes, TelemetryScope};
+use crate::toolbox::{
+    ClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext, TELEMETRY_NOT_HELD_MESSAGE,
+};
 
 /// What the viewer is told when what the tool read cannot be held to what they may read.
 pub(crate) const EVIDENCE_NOT_LOADED_MESSAGE: &str = "This evidence could not be loaded.";
@@ -191,7 +194,7 @@ static HOLDINGS: &[Holding] = &[
     Holding {
         tools: &["lookup_context"],
         reads: &[Reads::AnyOf(PROJECT_READERS)],
-        telemetry: &[],
+        telemetry: &["LogItemV3", "MetricItemV3", "SpanItemV3", "ExceptionItemV3"],
         records: &[
             Records::List("services", "Service"),
             Records::List("monitors", "Monitor"),
@@ -566,6 +569,86 @@ fn sees_everything(props: &InteractionProps) -> bool {
     props.is_root || props.is_master_admin
 }
 
+/// Holding for `get_ai_investigation`, which Ask AI offers to signed-in viewers (though it is
+/// excluded from investigation-evidence re-runs).
+static AI_INVESTIGATION_HOLDING: Holding = Holding {
+    tools: &["get_ai_investigation"],
+    reads: &[Reads::Table("AIRun")],
+    telemetry: &[],
+    records: &[],
+};
+
+/// Viewer-scoped [`ObservabilityToolExecutor`] used by Ask AI turns (`ask_ai/routes.rs`) so
+/// every PG read tool runs through `PgService` under the caller's `InteractionProps` and every
+/// ClickHouse telemetry tool runs with the caller's `TelemetryScope` and `without_company_ai_chats`.
+pub(crate) struct ViewerScopedToolExecutor {
+    pool: PgPool,
+    service: Arc<PgService>,
+    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+    telemetry_read_scopes: Option<Arc<dyn TelemetryReadScopes>>,
+    viewer: InteractionProps,
+    project_id: Uuid,
+}
+
+impl std::fmt::Debug for ViewerScopedToolExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewerScopedToolExecutor")
+            .field("project_id", &self.project_id)
+            .field("user_id", &self.viewer.user_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ViewerScopedToolExecutor {
+    /// Creates a viewer-scoped Ask AI read tool executor for `viewer` in `project_id`.
+    pub(crate) fn new(
+        pool: PgPool,
+        service: Arc<PgService>,
+        clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+        telemetry_read_scopes: Option<Arc<dyn TelemetryReadScopes>>,
+        mut viewer: InteractionProps,
+        project_id: Uuid,
+    ) -> Self {
+        viewer.tenant_id = Some(project_id.to_string());
+        Self {
+            pool,
+            service,
+            clickhouse,
+            telemetry_read_scopes,
+            viewer,
+            project_id,
+        }
+    }
+}
+
+#[async_trait]
+impl ObservabilityToolExecutor for ViewerScopedToolExecutor {
+    async fn execute_observability_tool(
+        &self,
+        _project_id: &str,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let Some(holding) = holding(tool_name)
+            .or_else(|| (tool_name == "get_ai_investigation").then_some(&AI_INVESTIGATION_HOLDING))
+        else {
+            return Err(format!("Unknown AI read tool '{tool_name}'."));
+        };
+        execute_held_for_viewer(
+            &self.pool,
+            &self.service,
+            self.clickhouse.clone(),
+            self.telemetry_read_scopes.as_deref(),
+            &self.viewer,
+            self.project_id,
+            holding,
+            tool_name,
+            arguments,
+        )
+        .await
+    }
+}
+
 /// What the tool `tool_name` answers `args` with in `project`, held to what `viewer` may read;
 /// or why it is not loaded, in the words the viewer is told.
 pub(crate) async fn run_for_viewer(
@@ -580,6 +663,32 @@ pub(crate) async fn run_for_viewer(
     let Some(holding) = holding(tool_name) else {
         return Err("This evidence can't be re-run.".to_string());
     };
+    execute_held_for_viewer(
+        pool,
+        service,
+        state.clickhouse_client.clone(),
+        state.telemetry_read_scopes().map(Arc::as_ref),
+        viewer,
+        project,
+        holding,
+        tool_name,
+        args,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_held_for_viewer(
+    pool: &PgPool,
+    service: &Arc<PgService>,
+    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+    scopes_reader: Option<&dyn TelemetryReadScopes>,
+    viewer: &InteractionProps,
+    project: Uuid,
+    holding: &Holding,
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Result<ToolExecutionOutcome, String> {
     if !sees_everything(viewer) {
         let held =
             RbacEngine::held_permissions_for(viewer, viewer.normalized_tenant_id().as_deref());
@@ -596,7 +705,7 @@ pub(crate) async fn run_for_viewer(
 
     let mut executor = PgClickHouseToolExecutor::new(
         pool.clone(),
-        state.clickhouse_client.clone(),
+        clickhouse,
         ToolCallerContext {
             project_id: project,
             user_id: None,
@@ -611,8 +720,11 @@ pub(crate) async fn run_for_viewer(
         scoped_viewer.tenant_id = Some(project.to_string());
         executor = executor.with_viewer_resource_access(Arc::clone(service), scoped_viewer);
     }
-    if !holding.telemetry.is_empty() && !sees_everything(viewer) {
-        let mut scopes = telemetry_scopes(state, viewer, holding.telemetry).await?;
+    let needs_telemetry_scopes = !holding.telemetry.is_empty()
+        && !(tool_name == "lookup_context"
+            && args.get("type").and_then(Value::as_str) != Some("attributeKeys"));
+    if needs_telemetry_scopes && !sees_everything(viewer) {
+        let mut scopes = telemetry_scopes(scopes_reader, viewer, holding.telemetry).await?;
         // Feature flag impact optionally enriches cohorts with RUM sessions when the viewer may
         // read `RumSessionV1` too (fail-closed: absent means RUM is left out, matching Node's
         // `QueryFeatureFlagImpactTool`).
@@ -620,10 +732,12 @@ pub(crate) async fn run_for_viewer(
             let held =
                 RbacEngine::held_permissions_for(viewer, viewer.normalized_tenant_id().as_deref());
             if Reads::Table("RumSessionV1").admits(&held, args) {
-                if let Some(reader) = state.telemetry_read_scopes() {
+                if let Some(reader) = scopes_reader {
                     if let Ok(rum_scope) = reader.read_scope(viewer, "RumSessionV1").await {
                         scopes.insert("RumSessionV1".to_string(), rum_scope);
                     }
+                } else if reads_whole_table(&held, "RumSessionV1") {
+                    scopes.insert("RumSessionV1".to_string(), TelemetryScope::project_wide());
                 }
             }
         }
@@ -688,20 +802,30 @@ async fn read_incidents_for_viewer(
 
 /// The resources whose rows of each of `tables` `viewer` may read.
 async fn telemetry_scopes(
-    state: &AiState,
+    scopes_reader: Option<&dyn TelemetryReadScopes>,
     viewer: &InteractionProps,
     tables: &[&str],
 ) -> Result<BTreeMap<String, TelemetryScope>, String> {
-    let Some(scopes) = state.telemetry_read_scopes() else {
-        return Err(TELEMETRY_NOT_HELD_MESSAGE.to_string());
-    };
     let mut held = BTreeMap::new();
+    if let Some(scopes) = scopes_reader {
+        for table in tables {
+            let scope = scopes.read_scope(viewer, table).await.map_err(|error| {
+                tracing::warn!(%error, table, "whose telemetry a viewer may read was not worked out");
+                TELEMETRY_NOT_HELD_MESSAGE.to_string()
+            })?;
+            held.insert((*table).to_string(), scope);
+        }
+        return Ok(held);
+    }
+    // Without a live `TelemetryReadScopes` resolver, only project-wide (unblocked, unlabelled)
+    // table grants can safely read telemetry; any label-scoped viewer fails closed.
+    let perms = RbacEngine::held_permissions_for(viewer, viewer.normalized_tenant_id().as_deref());
     for table in tables {
-        let scope = scopes.read_scope(viewer, table).await.map_err(|error| {
-            tracing::warn!(%error, table, "whose telemetry a viewer may read was not worked out");
-            TELEMETRY_NOT_HELD_MESSAGE.to_string()
-        })?;
-        held.insert((*table).to_string(), scope);
+        if reads_whole_table(&perms, table) {
+            held.insert((*table).to_string(), TelemetryScope::project_wide());
+        } else {
+            return Err(TELEMETRY_NOT_HELD_MESSAGE.to_string());
+        }
     }
     Ok(held)
 }
@@ -827,6 +951,40 @@ async fn hold_records(
     args: &Map<String, Value>,
     outcome: ToolExecutionOutcome,
 ) -> Result<ToolExecutionOutcome, String> {
+    // Check `Records::Asked` first so plain-text not-found answers from viewer-scoped PG tools
+    // (such as `get_incident_timeline` / `get_alert_timeline`) return cleanly without failing JSON parsing.
+    for held in records {
+        if let Records::Asked {
+            args: names,
+            table,
+            not_found,
+        } = *held
+        {
+            let Some(id) = names.iter().find_map(|name| {
+                args.get(*name)
+                    .and_then(Value::as_str)
+                    .and_then(|id| Uuid::parse_str(id.trim()).ok())
+            }) else {
+                continue;
+            };
+            if readable(service, viewer, table, &[id.to_string()])
+                .await?
+                .contains(&id)
+            {
+                continue;
+            }
+            match not_found {
+                NotFound::Sentence(sentence) => {
+                    return Ok(ToolExecutionOutcome {
+                        success: true,
+                        text: sentence.replace("{id}", &id.to_string()),
+                        row_count: Some(0),
+                        error_message: None,
+                    });
+                }
+            }
+        }
+    }
     let Ok(Value::Object(mut answer)) = serde_json::from_str::<Value>(&outcome.text) else {
         // An answer the records cannot be found in is not shown.
         return Err(EVIDENCE_NOT_LOADED_MESSAGE.to_string());
@@ -867,35 +1025,7 @@ async fn hold_records(
                 })
                 .await?;
             }
-            Records::Asked {
-                args: names,
-                table,
-                not_found,
-            } => {
-                let Some(id) = names.iter().find_map(|name| {
-                    args.get(*name)
-                        .and_then(Value::as_str)
-                        .and_then(|id| Uuid::parse_str(id.trim()).ok())
-                }) else {
-                    continue;
-                };
-                if readable(service, viewer, table, &[id.to_string()])
-                    .await?
-                    .contains(&id)
-                {
-                    continue;
-                }
-                match not_found {
-                    NotFound::Sentence(sentence) => {
-                        return Ok(ToolExecutionOutcome {
-                            success: true,
-                            text: sentence.replace("{id}", &id.to_string()),
-                            row_count: Some(0),
-                            error_message: None,
-                        });
-                    }
-                }
-            }
+            Records::Asked { .. } => {}
         }
     }
     if let Some(count) = answer.get("count").and_then(Value::as_u64) {

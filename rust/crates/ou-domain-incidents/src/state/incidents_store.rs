@@ -203,6 +203,26 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
         Ok((Vec::new(), Vec::new()))
     }
 
+    /// Looks up a single project severity of `record_kind` (`"Incident"` or `"Alert"`),
+    /// returning its display name when found in `project_id`.
+    async fn find_project_severity(
+        &self,
+        project_id: &str,
+        record_kind: &str,
+        severity_id: &str,
+    ) -> Result<Option<String>, DomainError> {
+        let (inc_sevs, alert_sevs) = self.list_project_severities(project_id).await?;
+        let list = if record_kind.eq_ignore_ascii_case("Alert") {
+            alert_sevs
+        } else {
+            inc_sevs
+        };
+        Ok(list
+            .into_iter()
+            .find(|(id, _)| id.eq_ignore_ascii_case(severity_id))
+            .map(|(_, name)| name))
+    }
+
     /// Lists status pages in a project.
     async fn list_status_pages(
         &self,
@@ -258,6 +278,8 @@ pub struct InMemoryIncidentsStore {
     video_calls: RwLock<HashMap<String, IncidentVideoCallRecord>>,
     affected_resources: RwLock<Vec<AffectedResourceEntry>>,
     monitors: RwLock<HashMap<String, MonitorSummary>>,
+    incident_severities: RwLock<HashMap<String, Vec<(String, String)>>>,
+    alert_severities: RwLock<HashMap<String, Vec<(String, String)>>>,
     status_pages: RwLock<HashMap<String, StatusPageSummary>>,
     who_was_told: RwLock<Vec<WhoWasToldEntry>>,
     ai_logs: RwLock<Vec<AiActivityLogEntry>>,
@@ -270,6 +292,31 @@ impl InMemoryIncidentsStore {
         self.ai_extras
             .write()
             .insert(project_id.to_lowercase(), extras);
+    }
+
+    /// Seeds an incident or alert severity in `project_id` (used in tests).
+    pub fn seed_project_severity(
+        &self,
+        project_id: &str,
+        record_kind: &str,
+        severity_id: &str,
+        name: &str,
+    ) {
+        let map = if record_kind.eq_ignore_ascii_case("Alert") {
+            &self.alert_severities
+        } else {
+            &self.incident_severities
+        };
+        let mut guard = map.write();
+        let entries = guard.entry(project_id.to_lowercase()).or_default();
+        if let Some(existing) = entries
+            .iter_mut()
+            .find(|(id, _)| id.eq_ignore_ascii_case(severity_id))
+        {
+            existing.1 = name.to_string();
+        } else {
+            entries.push((severity_id.to_lowercase(), name.to_string()));
+        }
     }
 }
 
@@ -799,6 +846,26 @@ impl IncidentsStore for InMemoryIncidentsStore {
         monitor.project_id = monitor.project_id.to_lowercase();
         self.monitors.write().insert(monitor.id.clone(), monitor);
         Ok(())
+    }
+
+    async fn list_project_severities(
+        &self,
+        project_id: &str,
+    ) -> Result<(Vec<(String, String)>, Vec<(String, String)>), DomainError> {
+        let pid = project_id.to_lowercase();
+        let inc = self
+            .incident_severities
+            .read()
+            .get(&pid)
+            .cloned()
+            .unwrap_or_default();
+        let alert = self
+            .alert_severities
+            .read()
+            .get(&pid)
+            .cloned()
+            .unwrap_or_default();
+        Ok((inc, alert))
     }
 
     async fn list_status_pages(

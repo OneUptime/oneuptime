@@ -614,6 +614,12 @@ pub struct UserRecord {
     pub reset_password_token_hash: Option<String>,
     /// When that link stops working (`resetPasswordExpires`), epoch ms.
     pub reset_password_expires_at_ms: Option<i64>,
+    /// The hash of the token a sign-in link carries (`magicLinkToken`): never the token itself.
+    #[serde(default)]
+    pub magic_link_token_hash: Option<String>,
+    /// When that sign-in link stops working (`magicLinkExpires`), epoch ms.
+    #[serde(default)]
+    pub magic_link_expires_at_ms: Option<i64>,
     /// Profile picture raw bytes.
     pub profile_picture_bytes: Option<Vec<u8>>,
     /// Profile picture MIME type.
@@ -679,6 +685,11 @@ impl std::fmt::Debug for UserRecord {
                 "reset_password_expires_at_ms",
                 &self.reset_password_expires_at_ms,
             )
+            .field(
+                "magic_link_token_hash",
+                &self.magic_link_token_hash.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("magic_link_expires_at_ms", &self.magic_link_expires_at_ms)
             .field("profile_picture_mime", &self.profile_picture_mime)
             .field("reduce_routine_emails", &self.reduce_routine_emails)
             .field("sessions_without_sso", &self.sessions_without_sso)
@@ -711,6 +722,8 @@ impl UserRecord {
             pending_webauthn_challenge: None,
             reset_password_token_hash: None,
             reset_password_expires_at_ms: None,
+            magic_link_token_hash: None,
+            magic_link_expires_at_ms: None,
             profile_picture_bytes: None,
             profile_picture_mime: None,
             reduce_routine_emails: false,

@@ -480,6 +480,24 @@ mod tests {
                 .await,
             Err(BillingError::PaymentRequired("cus_2".into()))
         );
+
+        let minted = LiveUsageAuthorization::new("proj-9", 12345);
+        assert_eq!(minted.project_id(), "proj-9");
+        assert_eq!(minted.decided_at_ms(), 12345);
+
+        for (raw, expected) in [
+            ("Logs", Some(ProductType::Logs)),
+            (" Traces ", Some(ProductType::Traces)),
+            ("Metrics", Some(ProductType::Metrics)),
+            ("Profiles", Some(ProductType::Profiles)),
+            ("Session Replay", Some(ProductType::SessionReplay)),
+            ("Security Events", Some(ProductType::SecurityEvents)),
+            ("Active Monitoring", Some(ProductType::ActiveMonitoring)),
+            ("Watched Tables", Some(ProductType::WatchedTables)),
+            ("Unknown", None),
+        ] {
+            assert_eq!(ProductType::parse(raw), expected, "{raw}");
+        }
         Ok(())
     }
 }

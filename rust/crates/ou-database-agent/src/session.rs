@@ -245,7 +245,7 @@ async fn postgres_rows(
     .await;
     // The connection is gone when this fails: nothing to roll back.
     let _ = connection.execute(sqlx::raw_sql("ROLLBACK")).await;
-    Ok(read?.iter().map(postgres_row).collect())
+    Ok(read?.iter().map(pg_row_to_agent_row).collect())
 }
 
 async fn mysql_rows(
@@ -274,7 +274,8 @@ async fn mysql_rows(
     Ok(read?.iter().map(mysql_row).collect())
 }
 
-fn postgres_row(row: &PgRow) -> Row {
+/// Converts a `sqlx` PostgreSQL wire row into a Database Agent [`Row`].
+pub fn pg_row_to_agent_row(row: &PgRow) -> Row {
     Row {
         cells: row
             .columns()
@@ -283,7 +284,7 @@ fn postgres_row(row: &PgRow) -> Row {
             .map(|(index, column)| {
                 (
                     column.name().to_string(),
-                    postgres_cell(row, index, column.type_info().name()),
+                    pg_cell(row, index, column.type_info().name()),
                 )
             })
             .collect(),
@@ -292,7 +293,7 @@ fn postgres_row(row: &PgRow) -> Row {
 
 /// A cell as node-postgres read it: numbers as numbers (a bigint and a numeric as their text,
 /// which every reading takes as a number), times as times, the rest as text.
-fn postgres_cell(row: &PgRow, index: usize, type_name: &str) -> Cell {
+pub fn pg_cell(row: &PgRow, index: usize, type_name: &str) -> Cell {
     let Ok(raw) = row.try_get_raw(index) else {
         return Cell::Null;
     };

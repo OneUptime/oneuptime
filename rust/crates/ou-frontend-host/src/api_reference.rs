@@ -26,6 +26,7 @@ use bytes::Bytes;
 use minijinja::{context, Environment};
 use moka::future::Cache as FutureCache;
 use ou_cache::record_moka_eviction;
+use ou_http_kit::content_negotiation::etag_for_encoding;
 use ou_runtime::app_metrics::cache::{count_cache_lookups, CacheOutcome, CacheTier};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -105,35 +106,12 @@ pub struct CachedSearchIndexPayload {
 impl CachedSearchIndexPayload {
     /// Returns the exact ETag (`"{hash}"` for raw, `"{hash}-gzip"` for gzip).
     pub fn etag(&self, gzipped: bool) -> String {
-        if gzipped {
-            format!("\"{}-gzip\"", self.hash)
-        } else {
-            format!("\"{}\"", self.hash)
-        }
+        etag_for_encoding(&self.hash, gzipped)
     }
 }
 
-/// Whether `If-None-Match` names `etag`, as the `fresh` package (Express's `req.fresh`) reads
-/// it: "*" as the whole header, or a list split at commas, each item stripped of the spaces
-/// (and only spaces) around it, one of which is `etag`, either of them weak. Node reads a
-/// header sent more than once as one, joined with ", ".
-pub fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
-    let none_match = node_header(headers, header::IF_NONE_MATCH);
-    none_match == "*"
-        || none_match
-            .split(',')
-            .map(|item| item.trim_matches(' '))
-            .any(|item| {
-                item == etag
-                    || item.strip_prefix("W/") == Some(etag)
-                    || etag.strip_prefix("W/") == Some(item)
-            })
-}
-
-/// JavaScript's `\s`, which the `fresh` package's Cache-Control pattern reads.
-fn is_js_space(c: char) -> bool {
-    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
-}
+/// Whether `If-None-Match` names `etag` (shared via `ou_http_kit::content_negotiation`).
+pub use ou_http_kit::content_negotiation::if_none_match_matches;
 
 /// Express's `req.fresh` for an answer with this ETag and no Last-Modified: the client's copy
 /// is current, so a 304 answers it. A request with no If-None-Match nor If-Modified-Since asks
@@ -149,7 +127,7 @@ pub fn request_is_fresh(headers: &HeaderMap, etag: &str) -> bool {
     }
     let no_cache = node_header(headers, header::CACHE_CONTROL)
         .split(',')
-        .any(|directive| directive.trim_matches(is_js_space) == "no-cache");
+        .any(|directive| directive.trim_matches(ou_config::js::is_whitespace) == "no-cache");
     let etag_fresh = none_match.is_empty() || if_none_match_matches(headers, etag);
     !no_cache && etag_fresh && !modified_since
 }

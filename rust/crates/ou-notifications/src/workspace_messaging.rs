@@ -28,6 +28,7 @@ use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_http_kit::SsrfPolicy;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{user_text, FEED_NOBODY_NAMED};
+use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
@@ -608,10 +609,11 @@ impl LiveWorkspaceMessaging {
                             })
                             .unwrap_or(0)
                     };
-                    rejected += count_of("Rejected");
-                    reached_app += count_of("ReachedApp");
-                    errored += count_of("Errored");
-                    reached_database += count_of("ReachedDatabase");
+                    rejected += count_of(SecurityEventRequestOutcome::Rejected.as_str());
+                    reached_app += count_of(SecurityEventRequestOutcome::ReachedApp.as_str());
+                    errored += count_of(SecurityEventRequestOutcome::Errored.as_str());
+                    reached_database +=
+                        count_of(SecurityEventRequestOutcome::ReachedDatabase.as_str());
                 }
             }
             if rejected + reached_app + errored + reached_database > 0 {

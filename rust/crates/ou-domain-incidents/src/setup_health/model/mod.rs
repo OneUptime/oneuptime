@@ -19,6 +19,7 @@ use crate::who_is_told::model::{
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::ser::{SerializeMap, Serializer};
 use serde::Serialize;
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
@@ -1029,33 +1030,7 @@ pub fn finding_key(check: Check, subject: &str, record: &Record) -> String {
 /// `template` with each `{{ key }}` whose key `values` holds written as its value, every
 /// other left as it is (`fillTemplate`, for the plain text values Setup Health passes).
 pub fn fill_template(template: &str, values: &Values) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some(start) = rest.find("{{") {
-        let (before, from) = rest.split_at(start);
-        out.push_str(before);
-        let inner = &from[2..];
-        let key_start = inner.len() - inner.trim_start().len();
-        let after_space = &inner[key_start..];
-        let key_len = after_space
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
-            .unwrap_or(after_space.len());
-        let (key, tail) = after_space.split_at(key_len);
-        let closing = tail.trim_start();
-        match (key.is_empty(), closing.strip_prefix("}}"), values.get(key)) {
-            (false, Some(after), Some(value)) => {
-                out.push_str(value);
-                rest = after;
-            }
-            _ => {
-                // The pattern did not match here: it is tried again one character on.
-                out.push('{');
-                rest = &from[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
+    ou_i18n::fill_placeholders(template, |key| values.get(key).map(Cow::Borrowed))
 }
 
 /// A moment as JavaScript's `toISOString` writes it.

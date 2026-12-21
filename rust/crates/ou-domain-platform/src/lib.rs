@@ -18,6 +18,7 @@
 pub mod calendar_feed_cache;
 pub mod calendar_feed_urls;
 pub mod caller;
+pub mod caller_guard;
 pub mod cloud_audit_security_events;
 pub mod connect_callback;
 pub mod custom_domain_readiness;
@@ -161,7 +162,6 @@ pub mod testing;
 pub mod threat_intel;
 pub mod tool_import;
 pub mod topology;
-pub mod unserved;
 pub mod video_call_oauth;
 pub mod workspace_routes;
 pub mod workspace_user_group_routes;

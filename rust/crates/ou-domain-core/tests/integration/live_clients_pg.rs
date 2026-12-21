@@ -524,6 +524,114 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
     assert_eq!(saved_aws["status"], "pass");
     assert_eq!(saved_aws["provider"], "aws");
 
+    // `#16139`: User-supplied `_projectId`, `projectId`, `_encryptionSecret`, and
+    // `_previousEncryptionSecret` in JSON bodies must be ignored on both connection-test routes.
+    let other_project_id = Uuid::new_v4();
+    let other_ctrl_id = Uuid::new_v4();
+    let other_cloud_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'Other Project', $2)"#,
+    )
+    .bind(other_project_id)
+    .bind(format!("other-{other_project_id}"))
+    .execute(&pool)
+    .await?;
+    let other_meraki_sec = ou_crypto::encrypt(
+        &json!({ "apiKey": "good-meraki-key-12345" }).to_string(),
+        &cfg.encryption_secret,
+    );
+    sqlx::query(
+        r#"INSERT INTO "NetworkControllerConnection"
+           ("_id", "version", "projectId", "name", "provider", "config", "secrets", "isEnabled")
+           VALUES ($1, 1, $2, 'Other Meraki', 'meraki', $3, $4, true)"#,
+    )
+    .bind(other_ctrl_id)
+    .bind(other_project_id)
+    .bind(json!({ "region": "global", "organizationId": "org-1" }))
+    .bind(other_meraki_sec)
+    .execute(&pool)
+    .await?;
+    let other_aws_sec = ou_crypto::encrypt(
+        &json!({ "secretAccessKey": "super-secret-aws-key" }).to_string(),
+        &cfg.encryption_secret,
+    );
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection"
+           ("_id", "version", "projectId", "name", "provider", "config", "secrets", "isEnabled")
+           VALUES ($1, 1, $2, 'Other AWS', 'aws', $3, $4, true)"#,
+    )
+    .bind(other_cloud_id)
+    .bind(other_project_id)
+    .bind(json!({ "accessKeyId": "AKIA1234567890123456" }))
+    .bind(other_aws_sec)
+    .execute(&pool)
+    .await?;
+
+    // Cross-tenant smuggling via `_projectId` / `projectId` must still return 404 Not Found.
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/network-controller-connection/test",
+        &owner_jwt,
+        project_id,
+        Some(json!({
+            "connectionId": other_ctrl_id.to_string(),
+            "_projectId": other_project_id.to_string(),
+            "projectId": other_project_id.to_string(),
+            "_encryptionSecret": "attacker-secret",
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/cloud-connection/test",
+        &owner_jwt,
+        project_id,
+        Some(json!({
+            "connectionId": other_cloud_id.to_string(),
+            "_projectId": other_project_id.to_string(),
+            "projectId": other_project_id.to_string(),
+            "_encryptionSecret": "attacker-secret",
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Same-tenant test with attacker-supplied `_encryptionSecret` still uses server secret & passes.
+    let (st, ignored_meraki) = send_json(
+        &app,
+        Method::POST,
+        "/api/network-controller-connection/test",
+        &owner_jwt,
+        project_id,
+        Some(json!({
+            "connectionId": ctrl_conn_id.to_string(),
+            "_encryptionSecret": "wrong-attacker-secret",
+            "_previousEncryptionSecret": "wrong-attacker-prev",
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{ignored_meraki}");
+    assert_eq!(ignored_meraki["status"], "pass");
+    let (st, ignored_aws) = send_json(
+        &app,
+        Method::POST,
+        "/api/cloud-connection/test",
+        &owner_jwt,
+        project_id,
+        Some(json!({
+            "connectionId": cloud_conn_id.to_string(),
+            "_encryptionSecret": "wrong-attacker-secret",
+            "_previousEncryptionSecret": "wrong-attacker-prev",
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{ignored_aws}");
+    assert_eq!(ignored_aws["status"], "pass");
+
     // Azure OAuth2 + subscriptions + resources -> status: "pass", resourceCount: 2.
     let mut az_state = CoreDomainState::with_refusing_providers(
         cfg.clone(),

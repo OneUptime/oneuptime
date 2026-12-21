@@ -37,6 +37,8 @@ use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -793,7 +795,7 @@ pub(super) async fn dashboard_attribute_values(
         stmt.push_identifier(table);
         stmt.push_sql(" WHERE projectId = ");
         stmt.push_param(ChParamType::String, dash.project_id.clone());
-        stmt.push_sql(" AND ");
+        stmt.push_sql(" AND retentionDate >= now() AND ");
         stmt.push_identifier(ts_col);
         stmt.push_sql(" >= ");
         stmt.push_param(
@@ -804,28 +806,27 @@ pub(super) async fn dashboard_attribute_values(
         stmt.push_param(ChParamType::String, attribute_key.to_string());
         stmt.push_sql(") ORDER BY val ASC LIMIT 500");
 
-        match ch
+        let rows = ch
             .query_statement_json_values(&stmt, &QuerySettings::interactive())
             .await
-        {
-            Ok(rows) => {
-                for row in rows {
-                    if let Some(v) = row
-                        .get("val")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    {
-                        values.push(v.to_string());
-                    }
-                }
-            }
-            Err(err) => {
+            .map_err(|err| {
                 tracing::warn!(
                     error = %err,
                     dashboard_id = %dash.id,
                     attribute_key = %attribute_key,
                     "Failed to query ClickHouse attribute values for public dashboard."
                 );
+                PlatformError::Internal(
+                    "Failed to query telemetry attribute values for public dashboard.".to_string(),
+                )
+            })?;
+        for row in rows {
+            if let Some(v) = row
+                .get("val")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                values.push(v.to_string());
             }
         }
     }
@@ -970,6 +971,16 @@ pub(super) async fn dashboard_metrics_aggregate(
             "This metric is not part of this dashboard.".to_string(),
         ));
     }
+    let allowed_filter_keys = collect_dashboard_filter_attribute_keys(&drawn_view_config);
+    if let Some(attrs) = query_obj.get("attributes").and_then(Value::as_object) {
+        for key in attrs.keys() {
+            if !allowed_filter_keys.contains(key) {
+                return Err(PlatformError::BadData(
+                    "This attribute is not part of this dashboard.".to_string(),
+                ));
+            }
+        }
+    }
 
     let now = state.config.now();
     let start_ts = aggregate_by
@@ -1004,7 +1015,7 @@ pub(super) async fn dashboard_metrics_aggregate(
         stmt.push_identifier(ch.database());
         stmt.push_sql(".MetricItemV3 WHERE projectId = ");
         stmt.push_param(ChParamType::String, dash.project_id.clone());
-        stmt.push_sql(" AND name = ");
+        stmt.push_sql(" AND retentionDate >= now() AND name = ");
         stmt.push_param(ChParamType::String, requested_name.to_string());
         stmt.push_sql(" AND time >= ");
         stmt.push_param(
@@ -1028,37 +1039,36 @@ pub(super) async fn dashboard_metrics_aggregate(
         }
         stmt.push_sql(" GROUP BY timestamp ORDER BY timestamp ASC LIMIT 10000");
 
-        match ch
+        let rows = ch
             .query_statement_json_values(&stmt, &QuerySettings::interactive())
             .await
-        {
-            Ok(rows) => {
-                for row in &rows {
-                    let Some(ts) = row
-                        .get("timestamp")
-                        .and_then(|v| parse_datetime_value(v).ok())
-                    else {
-                        continue;
-                    };
-                    let val = row
-                        .get("value")
-                        .and_then(|v| wire_value_to_f64(v, "MetricItemV3.value").ok())
-                        .filter(|v| v.is_finite())
-                        .unwrap_or(0.0);
-                    data_points.push(json!({
-                        "timestamp": ts.to_rfc3339(),
-                        "value": val,
-                    }));
-                }
-            }
-            Err(err) => {
+            .map_err(|err| {
                 tracing::warn!(
                     error = %err,
                     dashboard_id = %dash.id,
                     metric = %requested_name,
                     "Failed to query MetricItemV3 from ClickHouse for public dashboard."
                 );
-            }
+                PlatformError::Internal(
+                    "Failed to query metric data for public dashboard.".to_string(),
+                )
+            })?;
+        for row in &rows {
+            let Some(ts) = row
+                .get("timestamp")
+                .and_then(|v| parse_datetime_value(v).ok())
+            else {
+                continue;
+            };
+            let val = row
+                .get("value")
+                .and_then(|v| wire_value_to_f64(v, "MetricItemV3.value").ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0);
+            data_points.push(json!({
+                "timestamp": ts.to_rfc3339(),
+                "value": val,
+            }));
         }
     }
 
@@ -1192,36 +1202,35 @@ pub(super) async fn dashboard_slo_history_aggregate(
             " GROUP BY bucketStart) GROUP BY timestamp ORDER BY timestamp ASC LIMIT 10000",
         );
 
-        match ch
+        let rows = ch
             .query_statement_json_values(&stmt, &QuerySettings::interactive())
             .await
-        {
-            Ok(rows) => {
-                for row in &rows {
-                    let Some(ts) = row
-                        .get("timestamp")
-                        .and_then(|v| parse_datetime_value(v).ok())
-                    else {
-                        continue;
-                    };
-                    let value = row
-                        .get("value")
-                        .and_then(|v| wire_value_to_f64(v, "SloHistory.value").ok())
-                        .filter(|v| v.is_finite())
-                        .unwrap_or(0.0);
-                    data_points.push(json!({
-                        "timestamp": ts.to_rfc3339(),
-                        "value": value,
-                    }));
-                }
-            }
-            Err(err) => {
+            .map_err(|err| {
                 tracing::warn!(
                     error = %err,
                     dashboard_id = %dash.id,
                     "Failed to query SloHistory from ClickHouse for public dashboard."
                 );
-            }
+                PlatformError::Internal(
+                    "Failed to query SLO history for public dashboard.".to_string(),
+                )
+            })?;
+        for row in &rows {
+            let Some(ts) = row
+                .get("timestamp")
+                .and_then(|v| parse_datetime_value(v).ok())
+            else {
+                continue;
+            };
+            let value = row
+                .get("value")
+                .and_then(|v| wire_value_to_f64(v, "SloHistory.value").ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0);
+            data_points.push(json!({
+                "timestamp": ts.to_rfc3339(),
+                "value": value,
+            }));
         }
     }
 
@@ -1339,7 +1348,7 @@ pub(super) async fn dashboard_promql_query(
     let range_secs = (end_date - start_date).num_seconds().max(60) as u64;
     let step_secs = (range_secs / 250).max(1);
 
-    let result = state
+    let mut result = state
         .data_source_executor
         .execute_query(DataSourceQueryRequest {
             project_id: &dash.project_id,
@@ -1355,6 +1364,13 @@ pub(super) async fn dashboard_promql_query(
         })
         .await
         .map_err(PlatformError::BadData)?;
+    if result.result_kind.eq_ignore_ascii_case("Table") {
+        let widget_args = find_drawn_component_arguments(&drawn_view_config, component_id);
+        let requested_sort = body
+            .get(DASHBOARD_WIDGET_SORT_REQUEST_FIELD)
+            .or_else(|| body.get("sort"));
+        shape_data_source_table_result(&mut result.result, widget_args, requested_sort);
+    }
     Ok(Json(json!({
         "resultKind": result.result_kind,
         "result": result.result,
@@ -1423,7 +1439,14 @@ pub(super) async fn dashboard_master_password(
         kind: DASHBOARD_MASTER_PASSWORD_COOKIE.to_string(),
         exp: state.config.now().timestamp() + DASHBOARD_MASTER_PASSWORD_COOKIE_MAX_AGE_SECS,
     };
-    let token = sign_hs256_jwt(&claims, &state.config.token_signing_key).unwrap_or_default();
+    if state.config.token_signing_key.trim().is_empty() {
+        return Err(PlatformError::Internal(
+            "Token signing key is not configured.".to_string(),
+        ));
+    }
+    let token = sign_hs256_jwt(&claims, &state.config.token_signing_key).map_err(|err| {
+        PlatformError::Internal(format!("Failed to sign master password token: {err}"))
+    })?;
     let secure = if is_https_request(&headers, &state.config) {
         "; Secure"
     } else {
@@ -1640,5 +1663,254 @@ pub(super) async fn in_memory_resource_rows(
             .map(format_public_slo_record)
             .collect()),
         _ => Ok(Vec::new()),
+    }
+}
+
+fn collect_object_keys_non_empty(val: &Value, out: &mut BTreeSet<String>) {
+    if let Some(obj) = val.as_object() {
+        for key in obj.keys() {
+            if !key.is_empty() && key != "__proto__" {
+                out.insert(key.clone());
+            }
+        }
+    }
+}
+
+fn collect_metric_filter_attribute_keys_recursive(val: &Value, out: &mut BTreeSet<String>) {
+    match val {
+        Value::Array(items) => {
+            for item in items {
+                collect_metric_filter_attribute_keys_recursive(item, out);
+            }
+        }
+        Value::Object(obj) => {
+            if let Some(filter_data) = obj.get("filterData").and_then(Value::as_object) {
+                if let Some(attrs) = filter_data.get("attributes") {
+                    collect_object_keys_non_empty(attrs, out);
+                }
+            }
+            if let Some(attr_filters) = obj.get("attributeFilters") {
+                collect_object_keys_non_empty(attr_filters, out);
+            }
+            for (k, v) in obj {
+                if k != "__proto__" {
+                    collect_metric_filter_attribute_keys_recursive(v, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Collects every attribute key a public dashboard's metric widgets or variables
+/// are permitted to filter by (`DashboardAPI.collectDashboardFilterAttributeKeys`).
+fn collect_dashboard_filter_attribute_keys(drawn_config: &Value) -> BTreeSet<String> {
+    let mut keys = collect_dashboard_variable_attribute_keys(drawn_config);
+    let Some(components) = drawn_config.get("components").and_then(Value::as_array) else {
+        return keys;
+    };
+    for component in components {
+        let comp_type = component
+            .get("componentType")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if matches!(comp_type, "Chart" | "Value" | "Gauge" | "Table") {
+            if let Some(args) = component.get("arguments") {
+                collect_metric_filter_attribute_keys_recursive(args, &mut keys);
+            }
+        }
+    }
+    keys
+}
+
+fn find_drawn_component_arguments<'a>(
+    drawn_config: &'a Value,
+    component_id: &str,
+) -> Option<&'a Map<String, Value>> {
+    drawn_config
+        .get("components")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|component| {
+            component
+                .get("componentId")
+                .or_else(|| component.get("id"))
+                .and_then(Value::as_str)
+                == Some(component_id)
+        })
+        .and_then(|component| component.get("arguments"))
+        .and_then(Value::as_object)
+}
+
+fn parse_data_source_sort_choice(value: Option<&Value>) -> Option<(String, bool)> {
+    let raw = value?.as_str()?;
+    if raw.is_empty() || raw.len() > 256 {
+        return None;
+    }
+    let sep = raw.rfind(':')?;
+    if sep == 0 {
+        return None;
+    }
+    let column = &raw[..sep];
+    if column.trim().is_empty() {
+        return None;
+    }
+    let direction = raw[sep + 1..].trim().to_ascii_lowercase();
+    match direction.as_str() {
+        "asc" => Some((column.to_string(), false)),
+        "desc" => Some((column.to_string(), true)),
+        _ => None,
+    }
+}
+
+fn compare_natural_ci(a: &str, b: &str) -> Ordering {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let (mut i, mut j) = (0, 0);
+    while i < ab.len() && j < bb.len() {
+        if ab[i].is_ascii_digit() && bb[j].is_ascii_digit() {
+            let a_start = i;
+            while i < ab.len() && ab[i].is_ascii_digit() {
+                i += 1;
+            }
+            let b_start = j;
+            while j < bb.len() && bb[j].is_ascii_digit() {
+                j += 1;
+            }
+            let a_trimmed = &ab[a_start..i];
+            let b_trimmed = &bb[b_start..j];
+            let a_sig = a_trimmed
+                .iter()
+                .position(|&c| c != b'0')
+                .map_or(&b"0"[..], |p| &a_trimmed[p..]);
+            let b_sig = b_trimmed
+                .iter()
+                .position(|&c| c != b'0')
+                .map_or(&b"0"[..], |p| &b_trimmed[p..]);
+            let ord = a_sig.len().cmp(&b_sig.len()).then_with(|| a_sig.cmp(b_sig));
+            if ord != Ordering::Equal {
+                return ord;
+            }
+            continue;
+        }
+        let ac = a[i..].chars().next();
+        let bc = b[j..].chars().next();
+        match (ac, bc) {
+            (Some(ca), Some(cb)) => {
+                let ord = ca.to_lowercase().cmp(cb.to_lowercase());
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+                i += ca.len_utf8();
+                j += cb.len_utf8();
+            }
+            _ => break,
+        }
+    }
+    (ab.len() - i).cmp(&(bb.len() - j))
+}
+
+fn cell_as_sort_text(val: &Value) -> String {
+    match val {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn parse_positive_max_rows(value: Option<&Value>) -> Option<usize> {
+    let raw = value?;
+    let n = match raw {
+        Value::Number(num) => num.as_f64()?,
+        Value::String(s) => s.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    if !n.is_finite() || n <= 0.0 {
+        return None;
+    }
+    usize::try_from(n.floor() as u64).ok().filter(|&v| v > 0)
+}
+
+/// Applies Node's `PublicDashboardPromQLPolicy.shapeTable` (`sortDataSourceTableRows`
+/// then `capDataSourceTableRows`) to a `DataSourceTable` answer.
+fn shape_data_source_table_result(
+    result: &mut Value,
+    widget_args: Option<&Map<String, Value>>,
+    requested_sort: Option<&Value>,
+) {
+    let Some(obj) = result.as_object_mut() else {
+        return;
+    };
+    let column_keys: BTreeSet<String> = obj
+        .get("columns")
+        .and_then(Value::as_array)
+        .map(|cols| {
+            cols.iter()
+                .filter_map(|c| {
+                    c.get("key")
+                        .or_else(|| c.get("name"))
+                        .and_then(Value::as_str)
+                        .or_else(|| c.as_str())
+                        .map(String::from)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let has_col = |choice: &Option<(String, bool)>| -> bool {
+        choice
+            .as_ref()
+            .is_some_and(|(col, _)| column_keys.contains(col))
+    };
+
+    let requested = parse_data_source_sort_choice(requested_sort);
+    let own = parse_data_source_sort_choice(widget_args.and_then(|args| args.get("sort")));
+    let chosen_sort = if has_col(&requested) {
+        requested
+    } else if has_col(&own) {
+        own
+    } else {
+        None
+    };
+
+    let Some(rows) = obj.get_mut("rows").and_then(Value::as_array_mut) else {
+        return;
+    };
+
+    if let Some((column, descending)) = chosen_sort {
+        rows.sort_by(|a, b| {
+            let av = a.get(&column);
+            let bv = b.get(&column);
+            let a_missing = matches!(av, None | Some(Value::Null))
+                || matches!(av, Some(Value::String(s)) if s.is_empty());
+            let b_missing = matches!(bv, None | Some(Value::Null))
+                || matches!(bv, Some(Value::String(s)) if s.is_empty());
+            match (a_missing, b_missing) {
+                (true, true) => return Ordering::Equal,
+                (true, false) => return Ordering::Greater,
+                (false, true) => return Ordering::Less,
+                (false, false) => {}
+            }
+            let (Some(av), Some(bv)) = (av, bv) else {
+                return Ordering::Equal;
+            };
+            let base = match (av.as_f64(), bv.as_f64()) {
+                (Some(an), Some(bn)) if an.is_finite() && bn.is_finite() => an.total_cmp(&bn),
+                _ => compare_natural_ci(&cell_as_sort_text(av), &cell_as_sort_text(bv)),
+            };
+            if descending {
+                base.reverse()
+            } else {
+                base
+            }
+        });
+    }
+
+    if let Some(max_rows) =
+        parse_positive_max_rows(widget_args.and_then(|args| args.get("maxRows")))
+    {
+        if rows.len() > max_rows {
+            rows.truncate(max_rows);
+        }
     }
 }

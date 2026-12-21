@@ -284,46 +284,65 @@ pub(super) fn parse_log_pipeline(p: &mut PromParser<'_>) -> Result<LogPipeline, 
 
 pub(super) fn parse_logfmt_line(line: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let k_start = i;
-        while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || bytes[i] != b'=' {
-            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
+    let mut chars = line.char_indices().peekable();
+    while let Some(&(idx, ch)) = chars.peek() {
+        if ch.is_ascii_whitespace() {
+            chars.next();
             continue;
         }
-        let key = line[k_start..i].trim();
-        i += 1; // skip '='
-        let val = if i < bytes.len() && bytes[i] == b'"' {
-            i += 1;
-            let mut buf = String::new();
-            while i < bytes.len() {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    buf.push(bytes[i + 1] as char);
-                    i += 2;
-                } else if bytes[i] == b'"' {
-                    i += 1;
-                    break;
-                } else {
-                    buf.push(bytes[i] as char);
-                    i += 1;
+        let k_start = idx;
+        let mut eq_idx = None;
+        while let Some(&(i, c)) = chars.peek() {
+            if c == '=' {
+                eq_idx = Some(i);
+                chars.next();
+                break;
+            }
+            if c.is_ascii_whitespace() {
+                break;
+            }
+            chars.next();
+        }
+        let Some(eq_pos) = eq_idx else {
+            continue;
+        };
+        let key = line[k_start..eq_pos].trim();
+        let val = match chars.peek().copied() {
+            Some((_, '"')) => {
+                chars.next(); // consume opening '"'
+                let mut buf = String::new();
+                while let Some((_, c)) = chars.next() {
+                    if c == '\\' {
+                        if let Some((_, esc)) = chars.next() {
+                            match esc {
+                                'n' => buf.push('\n'),
+                                'r' => buf.push('\r'),
+                                't' => buf.push('\t'),
+                                '"' => buf.push('"'),
+                                '\\' => buf.push('\\'),
+                                other => buf.push(other),
+                            }
+                        }
+                    } else if c == '"' {
+                        break;
+                    } else {
+                        buf.push(c);
+                    }
                 }
+                buf
             }
-            buf
-        } else {
-            let v_start = i;
-            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-                i += 1;
+            Some((v_start, _)) => {
+                let mut v_end = line.len();
+                while let Some(&(i, c)) = chars.peek() {
+                    if c.is_ascii_whitespace() {
+                        v_end = i;
+                        break;
+                    }
+                    chars.next();
+                }
+                line[v_start..v_end].to_string()
             }
-            line[v_start..i].to_string()
+            None => String::new(),
         };
         if !key.is_empty() {
             out.insert(key.to_string(), val);
@@ -952,99 +971,24 @@ pub(super) async fn run_loki_metric_query(
         }
         out
     } else {
-        // Fast ClickHouse SQL path honoring `step` and any `by (...)` grouping labels!
-        let bucket_secs = (step_ms.unwrap_or(range_ms) / 1000).max(1) as u64;
-        let agg_expr = match func {
-            LogMetricFn::BytesRate | LogMetricFn::BytesOverTime => {
-                "toFloat64(sum(length(coalesce(body, ''))))"
-            }
-            _ => "toFloat64(count())",
-        };
-        let mut stmt = Statement::from_sql(format!(
-            "SELECT toStartOfInterval(time, INTERVAL {bucket_secs} SECOND) AS bucket, \
-             lowerUTF8(coalesce(severityText, '')) AS detected_level, {agg_expr} AS cnt"
-        ));
-        for (idx, lbl) in extra_group_labels.iter().enumerate() {
-            stmt.push_sql(", attributes[");
-            stmt.push_text_param(lbl, ParamOptions::plain());
-            stmt.push_sql(&format!("] AS g{idx}"));
-        }
-        stmt.push_sql(" FROM ");
-        stmt.push_identifier(state.client.database());
-        stmt.push_sql(".LogItemV3");
-        build_logql_where_sql(&mut stmt, project_id, filter, pipeline, start, end);
-        let mut grp = String::from(" GROUP BY bucket, detected_level");
-        for idx in 0..extra_group_labels.len() {
-            grp.push_str(&format!(", g{idx}"));
-        }
-        stmt.push_sql(&format!("{grp} ORDER BY bucket ASC LIMIT 10000"));
-
-        let rows = match state
-            .client
-            .query_statement_json_values(&stmt, &QuerySettings::interactive())
-            .await
+        match eval_loki_metric_fast_sql(
+            state,
+            project_id,
+            filter,
+            pipeline,
+            func,
+            &extra_group_labels,
+            start,
+            end,
+            range_ms,
+            step_ms,
+            as_matrix,
+        )
+        .await
         {
-            Ok(r) => r,
-            Err(e) if e.is_timeout() => {
-                return loki_text_error(StatusCode::GATEWAY_TIMEOUT, "Request timed out");
-            }
-            Err(e) => return unexplained_failure(&e, None),
-        };
-
-        let eff_window_secs = if step_ms.is_some() {
-            bucket_secs as f64
-        } else {
-            range_secs
-        };
-        let mut series_map: BTreeMap<String, EvalSeries> = BTreeMap::new();
-        for row in &rows {
-            let level = row
-                .get("detected_level")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let ts_ms = row
-                .get("bucket")
-                .and_then(Value::as_str)
-                .and_then(|s| parse_datetime_str(s).ok())
-                .map(|d| d.timestamp_millis())
-                .unwrap_or_else(|| end.timestamp_millis());
-            let cnt = row
-                .get("cnt")
-                .and_then(|v| {
-                    v.as_f64()
-                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                })
-                .unwrap_or(0.0);
-            let value = match func {
-                LogMetricFn::CountOverTime | LogMetricFn::BytesOverTime => cnt,
-                LogMetricFn::Rate | LogMetricFn::BytesRate => cnt / eff_window_secs,
-                _ => cnt,
-            };
-            let mut labels = BTreeMap::new();
-            if !level.is_empty() {
-                labels.insert("detected_level".to_string(), level);
-            }
-            for (idx, lbl) in extra_group_labels.iter().enumerate() {
-                if let Some(gv) = row
-                    .get(format!("g{idx}"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    labels.insert(lbl.clone(), gv.to_string());
-                }
-            }
-            let sig = labels_signature(&labels);
-            series_map
-                .entry(sig)
-                .or_insert_with(|| EvalSeries {
-                    labels,
-                    samples: Vec::new(),
-                })
-                .samples
-                .push(SamplePoint { ts_ms, value });
+            Ok(series) => series,
+            Err(resp) => return resp,
         }
-        series_map.into_values().collect()
     };
 
     if let Some((agg_op, grouping, param_k)) = outer_agg {
@@ -1335,4 +1279,263 @@ pub(super) async fn loki_buildinfo(
         })),
     )
         .into_response()
+}
+
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+/// Picks the sub-bucket interval (in seconds) for ClickHouse pre-aggregation so
+/// sliding `[t - range_ms, t]` windows at `step_ms` remain exact without
+/// exceeding 50,000 sub-buckets across `total_span_ms`.
+pub(super) fn compute_loki_sub_bucket_secs(range_ms: i64, step_ms: i64, total_span_ms: i64) -> u64 {
+    let range_s = u64::try_from((range_ms / 1_000).max(1)).unwrap_or(1);
+    let step_s = u64::try_from((step_ms / 1_000).max(1)).unwrap_or(1);
+    let ideal = gcd_u64(range_s, step_s).max(1);
+    let span_s = u64::try_from((total_span_ms / 1_000).max(1)).unwrap_or(1);
+    let min_for_cap = (span_s / 50_000).saturating_add(1);
+    ideal.max(min_for_cap)
+}
+
+fn extract_loki_metric_row_labels(row: &Value, extra_group_labels: &[String]) -> LabelMap {
+    let mut labels = BTreeMap::new();
+    let level = row
+        .get("detected_level")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !level.is_empty() {
+        labels.insert("detected_level".to_string(), level.to_string());
+    }
+    for (idx, lbl) in extra_group_labels.iter().enumerate() {
+        if let Some(gv) = row
+            .get(format!("g{idx}"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            labels.insert(lbl.clone(), gv.to_string());
+        }
+    }
+    labels
+}
+
+/// Evaluates sliding `[ts - range_ms, ts)` window sums (or per-second rates)
+/// over sorted `(bucket_start_ms, count)` sub-buckets in `O(buckets + steps)`.
+pub(super) fn evaluate_sliding_window_buckets(
+    buckets: &[(i64, f64)],
+    eval_timestamps: &[i64],
+    range_ms: i64,
+    sub_bucket_ms: i64,
+    is_rate: bool,
+) -> Vec<SamplePoint> {
+    let range_secs = (range_ms as f64 / 1_000.0).max(1.0);
+    let mut out = Vec::new();
+    let mut left = 0usize;
+    let mut right = 0usize;
+    let mut running_sum = 0.0_f64;
+    let mut active_count = 0usize;
+
+    for &ts in eval_timestamps {
+        let win_start = ts.saturating_sub(range_ms);
+        let win_end = if range_ms < sub_bucket_ms {
+            ts.saturating_add(1)
+        } else {
+            ts
+        };
+        while right < buckets.len() && buckets[right].0 < win_end {
+            running_sum += buckets[right].1;
+            active_count += 1;
+            right += 1;
+        }
+        while left < right && buckets[left].0 < win_start {
+            running_sum -= buckets[left].1;
+            active_count -= 1;
+            left += 1;
+        }
+        if active_count > 0 && running_sum > 0.0 {
+            let value = if is_rate {
+                running_sum / range_secs
+            } else {
+                running_sum
+            };
+            out.push(SamplePoint { ts_ms: ts, value });
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn eval_loki_metric_fast_sql(
+    state: &AnalyticsApiState,
+    project_id: &str,
+    filter: &TelemetryServiceFilter,
+    pipeline: &LogPipeline,
+    func: LogMetricFn,
+    extra_group_labels: &[String],
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    range_ms: i64,
+    step_ms: Option<i64>,
+    as_matrix: bool,
+) -> Result<Vec<EvalSeries>, Response> {
+    let range_secs = (range_ms as f64 / 1_000.0).max(1.0);
+    let agg_expr = match func {
+        LogMetricFn::BytesRate | LogMetricFn::BytesOverTime => {
+            "toFloat64(sum(length(coalesce(body, ''))))"
+        }
+        _ => "toFloat64(count())",
+    };
+    let is_rate = matches!(func, LogMetricFn::Rate | LogMetricFn::BytesRate);
+    let eff_step_ms = step_ms.unwrap_or(range_ms).max(1_000);
+    let fetch_start = if as_matrix {
+        start
+            .timestamp_millis()
+            .checked_sub(range_ms)
+            .and_then(DateTime::from_timestamp_millis)
+            .unwrap_or(start)
+    } else {
+        start
+    };
+    let sub_bucket_secs = if as_matrix {
+        compute_loki_sub_bucket_secs(
+            range_ms,
+            eff_step_ms,
+            end.timestamp_millis()
+                .saturating_sub(fetch_start.timestamp_millis()),
+        )
+    } else {
+        (range_ms / 1_000).max(1) as u64
+    };
+
+    let mut stmt = if as_matrix {
+        Statement::from_sql(format!(
+            "SELECT toStartOfInterval(time, INTERVAL {sub_bucket_secs} SECOND) AS bucket, \
+             lowerUTF8(coalesce(severityText, '')) AS detected_level, {agg_expr} AS cnt"
+        ))
+    } else {
+        Statement::from_sql(format!(
+            "SELECT lowerUTF8(coalesce(severityText, '')) AS detected_level, {agg_expr} AS cnt"
+        ))
+    };
+    for (idx, lbl) in extra_group_labels.iter().enumerate() {
+        stmt.push_sql(", attributes[");
+        stmt.push_text_param(lbl, ParamOptions::plain());
+        stmt.push_sql(&format!("] AS g{idx}"));
+    }
+    stmt.push_sql(" FROM ");
+    stmt.push_identifier(state.client.database());
+    stmt.push_sql(".LogItemV3");
+    build_logql_where_sql(&mut stmt, project_id, filter, pipeline, fetch_start, end);
+    let mut grp = if as_matrix {
+        String::from(" GROUP BY bucket, detected_level")
+    } else {
+        String::from(" GROUP BY detected_level")
+    };
+    for idx in 0..extra_group_labels.len() {
+        grp.push_str(&format!(", g{idx}"));
+    }
+    if as_matrix {
+        stmt.push_sql(&format!("{grp} ORDER BY bucket ASC LIMIT 50000"));
+    } else {
+        stmt.push_sql(&format!("{grp} LIMIT 10000"));
+    }
+
+    let rows = match state
+        .client
+        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .await
+    {
+        Ok(r) => r,
+        Err(e) if e.is_timeout() => {
+            return Err(loki_text_error(
+                StatusCode::GATEWAY_TIMEOUT,
+                "Request timed out",
+            ));
+        }
+        Err(e) => return Err(unexplained_failure(&e, None)),
+    };
+
+    if !as_matrix {
+        let mut series_map: BTreeMap<String, EvalSeries> = BTreeMap::new();
+        for row in &rows {
+            let labels = extract_loki_metric_row_labels(row, extra_group_labels);
+            let cnt = row
+                .get("cnt")
+                .and_then(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                })
+                .unwrap_or(0.0);
+            let value = if is_rate { cnt / range_secs } else { cnt };
+            let sig = labels_signature(&labels);
+            series_map
+                .entry(sig)
+                .or_insert_with(|| EvalSeries {
+                    labels,
+                    samples: Vec::new(),
+                })
+                .samples
+                .push(SamplePoint {
+                    ts_ms: end.timestamp_millis(),
+                    value,
+                });
+        }
+        return Ok(series_map.into_values().collect());
+    }
+
+    let mut eval_timestamps = Vec::new();
+    let mut cur = start.timestamp_millis();
+    let end_ms = end.timestamp_millis();
+    while cur <= end_ms && eval_timestamps.len() < PROMQL_MAX_RANGE_STEPS {
+        eval_timestamps.push(cur);
+        let Some(next) = cur.checked_add(eff_step_ms) else {
+            break;
+        };
+        cur = next;
+    }
+    let sub_bucket_ms = i64::try_from(sub_bucket_secs)
+        .unwrap_or(1)
+        .saturating_mul(1_000);
+    let mut buckets_by_series: BTreeMap<String, (LabelMap, Vec<(i64, f64)>)> = BTreeMap::new();
+    for row in &rows {
+        let labels = extract_loki_metric_row_labels(row, extra_group_labels);
+        let ts_ms = row
+            .get("bucket")
+            .and_then(Value::as_str)
+            .and_then(|s| parse_datetime_str(s).ok())
+            .map(|d| d.timestamp_millis())
+            .unwrap_or_else(|| end.timestamp_millis());
+        let cnt = row
+            .get("cnt")
+            .and_then(|v| {
+                v.as_f64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            })
+            .unwrap_or(0.0);
+        let sig = labels_signature(&labels);
+        buckets_by_series
+            .entry(sig)
+            .or_insert_with(|| (labels, Vec::new()))
+            .1
+            .push((ts_ms, cnt));
+    }
+    let mut out = Vec::with_capacity(buckets_by_series.len());
+    for (_, (labels, mut buckets)) in buckets_by_series {
+        buckets.sort_by_key(|(b, _)| *b);
+        let samples = evaluate_sliding_window_buckets(
+            &buckets,
+            &eval_timestamps,
+            range_ms,
+            sub_bucket_ms,
+            is_rate,
+        );
+        if !samples.is_empty() {
+            out.push(EvalSeries { labels, samples });
+        }
+    }
+    Ok(out)
 }

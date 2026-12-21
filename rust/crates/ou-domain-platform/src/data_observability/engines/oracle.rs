@@ -108,6 +108,35 @@ pub fn read_oracle_connection(value: &str) -> Result<OracleConnectAttributes, En
     Ok(attributes)
 }
 
+/// Finds every `(HOST = <value>)` span in a TNS descriptor, returning `(value_start, value_end,
+/// bare_host)` byte offsets in `trimmed`.
+fn find_tns_host_spans(trimmed: &str) -> Vec<(usize, usize, String)> {
+    let lower = trimmed.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut spans = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'(' {
+            let rest = &lower[i + 1..];
+            let trimmed_rest = rest.trim_start();
+            if let Some(after_host) = trimmed_rest.strip_prefix("host") {
+                let after_ws = after_host.trim_start();
+                if let Some(after_eq) = after_ws.strip_prefix('=') {
+                    let offset = lower.len() - after_eq.len();
+                    let val_slice = &trimmed[offset..];
+                    let end = val_slice.find(')').unwrap_or(val_slice.len());
+                    let host = val_slice[..end].trim().trim_matches(['[', ']']);
+                    spans.push((offset, offset + end, host.to_string()));
+                    i = offset + end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    spans
+}
+
 /// Extracts every host named in an Oracle connect string (Easy Connect or TNS `(HOST=...)`)
 /// (`readOracleHosts` in `DatabaseConnectionGuard.ts`).
 pub fn read_oracle_hosts(connect_string: &str) -> Vec<String> {
@@ -116,32 +145,12 @@ pub fn read_oracle_hosts(connect_string: &str) -> Vec<String> {
         return Vec::new();
     }
     let mut hosts = Vec::new();
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.contains("(host=") || lower.contains("(host ") {
-        let bytes = lower.as_bytes();
-        let mut i = 0usize;
-        while i < bytes.len() {
-            if bytes[i] == b'(' {
-                let rest = &lower[i + 1..];
-                let trimmed_rest = rest.trim_start();
-                if let Some(after_host) = trimmed_rest.strip_prefix("host") {
-                    let after_ws = after_host.trim_start();
-                    if let Some(after_eq) = after_ws.strip_prefix('=') {
-                        let offset = lower.len() - after_eq.len();
-                        let val_slice = &trimmed[offset..];
-                        let end = val_slice.find(')').unwrap_or(val_slice.len());
-                        let host = val_slice[..end].trim().trim_matches(['[', ']']);
-                        if !host.is_empty()
-                            && !hosts.iter().any(|h: &String| h.eq_ignore_ascii_case(host))
-                        {
-                            hosts.push(host.to_lowercase());
-                        }
-                        i = offset + end;
-                        continue;
-                    }
-                }
+    let tns_spans = find_tns_host_spans(trimmed);
+    if !tns_spans.is_empty() {
+        for (_, _, host) in tns_spans {
+            if !host.is_empty() && !hosts.iter().any(|h: &String| h.eq_ignore_ascii_case(&host)) {
+                hosts.push(host.to_lowercase());
             }
-            i += 1;
         }
         return hosts;
     }
@@ -297,41 +306,101 @@ fn run_oracle_query(
     query_result
 }
 
-/// Pins non-TLS Easy Connect hosts to approved IP addresses while leaving TCPS / TNS intact so
-/// TLS certificate hostname verification keeps working.
-fn apply_approved_connect_string(connect_string: &str, approved: &ApprovedHosts) -> String {
+/// Pins every host in an Oracle Easy Connect string (single-host, multi-host, `tcp://`, or
+/// `tcps://`) or TNS descriptor `(HOST=...)` to its guard-approved IP address from `approved`,
+/// failing closed whenever no hosts are present or any host lacks approved addresses. Preserves
+/// TLS verification parameters such as `(SSL_SERVER_DN_MATCH=...)` and `ssl_server_cert_dn`.
+fn apply_approved_connect_string(
+    connect_string: &str,
+    approved: &ApprovedHosts,
+) -> Result<String, EngineError> {
     let trimmed = connect_string.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("tcps://") || lower.contains("protocol=tcps") || lower.contains("(host=") {
-        return trimmed.to_string();
+    let parsed_hosts = read_oracle_hosts(trimmed);
+    if parsed_hosts.is_empty() {
+        return Err(EngineError::plain(
+            "Oracle connection string is missing a host.",
+        ));
     }
-    let hosts = read_oracle_hosts(trimmed);
-    if hosts.len() != 1 {
-        return trimmed.to_string();
+    for host in &parsed_hosts {
+        if approved
+            .addresses_of(host)
+            .is_none_or(<[std::net::IpAddr]>::is_empty)
+        {
+            return Err(EngineError::plain(format!(
+                "Database host {host} could not be reached."
+            )));
+        }
     }
-    let host = &hosts[0];
-    let Some(ip) = approved.addresses_of(host).and_then(|addrs| addrs.first()) else {
-        return trimmed.to_string();
-    };
-    let ip_str = if ip.is_ipv6() {
-        format!("[{ip}]")
-    } else {
-        ip.to_string()
-    };
-    // Replace only the first host occurrence in the authority section.
+
+    let tns_spans = find_tns_host_spans(trimmed);
+    if !tns_spans.is_empty() {
+        let mut out = String::with_capacity(trimmed.len() + 32);
+        let mut cursor = 0usize;
+        for (start, end, host) in tns_spans {
+            if host.is_empty() {
+                return Err(EngineError::plain(
+                    "Oracle connection string is missing a host.",
+                ));
+            }
+            let ip = approved
+                .addresses_of(&host)
+                .and_then(|addrs| addrs.first())
+                .ok_or_else(|| {
+                    EngineError::plain(format!("Database host {host} could not be reached."))
+                })?;
+            out.push_str(&trimmed[cursor..start]);
+            out.push_str(&ip.to_string());
+            cursor = end;
+        }
+        out.push_str(&trimmed[cursor..]);
+        return Ok(out);
+    }
+
+    // Easy Connect: [protocol://]host1[:port1][,host2[:port2]][/service][?params]
     let (prefix, rest) = match trimmed.find("://") {
         Some(idx) => (&trimmed[..idx + 3], &trimmed[idx + 3..]),
         None => ("", trimmed),
     };
-    if let Some(pos) = rest.to_ascii_lowercase().find(host) {
-        format!(
-            "{prefix}{}{ip_str}{}",
-            &rest[..pos],
-            &rest[pos + host.len()..]
-        )
-    } else {
-        trimmed.to_string()
+    let (authority, suffix) = match rest.find(['/', '?']) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let mut pinned_parts = Vec::new();
+    for part in authority.split(',') {
+        let part = part.trim();
+        let (host, port_suffix) = if let Some(after_open) = part.strip_prefix('[') {
+            let Some(close) = after_open.find(']') else {
+                return Err(EngineError::plain(
+                    "Oracle connection string has an unclosed IPv6 host.",
+                ));
+            };
+            (&after_open[..close], &after_open[close + 1..])
+        } else {
+            match part.find(':') {
+                Some(idx) => (&part[..idx], &part[idx..]),
+                None => (part, ""),
+            }
+        };
+        let host = host.trim();
+        if host.is_empty() {
+            return Err(EngineError::plain(
+                "Oracle connection string is missing a host.",
+            ));
+        }
+        let ip = approved
+            .addresses_of(host)
+            .and_then(|addrs| addrs.first())
+            .ok_or_else(|| {
+                EngineError::plain(format!("Database host {host} could not be reached."))
+            })?;
+        let ip_str = if ip.is_ipv6() {
+            format!("[{ip}]")
+        } else {
+            ip.to_string()
+        };
+        pinned_parts.push(format!("{ip_str}{port_suffix}"));
     }
+    Ok(format!("{prefix}{}{suffix}", pinned_parts.join(",")))
 }
 
 /// Oracle Database catalog session (`OracleCatalog`).
@@ -345,7 +414,7 @@ impl OracleCatalog {
         approved: &ApprovedHosts,
     ) -> Result<Self, EngineError> {
         let attributes = read_oracle_connection(connection_string)?;
-        let connect_str = apply_approved_connect_string(&attributes.connect_string, approved);
+        let connect_str = apply_approved_connect_string(&attributes.connect_string, approved)?;
         let user = attributes.user;
         let password = attributes.password;
 
@@ -678,6 +747,82 @@ mod tests {
                 "(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(HOST=a.internal)(PORT=1521))(ADDRESS=(HOST=b.internal)(PORT=1521))))"
             ),
             vec!["a.internal", "b.internal"]
+        );
+    }
+
+    #[test]
+    fn oracle_ip_pinning_fails_closed_and_rewrites_easy_connect_multihost_tcps_and_tns() {
+        let empty = ApprovedHosts::default();
+        // Every form fails closed when ApprovedHosts is empty.
+        for conn in [
+            "db.example.com:1521/ORCL",
+            "tcps://db.example.com:2484/PROD",
+            "db1.example.com:1521,db2.example.com:1521/PROD",
+            "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=ora1.example.com)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=PROD)))",
+            "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST=ora1.example.com)(PORT=2484))(CONNECT_DATA=(SERVICE_NAME=PROD))(SECURITY=(SSL_SERVER_DN_MATCH=yes)(SSL_SERVER_CERT_DN=CN=ora1)))",
+        ] {
+            assert!(
+                apply_approved_connect_string(conn, &empty).is_err(),
+                "empty ApprovedHosts must fail closed for {conn}"
+            );
+        }
+
+        // Partial approval on multi-host Easy Connect and multi-address TNS fails closed.
+        let mut partial = ApprovedHosts::default();
+        partial.approve(
+            "db1.example.com",
+            vec![std::net::IpAddr::from([198, 51, 100, 1])],
+        );
+        assert!(apply_approved_connect_string(
+            "tcps://db1.example.com:2484,db2.example.com:2484/PROD",
+            &partial
+        )
+        .is_err());
+        assert!(apply_approved_connect_string(
+            "(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(HOST=db1.example.com)(PORT=1521))(ADDRESS=(HOST=db2.example.com)(PORT=1521))))",
+            &partial
+        )
+        .is_err());
+
+        // Full approval rewrites single-host, multi-host, tcps://, and TNS (preserving TLS DN params).
+        let mut approved = partial;
+        approved.approve(
+            "db2.example.com",
+            vec![std::net::IpAddr::from([198, 51, 100, 2])],
+        );
+        approved.approve(
+            "v6.example.com",
+            vec![std::net::IpAddr::from([0x2001, 0x0db8, 0, 0, 0, 0, 0, 1])],
+        );
+        assert_eq!(
+            apply_approved_connect_string("db1.example.com:1521/ORCL", &approved)
+                .ok()
+                .as_deref(),
+            Some("198.51.100.1:1521/ORCL")
+        );
+        assert_eq!(
+            apply_approved_connect_string(
+                "tcps://db1.example.com:2484,db2.example.com:2484/PROD?ssl_server_dn_match=true&ssl_server_cert_dn=CN=db1",
+                &approved
+            )
+            .ok()
+            .as_deref(),
+            Some("tcps://198.51.100.1:2484,198.51.100.2:2484/PROD?ssl_server_dn_match=true&ssl_server_cert_dn=CN=db1")
+        );
+        assert_eq!(
+            apply_approved_connect_string("v6.example.com:1521/ORCL", &approved)
+                .ok()
+                .as_deref(),
+            Some("[2001:db8::1]:1521/ORCL")
+        );
+        assert_eq!(
+            apply_approved_connect_string(
+                "(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(PROTOCOL=TCPS)(HOST = db1.example.com)(PORT=2484))(ADDRESS=(PROTOCOL=TCPS)(HOST=db2.example.com)(PORT=2484)))(CONNECT_DATA=(SERVICE_NAME=PROD))(SECURITY=(SSL_SERVER_DN_MATCH=yes)(SSL_SERVER_CERT_DN=CN=ora1)))",
+                &approved
+            )
+            .ok()
+            .as_deref(),
+            Some("(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(PROTOCOL=TCPS)(HOST =198.51.100.1)(PORT=2484))(ADDRESS=(PROTOCOL=TCPS)(HOST=198.51.100.2)(PORT=2484)))(CONNECT_DATA=(SERVICE_NAME=PROD))(SECURITY=(SSL_SERVER_DN_MATCH=yes)(SSL_SERVER_CERT_DN=CN=ora1)))")
         );
     }
 }

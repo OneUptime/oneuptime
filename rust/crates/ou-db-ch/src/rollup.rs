@@ -2513,6 +2513,25 @@ mod tests {
             Err(ClickHouseError::BadQuery(_))
         ));
 
+        // 6. MutableMetricItem aggregate with outer filter and multi-column sort.
+        let mut mut_req = base_metric_req();
+        mut_req
+            .query
+            .insert("name".to_string(), json!("oneuptime.incident.mtta"));
+        mut_req.query.insert("value".to_string(), json!(10.0));
+        mut_req.group_by = vec!["name".to_string()];
+        mut_req.sort = vec![
+            ("time".to_string(), crate::SortOrder::Asc),
+            ("name".to_string(), crate::SortOrder::Desc),
+        ];
+        let mut_plan = metric_router.route_aggregate(&mut_req, &MetricRoutingHints::default())?;
+        assert!(mut_plan
+            .compiled
+            .statement
+            .sql
+            .contains("MutableMetricItem"));
+        assert!(mut_plan.compiled.statement.sql.contains("ORDER BY"));
+
         Ok(())
     }
 }

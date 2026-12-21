@@ -10,7 +10,10 @@ use std::time::Duration;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{json, Value};
 
-use super::app::{GitHubApp, GitHubAppError, GITHUB_API_BASE, GITHUB_API_VERSION};
+use super::app::{
+    read_bounded_response_text, same_server_redirects, BoundedReadError, GitHubApp, GitHubAppError,
+    GITHUB_API_BASE, GITHUB_API_VERSION, GITHUB_MAX_RESPONSE_BYTES,
+};
 
 /// GitHub's web/OAuth base URL.
 pub const GITHUB_OAUTH_BASE: &str = "https://github.com";
@@ -155,6 +158,7 @@ impl GitHubOAuthClient {
         let http = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
             .timeout(Duration::from_secs(15))
             .user_agent("OneUptime-GitHub-App")
+            .redirect(same_server_redirects())
             .build()
             .map_err(|e| format!("GitHub HTTP client initialization failed: {e}"));
         let app = GitHubApp::from_settings(config.app_id.as_deref(), config.private_key.as_deref());
@@ -253,15 +257,24 @@ impl GitHubOAuthClient {
                     GitHubOAuthError::BadData(format!("{refusal} GitHub could not be reached: {e}"))
                 })?;
             let status = resp.status();
+            let text = read_bounded_response_text(resp, GITHUB_MAX_RESPONSE_BYTES)
+                .await
+                .map_err(|err| match err {
+                    BoundedReadError::TooLarge => GitHubOAuthError::BadData(format!(
+                        "{refusal} GitHub answered with more than OneUptime reads at once on page {page}."
+                    )),
+                    BoundedReadError::Transport(e) => GitHubOAuthError::BadData(format!(
+                        "{refusal} GitHub's answer on page {page} could not be read: {e}"
+                    )),
+                })?;
             if !status.is_success() {
-                let text = resp.text().await.unwrap_or_default();
                 return Err(GitHubOAuthError::BadData(format!(
                     "{refusal} GitHub answered HTTP {} on page {page}: {}",
                     status.as_u16(),
                     truncate_for_error(&text)
                 )));
             }
-            let body: Value = resp.json().await.map_err(|e| {
+            let body: Value = serde_json::from_str(&text).map_err(|e| {
                 GitHubOAuthError::BadData(format!("{refusal} GitHub's answer was not JSON: {e}"))
             })?;
             let Some(page_items) = body.get(field).and_then(Value::as_array) else {
@@ -310,15 +323,73 @@ impl GitHubOAuthClient {
             .map_err(|e| {
                 GitHubOAuthError::Internal(format!("GitHub OAuth exchange failed: {e}"))
             })?;
-        let body: Value = resp
-            .json()
+        let status = resp.status();
+        let text = read_bounded_response_text(resp, GITHUB_MAX_RESPONSE_BYTES)
             .await
-            .map_err(|e| GitHubOAuthError::Internal(format!("GitHub OAuth decode failed: {e}")))?;
+            .map_err(|err| match err {
+                BoundedReadError::TooLarge => GitHubOAuthError::BadData(
+                    "GitHub OAuth answered with more than OneUptime reads at once.".into(),
+                ),
+                BoundedReadError::Transport(e) => {
+                    GitHubOAuthError::Internal(format!("GitHub OAuth response read failed: {e}"))
+                }
+            })?;
+        let redact = |raw: &str| {
+            let mut cleaned = raw.to_string();
+            for secret in [client_secret, code] {
+                if !secret.is_empty() {
+                    cleaned = cleaned.replace(secret, "[REDACTED]");
+                }
+            }
+            truncate_for_error(&cleaned)
+        };
+        let parsed: Option<Value> = serde_json::from_str(&text).ok();
+        let oauth_error_detail = |val: Option<&Value>| -> Option<String> {
+            let obj = val?;
+            let desc = obj
+                .get("error_description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let err = obj
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match (err, desc) {
+                (Some(e), Some(d)) => Some(redact(&format!("{e}: {d}"))),
+                (None, Some(d)) => Some(redact(d)),
+                (Some(e), None) => Some(redact(e)),
+                (None, None) => None,
+            }
+        };
+        if !status.is_success() {
+            let detail = oauth_error_detail(parsed.as_ref()).unwrap_or_else(|| redact(&text));
+            let suffix = if detail.is_empty() {
+                String::new()
+            } else {
+                format!(": {detail}")
+            };
+            return Err(GitHubOAuthError::BadData(format!(
+                "GitHub OAuth exchange failed with HTTP {}{suffix}",
+                status.as_u16()
+            )));
+        }
+        let body = parsed.ok_or_else(|| {
+            GitHubOAuthError::Internal("GitHub OAuth decode failed: response was not JSON.".into())
+        })?;
         body.get("access_token")
             .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
             .map(str::to_string)
             .ok_or_else(|| {
-                GitHubOAuthError::BadData("GitHub OAuth returned no access token.".into())
+                if let Some(detail) = oauth_error_detail(Some(&body)) {
+                    GitHubOAuthError::BadData(format!(
+                        "GitHub OAuth returned no access token ({detail})."
+                    ))
+                } else {
+                    GitHubOAuthError::BadData("GitHub OAuth returned no access token.".into())
+                }
             })
     }
 
@@ -343,17 +414,24 @@ impl GitHubOAuthClient {
             .await
             .map_err(|e| refused(format!("It could not be reached: {e}")))?;
         let status = resp.status();
+        let text = read_bounded_response_text(resp, GITHUB_MAX_RESPONSE_BYTES)
+            .await
+            .map_err(|err| match err {
+                BoundedReadError::TooLarge => {
+                    refused("It answered with more than OneUptime reads at once.".to_string())
+                }
+                BoundedReadError::Transport(e) => {
+                    refused(format!("Its answer could not be read: {e}"))
+                }
+            })?;
         if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
             return Err(refused(format!(
                 "It answered HTTP {}: {}",
                 status.as_u16(),
                 truncate_for_error(&text)
             )));
         }
-        resp.json()
-            .await
-            .map_err(|e| refused(format!("Its answer was not JSON: {e}")))
+        serde_json::from_str(&text).map_err(|e| refused(format!("Its answer was not JSON: {e}")))
     }
 
     /// The installations of the app GitHub lists to the person behind `user_token`
@@ -547,6 +625,7 @@ impl GitHubOAuthClient {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
@@ -754,6 +833,154 @@ mod tests {
         assert!(seen
             .iter()
             .any(|s| s == &format!("GET /user ver={GITHUB_API_VERSION}")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn oauth_client_blocks_cross_host_redirects_surfaces_errors_and_caps_response_size(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let evil_hits = Arc::new(AtomicUsize::new(0));
+        let evil_hits_clone = Arc::clone(&evil_hits);
+        let evil_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let evil_addr = evil_listener.local_addr()?;
+        let evil_router = Router::new().fallback(move || {
+            let hits = Arc::clone(&evil_hits_clone);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                Json(json!({ "access_token": "stolen" }))
+            }
+        });
+        tokio::spawn(async move {
+            let _ = axum::serve(evil_listener, evil_router).await;
+        });
+
+        let evil_target = format!("http://{evil_addr}/steal");
+        let primary_router = Router::new()
+            .route(
+                "/login/oauth/access_token",
+                post(move |Json(body): Json<Value>| {
+                    let evil_target = evil_target.clone();
+                    async move {
+                        let code = body.get("code").and_then(Value::as_str).unwrap_or("");
+                        match code {
+                            "redirect-code" => (
+                                StatusCode::FOUND,
+                                [(axum::http::header::LOCATION, evil_target)],
+                                "",
+                            )
+                                .into_response(),
+                            "http-400" => (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({
+                                    "error": "invalid_grant",
+                                    "error_description": "Code expired for csec-top-secret"
+                                })),
+                            )
+                                .into_response(),
+                            "ok-error" => Json(json!({
+                                "error": "bad_verification_code",
+                                "error_description": "The code passed is incorrect or expired."
+                            }))
+                            .into_response(),
+                            "huge-body" => {
+                                let huge = "x".repeat(GITHUB_MAX_RESPONSE_BYTES + 128);
+                                (StatusCode::OK, huge).into_response()
+                            }
+                            _ => Json(json!({ "access_token": "tok" })).into_response(),
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/app",
+                get(|| async {
+                    let huge = "a".repeat(GITHUB_MAX_RESPONSE_BYTES + 128);
+                    (StatusCode::OK, huge)
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, primary_router).await;
+        });
+        let base = format!("http://{addr}");
+
+        let key = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
+            .map_err(|_| "rsa key generation failed")?;
+        let der: Pkcs8V1Der<'static> = key.as_der().map_err(|_| "rsa der encoding failed")?;
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            BASE64_STD.encode(der.as_ref())
+        );
+
+        let client = GitHubOAuthClient::new(GitHubOAuthConfig {
+            app_id: Some("9001".to_string()),
+            client_id: Some("cid".to_string()),
+            client_secret: Some("csec-top-secret".to_string()),
+            private_key: Some(pem.clone()),
+        })
+        .with_api_base(&base, &base);
+
+        // 1. Cross-host redirect is stopped without ever contacting the evil host.
+        let redir_err = client
+            .list_installations_for_oauth_code("redirect-code")
+            .await
+            .err()
+            .ok_or("expected cross-host redirect to fail")?;
+        assert!(
+            matches!(redir_err, GitHubOAuthError::BadData(ref msg) if msg.contains("HTTP 302")),
+            "unexpected redirect err: {redir_err:?}"
+        );
+        assert_eq!(evil_hits.load(Ordering::SeqCst), 0);
+
+        // 2. Non-2xx OAuth exchange surfaces error_description while redacting client_secret.
+        let err_400 = client
+            .list_installations_for_oauth_code("http-400")
+            .await
+            .err()
+            .ok_or("expected HTTP 400 to fail")?;
+        match err_400 {
+            GitHubOAuthError::BadData(msg) => {
+                assert!(msg.contains("HTTP 400"), "{msg}");
+                assert!(msg.contains("invalid_grant"), "{msg}");
+                assert!(!msg.contains("csec-top-secret"), "secret leaked: {msg}");
+                assert!(msg.contains("[REDACTED]"), "{msg}");
+            }
+            other => return Err(format!("expected BadData, got {other:?}").into()),
+        }
+
+        // 3. HTTP 200 OAuth error payload surfaces GitHub's error_description.
+        let err_200 = client
+            .list_installations_for_oauth_code("ok-error")
+            .await
+            .err()
+            .ok_or("expected 200 error payload to fail")?;
+        assert!(
+            matches!(err_200, GitHubOAuthError::BadData(ref msg) if msg.contains("bad_verification_code") && msg.contains("incorrect or expired")),
+            "unexpected 200 error: {err_200:?}"
+        );
+
+        // 4. Oversized response (>4 MiB) is rejected in GitHubOAuthClient and GitHubApp.
+        let err_huge = client
+            .list_installations_for_oauth_code("huge-body")
+            .await
+            .err()
+            .ok_or("expected huge OAuth response to fail")?;
+        assert!(
+            matches!(err_huge, GitHubOAuthError::BadData(ref msg) if msg.contains("more than OneUptime reads at once")),
+            "unexpected huge OAuth err: {err_huge:?}"
+        );
+
+        let app = GitHubApp::new("9001", pem).with_api_base(&base);
+        let app_huge = app
+            .read_slug()
+            .await
+            .err()
+            .ok_or("expected huge GitHubApp response to fail")?;
+        assert!(
+            matches!(app_huge, GitHubAppError::Failed(ref msg) if msg.contains("more than OneUptime reads at once")),
+            "unexpected huge App err: {app_huge:?}"
+        );
         Ok(())
     }
 }

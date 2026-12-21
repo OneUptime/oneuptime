@@ -4,12 +4,22 @@
 //! `Logs`, `Traces`, `Metrics`, `Profiles`, `Syslog`, `SyslogStaged`,
 //! `SecurityEvents`, `SecurityEventsStaged`, `FluentLogs`, `FluentLogsStaged`,
 //! `KubernetesCostIngest`, `KubernetesCostIngestStaged`, and
-//! `ProductAnalyticsEvents`.
+//! `ProductAnalyticsEvents` (matching both PascalCase and Node's lowercase/kebab
+//! wire spellings).
 //!
-//! - Reads and optionally gunzips staged payloads from Valkey `bodyKey`.
-//! - Persists normalized rows to ClickHouse when rows are present.
-//! - Deletes `bodyKey` ONLY on success or non-actionable drop; preserves
-//!   `bodyKey` on retryable ClickHouse failure.
+//! - Reads and decompresses staged payloads from Valkey `bodyKey` (`gzip`,
+//!   `deflate`, `zstd`, or `identity`, bounded by `MAX_DECOMPRESSED_OTLP_BODY_BYTES`).
+//! - Routes OTLP payloads (both protobuf and JSON) through `ou-telemetry`'s full
+//!   [`OtlpIngestService`] pipeline (special parsers/repairs, drop filters,
+//!   fail-closed scrub rules + Security Events vaults, log/trace/metric pipelines
+//!   and LLM pricing, service resolution, project/service retention policies, and
+//!   exception extraction) and drains the ephemeral job WAL synchronously into
+//!   ClickHouse before acknowledging.
+//! - Resolves real project retention policies for pre-normalized row batches
+//!   rather than hardcoding 15 days.
+//! - Deletes `bodyKey` ONLY after ClickHouse persistence succeeds; preserves
+//!   `bodyKey` on transient ClickHouse/PG/Valkey failures and fails cleanly into
+//!   retry/DLQ on corrupt payloads instead of silently deleting staged bytes.
 //! - Sets [`TELEMETRY_INSERT_BACKPRESSURE_KEY`] in Valkey/cache on ClickHouse
 //!   storage refusal / outage so KEDA pauses autoscaling into an overloaded CH.
 
@@ -17,12 +27,38 @@ use crate::backlog::TELEMETRY_INSERT_BACKPRESSURE_KEY;
 use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use crate::executors::support::ExecutorDeps;
 use async_trait::async_trait;
-use chrono::{Duration as ChronoDuration, Utc};
-use flate2::read::GzDecoder;
+use chrono::Utc;
 use fred::interfaces::KeysInterface;
-use ou_db_ch::ClickHouseError;
+use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend};
+use ou_db_ch::{ClickHouseClient, ClickHouseError, WalConfig};
+use ou_telemetry::auth::{
+    AuthorizedIngest, BatchCount, BudgetSignal, InMemoryBudgetGate, InMemoryKeyStore,
+    InMemoryQueueShedder, InMemoryRpmLimiter, IngestionBudgetGate, KeyLookup, QueueShedder,
+    RpmRateLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
+    TelemetryIngestionSwitch,
+};
+use ou_telemetry::decompress::{
+    decompress_payload_with_limit, parse_single_encoding, ContentEncoding,
+    MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_ZSTD_WINDOW_BYTES,
+};
+use ou_telemetry::otlp_codec::format_retention_date;
+use ou_telemetry::otlp_http::{
+    IngestProcessError, OtlpIngestService, PipelineConfigProvider,
+    DEFAULT_HTTP_MAX_DECOMPRESSED_BYTES, DEFAULT_HTTP_MAX_WIRE_BYTES,
+};
+use ou_telemetry::pipeline_config::PgPipelineConfigProvider;
+use ou_telemetry::pipelines::ScrubRuleStore;
+use ou_telemetry::scrub_rules::PgScrubRuleStore;
+use ou_telemetry::service_resolution::{
+    resolve_telemetry_retention_days, PgTelemetryServiceStore, TelemetryPillar,
+    TelemetryServiceResolver,
+};
+use ou_telemetry::telemetry_config::TelemetryConfigVersions;
+use ou_telemetry::ttl_cache::{CacheClock, SystemClock};
+use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig, WalWriterError};
 use serde_json::{Map, Value};
-use std::io::Read;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -34,20 +70,153 @@ pub const PROCESS_TELEMETRY_JOB_NAME: &str = "ProcessTelemetry";
 /// Backpressure window (2 minutes, matching `BACKPRESSURE_WINDOW_MS` in TS).
 pub const BACKPRESSURE_WINDOW: Duration = Duration::from_secs(120);
 
-/// Maximum decoded staged payload size (64 MiB).
-const MAX_DECODED_BYTES: u64 = 64 * 1024 * 1024;
-const DEFAULT_RETENTION_DAYS: i64 = 15;
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TelemetryKind {
+    Otlp(BudgetSignal),
+    LogOrRows,
+    RowsOnly {
+        table: &'static str,
+        pillar: TelemetryPillar,
+        signal: BudgetSignal,
+    },
+}
+
+/// Shared, lazily initialized `ou-telemetry` pipeline caches reused across jobs
+/// on the same [`TelemetryConsumer`] instance.
+struct TelemetryPipelineDeps {
+    switch: Arc<TelemetryIngestionSwitch>,
+    key_lookup: Arc<dyn KeyLookup>,
+    rpm_limiter: Arc<dyn RpmRateLimiter>,
+    shedder: Arc<dyn QueueShedder>,
+    budget_gate: Arc<dyn IngestionBudgetGate>,
+    scrub_store: Arc<dyn ScrubRuleStore>,
+    pipeline_config: Arc<dyn PipelineConfigProvider>,
+    service_resolver: Arc<TelemetryServiceResolver>,
+    encryption_secret: String,
+}
+
+impl std::fmt::Debug for TelemetryPipelineDeps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TelemetryPipelineDeps")
+            .finish_non_exhaustive()
+    }
+}
+
+impl TelemetryPipelineDeps {
+    fn build(deps: &ExecutorDeps) -> Self {
+        let clock: Arc<dyn CacheClock> = Arc::new(SystemClock);
+        let cache: Option<Arc<dyn CacheBackend>> =
+            deps.valkey.clone().map(|v| v as Arc<dyn CacheBackend>);
+        let pubsub: Option<Arc<dyn PubSubBackend>> =
+            deps.valkey.clone().map(|v| v as Arc<dyn PubSubBackend>);
+        let versions = Arc::new(TelemetryConfigVersions::new(
+            cache.clone(),
+            pubsub,
+            Arc::clone(&clock),
+        ));
+        let scrub_store: Arc<dyn ScrubRuleStore> = Arc::new(PgScrubRuleStore::new(
+            deps.pool.clone(),
+            Arc::clone(&versions),
+            Arc::clone(&clock),
+        ));
+        let pipeline_config: Arc<dyn PipelineConfigProvider> = Arc::new(
+            PgPipelineConfigProvider::new(deps.pool.clone(), versions, clock),
+        );
+        let service_cache: Arc<dyn CacheBackend> =
+            cache.unwrap_or_else(|| Arc::new(LocalCacheBackend::new(20_000)));
+        let service_resolver = Arc::new(TelemetryServiceResolver::new(
+            Arc::new(
+                PgTelemetryServiceStore::new(deps.pool.clone()).with_valkey(deps.valkey.clone()),
+            ),
+            service_cache,
+        ));
+        let encryption_secret = deps
+            .env
+            .get_non_empty("ENCRYPTION_SECRET")
+            .unwrap_or_else(|| ou_config::DEFAULT_ENCRYPTION_SECRET.to_string());
+
+        Self {
+            switch: Arc::new(TelemetryIngestionSwitch::new(false)),
+            key_lookup: Arc::new(InMemoryKeyStore::new()),
+            rpm_limiter: Arc::new(InMemoryRpmLimiter::new()),
+            shedder: Arc::new(InMemoryQueueShedder::new()),
+            budget_gate: Arc::new(InMemoryBudgetGate::new()),
+            scrub_store,
+            pipeline_config,
+            service_resolver,
+            encryption_secret,
+        }
+    }
+
+    fn build_otlp_service(&self, wal_writer: Arc<WalBatchWriter>) -> OtlpIngestService {
+        OtlpIngestService {
+            switch: Arc::clone(&self.switch),
+            key_lookup: Arc::clone(&self.key_lookup),
+            rpm_limiter: Arc::clone(&self.rpm_limiter),
+            shedder: Arc::clone(&self.shedder),
+            budget_gate: Arc::clone(&self.budget_gate),
+            scrub_store: Arc::clone(&self.scrub_store),
+            pipeline_config: Arc::clone(&self.pipeline_config),
+            wal_writer,
+            encryption_secret: self.encryption_secret.clone(),
+            max_wire_bytes: DEFAULT_HTTP_MAX_WIRE_BYTES,
+            max_decompressed_bytes: DEFAULT_HTTP_MAX_DECOMPRESSED_BYTES,
+            service_resolver: Arc::clone(&self.service_resolver),
+        }
+    }
+}
+
+/// RAII temporary WAL directory scoped to a single job execution so failed
+/// ClickHouse drains never leave orphan segments behind to duplicate on retry.
+struct EphemeralWalDir(PathBuf);
+
+impl EphemeralWalDir {
+    fn create() -> Self {
+        let dir = std::env::temp_dir().join(format!("ou-telemetry-job-{}", Uuid::new_v4()));
+        Self(dir)
+    }
+
+    fn path(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for EphemeralWalDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct JobMetadata<'a> {
+    project_id: &'a str,
+    telemetry_type: &'a str,
+    ingestion_key_id: &'a str,
+    pinned_service_name: Option<String>,
+    service_name_header: Option<String>,
+    key_type: TelemetryIngestionKeyType,
+}
 
 /// Queue consumer for `QueueName::Telemetry`.
 #[derive(Debug, Clone)]
 pub struct TelemetryConsumer {
     deps: ExecutorDeps,
+    pipeline: Arc<OnceLock<TelemetryPipelineDeps>>,
 }
 
 impl TelemetryConsumer {
     /// Creates a [`TelemetryConsumer`] backed by `deps`.
     pub fn new(deps: ExecutorDeps) -> Self {
-        Self { deps }
+        Self {
+            deps,
+            pipeline: Arc::new(OnceLock::new()),
+        }
+    }
+
+    fn pipeline_deps(&self) -> &TelemetryPipelineDeps {
+        self.pipeline
+            .get_or_init(|| TelemetryPipelineDeps::build(&self.deps))
     }
 }
 
@@ -60,7 +229,7 @@ impl WorkerJobHandler for TelemetryConsumer {
             return Ok(());
         };
 
-        let Some(target_table) = target_clickhouse_table(telemetry_type) else {
+        let Some(kind) = parse_telemetry_kind(telemetry_type) else {
             return Err(HandlerError::Failed(format!(
                 "Unknown telemetry type: {telemetry_type}"
             )));
@@ -70,14 +239,24 @@ impl WorkerJobHandler for TelemetryConsumer {
             .get("bodyKey")
             .and_then(Value::as_str)
             .filter(|k| !k.is_empty());
-        let content_encoding = data.get("contentEncoding").and_then(Value::as_str);
         let project_id = data
             .get("projectId")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let meta = extract_job_metadata(data, telemetry_type, project_id);
 
-        // 1. Resolve payload JSON from Valkey `bodyKey` (with optional gunzip) or inline fields.
-        let decoded_value: Option<Value> = if let Some(key) = body_key {
+        // Fail fast before any PG/service-resolution side effects if CH is absent.
+        let Some(ch) = &self.deps.clickhouse else {
+            record_clickhouse_backpressure(&self.deps).await;
+            return Err(HandlerError::Failed(
+                "Telemetry: ClickHouse client is not configured".to_string(),
+            ));
+        };
+
+        // 1. Resolve raw payload bytes (either decompressed from Valkey `bodyKey`
+        //    or serialized from inline fields). Never delete `bodyKey` before
+        //    ClickHouse persistence succeeds.
+        let (plain_bytes, inline_value) = if let Some(key) = body_key {
             let raw = read_staged_body(&self.deps, key).await?;
             let Some(bytes) = raw else {
                 tracing::warn!(
@@ -86,72 +265,80 @@ impl WorkerJobHandler for TelemetryConsumer {
                 );
                 return Ok(());
             };
-            let plain = maybe_gunzip(&bytes, content_encoding).map_err(|err| {
-                tracing::warn!(body_key = key, error = %err, "Telemetry: malformed gzip payload");
-                err
-            });
-            match plain {
-                Ok(plain_bytes) => match serde_json::from_slice::<Value>(&plain_bytes) {
-                    Ok(v) => Some(v),
-                    Err(err) => {
-                        // Malformed JSON is non-actionable: drop and reclaim bodyKey.
-                        tracing::warn!(body_key = key, error = %err, "Telemetry: malformed staged JSON; dropping");
-                        delete_staged_body(&self.deps, key).await;
-                        return Ok(());
-                    }
-                },
-                Err(_) => {
-                    // Corrupt gzip bytes will never decode on retry -> non-actionable drop.
-                    delete_staged_body(&self.deps, key).await;
-                    return Ok(());
+            let encoding = resolve_content_encoding(data, &bytes)?;
+            let plain = decompress_payload_with_limit(
+                &bytes,
+                encoding,
+                MAX_DECOMPRESSED_OTLP_BODY_BYTES,
+                MAX_ZSTD_WINDOW_BYTES,
+            )
+            .map_err(|err| {
+                HandlerError::Failed(format!(
+                    "Telemetry ({telemetry_type}): staged payload decompression failed for {key}: {err}"
+                ))
+            })?;
+            (Some(plain), None)
+        } else {
+            (None, inline_payload_for_type(telemetry_type, data).cloned())
+        };
+
+        let pipeline = self.pipeline_deps();
+
+        // 2. Dispatch: OTLP protobuf/JSON payloads run through the full `ou-telemetry`
+        //    ingest pipeline; pre-normalized row arrays resolve real project retention.
+        match kind {
+            TelemetryKind::Otlp(signal) => {
+                self.handle_otlp_or_rows(
+                    ch,
+                    pipeline,
+                    signal,
+                    &meta,
+                    data,
+                    plain_bytes.as_deref(),
+                    inline_value.as_ref(),
+                )
+                .await?;
+            }
+            TelemetryKind::LogOrRows => {
+                self.handle_otlp_or_rows(
+                    ch,
+                    pipeline,
+                    BudgetSignal::Logs,
+                    &meta,
+                    data,
+                    plain_bytes.as_deref(),
+                    inline_value.as_ref(),
+                )
+                .await?;
+            }
+            TelemetryKind::RowsOnly {
+                table,
+                pillar,
+                signal,
+            } => {
+                let parsed = resolve_json_payload(
+                    telemetry_type,
+                    plain_bytes.as_deref(),
+                    inline_value.as_ref(),
+                )?;
+                if let Some(val) = parsed {
+                    insert_pre_normalized_rows(
+                        &self.deps,
+                        pipeline,
+                        ch,
+                        telemetry_type,
+                        table,
+                        pillar,
+                        signal,
+                        project_id,
+                        &val,
+                    )
+                    .await?;
                 }
             }
-        } else {
-            inline_payload_for_type(telemetry_type, data).cloned()
-        };
-
-        // 2. Extract and normalize ClickHouse rows for this telemetry signal.
-        let rows = match decoded_value.as_ref() {
-            Some(val) => extract_signal_rows(telemetry_type, project_id, val),
-            None => Vec::new(),
-        };
-
-        if rows.is_empty() {
-            // Non-actionable empty batch -> reclaim bodyKey and ack.
-            if let Some(key) = body_key {
-                delete_staged_body(&self.deps, key).await;
-            }
-            return Ok(());
         }
 
-        // 3. Persist to ClickHouse. On failure, keep bodyKey and mark backpressure!
-        let Some(ch) = &self.deps.clickhouse else {
-            record_clickhouse_backpressure(&self.deps).await;
-            return Err(HandlerError::Failed(
-                "Telemetry: ClickHouse client is not configured".to_string(),
-            ));
-        };
-
-        let mut ndjson = Vec::with_capacity(rows.len() * 256);
-        for row in rows {
-            let line = serde_json::to_string(&Value::Object(row)).map_err(|err| {
-                HandlerError::Failed(format!("Telemetry: failed to encode row: {err}"))
-            })?;
-            ndjson.extend_from_slice(line.as_bytes());
-            ndjson.push(b'\n');
-        }
-
-        if let Err(err) = ch.insert_json_each_row_bytes(target_table, &ndjson).await {
-            if is_storage_refusal(&err) {
-                record_clickhouse_backpressure(&self.deps).await;
-            }
-            // IMPORTANT: Do NOT delete `bodyKey` on retryable ClickHouse failure!
-            return Err(HandlerError::Failed(format!(
-                "Telemetry ({telemetry_type}): ClickHouse insert into {target_table} failed: {err}"
-            )));
-        }
-
-        // 4. Reclaim staged bodyKey ONLY after ClickHouse persistence succeeded.
+        // 3. Reclaim staged `bodyKey` ONLY after ClickHouse persistence succeeded.
         if let Some(key) = body_key {
             delete_staged_body(&self.deps, key).await;
         }
@@ -159,33 +346,444 @@ impl WorkerJobHandler for TelemetryConsumer {
     }
 }
 
-pub(crate) fn target_clickhouse_table(telemetry_type: &str) -> Option<&'static str> {
+impl TelemetryConsumer {
+    #[allow(clippy::too_many_arguments)]
+    async fn handle_otlp_or_rows(
+        &self,
+        ch: &ClickHouseClient,
+        pipeline: &TelemetryPipelineDeps,
+        signal: BudgetSignal,
+        meta: &JobMetadata<'_>,
+        data: &Value,
+        plain_bytes: Option<&[u8]>,
+        inline_value: Option<&Value>,
+    ) -> Result<(), HandlerError> {
+        let (bytes_owned, is_protobuf, pre_normalized_json) = match (plain_bytes, inline_value) {
+            (Some(bytes), _) => {
+                let is_pb = detect_protobuf(data, bytes);
+                let pre_norm = if is_pb {
+                    None
+                } else {
+                    serde_json::from_slice::<Value>(bytes)
+                        .ok()
+                        .filter(is_pre_normalized_row_envelope)
+                };
+                (Some(bytes.to_vec()), is_pb, pre_norm)
+            }
+            (None, Some(val)) => {
+                if is_pre_normalized_row_envelope(val) {
+                    (None, false, Some(val.clone()))
+                } else {
+                    let encoded = serde_json::to_vec(val).map_err(|err| {
+                        HandlerError::Failed(format!(
+                            "Telemetry ({}): failed to serialize inline OTLP payload: {err}",
+                            meta.telemetry_type
+                        ))
+                    })?;
+                    (Some(encoded), false, None)
+                }
+            }
+            (None, None) => return Ok(()),
+        };
+
+        if let Some(rows_envelope) = pre_normalized_json {
+            let table = target_clickhouse_table(meta.telemetry_type).ok_or_else(|| {
+                HandlerError::Failed(format!("Unknown telemetry type: {}", meta.telemetry_type))
+            })?;
+            let pillar = signal_to_pillar(signal);
+            return insert_pre_normalized_rows(
+                &self.deps,
+                pipeline,
+                ch,
+                meta.telemetry_type,
+                table,
+                pillar,
+                signal,
+                meta.project_id,
+                &rows_envelope,
+            )
+            .await;
+        }
+
+        let Some(payload_bytes) = bytes_owned else {
+            return Ok(());
+        };
+        ingest_otlp_payload(
+            &self.deps,
+            pipeline,
+            ch,
+            signal,
+            is_protobuf,
+            &payload_bytes,
+            meta,
+        )
+        .await
+    }
+}
+
+async fn ingest_otlp_payload(
+    deps: &ExecutorDeps,
+    pipeline: &TelemetryPipelineDeps,
+    ch: &ClickHouseClient,
+    signal: BudgetSignal,
+    is_protobuf: bool,
+    plain_bytes: &[u8],
+    meta: &JobMetadata<'_>,
+) -> Result<(), HandlerError> {
+    if meta.project_id.trim().is_empty() {
+        return Err(HandlerError::Failed(format!(
+            "Telemetry ({}): missing projectId for OTLP payload",
+            meta.telemetry_type
+        )));
+    }
+
+    let wal_dir = EphemeralWalDir::create();
+    let mut wal_cfg = WalConfig::new(wal_dir.path());
+    wal_cfg.fsync_on_write = false;
+    let mut batcher_cfg = WalBatcherConfig::new(wal_cfg);
+    batcher_cfg.durable_commit_on_accept = false;
+    let wal_writer = Arc::new(WalBatchWriter::open(batcher_cfg).map_err(|err| {
+        HandlerError::Failed(format!(
+            "Telemetry ({}): failed to open ephemeral job WAL: {err}",
+            meta.telemetry_type
+        ))
+    })?);
+
+    let otlp_service = pipeline.build_otlp_service(Arc::clone(&wal_writer));
+    let authorized = AuthorizedIngest {
+        policy: TelemetryIngestionKeyPolicy {
+            project_id: meta.project_id.to_string(),
+            ingestion_key_id: meta.ingestion_key_id.to_string(),
+            key_type: meta.key_type,
+            is_enabled: true,
+            expires_at: None,
+            allowed_origins: Vec::new(),
+            pinned_service_name: meta.pinned_service_name.clone(),
+            requests_per_minute_limit: None,
+        },
+        resolved_client_origin: None,
+        counted: BatchCount {
+            bytes: u64::try_from(plain_bytes.len()).unwrap_or(u64::MAX),
+            charge: None,
+        },
+    };
+
+    if let Err(err) = otlp_service
+        .ingest_decoded_signal(
+            &authorized,
+            signal,
+            is_protobuf,
+            plain_bytes,
+            meta.service_name_header.as_deref(),
+        )
+        .await
+    {
+        if let IngestProcessError::Wal(ref wal_err) = err {
+            if is_wal_storage_refusal(wal_err) {
+                record_clickhouse_backpressure(deps).await;
+            }
+        }
+        return Err(HandlerError::Failed(format!(
+            "Telemetry ({}): OTLP ingest failed: {err}",
+            meta.telemetry_type
+        )));
+    }
+
+    if let Err(err) = wal_writer.flush_and_drain(ch).await {
+        if is_wal_storage_refusal(&err) {
+            record_clickhouse_backpressure(deps).await;
+        }
+        return Err(HandlerError::Failed(format!(
+            "Telemetry ({}): ClickHouse drain failed: {err}",
+            meta.telemetry_type
+        )));
+    }
+
+    let stats = wal_writer.stats();
+    if stats.dead_letter_records > 0 {
+        return Err(HandlerError::Failed(format!(
+            "Telemetry ({}): ClickHouse permanently rejected {} batch(es)",
+            meta.telemetry_type, stats.dead_letter_records
+        )));
+    }
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_pre_normalized_rows(
+    deps: &ExecutorDeps,
+    pipeline: &TelemetryPipelineDeps,
+    ch: &ClickHouseClient,
+    telemetry_type: &str,
+    target_table: &str,
+    pillar: TelemetryPillar,
+    signal: BudgetSignal,
+    project_id: &str,
+    payload: &Value,
+) -> Result<(), HandlerError> {
+    let cfg = pipeline
+        .pipeline_config
+        .get_project_config(project_id, signal)
+        .await;
+    let retention_days = resolve_telemetry_retention_days(
+        pillar,
+        None,
+        None,
+        None,
+        cfg.project_retention_config.as_ref(),
+        (cfg.retention_days > 0).then_some(cfg.retention_days),
+        cfg.max_retention_days,
+    );
+
+    let rows = extract_pre_normalized_rows(telemetry_type, project_id, payload, retention_days);
+    if rows.is_empty() {
+        return Ok(());
+    }
+
+    let mut ndjson = Vec::with_capacity(rows.len().saturating_mul(256));
+    for row in rows {
+        let line = serde_json::to_string(&Value::Object(row)).map_err(|err| {
+            HandlerError::Failed(format!("Telemetry: failed to encode row: {err}"))
+        })?;
+        ndjson.extend_from_slice(line.as_bytes());
+        ndjson.push(b'\n');
+    }
+
+    if let Err(err) = ch.insert_json_each_row_bytes(target_table, &ndjson).await {
+        if is_storage_refusal(&err) {
+            record_clickhouse_backpressure(deps).await;
+        }
+        return Err(HandlerError::Failed(format!(
+            "Telemetry ({telemetry_type}): ClickHouse insert into {target_table} failed: {err}"
+        )));
+    }
+
+    Ok(())
+}
+
+fn parse_telemetry_kind(telemetry_type: &str) -> Option<TelemetryKind> {
     match telemetry_type {
-        "Logs" | "Syslog" | "SyslogStaged" | "FluentLogs" | "FluentLogsStaged" => Some("LogItemV3"),
-        "Traces" => Some("SpanItemV3"),
-        "Metrics" => Some("MetricItemV3"),
-        "Profiles" => Some("ProfileItemV3"),
-        "SecurityEvents" | "SecurityEventsStaged" => Some("SecurityEventItemV1"),
-        "KubernetesCostIngest" | "KubernetesCostIngestStaged" => Some("KubernetesCostAllocationV1"),
-        "ProductAnalyticsEvents" => Some("RumProductAnalyticsEventV1"),
+        "Logs" | "logs" => Some(TelemetryKind::Otlp(BudgetSignal::Logs)),
+        "Traces" | "traces" => Some(TelemetryKind::Otlp(BudgetSignal::Traces)),
+        "Metrics" | "metrics" => Some(TelemetryKind::Otlp(BudgetSignal::Metrics)),
+        "Profiles" | "profiles" => Some(TelemetryKind::Otlp(BudgetSignal::Profiles)),
+        "Syslog" | "syslog" | "SyslogStaged" | "syslog-staged" | "FluentLogs" | "fluentlogs"
+        | "FluentLogsStaged" | "fluentlogs-staged" => Some(TelemetryKind::LogOrRows),
+        "SecurityEvents"
+        | "security-events"
+        | "SecurityEventsStaged"
+        | "security-events-staged" => Some(TelemetryKind::RowsOnly {
+            table: "SecurityEventItemV1",
+            pillar: TelemetryPillar::Logs,
+            signal: BudgetSignal::SecurityEvents,
+        }),
+        "KubernetesCostIngest"
+        | "kubernetes-cost-ingest"
+        | "KubernetesCostIngestStaged"
+        | "kubernetes-cost-ingest-staged" => Some(TelemetryKind::RowsOnly {
+            table: "KubernetesCostAllocationV1",
+            pillar: TelemetryPillar::Metrics,
+            signal: BudgetSignal::Metrics,
+        }),
+        "ProductAnalyticsEvents" | "product-analytics-events" => Some(TelemetryKind::RowsOnly {
+            table: "RumProductAnalyticsEventV1",
+            pillar: TelemetryPillar::Logs,
+            signal: BudgetSignal::Logs,
+        }),
         _ => None,
     }
 }
 
-fn inline_payload_for_type<'a>(telemetry_type: &str, data: &'a Value) -> Option<&'a Value> {
-    match telemetry_type {
-        "ProductAnalyticsEvents" => data
-            .get("productAnalyticsEvents")
-            .or_else(|| data.get("rows")),
-        "KubernetesCostIngest" => data
-            .get("kubernetesCostIngest")
-            .and_then(|v| v.get("costPayload").or(Some(v)))
-            .or_else(|| data.get("rows")),
-        _ => data.get("rows").or_else(|| data.get("body")),
+fn target_clickhouse_table(telemetry_type: &str) -> Option<&'static str> {
+    match parse_telemetry_kind(telemetry_type)? {
+        TelemetryKind::Otlp(BudgetSignal::Logs) | TelemetryKind::LogOrRows => Some("LogItemV3"),
+        TelemetryKind::Otlp(BudgetSignal::Traces) => Some("SpanItemV3"),
+        TelemetryKind::Otlp(BudgetSignal::Metrics) => Some("MetricItemV3"),
+        TelemetryKind::Otlp(BudgetSignal::Profiles) => Some("ProfileItemV3"),
+        TelemetryKind::Otlp(BudgetSignal::SecurityEvents) => Some("SecurityEventItemV1"),
+        TelemetryKind::RowsOnly { table, .. } => Some(table),
     }
 }
 
-pub(crate) fn is_storage_refusal(err: &ClickHouseError) -> bool {
+fn signal_to_pillar(signal: BudgetSignal) -> TelemetryPillar {
+    match signal {
+        BudgetSignal::Logs | BudgetSignal::SecurityEvents => TelemetryPillar::Logs,
+        BudgetSignal::Traces => TelemetryPillar::Traces,
+        BudgetSignal::Metrics => TelemetryPillar::Metrics,
+        BudgetSignal::Profiles => TelemetryPillar::Profiles,
+    }
+}
+
+fn extract_job_metadata<'a>(
+    data: &'a Value,
+    telemetry_type: &'a str,
+    project_id: &'a str,
+) -> JobMetadata<'a> {
+    let ingestion_key_id = data
+        .get("telemetryIngestionKeyId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let pinned_service_name = data
+        .get("pinnedServiceName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let service_name_header = data
+        .get("serviceName")
+        .and_then(Value::as_str)
+        .or_else(|| request_header_ignore_case(data, "x-oneuptime-service-name"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let key_type = if data.get("isMobileKey").and_then(Value::as_bool) == Some(true) {
+        TelemetryIngestionKeyType::Mobile
+    } else if data.get("isBrowserKey").and_then(Value::as_bool) == Some(true) {
+        TelemetryIngestionKeyType::Browser
+    } else {
+        TelemetryIngestionKeyType::Server
+    };
+    JobMetadata {
+        project_id,
+        telemetry_type,
+        ingestion_key_id,
+        pinned_service_name,
+        service_name_header,
+        key_type,
+    }
+}
+
+fn request_header_ignore_case<'a>(data: &'a Value, header_name: &str) -> Option<&'a str> {
+    let headers = data.get("requestHeaders").and_then(Value::as_object)?;
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case(header_name) {
+            if let Some(s) = v.as_str() {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_content_encoding(data: &Value, raw: &[u8]) -> Result<ContentEncoding, HandlerError> {
+    let explicit = data
+        .get("contentEncoding")
+        .and_then(Value::as_str)
+        .or_else(|| data.get("bodyEncoding").and_then(Value::as_str))
+        .or_else(|| request_header_ignore_case(data, "content-encoding"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(enc) = explicit {
+        return parse_single_encoding(enc).map_err(|err| {
+            HandlerError::Failed(format!(
+                "Telemetry: unsupported contentEncoding '{enc}': {err}"
+            ))
+        });
+    }
+
+    if raw.starts_with(&[0x1f, 0x8b]) {
+        Ok(ContentEncoding::Gzip)
+    } else if raw.starts_with(&ZSTD_MAGIC) {
+        Ok(ContentEncoding::Zstd)
+    } else {
+        Ok(ContentEncoding::Identity)
+    }
+}
+
+fn detect_protobuf(data: &Value, plain_bytes: &[u8]) -> bool {
+    if let Some(fmt) = data.get("bodyFormat").and_then(Value::as_str) {
+        let trimmed = fmt.trim();
+        if trimmed.eq_ignore_ascii_case("protobuf") {
+            return true;
+        }
+        if trimmed.eq_ignore_ascii_case("json") {
+            return false;
+        }
+    }
+
+    if let Some(ct) = data
+        .get("contentType")
+        .and_then(Value::as_str)
+        .or_else(|| request_header_ignore_case(data, "content-type"))
+    {
+        let lower = ct.to_ascii_lowercase();
+        if lower.contains("protobuf") {
+            return true;
+        }
+        if lower.contains("json") {
+            return false;
+        }
+    }
+
+    match plain_bytes.iter().find(|b| !b.is_ascii_whitespace()) {
+        Some(b'{' | b'[') => false,
+        Some(_) => true,
+        None => false,
+    }
+}
+
+fn is_pre_normalized_row_envelope(val: &Value) -> bool {
+    if val.is_array() {
+        return true;
+    }
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    let has_otlp_envelope = obj.contains_key("resourceLogs")
+        || obj.contains_key("resourceSpans")
+        || obj.contains_key("resourceMetrics")
+        || obj.contains_key("resourceProfiles");
+    if has_otlp_envelope {
+        return false;
+    }
+    obj.get("rows").is_some_and(Value::is_array)
+        || obj.get("events").is_some_and(Value::is_array)
+        || obj.get("allocations").is_some_and(Value::is_array)
+}
+
+fn resolve_json_payload(
+    telemetry_type: &str,
+    plain_bytes: Option<&[u8]>,
+    inline_value: Option<&Value>,
+) -> Result<Option<Value>, HandlerError> {
+    if let Some(bytes) = plain_bytes {
+        let parsed = serde_json::from_slice::<Value>(bytes).map_err(|err| {
+            HandlerError::Failed(format!(
+                "Telemetry ({telemetry_type}): malformed staged JSON payload: {err}"
+            ))
+        })?;
+        return Ok(Some(parsed));
+    }
+    Ok(inline_value.cloned())
+}
+
+fn inline_payload_for_type<'a>(telemetry_type: &str, data: &'a Value) -> Option<&'a Value> {
+    match telemetry_type {
+        "ProductAnalyticsEvents" | "product-analytics-events" => data
+            .get("productAnalyticsEvents")
+            .or_else(|| data.get("rows")),
+        "KubernetesCostIngest" | "kubernetes-cost-ingest" => data
+            .get("kubernetesCostIngest")
+            .and_then(|v| v.get("costPayload").or(Some(v)))
+            .or_else(|| data.get("rows")),
+        _ => data
+            .get("requestBody")
+            .or_else(|| data.get("rows"))
+            .or_else(|| data.get("body")),
+    }
+}
+
+fn is_wal_storage_refusal(err: &WalWriterError) -> bool {
+    match err {
+        WalWriterError::Backpressure { .. } => true,
+        WalWriterError::Storage(ch_err) => is_storage_refusal(ch_err),
+        WalWriterError::Serialize(_) => false,
+    }
+}
+
+fn is_storage_refusal(err: &ClickHouseError) -> bool {
     match err {
         ClickHouseError::Timeout(_) | ClickHouseError::Backpressure { .. } => true,
         ClickHouseError::Http(msg) => {
@@ -207,7 +805,7 @@ pub(crate) fn is_storage_refusal(err: &ClickHouseError) -> bool {
 
 /// Sets `TELEMETRY_INSERT_BACKPRESSURE_KEY` in cache for 2 minutes so KEDA
 /// excludes bulk ClickHouse insert queues while ClickHouse is pushing back.
-pub(crate) async fn record_clickhouse_backpressure(deps: &ExecutorDeps) {
+async fn record_clickhouse_backpressure(deps: &ExecutorDeps) {
     let now_ms = Utc::now().timestamp_millis().to_string();
     if let Err(err) = deps
         .cache
@@ -223,10 +821,7 @@ pub(crate) async fn record_clickhouse_backpressure(deps: &ExecutorDeps) {
 }
 
 /// Reads raw staged bytes from Valkey (binary-safe via `fred`) or `deps.cache`.
-pub(crate) async fn read_staged_body(
-    deps: &ExecutorDeps,
-    key: &str,
-) -> Result<Option<Vec<u8>>, HandlerError> {
+async fn read_staged_body(deps: &ExecutorDeps, key: &str) -> Result<Option<Vec<u8>>, HandlerError> {
     if let Some(valkey) = &deps.valkey {
         let bytes: Option<Vec<u8>> =
             valkey.client().get(key).await.map_err(|err| {
@@ -243,7 +838,7 @@ pub(crate) async fn read_staged_body(
 }
 
 /// Best-effort deletion of staged `bodyKey` from Valkey / cache.
-pub(crate) async fn delete_staged_body(deps: &ExecutorDeps, key: &str) {
+async fn delete_staged_body(deps: &ExecutorDeps, key: &str) {
     if let Some(valkey) = &deps.valkey {
         let _: Result<i64, _> = valkey.client().del(key).await;
     } else {
@@ -251,229 +846,43 @@ pub(crate) async fn delete_staged_body(deps: &ExecutorDeps, key: &str) {
     }
 }
 
-/// Decompresses `bytes` when `content_encoding` is `"gzip"` or the gzip magic
-/// header (`0x1f, 0x8b`) is present, bounded by [`MAX_DECODED_BYTES`].
-pub(crate) fn maybe_gunzip(
-    bytes: &[u8],
-    content_encoding: Option<&str>,
-) -> Result<Vec<u8>, HandlerError> {
-    let is_gzip = content_encoding.is_some_and(|enc| enc.trim().eq_ignore_ascii_case("gzip"))
-        || bytes.starts_with(&[0x1f, 0x8b]);
-    if !is_gzip {
-        return Ok(bytes.to_vec());
-    }
-    let decoder = GzDecoder::new(bytes);
-    let mut limited = decoder.take(MAX_DECODED_BYTES + 1);
-    let mut out = Vec::new();
-    limited
-        .read_to_end(&mut out)
-        .map_err(|err| HandlerError::Failed(format!("gzip decode failed: {err}")))?;
-    if u64::try_from(out.len()).unwrap_or(u64::MAX) > MAX_DECODED_BYTES {
-        return Err(HandlerError::Failed(
-            "gzip payload exceeded maximum decoded size".to_string(),
-        ));
-    }
-    Ok(out)
-}
-
-fn extract_signal_rows(
+fn extract_pre_normalized_rows(
     telemetry_type: &str,
     default_project_id: &str,
     payload: &Value,
+    retention_days: i64,
 ) -> Vec<Map<String, Value>> {
     let now = Utc::now();
     let ch_dt = now.format("%Y-%m-%d %H:%M:%S").to_string();
     let ch_dt64 = now.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
-    let retention = (now + ChronoDuration::days(DEFAULT_RETENTION_DAYS))
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string();
+    let retention = format_retention_date(now, retention_days);
     let now_ns = u64::try_from(now.timestamp_nanos_opt().unwrap_or(0).max(0)).unwrap_or(0);
 
-    // 1. Direct rows array or `{ rows: [...] }` or `{ events: [...] }`
     let raw_rows: Option<&Vec<Value>> = payload
         .as_array()
         .or_else(|| payload.get("rows").and_then(Value::as_array))
         .or_else(|| payload.get("events").and_then(Value::as_array))
         .or_else(|| payload.get("allocations").and_then(Value::as_array));
 
-    if let Some(items) = raw_rows {
-        return items
-            .iter()
-            .filter_map(Value::as_object)
-            .map(|obj| {
-                normalize_row(
-                    telemetry_type,
-                    default_project_id,
-                    obj,
-                    &ch_dt,
-                    &ch_dt64,
-                    &retention,
-                    now_ns,
-                )
-            })
-            .collect();
-    }
+    let Some(items) = raw_rows else {
+        return Vec::new();
+    };
 
-    // 2. OTLP JSON envelope (`resourceLogs`, `resourceSpans`, `resourceMetrics`)
-    if let Some(resource_logs) = payload.get("resourceLogs").and_then(Value::as_array) {
-        let mut out = Vec::new();
-        for rl in resource_logs {
-            for sl in rl
-                .get("scopeLogs")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                for rec in sl
-                    .get("logRecords")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let mut row = Map::new();
-                    row.insert("projectId".into(), Value::String(default_project_id.into()));
-                    row.insert("primaryEntityId".into(), Value::String(String::new()));
-                    row.insert("time".into(), Value::String(ch_dt64.clone()));
-                    row.insert("timeUnixNano".into(), Value::from(now_ns));
-                    row.insert(
-                        "severityText".into(),
-                        Value::String(
-                            rec.get("severityText")
-                                .and_then(Value::as_str)
-                                .unwrap_or("INFO")
-                                .to_string(),
-                        ),
-                    );
-                    row.insert(
-                        "severityNumber".into(),
-                        Value::from(
-                            rec.get("severityNumber")
-                                .and_then(Value::as_i64)
-                                .unwrap_or(9),
-                        ),
-                    );
-                    let body = rec
-                        .get("body")
-                        .and_then(|b| {
-                            b.as_str().map(str::to_string).or_else(|| {
-                                b.get("stringValue")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_string)
-                            })
-                        })
-                        .unwrap_or_default();
-                    row.insert("body".into(), Value::String(body));
-                    row.insert("retentionDate".into(), Value::String(retention.clone()));
-                    row.insert("_id".into(), Value::String(Uuid::new_v4().to_string()));
-                    row.insert("createdAt".into(), Value::String(ch_dt.clone()));
-                    out.push(row);
-                }
-            }
-        }
-        return out;
-    }
-
-    if let Some(resource_spans) = payload.get("resourceSpans").and_then(Value::as_array) {
-        let mut out = Vec::new();
-        for rs in resource_spans {
-            for ss in rs
-                .get("scopeSpans")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                for span in ss
-                    .get("spans")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let mut row = Map::new();
-                    row.insert("projectId".into(), Value::String(default_project_id.into()));
-                    row.insert("primaryEntityId".into(), Value::String(String::new()));
-                    row.insert("startTime".into(), Value::String(ch_dt64.clone()));
-                    row.insert("endTime".into(), Value::String(ch_dt64.clone()));
-                    row.insert("startTimeUnixNano".into(), Value::from(now_ns));
-                    row.insert("endTimeUnixNano".into(), Value::from(now_ns));
-                    row.insert("durationUnixNano".into(), Value::from(0));
-                    row.insert(
-                        "traceId".into(),
-                        Value::String(
-                            span.get("traceId")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_string(),
-                        ),
-                    );
-                    row.insert(
-                        "spanId".into(),
-                        Value::String(
-                            span.get("spanId")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_string(),
-                        ),
-                    );
-                    row.insert(
-                        "name".into(),
-                        Value::String(
-                            span.get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("span")
-                                .to_string(),
-                        ),
-                    );
-                    row.insert("retentionDate".into(), Value::String(retention.clone()));
-                    row.insert("_id".into(), Value::String(Uuid::new_v4().to_string()));
-                    row.insert("createdAt".into(), Value::String(ch_dt.clone()));
-                    out.push(row);
-                }
-            }
-        }
-        return out;
-    }
-
-    if let Some(resource_metrics) = payload.get("resourceMetrics").and_then(Value::as_array) {
-        let mut out = Vec::new();
-        for rm in resource_metrics {
-            for sm in rm
-                .get("scopeMetrics")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                for metric in sm
-                    .get("metrics")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let mut row = Map::new();
-                    row.insert("projectId".into(), Value::String(default_project_id.into()));
-                    row.insert("primaryEntityId".into(), Value::String(String::new()));
-                    row.insert(
-                        "name".into(),
-                        Value::String(
-                            metric
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("metric")
-                                .to_string(),
-                        ),
-                    );
-                    row.insert("time".into(), Value::String(ch_dt64.clone()));
-                    row.insert("timeUnixNano".into(), Value::from(now_ns));
-                    row.insert("retentionDate".into(), Value::String(retention.clone()));
-                    row.insert("_id".into(), Value::String(Uuid::new_v4().to_string()));
-                    row.insert("createdAt".into(), Value::String(ch_dt.clone()));
-                    out.push(row);
-                }
-            }
-        }
-        return out;
-    }
-
-    Vec::new()
+    items
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|obj| {
+            normalize_row(
+                telemetry_type,
+                default_project_id,
+                obj,
+                &ch_dt,
+                &ch_dt64,
+                &retention,
+                now_ns,
+            )
+        })
+        .collect()
 }
 
 fn normalize_row(
@@ -489,7 +898,11 @@ fn normalize_row(
     if !row.contains_key("projectId") && !default_project_id.is_empty() {
         row.insert("projectId".into(), Value::String(default_project_id.into()));
     }
-    if telemetry_type != "ProductAnalyticsEvents" {
+    let is_product_analytics = matches!(
+        telemetry_type,
+        "ProductAnalyticsEvents" | "product-analytics-events"
+    );
+    if !is_product_analytics {
         if !row.contains_key("_id") {
             row.insert("_id".into(), Value::String(Uuid::new_v4().to_string()));
         }
@@ -500,8 +913,8 @@ fn normalize_row(
             row.insert("retentionDate".into(), Value::String(retention.to_string()));
         }
     }
-    match telemetry_type {
-        "Logs" | "Syslog" | "SyslogStaged" | "FluentLogs" | "FluentLogsStaged" => {
+    match parse_telemetry_kind(telemetry_type) {
+        Some(TelemetryKind::Otlp(BudgetSignal::Logs) | TelemetryKind::LogOrRows) => {
             row.entry("primaryEntityId".to_string())
                 .or_insert_with(|| Value::String(String::new()));
             row.entry("time".to_string())
@@ -513,7 +926,7 @@ fn normalize_row(
             row.entry("severityNumber".to_string())
                 .or_insert_with(|| Value::from(9));
         }
-        "Traces" => {
+        Some(TelemetryKind::Otlp(BudgetSignal::Traces)) => {
             row.entry("primaryEntityId".to_string())
                 .or_insert_with(|| Value::String(String::new()));
             row.entry("startTime".to_string())
@@ -527,7 +940,7 @@ fn normalize_row(
             row.entry("durationUnixNano".to_string())
                 .or_insert_with(|| Value::from(0));
         }
-        "Metrics" => {
+        Some(TelemetryKind::Otlp(BudgetSignal::Metrics)) => {
             row.entry("primaryEntityId".to_string())
                 .or_insert_with(|| Value::String(String::new()));
             row.entry("name".to_string())
@@ -537,7 +950,7 @@ fn normalize_row(
             row.entry("timeUnixNano".to_string())
                 .or_insert_with(|| Value::from(now_ns));
         }
-        "Profiles" => {
+        Some(TelemetryKind::Otlp(BudgetSignal::Profiles)) => {
             row.entry("primaryEntityId".to_string())
                 .or_insert_with(|| Value::String(String::new()));
             row.entry("profileId".to_string())
@@ -559,7 +972,10 @@ fn normalize_row(
             row.entry("sampleCount".to_string())
                 .or_insert_with(|| Value::from(0));
         }
-        "SecurityEvents" | "SecurityEventsStaged" => {
+        Some(TelemetryKind::RowsOnly {
+            table: "SecurityEventItemV1",
+            ..
+        }) => {
             row.entry("primaryEntityId".to_string())
                 .or_insert_with(|| Value::String(String::new()));
             row.entry("time".to_string())
@@ -567,13 +983,19 @@ fn normalize_row(
             row.entry("eventUid".to_string())
                 .or_insert_with(|| Value::String(Uuid::new_v4().to_string()));
         }
-        "KubernetesCostIngest" | "KubernetesCostIngestStaged" => {
+        Some(TelemetryKind::RowsOnly {
+            table: "KubernetesCostAllocationV1",
+            ..
+        }) => {
             row.entry("windowStart".to_string())
                 .or_insert_with(|| Value::String(ch_dt64.to_string()));
             row.entry("windowEnd".to_string())
                 .or_insert_with(|| Value::String(ch_dt64.to_string()));
         }
-        "ProductAnalyticsEvents" => {
+        Some(TelemetryKind::RowsOnly {
+            table: "RumProductAnalyticsEventV1",
+            ..
+        }) => {
             row.entry("time".to_string())
                 .or_insert_with(|| Value::String(ch_dt64.to_string()));
         }

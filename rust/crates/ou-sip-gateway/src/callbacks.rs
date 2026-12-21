@@ -40,15 +40,28 @@ pub fn verify_gateway_signature(
     received.len() == expected.len() && bool::from(received.as_bytes().ct_eq(expected.as_bytes()))
 }
 
+/// Maximum bytes read from a signed webhook response body (1 MiB).
+pub(crate) const MAX_WEBHOOK_RESPONSE_BYTES: usize = 1024 * 1024;
+
+/// Returns whether `raw` is a valid HTTP(S) callback URL with a host.
+pub(crate) fn is_valid_callback_url(raw: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some()
+}
+
 /// The client the gateway's POSTs go out with: the web PKI's roots and the
 /// file `NODE_EXTRA_CA_CERTS` names, no proxy from the environment (Node's
-/// `fetch` took none), and undici's timeouts.
+/// `fetch` took none), no HTTP redirects (preventing signature leakage and
+/// redirect-based SSRF), and undici's timeouts.
 fn client() -> Option<&'static reqwest::Client> {
     static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
             ou_http_kit::trusting_process_roots(reqwest::Client::builder())
                 .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
                 .read_timeout(Duration::from_secs(300))
                 .build()
@@ -59,11 +72,16 @@ fn client() -> Option<&'static reqwest::Client> {
 }
 
 /// POSTs `raw_body` as JSON to `url`, signed when there is a secret.
+/// Refuses non-HTTP(S) URLs and never follows redirects.
 pub(crate) async fn post_signed(
     url: &str,
     raw_body: String,
     secret: Option<&str>,
 ) -> Option<reqwest::Response> {
+    if !is_valid_callback_url(url) {
+        tracing::warn!("Refused callback URL with unsupported scheme or missing host");
+        return None;
+    }
     let client = client()?;
     let mut request = client
         .post(url)
@@ -72,4 +90,21 @@ pub(crate) async fn post_signed(
         request = request.header(SIGNATURE_HEADER, sign_gateway_body(&raw_body, secret));
     }
     request.body(raw_body).send().await.ok()
+}
+
+/// Reads at most `max_bytes` from `response`'s body; returns `None` if the body exceeds
+/// `max_bytes` or fails to stream.
+pub(crate) async fn read_bounded_response_text(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Option<String> {
+    let mut out = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            tracing::warn!("Webhook response body exceeded {max_bytes} byte limit");
+            return None;
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
 }

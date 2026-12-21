@@ -6,6 +6,7 @@
 //! `/onlineMeetings` with `Stopped` + `PermissionMissing`/`NotSupported`, and orphan event
 //! `DELETE` cleanup).
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,12 +23,15 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::ValkeyCacheBackend;
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::video_calls::{
-    VideoCallCreateHooks, VideoCallProviderEndpoints, INCIDENT_VIDEO_CALL_TABLE,
+    UnifiedVideoCallTokenStore, VideoCallCreateHooks, VideoCallProviderEndpoints,
+    VideoCallTokenError, INCIDENT_VIDEO_CALL_TABLE, VIDEO_CALL_TOKEN_WRITE_ATTEMPTS,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -824,5 +828,411 @@ async fn recorded_teams_call_uses_calendar_and_falls_back_when_calendar_refuses(
         ("DELETE", "/v1.0/me/events/cal-event-orphan")
     );
     assert_eq!(methods_paths[4], ("POST", "/v1.0/me/onlineMeetings"));
+    Ok(())
+}
+
+#[derive(Default)]
+struct SingleUseZoomState {
+    spent_tokens: HashSet<String>,
+    refresh_calls: usize,
+    duplicate_spends: usize,
+    generation: usize,
+}
+
+async fn start_single_use_zoom_oauth_server(
+    delay: Duration,
+) -> TestResult<(
+    String,
+    Arc<Mutex<SingleUseZoomState>>,
+    tokio::task::JoinHandle<()>,
+)> {
+    let state = Arc::new(Mutex::new(SingleUseZoomState::default()));
+    let app = Router::new()
+        .route(
+            "/zoom/oauth/token",
+            axum::routing::post(
+                move |State(st): State<Arc<Mutex<SingleUseZoomState>>>, body: String| async move {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    let params: HashMap<String, String> =
+                        url::form_urlencoded::parse(body.as_bytes())
+                            .into_owned()
+                            .collect();
+                    let rt = params.get("refresh_token").cloned().unwrap_or_default();
+                    let mut guard = st.lock();
+                    guard.refresh_calls += 1;
+                    if guard.spent_tokens.contains(&rt) {
+                        guard.duplicate_spends += 1;
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({
+                                "error": "invalid_grant",
+                                "reason": "Refresh token already used"
+                            })),
+                        );
+                    }
+                    guard.spent_tokens.insert(rt);
+                    guard.generation += 1;
+                    let gen = guard.generation;
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "access_token": format!("zoom-access-gen-{gen}"),
+                            "refresh_token": format!("zoom-refresh-gen-{gen}"),
+                            "expires_in": 3600,
+                            "scope": "meeting:write:meeting cloud_recording:read:list_recording_files"
+                        })),
+                    )
+                },
+            ),
+        )
+        .with_state(Arc::clone(&state));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((origin, state, handle))
+}
+
+async fn connect_test_valkey_semaphore() -> TestResult<Option<Semaphore>> {
+    let url = match std::env::var("OU_TEST_VALKEY_URL") {
+        Ok(u) if !u.trim().is_empty() => u,
+        _ => {
+            if ou_testkit::services_required() {
+                return Err("OU_TEST_VALKEY_URL is not set and OU_TEST_REQUIRE_SERVICES=1".into());
+            }
+            return Ok(None);
+        }
+    };
+    let backend = ValkeyCacheBackend::connect(&url).await?;
+    Ok(Some(Semaphore::from_backend(Some(&backend))))
+}
+
+#[tokio::test]
+async fn unified_token_store_valkey_lock_prevents_concurrent_zoom_single_use_refresh_race(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let Some(valkey_sem) = connect_test_valkey_semaphore().await? else {
+        return Ok(());
+    };
+    let (origin, zoom_state, server_task) =
+        start_single_use_zoom_oauth_server(Duration::from_millis(120)).await?;
+
+    let enc_secret = "video-calls-16127-valkey-secret";
+    let now = Utc::now();
+    let stale_refreshed_at = (now - ChronoDuration::days(10)).to_rfc3339();
+    let expired_at = (now - ChronoDuration::hours(2)).to_rfc3339();
+    let acct_id = format!("zoom-race-{}", Uuid::new_v4().simple());
+
+    let proj1 = Uuid::new_v4();
+    let proj2 = Uuid::new_v4();
+    let conn1 = Uuid::new_v4();
+    let conn2 = Uuid::new_v4();
+
+    for (pid, cid, label) in [(proj1, conn1, "Zoom Proj 1"), (proj2, conn2, "Zoom Proj 2")] {
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, $2, $3, 1)"#,
+        )
+        .bind(pid)
+        .bind(label)
+        .bind(pid.simple().to_string())
+        .execute(&pool)
+        .await?;
+
+        let enc_secrets = ou_crypto::encrypt(
+            &json!({
+                "accessToken": "zoom-expired-tok",
+                "refreshToken": "zoom-refresh-initial",
+                "accessTokenExpiresAt": expired_at,
+                "tokensRefreshedAt": stale_refreshed_at,
+                "scope": "meeting:write:meeting"
+            })
+            .to_string(),
+            enc_secret,
+        );
+        sqlx::query(
+            r#"INSERT INTO "VideoCallConnection"
+               ("_id", "version", "projectId", "name", "provider", "authMethod",
+                "connectedAccount", "connectedAccountId", "secrets", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'Zoom', 'OAuth', 'host@acme.test', $4, $5, NOW(), NOW())"#,
+        )
+        .bind(cid)
+        .bind(pid)
+        .bind(label)
+        .bind(&acct_id)
+        .bind(&enc_secrets)
+        .execute(&pool)
+        .await?;
+    }
+
+    let endpoints = VideoCallProviderEndpoints {
+        zoom_client_id: Some("zoom-cid".to_owned()),
+        zoom_client_secret: Some("zoom-csec".to_owned()),
+        zoom_token_url: format!("{origin}/zoom/oauth/token"),
+        zoom_api_base_url: format!("{origin}/zoom/v2"),
+        ..VideoCallProviderEndpoints::default()
+    };
+
+    // Two distinct store instances (simulating two replicas sharing ONLY Valkey + Postgres).
+    let store_a = UnifiedVideoCallTokenStore::new(endpoints.clone(), enc_secret, None)
+        .with_locks(valkey_sem.clone());
+    let store_b =
+        UnifiedVideoCallTokenStore::new(endpoints, enc_secret, None).with_locks(valkey_sem);
+
+    // Race 2 concurrent get_access_token calls + 1 keep_sign_ins_alive call on the same Zoom account.
+    let (res1, res2, res_keep) = tokio::join!(
+        store_a.get_access_token(&pool, conn1, Some(proj1), now),
+        store_b.get_access_token(&pool, conn2, Some(proj2), now),
+        store_b.keep_sign_ins_alive(&pool, 7, now),
+    );
+
+    let tok1 = res1?;
+    let tok2 = res2?;
+    let kept = res_keep?;
+    assert_eq!(tok1.access_token, "zoom-access-gen-1");
+    assert_eq!(tok2.access_token, "zoom-access-gen-1");
+    assert!(
+        kept <= 1,
+        "keep_sign_ins_alive must count at most 1 refresh (0 if get_access_token won lock first), got {kept}"
+    );
+
+    {
+        let st = zoom_state.lock();
+        assert_eq!(
+            st.refresh_calls, 1,
+            "Valkey lock + re-read under lock must serialize all 3 callers into exactly 1 Zoom refresh"
+        );
+        assert_eq!(
+            st.duplicate_spends, 0,
+            "single-use Zoom refresh token must never be spent twice"
+        );
+    }
+
+    // Both connections sharing connectedAccountId must hold the rotated refresh token.
+    for cid in [conn1, conn2] {
+        let raw: String =
+            sqlx::query_scalar(r#"SELECT "secrets" FROM "VideoCallConnection" WHERE "_id" = $1"#)
+                .bind(cid)
+                .fetch_one(&pool)
+                .await?;
+        let dec = store_a.decrypt_secrets_json(Some(&raw));
+        assert_eq!(
+            dec.get("refreshToken").and_then(Value::as_str),
+            Some("zoom-refresh-gen-1")
+        );
+        assert_eq!(
+            dec.get("accessToken").and_then(Value::as_str),
+            Some("zoom-access-gen-1")
+        );
+    }
+
+    server_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn unified_token_store_retries_transient_db_write_and_propagates_permanent_failure(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (origin, zoom_state, server_task) =
+        start_single_use_zoom_oauth_server(Duration::ZERO).await?;
+
+    let enc_secret = "video-calls-16127-retry-secret";
+    let now = Utc::now();
+    let expired_at = (now - ChronoDuration::hours(2)).to_rfc3339();
+    let stale_refreshed_at = (now - ChronoDuration::days(10)).to_rfc3339();
+
+    let proj_id = Uuid::new_v4();
+    let conn_id = Uuid::new_v4();
+    let acct_id = format!("zoom-retry-{}", Uuid::new_v4().simple());
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Retry', $2, 1)"#,
+    )
+    .bind(proj_id)
+    .bind(proj_id.simple().to_string())
+    .execute(&pool)
+    .await?;
+
+    let initial_secrets = ou_crypto::encrypt(
+        &json!({
+            "accessToken": "zoom-expired-1",
+            "refreshToken": "zoom-rt-1",
+            "accessTokenExpiresAt": expired_at,
+            "tokensRefreshedAt": stale_refreshed_at,
+        })
+        .to_string(),
+        enc_secret,
+    );
+    sqlx::query(
+        r#"INSERT INTO "VideoCallConnection"
+           ("_id", "version", "projectId", "name", "provider", "authMethod",
+            "connectedAccount", "connectedAccountId", "secrets", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Zoom Retry', 'Zoom', 'OAuth', 'retry@acme.test', $3, $4, NOW(), NOW())"#,
+    )
+    .bind(conn_id)
+    .bind(proj_id)
+    .bind(&acct_id)
+    .bind(&initial_secrets)
+    .execute(&pool)
+    .await?;
+
+    // Install a Postgres BEFORE UPDATE trigger using a sequence (which survives statement
+    // rollback!) so secrets-writing updates fail while nextval <= fail_up_to.
+    sqlx::raw_sql(
+        r#"CREATE SEQUENCE test_vc_update_seq START 1;
+           CREATE TABLE test_vc_fail_until (fail_up_to BIGINT NOT NULL);
+           INSERT INTO test_vc_fail_until VALUES (1);
+           CREATE OR REPLACE FUNCTION test_vc_fail_secrets_update() RETURNS trigger AS $$
+           DECLARE
+               n BIGINT;
+               limit_val BIGINT;
+           BEGIN
+               IF NEW."secrets" IS DISTINCT FROM OLD."secrets" THEN
+                   n := nextval('test_vc_update_seq');
+                   SELECT fail_up_to INTO limit_val FROM test_vc_fail_until LIMIT 1;
+                   IF n <= limit_val THEN
+                       RAISE EXCEPTION 'simulated transient PG write failure #%', n;
+                   END IF;
+               END IF;
+               RETURN NEW;
+           END;
+           $$ LANGUAGE plpgsql;
+           CREATE TRIGGER trg_test_vc_fail_secrets
+               BEFORE UPDATE ON "VideoCallConnection"
+               FOR EACH ROW EXECUTE FUNCTION test_vc_fail_secrets_update();"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let endpoints = VideoCallProviderEndpoints {
+        zoom_client_id: Some("zoom-cid".to_owned()),
+        zoom_client_secret: Some("zoom-csec".to_owned()),
+        zoom_token_url: format!("{origin}/zoom/oauth/token"),
+        zoom_api_base_url: format!("{origin}/zoom/v2"),
+        ..VideoCallProviderEndpoints::default()
+    };
+    let store = UnifiedVideoCallTokenStore::new(endpoints, enc_secret, None)
+        .with_write_retry_base_delay(Duration::from_millis(5));
+
+    // Case 1: Attempt 1 fails, Attempt 2 succeeds -> rotated Zoom refresh token IS persisted!
+    let tok = store
+        .get_access_token(&pool, conn_id, Some(proj_id), now)
+        .await?;
+    assert_eq!(tok.access_token, "zoom-access-gen-1");
+    let seq_val: i64 = sqlx::query_scalar("SELECT last_value FROM test_vc_update_seq")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        seq_val, 2,
+        "must retry once after attempt 1 fails and succeed on attempt 2"
+    );
+    let persisted_raw: String =
+        sqlx::query_scalar(r#"SELECT "secrets" FROM "VideoCallConnection" WHERE "_id" = $1"#)
+            .bind(conn_id)
+            .fetch_one(&pool)
+            .await?;
+    let persisted = store.decrypt_secrets_json(Some(&persisted_raw));
+    assert_eq!(
+        persisted.get("refreshToken").and_then(Value::as_str),
+        Some("zoom-refresh-gen-1")
+    );
+
+    // Case 2: All 3 attempts fail -> get_access_token MUST propagate Database error (never swallow!).
+    let expired_gen_2 = ou_crypto::encrypt(
+        &json!({
+            "accessToken": "zoom-access-gen-1",
+            "refreshToken": "zoom-refresh-gen-1",
+            "accessTokenExpiresAt": expired_at,
+            "tokensRefreshedAt": stale_refreshed_at,
+        })
+        .to_string(),
+        enc_secret,
+    );
+    sqlx::query(r#"UPDATE test_vc_fail_until SET fail_up_to = 0"#)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"UPDATE "VideoCallConnection" SET "secrets" = $2 WHERE "_id" = $1"#)
+        .bind(conn_id)
+        .bind(&expired_gen_2)
+        .execute(&pool)
+        .await?;
+    let base_seq: i64 = sqlx::query_scalar("SELECT last_value FROM test_vc_update_seq")
+        .fetch_one(&pool)
+        .await?;
+    sqlx::query("UPDATE test_vc_fail_until SET fail_up_to = $1")
+        .bind(base_seq + 100)
+        .execute(&pool)
+        .await?;
+
+    let Err(err) = store
+        .get_access_token(&pool, conn_id, Some(proj_id), now)
+        .await
+    else {
+        return Err("permanent DB write failure must propagate, not be swallowed".into());
+    };
+    assert!(
+        matches!(err, VideoCallTokenError::Database(_)),
+        "expected Database error, got {err:?}"
+    );
+    let after_perm_seq: i64 = sqlx::query_scalar("SELECT last_value FROM test_vc_update_seq")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        after_perm_seq - base_seq,
+        i64::try_from(VIDEO_CALL_TOKEN_WRITE_ATTEMPTS).unwrap_or(3),
+        "must try exactly 3 persistence attempts before returning Err"
+    );
+
+    // Case 3: keep_sign_ins_alive on permanent DB write failure MUST NOT increment refreshed_count
+    // and MUST record lastError on the connection.
+    let fresh_rt_3 = ou_crypto::encrypt(
+        &json!({
+            "accessToken": "zoom-access-gen-2",
+            "refreshToken": "zoom-refresh-gen-2",
+            "accessTokenExpiresAt": expired_at,
+            "tokensRefreshedAt": stale_refreshed_at,
+        })
+        .to_string(),
+        enc_secret,
+    );
+    sqlx::query("UPDATE test_vc_fail_until SET fail_up_to = 0")
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "VideoCallConnection" SET "secrets" = $2, "lastError" = NULL WHERE "_id" = $1"#,
+    )
+    .bind(conn_id)
+    .bind(&fresh_rt_3)
+    .execute(&pool)
+    .await?;
+    let keep_base_seq: i64 = sqlx::query_scalar("SELECT last_value FROM test_vc_update_seq")
+        .fetch_one(&pool)
+        .await?;
+    sqlx::query("UPDATE test_vc_fail_until SET fail_up_to = $1")
+        .bind(keep_base_seq + 100)
+        .execute(&pool)
+        .await?;
+
+    let refreshed_count = store.keep_sign_ins_alive(&pool, 7, now).await?;
+    assert_eq!(
+        refreshed_count, 0,
+        "keep_sign_ins_alive must NOT count a refresh whose DB write failed"
+    );
+    let recorded_err: Option<String> =
+        sqlx::query_scalar(r#"SELECT "lastError" FROM "VideoCallConnection" WHERE "_id" = $1"#)
+            .bind(conn_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        recorded_err
+            .as_deref()
+            .is_some_and(|e| e.contains("after 3 attempts")),
+        "expected lastError to record persistence failure, got {recorded_err:?}"
+    );
+    assert_eq!(zoom_state.lock().duplicate_spends, 0);
+    server_task.abort();
     Ok(())
 }

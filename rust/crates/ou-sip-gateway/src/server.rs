@@ -23,10 +23,11 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::callbacks::{post_signed, verify_gateway_signature};
+use crate::callbacks::{is_valid_callback_url, post_signed, verify_gateway_signature};
 use crate::client::{CallOutcome, DtmfCallback, SipCallInput, SipCallResult, SipClient};
 use crate::js;
 use crate::registrar::{SipRegistrar, SipRegistrationStatus};
+use crate::sip_message::contains_sip_ctl;
 use crate::srtp::{scrub_sdp_crypto_keys, SipSrtpMode};
 use crate::transport::{SipEndpointConfig, SipTransportKind};
 use crate::tts::{TtsBackendKind, TtsEngine, TtsEngineConfig, TtsPreference};
@@ -433,20 +434,21 @@ async fn route(
     }
 
     let signature = signature_header(&request);
-    let body = Limited::new(request.into_body(), MAX_BODY_BYTES)
+    let body = match Limited::new(request.into_body(), MAX_BODY_BYTES)
         .collect()
         .await
-        .map_err(|error| {
+    {
+        Ok(collected) => collected.to_bytes(),
+        Err(error) => {
             if error
                 .downcast_ref::<http_body_util::LengthLimitError>()
                 .is_some()
             {
-                GatewayError::Message("Request body exceeds 1 MB limit.".to_string())
-            } else {
-                GatewayError::Message(error.to_string())
+                return Ok(error_response(413, "Request body exceeds 1 MB limit."));
             }
-        })?
-        .to_bytes();
+            return Err(GatewayError::Message(error.to_string()));
+        }
+    };
     let raw_body = String::from_utf8_lossy(&body).into_owned();
 
     if !verify_gateway_signature(
@@ -468,6 +470,12 @@ async fn route(
 
     if pathname == "/test" {
         let sip = resolve_sip_config(state.config.default_sip.as_ref(), fields.get("sip"))?;
+        if sip_endpoint_has_ctl(&sip) {
+            return Ok(error_response(
+                400,
+                "Invalid SIP parameter: control characters are not allowed.",
+            ));
+        }
         let client = SipClient::new(sip, Arc::clone(&state.tts));
         let ping = client.ping_options(5_000).await?;
         let body = TestBody {
@@ -492,12 +500,36 @@ async fn route(
         let sip = resolve_sip_config(state.config.default_sip.as_ref(), fields.get("sip"))?;
         let call_id =
             truthy_string(fields.get("callId")).unwrap_or_else(|| Uuid::new_v4().to_string());
+        if sip_endpoint_has_ctl(&sip) || contains_sip_ctl(&call_id) {
+            return Ok(error_response(
+                400,
+                "Invalid SIP parameter: control characters are not allowed.",
+            ));
+        }
         let status_callback_url = truthy_string(fields.get("statusCallbackUrl"));
+        if let Some(url) = status_callback_url.as_deref() {
+            if !is_valid_callback_url(url) {
+                return Ok(error_response(
+                    400,
+                    "Invalid statusCallbackUrl: must be an http or https URL.",
+                ));
+            }
+        }
         let actions: Map<String, Value> = fields
             .get("actions")
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
+        for value in actions.values() {
+            if let Some(url) = truthy_string(Some(value)) {
+                if !is_valid_callback_url(&url) {
+                    return Ok(error_response(
+                        400,
+                        "Invalid action callback URL: must be an http or https URL.",
+                    ));
+                }
+            }
+        }
 
         let secret = state.config.gateway_secret.clone();
         let on_dtmf: DtmfCallback = {
@@ -625,6 +657,13 @@ async fn execute_call(
         .await;
     }
     Ok(result)
+}
+
+/// Returns whether any SIP endpoint field interpolated into SIP headers contains CR, LF, or NUL.
+fn sip_endpoint_has_ctl(sip: &SipEndpointConfig) -> bool {
+    contains_sip_ctl(&sip.pbx_host)
+        || sip.domain.as_deref().is_some_and(contains_sip_ctl)
+        || sip.username.as_deref().is_some_and(contains_sip_ctl)
 }
 
 /// A signed, best-effort POST (`postCallback`).

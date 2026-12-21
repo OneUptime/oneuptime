@@ -906,11 +906,139 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
         ]
     );
 
+    // 4. `#16139`: Undecryptable ciphertext (`U2FsdGVkX1...` encrypted with a wrong/rotated-out
+    //    secret) MUST fail closed — never authenticating against the raw ciphertext string — while
+    //    legacy non-prefixed plaintext secrets remain accepted.
+    let undecryptable_gl_id = Uuid::new_v4();
+    let undecryptable_fj_id = Uuid::new_v4();
+    let legacy_gl_id = Uuid::new_v4();
+    let undecryptable_gl_ct = ou_crypto::encrypt("real-gl-secret", "completely-different-key");
+    let undecryptable_fj_ct = ou_crypto::encrypt("real-fj-secret", "completely-different-key");
+    assert!(undecryptable_gl_ct.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX));
+    assert!(undecryptable_fj_ct.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX));
+
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (
+               "_id", "version", "projectId", "name", "slug",
+               "repositoryHostedAt", "organizationName", "repositoryName",
+               "repositoryUrl", "gitLabProjectId", "secretToken", "isGitHubCommandsEnabled"
+           ) VALUES (
+               $1, 1, $2, 'gl-bad-ct', $3,
+               'GitLab', 'acme-group', 'broken-secret',
+               'https://gitlab.example.com/acme-group/broken-secret', '8801', $4, true
+           )"#,
+    )
+    .bind(undecryptable_gl_id)
+    .bind(project_id)
+    .bind(format!("gl-bad-ct-{run_tag}"))
+    .bind(&undecryptable_gl_ct)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (
+               "_id", "version", "projectId", "name", "slug",
+               "repositoryHostedAt", "organizationName", "repositoryName",
+               "repositoryUrl", "secretToken", "isGitHubCommandsEnabled"
+           ) VALUES (
+               $1, 1, $2, 'fj-bad-ct', $3,
+               'Forgejo', 'team-eng', 'broken-secret',
+               'https://code.example.com/team-eng/broken-secret', $4, true
+           )"#,
+    )
+    .bind(undecryptable_fj_id)
+    .bind(project_id)
+    .bind(format!("fj-bad-ct-{run_tag}"))
+    .bind(&undecryptable_fj_ct)
+    .execute(&pool)
+    .await?;
+
+    let legacy_plain_secret = "legacy-plain-webhook-secret-99";
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (
+               "_id", "version", "projectId", "name", "slug",
+               "repositoryHostedAt", "organizationName", "repositoryName",
+               "repositoryUrl", "gitLabProjectId", "secretToken", "isGitHubCommandsEnabled"
+           ) VALUES (
+               $1, 1, $2, 'gl-legacy-plain', $3,
+               'GitLab', 'acme-group', 'legacy-plain',
+               'https://gitlab.example.com/acme-group/legacy-plain', '8802', $4, true
+           )"#,
+    )
+    .bind(legacy_gl_id)
+    .bind(project_id)
+    .bind(format!("gl-legacy-plain-{run_tag}"))
+    .bind(legacy_plain_secret)
+    .execute(&pool)
+    .await?;
+
+    // Presenting the raw ciphertext as GitLab token MUST be rejected (400).
+    let bad_gl_body = serde_json::to_vec(&json!({
+        "object_kind": "note",
+        "project": { "id": 8801, "path_with_namespace": "acme-group/broken-secret" },
+    }))?;
+    let resp_bad_gl_ct = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/gitlab/webhook/{undecryptable_gl_id}"))
+                .header("content-type", "application/json")
+                .header("x-gitlab-token", &undecryptable_gl_ct)
+                .header("x-gitlab-event", "Note Hook")
+                .body(Body::from(bad_gl_body))?,
+        )
+        .await?;
+    assert_eq!(resp_bad_gl_ct.status(), StatusCode::BAD_REQUEST);
+
+    // Signing Forgejo payload with the raw ciphertext literal MUST be rejected (400).
+    let bad_fj_body = serde_json::to_vec(&json!({
+        "action": "created",
+        "repository": { "id": 100, "full_name": "team-eng/broken-secret" },
+    }))?;
+    let forged_ct_sig = compute_code_host_hmac_sha256(&bad_fj_body, &undecryptable_fj_ct)
+        .ok_or_else(|| "hmac failed".to_string())?;
+    let resp_bad_fj_ct = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/forgejo/webhook/{undecryptable_fj_id}"))
+                .header("content-type", "application/json")
+                .header("x-forgejo-signature", &forged_ct_sig)
+                .header("x-forgejo-event", "issue_comment")
+                .body(Body::from(bad_fj_body))?,
+        )
+        .await?;
+    assert_eq!(resp_bad_fj_ct.status(), StatusCode::BAD_REQUEST);
+
+    // Legacy non-prefixed plaintext secret remains accepted (200).
+    let legacy_gl_body = serde_json::to_vec(&json!({
+        "object_kind": "note",
+        "project": { "id": 8802, "path_with_namespace": "acme-group/legacy-plain" },
+    }))?;
+    let legacy_dlv = format!("gl-legacy-dlv-{run_tag}");
+    let resp_legacy_gl = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/gitlab/webhook/{legacy_gl_id}"))
+                .header("content-type", "application/json")
+                .header("x-gitlab-token", legacy_plain_secret)
+                .header("x-gitlab-event", "Note Hook")
+                .header("x-gitlab-event-uuid", &legacy_dlv)
+                .body(Body::from(legacy_gl_body))?,
+        )
+        .await?;
+    assert_eq!(resp_legacy_gl.status(), StatusCode::OK);
+
     // Clean up dedupe keys.
     for key in [
         format!("code-host-webhook-delivery-gitlab:{gitlab_repo_id}:{gl_dlv}"),
         format!("code-host-webhook-delivery-forgejo:{forgejo_repo_id}:fj-dlv-{run_tag}"),
         format!("code-host-webhook-delivery-gitea:{forgejo_repo_id}:gt-dlv-{run_tag}"),
+        format!("code-host-webhook-delivery-gitlab:{legacy_gl_id}:{legacy_dlv}"),
     ] {
         let _ = valkey.delete(&key).await;
     }

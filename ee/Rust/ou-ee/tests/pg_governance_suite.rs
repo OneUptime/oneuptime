@@ -915,14 +915,6 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     assert_eq!(fail_cnt, 1);
     assert!(fail_err.is_some());
 
-    // Unreachable ClickHouse returns None from oldest_audit_retention_date.
-    let bad_ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
-    let bad_ch_store = PgGovernanceStore::new(pool.clone(), bad_ch, None);
-    assert!(bad_ch_store
-        .oldest_audit_retention_date(None)
-        .await
-        .is_none());
-
     let ae = build_pg_audit_export_router(state.clone(), ids.auth());
     // Empty body fails honestly (400) instead of faking {"ok": true}!
     assert_eq!(
@@ -949,6 +941,10 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
         .0,
         StatusCode::OK
     );
+
+    // entries-lost-at requires a valid exportId, respects project/instance scope, returns null
+    // for healthy or disabled exports, and returns RFC 3339 UTC retentionDate strictly for
+    // unsent rows on failing enabled exports (#16151).
     assert_eq!(
         send(
             &ae,
@@ -959,7 +955,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         send(
@@ -967,12 +963,115 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
             "POST",
             "/audit-log-export/entries-lost-at",
             &[member_bad, tenant(p_bad)],
-            Some(json!({}))
+            Some(json!({"exportId": export_ok_id.to_string()}))
         )
         .await?
         .0,
         StatusCode::BAD_REQUEST
     );
+    // Cross-project or instance export requested on project route -> 422.
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/entries-lost-at",
+            &[member1, tenant(p1)],
+            Some(json!({"exportId": export_inst_id.to_string()}))
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    // Healthy project export -> entriesLostAt: null + ISO-8601 entriesLostReadAt.
+    let (ok_lost_st, ok_lost_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/entries-lost-at",
+        &[member1, tenant(p1)],
+        Some(json!({"exportId": export_ok_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(ok_lost_st, StatusCode::OK);
+    assert!(ok_lost_body["entriesLostAt"].is_null());
+    assert!(ok_lost_body["entriesLostReadAt"]
+        .as_str()
+        .is_some_and(|s| s.ends_with('Z') && chrono::DateTime::parse_from_rfc3339(s).is_ok()));
+
+    // Failing enabled project export with an already-sent earlier row (shorter retention) and
+    // an unsent later row (longer retention): entriesLostAt MUST reflect ONLY the unsent row!
+    let sent_time = Utc::now() - ChronoDuration::minutes(20);
+    let sent_id = Uuid::new_v4();
+    let sent_retention = Utc::now() + ChronoDuration::days(5);
+    let sent_line = format!(
+        "{}\n",
+        json!({
+            "_id": sent_id.to_string(),
+            "projectId": project_id.to_string(),
+            "resourceType": "Monitor",
+            "action": "Create",
+            "userType": "User",
+            "changes": "[]",
+            "createdAt": sent_time.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+            "retentionDate": sent_retention.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+        })
+    );
+    ch.insert_json_each_row_bytes(AUDIT_LOG_CH_TABLE, sent_line.as_bytes())
+        .await?;
+    // Advance export_fail_id's cursor past sent_time/sent_id so only settled_time (+30d) is unsent.
+    sqlx::query(
+        r#"UPDATE "AuditLogExport" SET "cursorCreatedAt" = $2, "cursorEntryId" = $3 WHERE _id = $1"#,
+    )
+    .bind(export_fail_id)
+    .bind(sent_time)
+    .bind(sent_id)
+    .execute(&pool)
+    .await?;
+    let (fail_lost_st, fail_lost_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/entries-lost-at",
+        &[member1, tenant(p1)],
+        Some(json!({"exportId": export_fail_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(fail_lost_st, StatusCode::OK);
+    let lost_str = fail_lost_body["entriesLostAt"]
+        .as_str()
+        .ok_or("expected ISO-8601 entriesLostAt for failing export")?;
+    assert!(
+        lost_str.ends_with('Z'),
+        "expected UTC RFC3339 Z: {lost_str}"
+    );
+    let lost_dt = chrono::DateTime::parse_from_rfc3339(lost_str)?.with_timezone(&Utc);
+    assert!(
+        lost_dt > sent_retention + ChronoDuration::days(10),
+        "entriesLostAt must ignore already-sent earlier retention row: got {lost_dt}"
+    );
+    assert!(fail_lost_body["entriesLostReadAt"]
+        .as_str()
+        .is_some_and(|s| s.ends_with('Z')));
+
+    // Unreachable ClickHouse on failing export returns 500 (never misleadingly answers null).
+    let bad_ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let bad_ch_state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: false,
+        license: state.license.clone(),
+        internal_service_secret: cluster_secret.to_string(),
+        store: Arc::new(PgGovernanceStore::new(pool.clone(), bad_ch, None)),
+    });
+    assert_eq!(
+        send(
+            &build_pg_audit_export_router(bad_ch_state, ids.auth()),
+            "POST",
+            "/audit-log-export/entries-lost-at",
+            &[member1, tenant(p1)],
+            Some(json!({"exportId": export_fail_id.to_string()})),
+        )
+        .await?
+        .0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+
     assert_eq!(
         send(
             &ae,
@@ -985,6 +1084,8 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
         .0,
         StatusCode::OK
     );
+    // Instance entries-lost-at rejects missing exportId (400) and project exports (400),
+    // and succeeds for a real instance export.
     assert_eq!(
         send(
             &ae,
@@ -995,8 +1096,33 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::BAD_REQUEST
     );
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/instance/entries-lost-at",
+            &[admin],
+            Some(json!({"exportId": export_ok_id.to_string()}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (inst_lost_st, inst_lost_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/instance/entries-lost-at",
+        &[admin],
+        Some(json!({"exportId": export_inst_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(inst_lost_st, StatusCode::OK);
+    assert!(inst_lost_body["entriesLostAt"].is_null());
+    assert!(inst_lost_body["entriesLostReadAt"]
+        .as_str()
+        .is_some_and(|s| s.ends_with('Z')));
     assert_eq!(
         send(
             &ae,
@@ -1831,6 +1957,18 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     );
     assert_eq!(
         send(
+            &build_pg_audit_export_router(unlic_state.clone(), ids.auth()),
+            "POST",
+            "/audit-log-export/instance/entries-lost-at",
+            &[admin],
+            Some(json!({"exportId": export_inst_id.to_string()}))
+        )
+        .await?
+        .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    assert_eq!(
+        send(
             &build_pg_session_length_router(unlic_state.clone(), ids.auth()),
             "POST",
             "/session-length/preview",
@@ -2005,7 +2143,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
             "POST",
             "/audit-log-export/entries-lost-at",
             &[member1, tenant(p1)],
-            Some(json!({})),
+            Some(json!({"exportId": export_ok_id.to_string()})),
         )
         .await?
         .0,

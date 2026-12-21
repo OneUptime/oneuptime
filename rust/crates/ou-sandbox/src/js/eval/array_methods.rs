@@ -895,7 +895,8 @@ impl Evaluator {
             if depth > MAX_RECURSION_DEPTH {
                 return Err(stack_exceeded());
             }
-            let val = self.get_property_async(holder, key, depth + 1).await?;
+            let key_val = JsValue::string(key);
+            let val = self.get_index_async(holder, &key_val, depth + 1).await?;
             match &val {
                 JsValue::Array(cell) => {
                     let len = cell.len();

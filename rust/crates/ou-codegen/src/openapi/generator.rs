@@ -2,10 +2,11 @@
 
 use bytes::Bytes;
 use ou_schema_ir::{
-    effective_pg_column_create_permissions, effective_pg_column_update_permissions,
-    is_after_create_column_kept_from_updates, is_pg_column_required_in_create_schema,
-    is_pg_relation_required_in_create_schema, ChTableDescriptor, PgTableDescriptor, CH_TABLES,
-    PG_TABLES,
+    api_resource_category, effective_pg_column_create_permissions,
+    effective_pg_column_update_permissions, is_after_create_column_kept_from_updates,
+    is_pg_column_required_in_create_schema, is_pg_relation_required_in_create_schema,
+    is_valid_openapi_spec_group, table_matches_openapi_groups, ChTableDescriptor,
+    PgTableDescriptor, CH_TABLES, PG_TABLES,
 };
 use std::collections::BTreeMap;
 
@@ -330,7 +331,7 @@ pub fn generate_openapi_spec(
 ) -> Result<GeneratedOpenApiSpec, OpenApiError> {
     if let Some(ref groups) = options.groups {
         for g in groups {
-            if !API_RESOURCE_CATEGORIES.contains(&g.as_str()) {
+            if !is_valid_openapi_spec_group(g) {
                 return Err(OpenApiError::UnknownGroup(g.clone()));
             }
         }
@@ -347,12 +348,12 @@ pub fn generate_openapi_spec(
         let Some(raw_base) = table.crud_api_path.filter(|_| table.enable_documentation) else {
             continue;
         };
-        let cat = category_for_table(table.table_name, false);
         if let Some(ref filter) = options.groups {
-            if !filter.contains(cat) {
+            if !table_matches_openapi_groups(table.table_name, filter.iter().map(String::as_str)) {
                 continue;
             }
         }
+        let cat = api_resource_category(table.table_name);
 
         pg_model_count += 1;
         emit_pg_model(
@@ -372,14 +373,17 @@ pub fn generate_openapi_spec(
             continue;
         };
         if let Some(ref filter) = options.groups {
-            if !filter.contains("telemetry") {
+            if !table_matches_openapi_groups(ch_table.table_name, filter.iter().map(String::as_str))
+            {
                 continue;
             }
         }
+        let cat = api_resource_category(ch_table.table_name);
         ch_model_count += 1;
         emit_ch_model(
             ch_table,
             raw_base,
+            cat,
             options.version,
             &mut schemas,
             &mut paths,
@@ -1099,6 +1103,7 @@ fn insert_pg_write_paths(
 fn emit_ch_model(
     table: &ChTableDescriptor,
     raw_base: &str,
+    cat: &'static str,
     version: OpenApiVersion,
     schemas: &mut BTreeMap<String, serde_json::Value>,
     paths: &mut BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
@@ -1116,7 +1121,7 @@ fn emit_ch_model(
         "description": format!("API endpoints for {tag_name}"),
         "x-oneuptime-table": table.table_name,
         "x-oneuptime-telemetry": true,
-        "x-oneuptime-group": "telemetry"
+        "x-oneuptime-group": cat
     }));
     let mut props = serde_json::Map::new();
     let mut query_props = serde_json::Map::new();

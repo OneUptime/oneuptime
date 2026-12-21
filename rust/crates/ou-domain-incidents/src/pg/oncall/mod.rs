@@ -34,7 +34,8 @@ pub(super) use crate::state::{
     PagingLadderKeepCard, PagingLadderSaveResult, PagingLadderSaveStep, PagingLadderStep,
     ProjectReadinessSettings, ReadinessCoverageCellRecord, ReadinessMethodRecord,
     StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
-    UserProfileSummary, UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    TestPagePreviewRuleMethod, TestPageUserPagingRules, UserProfileSummary, UserReadinessProfile,
+    SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 pub(super) use async_trait::async_trait;
 pub(super) use chrono::{DateTime, Datelike, Duration, NaiveDate, Offset, TimeZone, Timelike, Utc};
@@ -739,6 +740,17 @@ impl OnCallStore for PgOnCallStore {
         self.get_project_readiness_settings_impl(project_id).await
     }
 
+    async fn list_user_paging_rules_for_severity(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        record_kind: &str,
+        severity_id: Option<&str>,
+    ) -> Result<Option<TestPageUserPagingRules>, DomainError> {
+        self.list_user_paging_rules_for_severity_impl(project_id, user_id, record_kind, severity_id)
+            .await
+    }
+
     async fn upsert_user_readiness(
         &self,
         profile: UserReadinessProfile,
@@ -871,6 +883,16 @@ impl OnCallStore for PgOnCallStore {
 
     async fn recover_started_feed_entry_for_escalation(&self, run_id: &str) {
         self.recover_started_feed_entry_for_escalation_impl(run_id)
+            .await
+    }
+
+    async fn claim_waiting_execution(
+        &self,
+        execution_log_id: &str,
+        now: DateTime<Utc>,
+        status_message: &str,
+    ) -> Result<bool, DomainError> {
+        self.claim_waiting_execution_impl(execution_log_id, now, status_message)
             .await
     }
 

@@ -20,10 +20,9 @@ use crate::app_platforms::app_service_activity::read_app_service_site_activity;
 use crate::app_platforms::summary::{app_platforms_summary, read_app_platforms_summary_windows};
 use crate::cloud_parity::{
     add_cloud_added_metric, build_cloud_added_metric_from_context,
-    extract_gcp_push_service_account, generate_cloud_stream_key,
-    get_cloud_added_metrics_of_resource, keep_cloud_added_metric_for, normalize_cloud_provider,
-    remove_cloud_added_metric, validate_outbound_http_url, AddCloudMetricInput,
-    AZURE_ONLY_STREAMING_MESSAGE, CLOUD_RESOURCE_NOT_FOUND_MESSAGE,
+    extract_gcp_push_service_account, generate_cloud_stream_key, keep_cloud_added_metric_for,
+    normalize_cloud_provider, remove_cloud_added_metric, validate_outbound_http_url,
+    AddCloudMetricInput, AZURE_ONLY_STREAMING_MESSAGE, CLOUD_RESOURCE_NOT_FOUND_MESSAGE,
     HOST_SUBSCRIPTION_REQUIRED_MESSAGE,
 };
 use crate::infra_inventory::{self, HostRetry, InventoryPlatform};
@@ -49,7 +48,9 @@ use crate::openstack_reach::{
     ReachPart,
 };
 use crate::shown_image_access::{build_pg_service, enrich_props_for_project};
-use crate::state::{CoreDomainState, NetworkDiscoveryImportRecord, ResourceAiAgentRecord};
+use crate::state::{
+    ConnectionTestContext, CoreDomainState, NetworkDiscoveryImportRecord, ResourceAiAgentRecord,
+};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_permitted_in_project,

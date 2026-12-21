@@ -4,6 +4,7 @@
 //! Strictly HTTP GET only. Every request is held to [`DatabaseHostGuard`] and dials only the
 //! DNS-approved socket addresses.
 
+use super::model_files::recognize_fields_async;
 use super::sampler::ContentScanResult;
 use super::setup::ScanSetup;
 use crate::data_observability::collection::DatabaseHostGuard;
@@ -15,10 +16,16 @@ use chrono::{SecondsFormat, Utc};
 use ou_data_classifier::content_fields::{
     classify_collected_fields, DataStoreLocationKind, FieldsScan, LocationFindings,
 };
+use ou_data_classifier::field_classifier::ModelRecognitions;
 use ou_data_classifier::field_collector::{FieldCollector, FieldCollectorLimits};
+use ou_data_classifier::field_value::FieldValue;
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::json::JsonValue;
+use ou_data_classifier::ner_model::{
+    get_model_warnings, read_model_resume_at, rotate_for_model, with_model_resume_at,
+    ModelTurnTracker, CONTENT_STORE_KEY,
+};
 use ou_data_classifier::path_pattern::to_path_pattern;
 use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
 use ou_data_classifier::unplaced_fields::{
@@ -575,7 +582,7 @@ async fn search_get(
     if let Some(auth) = authorization {
         req = req.header(reqwest::header::AUTHORIZATION, auth);
     }
-    let resp = req.send().await.map_err(|err| {
+    let mut resp = req.send().await.map_err(|err| {
         if err.is_timeout() {
             SearchGetError::Timeout(err.to_string())
         } else {
@@ -589,12 +596,21 @@ async fn search_get(
     {
         return Err(SearchGetError::TooLarge);
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|err| SearchGetError::Transport(err.to_string()))?;
-    if bytes.len() > MAX_SEARCH_RESPONSE_BYTES {
-        return Err(SearchGetError::TooLarge);
+    let initial_cap = resp
+        .content_length()
+        .map_or(0, |len| (len as usize).min(MAX_SEARCH_RESPONSE_BYTES));
+    let mut bytes = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp.chunk().await.map_err(|err| {
+        if err.is_timeout() {
+            SearchGetError::Timeout(err.to_string())
+        } else {
+            SearchGetError::Transport(err.to_string())
+        }
+    })? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_SEARCH_RESPONSE_BYTES {
+            return Err(SearchGetError::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
     }
     Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
 }
@@ -779,12 +795,18 @@ async fn build_search_http_client(
         .approved_addresses(host)
         .await
         .map_err(|r| clean(&r))?;
+    if approved.is_empty() {
+        return Err(format!(
+            "Could not connect to the cluster: Database host {host} could not be reached."
+        ));
+    }
     let is_https = connection.base_url.starts_with("https://");
 
     let mut builder = ou_http_kit::trusting_process_roots(Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(STATEMENT_TIMEOUT);
-    if !approved.is_empty() && host.parse::<std::net::IpAddr>().is_err() {
+    let bare_host = host.trim_matches(['[', ']']);
+    if bare_host.parse::<std::net::IpAddr>().is_err() {
         let port = parsed_url.port_or_known_default().unwrap_or(9200);
         let addrs: Vec<SocketAddr> = approved
             .iter()
@@ -965,9 +987,12 @@ fn is_search_field_excluded(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sample_single_search_group(
     ctx: &SearchGroupSampleCtx<'_>,
     group: &IndexGroup,
+    next_group: Option<&str>,
+    turn: &mut ModelTurnTracker,
     result: &mut ContentScanResult,
     warnings: &mut Vec<String>,
     is_complete: &mut bool,
@@ -1150,7 +1175,21 @@ async fn sample_single_search_group(
         .filter(|f| !is_search_field_excluded(group, &f.path.to_string(), ctx.exclusion_lines))
         .cloned()
         .collect();
+    let recognitions = if ctx.setup.model.is_some() {
+        turn.begin();
+        let owned_fields: Vec<(String, Vec<FieldValue>, bool)> = filtered
+            .iter()
+            .map(|f| (f.path.to_string(), f.values.clone(), false))
+            .collect();
+        let found =
+            recognize_fields_async(ctx.setup.model.as_ref(), CONTENT_STORE_KEY, owned_fields).await;
+        turn.end(&group.name, next_group);
+        found
+    } else {
+        None
+    };
     let mut fields_scan = FieldsScan::new(&ctx.setup.scanner, DataStoreLocationKind::Field);
+    fields_scan.recognitions = recognitions.as_ref().map(|r| r as &dyn ModelRecognitions);
     fields_scan.shadow_detectors = &ctx.setup.shadow_detectors;
     let classified = classify_collected_fields(&filtered, &fields_scan, &mut acc.fingerprints);
     let prefix = format!("{}{LOCATION_SEPARATOR}", group.name);
@@ -1188,6 +1227,7 @@ pub async fn sample_search_store(
     guard: &dyn DatabaseHostGuard,
     read_from: &str,
     exclusions: &[String],
+    previous_state: Option<&Map<String, Value>>,
     setup: &ScanSetup,
 ) -> Result<ContentScanResult, String> {
     let connection = read_search_connection(connection_string)
@@ -1254,7 +1294,13 @@ pub async fn sample_search_store(
         .collect();
     let eligible_count = eligible.len();
     eligible.sort_by_key(|g| i32::from(g.documents == 0));
-    let chosen: Vec<IndexGroup> = eligible.into_iter().take(setup.limits.max_tables).collect();
+    let mut chosen: Vec<IndexGroup> = eligible.into_iter().take(setup.limits.max_tables).collect();
+    let prev_val = previous_state.cloned().map(Value::Object);
+    let resume_at = read_model_resume_at(prev_val.as_ref());
+    let mut turn = ModelTurnTracker::new(setup.model.as_ref(), resume_at.clone());
+    if turn.is_turning() {
+        chosen = rotate_for_model(&chosen, |g| g.name.as_str(), resume_at.as_deref());
+    }
     if eligible_count > chosen.len() {
         is_complete = false;
         push_warning(
@@ -1285,8 +1331,9 @@ pub async fn sample_search_store(
     };
     let total_chosen = chosen.len();
 
-    for group in &chosen {
+    for (idx, group) in chosen.iter().enumerate() {
         if Utc::now() >= setup.limits.deadline {
+            turn.not_reached(&group.name);
             is_complete = false;
             push_warning(
                 &mut warnings,
@@ -1298,6 +1345,7 @@ pub async fn sample_search_store(
             break;
         }
         if result.bytes_read >= setup.limits.max_bytes_total {
+            turn.not_reached(&group.name);
             is_complete = false;
             push_warning(
                 &mut warnings,
@@ -1309,6 +1357,7 @@ pub async fn sample_search_store(
             break;
         }
         if acc.consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
+            turn.not_reached(&group.name);
             is_complete = false;
             push_warning(
                 &mut warnings,
@@ -1322,15 +1371,34 @@ pub async fn sample_search_store(
             acc.consecutive_failures = 0;
             continue;
         }
+        let next_group = if total_chosen > 1 {
+            chosen
+                .get((idx + 1) % total_chosen)
+                .map(|g| g.name.as_str())
+        } else {
+            None
+        };
         sample_single_search_group(
             &sample_ctx,
             group,
+            next_group,
+            &mut turn,
             &mut result,
             &mut warnings,
             &mut is_complete,
             &mut acc,
         )
         .await;
+    }
+
+    for warning in get_model_warnings(setup.model.as_ref(), CONTENT_STORE_KEY) {
+        push_warning(&mut warnings, warning);
+    }
+    if turn.is_turning() || previous_state.is_some() {
+        let next_val = with_model_resume_at(prev_val.as_ref(), turn.next_resume_at().as_deref());
+        if let Value::Object(map) = next_val {
+            result.next_state = Some(map);
+        }
     }
 
     result.locations = acc.locations;
@@ -1345,4 +1413,97 @@ pub async fn sample_search_store(
     result.estimated_records =
         (result.objects_read > 0).then(|| acc.estimated_records.round() as i64);
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use std::net::IpAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[derive(Debug)]
+    struct EmptyApprovedGuard;
+
+    #[async_trait]
+    impl DatabaseHostGuard for EmptyApprovedGuard {
+        async fn refusal(&self, _host: &str) -> Option<String> {
+            None
+        }
+
+        async fn approved_addresses(&self, _host: &str) -> Result<Vec<IpAddr>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn build_search_http_client_fails_closed_when_approved_addresses_are_empty() {
+        let conn = SearchConnection {
+            base_url: "https://search.example.com:9200".to_string(),
+            authorization: None,
+            tls: ClusterTls::Default,
+        };
+        let err = build_search_http_client(&conn, &EmptyApprovedGuard, &[])
+            .await
+            .err()
+            .unwrap_or_default();
+        assert_eq!(
+            err,
+            "Could not connect to the cluster: Database host search.example.com could not be reached."
+        );
+    }
+
+    #[tokio::test]
+    async fn search_get_aborts_chunked_response_exceeding_max_bytes_incrementally() {
+        let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let total_chunks_planned: usize = 32; // 32 * 512 KiB = 16 MiB (> 8 MiB cap)
+        let chunks_sent = Arc::new(AtomicUsize::new(0));
+        let chunks_sent_server = Arc::clone(&chunks_sent);
+        let server = tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf).await;
+            let headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
+            if stream.write_all(headers.as_bytes()).await.is_err() {
+                return;
+            }
+            let payload = vec![b'a'; 512 * 1024];
+            let header = format!("{:x}\r\n", payload.len());
+            for _ in 0..total_chunks_planned {
+                if stream.write_all(header.as_bytes()).await.is_err()
+                    || stream.write_all(&payload).await.is_err()
+                    || stream.write_all(b"\r\n").await.is_err()
+                {
+                    break;
+                }
+                chunks_sent_server.fetch_add(1, Ordering::SeqCst);
+            }
+            let _ = stream.write_all(b"0\r\n\r\n").await;
+        });
+
+        let client = ou_http_kit::trusting_process_roots(Client::builder()).build();
+        assert!(client.is_ok());
+        if let Ok(client) = client {
+            let url = format!("http://{addr}/_search");
+            let res = search_get(&client, &url, None, Duration::from_secs(10)).await;
+            assert!(
+                matches!(res, Err(SearchGetError::TooLarge)),
+                "chunked >8 MiB response must fail with TooLarge"
+            );
+        }
+        let _ = server.await;
+        assert!(
+            chunks_sent.load(Ordering::SeqCst) < total_chunks_planned,
+            "client should abort before reading all 16 MiB"
+        );
+    }
 }

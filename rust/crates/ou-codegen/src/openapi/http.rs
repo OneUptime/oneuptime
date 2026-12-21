@@ -9,6 +9,7 @@ use axum::{Json, Router};
 use bytes::Bytes;
 use moka::notification::RemovalCause;
 use moka::sync::Cache as SyncCache;
+use ou_http_kit::content_negotiation::{accepts_gzip, etag_for_encoding, if_none_match_matches};
 use ou_runtime::app_metrics::cache::{
     count_cache_eviction, count_cache_lookups, CacheOutcome, CacheTier, EvictionReason,
 };
@@ -25,7 +26,15 @@ use super::*;
 #[derive(Debug, Clone)]
 pub(super) struct CachedSpecEntry {
     pub(super) gzip: Bytes,
-    pub(super) etag: String,
+    pub(super) etag_hash: String,
+}
+
+impl CachedSpecEntry {
+    /// Distinct strong ETag per content encoding (RFC 9110 §8.8.3.3):
+    /// `"{hash}-gzip"` for gzipped responses vs `"{hash}"` for raw JSON.
+    pub(super) fn etag(&self, gzipped: bool) -> String {
+        etag_for_encoding(&self.etag_hash, gzipped)
+    }
 }
 
 /// Shared state serving `GET /api/openapi/spec` with LRU-cached scoped specs,
@@ -99,7 +108,7 @@ impl OpenApiHttpState {
             groups,
         })?;
         let entry = Arc::new(CachedSpecEntry {
-            etag: format!("\"{}\"", &generated.gzip_sha256[..16]),
+            etag_hash: generated.gzip_sha256[..16].to_string(),
             gzip: generated.gzip_bytes,
         });
         self.cache.insert(cache_key, Arc::clone(&entry));
@@ -158,9 +167,8 @@ async fn serve_openapi_spec(
     let groups: Option<BTreeSet<String>> = q.group.as_deref().and_then(|raw| {
         let parsed: BTreeSet<String> = raw
             .split(',')
-            .map(str::trim)
+            .map(|part| part.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
             .collect();
         if parsed.is_empty() {
             None
@@ -174,10 +182,8 @@ async fn serve_openapi_spec(
         Err(err) => return openapi_error_response(&err),
     };
 
-    let accepts_gzip = headers
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|ae| ae.to_ascii_lowercase().contains("gzip"));
+    let send_gzip = accepts_gzip(&headers);
+    let etag = entry.etag(send_gzip);
 
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
@@ -186,16 +192,12 @@ async fn serve_openapi_spec(
         HeaderValue::from_static("public, max-age=300"),
     );
     resp_headers.extend(
-        HeaderValue::from_str(&entry.etag)
+        HeaderValue::from_str(&etag)
             .ok()
-            .map(|etag| (header::ETAG, etag)),
+            .map(|val| (header::ETAG, val)),
     );
 
-    if headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|inm| inm.trim() == entry.etag)
-    {
+    if if_none_match_matches(&headers, &etag) {
         return (StatusCode::NOT_MODIFIED, resp_headers).into_response();
     }
 
@@ -203,7 +205,7 @@ async fn serve_openapi_spec(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json; charset=utf-8"),
     );
-    if accepts_gzip {
+    if send_gzip {
         resp_headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
         return (StatusCode::OK, resp_headers, Body::from(entry.gzip.clone())).into_response();
     }

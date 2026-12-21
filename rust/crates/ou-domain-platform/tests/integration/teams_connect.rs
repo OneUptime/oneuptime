@@ -18,13 +18,18 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use chrono::{Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
+use ou_domain_platform::oauth_state::{
+    create_connect_request, WorkspaceConnectRequestData, WorkspacePendingAction,
+    WorkspacePendingActionKind,
+};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
     InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
     PlatformDomainState, PlatformStore,
 };
-use ou_domain_platform::teams_connect::TeamsConnectApp;
+use ou_domain_platform::teams_connect::{TeamsConnectApp, TEAMS_CONNECT_REQUEST_GONE_MESSAGE};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -45,6 +50,10 @@ struct Microsoft {
     id_token_tenant: Option<String>,
     /// The forms posted to the token endpoint.
     token_forms: Vec<(String, HashMap<String, String>)>,
+    /// Optional second page of teams served at `/graph/v1.0/teams-page-2` via `@odata.nextLink`.
+    extra_teams_page: Vec<Value>,
+    /// Override for `/graph/v1.0/me` user id (defaults to `"teams-user-ana"`).
+    me_user_id: Option<String>,
 }
 
 type Shared = Arc<Mutex<Microsoft>>;
@@ -98,6 +107,9 @@ async fn token(
 }
 
 async fn fake_microsoft(microsoft: Shared) -> TestResult<String> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let next_link = format!("{base}/graph/v1.0/teams-page-2");
     let app = Router::new()
         .route("/login/{tenant}/oauth2/v2.0/token", post(token))
         .route(
@@ -115,18 +127,56 @@ async fn fake_microsoft(microsoft: Shared) -> TestResult<String> {
         )
         .route(
             "/graph/v1.0/teams",
-            get(|| async {
-                Json(json!({ "value": [
-                    { "id": "team-sre", "displayName": "SRE" },
-                    { "id": "team-unnamed" },
-                ]}))
+            get({
+                let next_link = next_link.clone();
+                move |State(ms): State<Shared>| {
+                    let next_link = next_link.clone();
+                    async move {
+                        let has_more = !ms
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .extra_teams_page
+                            .is_empty();
+                        if has_more {
+                            Json(json!({
+                                "value": [
+                                    { "id": "team-sre", "displayName": "SRE" },
+                                    { "id": "team-unnamed" },
+                                ],
+                                "@odata.nextLink": next_link,
+                            }))
+                        } else {
+                            Json(json!({ "value": [
+                                { "id": "team-sre", "displayName": "SRE" },
+                                { "id": "team-unnamed" },
+                            ]}))
+                        }
+                    }
+                }
+            }),
+        )
+        .route(
+            "/graph/v1.0/teams-page-2",
+            get(|State(ms): State<Shared>| async move {
+                let items = ms
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .extra_teams_page
+                    .clone();
+                Json(json!({ "value": items }))
             }),
         )
         .route(
             "/graph/v1.0/me",
-            get(|| async {
+            get(|State(ms): State<Shared>| async move {
+                let id = ms
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .me_user_id
+                    .clone()
+                    .unwrap_or_else(|| "teams-user-ana".to_owned());
                 Json(json!({
-                    "id": "teams-user-ana",
+                    "id": id,
                     "displayName": "Ana",
                     "userPrincipalName": "ana@contoso.com",
                 }))
@@ -142,8 +192,6 @@ async fn fake_microsoft(microsoft: Shared) -> TestResult<String> {
             }),
         )
         .with_state(microsoft);
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let base = format!("http://{}", listener.local_addr()?);
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -222,8 +270,8 @@ async fn seed(pool: &PgPool, project: Uuid, user: Uuid, permission: &str) -> Tes
 }
 
 /// A platform on `pool` with the Teams app the documented settings set up,
-/// talking to the fake Microsoft at `base`.
-fn platform(pool: &PgPool, base: &str) -> Router {
+/// talking to the fake Microsoft at `base`, returning both shared state and router.
+fn platform_with_state(pool: &PgPool, base: &str) -> (Arc<PlatformDomainState>, Router) {
     let env = EnvSource::from_pairs([
         ("MICROSOFT_TEAMS_APP_CLIENT_ID", APP_ID),
         ("MICROSOFT_TEAMS_APP_CLIENT_SECRET", APP_SECRET),
@@ -247,7 +295,15 @@ fn platform(pool: &PgPool, base: &str) -> Router {
         },
         ..TeamsConnectApp::from_env(&env)
     };
-    common::router(Arc::new(state))
+    let state = Arc::new(state);
+    let router = common::router(Arc::clone(&state));
+    (state, router)
+}
+
+/// A platform on `pool` with the Teams app the documented settings set up,
+/// talking to the fake Microsoft at `base`.
+fn platform(pool: &PgPool, base: &str) -> Router {
+    platform_with_state(pool, base).1
 }
 
 /// Admin consent, leg 1: what the consent screen sends back is answered with
@@ -527,5 +583,312 @@ async fn connect_microsoft_teams_proves_the_tenant_and_keeps_the_teams() -> Test
             json!({ "id": "team-sre", "name": "SRE" }),
         ]
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn teams_admin_consent_paginates_all_teams_and_connect_request_flow_works() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let microsoft: Shared = Arc::default();
+    microsoft
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .extra_teams_page = vec![json!({ "id": "team-page2", "displayName": "Page 2 Team" })];
+    let base = fake_microsoft(Arc::clone(&microsoft)).await?;
+    let (state, router) = platform_with_state(&pool, &base);
+    let (project, other_project, admin, member) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    seed(&pool, project, admin, "ProjectAdmin").await?;
+    seed(&pool, project, member, "ProjectMember").await?;
+    let (project_id, admin_id, member_id) =
+        (project.to_string(), admin.to_string(), member.to_string());
+    let admin_hdrs = user_headers(&admin_id, &project_id);
+    let member_hdrs = member_headers(&member_id, &project_id, "ProjectMember");
+
+    // Part A: Admin consent follows @odata.nextLink and stores teams from every page.
+    let (sign_in, cookie) = consent(&router, &admin_hdrs, &microsoft).await?;
+    let done = send(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/microsoft-teams/admin-consent/callback?code=consent-code&state={}",
+            query_param(&sign_in, "state").ok_or("no state")?
+        ),
+        &[("cookie", cookie.as_str())],
+        None,
+    )
+    .await?;
+    let landed = done.header("location").ok_or("no redirect")?.to_owned();
+    assert!(landed.contains("adminConsent=success"), "{landed}");
+    let misc: Value = sqlx::query_scalar(
+        r#"SELECT "miscData" FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams' AND "deletedAt" IS NULL"#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        misc["availableTeams"],
+        json!({
+            "team-sre": { "id": "team-sre", "name": "SRE" },
+            "team-unnamed": { "id": "team-unnamed", "name": "Unnamed Team" },
+            "team-page2": { "id": "team-page2", "name": "Page 2 Team" },
+        })
+    );
+
+    // Part B: Seed Incident states, severity, and open Incident for Teams ?connect= flow.
+    let created_state_id = Uuid::new_v4();
+    let ack_state_id = Uuid::new_v4();
+    let severity_id = Uuid::new_v4();
+    let incident_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color",
+               "order", "isCreatedState", "isAcknowledgedState", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Created', $3, '#ef4444', 1, true, false, NOW(), NOW()),
+                  ($4, 1, $2, 'Acknowledged', $5, '#f59e0b', 2, false, true, NOW(), NOW())"#,
+    )
+    .bind(created_state_id)
+    .bind(project)
+    .bind(format!("is-created-{}", created_state_id.simple()))
+    .bind(ack_state_id)
+    .bind(format!("is-ack-{}", ack_state_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color",
+               "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Critical', $3, '#dc2626', 1, NOW(), NOW())"#,
+    )
+    .bind(severity_id)
+    .bind(project)
+    .bind(format!("isev-{}", severity_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+               "currentIncidentStateId", "incidentSeverityId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Queue backup', $3, $4, $5, NOW(), NOW())"#,
+    )
+    .bind(incident_id)
+    .bind(project)
+    .bind(format!("inc-{}", incident_id.simple()))
+    .bind(created_state_id)
+    .bind(severity_id)
+    .execute(&pool)
+    .await?;
+
+    // Expired and wrong-project ?connect= tokens return 400 TEAMS_CONNECT_REQUEST_GONE_MESSAGE.
+    let expired_token = create_connect_request(
+        state.workspace_cache.as_ref(),
+        Utc::now() - ChronoDuration::minutes(31),
+        WorkspaceConnectRequestData {
+            workspace_type: "MicrosoftTeams".to_owned(),
+            project_id: project_id.clone(),
+            workspace_user_id: "TEAMS-USER-ANA".to_owned(),
+            purpose: "acknowledge this incident".to_owned(),
+            pending_action: None,
+            again: None,
+            slack: None,
+            teams: None,
+        },
+    )
+    .await
+    .map_err(|e| format!("create expired request: {e}"))?;
+    let expired_res = send(
+        &router,
+        Method::GET,
+        &format!("/api/microsoft-teams/sign-in-url?connect={expired_token}"),
+        &member_hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(expired_res.status, StatusCode::BAD_REQUEST);
+    assert!(expired_res
+        .text()?
+        .contains(TEAMS_CONNECT_REQUEST_GONE_MESSAGE));
+
+    let other_proj_token = create_connect_request(
+        state.workspace_cache.as_ref(),
+        Utc::now(),
+        WorkspaceConnectRequestData {
+            workspace_type: "MicrosoftTeams".to_owned(),
+            project_id: other_project.to_string(),
+            workspace_user_id: "TEAMS-USER-ANA".to_owned(),
+            purpose: "acknowledge this incident".to_owned(),
+            pending_action: None,
+            again: None,
+            slack: None,
+            teams: None,
+        },
+    )
+    .await
+    .map_err(|e| format!("create other-project request: {e}"))?;
+    let other_proj_res = send(
+        &router,
+        Method::GET,
+        &format!("/api/microsoft-teams/sign-in-url?connect={other_proj_token}"),
+        &member_hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(other_proj_res.status, StatusCode::BAD_REQUEST);
+    assert!(other_proj_res
+        .text()?
+        .contains(TEAMS_CONNECT_REQUEST_GONE_MESSAGE));
+
+    // Valid Teams ?connect= request with uppercase Entra ID to verify case-insensitive match.
+    let connect_token = create_connect_request(
+        state.workspace_cache.as_ref(),
+        Utc::now(),
+        WorkspaceConnectRequestData {
+            workspace_type: "MicrosoftTeams".to_owned(),
+            project_id: project_id.clone(),
+            workspace_user_id: "TEAMS-USER-ANA".to_owned(),
+            purpose: "acknowledge this incident".to_owned(),
+            pending_action: Some(WorkspacePendingAction {
+                kind: WorkspacePendingActionKind::Acknowledge,
+                event_type: "Incident".to_owned(),
+                event_id: incident_id.to_string(),
+                message: None,
+                public_note_approval: None,
+            }),
+            again: None,
+            slack: None,
+            teams: None,
+        },
+    )
+    .await
+    .map_err(|e| format!("create valid Teams connect request: {e}"))?;
+
+    // Wrong Microsoft Entra account is refused BEFORE saving any WorkspaceUserAuthToken.
+    microsoft
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .me_user_id = Some("different-entra-id".to_owned());
+    let wrong_start = send(
+        &router,
+        Method::GET,
+        &format!("/api/microsoft-teams/sign-in-url?connect={connect_token}"),
+        &member_hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        wrong_start.status,
+        StatusCode::OK,
+        "{}",
+        wrong_start.text()?
+    );
+    let wrong_cookie = binding_cookie(wrong_start.header("set-cookie"))?;
+    let wrong_url = wrong_start.json()?["authorizationUrl"]
+        .as_str()
+        .ok_or("no authorizationUrl")?
+        .to_owned();
+    let wrong_cb = send(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/microsoft-teams/auth?code=user-code&state={}",
+            query_param(&wrong_url, "state").ok_or("no state")?
+        ),
+        &[("cookie", wrong_cookie.as_str())],
+        None,
+    )
+    .await?;
+    let wrong_landed = wrong_cb.header("location").ok_or("no redirect")?.to_owned();
+    assert!(
+        wrong_landed.contains("error=teams-other-account"),
+        "wrong Entra account must redirect with error=teams-other-account: {wrong_landed}"
+    );
+    let saved_after_wrong: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "WorkspaceUserAuthToken"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "workspaceType" = 'MicrosoftTeams'
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project)
+    .bind(member)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        saved_after_wrong, 0,
+        "wrong Entra account must not save any WorkspaceUserAuthToken"
+    );
+
+    // Matching Entra account (case-insensitive) links, spends token, acknowledges incident, and sets pressed=done.
+    microsoft
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .me_user_id = Some("teams-user-ana".to_owned());
+    let good_start = send(
+        &router,
+        Method::GET,
+        &format!("/api/microsoft-teams/sign-in-url?connect={connect_token}"),
+        &member_hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(good_start.status, StatusCode::OK, "{}", good_start.text()?);
+    let good_cookie = binding_cookie(good_start.header("set-cookie"))?;
+    let good_url = good_start.json()?["authorizationUrl"]
+        .as_str()
+        .ok_or("no authorizationUrl")?
+        .to_owned();
+    let good_cb = send(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/microsoft-teams/auth?code=user-code&state={}",
+            query_param(&good_url, "state").ok_or("no state")?
+        ),
+        &[("cookie", good_cookie.as_str())],
+        None,
+    )
+    .await?;
+    let good_landed = good_cb.header("location").ok_or("no redirect")?.to_owned();
+    assert_eq!(
+        query_param(&good_landed, "pressed").as_deref(),
+        Some("done"),
+        "expected pressed=done in Teams redirect: {good_landed}"
+    );
+    let linked_user: String = sqlx::query_scalar(
+        r#"SELECT "workspaceUserId" FROM "WorkspaceUserAuthToken"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "workspaceType" = 'MicrosoftTeams'
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project)
+    .bind(member)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(linked_user, "teams-user-ana");
+    let timeline_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentStateTimeline"
+           WHERE "projectId" = $1 AND "incidentId" = $2 AND "incidentStateId" = $3
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project)
+    .bind(incident_id)
+    .bind(ack_state_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        timeline_count, 1,
+        "pending Acknowledge action must insert an IncidentStateTimeline row"
+    );
+
+    // Replaying the spent connect token fails with 400 TEAMS_CONNECT_REQUEST_GONE_MESSAGE.
+    let replay = send(
+        &router,
+        Method::GET,
+        &format!("/api/microsoft-teams/sign-in-url?connect={connect_token}"),
+        &member_hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(replay.status, StatusCode::BAD_REQUEST);
+    assert!(replay.text()?.contains(TEAMS_CONNECT_REQUEST_GONE_MESSAGE));
     Ok(())
 }

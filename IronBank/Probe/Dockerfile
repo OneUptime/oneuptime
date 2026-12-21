@@ -34,6 +34,7 @@ USER root
 COPY --from=release /usr/local/share/ca-certificates /usr/local/share/ca-certificates
 COPY --from=release /usr/local/bin/oneuptime /usr/local/bin/oneuptime
 COPY --from=release /usr/local/bin/oneuptime-healthcheck /usr/local/bin/oneuptime-healthcheck
+COPY --from=release /usr/src/DataSecurityModel /usr/src/DataSecurityModel
 
 # iputils-ping carries cap_net_raw+p (permitted, not effective) so ping works
 # both with unprivileged ICMP sockets and raw sockets without failing under

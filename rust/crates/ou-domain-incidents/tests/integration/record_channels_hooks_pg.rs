@@ -6,6 +6,7 @@
 //! sent - the channel its rule opens, its "Created" card first and what was said of it meanwhile
 //! after it, its owner invited, each change posted, and the channel archived once it is resolved.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,7 +20,12 @@ use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::props::{PlanType, UserPermission, UserTenantAccessPermission};
-use ou_db_pg::workspace_messaging::{WorkspaceMessaging, WorkspaceMessagingRelay};
+use ou_db_pg::workspace_messaging::{
+    ChannelMembersNotAdded, PlaybookApproval, PlaybookApprovalRendered, WorkspaceAccount,
+    WorkspaceChannelNameSource, WorkspaceChannelsCreated, WorkspaceInviteReason, WorkspaceMessage,
+    WorkspaceMessageBlocks, WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspaceMessagingRelay,
+    WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType,
+};
 use ou_db_pg::SqlxPgExecutor;
 use ou_db_pg::{CreateBy, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig};
 use ou_domain_core::monitor_status_hooks::register_monitor_status_hooks;
@@ -177,11 +183,139 @@ impl ConnectionTokens for NoSignIns {
     }
 }
 
+#[derive(Debug, Clone)]
+struct InviteTrackingRelay {
+    inner: WorkspaceMessagingRelay,
+    invites_completed: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl WorkspaceMessaging for InviteTrackingRelay {
+    async fn open_record_channels(
+        &self,
+        record: &WorkspaceRecord,
+        name: &WorkspaceChannelNameSource,
+        is_private: bool,
+    ) -> WorkspaceChannelsCreated {
+        self.inner
+            .open_record_channels(record, name, is_private)
+            .await
+    }
+
+    async fn open_channels_for_rules_that_now_match(
+        &self,
+        record: &WorkspaceRecord,
+    ) -> Vec<WorkspaceRecordChannel> {
+        self.inner
+            .open_channels_for_rules_that_now_match(record)
+            .await
+    }
+
+    async fn note_members_not_added(
+        &self,
+        record: &WorkspaceRecord,
+        members: &[ChannelMembersNotAdded],
+    ) {
+        self.inner.note_members_not_added(record, members).await;
+    }
+
+    async fn post_message(&self, message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage> {
+        self.inner.post_message(message).await
+    }
+
+    async fn post_held_messages(&self, record: &WorkspaceRecord) -> Result<(), String> {
+        self.inner.post_held_messages(record).await
+    }
+
+    async fn post_messages_together(&self, messages: &WorkspaceMessagesOfMany) {
+        self.inner.post_messages_together(messages).await;
+    }
+
+    async fn connected_workspaces(&self, project_id: &str) -> Vec<WorkspaceType> {
+        self.inner.connected_workspaces(project_id).await
+    }
+
+    async fn account_in_workspace(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        workspace_type: WorkspaceType,
+    ) -> Option<WorkspaceAccount> {
+        self.inner
+            .account_in_workspace(project_id, user_id, workspace_type)
+            .await
+    }
+
+    async fn invite_users(
+        &self,
+        record: &WorkspaceRecord,
+        user_ids: &[String],
+        reason: WorkspaceInviteReason,
+    ) {
+        self.inner.invite_users(record, user_ids, reason).await;
+        self.invites_completed.fetch_add(1, Ordering::SeqCst);
+    }
+
+    async fn invite_teams(&self, record: &WorkspaceRecord, team_ids: &[String]) {
+        self.inner.invite_teams(record, team_ids).await;
+    }
+
+    async fn archive_record_channels(&self, record: &WorkspaceRecord, markdown: &str) {
+        self.inner.archive_record_channels(record, markdown).await;
+    }
+
+    async fn refresh_channel_topic(&self, record: &WorkspaceRecord) {
+        self.inner.refresh_channel_topic(record).await;
+    }
+
+    async fn refresh_announcement_card(&self, record: &WorkspaceRecord) {
+        self.inner.refresh_announcement_card(record).await;
+    }
+
+    fn refresh_on_call_policy_run_message(&self, execution_log_id: &str) {
+        self.inner
+            .refresh_on_call_policy_run_message(execution_log_id);
+    }
+
+    async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize {
+        self.inner.post_playbook_approval(approval).await
+    }
+
+    async fn render_playbook_approval(
+        &self,
+        approval: &PlaybookApproval,
+    ) -> Option<PlaybookApprovalRendered> {
+        self.inner.render_playbook_approval(approval).await
+    }
+
+    async fn refresh_playbook_approvals(&self, project_id: &str, run_id: &str) {
+        self.inner
+            .refresh_playbook_approvals(project_id, run_id)
+            .await;
+    }
+
+    async fn start_video_calls_for_record(&self, record: &WorkspaceRecord) {
+        self.inner.start_video_calls_for_record(record).await;
+    }
+
+    async fn refresh_kept_message_blocks(
+        &self,
+        project_id: &str,
+        message_key: &str,
+        blocks: &[WorkspaceMessageBlocks],
+    ) {
+        self.inner
+            .refresh_kept_message_blocks(project_id, message_key, blocks)
+            .await;
+    }
+}
+
 struct World {
     _database: ou_testkit::TestPgDatabase,
     pool: PgPool,
     service: Arc<PgService>,
     relay: WorkspaceMessagingRelay,
+    invites_completed: Arc<AtomicUsize>,
     workspaces: Shared,
     base: String,
     project: Uuid,
@@ -308,6 +442,7 @@ impl World {
             pool,
             service,
             relay,
+            invites_completed: Arc::new(AtomicUsize::new(0)),
             workspaces,
             base,
             project,
@@ -693,6 +828,10 @@ impl World {
     /// Sends the page of `user` the run `run` wrote, as the escalation engine sends it, through
     /// the server's dispatcher, which tells the workspaces through the relay as the app wires it.
     async fn send_page(&self, run: Uuid, user: Uuid) {
+        let tracked = InviteTrackingRelay {
+            inner: self.relay.clone(),
+            invites_completed: Arc::clone(&self.invites_completed),
+        };
         let dispatcher = LiveNotificationDispatcher::new(
             self.pool.clone(),
             None,
@@ -700,7 +839,7 @@ impl World {
             "record-channels-secret",
             None,
         )
-        .with_workspace_messaging(Arc::new(self.relay.clone()) as Arc<dyn WorkspaceMessaging>);
+        .with_workspace_messaging(Arc::new(tracked) as Arc<dyn WorkspaceMessaging>);
         // Whether the person was reached by email or text is not what this is about: they have
         // no way to be reached here.
         let _ = dispatcher
@@ -711,6 +850,23 @@ impl World {
                 "Checkout down",
             )
             .await;
+    }
+
+    /// Waits until `count` background `invite_users` calls triggered by [`Self::send_page`] have
+    /// completed (short 10 ms polling up to 5 s).
+    async fn wait_until_invites_completed(&self, count: usize) -> TestResult {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while self.invites_completed.load(Ordering::SeqCst) < count {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "timed out waiting for {count} background invite_users calls (completed {})",
+                    self.invites_completed.load(Ordering::SeqCst)
+                )
+                .into());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
     }
 
     /// What a record's feed says of the events of `event_type`, with each entry's colour, oldest
@@ -1170,12 +1326,12 @@ async fn the_person_a_page_reaches_joins_the_incidents_channel() -> TestResult {
     let responding = world.page(&incident, ada, false).await?;
     world.send_page(responding, ada).await;
     let invites = world.sent_soon("conversations.invite", 1).await;
+    world.wait_until_invites_completed(1).await?;
     assert_eq!(invited(&invites), ["U_ADA"], "{invites:?}");
     assert!(
         invites.iter().all(|invite| invite["channel"] == "C1"),
         "{invites:?}"
     );
-    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(invited(&world.sent("conversations.invite")), ["U_ADA"]);
     Ok(())
 }
@@ -1203,8 +1359,7 @@ async fn a_rule_that_adds_no_on_call_responders_adds_nobody_paged() -> TestResul
 
     let run = world.page(&incident, ada, false).await?;
     world.send_page(run, ada).await;
-    // What a page posts in the channel, if anything, has gone out by now.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    world.wait_until_invites_completed(1).await?;
     assert_eq!(
         invited(&world.sent("conversations.invite")),
         Vec::<String>::new()

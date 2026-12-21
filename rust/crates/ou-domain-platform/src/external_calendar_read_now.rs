@@ -11,8 +11,8 @@
 //! and is refused while the calendar is off or within half a minute of its
 //! last read.
 
+use crate::caller_guard::{CallerGuard, Check};
 use crate::state::PlatformDomainState;
-use crate::unserved::{Check, Unserved};
 use crate::RequestHeaders;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -40,13 +40,10 @@ const NO_POSTGRES: &str =
 
 /// Who may ask: a person of the project, or one of its API keys, while
 /// Scheduled Maintenance is on.
-static CALLER: Unserved = Unserved::thrown(
-    &[
-        Check::ProductOn(ProductKey::ScheduledMaintenance),
-        Check::Principal,
-    ],
-    "",
-);
+static CALLER: CallerGuard = CallerGuard::thrown(&[
+    Check::ProductOn(ProductKey::ScheduledMaintenance),
+    Check::Principal,
+]);
 
 /// What the answer says of the calendar. Never its link, which can be a
 /// secret.

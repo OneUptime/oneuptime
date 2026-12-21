@@ -122,10 +122,16 @@ enum Piece {
 
 fn pieces_of(pattern: &str) -> Vec<Piece> {
     let mut pieces = Vec::new();
-    let mut characters = pattern.chars();
+    let mut characters = pattern.chars().peekable();
     while let Some(character) = characters.next() {
         pieces.push(match character {
-            '\\' => Piece::Character(characters.next().unwrap_or('\\')),
+            '\\' => match characters.peek().copied() {
+                Some(escaped @ ('*' | '?' | '\\')) => {
+                    characters.next();
+                    Piece::Character(escaped)
+                }
+                _ => Piece::Character('\\'),
+            },
             '*' => Piece::Any,
             '?' => Piece::One,
             character => Piece::Character(character),
@@ -254,7 +260,7 @@ fn screen_value(
             Held::Attribute(value) => ScreenVerdict::of(value.is_none()),
             Held::Number(number) => ScreenVerdict::of(*number == 0.0),
             Held::Text(text) => ScreenVerdict::of(text.is_empty()),
-            Held::List(_) => Maybe,
+            Held::List(items) => ScreenVerdict::of(items.is_empty()),
         };
     }
     let written = value.to_text();
@@ -263,9 +269,9 @@ fn screen_value(
             matches!(value, SigmaValue::Bool(_) | SigmaValue::Text(_)) && written == "true";
         return match held {
             Held::Attribute(value) => ScreenVerdict::of(value.is_some() == wants_it),
-            held => held.text().map_or(Maybe, |text| {
-                ScreenVerdict::of(!text.is_empty() == wants_it)
-            }),
+            Held::Number(number) => ScreenVerdict::of((*number != 0.0) == wants_it),
+            Held::List(items) => ScreenVerdict::of((!items.is_empty()) == wants_it),
+            Held::Text(text) => ScreenVerdict::of((!text.is_empty()) == wants_it),
         };
     }
     if requirement.has("re") {
@@ -318,18 +324,21 @@ fn screen_requirement(row: &Value, requirement: &SigmaFieldRequirement) -> Scree
     }
     let held = Held::of(row, &requirement.field);
     let is_windash = requirement.has("windash");
-    let mut verdicts = Vec::new();
+    let mut verdicts = Vec::with_capacity(requirement.values.len());
     for value in &requirement.values {
         if !is_windash {
             verdicts.push(screen_value(&held, requirement, value));
             continue;
         }
         let text = value.to_text();
+        let original = screen_value(&held, requirement, &SigmaValue::Text(text.clone()));
         if text.contains('-') {
             let slashed = SigmaValue::Text(text.replace('-', "/"));
-            verdicts.push(screen_value(&held, requirement, &slashed));
+            let alt = screen_value(&held, requirement, &slashed);
+            verdicts.push(ScreenVerdict::any(&[original, alt]));
+        } else {
+            verdicts.push(original);
         }
-        verdicts.push(screen_value(&held, requirement, &SigmaValue::Text(text)));
     }
     if requirement.has("all") {
         ScreenVerdict::all(&verdicts)
@@ -518,5 +527,47 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         assert!(matches_pieces(&text, &pieces_of("a*a**")));
         assert!(matches_pieces(&[], &pieces_of("**")) && !matches_pieces(&[], &pieces_of("?")));
+    }
+
+    #[test]
+    fn windash_all_exists_null_and_windows_paths_match_clickhouse() {
+        // |windash|all: each value accepts dash OR slash, and all values must match.
+        let mixed = json!({ "processCommandLine": "powershell.exe /enc AAAA -nop" });
+        let missing_second = json!({ "processCommandLine": "powershell.exe /enc AAAA" });
+        assert_eq!(
+            field("cmdline|windash|contains|all: ['-enc', '-nop']", &mixed),
+            Some(Yes)
+        );
+        assert_eq!(
+            field(
+                "cmdline|windash|contains|all: ['-enc', '-nop']",
+                &missing_second
+            ),
+            Some(No)
+        );
+
+        // |exists and null on Number (0 = unset) and Array (empty = unset).
+        let unset = json!({ "targetPort": 0, "observables": [] });
+        let set = json!({ "targetPort": 443, "observables": ["198.51.100.1"] });
+        assert_eq!(field("targetPort|exists: true", &unset), Some(No));
+        assert_eq!(field("targetPort|exists: false", &unset), Some(Yes));
+        assert_eq!(field("targetPort|exists: true", &set), Some(Yes));
+        assert_eq!(field("targetPort|exists: false", &set), Some(No));
+        assert_eq!(field("observables|exists: true", &unset), Some(No));
+        assert_eq!(field("observables|exists: false", &unset), Some(Yes));
+        assert_eq!(field("observables: null", &unset), Some(Yes));
+        assert_eq!(field("observables|exists: true", &set), Some(Yes));
+        assert_eq!(field("observables: null", &set), Some(No));
+
+        // Windows path backslash before non-wildcard letters is preserved literally;
+        // \* and \? and \\ still escape wildcards/backslash.
+        let real_cmd = json!({ "processPath": r"C:\Windows\System32\cmd.exe" });
+        let false_cmd = json!({ "processPath": r"C:\tools\mycmd.exe" });
+        assert_eq!(field(r"Image|endswith: '\cmd.exe'", &real_cmd), Some(Yes));
+        assert_eq!(field(r"Image|endswith: '\cmd.exe'", &false_cmd), Some(No));
+        let literal_star = json!({ "message": "a*b" });
+        let other_star = json!({ "message": "axxxb" });
+        assert_eq!(field(r"message: 'a\*b'", &literal_star), Some(Yes));
+        assert_eq!(field(r"message: 'a\*b'", &other_star), Some(No));
     }
 }

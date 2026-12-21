@@ -24,16 +24,16 @@ Where buyers find each listing, as its marketplace links it:
 
 | Marketplace  | Listing                                                                                                         | Seen public |
 | ------------ | --------------------------------------------------------------------------------------------------------------- | ----------- |
-| AWS          | Not public yet: product `prod-5ijwaqpun3coo` is Limited (the seller account and its allowlist only)             |             |
+| AWS          | `https://aws.amazon.com/marketplace/pp/prodview-zbaj5q6cglvdw` (product `prod-5ijwaqpun3coo`)                   | 2026-12-04  |
 | Microsoft    | `https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise` (offer `oneuptime-enterprise`) | 2026-10-21  |
 | Google Cloud | `https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise`               | 2026-12-01  |
 
 The website names the public ones (the Resellers page's "Buy through your
 cloud marketplace" section, and a line under the self-hosted page's
 Enterprise Edition call to action) from
-[packages/Home/Utils/CloudMarketplaces.ts](../../../../Home/Utils/CloudMarketplaces.ts),
+[rust/crates/ou-home/data/home-catalog.json.gz](../../rust/crates/ou-home/data/home-catalog.json.gz),
 and says "Coming soon" for the others. When a listing goes public, put its
-address in that file as well as here, exactly as the marketplace links it.
+address in that catalog as well as here, exactly as the marketplace links it.
 
 Written on **17 October 2026**, together with the billing code and the
 packaging, before any self-hosted listing existed. Nothing in this guide had
@@ -1136,13 +1136,11 @@ docker buildx build --platform linux/amd64 --provenance=false \
   --push "$OUT"
 ```
 
-The deployer replaces the kubectl in Google's `deployer_helm` with one
-pinned by version and sha256 (`KUBECTL_VERSION` and `KUBECTL_SHA256` in
-`google-cloud/deployer.Dockerfile`): `deployer_helm` 13.0.18 ships a kubectl
-built with a Go that Google's scan refuses. The build stops if
-`deployer_helm` moves to another Kubernetes minor, since the swap would then
-replace nothing: move the pin to that minor. Drop the swap once
-`deployer_helm`'s own kubectl passes the scan.
+The deployer uses the kubectl bundled in Google's rebuilt
+`deployer_helm:latest` image (which moved to Kubernetes `v1.38.0` / Go
+`1.27.5` in December 2026, retiring the earlier `v1.37` override). If a
+future `deployer_helm` build again carries a kubectl Google's scan
+refuses, restore a pinned download in `google-cloud/deployer.Dockerfile`.
 
 **Testing is Google's**: its review installs and tests each version we
 submit. We keep no GKE test cluster: it would cost money (the usage
@@ -1924,7 +1922,9 @@ rejection, go-live and price change.
 | 2026-12-03 | AWS         | $0 test private offer (c5icae9jjbusia4910t849pf2) to ours and AWS's five accounts, go-ahead         | Agent      |
 | 2026-12-03 | AWS         | `users` at USD 0.10 on offer-nazez256wqin4 (5p1j511ntb46p8sw9k2ckk224), with the go-ahead           | Agent      |
 | 2026-12-03 | AWS         | Published for review, with the go-ahead (bhvndj72wxlf5insgyav9tt9k): 3 to 5 business days           | Agent      |
+| 2026-12-04 | AWS         | Listing published and public (`prodview-zbaj5q6cglvdw`)                                             | AWS        |
 | 2026-12-16 | AWS         | EKS add-on: the agent (`oneuptime/agent`) is one image, in a repository `agent` not yet added       | Agent      |
+| 2026-12-21 | AWS         | Legacy version `14.0.76` restricted (`z5vxfuua1kkjxvihoz1gfmc1`) after `ContainerSecurity@3.0` notice; website and buyer guide link `prodview-zbaj5q6cglvdw` | Agent      |
 
 ## Notes for agents driving the browser
 

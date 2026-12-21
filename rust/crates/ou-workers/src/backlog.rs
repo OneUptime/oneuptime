@@ -21,21 +21,7 @@ use ou_cache::CacheBackend;
 use crate::queues::QueueName;
 use crate::{QueueBacklogProvider, WorkerError, WorkerQueueBackend};
 
-/// The key that says ClickHouse pushes back on the telemetry's inserts
-/// (`TELEMETRY_INSERT_BACKPRESSURE_KEY`).
-pub const TELEMETRY_INSERT_BACKPRESSURE_KEY: &str =
-    ou_admin::clickhouse_health::INSERT_BACKPRESSURE_KEY;
-
-/// Whether ClickHouse pushes back on the telemetry's inserts, as
-/// `TelemetryInsertBackpressure.isActive` asks: the key is there. A cache
-/// that does not answer says no, as Node's does without a connection.
-pub async fn is_clickhouse_pushing_back(cache: &dyn CacheBackend) -> bool {
-    // Node asks EXISTS; the key holds a string, which GET reads the same.
-    matches!(
-        cache.get(TELEMETRY_INSERT_BACKPRESSURE_KEY).await,
-        Ok(Some(_))
-    )
-}
+pub use ou_telemetry::{is_clickhouse_pushing_back, TELEMETRY_INSERT_BACKPRESSURE_KEY};
 
 /// The backlog of `queues` in `backend`, leaving out the queues that insert
 /// into ClickHouse while `cache` says ClickHouse pushes back. The key is read

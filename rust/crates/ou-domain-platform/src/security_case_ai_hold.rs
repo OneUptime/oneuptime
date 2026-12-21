@@ -1237,7 +1237,7 @@ pub async fn end_hold(
     );
     enqueue(Some(pool), &job, &what).await;
 
-    let _ = carry_on_waiting_runs(pool, project_id, case_id).await;
+    let _resumed = carry_on_waiting_runs(pool, project_id, case_id).await;
     true
 }
 
@@ -1309,7 +1309,14 @@ pub async fn on_case_changed(
         return;
     }
     if is_priority_raised || is_status_changed {
-        let _ = review(pool, service, project_id, case_id, now).await;
+        if let Err(error) = review(pool, service, project_id, case_id, now).await {
+            tracing::error!(
+                %project_id,
+                %case_id,
+                %error,
+                "SecurityCaseAiHold: could not review held case after change"
+            );
+        }
     }
 }
 
@@ -1479,7 +1486,7 @@ pub async fn review_holds(
         }
     }
 
-    let _ = carry_on_left_runs(pool, now).await;
+    let _resumed = carry_on_left_runs(pool, now).await;
     Ok(ended)
 }
 

@@ -1213,6 +1213,8 @@ fn execution_log(id: &str, created_at: chrono::DateTime<Utc>) -> ExecutionLogRec
         created_at,
         passed_on_user_ids: Vec::new(),
         is_test_page: false,
+        test_page_record_kind: None,
+        test_page_severity_id: None,
         started_by_user_id: None,
         execute_next_escalation_rule_in_minutes: 0,
         walks_escalation: false,

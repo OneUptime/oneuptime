@@ -42,8 +42,8 @@ use ou_database_agent::rows::{
     read_count, read_exclusions, read_freshness_age, Cell, CheckValue, ColumnRow, RawTable, Row,
 };
 use ou_database_agent::session::{
-    Param, ReadOnlySession, SessionError, APPLICATION_NAME, CONNECT_TIMEOUT, LOCK_TIMEOUT,
-    STATEMENT_TIMEOUT,
+    pg_row_to_agent_row, Param, ReadOnlySession, SessionError, APPLICATION_NAME, CONNECT_TIMEOUT,
+    LOCK_TIMEOUT, STATEMENT_TIMEOUT,
 };
 use ou_database_agent::statements::{catalog_key, postgres_view_lineage_sql};
 use ou_database_agent::work::{
@@ -55,11 +55,8 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::mysql::MySqlConnectOptions;
-use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow, PgValueFormat};
-use sqlx::{
-    AssertSqlSafe, Column as _, ConnectOptions as _, Connection as _, Executor as _, Row as _,
-    TypeInfo as _, ValueRef as _,
-};
+use sqlx::postgres::{PgConnectOptions, PgConnection};
+use sqlx::{AssertSqlSafe, ConnectOptions as _, Connection as _, Executor as _};
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::time::Duration;

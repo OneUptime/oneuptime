@@ -21,6 +21,7 @@
 //!
 //! Each change is recorded in the audit log as the person who made it.
 
+use crate::caller_guard::caller_holds_any;
 use crate::data_observability::collection::{
     queue_collections, DueStoreCollection, OBJECT_STORE_KINDS,
 };
@@ -35,7 +36,6 @@ use crate::data_observability::js::js_trim;
 use crate::data_observability::read_scope::{db, iso, query, table};
 use crate::data_observability::stores::{alert_monitor_count_by_store, text_or_none, Collector};
 use crate::data_security::kinds::{kind, kind_info, provider};
-use crate::unserved::caller_holds_any;
 use chrono::{DateTime, Utc};
 use ou_database_agent::js::{is_js_uuid, utf16_len};
 use ou_database_agent::work::{database_agent_engine_of_system, is_database_agent_database_name};

@@ -27,8 +27,8 @@ use ou_db_ch::{
     TimeoutOverflowMode,
 };
 use ou_domain_core::cloud_savings::clouds::Clouds;
+use ou_http_kit::encode_uri_component;
 use ou_security::edge_action::{EdgeAction, EDGE_ACTION_ATTRIBUTE, EDGE_SAMPLE_INTERVAL_ATTRIBUTE};
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
@@ -53,18 +53,6 @@ fn cloudflare_rule_ref(action: Action) -> &'static str {
     }
 }
 
-/// JS `encodeURIComponent` unreserved set: `A-Z a-z 0-9 - _ . ! ~ * ' ( )`.
-const JS_ENCODE_URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'!')
-    .remove(b'~')
-    .remove(b'*')
-    .remove(b'\'')
-    .remove(b'(')
-    .remove(b')');
-
 /// AWS WAF console URL for a web ACL (`getAwsWafConsoleUrl`).
 pub fn get_aws_waf_console_url(web_acl: &AwsWafArn) -> String {
     let region = if web_acl.scope == AwsWafScope::CloudFront {
@@ -72,9 +60,9 @@ pub fn get_aws_waf_console_url(web_acl: &AwsWafArn) -> String {
     } else {
         web_acl.region.as_str()
     };
-    let name_enc = utf8_percent_encode(&web_acl.name, JS_ENCODE_URI_COMPONENT);
-    let id_enc = utf8_percent_encode(&web_acl.id, JS_ENCODE_URI_COMPONENT);
-    let region_enc = utf8_percent_encode(region, JS_ENCODE_URI_COMPONENT);
+    let name_enc = encode_uri_component(&web_acl.name);
+    let id_enc = encode_uri_component(&web_acl.id);
+    let region_enc = encode_uri_component(region);
     format!(
         "https://console.aws.amazon.com/wafv2/homev2/web-acl/{name_enc}/{id_enc}/overview?region={region_enc}"
     )

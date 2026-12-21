@@ -929,5 +929,14 @@ mod tests {
             data_type_prefilter("person-name", &[], MAX_PREFILTER_RE2_SIZE),
             None
         );
+
+        // Named backreference, negated char class, optional quantifier loosening, and edge lookaround.
+        assert!(to_re2_prefilter("(?<g>ab)\\k<g>", "", false, MAX_PREFILTER_RE2_SIZE).is_some());
+        assert!(to_re2_prefilter("(?<=foo)bar[^a]?", "", false, MAX_PREFILTER_RE2_SIZE).is_some());
+        assert!(to_re2_prefilter("a{0,3}b{1,4}", "", false, MAX_PREFILTER_RE2_SIZE).is_some());
+        assert!(to_re2_prefilter("\\1(ab)", "", false, MAX_PREFILTER_RE2_SIZE).is_some());
+        assert!(to_re2_prefilter("foo", "u", false, MAX_PREFILTER_RE2_SIZE).is_none());
+        // RE2 estimator handles \p{Greek} property escapes and inline flags.
+        assert!(re2_program_size(r"(?i:a)(?-i:b)\p{Greek}\d") > 0);
     }
 }

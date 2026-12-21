@@ -402,10 +402,6 @@ pub fn verify_incoming_call_webhook(
     IncomingCallAuthOutcome::NotConfigured
 }
 
-pub(super) fn escape_html(input: &str) -> String {
-    ou_config::escape::escape_html(input)
-}
-
 /// `POST /incoming-call/voice` — handles a new incoming phone call routed by policy.
 pub(crate) async fn handle_incoming_call_voice(
     State(state): State<Arc<NotificationRouterState>>,

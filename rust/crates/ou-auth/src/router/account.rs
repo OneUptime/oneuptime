@@ -211,6 +211,7 @@ pub(super) async fn handle_signup(
                     .accept_project_invitations_for_user(project_id, &saved.id)
                     .await;
             }
+            let _ = state.store.on_email_verified(&saved.id).await;
             let device = extract_device_info(&headers, Some(&body));
             return sign_up_answer(&state, &saved, &headers, &meta, device).await;
         }
@@ -946,9 +947,11 @@ pub(super) async fn email_password_link(
 }
 
 /// Node's `/reset-password`: the link's token, while it works, sets the
-/// account's password once, verifies its address and ends its sessions.
+/// account's password once, verifies its address, ends its sessions, and
+/// emails `"Password Changed."` whenever an existing password was replaced.
 pub(super) async fn handle_reset_password(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
@@ -971,6 +974,7 @@ pub(super) async fn handle_reset_password(
         return Err(AuthError::BadData(refusal.to_string()));
     }
     let read = user.clone();
+    let had_password = !read.password_hash.is_empty();
     let salt = PasswordHash::generate_salt();
     user.password_hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
     user.password_salt = Some(salt);
@@ -984,6 +988,19 @@ pub(super) async fn handle_reset_password(
     // Whoever held the old password entered the wrong codes after it.
     state.wrong_codes.forget(&user.id).await;
     state.store.revoke_all_sessions(&user.id).await?;
+    let _ = state.store.on_email_verified(&user.id).await;
+    // Match Node's `UserService.onUpdateSuccess`: tell the owner when an existing
+    // password was changed, never when an account without one sets its first password.
+    if had_password {
+        state
+            .mailer
+            .send_security(AccountSecurityMail {
+                to: user.email,
+                event: AccountSecurityEvent::PasswordChanged,
+                origin: meta.origin.to_email_vars(Utc::now()),
+            })
+            .await;
+    }
     Ok(empty_success())
 }
 

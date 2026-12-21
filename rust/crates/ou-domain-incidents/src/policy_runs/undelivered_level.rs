@@ -26,7 +26,7 @@ use crate::escalation::{EscalationEngine, NotDeliveredLevel, PAGING_LEVEL_MESSAG
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, read_run, PendingRunRow, RecordLifecycleState,
 };
-use crate::policy_runs::in_flight::level_in_flight;
+use crate::policy_runs::in_flight::{level_in_flight, move_on_in_flight};
 use crate::policy_runs::run_message::{refresh_on_call_policy_run_message_now, RunMessageConfig};
 use crate::state::{DomainError, NotificationDispatcher, OnCallStore, SystemClock};
 use chrono::{DateTime, Duration, Utc};
@@ -324,6 +324,9 @@ impl UndeliveredLevels {
         if level_in_flight(self.cache.as_ref(), &run_id)
             .await
             .is_some()
+            || move_on_in_flight(self.cache.as_ref(), &run_id)
+                .await
+                .is_some()
         {
             return Ok(false);
         }

@@ -1061,4 +1061,61 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn finding_replacement_and_batching_handle_multi_token_no_token_and_stale_erased_rows() {
+        assert!(get_finding_replacement(
+            &ErasedName {
+                named: "alice".to_string(),
+                hashed: "no-token-here".to_string(),
+            },
+            1,
+        )
+        .is_none());
+
+        let multi = get_finding_replacement(
+            &ErasedName {
+                named: "alice / bob".to_string(),
+                hashed: "[HASHED:0123456789abcdef] / [HASHED:fedcba9876543210]".to_string(),
+            },
+            1,
+        );
+        assert_eq!(
+            multi
+                .as_ref()
+                .map(|r| (r.prefix_bytes, r.suffix_bytes, r.token.as_str())),
+            Some((0, 0, "[HASHED:0123456789abcdef] [HASHED:fedcba9876543210]"))
+        );
+
+        // Stale finding already marked erased but carrying old fingerprint + threat intel without eventUid
+        let pid = Uuid::nil();
+        let secret = "s";
+        let tok = "[HASHED:0123456789abcdef]".to_string();
+        let row = ErasureFindingRow {
+            id: "f-stale".to_string(),
+            time: "300".to_string(),
+            observables: vec![tok.clone()],
+            event_uid: String::new(),
+            indicator_value: tok.clone(),
+            is_marked_erased: true,
+            rule_id: "old".to_string(),
+            rule_name: "Old".to_string(),
+            indicator_id: "old".to_string(),
+            feed_name: "Feed".to_string(),
+            confidence: "90".to_string(),
+            severity_name: Some("High".to_string()),
+            ..ErasureFindingRow::default()
+        };
+        let planned = plan_finding_rewrite(&row, &[], secret, pid, std::slice::from_ref(&tok));
+        assert!(planned.is_some());
+        if let Some(p1) = planned {
+            let mut p2 = p1.clone();
+            p2.id = "f-early".to_string();
+            p2.time = "100".to_string();
+            let batches = batch_finding_rewrites(&[p1, p2], 1);
+            assert_eq!(batches.len(), 2);
+            assert_eq!(batches[0].from_time, "100");
+            assert_eq!(batches[1].from_time, "300");
+        }
+    }
 }

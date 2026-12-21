@@ -12,12 +12,12 @@
 //! of rule has its own. Whether Security Events reads a project's logs or spans is a fact about
 //! the project, read as OneUptime.
 
+use crate::caller_guard::{CallerGuard, Check, Model, Permissions};
 use crate::dashboards_integrations::dashboard_pg_service;
 use crate::service_map_details::{
     ok, read_body, request_id_of, server_failure, thrown, wire_answer, PROJECT_NOT_FOUND,
 };
 use crate::state::PlatformDomainState;
-use crate::unserved::{Check, Model, Permissions, Unserved};
 use crate::RequestHeaders;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -58,7 +58,7 @@ const NO_POSTGRES: &str =
 const NO_SERVICE: &str = "This server cannot save scrub rules.";
 
 /// Who may ask anything here: a person of the project.
-static CALLER: Unserved = Unserved::thrown(&[Check::SignedIn, Check::Member], "");
+static CALLER: CallerGuard = CallerGuard::thrown(&[Check::SignedIn, Check::Member]);
 
 /// Who may read either kind of rule (`SCRUB_RULES_HIDING_ADDRESSES_PERMISSIONS`).
 const READ_EITHER_KIND: &[&str] = &[
@@ -73,45 +73,30 @@ const READ_EITHER_KIND: &[&str] = &[
     "ReadProjectTraceScrubRule",
 ];
 
-static READS_EITHER_KIND: Unserved = Unserved::thrown(
-    &[Check::Permitted(
-        Permissions::Listed(READ_EITHER_KIND),
-        "You do not have permission to read scrub rules, so OneUptime does not say which of them hide addresses from Security Events.",
-    )],
-    "",
-);
+static READS_EITHER_KIND: CallerGuard = CallerGuard::thrown(&[Check::Permitted(
+    Permissions::Listed(READ_EITHER_KIND),
+    "You do not have permission to read scrub rules, so OneUptime does not say which of them hide addresses from Security Events.",
+)]);
 
-static READS_LOG_RULES: Unserved = Unserved::thrown(
-    &[Check::Permitted(
-        Permissions::Of(Model::Table("LogScrubRule"), DatabaseRequestType::Read),
-        "You do not have permission to read log scrub rules, so OneUptime does not say how many values they changed.",
-    )],
-    "",
-);
+static READS_LOG_RULES: CallerGuard = CallerGuard::thrown(&[Check::Permitted(
+    Permissions::Of(Model::Table("LogScrubRule"), DatabaseRequestType::Read),
+    "You do not have permission to read log scrub rules, so OneUptime does not say how many values they changed.",
+)]);
 
-static READS_TRACE_RULES: Unserved = Unserved::thrown(
-    &[Check::Permitted(
-        Permissions::Of(Model::Table("TraceScrubRule"), DatabaseRequestType::Read),
-        "You do not have permission to read trace scrub rules, so OneUptime does not say how many values they changed.",
-    )],
-    "",
-);
+static READS_TRACE_RULES: CallerGuard = CallerGuard::thrown(&[Check::Permitted(
+    Permissions::Of(Model::Table("TraceScrubRule"), DatabaseRequestType::Read),
+    "You do not have permission to read trace scrub rules, so OneUptime does not say how many values they changed.",
+)]);
 
-static EDITS_LOG_RULES: Unserved = Unserved::thrown(
-    &[Check::Permitted(
-        Permissions::Of(Model::Table("LogScrubRule"), DatabaseRequestType::Update),
-        "You do not have permission to edit log scrub rules, so this rule cannot be switched to Hash. Ask a Project Owner or Project Admin, or for Edit Project Log Scrub Rule.",
-    )],
-    "",
-);
+static EDITS_LOG_RULES: CallerGuard = CallerGuard::thrown(&[Check::Permitted(
+    Permissions::Of(Model::Table("LogScrubRule"), DatabaseRequestType::Update),
+    "You do not have permission to edit log scrub rules, so this rule cannot be switched to Hash. Ask a Project Owner or Project Admin, or for Edit Project Log Scrub Rule.",
+)]);
 
-static EDITS_TRACE_RULES: Unserved = Unserved::thrown(
-    &[Check::Permitted(
-        Permissions::Of(Model::Table("TraceScrubRule"), DatabaseRequestType::Update),
-        "You do not have permission to edit trace scrub rules, so this rule cannot be switched to Hash. Ask a Project Owner or Project Admin, or for Edit Project Trace Scrub Rule.",
-    )],
-    "",
-);
+static EDITS_TRACE_RULES: CallerGuard = CallerGuard::thrown(&[Check::Permitted(
+    Permissions::Of(Model::Table("TraceScrubRule"), DatabaseRequestType::Update),
+    "You do not have permission to edit trace scrub rules, so this rule cannot be switched to Hash. Ask a Project Owner or Project Admin, or for Edit Project Trace Scrub Rule.",
+)]);
 
 /// A kind of scrub rule: a log line's, or a span's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -145,7 +130,7 @@ impl RuleSignal {
     }
 
     /// Who may read rules of the kind.
-    fn readers(self) -> &'static Unserved {
+    fn readers(self) -> &'static CallerGuard {
         match self {
             Self::Log => &READS_LOG_RULES,
             Self::Trace => &READS_TRACE_RULES,
@@ -153,7 +138,7 @@ impl RuleSignal {
     }
 
     /// Who may edit them.
-    fn editors(self) -> &'static Unserved {
+    fn editors(self) -> &'static CallerGuard {
         match self {
             Self::Log => &EDITS_LOG_RULES,
             Self::Trace => &EDITS_TRACE_RULES,
@@ -204,7 +189,7 @@ impl Asked {
 
 /// Refused unless the caller passes `checks`.
 async fn refuse(
-    checks: &Unserved,
+    checks: &CallerGuard,
     state: &PlatformDomainState,
     headers: &RequestHeaders,
     body: &Value,

@@ -105,10 +105,11 @@ pub(super) fn invalid_id_format(id: &str) -> String {
 
 /// A project's owner, or whoever manages its billing, recharges its SMS
 /// and call balance (Node's `POST /notification/recharge`), checked as Node
-/// checks it. Node then charges the project's card - or the cloud
-/// marketplace that bills it - and only once paid adds the amount
-/// (`NotificationService.chargeAndCredit`). This server cannot take that
-/// payment yet, so it adds nothing: a balance is never given away.
+/// checks it. When `billing_provider` is configured, delegates to
+/// `billing_projects::recharge_sms_or_call_balance` to charge the project's
+/// card (or marketplace) and credit the balance only once paid; refuses with
+/// [`RECHARGE_CANNOT_BE_PAID_MESSAGE`] without crediting anything if no
+/// payment provider is configured.
 pub(super) async fn notification_recharge(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,

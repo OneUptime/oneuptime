@@ -27,6 +27,7 @@
 //! never claims that nothing reads them: how many of a trace filter's spans Security Events'
 //! Traces source reads, and its rules that fire at a count, whose scan is not ported (#14511).
 
+use crate::caller_guard::{holds_any_of, CallerGuard, Check};
 use crate::dashboards_integrations::dashboard_pg_service;
 use crate::security_log_scan::prefilter_condition;
 use crate::service_map_details::{ok, read_body, server_failure, thrown};
@@ -35,7 +36,6 @@ use crate::telemetry_field_readers::{
     dashboard_readers, does_drop_filter_reach_query, monitor_readers, recording_rule_readers,
     saved_view_readers, slo_readers, DropFilterReading, ReadQuery, ReaderQuestion,
 };
-use crate::unserved::{holds_any_of, Check, Unserved};
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::State;
@@ -97,7 +97,7 @@ const MAP_STRING_STRING: &str = "Map(String, String)";
 const STAMPED_AFTER_THE_FILTER: [&str; 3] = ["_id", "createdAt", "retentionDate"];
 
 /// Who may ask anything: someone signed in or holding a key (`requireUserAuthentication`).
-static SIGNED_IN: Unserved = Unserved::sent(&[Check::SignedIn], "");
+static SIGNED_IN: CallerGuard = CallerGuard::sent(&[Check::SignedIn]);
 
 /// The records a filter takes: a log's, or a span's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

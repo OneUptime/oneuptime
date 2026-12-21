@@ -318,11 +318,25 @@ impl DestinationAdapter for CloudflareDestination {
                     }
                 };
                 if had_prev {
-                    let _ = self.persist_status().await;
+                    if let Err(persist_err) = self.persist_status().await {
+                        tracing::warn!(
+                            connection_id = %self.connection_id,
+                            error = %persist_err.message,
+                            "CloudflareBlockDestination: could not persist error status"
+                        );
+                    }
                 } else {
                     let fail_json = json!({ "error": err.message, "errorAt": err_at });
-                    let _ = write_blocking_status(&self.pool, self.connection_id, Some(&fail_json))
-                        .await;
+                    if let Err(write_err) =
+                        write_blocking_status(&self.pool, self.connection_id, Some(&fail_json))
+                            .await
+                    {
+                        tracing::warn!(
+                            connection_id = %self.connection_id,
+                            error = %write_err,
+                            "CloudflareBlockDestination: could not write initial error status"
+                        );
+                    }
                 }
                 Err(err)
             }
@@ -434,7 +448,13 @@ impl DestinationAdapter for CloudflareDestination {
             }
         };
         if count_changed {
-            let _ = self.persist_status().await;
+            if let Err(persist_err) = self.persist_status().await {
+                tracing::warn!(
+                    connection_id = %self.connection_id,
+                    error = %persist_err.message,
+                    "CloudflareBlockDestination: could not persist updated item count"
+                );
+            }
         }
         Ok(held)
     }
@@ -789,10 +809,24 @@ pub async fn settle_cloudflare(
                 next.insert("errorAt".to_string(), json!(now_iso));
             }
         }
-        let _ = write_blocking_status(pool, conn_id, Some(&Value::Object(next))).await;
+        if let Err(write_err) =
+            write_blocking_status(pool, conn_id, Some(&Value::Object(next))).await
+        {
+            tracing::warn!(
+                connection_id = %conn_id,
+                error = %write_err,
+                "CloudflareBlockDestinations: could not persist teardown status"
+            );
+        }
 
         if let Some(cache) = lock_cache {
-            let _ = cache.delete_if_value(&full_key, &token).await;
+            if let Err(lock_err) = cache.delete_if_value(&full_key, &token).await {
+                tracing::warn!(
+                    connection_id = %conn_id,
+                    error = %lock_err,
+                    "CloudflareBlockDestinations: could not release teardown lock"
+                );
+            }
         }
     }
     Ok(())

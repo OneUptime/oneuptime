@@ -3,22 +3,33 @@
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
 use chrono::Utc;
+use ou_db_pg::escape_like_literal;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
 impl PgClickHouseToolExecutor {
     /// `lookup_context`: the project's services, its metrics' names or a signal's attribute keys,
-    /// as `type` asks ([`crate::lookup_context`]).
+    /// as `type` asks ([`crate::lookup_context`]), held to any viewer RBAC, telemetry scopes, and
+    /// company AI chat privacy on this executor.
     pub(super) async fn tool_lookup_context(
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        let viewer = self
+            .viewer_resource_access
+            .as_ref()
+            .map(|(service, props)| (service.as_ref(), props));
         crate::lookup_context::lookup_context(
             &self.pool,
             self.clickhouse.as_deref(),
             self.caller.project_id,
             args,
+            crate::lookup_context::LookupContextAccess {
+                viewer,
+                telemetry_scopes: self.telemetry_scopes.as_ref(),
+                reads_company_ai_chats: self.reads_company_ai_chats,
+            },
         )
         .await
     }
@@ -27,12 +38,15 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self.viewer_query_incidents(service, props, args).await;
+        }
         let limit = arg_limit(args, 20, 100);
         let id = arg_uuid(args, "incidentId").or_else(|| arg_uuid(args, "id"));
         let search = arg_str(args, "searchText")
             .or_else(|| arg_str(args, "query"))
-            .map(|s| format!("%{s}%"));
-        let state_filter = arg_str(args, "state").map(|s| format!("%{s}%"));
+            .map(|s| format!("%{}%", escape_like_literal(s)));
+        let state_filter = arg_str(args, "state").map(|s| format!("%{}%", escape_like_literal(s)));
 
         let rows = sqlx::query(
             r#"SELECT i."_id", i."title", i."description", i."rootCause", i."createdAt",
@@ -45,8 +59,8 @@ impl PgClickHouseToolExecutor {
                WHERE i."projectId" = $1
                  AND i."deletedAt" IS NULL
                  AND ($2::uuid IS NULL OR i."_id" = $2)
-                 AND ($3::text IS NULL OR i."title" ILIKE $3 OR COALESCE(i."description", '') ILIKE $3 OR COALESCE(i."rootCause", '') ILIKE $3)
-                 AND ($4::text IS NULL OR s."name" ILIKE $4)
+                 AND ($3::text IS NULL OR i."title" ILIKE $3 ESCAPE '\' OR COALESCE(i."description", '') ILIKE $3 ESCAPE '\' OR COALESCE(i."rootCause", '') ILIKE $3 ESCAPE '\')
+                 AND ($4::text IS NULL OR s."name" ILIKE $4 ESCAPE '\')
                  AND ($6::uuid IS NULL OR COALESCE(i."isPrivate", FALSE) = FALSE OR i."_id" = $6)
                ORDER BY i."createdAt" DESC
                LIMIT $5"#,
@@ -114,9 +128,14 @@ impl PgClickHouseToolExecutor {
         let Some(inc_id) = arg_uuid(args, "incidentId").or_else(|| arg_uuid(args, "id")) else {
             return Err("incidentId (UUID) is required.".to_string());
         };
+        let limit = arg_limit(args, 50, 200);
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self
+                .viewer_incident_timeline(service, props, inc_id, limit)
+                .await;
+        }
         self.leave_out_private(r#"SELECT COALESCE("isPrivate", FALSE) FROM "Incident" WHERE "_id" = $1 AND "projectId" = $2"#, inc_id)
             .await?;
-        let limit = arg_limit(args, 50, 200);
         let states = sqlx::query(
             r#"SELECT t."_id", t."createdAt", s."name" AS "stateName", t."rootCause"
                FROM "IncidentStateTimeline" t
@@ -176,12 +195,15 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self.viewer_query_alerts(service, props, args).await;
+        }
         let limit = arg_limit(args, 20, 100);
         let id = arg_uuid(args, "alertId").or_else(|| arg_uuid(args, "id"));
         let search = arg_str(args, "searchText")
             .or_else(|| arg_str(args, "query"))
-            .map(|s| format!("%{s}%"));
-        let state_filter = arg_str(args, "state").map(|s| format!("%{s}%"));
+            .map(|s| format!("%{}%", escape_like_literal(s)));
+        let state_filter = arg_str(args, "state").map(|s| format!("%{}%", escape_like_literal(s)));
 
         let rows = sqlx::query(
             r#"SELECT a."_id", a."title", a."description", a."rootCause", a."createdAt",
@@ -194,8 +216,8 @@ impl PgClickHouseToolExecutor {
                WHERE a."projectId" = $1
                  AND a."deletedAt" IS NULL
                  AND ($2::uuid IS NULL OR a."_id" = $2)
-                 AND ($3::text IS NULL OR a."title" ILIKE $3 OR COALESCE(a."description", '') ILIKE $3 OR COALESCE(a."rootCause", '') ILIKE $3)
-                 AND ($4::text IS NULL OR s."name" ILIKE $4)
+                 AND ($3::text IS NULL OR a."title" ILIKE $3 ESCAPE '\' OR COALESCE(a."description", '') ILIKE $3 ESCAPE '\' OR COALESCE(a."rootCause", '') ILIKE $3 ESCAPE '\')
+                 AND ($4::text IS NULL OR s."name" ILIKE $4 ESCAPE '\')
                  AND ($6::uuid IS NULL OR COALESCE(a."isPrivate", FALSE) = FALSE OR a."_id" = $6)
                ORDER BY a."createdAt" DESC
                LIMIT $5"#,
@@ -238,9 +260,14 @@ impl PgClickHouseToolExecutor {
         let Some(alert_id) = arg_uuid(args, "alertId").or_else(|| arg_uuid(args, "id")) else {
             return Err("alertId (UUID) is required.".to_string());
         };
+        let limit = arg_limit(args, 50, 200);
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self
+                .viewer_alert_timeline(service, props, alert_id, limit)
+                .await;
+        }
         self.leave_out_private(r#"SELECT COALESCE("isPrivate", FALSE) FROM "Alert" WHERE "_id" = $1 AND "projectId" = $2"#, alert_id)
             .await?;
-        let limit = arg_limit(args, 50, 200);
         let states = sqlx::query(
             r#"SELECT t."_id", t."createdAt", s."name" AS "stateName", t."rootCause"
                FROM "AlertStateTimeline" t
@@ -300,11 +327,14 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self.viewer_query_monitors(service, props, args).await;
+        }
         let limit = arg_limit(args, 25, 100);
         let id = arg_uuid(args, "monitorId").or_else(|| arg_uuid(args, "id"));
         let search = arg_str(args, "nameSearch")
             .or_else(|| arg_str(args, "query"))
-            .map(|s| format!("%{s}%"));
+            .map(|s| format!("%{}%", escape_like_literal(s)));
         let problems_only = args
             .get("problemsOnly")
             .and_then(Value::as_bool)
@@ -318,7 +348,7 @@ impl PgClickHouseToolExecutor {
                WHERE m."projectId" = $1
                  AND m."deletedAt" IS NULL
                  AND ($2::uuid IS NULL OR m."_id" = $2)
-                 AND ($3::text IS NULL OR m."name" ILIKE $3)
+                 AND ($3::text IS NULL OR m."name" ILIKE $3 ESCAPE '\')
                  AND ($4 = FALSE OR COALESCE(ms."isOperationalState", TRUE) = FALSE)
                ORDER BY m."name" ASC
                LIMIT $5"#,
@@ -352,6 +382,9 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self.viewer_query_slos(service, props, args).await;
+        }
         let limit = arg_limit(args, 25, 100);
         let rows = sqlx::query(
             r#"SELECT "_id", "name", "description", "targetPercentage", "sloStatus",
@@ -388,6 +421,9 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self.viewer_top_exceptions(service, props, args).await;
+        }
         let limit = arg_limit(args, 20, 100);
         let include_resolved = args
             .get("includeResolved")
@@ -430,6 +466,11 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self
+                .viewer_query_telemetry_resources(service, props, args)
+                .await;
+        }
         let limit = arg_limit(args, 25, 100);
         let resource_type = arg_str(args, "resourceType").unwrap_or("");
         let tables: &[(&str, &str)] = &[
@@ -458,19 +499,18 @@ impl PgClickHouseToolExecutor {
             let sql = format!(
                 r#"SELECT "_id", "name" FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL ORDER BY "createdAt" DESC LIMIT $2"#
             );
-            if let Ok(rows) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(self.caller.project_id)
                 .bind(limit)
                 .fetch_all(&self.pool)
                 .await
-            {
-                for r in rows {
-                    results.push(json!({
-                        "resourceType": kind,
-                        "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                        "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
-                    }));
-                }
+                .map_err(|e| format!("query_telemetry_resources ({table}) failed: {e}"))?;
+            for r in rows {
+                results.push(json!({
+                    "resourceType": kind,
+                    "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
+                    "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
+                }));
             }
         }
         let n = results.len();
@@ -481,6 +521,9 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self.viewer_query_ai_insights(service, props, args).await;
+        }
         let limit = arg_limit(args, 20, 100);
         let rows = sqlx::query(
             r#"SELECT "_id", "title", "insightType", "status", "severity", "summary", "createdAt"
@@ -516,6 +559,9 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self.viewer_get_ai_investigation(service, props, args).await;
+        }
         let inv_id = arg_uuid(args, "investigationId").or_else(|| arg_uuid(args, "id"));
         let inc_id = arg_uuid(args, "incidentId");
         let alert_id = arg_uuid(args, "alertId");
@@ -554,7 +600,7 @@ impl PgClickHouseToolExecutor {
         .bind(run_id)
         .fetch_all(&self.pool)
         .await
-        .unwrap_or_default();
+        .map_err(|e| format!("get_ai_investigation events failed: {e}"))?;
         let ev_json: Vec<Value> = events
             .iter()
             .map(|e| {
@@ -587,6 +633,11 @@ impl PgClickHouseToolExecutor {
         columns: &[&str],
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self
+                .viewer_simple_table_query(service, props, table, columns, args)
+                .await;
+        }
         let limit = arg_limit(args, 25, 100);
         let col_sql: Vec<String> = columns
             .iter()
@@ -626,6 +677,9 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self.viewer_query_probes(service, props, args).await;
+        }
         let limit = arg_limit(args, 25, 100);
         let include_global = args
             .get("includeGlobalProbes")
@@ -662,14 +716,20 @@ impl PgClickHouseToolExecutor {
     }
 
     /// `who_is_told` and `get_setup_health`: who a monitor tells when it goes down, and the
-    /// project's Setup Health, as OneUptime reads them for the run
-    /// ([`crate::incidents_tool_reads`]).
+    /// project's Setup Health, read as the viewer when `viewer_resource_access` is set, or as
+    /// OneUptime for autonomous runs ([`crate::incidents_tool_reads`]).
     pub(super) async fn tool_incidents_read(
         &self,
         tool_name: &str,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
-        let props = crate::incidents_tool_reads::props_of_oneuptime(self.caller.project_id);
+        let props = self
+            .viewer_resource_access
+            .as_ref()
+            .map(|(_, p)| p.clone())
+            .unwrap_or_else(|| {
+                crate::incidents_tool_reads::props_of_oneuptime(self.caller.project_id)
+            });
         crate::incidents_tool_reads::run(
             self.incidents_tool_reader.clone(),
             self.caller.project_id,
@@ -681,52 +741,21 @@ impl PgClickHouseToolExecutor {
         .unwrap_or_else(|| Err(crate::incidents_tool_reads::NOT_READ_HERE.to_string()))
     }
 
-    pub(super) async fn tool_data_observability(
-        &self,
-        tool_name: &str,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let table_query = arg_str(args, "table").unwrap_or("");
-        let pattern = format!("%{table_query}%");
-        let rows = sqlx::query(
-            r#"SELECT "_id", "name", "qualifiedName", "assetType", "lastUpdatedAt"
-               FROM "DataAsset"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                 AND ("name" ILIKE $2 OR COALESCE("qualifiedName", '') ILIKE $2)
-               LIMIT 20"#,
-        )
-        .bind(self.caller.project_id)
-        .bind(&pattern)
-        .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
-        let assets: Vec<Value> = rows
-            .iter()
-            .map(|r| {
-                json!({
-                    "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                    "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
-                    "qualifiedName": r.try_get::<Option<String>, _>("qualifiedName").ok().flatten(),
-                    "assetType": r.try_get::<Option<String>, _>("assetType").ok().flatten(),
-                    "lastUpdatedAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("lastUpdatedAt").ok().flatten().map(|t| t.to_rfc3339()),
-                })
-            })
-            .collect();
-        let n = assets.len();
-        Ok(json_outcome(
-            json!({ "tool": tool_name, "table": table_query, "assets": assets, "count": n }),
-            n,
-        ))
-    }
-
     /// `find_code_for_exception`, `search_code`, and `read_code_file`, reading connected code
-    /// repositories as OneUptime for the run ([`crate::code_reads`]).
+    /// repositories as the viewer when `viewer_resource_access` is set, or as OneUptime for
+    /// autonomous runs ([`crate::code_reads`]).
     pub(super) async fn tool_code_read(
         &self,
         tool_name: &str,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
-        let props = crate::incidents_tool_reads::props_of_oneuptime(self.caller.project_id);
+        let props = self
+            .viewer_resource_access
+            .as_ref()
+            .map(|(_, p)| p.clone())
+            .unwrap_or_else(|| {
+                crate::incidents_tool_reads::props_of_oneuptime(self.caller.project_id)
+            });
         let map = args.as_object().cloned().unwrap_or_default();
         crate::code_reads::run(
             self.code_readers.clone(),
@@ -770,86 +799,4 @@ impl PgClickHouseToolExecutor {
             error_message: None,
         }
     }
-
-    pub(super) fn tool_draft_data_security_rule(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let sentence = arg_str(args, "sentence").unwrap_or("");
-        let kind = if sentence.to_ascii_lowercase().contains("region")
-            || sentence.to_ascii_lowercase().contains("eu")
-        {
-            "residency"
-        } else if sentence.to_ascii_lowercase().contains("owner") {
-            "owner"
-        } else {
-            "label"
-        };
-        Ok(json_outcome(
-            json!({
-                "draft": {
-                    "kind": kind,
-                    "sentence": sentence,
-                    "name": format!("Draft {kind} rule"),
-                }
-            }),
-            1,
-        ))
-    }
-
-    pub(super) fn tool_help_navigation(
-        &self,
-        tool_name: &str,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let query = arg_str(args, "query")
-            .or_else(|| arg_str(args, "page"))
-            .or_else(|| arg_str(args, "place"))
-            .unwrap_or("");
-        let pages = [
-            ("incidents", "/dashboard/{projectId}/incidents", "Incidents"),
-            ("alerts", "/dashboard/{projectId}/alerts", "Alerts"),
-            ("monitors", "/dashboard/{projectId}/monitors", "Monitors"),
-            ("logs", "/dashboard/{projectId}/logs", "Logs"),
-            ("traces", "/dashboard/{projectId}/traces", "Traces"),
-            ("metrics", "/dashboard/{projectId}/metrics", "Metrics"),
-            (
-                "on-call",
-                "/dashboard/{projectId}/on-call-duty",
-                "On-Call Duty",
-            ),
-            (
-                "status-pages",
-                "/dashboard/{projectId}/status-pages",
-                "Status Pages",
-            ),
-            ("runbooks", "/dashboard/{projectId}/runbooks", "Runbooks"),
-            ("workflows", "/dashboard/{projectId}/workflows", "Workflows"),
-            ("ai", "/dashboard/{projectId}/settings/ai", "AI Settings"),
-        ];
-        let lower = query.to_ascii_lowercase();
-        let pid = self.caller.project_id.to_string();
-        let matches: Vec<Value> = pages
-            .iter()
-            .filter(|(k, _, title)| {
-                lower.is_empty()
-                    || k.contains(&lower)
-                    || title.to_ascii_lowercase().contains(&lower)
-            })
-            .map(|(k, path, title)| {
-                json!({
-                    "key": k,
-                    "title": title,
-                    "path": path.replace("{projectId}", &pid),
-                })
-            })
-            .collect();
-        let n = matches.len();
-        Ok(json_outcome(
-            json!({ "tool": tool_name, "query": query, "results": matches }),
-            n,
-        ))
-    }
-
-    // --- ClickHouse Query Tools ---
 }

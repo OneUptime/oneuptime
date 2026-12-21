@@ -6,12 +6,11 @@ use super::*;
 
 /// Anybody's, signed in or not (Node's `GlobalConfigAPI.buildVarsResponse`):
 /// the switches the pages follow, and whether the server can send email, or
-/// SMS and calls. Never the version the server runs: Node tells it to master
-/// admins alone, since it says which published security issues the server
-/// still has. The crate keeps no record of failed sends, so a channel that
-/// is set up counts as one that can send (Node also says no for one that has
-/// failed ever since it was set up). Projects choose their call voice only
-/// on a self-hosted server whose master admin let them
+/// SMS and calls (combining stored channel configuration with
+/// `serverSendingHealth` read by `PgCoreStore::get_global_config`). Never the
+/// version the server runs: Node tells it to master admins alone, since it
+/// says which published security issues the server still has. Projects choose
+/// their call voice only on a self-hosted server whose master admin let them
 /// (`ProjectCallVoice.areOffered`).
 pub(super) async fn global_config_vars(
     State(state): State<Arc<CoreDomainState>>,
@@ -322,13 +321,9 @@ pub(super) async fn global_config_sessions_without_sso(
 ) -> Result<Response, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
-    let users = state.store.list_users().await?;
     // Node's `UserSessionService.countPeopleSignedInWithoutSso`: distinct people
     // with at least one non-SSO session, master admins left out.
-    let people_count = users
-        .iter()
-        .filter(|u| !u.is_master_admin && u.sessions_without_sso > 0)
-        .count();
+    let people_count = state.store.count_people_with_sessions_without_sso().await?;
     Ok(no_cache_json(json!({ "peopleCount": people_count })))
 }
 
@@ -346,15 +341,7 @@ pub(super) async fn global_config_end_sessions_without_sso(
             SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE.to_string(),
         ));
     }
-    let users = state.store.list_users().await?;
-    let mut ended = 0u32;
-    for mut u in users {
-        if u.sessions_without_sso > 0 && !u.is_master_admin {
-            ended = ended.saturating_add(u.sessions_without_sso);
-            u.sessions_without_sso = 0;
-            state.store.upsert_user(u).await?;
-        }
-    }
+    let ended = state.store.end_sessions_without_sso().await?;
     Ok(Json(json!({ "sessionsEnded": ended })))
 }
 
@@ -365,11 +352,10 @@ pub(super) async fn global_config_saved_sign_in_settings(
 ) -> Result<Response, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
-    let users = state.store.list_users().await?;
-    let people_count = users
-        .iter()
-        .filter(|u| !u.is_master_admin && sign_in_clearing::has_anything_saved(u))
-        .count();
+    let people_count = state
+        .store
+        .count_people_with_saved_sign_in_settings()
+        .await?;
     Ok(no_cache_json(json!({ "peopleCount": people_count })))
 }
 
@@ -387,15 +373,10 @@ pub(super) async fn global_config_clear_saved_sign_in_settings(
             CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE.to_string(),
         ));
     }
-    let mut covered: Vec<String> = state
+    let covered = state
         .store
-        .list_users()
-        .await?
-        .into_iter()
-        .filter(|user| !user.is_master_admin && sign_in_clearing::has_anything_saved(user))
-        .map(|user| user.id)
-        .collect();
-    covered.sort();
+        .list_user_ids_with_saved_sign_in_settings()
+        .await?;
     let clearer = sign_in_clearing::Clearer {
         user_id: props.user_id.clone().unwrap_or_default(),
         by: SignInSettingsClearedBy::ServerAdmin,
@@ -620,9 +601,6 @@ pub(super) async fn global_config_email_environment(
     Ok(Json(json!({ "configured": cfg.email_configured })))
 }
 
-/// Whether this server should be upgraded is for master admins only, as
-/// Node's; this server does not check for updates yet, and says so rather
-/// than that it is up to date.
 /// `GET /global-config/update-status` (Node's `GlobalConfigAPI`): whether,
 /// and why, this installation should be upgraded, from what the daily update
 /// check (`InstanceUpdate:CheckForNewVersion`) stored - master admins only.

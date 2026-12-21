@@ -88,17 +88,59 @@ async fn healthcheck(env: &EnvSource) -> Result<(), String> {
         .await
         .map_err(|_| format!("http://{address}/healthz did not answer in time"))?
         .map_err(|error| format!("http://{address}/healthz could not be asked: {error}"))?;
-    let status = head
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .split(' ')
-        .nth(1)
-        .unwrap_or_default()
-        .to_string();
-    if status.len() == 3 && status.starts_with('2') {
+    if is_healthcheck_status_ok(&head) {
         Ok(())
     } else {
+        let status = head
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .split(' ')
+            .nth(1)
+            .unwrap_or_default();
         Err(format!("http://{address}/healthz answered {status}"))
+    }
+}
+
+/// Returns whether an HTTP response head begins with an `HTTP/...` status line whose
+/// 3-digit status code is strictly in `200..300`.
+fn is_healthcheck_status_ok(head: &str) -> bool {
+    let Some(first_line) = head.lines().next() else {
+        return false;
+    };
+    let mut parts = first_line.split(' ');
+    let Some(version) = parts.next() else {
+        return false;
+    };
+    let Some(code_str) = parts.next() else {
+        return false;
+    };
+    version.starts_with("HTTP/")
+        && code_str.len() == 3
+        && code_str.bytes().all(|b| b.is_ascii_digit())
+        && code_str
+            .parse::<u16>()
+            .is_ok_and(|code| (200..300).contains(&code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_healthcheck_status_ok;
+
+    #[test]
+    fn healthcheck_status_parser_accepts_only_three_digit_2xx_http_responses() {
+        assert!(is_healthcheck_status_ok("HTTP/1.1 200 OK\r\n"));
+        assert!(is_healthcheck_status_ok("HTTP/1.0 204 No Content\r\n"));
+        assert!(is_healthcheck_status_ok("HTTP/1.1 299 Custom\r\n"));
+
+        assert!(!is_healthcheck_status_ok(
+            "HTTP/1.1 503 Service Unavailable\r\n"
+        ));
+        assert!(!is_healthcheck_status_ok("HTTP/1.1 302 Found\r\n"));
+        assert!(!is_healthcheck_status_ok("HTTP/1.1 2xx Bogus\r\n"));
+        assert!(!is_healthcheck_status_ok("HTTP/1.1 2 OK\r\n"));
+        assert!(!is_healthcheck_status_ok("HTTP/1.1 2000 OK\r\n"));
+        assert!(!is_healthcheck_status_ok("GARBAGE 200 OK\r\n"));
+        assert!(!is_healthcheck_status_ok(""));
     }
 }

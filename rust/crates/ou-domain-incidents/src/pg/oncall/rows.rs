@@ -442,6 +442,8 @@ pub(super) struct ExecutionLogRow {
     pub(super) created_at: DateTime<Utc>,
     pub(super) passed_on_user_ids: Vec<String>,
     pub(super) test_page_record_kind: Option<String>,
+    #[serde(default)]
+    pub(super) test_page_severity_id: Option<String>,
     pub(super) created_by_user_id: Option<String>,
     #[serde(default)]
     pub(super) walks_escalation: bool,
@@ -511,6 +513,8 @@ impl ExecutionLogRow {
             created_at: self.created_at,
             passed_on_user_ids: self.passed_on_user_ids,
             is_test_page,
+            test_page_record_kind: self.test_page_record_kind,
+            test_page_severity_id: self.test_page_severity_id,
             started_by_user_id: self.created_by_user_id,
             walks_escalation: self.walks_escalation,
             is_observer_page: self.is_observer_page,
@@ -548,7 +552,8 @@ pub(super) const EXECUTION_LOG_SELECT: &str = r#"SELECT jsonb_build_object('id',
             FROM "OnCallDutyPolicyExecutionLogTimeline" t
             WHERE t."onCallDutyPolicyExecutionLogId" = e."_id" AND t."status" = 'Passed On'
             AND t."alertSentToUserId" IS NOT NULL AND t."deletedAt" IS NULL), '[]'::jsonb),
-        'testPageRecordKind', e."testPageRecordKind", 'createdByUserId', e."createdByUserId",
+        'testPageRecordKind', e."testPageRecordKind", 'testPageSeverityId', e."testPageSeverityId",
+        'createdByUserId', e."createdByUserId",
         'walksEscalation', COALESCE(e."testPageWalksEscalation", false),
         'isObserverPage', COALESCE(e."isObserverPage", false),
         'triggeredByWorkflowId', e."triggeredByWorkflowId",

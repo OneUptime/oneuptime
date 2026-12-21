@@ -1644,3 +1644,577 @@ fn the_docs_link_lands_on_the_supported_systems_section() -> TestResult {
     assert!(text.lines().any(|line| line == "### Supported systems"));
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn service_controllers_from_env_defaults_and_error_paths() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let empty_env = EnvSource::from_pairs(Vec::<(&str, String)>::new());
+
+    // Default env constructors cover fallback binary/dir branches.
+    let launchd_default = LaunchdController::from_env(&empty_env);
+    assert_eq!(launchd_default.launchctl_bin, "launchctl");
+    assert_eq!(
+        launchd_default.plist_dir,
+        PathBuf::from("/Library/LaunchDaemons")
+    );
+
+    let openrc_default = OpenRcController::from_env(&empty_env);
+    assert_eq!(openrc_default.rc_service_bin, "rc-service");
+    assert_eq!(openrc_default.rc_update_bin, "rc-update");
+    assert_eq!(openrc_default.init_dir, PathBuf::from(SYSV_INIT_DIR));
+
+    let sysv_default = SysVController::from_env(&empty_env);
+    assert_eq!(sysv_default.update_rcd_bin, "update-rc.d");
+    assert_eq!(sysv_default.chkconfig_bin, "chkconfig");
+    assert_eq!(sysv_default.init_dir, PathBuf::from(SYSV_INIT_DIR));
+
+    let fbsd_default = FreeBsdRcController::from_env(&empty_env);
+    assert_eq!(fbsd_default.service_bin, "service");
+    assert_eq!(fbsd_default.sysrc_bin, "sysrc");
+    assert_eq!(fbsd_default.rc_dir, PathBuf::from(FREEBSD_RC_DIR));
+
+    let obsd_default = OpenBsdRcController::from_env(&empty_env);
+    assert_eq!(obsd_default.rcctl_bin, "rcctl");
+    assert_eq!(obsd_default.rc_dir, PathBuf::from(OPENBSD_RC_DIR));
+
+    // Default os-release lookup when ONEUPTIME_AGENT_OS_RELEASE is unset.
+    let _ = system_name(&empty_env);
+
+    // set_executable_mode fails on a nonexistent file.
+    assert!(set_executable_mode(&dir.path().join("missing-script")).is_err());
+
+    // UnsupportedSystemController refuses direct calls to every lifecycle method.
+    let unsupported = UnsupportedSystemController::new("no init", SystemdController::new());
+    assert!(unsupported
+        .install(INFRA_SERVICE_NAME, Path::new("/bin/agent"))
+        .is_err());
+    assert!(unsupported.enable(INFRA_SERVICE_NAME).is_err());
+    assert!(unsupported.start(INFRA_SERVICE_NAME).is_err());
+    assert!(unsupported.disable(INFRA_SERVICE_NAME).is_err());
+
+    // SystemdController::stream_cmd failure branches (spawn error and non-zero exit).
+    let missing_bin = dir.path().join("no-such-bin").display().to_string();
+    assert!(SystemdController::stream_cmd(&missing_bin, &[]).is_err());
+    assert!(SystemdController::stream_cmd("false", &[]).is_err());
+
+    // Regular file used as directory causes create_dir_all errors; pre-existing
+    // directory at target script/unit path causes write/remove_file errors.
+    let blocker_file = dir.path().join("not-a-dir");
+    fs::write(&blocker_file, "file")?;
+    let exe = Path::new("/usr/bin/oneuptime-agent");
+    let missing_log = dir.path().join("no-such.log");
+    let present_log = dir.path().join("present.log");
+    fs::write(&present_log, "line-a\nline-b\n")?;
+
+    // --- SystemdController error & status branches ---
+    let sd_bad_dir = SystemdController::with_binaries_and_unit_dir("true", "true", &blocker_file);
+    assert!(sd_bad_dir.install(INFRA_SERVICE_NAME, exe).is_err());
+
+    let sd_dir = dir.path().join("sd-units");
+    fs::create_dir_all(sd_dir.join(format!("{INFRA_SERVICE_NAME}.service")))?;
+    let sd_file_is_dir = SystemdController::with_binaries_and_unit_dir("true", "true", &sd_dir);
+    assert!(sd_file_is_dir.install(INFRA_SERVICE_NAME, exe).is_err());
+    assert!(sd_file_is_dir.uninstall(INFRA_SERVICE_NAME).is_err());
+
+    let sd_missing_bin =
+        SystemdController::with_binaries_and_unit_dir(&missing_bin, &missing_bin, &sd_dir);
+    assert!(sd_missing_bin.status(INFRA_SERVICE_NAME).is_err());
+
+    let calls = dir.path().join("sd-calls");
+    let sd_empty_active = dir.path().join("sd-empty-active");
+    write_recording_script(&sd_empty_active, &calls, "exit 0")?;
+    let sd_ctrl = SystemdController::with_binaries_and_unit_dir(
+        sd_empty_active.display().to_string(),
+        "true",
+        dir.path().join("sd-empty"),
+    );
+    assert_eq!(sd_ctrl.status(INFRA_SERVICE_NAME)?, "active");
+
+    // systemctl is-active exits 3 with "inactive", and `systemctl show` reports "loaded".
+    let sd_loaded_inactive = dir.path().join("sd-loaded-inactive");
+    write_recording_script(
+        &sd_loaded_inactive,
+        &calls,
+        "if [ \"$1\" = \"is-active\" ]; then echo inactive; exit 3; fi\n\
+         if [ \"$1\" = \"show\" ]; then echo loaded; exit 0; fi",
+    )?;
+    let sd_ctrl_inactive = SystemdController::with_binaries_and_unit_dir(
+        sd_loaded_inactive.display().to_string(),
+        "true",
+        dir.path().join("sd-no-unit-dir"),
+    );
+    assert_eq!(sd_ctrl_inactive.status(INFRA_SERVICE_NAME)?, "inactive");
+
+    // systemctl is-active exits 3 and LoadState is "not-found" -> error (stderr & stdout paths).
+    let sd_not_found_err = dir.path().join("sd-not-found-err");
+    write_recording_script(
+        &sd_not_found_err,
+        &calls,
+        "if [ \"$1\" = \"is-active\" ]; then echo inactive; echo 'unit missing' >&2; exit 3; fi\n\
+         if [ \"$1\" = \"show\" ]; then echo not-found; exit 0; fi",
+    )?;
+    let sd_ctrl_nf = SystemdController::with_binaries_and_unit_dir(
+        sd_not_found_err.display().to_string(),
+        "true",
+        dir.path().join("sd-no-unit-dir-2"),
+    );
+    let nf_err = sd_ctrl_nf
+        .status(INFRA_SERVICE_NAME)
+        .err()
+        .unwrap_or_default();
+    assert!(nf_err.contains("unit missing"), "{nf_err}");
+
+    let sd_not_found_stdout = dir.path().join("sd-not-found-stdout");
+    write_recording_script(
+        &sd_not_found_stdout,
+        &calls,
+        "if [ \"$1\" = \"is-active\" ]; then echo unknown-state; exit 3; fi\n\
+         if [ \"$1\" = \"show\" ]; then echo not-found; exit 0; fi",
+    )?;
+    let sd_ctrl_nf2 = SystemdController::with_binaries_and_unit_dir(
+        sd_not_found_stdout.display().to_string(),
+        "true",
+        dir.path().join("sd-no-unit-dir-3"),
+    );
+    let nf_err2 = sd_ctrl_nf2
+        .status(INFRA_SERVICE_NAME)
+        .err()
+        .unwrap_or_default();
+    assert!(nf_err2.contains("unknown-state"), "{nf_err2}");
+
+    // --- LaunchdController error & absent branches ---
+    let ld_bad_dir = LaunchdController::with_paths("true", &blocker_file, &missing_log);
+    assert!(ld_bad_dir.install(INFRA_SERVICE_NAME, exe).is_err());
+    assert!(ld_bad_dir.logs(INFRA_SERVICE_NAME, 10, false).is_err());
+
+    let ld_dir = dir.path().join("ld-plists");
+    fs::create_dir_all(ld_dir.join(format!("{LAUNCHD_SERVICE_LABEL}.plist")))?;
+    let ld_is_dir = LaunchdController::with_paths("true", &ld_dir, &present_log);
+    assert!(ld_is_dir.install(INFRA_SERVICE_NAME, exe).is_err());
+    assert!(ld_is_dir.uninstall(INFRA_SERVICE_NAME).is_err());
+
+    let ld_absent =
+        LaunchdController::with_paths("true", dir.path().join("ld-empty"), &present_log);
+    assert_eq!(
+        ld_absent.uninstall(INFRA_SERVICE_NAME)?,
+        "plist not present"
+    );
+
+    // --- OpenRcController error, absent, status & logs branches ---
+    let openrc_bad = OpenRcController {
+        rc_service_bin: missing_bin.clone(),
+        rc_update_bin: "true".to_string(),
+        init_dir: blocker_file.clone(),
+        log_path: missing_log.clone(),
+    };
+    assert!(openrc_bad.install(INFRA_SERVICE_NAME, exe).is_err());
+    assert!(openrc_bad.status(INFRA_SERVICE_NAME).is_err());
+    assert!(openrc_bad.logs(INFRA_SERVICE_NAME, 10, false).is_err());
+
+    let openrc_dir = dir.path().join("openrc-is-dir");
+    fs::create_dir_all(openrc_dir.join(INFRA_SERVICE_NAME))?;
+    let openrc_is_dir = OpenRcController {
+        rc_service_bin: "false".to_string(),
+        rc_update_bin: "true".to_string(),
+        init_dir: openrc_dir,
+        log_path: present_log.clone(),
+    };
+    assert!(openrc_is_dir.install(INFRA_SERVICE_NAME, exe).is_err());
+    assert!(openrc_is_dir.uninstall(INFRA_SERVICE_NAME).is_err());
+    assert_eq!(openrc_is_dir.logs(INFRA_SERVICE_NAME, 1, false)?, "line-b");
+
+    let openrc_absent = OpenRcController {
+        rc_service_bin: "false".to_string(),
+        rc_update_bin: "true".to_string(),
+        init_dir: dir.path().join("openrc-empty"),
+        log_path: present_log.clone(),
+    };
+    assert_eq!(
+        openrc_absent.uninstall(INFRA_SERVICE_NAME)?,
+        "service script not present"
+    );
+
+    // --- SysVController error, fallback, restart, disable & logs branches ---
+    let sysv_bad = SysVController {
+        init_dir: blocker_file.clone(),
+        update_rcd_bin: "false".to_string(),
+        chkconfig_bin: "false".to_string(),
+        log_path: missing_log.clone(),
+    };
+    assert!(sysv_bad.install(INFRA_SERVICE_NAME, exe).is_err());
+    assert!(sysv_bad.enable(INFRA_SERVICE_NAME).is_err());
+    assert!(sysv_bad.start(INFRA_SERVICE_NAME).is_err());
+    assert!(sysv_bad.logs(INFRA_SERVICE_NAME, 10, false).is_err());
+
+    let sysv_is_dir_root = dir.path().join("sysv-is-dir");
+    fs::create_dir_all(sysv_is_dir_root.join(INFRA_SERVICE_NAME))?;
+    let sysv_is_dir = SysVController {
+        init_dir: sysv_is_dir_root,
+        update_rcd_bin: "false".to_string(),
+        chkconfig_bin: "false".to_string(),
+        log_path: present_log.clone(),
+    };
+    assert!(sysv_is_dir.install(INFRA_SERVICE_NAME, exe).is_err());
+    assert!(sysv_is_dir.uninstall(INFRA_SERVICE_NAME).is_err());
+    assert!(sysv_is_dir.status(INFRA_SERVICE_NAME).is_err());
+    assert_eq!(sysv_is_dir.logs(INFRA_SERVICE_NAME, 1, false)?, "line-b");
+
+    // Fallback order: update-rc.d ok, chkconfig fallback, and both-missing fallback.
+    let sysv_fb_dir = dir.path().join("sysv-fallbacks");
+    fs::create_dir_all(&sysv_fb_dir)?;
+    let chkconfig_bin = dir.path().join("fake-chkconfig");
+    write_recording_script(&chkconfig_bin, &calls, "echo chk-ok")?;
+    let sysv_chk = SysVController {
+        init_dir: sysv_fb_dir.clone(),
+        update_rcd_bin: "false".to_string(),
+        chkconfig_bin: chkconfig_bin.display().to_string(),
+        log_path: present_log.clone(),
+    };
+    sysv_chk.install(INFRA_SERVICE_NAME, exe)?;
+    assert_eq!(sysv_chk.enable(INFRA_SERVICE_NAME)?, "chk-ok");
+    assert_eq!(sysv_chk.disable(INFRA_SERVICE_NAME)?, "chk-ok");
+
+    let sysv_upd = SysVController {
+        init_dir: sysv_fb_dir.clone(),
+        update_rcd_bin: "echo".to_string(),
+        chkconfig_bin: "false".to_string(),
+        log_path: present_log.clone(),
+    };
+    assert!(sysv_upd
+        .enable(INFRA_SERVICE_NAME)?
+        .contains(INFRA_SERVICE_NAME));
+
+    let sysv_neither = SysVController {
+        init_dir: sysv_fb_dir.clone(),
+        update_rcd_bin: "false".to_string(),
+        chkconfig_bin: "false".to_string(),
+        log_path: present_log.clone(),
+    };
+    assert!(sysv_neither
+        .enable(INFRA_SERVICE_NAME)?
+        .contains(INFRA_SERVICE_NAME));
+    assert_eq!(sysv_neither.disable(INFRA_SERVICE_NAME)?, "disabled");
+
+    // Replace script with stub to verify `restart` and absent uninstall.
+    let sysv_script = sysv_fb_dir.join(INFRA_SERVICE_NAME);
+    write_recording_script(&sysv_script, &calls, "echo restarted-$1")?;
+    assert_eq!(
+        sysv_neither.restart(INFRA_SERVICE_NAME)?,
+        "restarted-restart"
+    );
+    fs::remove_file(&sysv_script)?;
+    assert_eq!(
+        sysv_neither.uninstall(INFRA_SERVICE_NAME)?,
+        "service script not present"
+    );
+
+    // --- FreeBsdRcController error, absent, status & logs branches ---
+    let fbsd_bad = FreeBsdRcController {
+        service_bin: missing_bin.clone(),
+        sysrc_bin: "true".to_string(),
+        rc_dir: blocker_file.clone(),
+        log_path: missing_log.clone(),
+    };
+    assert!(fbsd_bad.install(INFRA_SERVICE_NAME, exe).is_err());
+    assert!(fbsd_bad.status(INFRA_SERVICE_NAME).is_err());
+    assert!(fbsd_bad.logs(INFRA_SERVICE_NAME, 10, false).is_err());
+
+    let fbsd_is_dir_root = dir.path().join("fbsd-is-dir");
+    fs::create_dir_all(fbsd_is_dir_root.join(bsd_rc_service_name(INFRA_SERVICE_NAME)))?;
+    let fbsd_is_dir = FreeBsdRcController {
+        service_bin: "false".to_string(),
+        sysrc_bin: "true".to_string(),
+        rc_dir: fbsd_is_dir_root,
+        log_path: present_log.clone(),
+    };
+    assert!(fbsd_is_dir.install(INFRA_SERVICE_NAME, exe).is_err());
+    assert!(fbsd_is_dir.uninstall(INFRA_SERVICE_NAME).is_err());
+    assert_eq!(fbsd_is_dir.logs(INFRA_SERVICE_NAME, 1, false)?, "line-b");
+
+    let fbsd_err_bin = dir.path().join("fbsd-err-bin");
+    write_recording_script(&fbsd_err_bin, &calls, "echo 'not installed' >&2; exit 1")?;
+    let fbsd_absent = FreeBsdRcController {
+        service_bin: fbsd_err_bin.display().to_string(),
+        sysrc_bin: "true".to_string(),
+        rc_dir: dir.path().join("fbsd-empty"),
+        log_path: present_log.clone(),
+    };
+    assert_eq!(
+        fbsd_absent.uninstall(INFRA_SERVICE_NAME)?,
+        "rc.d script not present"
+    );
+    let fbsd_status_err = fbsd_absent
+        .status(INFRA_SERVICE_NAME)
+        .err()
+        .unwrap_or_default();
+    assert!(
+        fbsd_status_err.contains("not installed"),
+        "{fbsd_status_err}"
+    );
+
+    // --- OpenBsdRcController error, absent, restart, status & logs branches ---
+    let obsd_bad = OpenBsdRcController {
+        rcctl_bin: missing_bin,
+        rc_dir: blocker_file,
+        log_path: missing_log,
+    };
+    assert!(obsd_bad.install(INFRA_SERVICE_NAME, exe).is_err());
+    assert!(obsd_bad.status(INFRA_SERVICE_NAME).is_err());
+    assert!(obsd_bad.logs(INFRA_SERVICE_NAME, 10, false).is_err());
+
+    let obsd_is_dir_root = dir.path().join("obsd-is-dir");
+    fs::create_dir_all(obsd_is_dir_root.join(bsd_rc_service_name(INFRA_SERVICE_NAME)))?;
+    let obsd_is_dir = OpenBsdRcController {
+        rcctl_bin: "echo".to_string(),
+        rc_dir: obsd_is_dir_root,
+        log_path: present_log.clone(),
+    };
+    assert!(obsd_is_dir.install(INFRA_SERVICE_NAME, exe).is_err());
+    assert!(obsd_is_dir.uninstall(INFRA_SERVICE_NAME).is_err());
+    assert!(obsd_is_dir.restart(INFRA_SERVICE_NAME)?.contains("restart"));
+    assert_eq!(obsd_is_dir.logs(INFRA_SERVICE_NAME, 1, false)?, "line-b");
+
+    let obsd_absent = OpenBsdRcController {
+        rcctl_bin: fbsd_err_bin.display().to_string(),
+        rc_dir: dir.path().join("obsd-empty"),
+        log_path: present_log,
+    };
+    assert_eq!(
+        obsd_absent.uninstall(INFRA_SERVICE_NAME)?,
+        "rc.d script not present"
+    );
+    let obsd_status_err = obsd_absent
+        .status(INFRA_SERVICE_NAME)
+        .err()
+        .unwrap_or_default();
+    assert!(
+        obsd_status_err.contains("not installed"),
+        "{obsd_status_err}"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn main_cli_edge_cases_logs_follow_validation_and_resource_ai_exec() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let reg = test_registry();
+    let (_tx, rx) = watch::channel(true);
+
+    // 1. append_rotated_log_line creates nested parent directories; read_log_file_tail errors on missing file.
+    let nested_log = dir.path().join("nested").join("deep").join("agent.log");
+    append_rotated_log_line(&nested_log, "first line", MAX_LOG_FILE_BYTES)?;
+    assert_eq!(read_log_file_tail(&nested_log, 5)?, "first line");
+    assert!(read_log_file_tail(&dir.path().join("nope.log"), 5).is_err());
+
+    // 2. follow_log_file reads initial content, streams appended lines, resets offset on rotation, and stops on shutdown.
+    let (follow_tx, follow_rx) = watch::channel(false);
+    let log_for_writer = nested_log.clone();
+    let writer = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let _ =
+            append_rotated_log_line(&log_for_writer, "second line appended", MAX_LOG_FILE_BYTES);
+        tokio::time::sleep(Duration::from_millis(320)).await;
+        // Truncate/rotate file to a shorter size so offset resets to 0.
+        let _ = fs::write(&log_for_writer, "rot\n");
+        tokio::time::sleep(Duration::from_millis(320)).await;
+        let _ = follow_tx.send(true);
+    });
+    let follow_env =
+        EnvSource::from_pairs([("ONEUPTIME_AGENT_LOG_PATH", nested_log.display().to_string())]);
+    let ctrl = MockController::default();
+    let followed = execute_cli(
+        ["oneuptime-agent", "logs", "-n", "10", "-f"],
+        follow_env.clone(),
+        &ctrl,
+        &reg,
+        follow_rx,
+    )
+    .await?;
+    writer.await?;
+    assert_eq!(followed.as_deref(), Some(""));
+
+    // Non-follow `logs` reads directly from existing log file.
+    let tail = execute_cli(
+        ["oneuptime-agent", "logs", "-n", "1"],
+        follow_env,
+        &ctrl,
+        &reg,
+        rx.clone(),
+    )
+    .await?;
+    assert_eq!(tail.as_deref(), Some("rot"));
+
+    // 3. `start` rejects an incomplete config.json (empty secret_key).
+    let bad_cfg_path = dir.path().join("bad-config.json");
+    fs::write(
+        &bad_cfg_path,
+        r#"{"SECRET_KEY":"","ONEUPTIME_URL":"https://oneuptime.com"}"#,
+    )?;
+    let bad_cfg_env = EnvSource::from_pairs([(
+        "ONEUPTIME_AGENT_CONFIG_PATH",
+        bad_cfg_path.display().to_string(),
+    )]);
+    let start_err = execute_cli(
+        ["oneuptime-agent", "start"],
+        bad_cfg_env,
+        &ctrl,
+        &reg,
+        rx.clone(),
+    )
+    .await
+    .err()
+    .unwrap_or_default();
+    assert!(start_err.contains("incomplete"), "{start_err}");
+
+    // 4. `status` maps unrecognized service state to "Service status unknown".
+    #[derive(Debug)]
+    struct CustomStateController;
+    impl ServiceController for CustomStateController {
+        fn install(&self, _: &str, _: &Path) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn enable(&self, _: &str) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn start(&self, _: &str) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn stop(&self, _: &str) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn restart(&self, _: &str) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn disable(&self, _: &str) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn uninstall(&self, _: &str) -> Result<String, String> {
+            Err("permission denied".to_string())
+        }
+        fn status(&self, _: &str) -> Result<String, String> {
+            Ok("reloading".to_string())
+        }
+        fn logs(&self, _: &str, _: usize, _: bool) -> Result<String, String> {
+            Ok(String::new())
+        }
+    }
+    let custom_ctrl = CustomStateController;
+    let empty_env = EnvSource::from_pairs([(
+        "ONEUPTIME_AGENT_CONFIG_PATH",
+        dir.path().join("missing-cfg.json").display().to_string(),
+    )]);
+    let unknown_status = execute_cli(
+        ["oneuptime-agent", "status"],
+        empty_env.clone(),
+        &custom_ctrl,
+        &reg,
+        rx.clone(),
+    )
+    .await?;
+    assert_eq!(unknown_status.as_deref(), Some("Service status unknown"));
+
+    // 5. `uninstall` captures controller uninstall error as "skipped (...)".
+    let uninstall_out = execute_cli(
+        ["oneuptime-agent", "uninstall"],
+        empty_env.clone(),
+        &custom_ctrl,
+        &reg,
+        rx.clone(),
+    )
+    .await?
+    .unwrap_or_default();
+    let uninstall_json: serde_json::Value = serde_json::from_str(&uninstall_out)?;
+    assert_eq!(
+        uninstall_json["serviceUninstall"],
+        "skipped (permission denied)"
+    );
+
+    // 6. `resource-ai evaluate` rejects unknown resource types.
+    let bad_rt = execute_cli(
+        [
+            "oneuptime-agent",
+            "resource-ai",
+            "evaluate",
+            "--resource-type",
+            "not-a-real-resource",
+            "--",
+            "openstack",
+            "server",
+            "list",
+        ],
+        empty_env.clone(),
+        &ctrl,
+        &reg,
+        rx.clone(),
+    )
+    .await
+    .err()
+    .unwrap_or_default();
+    assert!(bad_rt.contains("unknown resource type"), "{bad_rt}");
+
+    // 7. `resource-ai exec` covers both `--prepare-only` approval and real guarded execution.
+    let os_env = EnvSource::from_pairs([
+        ("AI_AGENT_RESOURCE_TYPE", "OpenStackCloud".to_string()),
+        ("AI_AGENT_RESOURCE_IDENTIFIER", "demo-cloud".to_string()),
+        ("AI_AGENT_ALLOW_WRITES", "false".to_string()),
+    ]);
+    let prep_out = execute_cli(
+        [
+            "oneuptime-agent",
+            "resource-ai",
+            "exec",
+            "--prepare-only",
+            "--origin",
+            "AiInvestigation",
+            "--tier",
+            "Read",
+            "--",
+            "openstack",
+            "server",
+            "list",
+        ],
+        os_env.clone(),
+        &ctrl,
+        &reg,
+        rx.clone(),
+    )
+    .await?
+    .unwrap_or_default();
+    let prep_json: serde_json::Value = serde_json::from_str(&prep_out)?;
+    assert!(prep_json["refusal"].is_null(), "{prep_json}");
+    assert!(prep_json["result"].is_null(), "{prep_json}");
+
+    // Live guarded execution without OS_AUTH_URL returns a structured failure result cleanly.
+    let exec_out = execute_cli(
+        [
+            "oneuptime-agent",
+            "resource-ai",
+            "exec",
+            "--origin",
+            "AiInvestigation",
+            "--tier",
+            "Read",
+            "--",
+            "openstack",
+            "server",
+            "list",
+        ],
+        os_env,
+        &ctrl,
+        &reg,
+        rx,
+    )
+    .await?
+    .unwrap_or_default();
+    let exec_json: serde_json::Value = serde_json::from_str(&exec_out)?;
+    assert!(exec_json["refusal"].is_null(), "{exec_json}");
+    assert_eq!(exec_json["result"]["success"], false);
+    assert!(
+        exec_json["result"]["errorMessage"].is_string()
+            || exec_json["result"]["output"].is_string()
+    );
+
+    Ok(())
+}

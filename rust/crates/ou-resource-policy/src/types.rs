@@ -375,3 +375,83 @@ pub enum AutoExecutionVerdict {
     /// Never runs.
     Denied,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_every_resource_type_wire_name_and_alias_and_tiers() {
+        for variant in AiResourceType::ALL {
+            let info = variant.info();
+            assert_eq!(
+                AiResourceType::from_wire_name(info.wire_name),
+                Some(variant)
+            );
+            assert_eq!(AiResourceType::parse(info.wire_name), Some(variant));
+            assert_eq!(
+                AiResourceType::parse(&info.wire_name.to_uppercase()),
+                Some(variant)
+            );
+            assert_eq!(AiResourceType::parse(info.agent_alias), Some(variant));
+            assert_eq!(
+                variant.is_cloud(),
+                matches!(
+                    variant,
+                    AiResourceType::AwsAccount
+                        | AiResourceType::AzureSubscription
+                        | AiResourceType::GoogleCloudProject
+                )
+            );
+        }
+        assert_eq!(AiResourceType::from_wire_name("nope"), None);
+        assert_eq!(AiResourceType::parse("   "), None);
+        assert_eq!(AiResourceType::parse("nope"), None);
+        for (alias, expected) in [
+            ("swarm", AiResourceType::DockerSwarmCluster),
+            ("vcenter", AiResourceType::VMwareVCenter),
+            ("db", AiResourceType::DatabaseServer),
+            ("google_cloud", AiResourceType::GoogleCloudProject),
+            ("xcpng", AiResourceType::XcpNgPool),
+            ("xen-orchestra", AiResourceType::XcpNgPool),
+            ("docker-host", AiResourceType::DockerHost),
+            ("podman-host", AiResourceType::PodmanHost),
+            ("pve", AiResourceType::ProxmoxCluster),
+            ("proxmox-cluster", AiResourceType::ProxmoxCluster),
+            ("vmware-vcenter", AiResourceType::VMwareVCenter),
+            ("ceph-cluster", AiResourceType::CephCluster),
+            ("database-server", AiResourceType::DatabaseServer),
+            ("linux-host", AiResourceType::Host),
+            ("server", AiResourceType::Host),
+            ("aws-account", AiResourceType::AwsAccount),
+            ("azure-subscription", AiResourceType::AzureSubscription),
+            ("google-cloud-project", AiResourceType::GoogleCloudProject),
+            ("openstack-cloud", AiResourceType::OpenStackCloud),
+            ("xcp-ng-pool", AiResourceType::XcpNgPool),
+        ] {
+            assert_eq!(AiResourceType::parse(alias), Some(expected), "{alias}");
+        }
+
+        assert_eq!(ResourceCommandTier::Read.rank(), Some(0));
+        assert_eq!(ResourceCommandTier::SafeWrite.rank(), Some(1));
+        assert_eq!(ResourceCommandTier::RiskyWrite.rank(), Some(2));
+        assert_eq!(ResourceCommandTier::Denied.rank(), None);
+        assert_eq!(
+            ResourceCommandTier::parse_non_denied("Read"),
+            Some(ResourceCommandTier::Read)
+        );
+        assert_eq!(
+            ResourceCommandTier::parse_non_denied("SafeWrite"),
+            Some(ResourceCommandTier::SafeWrite)
+        );
+        assert_eq!(
+            ResourceCommandTier::parse_non_denied("RiskyWrite"),
+            Some(ResourceCommandTier::RiskyWrite)
+        );
+        assert_eq!(ResourceCommandTier::parse_non_denied("Denied"), None);
+        assert_eq!(ResourceCommandTier::Read.as_str(), "Read");
+        assert_eq!(ResourceCommandTier::SafeWrite.as_str(), "SafeWrite");
+        assert_eq!(ResourceCommandTier::RiskyWrite.as_str(), "RiskyWrite");
+        assert_eq!(ResourceCommandTier::Denied.as_str(), "Denied");
+    }
+}

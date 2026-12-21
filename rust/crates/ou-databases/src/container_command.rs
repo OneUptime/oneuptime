@@ -817,4 +817,38 @@ mod tests {
             assert_eq!(role(command.clone()), expected, "{command}");
         }
     }
+
+    #[test]
+    fn reduce_container_command_handles_non_string_json_and_empty_scripts() {
+        assert_eq!(reduce_container_command(&[]), Vec::<Option<String>>::new());
+        assert_eq!(
+            reduce_container_command(&[json!(true)]),
+            vec![Some("true".to_string())]
+        );
+        assert_eq!(
+            reduce_container_command(&[json!(3.5), json!(u64::MAX)]),
+            vec![Some("3.5".to_string())]
+        );
+        assert_eq!(
+            reduce_container_command(&[json!(10.0)]),
+            vec![Some("10".to_string())]
+        );
+        assert_eq!(
+            reduce_container_command(&[json!("   ")]),
+            Vec::<Option<String>>::new()
+        );
+        assert_eq!(
+            reduce_container_command(&[json!("sh"), json!("-c"), json!("")]),
+            vec![
+                Some("sh".to_string()),
+                Some("-c".to_string()),
+                Some(String::new())
+            ]
+        );
+        assert_eq!(role(json!(["sh", "-c", "   \n  "])), "keep-alive");
+        assert_eq!(
+            reduce_container_command(&[json!("sh"), json!("-c"), json!(null)]),
+            vec![Some("sh".to_string()), Some("-c".to_string()), None]
+        );
+    }
 }

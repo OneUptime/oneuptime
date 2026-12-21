@@ -561,22 +561,19 @@ async fn query_period_summary(
     new_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
     new_stmt.push_sql(")");
 
-    let (new_users, returning_users) = match st
+    let urows = st
         .client
         .query_statement_json_values(&new_stmt, &QuerySettings::interactive())
-        .await
-    {
-        Ok(urows) => urows
-            .first()
-            .map(|r| {
-                (
-                    json_to_u64(r.get("newUsers")),
-                    json_to_u64(r.get("returningUsers")),
-                )
-            })
-            .unwrap_or((active, 0)),
-        Err(_) => (active, 0),
-    };
+        .await?;
+    let (new_users, returning_users) = urows
+        .first()
+        .map(|r| {
+            (
+                json_to_u64(r.get("newUsers")),
+                json_to_u64(r.get("returningUsers")),
+            )
+        })
+        .unwrap_or((active, 0));
 
     Ok(json!({
         "activeUsers": active,
@@ -639,26 +636,23 @@ pub async fn rum_pa_summary(
     append_pa_app_filter(&mut totals_stmt, &pa);
     totals_stmt.push_sql(" GROUP BY personKey)");
 
-    let (total_users, dormant_users, data_started_at) = match st
+    let rows = st
         .client
         .query_statement_json_values(&totals_stmt, &QuerySettings::interactive())
-        .await
-    {
-        Ok(rows) => rows
-            .first()
-            .map(|r| {
-                let tot = json_to_u64(r.get("totalUsers"));
-                let dorm = json_to_u64(r.get("dormantUsers"));
-                let started = if tot > 0 {
-                    json_to_i64(r.get("dataStartedAt")).filter(|&ms| ms > 0)
-                } else {
-                    None
-                };
-                (tot, dorm, started)
-            })
-            .unwrap_or((0, 0, None)),
-        Err(_) => (0, 0, None),
-    };
+        .await?;
+    let (total_users, dormant_users, data_started_at) = rows
+        .first()
+        .map(|r| {
+            let tot = json_to_u64(r.get("totalUsers"));
+            let dorm = json_to_u64(r.get("dormantUsers"));
+            let started = if tot > 0 {
+                json_to_i64(r.get("dataStartedAt")).filter(|&ms| ms > 0)
+            } else {
+                None
+            };
+            (tot, dorm, started)
+        })
+        .unwrap_or((0, 0, None));
 
     Ok((
         StatusCode::OK,

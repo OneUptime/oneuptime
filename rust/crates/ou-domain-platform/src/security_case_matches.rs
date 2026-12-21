@@ -3,6 +3,9 @@
 //! `Utils/SecurityCase/CaseClaimedClientAddress.ts`, and
 //! `Utils/SecurityCase/ResponsePlan/BlockableAddresses.ts`):
 //!
+//! - Shared ClickHouse lookup planning and query execution for both root callers
+//!   ([`build_case_matches_for_root`]) and caller-scoped API views
+//!   ([`crate::security_case_context::matches::build_case_matches`]).
 //! - Reads the opening detection and the latest detections of a case (up to 5), using their kept
 //!   `matchedEvents` first and falling back to ClickHouse `SecurityEventItemV1` for detections
 //!   that kept none.
@@ -10,14 +13,19 @@
 //!   which addresses came through a proxy the project does not vouch for, and which public
 //!   addresses the case may be blocked from (`BlockableAddresses`).
 
+use crate::security_case_connections::match_rules::{
+    get_observable_search_values, SECURITY_CONNECTION_MAX_ENTITIES,
+};
+use crate::security_case_connections::parse_clickhouse_u64;
+use crate::security_case_context::matches::build_case_matches;
 use crate::security_data_hooks::network_address_block::{
     parse as parse_address_block, AddressFamily, NetworkAddressBlock,
 };
+use crate::security_event_scope::push_event_filter;
 use crate::security_signals::entities::{
-    infer_security_entity_type, read_security_entities, security_entity_type_for_field,
-    SecurityEntity, ENTITY_IP_ADDRESS,
+    infer_security_entity_type, security_entity_type_for_field, SecurityEntity, ENTITY_IP_ADDRESS,
 };
-use crate::security_signals::matched_events::{read_matched_events, SNAPSHOT_COLUMNS};
+use crate::security_signals::matched_events::SNAPSHOT_COLUMNS;
 use crate::security_signals::SECURITY_DETECTION_TEXT_LIMIT;
 use crate::sigma_clickhouse::{compile as compile_sigma, field_expression};
 use crate::sigma_correlations::Correlation;
@@ -25,19 +33,22 @@ use crate::threat_intel::range_sql::{
     address_family_sql, range_network_sql, RANGE_OBSERVABLE_PARAMETER,
 };
 use chrono::{DateTime, Duration, Utc};
+use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, ParamOptions, QuerySettings,
     Statement, TimeoutOverflowMode,
 };
+use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_security::log_parsers::client_address_trust::{
     canonical_address, get_security_address_scope, read_claimed_client_address,
     read_unvouched_forwarding, SecurityAddressScope, TrustedProxies, UnvouchedForwarding,
 };
 use ou_security::sigma::DetectionRuleDefinition;
-use ou_security_rules::reader::RuleReader;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use sqlx::PgPool;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// The most detections explained for one case (`SECURITY_CASE_MATCHES_MAX_DETECTIONS`).
@@ -61,11 +72,23 @@ const THREAT_INTEL_FIRST_MATCH_WINDOW_IN_MINUTES: i64 = 15;
 /// (`SECURITY_FINDING_CLASS_UIDS`).
 const SECURITY_FINDING_CLASS_UIDS: [i64; 2] = [2004, 2005];
 
-/// Time limit for a case-match ClickHouse read (`SECURITY_CONNECTION_READ_TIME_LIMIT`).
-const MATCH_READ_TIMEOUT_SECONDS: u32 = 15;
+/// Maximum ClickHouse statement size for detection reads (`DETECTION_READ_MAX_BYTES`, 1 MB).
+const DETECTION_READ_MAX_BYTES: usize = 1024 * 1024;
 
-/// Maximum observable search spellings passed to ClickHouse (`SECURITY_CONNECTION_MAX_ENTITIES`).
-const MAX_OBSERVABLE_SEARCH_VALUES: usize = 100;
+/// How a detection's events were found (`SecurityCaseMatchBasis`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SecurityCaseMatchBasis {
+    /// The rule's own condition for the detection's group.
+    RuleCondition,
+    /// A correlation's steps for the detection's group.
+    CorrelationSteps,
+    /// Events carrying a threat-intel indicator.
+    Indicator,
+    /// The recorded event of a connected product's alert.
+    RecordedEvent,
+    /// Events naming what the detection is about.
+    NamedEntities,
+}
 
 /// One event a case's detection matched, with the fields blockability and proxy trust inspect.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -154,29 +177,49 @@ pub fn get_case_claimed_only_addresses(matches: Option<&CaseMatches>) -> HashSet
     claimed
 }
 
+/// Collects the first unvouched forwarding seen for each distinct canonical `principalIp` across
+/// `events`, optionally stopping after `limit` entries.
+pub(crate) fn collect_unvouched_addresses<'a>(
+    events: impl Iterator<Item = (&'a str, &'a Map<String, Value>)>,
+    proxies: Option<&TrustedProxies>,
+    limit: Option<usize>,
+) -> Vec<(String, UnvouchedForwarding)> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<(String, UnvouchedForwarding)> = Vec::new();
+
+    for (principal_ip, attributes) in events {
+        if limit.is_some_and(|max| out.len() >= max) {
+            break;
+        }
+        let Some(principal) = canonical_address(principal_ip) else {
+            continue;
+        };
+        if seen.contains(&principal) {
+            continue;
+        }
+        if let Some(forwarding) = read_unvouched_forwarding(attributes, proxies) {
+            seen.insert(principal.clone());
+            out.push((principal, forwarding));
+        }
+    }
+
+    out
+}
+
 /// Every address a case's events name as a client that came through a proxy the project does not
 /// vouch for, keyed by canonical address (`getCaseUnvouchedAddresses`).
 pub fn get_case_unvouched_addresses(
     matches: Option<&CaseMatches>,
     proxies: Option<&TrustedProxies>,
 ) -> BTreeMap<String, UnvouchedForwarding> {
-    let mut unvouched: BTreeMap<String, UnvouchedForwarding> = BTreeMap::new();
-
-    for detection in matches.into_iter().flat_map(|m| m.detections.iter()) {
-        for event in &detection.events {
-            let Some(principal) = canonical_address(&event.principal_ip) else {
-                continue;
-            };
-            if unvouched.contains_key(&principal) {
-                continue;
-            }
-            if let Some(forwarding) = read_unvouched_forwarding(&event.attributes, proxies) {
-                unvouched.insert(principal, forwarding);
-            }
-        }
-    }
-
-    unvouched
+    let events = matches
+        .into_iter()
+        .flat_map(|m| m.detections.iter())
+        .flat_map(|d| d.events.iter())
+        .map(|event| (event.principal_ip.as_str(), &event.attributes));
+    collect_unvouched_addresses(events, proxies, None)
+        .into_iter()
+        .collect()
 }
 
 /// The public addresses a case may be blocked from (`getCaseBlockableAddresses`): the opening
@@ -249,6 +292,31 @@ pub fn get_detection_match_window(
     Some((start, end.max(start)))
 }
 
+/// Minimal detection metadata needed to plan a ClickHouse fallback lookup.
+pub(crate) struct DetectionLookupInput<'a> {
+    pub source: &'a str,
+    pub group_value: &'a str,
+    pub entities: &'a [SecurityEntity],
+    pub event_uid: &'a str,
+    pub first_seen_at: Option<DateTime<Utc>>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+}
+
+/// Minimal detection-rule metadata needed to plan a ClickHouse rule lookup.
+pub(crate) struct RuleLookupInput<'a> {
+    pub group_by_field: &'a str,
+    pub evaluation_interval_in_minutes: i64,
+}
+
+/// Planned ClickHouse query condition and time window for one detection (`MatchLookup`).
+pub(crate) struct MatchLookup {
+    pub basis: SecurityCaseMatchBasis,
+    pub condition: Statement,
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub exclude_findings: bool,
+}
+
 /// Prefix of a detection group value that was cut short when recorded
 /// (`getCutShortDetectionTextStart`).
 fn cut_short_detection_text_start(value: &str) -> Option<&str> {
@@ -268,32 +336,11 @@ fn split_group_values(group_value: &str) -> Vec<String> {
         .collect()
 }
 
-fn observable_search_values(values: &[String]) -> Vec<String> {
-    let mut spellings = Vec::new();
-    let mut seen = HashSet::new();
-    for value in values {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        for spelling in [
-            trimmed.to_string(),
-            trimmed.to_lowercase(),
-            trimmed.to_uppercase(),
-        ] {
-            if seen.insert(spelling.clone()) && spellings.len() < MAX_OBSERVABLE_SEARCH_VALUES {
-                spellings.push(spelling);
-            }
-        }
-    }
-    spellings
-}
-
 fn observables_condition(values: &[String]) -> Statement {
     let mut stmt = Statement::from_sql("hasAny(observables, ");
     stmt.push_text_array_param(
-        &observable_search_values(values),
-        ParamOptions::keep_out_of_plan(),
+        &get_observable_search_values(values, SECURITY_CONNECTION_MAX_ENTITIES),
+        ParamOptions::read_by_index(),
     );
     stmt.push_sql(")");
     stmt
@@ -350,33 +397,114 @@ fn indicator_condition(group_value: &str) -> Statement {
     stmt
 }
 
-struct DetectionRow {
-    id: Uuid,
-    source: String,
-    group_value: String,
-    entities: Vec<SecurityEntity>,
-    event_uid: String,
-    detection_rule_id: Option<Uuid>,
-    first_seen_at: Option<DateTime<Utc>>,
-    last_seen_at: Option<DateTime<Utc>>,
-    matched_events: Option<Value>,
+fn statement_fits_detection_budget(stmt: &Statement) -> bool {
+    let param_bytes: usize = stmt.params.values().map(String::len).sum();
+    stmt.sql.len().saturating_add(param_bytes) <= DETECTION_READ_MAX_BYTES
 }
 
-struct RuleRow {
-    id: Uuid,
-    sigma_rule_yaml: String,
-    group_by_field: String,
-    evaluation_interval_in_minutes: i64,
+/// Plans the ClickHouse lookup for a detection backed by a parsed/bound Sigma rule or correlation.
+pub(crate) fn try_build_rule_lookup(
+    rule: &RuleLookupInput<'_>,
+    definition: &DetectionRuleDefinition,
+    detection: &DetectionLookupInput<'_>,
+    now: DateTime<Utc>,
+) -> Option<MatchLookup> {
+    let group_value = detection.group_value.trim();
+    let cut_short = cut_short_detection_text_start(group_value);
+    let interval = rule.evaluation_interval_in_minutes.max(1);
+
+    let append_starts_with = |cond: &mut Statement, expr: &Statement, prefix: &str| {
+        cond.push_sql(" AND startsWith(");
+        cond.append(expr);
+        cond.push_sql(", ");
+        cond.push_text_param(prefix, ParamOptions::plain());
+        cond.push_sql(")");
+    };
+
+    let (basis, condition, start, end) = match definition {
+        DetectionRuleDefinition::Single { rule: sigma, .. } => {
+            let compiled = compile_sigma(sigma).ok()?;
+            let mut cond = Statement::from_sql("(");
+            cond.append(&compiled);
+            cond.push_sql(")");
+            let group_by = rule.group_by_field.trim();
+            if !group_by.is_empty() {
+                if let Some(prefix) = cut_short {
+                    append_starts_with(&mut cond, &field_expression(group_by), prefix);
+                } else if !group_value.is_empty() {
+                    cond.push_sql(" AND ");
+                    cond.append(&field_expression(group_by));
+                    cond.push_sql(" = ");
+                    cond.push_text_param(group_value, ParamOptions::plain());
+                }
+            }
+            let (start, end) = get_detection_match_window(
+                detection.first_seen_at,
+                detection.last_seen_at,
+                Some(interval),
+                now,
+            )?;
+            (SecurityCaseMatchBasis::RuleCondition, cond, start, end)
+        }
+        DetectionRuleDefinition::Correlation {
+            correlation, steps, ..
+        } => {
+            if steps.is_empty() {
+                return None;
+            }
+            let corr = Correlation { correlation, steps };
+            let (base_cond, group_expr) = corr.events_read().ok()?;
+            let mut cond = Statement::from_sql("(");
+            cond.append(&base_cond);
+            cond.push_sql(")");
+            if let Some(expr) = group_expr {
+                if let Some(prefix) = cut_short {
+                    append_starts_with(&mut cond, &expr, prefix);
+                } else if !group_value.is_empty() {
+                    cond.push_sql(" AND has(");
+                    cond.push_text_array_param(&[group_value.to_string()], ParamOptions::plain());
+                    cond.push_sql(", ");
+                    cond.append(&expr);
+                    cond.push_sql(")");
+                }
+            }
+            let first = detection.first_seen_at?;
+            let last = detection.last_seen_at.unwrap_or(first);
+            let minute = Duration::minutes(1);
+            let first_firing = first.min(last);
+            let last_firing = first.max(last);
+            let run_start = first_firing - Duration::minutes(interval);
+            let start = corr.reads_from(run_start) - minute;
+            let max_end = (start + Duration::hours(SECURITY_CASE_MATCHES_MAX_WINDOW_IN_HOURS))
+                .max(first_firing + minute);
+            let end = (last_firing + minute).min(max_end).min(now);
+            (
+                SecurityCaseMatchBasis::CorrelationSteps,
+                cond,
+                start,
+                end.max(start),
+            )
+        }
+    };
+
+    if !statement_fits_detection_budget(&condition) {
+        return None;
+    }
+
+    Some(MatchLookup {
+        basis,
+        condition,
+        start,
+        end,
+        exclude_findings: false,
+    })
 }
 
-struct MatchLookup {
-    condition: Statement,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-    exclude_findings: bool,
-}
-
-fn build_fallback_lookup(detection: &DetectionRow, now: DateTime<Utc>) -> Option<MatchLookup> {
+/// Plans the ClickHouse fallback lookup for Threat Intel, Connected Product, or named entities.
+pub(crate) fn build_fallback_lookup(
+    detection: &DetectionLookupInput<'_>,
+    now: DateTime<Utc>,
+) -> Option<MatchLookup> {
     let group_value = detection.group_value.trim();
 
     if detection.source == "Threat Intel" && !group_value.is_empty() {
@@ -387,6 +515,7 @@ fn build_fallback_lookup(detection: &DetectionRow, now: DateTime<Utc>) -> Option
             now,
         )?;
         return Some(MatchLookup {
+            basis: SecurityCaseMatchBasis::Indicator,
             condition: indicator_condition(group_value),
             start,
             end,
@@ -405,6 +534,7 @@ fn build_fallback_lookup(detection: &DetectionRow, now: DateTime<Utc>) -> Option
         let mut condition = Statement::from_sql("eventUid = ");
         condition.push_text_param(event_uid, ParamOptions::plain());
         return Some(MatchLookup {
+            basis: SecurityCaseMatchBasis::RecordedEvent,
             condition,
             start,
             end,
@@ -427,6 +557,7 @@ fn build_fallback_lookup(detection: &DetectionRow, now: DateTime<Utc>) -> Option
     let (start, end) =
         get_detection_match_window(detection.first_seen_at, detection.last_seen_at, None, now)?;
     Some(MatchLookup {
+        basis: SecurityCaseMatchBasis::NamedEntities,
         condition: observables_condition(&values),
         start,
         end,
@@ -434,102 +565,114 @@ fn build_fallback_lookup(detection: &DetectionRow, now: DateTime<Utc>) -> Option
     })
 }
 
-async fn build_rule_lookup(
-    pool: &PgPool,
+/// Builds the ClickHouse `WHERE` predicate for a planned [`MatchLookup`].
+pub(crate) fn build_match_where(
     project_id: Uuid,
-    detection: &DetectionRow,
-    rule: &RuleRow,
-    now: DateTime<Utc>,
-) -> Option<MatchLookup> {
-    let mut reader = RuleReader::new(pool, project_id);
-    let parsed = reader
-        .parse(Some(rule.id), &rule.sigma_rule_yaml)
-        .await
-        .ok()?;
-    let definition = reader.bind(parsed).await.ok()?;
-    let group_value = detection.group_value.trim();
-    let cut_short = cut_short_detection_text_start(group_value);
-    let interval = rule.evaluation_interval_in_minutes.max(1);
+    lookup: &MatchLookup,
+    filter: Option<&TelemetryServiceFilter>,
+) -> Statement {
+    let mut stmt = Statement::from_sql("projectId = ");
+    stmt.push_param(ChParamType::String, project_id.to_string())
+        .push_sql(" AND time >= ")
+        .push_param(
+            ChParamType::DateTime64,
+            format_clickhouse_datetime64(lookup.start),
+        )
+        .push_sql(" AND time <= ")
+        .push_param(
+            ChParamType::DateTime64,
+            format_clickhouse_datetime64(lookup.end),
+        )
+        .push_sql(" AND (")
+        .append(&lookup.condition)
+        .push_sql(")");
+    if lookup.exclude_findings {
+        let excluded: Vec<String> = SECURITY_FINDING_CLASS_UIDS
+            .iter()
+            .map(i64::to_string)
+            .collect();
+        stmt.push_sql(&format!(" AND classUid NOT IN ({})", excluded.join(", ")));
+    }
+    if let Some(filter) = filter {
+        push_event_filter(&mut stmt, filter);
+    }
+    stmt
+}
 
-    let append_starts_with = |cond: &mut Statement, expr: &Statement, prefix: &str| {
-        cond.push_sql(" AND startsWith(");
-        cond.append(expr);
-        cond.push_sql(", ");
-        cond.push_text_param(prefix, ParamOptions::plain());
-        cond.push_sql(")");
+/// Reads up to [`SECURITY_CASE_MATCHES_MAX_EVENTS`] raw snapshot rows for `lookup` from ClickHouse.
+pub(crate) async fn query_matched_event_rows(
+    clickhouse: &ClickHouseClient,
+    project_id: Uuid,
+    lookup: &MatchLookup,
+    filter: Option<&TelemetryServiceFilter>,
+    timeout_secs: u32,
+) -> Result<Vec<Value>, String> {
+    let where_clause = build_match_where(project_id, lookup, filter);
+    let mut stmt = Statement::from_sql("SELECT ");
+    stmt.push_sql(&SNAPSHOT_COLUMNS.join(", "))
+        .push_sql(" FROM ")
+        .push_identifier(clickhouse.database())
+        .push_sql(".SecurityEventItemV1 WHERE ")
+        .append(&where_clause)
+        .push_sql(" ORDER BY time ASC LIMIT ")
+        .push_param(
+            ChParamType::Int64,
+            SECURITY_CASE_MATCHES_MAX_EVENTS.to_string(),
+        );
+
+    let settings = QuerySettings {
+        max_execution_time_secs: Some(timeout_secs),
+        timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
+        ..QuerySettings::default()
     };
 
-    match &definition {
-        DetectionRuleDefinition::Single { rule: sigma, .. } => {
-            let compiled = compile_sigma(sigma).ok()?;
-            let mut condition = Statement::from_sql("(");
-            condition.append(&compiled);
-            condition.push_sql(")");
-            let group_by = rule.group_by_field.trim();
-            if !group_by.is_empty() {
-                if let Some(prefix) = cut_short {
-                    append_starts_with(&mut condition, &field_expression(group_by), prefix);
-                } else if !group_value.is_empty() {
-                    condition.push_sql(" AND ");
-                    condition.append(&field_expression(group_by));
-                    condition.push_sql(" = ");
-                    condition.push_text_param(group_value, ParamOptions::plain());
-                }
-            }
-            let (start, end) = get_detection_match_window(
-                detection.first_seen_at,
-                detection.last_seen_at,
-                Some(interval),
-                now,
-            )?;
-            Some(MatchLookup {
-                condition,
-                start,
-                end,
-                exclude_findings: false,
-            })
-        }
-        DetectionRuleDefinition::Correlation {
-            correlation, steps, ..
-        } => {
-            if steps.is_empty() {
-                return None;
-            }
-            let corr = Correlation { correlation, steps };
-            let (base_cond, group_expr) = corr.events_read().ok()?;
-            let mut condition = Statement::from_sql("(");
-            condition.append(&base_cond);
-            condition.push_sql(")");
-            if let Some(expr) = group_expr {
-                if let Some(prefix) = cut_short {
-                    append_starts_with(&mut condition, &expr, prefix);
-                } else if !group_value.is_empty() {
-                    condition.push_sql(" AND has(");
-                    condition
-                        .push_text_array_param(&[group_value.to_string()], ParamOptions::plain());
-                    condition.push_sql(", ");
-                    condition.append(&expr);
-                    condition.push_sql(")");
-                }
-            }
-            let first = detection.first_seen_at?;
-            let last = detection.last_seen_at.unwrap_or(first);
-            let minute = Duration::minutes(1);
-            let first_firing = first.min(last);
-            let last_firing = first.max(last);
-            let run_start = first_firing - Duration::minutes(interval);
-            let start = corr.reads_from(run_start) - minute;
-            let max_end = (start + Duration::hours(SECURITY_CASE_MATCHES_MAX_WINDOW_IN_HOURS))
-                .max(first_firing + minute);
-            let end = (last_firing + minute).min(max_end).min(now);
-            Some(MatchLookup {
-                condition,
-                start,
-                end: end.max(start),
-                exclude_findings: false,
-            })
+    clickhouse
+        .query_readonly_statement_json_values(&stmt, &settings)
+        .await
+        .map_err(|error| format!("ClickHouse read failed: {error}"))
+}
+
+/// Reads total matched count and per-`requestOutcome` counts for `lookup` from ClickHouse.
+pub(crate) async fn query_matched_event_outcomes(
+    clickhouse: &ClickHouseClient,
+    project_id: Uuid,
+    lookup: &MatchLookup,
+    filter: Option<&TelemetryServiceFilter>,
+    timeout_secs: u32,
+) -> Result<(u64, BTreeMap<String, u64>), String> {
+    let where_clause = build_match_where(project_id, lookup, filter);
+    let mut stmt = Statement::from_sql("SELECT requestOutcome, count() AS matched FROM ");
+    stmt.push_identifier(clickhouse.database())
+        .push_sql(".SecurityEventItemV1 WHERE ")
+        .append(&where_clause)
+        .push_sql(" GROUP BY requestOutcome");
+
+    let settings = QuerySettings {
+        max_execution_time_secs: Some(timeout_secs),
+        timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
+        ..QuerySettings::default()
+    };
+
+    let outcome_rows = clickhouse
+        .query_readonly_statement_json_values(&stmt, &settings)
+        .await
+        .map_err(|error| format!("ClickHouse read failed: {error}"))?;
+
+    let mut outcomes: BTreeMap<String, u64> = BTreeMap::new();
+    let mut matched_event_count: u64 = 0;
+    for row in &outcome_rows {
+        let count = parse_clickhouse_u64(row.get("matched"));
+        let outcome = row
+            .get("requestOutcome")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if count > 0 {
+            *outcomes.entry(outcome).or_insert(0) += count;
+            matched_event_count = matched_event_count.saturating_add(count);
         }
     }
+    Ok((matched_event_count, outcomes))
 }
 
 fn event_from_json_map(row: &Map<String, Value>) -> MatchedEvent {
@@ -559,91 +702,12 @@ fn event_from_json_map(row: &Map<String, Value>) -> MatchedEvent {
     }
 }
 
-async fn read_events_from_clickhouse(
-    clickhouse: &ClickHouseClient,
-    project_id: Uuid,
-    lookup: &MatchLookup,
-) -> Result<Vec<MatchedEvent>, String> {
-    let mut stmt = Statement::from_sql("SELECT ");
-    stmt.push_sql(&SNAPSHOT_COLUMNS.join(", "));
-    stmt.push_sql(" FROM ");
-    stmt.push_identifier(clickhouse.database());
-    stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id.to_string());
-    stmt.push_sql(" AND time >= ");
-    stmt.push_param(
-        ChParamType::DateTime64,
-        format_clickhouse_datetime64(lookup.start),
-    );
-    stmt.push_sql(" AND time <= ");
-    stmt.push_param(
-        ChParamType::DateTime64,
-        format_clickhouse_datetime64(lookup.end),
-    );
-    stmt.push_sql(" AND (");
-    stmt.append(&lookup.condition);
-    stmt.push_sql(")");
-    if lookup.exclude_findings {
-        let excluded: Vec<String> = SECURITY_FINDING_CLASS_UIDS
-            .iter()
-            .map(i64::to_string)
-            .collect();
-        stmt.push_sql(&format!(" AND classUid NOT IN ({})", excluded.join(", ")));
-    }
-    stmt.push_sql(" ORDER BY time ASC LIMIT ");
-    stmt.push_param(
-        ChParamType::Int64,
-        SECURITY_CASE_MATCHES_MAX_EVENTS.to_string(),
-    );
-
-    let settings = QuerySettings {
-        max_execution_time_secs: Some(MATCH_READ_TIMEOUT_SECONDS),
-        timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
-        ..QuerySettings::default()
-    };
-
-    let rows = clickhouse
-        .query_readonly_statement_json_values(&stmt, &settings)
-        .await
-        .map_err(|error| format!("Security case matches: ClickHouse read failed: {error}"))?;
-
-    Ok(rows
-        .iter()
-        .filter_map(Value::as_object)
-        .take(SECURITY_CASE_MATCHES_MAX_EVENTS)
-        .map(event_from_json_map)
-        .filter(|event| !event.event_uid.is_empty() || !event.time.is_empty())
-        .collect())
-}
-
-fn parse_detection_row(row: &sqlx::postgres::PgRow) -> Result<DetectionRow, String> {
-    let entities_val: Option<Value> = row.try_get("entities").map_err(|e| e.to_string())?;
-    Ok(DetectionRow {
-        id: row.try_get("_id").map_err(|e| e.to_string())?,
-        source: row
-            .try_get::<Option<String>, _>("source")
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default(),
-        group_value: row
-            .try_get::<Option<String>, _>("groupValue")
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default(),
-        entities: read_security_entities(entities_val.as_ref()),
-        event_uid: row
-            .try_get::<Option<String>, _>("eventUid")
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default(),
-        detection_rule_id: row.try_get("detectionRuleId").map_err(|e| e.to_string())?,
-        first_seen_at: row.try_get("firstSeenAt").map_err(|e| e.to_string())?,
-        last_seen_at: row.try_get("lastSeenAt").map_err(|e| e.to_string())?,
-        matched_events: row.try_get("matchedEvents").map_err(|e| e.to_string())?,
-    })
-}
-
 /// Reads a case's opening and latest detections and their matched events as OneUptime
 /// (`SecurityCaseMatches.build` with `{ isRoot: true }`).
 ///
-/// Returns `Ok(None)` when the case does not exist in `project_id`.
+/// Delegates to the single canonical [`build_case_matches`] loader and fails closed if any
+/// source (detections, rules, or required ClickHouse events) fails to read. Returns `Ok(None)`
+/// when the case does not exist in `project_id`.
 ///
 /// # Errors
 ///
@@ -655,161 +719,58 @@ pub async fn build_case_matches_for_root(
     case_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<Option<CaseMatches>, String> {
-    let case_row = sqlx::query(
-        r#"SELECT "_id", COALESCE("detectionCount", 0)::bigint AS "detectionCount"
-           FROM "SecurityCase"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(case_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("Security case could not be read: {error}"))?;
-
-    let Some(case_row) = case_row else {
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let props = InteractionProps::root();
+    let Some(matches) =
+        build_case_matches(pool, &service, clickhouse, project_id, case_id, &props, now)
+            .await
+            .map_err(|error| format!("Security case matches could not be read: {error}"))?
+    else {
         return Ok(None);
     };
-    let stored_detection_count: i64 = case_row
-        .try_get("detectionCount")
-        .map_err(|error| error.to_string())?;
-
-    let opening_rows = sqlx::query(
-        r#"SELECT "_id", "source", "groupValue", "entities", "eventUid", "detectionRuleId",
-                  "firstSeenAt", "lastSeenAt", "matchedEvents"
-           FROM "SecurityDetection"
-           WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL
-           ORDER BY "firstSeenAt" ASC NULLS LAST
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(case_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| format!("Security case detections could not be read: {error}"))?;
-
-    let latest_rows = sqlx::query(
-        r#"SELECT "_id", "source", "groupValue", "entities", "eventUid", "detectionRuleId",
-                  "firstSeenAt", "lastSeenAt", "matchedEvents"
-           FROM "SecurityDetection"
-           WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL
-           ORDER BY "lastSeenAt" DESC NULLS LAST
-           LIMIT $3"#,
-    )
-    .bind(project_id)
-    .bind(case_id)
-    .bind(i64::try_from(SECURITY_CASE_MATCHES_MAX_DETECTIONS).unwrap_or(5))
-    .fetch_all(pool)
-    .await
-    .map_err(|error| format!("Security case detections could not be read: {error}"))?;
-
-    let mut picked: Vec<DetectionRow> = Vec::new();
-    let mut seen_ids: HashSet<Uuid> = HashSet::new();
-    for row in opening_rows.iter().chain(latest_rows.iter()) {
-        let parsed = parse_detection_row(row)?;
-        if seen_ids.insert(parsed.id) && picked.len() < SECURITY_CASE_MATCHES_MAX_DETECTIONS {
-            picked.push(parsed);
-        }
+    if !matches.failed_sources.is_empty() {
+        let failed: Vec<&str> = matches
+            .failed_sources
+            .iter()
+            .map(|source| source.as_str())
+            .collect();
+        return Err(format!(
+            "Security case matches could not be read (failed sources: {}).",
+            failed.join(", ")
+        ));
     }
 
-    let detection_count = stored_detection_count.max(i64::try_from(picked.len()).unwrap_or(0));
-    if picked.is_empty() {
-        return Ok(Some(CaseMatches {
-            detections: Vec::new(),
-            detection_count,
-        }));
-    }
-
-    let rule_ids: Vec<Uuid> = picked
-        .iter()
-        .filter_map(|d| d.detection_rule_id)
-        .collect::<HashSet<_>>()
+    let detections = matches
+        .detections
         .into_iter()
-        .collect();
-
-    let mut rules_by_id: HashMap<Uuid, RuleRow> = HashMap::new();
-    if !rule_ids.is_empty() {
-        let rule_rows = sqlx::query(
-            r#"SELECT "_id", "sigmaRuleYaml", "groupByField",
-                      COALESCE("evaluationIntervalInMinutes", 1)::bigint AS "evaluationIntervalInMinutes"
-               FROM "DetectionRule"
-               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(&rule_ids)
-        .fetch_all(pool)
-        .await
-        .map_err(|error| format!("Detection rules could not be read: {error}"))?;
-
-        for row in rule_rows {
-            let id: Uuid = row.try_get("_id").map_err(|e| e.to_string())?;
-            rules_by_id.insert(
-                id,
-                RuleRow {
-                    id,
-                    sigma_rule_yaml: row
-                        .try_get::<Option<String>, _>("sigmaRuleYaml")
-                        .map_err(|e| e.to_string())?
-                        .unwrap_or_default(),
-                    group_by_field: row
-                        .try_get::<Option<String>, _>("groupByField")
-                        .map_err(|e| e.to_string())?
-                        .unwrap_or_default(),
-                    evaluation_interval_in_minutes: row
-                        .try_get("evaluationIntervalInMinutes")
-                        .map_err(|e| e.to_string())?,
-                },
-            );
-        }
-    }
-
-    let opening_id = picked.first().map(|d| d.id);
-    let mut detections: Vec<MatchedDetection> = Vec::with_capacity(picked.len());
-
-    for detection in &picked {
-        let rule = detection
-            .detection_rule_id
-            .and_then(|id| rules_by_id.get(&id));
-        let rule_group_by_field = rule
-            .map(|r| r.group_by_field.trim().to_string())
-            .filter(|f| !f.is_empty());
-
-        let events = if let Some(kept) =
-            read_matched_events(detection.matched_events.as_ref()).filter(|k| !k.events.is_empty())
-        {
-            kept.events.iter().map(event_from_json_map).collect()
-        } else {
-            let lookup = match rule {
-                Some(rule) => match build_rule_lookup(pool, project_id, detection, rule, now).await
-                {
-                    Some(lookup) => Some(lookup),
-                    None => build_fallback_lookup(detection, now),
-                },
-                None => build_fallback_lookup(detection, now),
-            };
-            match lookup {
-                Some(lookup) => {
-                    let ch = clickhouse.ok_or_else(|| {
-                        "Security event storage is not reachable from this server.".to_string()
-                    })?;
-                    read_events_from_clickhouse(ch, project_id, &lookup).await?
-                }
-                None => Vec::new(),
+        .map(|detection| {
+            let rule_group_by_field = detection
+                .rule
+                .as_ref()
+                .map(|r| r.group_by_field.trim().to_string())
+                .filter(|f| !f.is_empty());
+            let events = detection
+                .events
+                .iter()
+                .filter_map(Value::as_object)
+                .map(event_from_json_map)
+                .collect();
+            MatchedDetection {
+                id: detection.id,
+                is_opening: detection.is_opening,
+                group_value: detection.group_value,
+                rule_group_by_field,
+                events,
             }
-        };
-
-        detections.push(MatchedDetection {
-            id: detection.id.to_string(),
-            is_opening: Some(detection.id) == opening_id,
-            group_value: detection.group_value.trim().to_string(),
-            rule_group_by_field,
-            events,
-        });
-    }
+        })
+        .collect();
 
     Ok(Some(CaseMatches {
         detections,
-        detection_count,
+        detection_count: matches.detection_count,
     }))
 }
 

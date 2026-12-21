@@ -1141,7 +1141,7 @@ fn teams_replies(connector: &FakeProvider) -> Result<Vec<Value>, Box<dyn std::er
         assert_eq!(request.method, "POST");
         assert_eq!(
             request.path,
-            format!("/v3/conversations/{TEAMS_CONVERSATION}/activities")
+            "/v3/conversations/19%3Aincidents%40thread.tacv2%3Bmessageid%3D1700000000000/activities"
         );
         cards.push(request.json()?["attachments"][0]["content"].clone());
     }
@@ -1319,6 +1319,28 @@ async fn a_teams_note_card_opens_only_for_a_member_who_could_save_it_and_saves_a
     .await?;
     assert!(invoked.contains("✅ Note added successfully."), "{invoked}");
     assert_eq!(notes(&world.pool, world.incident).await?.len(), 2);
+
+    // Pressing the reminder card's Adaptive Card Action.Submit (`action: "AddIncidentNote"`)
+    // sends a `message` activity and replies in the conversation with the Add Private Note card.
+    teams_submit(
+        &app,
+        &keys,
+        &connector,
+        RESPONDER_TEAMS,
+        json!({ "action": "AddIncidentNote", "actionValue": incident }),
+    )
+    .await?;
+    let all_replies = teams_replies(&connector)?;
+    assert_eq!(all_replies.len(), 4, "{all_replies:?}");
+    let submit_opened = &all_replies[3];
+    assert_eq!(
+        submit_opened["body"][0]["text"], "Add Private Note",
+        "{submit_opened}"
+    );
+    assert_eq!(
+        submit_opened["actions"][0]["data"],
+        json!({ "actionId": "SubmitIncidentNote", "actionValue": incident })
+    );
     Ok(())
 }
 

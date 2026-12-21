@@ -98,6 +98,11 @@ pub fn main(args: Vec<OsString>) -> u8 {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn detach_streams_for_test() {
+    linux::detach_streams();
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use super::{allowed_environment, REAP_ROUNDS};
@@ -107,8 +112,9 @@ mod linux {
     };
     use rustix::io::Errno;
     use rustix::process::{
-        getgid, getppid, getuid, kill_process, kill_process_group, set_parent_process_death_signal,
-        umask, waitpid, Gid, Pid, Signal, Uid, WaitOptions, WaitStatus,
+        getgid, getppid, getrlimit, getuid, kill_process, kill_process_group,
+        set_parent_process_death_signal, umask, waitpid, Gid, Pid, Resource, Signal, Uid,
+        WaitOptions, WaitStatus,
     };
     use rustix::thread::{set_no_new_privs, set_thread_res_gid, set_thread_res_uid};
     use std::ffi::{OsStr, OsString};
@@ -118,19 +124,142 @@ mod linux {
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
+    pub(super) enum SpawnFailure {
+        NoPrivilege,
+        Internal,
+    }
+
+    pub(super) trait LauncherOps {
+        fn caller_uid(&self) -> Uid;
+        fn caller_gid(&self) -> Gid;
+        fn ppid(&self) -> Option<Pid>;
+        fn step_side(&self) -> Option<PathBuf>;
+        fn switch_identity(&self, identity: u32) -> bool;
+        fn reap_kill_all(&self);
+        fn reap_sleep(&self);
+        fn set_no_new_privs(&self) -> bool;
+        fn set_umask_077(&self);
+        fn spawn_step(
+            &self,
+            step_side: &Path,
+            identity: u32,
+            program: &OsStr,
+            args: &[OsString],
+        ) -> Result<Pid, SpawnFailure>;
+        fn wait_step(&self, step: Pid, options: WaitOptions) -> Waited;
+        fn hold_step(&self, caller_uid: Uid, caller_gid: Gid, identity: u32) -> bool;
+        fn set_pdeathsig_kill(&self) -> bool;
+        fn signal_step(&self, step: Pid, signal: Signal) -> bool;
+        fn detach_streams(&self);
+    }
+
+    pub(super) struct RealLauncherOps;
+
+    impl LauncherOps for RealLauncherOps {
+        fn caller_uid(&self) -> Uid {
+            getuid()
+        }
+
+        fn caller_gid(&self) -> Gid {
+            getgid()
+        }
+
+        fn ppid(&self) -> Option<Pid> {
+            getppid()
+        }
+
+        fn step_side(&self) -> Option<PathBuf> {
+            step_side()
+        }
+
+        fn switch_identity(&self, identity: u32) -> bool {
+            switch_identity(identity)
+        }
+
+        fn reap_kill_all(&self) {
+            let _ = kill_process_group(Pid::INIT, Signal::KILL);
+        }
+
+        fn reap_sleep(&self) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        fn set_no_new_privs(&self) -> bool {
+            set_no_new_privs(true).is_ok()
+        }
+
+        fn set_umask_077(&self) {
+            umask(rustix::fs::Mode::from_raw_mode(0o077));
+        }
+
+        fn spawn_step(
+            &self,
+            step_side: &Path,
+            identity: u32,
+            program: &OsStr,
+            args: &[OsString],
+        ) -> Result<Pid, SpawnFailure> {
+            let started = Command::new(step_side)
+                .arg(program)
+                .args(args)
+                .env_clear()
+                .envs(allowed_environment(std::env::vars_os()))
+                .current_dir("/")
+                .uid(identity)
+                .gid(identity)
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .spawn();
+            match started {
+                Ok(child) => Ok(Pid::from_child(&child)),
+                Err(error) if Errno::from_io_error(&error) == Some(Errno::PERM) => {
+                    Err(SpawnFailure::NoPrivilege)
+                }
+                Err(_) => Err(SpawnFailure::Internal),
+            }
+        }
+
+        fn wait_step(&self, step: Pid, options: WaitOptions) -> Waited {
+            wait(step, options)
+        }
+
+        fn hold_step(&self, caller_uid: Uid, caller_gid: Gid, identity: u32) -> bool {
+            hold_step(caller_uid, caller_gid, identity)
+        }
+
+        fn set_pdeathsig_kill(&self) -> bool {
+            set_parent_process_death_signal(Some(Signal::KILL)).is_ok()
+        }
+
+        fn signal_step(&self, step: Pid, signal: Signal) -> bool {
+            kill_process(step, signal).is_ok()
+        }
+
+        fn detach_streams(&self) {
+            detach_streams();
+        }
+    }
+
     pub(super) fn main(args: Vec<OsString>) -> u8 {
-        if is_sandbox_identity(getuid().as_raw()) || is_sandbox_identity(getgid().as_raw()) {
+        main_with(args, &RealLauncherOps)
+    }
+
+    pub(super) fn main_with(args: Vec<OsString>, ops: &dyn LauncherOps) -> u8 {
+        if is_sandbox_identity(ops.caller_uid().as_raw())
+            || is_sandbox_identity(ops.caller_gid().as_raw())
+        {
             return exit::REFUSED_CALLER;
         }
         let words: Vec<Option<&str>> = args.iter().skip(1).map(|arg| arg.to_str()).collect();
         match words.as_slice() {
-            [Some("check")] => check(),
+            [Some("check")] => check_with(ops),
             [Some("reap"), identity] => match identity.and_then(parse_identity) {
-                Some(identity) => reap(identity),
+                Some(identity) => reap_with(identity, ops),
                 None => exit::IDENTITY_OUT_OF_RANGE,
             },
             [Some("run"), identity, _, ..] => match identity.and_then(parse_identity) {
-                Some(identity) => run(identity, &args[3], &args[4..]),
+                Some(identity) => run_with(identity, &args[3], &args[4..], ops),
                 None => exit::IDENTITY_OUT_OF_RANGE,
             },
             _ => exit::USAGE,
@@ -139,10 +268,12 @@ mod linux {
 
     /// The step side, beside this program's own file (`/usr/lib/oneuptime-runner` in the image),
     /// when it is there.
-    fn step_side() -> Option<PathBuf> {
-        let path = std::env::current_exe()
-            .ok()?
-            .with_file_name(crate::STEP_SIDE_NAME);
+    pub(super) fn step_side() -> Option<PathBuf> {
+        step_side_beside(&std::env::current_exe().ok()?)
+    }
+
+    pub(super) fn step_side_beside(executable: &Path) -> Option<PathBuf> {
+        let path = executable.with_file_name(crate::STEP_SIDE_NAME);
         std::fs::metadata(&path)
             .ok()
             .filter(std::fs::Metadata::is_file)
@@ -151,11 +282,11 @@ mod linux {
 
     /// Whether a step can be started here: the step side is installed, and this process can
     /// switch to a step's user. It does, and ends.
-    fn check() -> u8 {
-        if step_side().is_none() {
+    fn check_with(ops: &dyn LauncherOps) -> u8 {
+        if ops.step_side().is_none() {
             return exit::INTERNAL;
         }
-        if switch_identity(SANDBOX_IDENTITY_MIN) {
+        if ops.switch_identity(SANDBOX_IDENTITY_MIN) {
             0
         } else {
             exit::NO_PRIVILEGE
@@ -167,63 +298,48 @@ mod linux {
     /// whenever any other process exists, signalled or not, so it says nothing of what is left:
     /// a few rounds catch a process forked during the one before, and the Runner then reads
     /// `/proc` for anything still alive.
-    fn reap(identity: u32) -> u8 {
-        if !switch_identity(identity) {
+    fn reap_with(identity: u32, ops: &dyn LauncherOps) -> u8 {
+        if !ops.switch_identity(identity) {
             return exit::NO_PRIVILEGE;
         }
         for _ in 0..REAP_ROUNDS {
-            let _ = kill_process_group(Pid::INIT, Signal::KILL);
-            std::thread::sleep(Duration::from_millis(5));
+            ops.reap_kill_all();
+            ops.reap_sleep();
         }
         0
     }
 
-    fn run(identity: u32, program: &OsStr, args: &[OsString]) -> u8 {
-        let caller_uid = getuid();
-        let caller_gid = getgid();
-        let Some(runner) = getppid() else {
+    fn run_with(identity: u32, program: &OsStr, args: &[OsString], ops: &dyn LauncherOps) -> u8 {
+        let caller_uid = ops.caller_uid();
+        let caller_gid = ops.caller_gid();
+        let Some(runner) = ops.ppid() else {
             return exit::INTERNAL;
         };
         if !Path::new(program).is_absolute() {
             return exit::USAGE;
         }
-        let Some(step_side) = step_side() else {
+        let Some(step_side) = ops.step_side() else {
             return exit::INTERNAL;
         };
 
         // What the step's process inherits: no privilege it could gain by running a program,
         // however that program is installed, and files only its own user may read.
-        if set_no_new_privs(true).is_err() {
+        if !ops.set_no_new_privs() {
             return exit::INTERNAL;
         }
-        umask(rustix::fs::Mode::from_raw_mode(0o077));
+        ops.set_umask_077();
 
         // As the step's user, with no supplementary group: the switch happens in the step's
         // process before it runs the step side, and fails there without the privilege to make it.
-        let started = Command::new(&step_side)
-            .arg(program)
-            .args(args)
-            .env_clear()
-            .envs(allowed_environment(std::env::vars_os()))
-            .current_dir("/")
-            .uid(identity)
-            .gid(identity)
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .spawn();
-        let child = match started {
-            Ok(child) => child,
-            Err(error) if Errno::from_io_error(&error) == Some(Errno::PERM) => {
-                return exit::NO_PRIVILEGE;
-            }
-            Err(_) => return exit::INTERNAL,
+        let step = match ops.spawn_step(&step_side, identity, program, args) {
+            Ok(step) => step,
+            Err(SpawnFailure::NoPrivilege) => return exit::NO_PRIVILEGE,
+            Err(SpawnFailure::Internal) => return exit::INTERNAL,
         };
-        let step = Pid::from_child(&child);
 
         // The step side stops itself once this process's end would end it, and before it runs
         // anything of the step's.
-        match wait(step, WaitOptions::UNTRACED) {
+        match ops.wait_step(step, WaitOptions::UNTRACED) {
             Waited::Stopped => {}
             Waited::Ended(code) => return code,
         }
@@ -232,24 +348,23 @@ mod linux {
         // it, and its end ends the step's process (the kernel sends the parent-death signal with
         // the dying parent's own credentials); and it ends when that user's process ends. Then it
         // lets the step go on.
-        if !hold_step(caller_uid, caller_gid, identity) {
-            let _ = kill_process(step, Signal::KILL);
-            let _ = wait(step, WaitOptions::empty());
+        if !ops.hold_step(caller_uid, caller_gid, identity) {
+            let _ = ops.signal_step(step, Signal::KILL);
+            let _ = ops.wait_step(step, WaitOptions::empty());
             return exit::INTERNAL;
         }
-        if set_parent_process_death_signal(Some(Signal::KILL)).is_err() || getppid() != Some(runner)
-        {
+        if !ops.set_pdeathsig_kill() || ops.ppid() != Some(runner) {
             return exit::INTERNAL;
         }
-        if kill_process(step, Signal::CONT).is_err() {
+        if !ops.signal_step(step, Signal::CONT) {
             return exit::INTERNAL;
         }
 
         // Its copies of the step's streams are closed, so the Runner reads the end of the step's
         // output when the step's process closes it.
-        detach_streams();
+        ops.detach_streams();
 
-        match wait(step, WaitOptions::empty()) {
+        match ops.wait_step(step, WaitOptions::empty()) {
             Waited::Ended(code) => code,
             Waited::Stopped => exit::INTERNAL,
         }
@@ -259,7 +374,7 @@ mod linux {
     /// its real user and the step's user as its effective and saved one, and no capability (a
     /// change of user away from root clears them all). With the caller's real user the caller
     /// may signal it; with the step's effective user its death may signal the step.
-    fn hold_step(caller_uid: Uid, caller_gid: Gid, identity: u32) -> bool {
+    pub(super) fn hold_step(caller_uid: Uid, caller_gid: Gid, identity: u32) -> bool {
         let step = Uid::from_raw(identity);
         set_thread_res_gid(caller_gid, caller_gid, caller_gid).is_ok()
             && set_thread_res_uid(caller_uid, step, step).is_ok()
@@ -271,22 +386,63 @@ mod linux {
     }
 
     /// Every standard stream on `/dev/null`, and nothing else open.
-    fn detach_streams() {
+    pub(super) fn detach_streams() {
         if let Ok(null) = OpenOptions::new().read(true).write(true).open("/dev/null") {
             let _ = rustix::stdio::dup2_stdin(&null);
             let _ = rustix::stdio::dup2_stdout(&null);
             let _ = rustix::stdio::dup2_stderr(&null);
         }
+        close_fds_from(3);
     }
 
-    enum Waited {
+    /// Closes every open file descriptor `>= first`, matching Node's `close_fds_from`.
+    ///
+    /// Reads `/proc/self/fd` into a `Vec` first so the directory stream closes before any
+    /// descriptor is closed, and skips the directory's own descriptor. Falls back to scanning
+    /// up to `RLIMIT_NOFILE` (capped at 65,536) if `/proc/self/fd` is unavailable.
+    fn close_fds_from(first: i32) {
+        for fd in fds_to_close_from(Path::new("/proc/self/fd"), std::process::id(), first) {
+            let _ = nix::unistd::close(fd);
+        }
+    }
+
+    pub(super) fn fds_to_close_from(fd_dir: &Path, pid: u32, first: i32) -> Vec<i32> {
+        let listing = format!("/proc/{pid}/fd");
+        match std::fs::read_dir(fd_dir) {
+            Ok(entries) => entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    let fd = entry.file_name().to_str()?.parse::<i32>().ok()?;
+                    if fd < first {
+                        return None;
+                    }
+                    if std::fs::read_link(entry.path())
+                        .is_ok_and(|target| target == Path::new(&listing))
+                    {
+                        return None;
+                    }
+                    Some(fd)
+                })
+                .collect(),
+            Err(_) => {
+                let limit = getrlimit(Resource::Nofile)
+                    .current
+                    .and_then(|v| i32::try_from(v.min(65_536)).ok())
+                    .unwrap_or(65_536);
+                (first..limit).collect()
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Waited {
         Stopped,
         Ended(u8),
     }
 
     /// Waits for `step` to stop (with [`WaitOptions::UNTRACED`]) or end, and says which: an
     /// end with its exit code, or 128 and the signal that ended it.
-    fn wait(step: Pid, options: WaitOptions) -> Waited {
+    pub(super) fn wait(step: Pid, options: WaitOptions) -> Waited {
         loop {
             match waitpid(Some(step), options) {
                 Ok(Some((_, status))) => {
@@ -317,6 +473,24 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::exit;
+    #[cfg(target_os = "linux")]
+    use linux::LauncherOps as _;
+    #[cfg(target_os = "linux")]
+    use rustix::process::{getgid, getuid, kill_process, Gid, Pid, Signal, Uid, WaitOptions};
+    #[cfg(target_os = "linux")]
+    use std::cell::RefCell;
+    #[cfg(target_os = "linux")]
+    use std::collections::VecDeque;
+    #[cfg(target_os = "linux")]
+    use std::ffi::OsStr;
+    #[cfg(target_os = "linux")]
+    use std::os::fd::AsRawFd as _;
+    #[cfg(target_os = "linux")]
+    use std::path::{Path, PathBuf};
+    #[cfg(target_os = "linux")]
+    use std::process::Command;
 
     #[test]
     fn the_steps_environment_holds_only_the_names_node_passed() {
@@ -350,5 +524,479 @@ mod tests {
 
         let many = (0..40).map(|_| (OsString::from("PATH"), OsString::from("/bin")));
         assert_eq!(allowed_environment(many).len(), MAX_ENVIRONMENT_ENTRIES);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn launcher_dispatch_check_reap_and_run_cover_every_security_branch() {
+        struct FakeLauncher {
+            uid: Uid,
+            gid: Gid,
+            ppids: RefCell<VecDeque<Option<Pid>>>,
+            step_side: Option<PathBuf>,
+            switch_ok: bool,
+            no_new_privs_ok: bool,
+            spawn_result: RefCell<Option<Result<Pid, linux::SpawnFailure>>>,
+            waits: RefCell<VecDeque<linux::Waited>>,
+            hold_ok: bool,
+            pdeathsig_ok: bool,
+            signal_ok: bool,
+            reap_kills: RefCell<usize>,
+            signals: RefCell<Vec<Signal>>,
+            detached: RefCell<bool>,
+        }
+
+        impl FakeLauncher {
+            fn healthy() -> Self {
+                let runner = Pid::from_raw(9001);
+                let step = Pid::from_raw(9002).unwrap_or(Pid::INIT);
+                Self {
+                    uid: Uid::from_raw(1000),
+                    gid: Gid::from_raw(1000),
+                    ppids: RefCell::new(VecDeque::from([runner, runner])),
+                    step_side: Some(PathBuf::from(
+                        "/usr/lib/oneuptime-runner/javascript-sandbox-step",
+                    )),
+                    switch_ok: true,
+                    no_new_privs_ok: true,
+                    spawn_result: RefCell::new(Some(Ok(step))),
+                    waits: RefCell::new(VecDeque::from([
+                        linux::Waited::Stopped,
+                        linux::Waited::Ended(0),
+                    ])),
+                    hold_ok: true,
+                    pdeathsig_ok: true,
+                    signal_ok: true,
+                    reap_kills: RefCell::new(0),
+                    signals: RefCell::new(Vec::new()),
+                    detached: RefCell::new(false),
+                }
+            }
+        }
+
+        impl linux::LauncherOps for FakeLauncher {
+            fn caller_uid(&self) -> Uid {
+                self.uid
+            }
+
+            fn caller_gid(&self) -> Gid {
+                self.gid
+            }
+
+            fn ppid(&self) -> Option<Pid> {
+                self.ppids.borrow_mut().pop_front().flatten()
+            }
+
+            fn step_side(&self) -> Option<PathBuf> {
+                self.step_side.clone()
+            }
+
+            fn switch_identity(&self, _identity: u32) -> bool {
+                self.switch_ok
+            }
+
+            fn reap_kill_all(&self) {
+                *self.reap_kills.borrow_mut() += 1;
+            }
+
+            fn reap_sleep(&self) {}
+
+            fn set_no_new_privs(&self) -> bool {
+                self.no_new_privs_ok
+            }
+
+            fn set_umask_077(&self) {}
+
+            fn spawn_step(
+                &self,
+                _step_side: &Path,
+                _identity: u32,
+                _program: &OsStr,
+                _args: &[OsString],
+            ) -> Result<Pid, linux::SpawnFailure> {
+                self.spawn_result
+                    .borrow_mut()
+                    .take()
+                    .unwrap_or(Err(linux::SpawnFailure::Internal))
+            }
+
+            fn wait_step(&self, _step: Pid, _options: WaitOptions) -> linux::Waited {
+                self.waits
+                    .borrow_mut()
+                    .pop_front()
+                    .unwrap_or(linux::Waited::Ended(exit::INTERNAL))
+            }
+
+            fn hold_step(&self, _caller_uid: Uid, _caller_gid: Gid, _identity: u32) -> bool {
+                self.hold_ok
+            }
+
+            fn set_pdeathsig_kill(&self) -> bool {
+                self.pdeathsig_ok
+            }
+
+            fn signal_step(&self, _step: Pid, signal: Signal) -> bool {
+                self.signals.borrow_mut().push(signal);
+                self.signal_ok
+            }
+
+            fn detach_streams(&self) {
+                *self.detached.borrow_mut() = true;
+            }
+        }
+
+        let argv = |parts: &[&str]| parts.iter().map(OsString::from).collect::<Vec<_>>();
+
+        // Refused callers (sandbox uid or gid).
+        let mut ops = FakeLauncher::healthy();
+        ops.uid = Uid::from_raw(61_000);
+        assert_eq!(
+            linux::main_with(argv(&["l", "check"]), &ops),
+            exit::REFUSED_CALLER
+        );
+        let mut ops = FakeLauncher::healthy();
+        ops.gid = Gid::from_raw(61_001);
+        assert_eq!(
+            linux::main_with(argv(&["l", "check"]), &ops),
+            exit::REFUSED_CALLER
+        );
+
+        // Usage & identity range errors.
+        assert_eq!(
+            linux::main_with(argv(&["l"]), &FakeLauncher::healthy()),
+            exit::USAGE
+        );
+        assert_eq!(
+            linux::main_with(argv(&["l", "unknown"]), &FakeLauncher::healthy()),
+            exit::USAGE
+        );
+        assert_eq!(
+            linux::main_with(argv(&["l", "reap", "1000"]), &FakeLauncher::healthy()),
+            exit::IDENTITY_OUT_OF_RANGE
+        );
+        assert_eq!(
+            linux::main_with(
+                argv(&["l", "run", "99999", "/bin/true"]),
+                &FakeLauncher::healthy()
+            ),
+            exit::IDENTITY_OUT_OF_RANGE
+        );
+
+        // check branches.
+        assert_eq!(
+            linux::main_with(argv(&["l", "check"]), &FakeLauncher::healthy()),
+            0
+        );
+        let mut ops = FakeLauncher::healthy();
+        ops.step_side = None;
+        assert_eq!(
+            linux::main_with(argv(&["l", "check"]), &ops),
+            exit::INTERNAL
+        );
+        let mut ops = FakeLauncher::healthy();
+        ops.switch_ok = false;
+        assert_eq!(
+            linux::main_with(argv(&["l", "check"]), &ops),
+            exit::NO_PRIVILEGE
+        );
+
+        // reap branches.
+        let ops = FakeLauncher::healthy();
+        assert_eq!(linux::main_with(argv(&["l", "reap", "61000"]), &ops), 0);
+        assert_eq!(*ops.reap_kills.borrow(), REAP_ROUNDS);
+        let mut ops = FakeLauncher::healthy();
+        ops.switch_ok = false;
+        assert_eq!(
+            linux::main_with(argv(&["l", "reap", "61000"]), &ops),
+            exit::NO_PRIVILEGE
+        );
+
+        // run happy path.
+        let ops = FakeLauncher::healthy();
+        assert_eq!(
+            linux::main_with(argv(&["l", "run", "61000", "/bin/true", "arg1"]), &ops),
+            0
+        );
+        assert_eq!(*ops.signals.borrow(), vec![Signal::CONT]);
+        assert!(*ops.detached.borrow());
+
+        // run failure & race branches.
+        let ops = FakeLauncher::healthy();
+        *ops.ppids.borrow_mut() = VecDeque::from([None]);
+        assert_eq!(
+            linux::main_with(argv(&["l", "run", "61000", "/bin/true"]), &ops),
+            exit::INTERNAL
+        );
+        assert_eq!(
+            linux::main_with(
+                argv(&["l", "run", "61000", "relative"]),
+                &FakeLauncher::healthy()
+            ),
+            exit::USAGE
+        );
+        let mut ops = FakeLauncher::healthy();
+        ops.step_side = None;
+        assert_eq!(
+            linux::main_with(argv(&["l", "run", "61000", "/bin/true"]), &ops),
+            exit::INTERNAL
+        );
+        let mut ops = FakeLauncher::healthy();
+        ops.no_new_privs_ok = false;
+        assert_eq!(
+            linux::main_with(argv(&["l", "run", "61000", "/bin/true"]), &ops),
+            exit::INTERNAL
+        );
+        let ops = FakeLauncher::healthy();
+        *ops.spawn_result.borrow_mut() = Some(Err(linux::SpawnFailure::NoPrivilege));
+        assert_eq!(
+            linux::main_with(argv(&["l", "run", "61000", "/bin/true"]), &ops),
+            exit::NO_PRIVILEGE
+        );
+        let ops = FakeLauncher::healthy();
+        *ops.spawn_result.borrow_mut() = Some(Err(linux::SpawnFailure::Internal));
+        assert_eq!(
+            linux::main_with(argv(&["l", "run", "61000", "/bin/true"]), &ops),
+            exit::INTERNAL
+        );
+
+        // Child exited before stopping -> propagates child exit code.
+        let ops = FakeLauncher::healthy();
+        *ops.waits.borrow_mut() = VecDeque::from([linux::Waited::Ended(71)]);
+        assert_eq!(
+            linux::main_with(argv(&["l", "run", "61000", "/bin/true"]), &ops),
+            71
+        );
+
+        // hold_step failure kills and reaps stopped child.
+        let mut ops = FakeLauncher::healthy();
+        ops.hold_ok = false;
+        assert_eq!(
+            linux::main_with(argv(&["l", "run", "61000", "/bin/true"]), &ops),
+            exit::INTERNAL
+        );
+        assert_eq!(*ops.signals.borrow(), vec![Signal::KILL]);
+
+        // pdeathsig failure & runner-died race.
+        let mut ops = FakeLauncher::healthy();
+        ops.pdeathsig_ok = false;
+        assert_eq!(
+            linux::main_with(argv(&["l", "run", "61000", "/bin/true"]), &ops),
+            exit::INTERNAL
+        );
+        let ops = FakeLauncher::healthy();
+        *ops.ppids.borrow_mut() = VecDeque::from([Pid::from_raw(9001), Pid::from_raw(1)]);
+        assert_eq!(
+            linux::main_with(argv(&["l", "run", "61000", "/bin/true"]), &ops),
+            exit::INTERNAL
+        );
+
+        // SIGCONT failure.
+        let mut ops = FakeLauncher::healthy();
+        ops.signal_ok = false;
+        assert_eq!(
+            linux::main_with(argv(&["l", "run", "61000", "/bin/true"]), &ops),
+            exit::INTERNAL
+        );
+
+        // Second wait unexpectedly reports Stopped -> INTERNAL.
+        let ops = FakeLauncher::healthy();
+        *ops.waits.borrow_mut() = VecDeque::from([linux::Waited::Stopped, linux::Waited::Stopped]);
+        assert_eq!(
+            linux::main_with(argv(&["l", "run", "61000", "/bin/true"]), &ops),
+            exit::INTERNAL
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn real_launcher_entrypoints_wait_and_fd_fallback_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let argv = |parts: &[&str]| parts.iter().map(OsString::from).collect::<Vec<_>>();
+
+        // Real unprivileged main entrypoints (usage, out of range, missing step side, reap).
+        assert_eq!(main(argv(&["launcher"])), exit::USAGE);
+        assert_eq!(main(argv(&["launcher", "check"])), exit::INTERNAL);
+        assert_eq!(
+            main(argv(&["launcher", "reap", "61000"])),
+            exit::NO_PRIVILEGE
+        );
+        assert_eq!(
+            main(argv(&["launcher", "run", "61000", "relative"])),
+            exit::USAGE
+        );
+        assert_eq!(
+            main(argv(&["launcher", "run", "61000", "/bin/true"])),
+            exit::INTERNAL
+        );
+        assert!(!linux::hold_step(getuid(), getgid(), 61_000));
+
+        // step_side_beside finds a sibling file and ignores missing siblings.
+        let tmp = std::env::temp_dir().join(format!("ou-launcher-side-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp)?;
+        let fake_exe = tmp.join("javascript-sandbox");
+        let fake_step = tmp.join(crate::STEP_SIDE_NAME);
+        std::fs::write(&fake_exe, b"")?;
+        assert_eq!(linux::step_side_beside(&fake_exe), None);
+        std::fs::write(&fake_step, b"")?;
+        assert_eq!(linux::step_side_beside(&fake_exe), Some(fake_step.clone()));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Fallback fd scan when /proc/self/fd cannot be read returns a bounded range.
+        let fallback = linux::fds_to_close_from(Path::new("/nonexistent-proc-fd"), 1, 3);
+        assert_eq!(fallback.first(), Some(&3));
+        assert!(fallback.len() <= 65_536);
+
+        // Real wait(): exit code, SIGSTOP -> SIGCONT -> exit, SIGKILL -> 128 + 9, and ECHILD.
+        let child_exit = Command::new("/bin/sh").args(["-c", "exit 42"]).spawn()?;
+        let pid_exit = Pid::from_child(&child_exit);
+        assert_eq!(
+            linux::wait(pid_exit, WaitOptions::empty()),
+            linux::Waited::Ended(42)
+        );
+        // Waiting again on an already-reaped child returns ECHILD -> INTERNAL.
+        assert_eq!(
+            linux::wait(pid_exit, WaitOptions::empty()),
+            linux::Waited::Ended(exit::INTERNAL)
+        );
+
+        let child_stop = Command::new("/bin/sh")
+            .args(["-c", "kill -STOP $$; exit 7"])
+            .spawn()?;
+        let pid_stop = Pid::from_child(&child_stop);
+        assert_eq!(
+            linux::wait(pid_stop, WaitOptions::UNTRACED),
+            linux::Waited::Stopped
+        );
+        kill_process(pid_stop, Signal::CONT)?;
+        assert_eq!(
+            linux::wait(pid_stop, WaitOptions::empty()),
+            linux::Waited::Ended(7)
+        );
+
+        let child_kill = Command::new("/bin/sleep").arg("30").spawn()?;
+        let pid_kill = Pid::from_child(&child_kill);
+        assert!(linux::LauncherOps::signal_step(
+            &linux::RealLauncherOps,
+            pid_kill,
+            Signal::KILL
+        ));
+        assert_eq!(
+            linux::LauncherOps::wait_step(&linux::RealLauncherOps, pid_kill, WaitOptions::empty()),
+            linux::Waited::Ended(137)
+        );
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn real_launcher_ops_hardening_and_spawn_paths_in_subprocess(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const CHILD_ENV: &str = "OU_JS_SANDBOX_LAUNCHER_OPS_CHILD";
+
+        if std::env::var(CHILD_ENV).is_ok() {
+            let real = linux::RealLauncherOps;
+            real.reap_sleep();
+            assert!(real.set_no_new_privs());
+            assert!(real.set_pdeathsig_kill());
+            real.set_umask_077();
+            assert!(!real.hold_step(real.caller_uid(), real.caller_gid(), 61_000));
+            assert!(matches!(
+                real.spawn_step(Path::new("/bin/true"), 61_000, OsStr::new("/bin/true"), &[]),
+                Err(linux::SpawnFailure::NoPrivilege)
+            ));
+            assert!(matches!(
+                real.spawn_step(
+                    Path::new("/nonexistent-oneuptime-step"),
+                    real.caller_uid().as_raw(),
+                    OsStr::new("/bin/true"),
+                    &[]
+                ),
+                Err(linux::SpawnFailure::Internal)
+            ));
+            if let Ok(pid) = real.spawn_step(
+                Path::new("/bin/true"),
+                real.caller_uid().as_raw(),
+                OsStr::new("/bin/true"),
+                &[],
+            ) {
+                let _ = real.wait_step(pid, WaitOptions::empty());
+            }
+            real.detach_streams();
+            return Ok(());
+        }
+
+        let status = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "launcher::tests::real_launcher_ops_hardening_and_spawn_paths_in_subprocess",
+                "--test-threads=1",
+            ])
+            .env(CHILD_ENV, "1")
+            .status()?;
+        assert!(status.success(), "launcher ops child failed: {status}");
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detach_streams_closes_inherited_non_cloexec_fds() -> Result<(), Box<dyn std::error::Error>> {
+        const CHILD_ENV: &str = "OU_JS_SANDBOX_TEST_LEAKED_FD";
+
+        if let Ok(raw) = std::env::var(CHILD_ENV) {
+            let leaked_fd: i32 = raw.parse()?;
+            let leaked_path = format!("/proc/self/fd/{leaked_fd}");
+            if !Path::new(&leaked_path).exists() {
+                std::process::exit(11);
+            }
+
+            linux::detach_streams();
+
+            let listing = format!("/proc/{}/fd", std::process::id());
+            let mut remaining = Vec::new();
+            for entry in std::fs::read_dir("/proc/self/fd")? {
+                let entry = entry?;
+                let Some(fd) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|s| s.parse::<i32>().ok())
+                else {
+                    continue;
+                };
+                if std::fs::read_link(entry.path())
+                    .is_ok_and(|target| target == Path::new(&listing))
+                {
+                    continue;
+                }
+                remaining.push(fd);
+            }
+            if remaining.contains(&leaked_fd) || remaining.iter().any(|&fd| fd > 2) {
+                std::process::exit(12);
+            }
+            return Ok(());
+        }
+
+        // Parent test process: duplicate `/dev/null` WITHOUT `O_CLOEXEC` via safe
+        // `rustix::io::dup`, spawn this exact test in a child process, and assert
+        // `detach_streams()` closes the inherited descriptor (> 2).
+        let file = std::fs::File::open("/dev/null")?;
+        let inherited = rustix::io::dup(&file)?;
+        let leaked_fd = inherited.as_raw_fd();
+        assert!(leaked_fd > 2, "expected dup'd fd > 2, got {leaked_fd}");
+
+        let status = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "launcher::tests::detach_streams_closes_inherited_non_cloexec_fds",
+                "--test-threads=1",
+            ])
+            .env(CHILD_ENV, leaked_fd.to_string())
+            .status()?;
+        drop(inherited);
+        assert!(
+            status.success(),
+            "child process failed to verify inherited FD closure: {status}"
+        );
+        Ok(())
     }
 }

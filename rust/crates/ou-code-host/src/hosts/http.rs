@@ -94,6 +94,15 @@ impl CodeHostHttpMethod {
             Self::Delete => Method::DELETE,
         }
     }
+
+    /// Whether this HTTP method is safe to retry on transient `Unavailable` / `5xx` errors.
+    ///
+    /// Non-idempotent writes (`POST`, `PATCH`) must never be retried automatically: retrying a
+    /// timed-out `POST /projects/:id/access_tokens` orphans a live write token with no DB row,
+    /// and retrying comment/PR creation duplicates comments or merge requests (`#16122`).
+    pub(crate) fn is_idempotent(self) -> bool {
+        matches!(self, Self::Get | Self::Put | Self::Delete)
+    }
 }
 
 /// One request (`CodeHostHttpRequest`).
@@ -418,7 +427,7 @@ impl CodeHostTransport for GuardedTransport {
             method: request.method.as_method(),
             url: url.as_str(),
             resolved_ips: addresses,
-            headers: header_map(&request.headers),
+            headers: header_map(&request.headers, &host)?,
             body: body.map(Into::into),
             certificate_check: CertificateCheck::Required,
             tls_options: TlsOptions::default(),
@@ -465,16 +474,32 @@ pub(crate) fn checked_body(
 
 /// The request's headers, with OneUptime's name where it gives none
 /// (`OutboundUserAgent.withDefault`).
-pub(crate) fn header_map(headers: &[(String, String)]) -> HeaderMap {
+///
+/// Fails closed if any header name or value is malformed (e.g. a stored token containing `\r`
+/// or `\n`) instead of silently dropping `Authorization` / `PRIVATE-TOKEN` and sending an
+/// unauthenticated request (`#16123`). Never echoes header values in the error message.
+pub(crate) fn header_map(
+    headers: &[(String, String)],
+    host: &str,
+) -> Result<HeaderMap, CodeHostHttpError> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
-        let (Ok(name), Ok(value)) = (
-            HeaderName::from_bytes(name.as_bytes()),
-            HeaderValue::from_str(value),
-        ) else {
-            continue;
-        };
-        map.insert(name, value);
+        let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+            CodeHostHttpError::new(
+                CodeHostHttpErrorKind::Rejected,
+                format!("Refused to send a request to {host} with an invalid header name."),
+            )
+        })?;
+        let header_value = HeaderValue::from_str(value).map_err(|_| {
+            CodeHostHttpError::new(
+                CodeHostHttpErrorKind::Rejected,
+                format!(
+                    "Refused to send a request to {host} because header \"{}\" contains invalid characters.",
+                    header_name.as_str()
+                ),
+            )
+        })?;
+        map.insert(header_name, header_value);
     }
     if !map.contains_key(reqwest::header::USER_AGENT) {
         map.insert(
@@ -482,7 +507,7 @@ pub(crate) fn header_map(headers: &[(String, String)]) -> HeaderMap {
             HeaderValue::from_static(OUTBOUND_USER_AGENT),
         );
     }
-    map
+    Ok(map)
 }
 
 fn did_not_answer_in_time(host: &str) -> CodeHostHttpError {
@@ -628,7 +653,7 @@ impl CodeHostTransport for UnguardedTransportForTests {
             .map_err(|_| did_not_answer_in_time(&host))?;
         let mut sent = client
             .request(request.method.as_method(), url)
-            .headers(header_map(&request.headers));
+            .headers(header_map(&request.headers, &host)?);
         if let Some(body) = body {
             sent = sent.body(body);
         }
@@ -671,6 +696,9 @@ impl CodeHostTransport for UnguardedTransportForTests {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
     use super::*;
 
     #[derive(Debug)]
@@ -813,22 +841,80 @@ mod tests {
     }
 
     #[test]
-    fn oneuptime_names_itself_where_a_request_does_not() {
-        let headers = header_map(&[("Accept".to_string(), "application/json".to_string())]);
+    fn oneuptime_names_itself_where_a_request_does_not() -> Result<(), Box<dyn std::error::Error>> {
+        let headers = header_map(
+            &[("Accept".to_string(), "application/json".to_string())],
+            "gitlab.example.com",
+        )?;
         assert_eq!(
             headers
                 .get(reqwest::header::USER_AGENT)
                 .and_then(|v| v.to_str().ok()),
             Some(OUTBOUND_USER_AGENT)
         );
-        let git = header_map(&[(
-            "User-Agent".to_string(),
-            "git/2.47.0 (OneUptime)".to_string(),
-        )]);
+        let git = header_map(
+            &[(
+                "User-Agent".to_string(),
+                "git/2.47.0 (OneUptime)".to_string(),
+            )],
+            "gitlab.example.com",
+        )?;
         assert_eq!(
             git.get(reqwest::header::USER_AGENT)
                 .and_then(|v| v.to_str().ok()),
             Some("git/2.47.0 (OneUptime)")
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn malformed_header_value_fails_closed_without_sending_http_request(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let router = axum::Router::new().fallback(move || {
+            let hits = Arc::clone(&hits_clone);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                axum::http::StatusCode::OK
+            }
+        });
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let mut req = request(&format!("http://{addr}/api/v4/user"));
+        req.headers.push((
+            "PRIVATE-TOKEN".to_string(),
+            "glpat-secret\r\nX-Injected: bad".to_string(),
+        ));
+        let transport = UnguardedTransportForTests;
+        let err = transport
+            .send(req)
+            .await
+            .err()
+            .ok_or("expected malformed header to fail closed")?;
+        assert_eq!(err.kind, CodeHostHttpErrorKind::Rejected);
+        assert!(
+            !err.message.contains("glpat-secret"),
+            "error must not leak token: {}",
+            err.message
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "must never send an HTTP request when auth header is invalid"
+        );
+
+        let bad_name = header_map(
+            &[("Bad Header\nName".to_string(), "value".to_string())],
+            "gitlab.example.com",
+        )
+        .err()
+        .ok_or("expected invalid header name to fail")?;
+        assert_eq!(bad_name.kind, CodeHostHttpErrorKind::Rejected);
+        Ok(())
     }
 }

@@ -836,3 +836,97 @@ fn a_calendar_of_5_mib_is_read() -> TestResult {
     assert!(events.has_more_events);
     Ok(())
 }
+
+#[test]
+fn extreme_duration_in_repeating_event_never_overflows() -> TestResult {
+    // Huge DURATION on a repeating event must not overflow i64 arithmetic when checking window overlap.
+    let cal = calendar(&event(
+        "huge-dur",
+        "Extreme duration",
+        (":20261015T090000Z", ""),
+        &["DURATION:P999999999D", "RRULE:FREQ=DAILY;COUNT=2"],
+    ));
+    let result = read(&cal);
+    // Whether the unreadable end timestamp skips the series or keeps valid rows, it must never panic.
+    assert!(result.is_ok(), "unexpected error: {result:?}");
+
+    // Also verify VTIMEZONE vs IANA TZID produce identical UTC start instants during America/New_York fall-back.
+    let ny_vtz = [
+        "BEGIN:VTIMEZONE",
+        "TZID:Custom Eastern",
+        "BEGIN:DAYLIGHT",
+        "DTSTART:20070311T020000",
+        "TZOFFSETFROM:-0500",
+        "TZOFFSETTO:-0400",
+        "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU",
+        "END:DAYLIGHT",
+        "BEGIN:STANDARD",
+        "DTSTART:20071104T020000",
+        "TZOFFSETFROM:-0400",
+        "TZOFFSETTO:-0500",
+        "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU",
+        "END:STANDARD",
+        "END:VTIMEZONE",
+    ];
+    let mut vtz_lines: Vec<String> = ny_vtz.iter().map(ToString::to_string).collect();
+    vtz_lines.extend(event(
+        "dst-vtz",
+        "Fallback",
+        (
+            ";TZID=Custom Eastern:20261101T013000",
+            ";TZID=Custom Eastern:20261101T023000",
+        ),
+        &[],
+    ));
+    let iana_lines = event(
+        "dst-iana",
+        "Fallback",
+        (
+            ";TZID=America/New_York:20261101T013000",
+            ";TZID=America/New_York:20261101T023000",
+        ),
+        &[],
+    );
+    let from_vtz = read(&calendar(&vtz_lines))?;
+    let from_iana = read(&calendar(&iana_lines))?;
+    assert_eq!(from_vtz.events.len(), 1);
+    assert_eq!(from_iana.events.len(), 1);
+    assert_eq!(from_vtz.events[0].starts_at, from_iana.events[0].starts_at);
+    assert_eq!(from_vtz.events[0].ends_at, from_iana.events[0].ends_at);
+    assert_eq!(
+        from_vtz.events[0]
+            .starts_at
+            .format("%Y-%m-%d %H:%M")
+            .to_string(),
+        "2026-11-01 05:30"
+    );
+    Ok(())
+}
+
+#[test]
+fn unreadable_duration_falls_back_to_default_span_without_dropping_event() -> TestResult {
+    let mut lines = event(
+        "huge-all-day",
+        "Overflow Holiday",
+        (";VALUE=DATE:20261016", ""),
+        &["DURATION:P9223372036854775807D"],
+    );
+    lines.extend(event(
+        "huge-timed",
+        "Overflow Meeting",
+        (":20261016T090000Z", ""),
+        &["DURATION:PT9223372036854775807S"],
+    ));
+    let events = read(&calendar(&lines))?;
+    assert_eq!(events.events.len(), 2);
+    assert_eq!(events.events[0].title, "Overflow Holiday");
+    assert!(events.events[0].is_all_day);
+    assert_eq!(
+        events.events[0].ends_at - events.events[0].starts_at,
+        chrono::Duration::days(1)
+    );
+    assert_eq!(events.events[1].title, "Overflow Meeting");
+    assert!(!events.events[1].is_all_day);
+    assert_eq!(events.events[1].ends_at, events.events[1].starts_at);
+    Ok(())
+}

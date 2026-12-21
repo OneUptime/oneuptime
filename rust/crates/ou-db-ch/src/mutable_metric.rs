@@ -289,3 +289,230 @@ pub async fn replace_entity_mutable_metrics(
     }
     Ok(written)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::ClickHouseConfig;
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_mock_mutable_server(
+        query_rows_body: &'static str,
+    ) -> Result<
+        (
+            ClickHouseClient,
+            Arc<Mutex<Vec<String>>>,
+            tokio::task::JoinHandle<()>,
+        ),
+        Box<dyn std::error::Error>,
+    > {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let inserts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&inserts);
+        let handle = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut raw = Vec::new();
+                let mut buf = [0_u8; 4096];
+                while let Ok(n) = sock.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&raw[..pos]).to_string();
+                        let header = |name: &str| {
+                            head.lines()
+                                .filter_map(|l| l.split_once(':'))
+                                .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+                                .map(|(_, v)| v.trim().to_string())
+                                .unwrap_or_default()
+                        };
+                        let len: usize = header("content-length").parse().unwrap_or(0);
+                        let body_start = pos + 4;
+                        while raw.len() < body_start + len {
+                            let Ok(m) = sock.read(&mut buf).await else {
+                                break;
+                            };
+                            if m == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&buf[..m]);
+                        }
+                        let end = (body_start + len).min(raw.len());
+                        let mut body_bytes = raw[body_start..end].to_vec();
+                        if header("content-encoding") == "gzip" {
+                            if let Ok(decompressed) =
+                                crate::gzip_decompress_bounded(&body_bytes, 1024 * 1024)
+                            {
+                                body_bytes = decompressed;
+                            }
+                        }
+                        let req_line = head.lines().next().unwrap_or_default();
+                        let resp_body = if req_line.contains("INSERT") {
+                            seen.lock()
+                                .push(String::from_utf8_lossy(&body_bytes).into_owned());
+                            ""
+                        } else {
+                            query_rows_body
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                            resp_body.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        break;
+                    }
+                }
+            }
+        });
+        let client = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr}")))?;
+        Ok((client, inserts, handle))
+    }
+
+    #[test]
+    fn mutable_metric_name_helpers_and_monotonic_versions() {
+        assert!(is_mutable_metric_name("oneuptime.incident.mttr"));
+        assert!(is_mutable_metric_name("oneuptime.alert.count"));
+        assert!(is_mutable_metric_name(
+            "oneuptime.scheduled-maintenance.duration"
+        ));
+        assert!(!is_mutable_metric_name(""));
+        assert!(!is_mutable_metric_name("oneuptime.slo.burn"));
+
+        assert!(!all_mutable_metric_names(&[]));
+        assert!(all_mutable_metric_names(&[
+            "oneuptime.incident.mtta".to_string(),
+            "oneuptime.alert.mtta".to_string(),
+        ]));
+        assert!(!all_mutable_metric_names(&[
+            "oneuptime.incident.mtta".to_string(),
+            "oneuptime.monitor.uptime".to_string(),
+        ]));
+
+        let v1 = next_mutable_metric_version();
+        let v2 = next_mutable_metric_version();
+        assert!(v2 > v1);
+    }
+
+    #[tokio::test]
+    async fn insert_and_replace_mutable_metrics_handle_empty_invalid_and_tombstones(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let existing_json = concat!(
+            r#"{"name":"oneuptime.incident.mtta","metricPointId":"stale-1"}"#,
+            "\n",
+            r#"{"name":"oneuptime.incident.mtta","metricPointId":"keep-1"}"#,
+            "\n"
+        );
+        let (client, inserts, handle) = spawn_mock_mutable_server(existing_json).await?;
+        let now = Utc::now();
+
+        // Empty inputs short-circuit without HTTP calls.
+        assert_eq!(
+            insert_mutable_metric_points(&client, "p1", "Incident", "inc-1", &[], 30).await?,
+            0
+        );
+        assert_eq!(
+            replace_entity_mutable_metrics(&client, "p1", "Incident", "inc-1", &[], &[], 30)
+                .await?,
+            0
+        );
+        assert!(inserts.lock().is_empty());
+
+        // Non-finite values and empty name/point_id are skipped; valid point uses default retention & Sum.
+        let pts = vec![
+            MutableMetricPoint {
+                name: "oneuptime.incident.mtta".into(),
+                metric_point_id: "nan".into(),
+                metric_point_type: "Gauge".into(),
+                time: now,
+                value: f64::NAN,
+                attributes: BTreeMap::new(),
+            },
+            MutableMetricPoint {
+                name: String::new(),
+                metric_point_id: "empty-name".into(),
+                metric_point_type: "Sum".into(),
+                time: now,
+                value: 1.0,
+                attributes: BTreeMap::new(),
+            },
+            MutableMetricPoint {
+                name: "oneuptime.incident.mtta".into(),
+                metric_point_id: "keep-1".into(),
+                metric_point_type: String::new(),
+                time: now,
+                value: 12.5,
+                attributes: BTreeMap::from([("env".to_string(), "prod".to_string())]),
+            },
+        ];
+        let inserted =
+            insert_mutable_metric_points(&client, "p1", "Incident", "inc-1", &pts, 0).await?;
+        assert_eq!(inserted, 1);
+        let first_payload = inserts.lock()[0].clone();
+        let row: Value = serde_json::from_str(first_payload.trim())?;
+        assert_eq!(row["metricPointType"], "Sum");
+        assert_eq!(row["isDeleted"], false);
+
+        // Replace writes tombstone for stale-1 and live rows for keep-1 + new-metric (skips NaN).
+        let replace_pts = vec![
+            MutableMetricPoint {
+                name: "oneuptime.incident.mtta".into(),
+                metric_point_id: "keep-1".into(),
+                metric_point_type: String::new(),
+                time: now,
+                value: 20.0,
+                attributes: BTreeMap::new(),
+            },
+            MutableMetricPoint {
+                name: "oneuptime.incident.mttr".into(),
+                metric_point_id: "new-1".into(),
+                metric_point_type: "Gauge".into(),
+                time: now,
+                value: 45.0,
+                attributes: BTreeMap::new(),
+            },
+            MutableMetricPoint {
+                name: "oneuptime.incident.mttr".into(),
+                metric_point_id: "bad-inf".into(),
+                metric_point_type: "Gauge".into(),
+                time: now,
+                value: f64::INFINITY,
+                attributes: BTreeMap::new(),
+            },
+        ];
+        let written = replace_entity_mutable_metrics(
+            &client,
+            "p1",
+            "Incident",
+            "inc-1",
+            &["oneuptime.incident.mtta".to_string()],
+            &replace_pts,
+            0,
+        )
+        .await?;
+        // 1 tombstone (stale-1) + 2 valid new points.
+        assert_eq!(written, 3);
+        let replace_payload = inserts.lock()[1].clone();
+        let rows: Vec<Value> = replace_payload
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        assert_eq!(rows.len(), 3);
+        assert!(rows
+            .iter()
+            .any(|r| r["metricPointId"] == "stale-1" && r["isDeleted"] == true));
+        assert!(rows
+            .iter()
+            .any(|r| r["metricPointId"] == "keep-1" && r["isDeleted"] == false));
+        assert!(rows
+            .iter()
+            .any(|r| r["metricPointId"] == "new-1" && r["metricPointType"] == "Gauge"));
+
+        handle.abort();
+        Ok(())
+    }
+}

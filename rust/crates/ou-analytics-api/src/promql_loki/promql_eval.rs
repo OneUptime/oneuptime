@@ -293,19 +293,30 @@ pub fn build_promql_selector_sql(
         s
     };
 
+    append_promql_selector_predicates(&mut stmt, selector);
+
+    let fetch_cap = PROMQL_MAX_FETCH_ROWS + 1;
+    stmt.push_sql(&format!(" ORDER BY time ASC LIMIT {fetch_cap}"));
+    stmt
+}
+
+/// Appends all metric-name and label-matcher predicates for `selector` onto `stmt`
+/// (each prefixed with `AND ...`), sharing exact PromQL label/dot-variant matching across
+/// `query`, `query_range`, `series`, `labels`, and `label/{name}/values`.
+pub(super) fn append_promql_selector_predicates(stmt: &mut Statement, selector: &VectorSelector) {
     let is_bucket_selector = selector
         .metric_name
         .as_deref()
         .is_some_and(|n| split_series_kind(&to_promql_metric_name(n)).1 == PromSeriesKind::Bucket);
 
     if let Some(ref metric_name) = selector.metric_name {
-        append_promql_metric_name_filter(&mut stmt, metric_name);
+        append_promql_metric_name_filter(stmt, metric_name);
     }
 
     for matcher in &selector.matchers {
         if matcher.name == "__name__" {
             match matcher.op {
-                MatchOp::Eq => append_promql_metric_name_filter(&mut stmt, &matcher.value),
+                MatchOp::Eq => append_promql_metric_name_filter(stmt, &matcher.value),
                 MatchOp::Neq => {
                     let norm = to_promql_metric_name(&matcher.value);
                     stmt.push_sql(" AND name != ");
@@ -344,7 +355,7 @@ pub fn build_promql_selector_sql(
                    concat(attributes['resource.service.namespace'], '/', attributes['resource.service.name']), \
                    attributes['resource.service.name']))";
             stmt.push_sql(" AND ");
-            append_label_op_sql(&mut stmt, job_expr, matcher.op, &matcher.value);
+            append_label_op_sql(stmt, job_expr, matcher.op, &matcher.value);
             continue;
         }
         if matcher.name == "instance" {
@@ -352,7 +363,7 @@ pub fn build_promql_selector_sql(
                 if(attributes['resource.service.instance.id'] != '', attributes['resource.service.instance.id'], \
                    attributes['resource.host.name']))";
             stmt.push_sql(" AND ");
-            append_label_op_sql(&mut stmt, inst_expr, matcher.op, &matcher.value);
+            append_label_op_sql(stmt, inst_expr, matcher.op, &matcher.value);
             continue;
         }
 
@@ -366,7 +377,7 @@ pub fn build_promql_selector_sql(
                 "if(attributes[{quoted_name}] != '', attributes[{quoted_name}], attributes[{quoted_dot}])"
             );
             stmt.push_sql(" AND ");
-            append_label_op_sql(&mut stmt, &expr_sql, matcher.op, &matcher.value);
+            append_label_op_sql(stmt, &expr_sql, matcher.op, &matcher.value);
         } else {
             match matcher.op {
                 MatchOp::Eq => {
@@ -404,10 +415,27 @@ pub fn build_promql_selector_sql(
             }
         }
     }
+}
 
-    let fetch_cap = PROMQL_MAX_FETCH_ROWS + 1;
-    stmt.push_sql(&format!(" ORDER BY time ASC LIMIT {fetch_cap}"));
-    stmt
+/// Appends a disjunction across one or more Prometheus `match[]` selectors:
+/// `AND ((1 = 1 <sel_0>) OR (1 = 1 <sel_1>) ...)`.
+pub(super) fn append_promql_match_selectors_filter(
+    stmt: &mut Statement,
+    selectors: &[VectorSelector],
+) {
+    if selectors.is_empty() {
+        return;
+    }
+    stmt.push_sql(" AND (");
+    for (idx, sel) in selectors.iter().enumerate() {
+        if idx > 0 {
+            stmt.push_sql(" OR ");
+        }
+        stmt.push_sql("(1 = 1");
+        append_promql_selector_predicates(stmt, sel);
+        stmt.push_sql(")");
+    }
+    stmt.push_sql(")");
 }
 
 /// Map of metric/log label key-value pairs.
@@ -466,32 +494,28 @@ pub(super) fn matches_le_filter(le: &str, matcher: &LabelMatcher) -> bool {
     }
 }
 
-/// Lightweight full-string pattern matcher for `le` / `label_replace` when the
-/// `regex` crate is not a dependency of `ou-analytics-api`.
+/// Compiles a size-bounded, full-string anchored PromQL/LogQL regular expression
+/// (`^(?:<pattern>)$` with dot-matches-newline, matching Prometheus/RE2 semantics).
+pub(super) fn compile_anchored_prom_regex(pattern: &str) -> Option<regex_automata::meta::Regex> {
+    let anchored = format!("^(?:{pattern})$");
+    regex_automata::meta::Regex::builder()
+        .syntax(
+            regex_automata::util::syntax::Config::new()
+                .dot_matches_new_line(true)
+                .nest_limit(64),
+        )
+        .configure(
+            regex_automata::meta::Config::new()
+                .nfa_size_limit(Some(256 * 1024))
+                .dfa_size_limit(Some(256 * 1024)),
+        )
+        .build(&anchored)
+        .ok()
+}
+
+/// Full-string anchored PromQL/LogQL regex matcher backed by bounded `regex-automata`.
 pub(super) fn simple_regex_full_match(pattern: &str, text: &str) -> bool {
-    let trimmed = pattern
-        .strip_prefix('^')
-        .unwrap_or(pattern)
-        .strip_suffix('$')
-        .unwrap_or(pattern);
-    if trimmed == ".*" || trimmed == ".+" {
-        return trimmed == ".*" || !text.is_empty();
-    }
-    for alt in trimmed.split('|') {
-        let unescaped = alt.replace("\\.", ".").replace("\\+", "+");
-        if unescaped == text {
-            return true;
-        }
-        if let Some((prefix, suffix)) = unescaped.split_once(".*") {
-            if text.starts_with(prefix)
-                && text.ends_with(suffix)
-                && text.len() >= prefix.len() + suffix.len()
-            {
-                return true;
-            }
-        }
-    }
-    false
+    compile_anchored_prom_regex(pattern).is_some_and(|re| re.is_match(text))
 }
 
 pub(super) fn format_le_bound(bound: f64) -> String {

@@ -290,32 +290,9 @@ impl EdgeRateLimiter {
 // Precompressed Asset Serving (`.br` / `.gz`) & On-The-Fly Gzip Fallback
 // ============================================================================
 
-/// Supported precompressed sibling encodings in preference order (`br` > `gzip`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PrecompressedEncoding {
-    /// Brotli (`.br`).
-    Brotli,
-    /// Gzip (`.gz`).
-    Gzip,
-}
-
-impl PrecompressedEncoding {
-    /// HTTP `Content-Encoding` header value.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Brotli => "br",
-            Self::Gzip => "gzip",
-        }
-    }
-
-    /// File suffix written beside the asset on disk.
-    pub fn suffix(self) -> &'static str {
-        match self {
-            Self::Brotli => ".br",
-            Self::Gzip => ".gz",
-        }
-    }
-}
+/// Supported precompressed sibling encodings and RFC 9110 `Accept-Encoding`
+/// q-weight negotiation (shared via `ou_http_kit::content_negotiation`).
+pub use ou_http_kit::content_negotiation::{accepted_encodings, PrecompressedEncoding};
 
 /// Extensions eligible for sibling `.br`/`.gz` precompressed serving (parity with `PrecompressedFiles.ts`).
 pub const COMPRESSIBLE_EXTENSIONS: &[&str] = &[
@@ -331,68 +308,6 @@ pub const COMPRESSIBLE_EXTENSIONS: &[&str] = &[
     ".xml",
     ".webmanifest",
 ];
-
-/// Parses an `Accept-Encoding` header according to RFC 9110 q-weights:
-/// - `br` beats `gzip` on equal weights,
-/// - `x-gzip` maps to `gzip`,
-/// - honors `*` wildcard, `identity`, and `q=0` refusals.
-pub fn accepted_encodings(accept_encoding: Option<&str>) -> Vec<PrecompressedEncoding> {
-    let header_val = accept_encoding.unwrap_or("");
-    let mut weights: HashMap<String, f64> = HashMap::new();
-
-    for part in header_val.split(',') {
-        let mut pieces = part.split(';');
-        let name = pieces.next().unwrap_or("").trim().to_ascii_lowercase();
-        if name.is_empty() {
-            continue;
-        }
-        let mut weight = 1.0_f64;
-        for param in pieces {
-            let mut key_value = param.split('=');
-            if !key_value
-                .next()
-                .is_some_and(|key| key.trim().eq_ignore_ascii_case("q"))
-            {
-                continue;
-            }
-            let parsed = key_value
-                .next()
-                .unwrap_or("")
-                .trim()
-                .parse::<f64>()
-                .unwrap_or(0.0);
-            weight = if parsed.is_finite() {
-                parsed.clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-        }
-        let canonical = if name == "x-gzip" {
-            "gzip".to_string()
-        } else {
-            name
-        };
-        let entry = weights.entry(canonical).or_insert(0.0);
-        if weight > *entry {
-            *entry = weight;
-        }
-    }
-
-    let wildcard = weights.get("*").copied().unwrap_or(0.0);
-    let identity = weights.get("identity").copied();
-    let weight_of = |enc: &str| -> f64 { weights.get(enc).copied().unwrap_or(wildcard) };
-
-    let mut candidates = [
-        (PrecompressedEncoding::Brotli, weight_of("br"), 0usize),
-        (PrecompressedEncoding::Gzip, weight_of("gzip"), 1usize),
-    ]
-    .into_iter()
-    .filter(|&(_, q, _)| q > 0.0 && identity.is_none_or(|id_q| q >= id_q))
-    .collect::<Vec<_>>();
-
-    candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
-    candidates.into_iter().map(|(enc, _, _)| enc).collect()
-}
 
 /// `path` decoded as JavaScript's `decodeURIComponent` decodes it: `None` where that throws - a
 /// `%` without two hex digits after it, or bytes that are no UTF-8.

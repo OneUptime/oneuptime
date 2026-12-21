@@ -106,8 +106,8 @@ pub(crate) fn saved_settings_of(user: &UserRecord, now_ms: i64) -> LocalSignInSe
 
 /// Forgets every way `user` saved to sign in (`LocalSignInClearing.clearPeople`): the
 /// password with any reset or sign-in link sent, every authenticator app, passkey,
-/// security key and backup code, two-factor authentication turned off; and the sessions
-/// they signed in to without single sign-on end, as the store writes them.
+/// security key and backup code, and two-factor authentication turned off. Their
+/// non-SSO sessions are ended explicitly via [`UserStore::end_user_sessions_without_sso`].
 pub(crate) fn clear_saved_settings(user: &mut UserRecord) {
     user.password_hash = None;
     user.password_salt = None;
@@ -115,21 +115,25 @@ pub(crate) fn clear_saved_settings(user: &mut UserRecord) {
     user.has_local_sign_in = false;
     user.reset_password_token_hash = None;
     user.reset_password_expires_at_ms = None;
+    user.magic_link_token_hash = None;
+    user.magic_link_expires_at_ms = None;
     user.enable_two_factor_auth = false;
     user.totp_authenticators.clear();
     user.backup_code_hashes.clear();
     user.backup_codes_total_count = 0;
     user.backup_codes_generated_at_ms = None;
     user.webauthn_credentials.clear();
-    user.sessions_without_sso = 0;
 }
 
-/// Whether `user` has anything of their own to sign in with: what the count of people with
-/// settings saved counts them for.
-pub(crate) fn has_anything_saved(user: &UserRecord) -> bool {
+/// Whether `user` has anything of their own to sign in with at `now_ms`: what the count
+/// of people with settings saved counts them for (`COVERED_PEOPLE_WITH_SETTINGS_SQL`).
+pub(crate) fn has_anything_saved(user: &UserRecord, now_ms: i64) -> bool {
     user.has_local_sign_in
         || user.password_hash.is_some()
-        || user.reset_password_token_hash.is_some()
+        || (user.reset_password_token_hash.is_some()
+            && user
+                .reset_password_expires_at_ms
+                .is_some_and(|expires| expires > now_ms))
         || user.enable_two_factor_auth
         || !user.totp_authenticators.is_empty()
         || !user.backup_code_hashes.is_empty()
@@ -203,7 +207,7 @@ pub(crate) async fn clear_people(
                 let Some(user) = state.store.get_user(user_id).await? else {
                     continue;
                 };
-                if !user.is_master_admin && has_anything_saved(&user) {
+                if !user.is_master_admin && has_anything_saved(&user, state.now_ms()) {
                     cleared.push(forget_saved_settings(state, user).await?);
                 }
             }
@@ -217,20 +221,23 @@ pub(crate) async fn clear_people(
     Ok(people_cleared)
 }
 
-/// Forgets everything `user` saved, and their wrong second-step codes with it.
+/// Forgets everything `user` saved, ends their non-SSO sessions explicitly,
+/// and clears their wrong second-step codes with it.
 async fn forget_saved_settings(
     state: &CoreDomainState,
     mut user: UserRecord,
 ) -> Result<ClearedPerson, DomainError> {
-    let person = ClearedPerson {
-        user_id: user.id.to_ascii_lowercase(),
-        cleared: saved_settings_of(&user, state.now_ms()),
-        sessions_ended: user.sessions_without_sso,
-    };
+    let user_id = user.id.to_ascii_lowercase();
+    let cleared = saved_settings_of(&user, state.now_ms());
     clear_saved_settings(&mut user);
     state.store.upsert_user(user).await?;
-    clear_two_factor_wrong_codes(state, &person.user_id).await;
-    Ok(person)
+    let sessions_ended = state.store.end_user_sessions_without_sso(&user_id).await?;
+    clear_two_factor_wrong_codes(state, &user_id).await;
+    Ok(ClearedPerson {
+        user_id,
+        cleared,
+        sessions_ended,
+    })
 }
 
 /// Runs `work` - a read of what these people have, and its clear - while this clear holds each

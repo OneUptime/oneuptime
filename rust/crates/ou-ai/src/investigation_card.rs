@@ -33,7 +33,7 @@ use uuid::Uuid;
 use crate::agentic::ObservabilityToolExecutor;
 use crate::ai_rules::{picked_llm_provider_id, RuleEntity};
 use crate::ask_ai::store::ThreadSubject;
-use crate::ask_ai::tools::offered_tool_names;
+use crate::ask_ai::tools::reads_all_of_tool;
 use crate::insights_api::summary_section;
 use crate::investigation_references::resolve_references;
 use crate::investigation_report::{
@@ -1396,10 +1396,9 @@ pub async fn investigation_verdict(
 }
 
 /// Whether the viewer may read all of what the tool can return: OneUptime itself, a server
-/// admin, and whoever reads every record of everything the tool reads (Ask AI offers them the
-/// tool). The project's tools read as the project, so anyone else is shown what of it they may
-/// read ([`crate::evidence_for_viewer`]).
-fn may_read_all_of(state: &AiState, props: &InteractionProps, tool_name: &str) -> bool {
+/// admin, and whoever reads every record of everything the tool reads project-wide without
+/// record-privacy or label restrictions. Anyone else runs through [`crate::evidence_for_viewer`].
+fn may_read_all_of(_state: &AiState, props: &InteractionProps, tool_name: &str) -> bool {
     if crate::incidents_tool_reads::is_incidents_tool_read(tool_name)
         || crate::code_reads::is_code_read_tool(tool_name)
     {
@@ -1412,11 +1411,7 @@ fn may_read_all_of(state: &AiState, props: &InteractionProps, tool_name: &str) -
         // Parent infrastructure resource access is checked as the viewer in `run_for_viewer`.
         return false;
     }
-    props.is_root
-        || props.is_master_admin
-        || offered_tool_names(props, state.reads_telemetry())
-            .iter()
-            .any(|offered| offered == tool_name)
+    props.is_root || props.is_master_admin || reads_all_of_tool(props, tool_name)
 }
 
 /// `POST /ai-investigation/evidence`: the query behind one of the report's citations, run

@@ -4,6 +4,7 @@ use super::provider::*;
 use super::token_store::*;
 use super::*;
 use crate::caller::RequestHeaders;
+use crate::dashboards_integrations::dashboard_pg_service;
 use crate::not_served::ZOOM_EVENTS_NOT_SET_UP;
 use crate::oauth_state::{
     consume_oauth_state, create_oauth_state, page_url, provider_error_from_query,
@@ -18,7 +19,8 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_db_pg::table_permission::{assert_may_change_every_record, ModelPermissions};
-use ou_db_pg::{find_table, DatabaseRequestType};
+use ou_db_pg::{find_table, DatabaseRequestType, DbError};
+use ou_notifications::chat_members::{member_props, ChatRefusal};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
@@ -164,12 +166,12 @@ pub async fn handle_callback(
         .and_then(|s| Uuid::parse_str(s.trim()).ok());
 
     // Re-check permissions as the user is NOW (`VideoCallConnectAccess.assertMayFinish`).
-    if !assert_may_finish(state, &record, reconnect_id.is_some()).await {
+    if let Err(err_code) = assert_may_finish(state, &record, reconnect_id.is_some()).await {
         return Ok(redirect_with_error(
             &state.config,
             connect_provider,
             Some(&record),
-            ConnectCallbackError::NoPermission,
+            err_code,
         ));
     }
 
@@ -414,28 +416,98 @@ pub(super) async fn assert_may_start(
         }
     }
 
-    if let Some(conn_uuid) = reconnect_uuid {
-        if let Some(pool) = state.store.pg_pool() {
-            let project_uuid = Uuid::parse_str(&project_id)
-                .map_err(|_| PlatformError::BadData("Invalid project ID.".to_string()))?;
-            let row = sqlx::query(
-                r#"SELECT "provider", "authMethod"
-                   FROM "VideoCallConnection"
-                   WHERE "_id" = $1
-                     AND "projectId" = $2
-                     AND "deletedAt" IS NULL
-                   LIMIT 1"#,
-            )
-            .bind(conn_uuid)
-            .bind(project_uuid)
-            .fetch_optional(pool)
-            .await
-            .map_err(|err| PlatformError::Internal(err.to_string()))?;
-            let matches_provider = row.as_ref().is_some_and(|r| {
-                let db_prov: Option<String> = r.try_get("provider").ok();
-                let auth_method: Option<String> = r.try_get("authMethod").ok();
-                db_prov.as_deref() == Some(provider.db_value())
-                    && auth_method.as_deref() == Some("OAuth")
+    if let Some(pool) = state.store.pg_pool() {
+        let project_uuid = Uuid::parse_str(&project_id)
+            .map_err(|_| PlatformError::BadData("Invalid project ID.".to_string()))?;
+        let user_uuid = Uuid::parse_str(&user_id).map_err(|_| {
+            PlatformError::NotAuthorized(VIDEO_CALL_CONNECT_PERMISSION_MESSAGE.to_string())
+        })?;
+
+        // Enforce live User.isBlocked and Project.isBlocked checks against PostgreSQL.
+        let user_row: Option<(bool, bool)> = sqlx::query_as(
+            r#"SELECT COALESCE("isBlocked", false), COALESCE("isMasterAdmin", false)
+               FROM "User"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(user_uuid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|err| PlatformError::Internal(err.to_string()))?;
+        let Some((user_blocked, is_master_admin)) = user_row else {
+            return Err(PlatformError::NotAuthorized(
+                VIDEO_CALL_CONNECT_PERMISSION_MESSAGE.to_string(),
+            ));
+        };
+        if user_blocked {
+            return Err(PlatformError::NotAuthorized(
+                VIDEO_CALL_CONNECT_PERMISSION_MESSAGE.to_string(),
+            ));
+        }
+        let proj_blocked: Option<bool> = sqlx::query_scalar(
+            r#"SELECT COALESCE("isBlocked", false)
+               FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_uuid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|err| PlatformError::Internal(err.to_string()))?;
+        match proj_blocked {
+            None => {
+                return Err(PlatformError::NotAuthorized(
+                    VIDEO_CALL_CONNECT_PERMISSION_MESSAGE.to_string(),
+                ));
+            }
+            Some(true) if !is_master_admin && !props.is_master_admin => {
+                return Err(PlatformError::NotAuthorized(
+                    VIDEO_CALL_CONNECT_PERMISSION_MESSAGE.to_string(),
+                ));
+            }
+            _ => {}
+        }
+
+        if let Some(conn_uuid) = reconnect_uuid {
+            let Some(table) = find_table("VideoCallConnection") else {
+                return Err(PlatformError::Internal(
+                    "VideoCallConnection table metadata missing.".to_string(),
+                ));
+            };
+            let service = state
+                .hooked_service
+                .clone()
+                .unwrap_or_else(|| std::sync::Arc::new(dashboard_pg_service(pool, state)));
+            let mut query_map = Map::new();
+            query_map.insert("_id".to_string(), Value::String(conn_uuid.to_string()));
+            query_map.insert("projectId".to_string(), Value::String(project_id.clone()));
+            let mut select_map = Map::new();
+            select_map.insert("_id".to_string(), Value::Bool(true));
+            select_map.insert("projectId".to_string(), Value::Bool(true));
+            select_map.insert("provider".to_string(), Value::Bool(true));
+            select_map.insert("authMethod".to_string(), Value::Bool(true));
+            let found = service
+                .find_by(
+                    table,
+                    query_map,
+                    Some(&select_map),
+                    None,
+                    0,
+                    1,
+                    props,
+                    false,
+                )
+                .await
+                .map_err(|err| match err {
+                    DbError::NotAuthorized(_) | DbError::Forbidden(_) => {
+                        PlatformError::NotAuthorized(
+                            VIDEO_CALL_CONNECT_PERMISSION_MESSAGE.to_string(),
+                        )
+                    }
+                    DbError::PaymentRequired(msg) => PlatformError::Forbidden(msg),
+                    other => PlatformError::Internal(other.to_string()),
+                })?;
+            let matches_provider = found.rows.first().is_some_and(|r| {
+                r.get("provider").and_then(Value::as_str) == Some(provider.db_value())
+                    && r.get("authMethod").and_then(Value::as_str) == Some("OAuth")
             });
             if !matches_provider {
                 return Err(PlatformError::BadData(format!(
@@ -457,87 +529,85 @@ pub(super) async fn assert_may_finish(
     state: &PlatformDomainState,
     record: &WorkspaceOAuthStateRecord,
     is_reconnect: bool,
-) -> bool {
+) -> Result<(), ConnectCallbackError> {
     let Some(pool) = state.store.pg_pool() else {
-        return true;
+        return Ok(());
     };
     let (Ok(project_uuid), Ok(user_uuid)) = (
         Uuid::parse_str(&record.project_id),
         Uuid::parse_str(&record.user_id),
     ) else {
-        return false;
+        return Err(ConnectCallbackError::NoPermission);
     };
 
-    // Master admins bypass team permission checks.
-    let is_master_admin: bool = sqlx::query_scalar(
-        r#"SELECT COALESCE("isMasterAdmin", false)
+    // Always verify User existence and non-blocked status first (even for master admins).
+    let user_row: Option<(bool, bool)> = sqlx::query_as(
+        r#"SELECT COALESCE("isBlocked", false), COALESCE("isMasterAdmin", false)
            FROM "User"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(user_uuid)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten()
-    .unwrap_or(false);
+    .map_err(|err| {
+        tracing::warn!(error = %err, "Database error verifying user during video call OAuth callback");
+        ConnectCallbackError::CouldNotFinish
+    })?;
+    let Some((user_blocked, is_master_admin)) = user_row else {
+        return Err(ConnectCallbackError::NoPermission);
+    };
+    if user_blocked {
+        return Err(ConnectCallbackError::NoPermission);
+    }
     if is_master_admin {
-        return true;
+        let project_exists: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(SELECT 1 FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL)"#,
+        )
+        .bind(project_uuid)
+        .fetch_one(pool)
+        .await
+        .map_err(|err| {
+            tracing::warn!(error = %err, "Database error verifying project during video call OAuth callback");
+            ConnectCallbackError::CouldNotFinish
+        })?;
+        return if project_exists {
+            Ok(())
+        } else {
+            Err(ConnectCallbackError::NoPermission)
+        };
     }
 
-    // Load active team permissions for this accepted project member.
-    let rows = match sqlx::query(
-        r#"SELECT tp."permission", COALESCE(tp."isBlockPermission", false) AS "isBlock"
-           FROM "TeamMember" tm
-           JOIN "TeamPermission" tp
-             ON tp."teamId" = tm."teamId"
-            AND tp."projectId" = tm."projectId"
-            AND tp."deletedAt" IS NULL
-           WHERE tm."projectId" = $1
-             AND tm."userId" = $2
-             AND tm."hasAcceptedInvitation" = true
-             AND tm."deletedAt" IS NULL"#,
+    // Load live project-member InteractionProps (checks accepted TeamMember, Project.isBlocked,
+    // User.isBlocked, TeamPermissionLabel scopes, and TeamPermission block rows).
+    let props = member_props(
+        pool,
+        state.auth_resolver.as_deref(),
+        project_uuid,
+        user_uuid,
     )
-    .bind(project_uuid)
-    .bind(user_uuid)
-    .fetch_all(pool)
     .await
-    {
-        Ok(r) => r,
-        Err(_) => return false,
-    };
+    .map_err(|refusal| match refusal {
+        ChatRefusal::Unavailable(_) => ConnectCallbackError::CouldNotFinish,
+        ChatRefusal::Said(_) | ChatRefusal::NotConnected => ConnectCallbackError::NoPermission,
+    })?;
 
-    let allowed_perms: &[&str] = if is_reconnect {
-        &[
-            "ProjectOwner",
-            "ProjectAdmin",
-            "SettingsAdmin",
-            "EditVideoCallConnection",
-        ]
+    let Some(table) = find_table("VideoCallConnection") else {
+        return Err(ConnectCallbackError::CouldNotFinish);
+    };
+    let op = if is_reconnect {
+        DatabaseRequestType::Update
     } else {
-        &[
-            "ProjectOwner",
-            "ProjectAdmin",
-            "SettingsAdmin",
-            "CreateVideoCallConnection",
-        ]
+        DatabaseRequestType::Create
     };
-
-    let mut allowed = HashSet::new();
-    let mut blocked = HashSet::new();
-    for row in rows {
-        if let Ok(perm) = row.try_get::<String, _>("permission") {
-            let is_block: bool = row.try_get("isBlock").unwrap_or(false);
-            if is_block {
-                blocked.insert(perm);
-            } else {
-                allowed.insert(perm);
-            }
-        }
-    }
-
-    allowed_perms
-        .iter()
-        .any(|p| allowed.contains(*p) && !blocked.contains(*p))
+    let model = ModelPermissions::for_table(table);
+    assert_may_change_every_record(
+        &model,
+        &props,
+        op,
+        VIDEO_CALL_CONNECT_PERMISSION_MESSAGE,
+        None,
+    )
+    .map_err(|_| ConnectCallbackError::NoPermission)
 }
 
 pub(super) fn parse_optional_connection_id(

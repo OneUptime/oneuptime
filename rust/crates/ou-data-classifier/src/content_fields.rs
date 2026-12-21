@@ -369,5 +369,7 @@ mod tests {
         for kind in DataStoreLocationKind::ALL {
             assert_eq!(serde_json::json!(kind), serde_json::json!(kind.to_string()));
         }
+        let scan = FieldsScan::new(Scanner::built_in(), DataStoreLocationKind::Column);
+        assert!(format!("{scan:?}").contains("FieldsScan"));
     }
 }

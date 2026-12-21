@@ -800,7 +800,7 @@ impl Collector for K8sCostCollector {
     }
 }
 
-async fn discover_and_bind_cost_engine(
+pub(super) async fn discover_and_bind_cost_engine(
     cfg: &K8sCostConfig,
     k8s_api_base: Option<&str>,
     k8s_http: Option<&Client>,
@@ -869,7 +869,7 @@ async fn discover_and_bind_cost_engine(
     Some((found, client))
 }
 
-async fn reconcile_kubecost_corrections(
+pub(super) async fn reconcile_kubecost_corrections(
     eng_client: &mut CostEngineClient,
     shipper: &CostShipper,
     cfg: &K8sCostConfig,

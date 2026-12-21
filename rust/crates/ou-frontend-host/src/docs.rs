@@ -27,11 +27,17 @@ use std::time::Duration;
 pub mod ai_index;
 pub mod ai_markdown;
 pub mod ai_reader;
+pub mod analytics;
 pub mod extensions;
 pub mod feedback_store;
 pub mod search_words;
 pub mod translations;
 pub mod views;
+
+pub use analytics::{
+    DocsAnalyticsEvent, DocsAnalyticsSink, DocsEdition, PostHogDocsAnalyticsSink,
+    DOCS_FEEDBACK_GIVEN_EVENT, DOCS_SEARCH_FOUND_NOTHING_EVENT,
+};
 
 use feedback_store::PgDocsFeedbackStore;
 use views::{
@@ -633,24 +639,47 @@ pub fn load_docs_locales(directory: &Path) -> HashMap<String, DocsLocaleStrings>
 // Feedback & Found-Nothing Reporting (2 KiB cap, gzip inflation, PII scrubbing)
 // ============================================================================
 
-/// Scrubs emails, URLs, hostnames, and numbers from a failed search query and truncates to 40 chars.
-pub fn scrub_search_query_pii(raw: &str) -> String {
-    let mut kept = Vec::new();
-    for token in raw.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
-        let is_email = token.contains('@');
-        let is_url = lower.starts_with("http://")
-            || lower.starts_with("https://")
-            || lower.starts_with("www.");
-        let is_hostname = token.contains('.') && !token.ends_with('.') && !token.starts_with('.');
-        let has_digit = token.chars().any(|c| c.is_ascii_digit());
-        if is_email || is_url || is_hostname || has_digit {
-            continue;
-        }
-        kept.push(token);
+/// Whether a single search word could name or reach a person or record
+/// (`isSearchWordThatIdentifies` in `Common/Types/Analytics/ProductEvent.ts`).
+fn is_search_word_that_identifies(word: &str) -> bool {
+    let lower = word.to_ascii_lowercase();
+    if word.contains('@') || word.contains("://") || lower.starts_with("www.") {
+        return true;
     }
-    let joined = kept.join(" ");
-    joined.chars().take(40).collect()
+    let chars: Vec<char> = word.chars().collect();
+    let has_dot_between_letters = chars
+        .windows(3)
+        .any(|w| w[0].is_alphabetic() && w[1] == '.' && w[2].is_alphabetic());
+    if has_dot_between_letters {
+        return true;
+    }
+    let has_two_digits = chars
+        .windows(2)
+        .any(|w| w[0].is_ascii_digit() && w[1].is_ascii_digit());
+    if has_two_digits {
+        return true;
+    }
+    let has_digit = chars.iter().any(char::is_ascii_digit);
+    has_digit && ou_config::js::utf16_len(word) > 6
+}
+
+/// Scrubs emails, URLs, hostnames, and numbers from a failed search query and truncates to
+/// 40 UTF-16 code units at a word boundary (`toSearchQueryWords` in `ProductEvent.ts`).
+pub fn scrub_search_query_pii(raw: &str) -> String {
+    let words = raw
+        .split(ou_config::js::is_whitespace)
+        .filter(|word| !word.is_empty() && !is_search_word_that_identifies(word))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if ou_config::js::utf16_len(&words) <= 40 {
+        return words;
+    }
+    let cut = ou_config::js::utf16_prefix(&words, 40);
+    let trimmed = match cut.rfind(' ') {
+        Some(last_space) if last_space > 0 => &cut[..last_space],
+        _ => cut,
+    };
+    ou_config::js::trim(trimmed).to_string()
 }
 
 /// Validated feedback payload from `POST /docs/feedback`.
@@ -663,17 +692,6 @@ pub struct DocsFeedbackAnswer {
     pub is_helpful: bool,
     /// Optional reason for No (`unclear`, `missing`, `wrong`, `not_found`).
     pub reason: Option<String>,
-    /// Docs language code.
-    pub language: String,
-}
-
-/// Validated search-found-nothing payload from `POST /docs/search/found-nothing`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DocsSearchFoundNothing {
-    /// PII-scrubbed query (max 40 chars).
-    pub scrubbed_query: String,
-    /// Original query length before scrubbing.
-    pub query_length: usize,
     /// Docs language code.
     pub language: String,
 }
@@ -803,6 +821,11 @@ pub struct DocsEngine {
     site_links: Option<Arc<dyn DocsSiteLinksReader>>,
     /// Whether analytics sink is configured (when false, accepted reports are dropped silently).
     pub analytics_configured: bool,
+    /// Product edition attached to docs analytics events (`cloud`, `enterprise`, `community`).
+    pub edition: DocsEdition,
+    /// Injectable analytics sink (defaults to bounded fire-and-forget PostHog HTTP capture when
+    /// `ANALYTICS_KEY` and `ANALYTICS_HOST` are configured).
+    analytics_sink: Option<Arc<dyn DocsAnalyticsSink>>,
     /// Whether the pages load Google Tag Manager (`GoogleTagManagerEnabled`: billing on, and
     /// `GOOGLE_TAG_MANAGER_ENABLED` not off).
     pub google_tag_manager: bool,
@@ -810,14 +833,14 @@ pub struct DocsEngine {
     /// admin keeps them (`DocsFeedbackStore`): the app's, none on a server that serves the docs
     /// alone.
     feedback_store: Option<Arc<PgDocsFeedbackStore>>,
-    /// Recorded valid scrubbed found-nothing reports (only populated when `analytics_configured == true`).
-    pub recorded_found_nothing: RwLock<Vec<DocsSearchFoundNothing>>,
     /// Cached `llms.txt` and `llms-full.txt` (10m TTL).
     llms_cache: FutureCache<&'static str, String>,
     /// Rendered HTML page cache (`DocsPageCache`).
     page_cache: FutureCache<String, String>,
     /// Lazy per-language full-text search index cache.
     search_indexes: RwLock<HashMap<String, Arc<DocsLanguageSearchIndex>>>,
+    /// Cached SHA-256 asset version lookup shared with the page views and static file handler.
+    static_urls: Arc<DocsStaticUrls>,
     /// The pages' views (`Views/`), ported to minijinja.
     views: DocsViews,
     /// The compiled Tailwind stylesheet the pages link, where the image has one.
@@ -856,12 +879,12 @@ impl DocsEngine {
             .map(extensions::load_glossaries_from_content_root)
             .unwrap_or_default();
 
-        let has_analytics = std::env::var("ANALYTICS_KEY")
-            .ok()
-            .is_some_and(|v| !v.trim().is_empty())
-            && std::env::var("ANALYTICS_HOST")
-                .ok()
-                .is_some_and(|v| !v.trim().is_empty());
+        let process_env = ou_config::EnvSource::from_os_pairs(std::env::vars_os());
+        let edition = DocsEdition::from_env(&process_env);
+        let analytics_sink: Option<Arc<dyn DocsAnalyticsSink>> =
+            PostHogDocsAnalyticsSink::from_env(&process_env)
+                .map(|sink| Arc::new(sink) as Arc<dyn DocsAnalyticsSink>);
+        let has_analytics = analytics_sink.is_some();
         let feedback_mode = if has_analytics {
             "send".to_string()
         } else {
@@ -871,7 +894,7 @@ impl DocsEngine {
 
         let locales = Arc::new(locales);
         let statics = Arc::new(DocsStaticUrls::new(content.static_root.clone()));
-        let views = DocsViews::new(Arc::clone(&locales), statics);
+        let views = DocsViews::new(Arc::clone(&locales), Arc::clone(&statics));
         Self {
             public_origin: public_origin.into().trim_end_matches('/').to_string(),
             nav,
@@ -884,9 +907,10 @@ impl DocsEngine {
             is_search_reported,
             site_links: None,
             analytics_configured: has_analytics,
+            edition,
+            analytics_sink,
             google_tag_manager: false,
             feedback_store: None,
-            recorded_found_nothing: RwLock::new(Vec::new()),
             llms_cache: FutureCache::builder()
                 .max_capacity(4)
                 .time_to_live(Duration::from_secs(600))
@@ -902,9 +926,26 @@ impl DocsEngine {
                 })
                 .build(),
             search_indexes: RwLock::new(HashMap::new()),
+            static_urls: statics,
             views,
             tailwind: None,
         }
+    }
+
+    /// Configures an explicit [`DocsAnalyticsSink`] (marking product analytics configured,
+    /// switching feedback mode to `"send"`, and enabling search-found-nothing reporting).
+    pub fn with_analytics_sink(mut self, sink: Arc<dyn DocsAnalyticsSink>) -> Self {
+        self.analytics_sink = Some(sink);
+        self.analytics_configured = true;
+        self.feedback_mode = "send".to_string();
+        self.is_search_reported = true;
+        self
+    }
+
+    /// Sets the [`DocsEdition`] reported on docs product analytics events.
+    pub fn with_edition(mut self, edition: DocsEdition) -> Self {
+        self.edition = edition;
+        self
     }
 
     /// Links the pages to the compiled Tailwind stylesheet the image's build wrote in

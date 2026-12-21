@@ -66,6 +66,7 @@ pub mod inventory;
 pub mod lanes;
 pub mod oneuptime_aws_sessions;
 pub mod payload;
+pub mod published_metrics;
 pub mod readings;
 pub mod resource_sync;
 pub mod streamed;

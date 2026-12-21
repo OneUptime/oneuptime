@@ -1,8 +1,14 @@
 //! Static zero-monomorphization schema descriptors generated from all OneUptime
 //! Postgres (`DatabaseModels`) and ClickHouse (`AnalyticsModels`) definitions.
 
+pub mod api_categories;
 pub mod document;
 pub mod validate;
+
+pub use api_categories::{
+    api_resource_category, is_valid_openapi_spec_group, table_matches_openapi_groups,
+    API_RESOURCE_CATEGORY_ORDER, CORE_OPENAPI_TABLES, OPENAPI_SPEC_GROUPS,
+};
 
 pub use document::{
     OrderedJsonObject, SchemaIrChColumn, SchemaIrChModel, SchemaIrColumnAccessControl,

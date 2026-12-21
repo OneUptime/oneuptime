@@ -1098,69 +1098,237 @@ async fn recommendation_coverage_counts_the_projects_active_monitors() -> TestRe
     assert_needs_a_project_principal(&fx, Verb::Post, uri).await
 }
 
-/// Not ported from Node yet: a stand-in that lists the project's
-/// Kubernetes monitors, whatever the cluster.
+/// `POST /api/monitor/kubernetes-warning-events-monitors` evaluates `Logs`
+/// monitors' steps against `clusterIdentifier`, excludes disabled/non-matching
+/// monitors, enforces label RBAC, and returns Node's `{ monitors: [{ _id, name }] }`
+/// with `Cache-Control: no-store` (#16135).
 #[tokio::test]
-async fn kubernetes_warning_event_monitors_are_the_projects_kubernetes_monitors() -> TestResult {
+async fn kubernetes_warning_events_monitors_matches_logs_steps_and_enforces_label_rbac(
+) -> TestResult {
+    const ALLOWED_LABEL: &str = "6c000000-0000-4000-8000-000000000011";
+    const DENIED_LABEL: &str = "6c000000-0000-4000-8000-000000000012";
+    const DENIED_MONITOR: &str = "20000000-0000-4000-8000-000000000021";
+    const DISABLED_MONITOR: &str = "20000000-0000-4000-8000-000000000022";
+    const WRONG_CLUSTER_MONITOR: &str = "20000000-0000-4000-8000-000000000023";
+
     let fx = Fixture::new()?;
     seed_monitors(&fx);
-    fx.store.insert_monitor(monitor(
-        KUBERNETES_MONITOR,
-        PROJECT,
-        "Cluster events",
-        "kubernetes",
-    ));
-    fx.store.insert_monitor(monitor(
-        FOREIGN_MONITOR,
-        OTHER_PROJECT,
-        "Their cluster",
-        "Kubernetes",
-    ));
+    let warning_steps = |cluster: &str, event_type: &str| {
+        Some(json!({
+            "data": {
+                "monitorStepsInstanceArray": [{
+                    "data": {
+                        "logMonitor": {
+                            "attributes": {
+                                "resource.k8s.cluster.name": cluster,
+                                "k8s.event.type": event_type,
+                            }
+                        }
+                    }
+                }]
+            }
+        }))
+    };
+
+    fx.store.insert_monitor(MonitorRecord {
+        monitor_steps: warning_steps("prod-eu", "Warning"),
+        label_ids: vec![ALLOWED_LABEL.to_string()],
+        ..monitor(KUBERNETES_MONITOR, PROJECT, "Cluster events", "Logs")
+    });
+    fx.store.insert_monitor(MonitorRecord {
+        monitor_steps: warning_steps("prod-eu", "Warning"),
+        label_ids: vec![DENIED_LABEL.to_string()],
+        ..monitor(DENIED_MONITOR, PROJECT, "Secret cluster events", "Logs")
+    });
+    fx.store.insert_monitor(MonitorRecord {
+        monitor_steps: warning_steps("prod-eu", "Warning"),
+        is_monitoring_off: true,
+        ..monitor(DISABLED_MONITOR, PROJECT, "Disabled warnings", "Logs")
+    });
+    fx.store.insert_monitor(MonitorRecord {
+        monitor_steps: warning_steps("staging", "Warning"),
+        ..monitor(WRONG_CLUSTER_MONITOR, PROJECT, "Staging warnings", "Logs")
+    });
+    fx.store.insert_monitor(MonitorRecord {
+        monitor_steps: warning_steps("prod-eu", "Warning"),
+        ..monitor(FOREIGN_MONITOR, OTHER_PROJECT, "Their cluster", "Logs")
+    });
+
     let uri = "/api/monitor/kubernetes-warning-events-monitors";
+    // Label-restricted member only sees ALLOWED_LABEL, never DENIED_LABEL.
+    fx.make_member_rows(vec![
+        UserPermission::allow("ProjectMember").with_labels([ALLOWED_LABEL])
+    ]);
     let reply = fx
         .post(uri)
         .by_member()
-        .json(json!({ "clusterId": "prod-eu" }))
+        .json(json!({ "clusterIdentifier": "prod-eu" }))
         .send()
         .await?;
     reply.assert_ok();
+    assert!(
+        reply
+            .header("cache-control")
+            .is_some_and(|v| v.contains("no-store")),
+        "expected no-store cache-control header"
+    );
     assert_eq!(
         reply.json,
         json!({
-            "clusterId": "prod-eu",
-            "monitors": [{ "id": KUBERNETES_MONITOR, "name": "Cluster events" }],
+            "monitors": [{ "_id": KUBERNETES_MONITOR, "name": "Cluster events" }],
         })
     );
-    let reply = fx.post(uri).by_member().send().await?;
-    assert_eq!(reply.json["clusterId"], "default");
+
+    // Invalid requests are refused with 400.
+    for body in [
+        json!({}),
+        json!({ "clusterIdentifier": "" }),
+        json!({ "clusterIdentifier": 42 }),
+        json!({ "clusterIdentifier": "c".repeat(501) }),
+    ] {
+        let bad = fx.post(uri).by_member().json(body).send().await?;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST, "body: {}", bad.json);
+    }
     assert_needs_a_project_principal(&fx, Verb::Post, uri).await
 }
 
-/// Not ported from Node yet: a stand-in that lists the project's server
-/// monitors, whatever the host.
+/// `POST /api/monitor/host-service-monitors` matches `Host` and `Metrics`
+/// (builder and PromQL) monitors, strips `monitorSteps`, includes `doubt` and
+/// `currentMonitorStatus`, enforces label RBAC, and sets `Cache-Control: no-store` (#16135).
 #[tokio::test]
-async fn host_service_monitors_are_the_projects_server_monitors() -> TestResult {
+async fn host_service_monitors_matches_host_and_metrics_steps_and_enforces_label_rbac() -> TestResult
+{
+    const ALLOWED_LABEL: &str = "6c000000-0000-4000-8000-000000000021";
+    const DENIED_LABEL: &str = "6c000000-0000-4000-8000-000000000022";
+    const HOST_ID: &str = "12433000-0000-4000-8000-0000000000a1";
+    const PROMQL_MONITOR: &str = "20000000-0000-4000-8000-000000000031";
+    const DENIED_MONITOR: &str = "20000000-0000-4000-8000-000000000032";
+    const ARCHIVED_MONITOR: &str = "20000000-0000-4000-8000-000000000033";
+
     let fx = Fixture::new()?;
     seed_monitors(&fx);
-    fx.store
-        .insert_monitor(monitor(SERVER_MONITOR, PROJECT, "web-01", "Server"));
+    let host_steps = Some(json!({
+        "data": {
+            "monitorStepsInstanceArray": [{
+                "data": {
+                    "hostMonitor": {
+                        "resourceId": HOST_ID,
+                        "metricViewConfig": {
+                            "queryConfigs": [{
+                                "metricQueryData": {
+                                    "filterData": {
+                                        "metricName": "windows.service.status",
+                                        "attributes": { "name": "Spooler" }
+                                    }
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        }
+    }));
+    let promql_steps = Some(json!({
+        "data": {
+            "monitorStepsInstanceArray": [{
+                "data": {
+                    "metricMonitor": {
+                        "queryLanguage": "PromQL",
+                        "promQLQuery": r#"windows_service_status{name="Spooler", startup_mode="auto"} != 4"#
+                    }
+                }
+            }]
+        }
+    }));
+
+    fx.store.insert_monitor(MonitorRecord {
+        monitor_steps: host_steps.clone(),
+        label_ids: vec![ALLOWED_LABEL.to_string()],
+        ..monitor(SERVER_MONITOR, PROJECT, "A Spooler host", "Host")
+    });
+    fx.store.insert_monitor(MonitorRecord {
+        monitor_steps: promql_steps,
+        label_ids: vec![ALLOWED_LABEL.to_string()],
+        ..monitor(PROMQL_MONITOR, PROJECT, "B Spooler promql", "Metrics")
+    });
+    fx.store.insert_monitor(MonitorRecord {
+        monitor_steps: host_steps.clone(),
+        label_ids: vec![DENIED_LABEL.to_string()],
+        ..monitor(DENIED_MONITOR, PROJECT, "C Secret Spooler", "Host")
+    });
+    fx.store.insert_monitor(MonitorRecord {
+        monitor_steps: host_steps,
+        is_archived: true,
+        label_ids: vec![ALLOWED_LABEL.to_string()],
+        ..monitor(ARCHIVED_MONITOR, PROJECT, "D Archived Spooler", "Host")
+    });
+
     let uri = "/api/monitor/host-service-monitors";
+    fx.make_member_rows(vec![
+        UserPermission::allow("ProjectMember").with_labels([ALLOWED_LABEL])
+    ]);
     let reply = fx
         .post(uri)
         .by_member()
-        .json(json!({ "hostId": "host-1" }))
+        .json(json!({
+            "kind": "WindowsService",
+            "serviceName": "Spooler",
+            "hostId": HOST_ID,
+            "hostIdentifier": "web-01",
+        }))
         .send()
         .await?;
     reply.assert_ok();
+    assert!(
+        reply
+            .header("cache-control")
+            .is_some_and(|v| v.contains("no-store")),
+        "expected no-store cache-control header"
+    );
+    let matches = reply.json["matches"]
+        .as_array()
+        .ok_or("expected matches array")?;
     assert_eq!(
-        reply.json,
+        matches.len(),
+        2,
+        "denied & archived monitors must be excluded"
+    );
+    assert_eq!(matches[0]["monitor"]["_id"], SERVER_MONITOR);
+    assert_eq!(matches[0]["monitor"]["name"], "A Spooler host");
+    assert_eq!(matches[0]["isForThisService"], true);
+    assert!(matches[0].get("doubt").is_none());
+    assert!(
+        matches[0]["monitor"].get("monitorSteps").is_none(),
+        "monitorSteps must be stripped"
+    );
+    assert_eq!(
+        matches[0]["monitor"]["currentMonitorStatus"],
         json!({
-            "hostId": "host-1",
-            "monitors": [{ "id": SERVER_MONITOR, "name": "web-01" }],
+            "_id": OPERATIONAL,
+            "name": "Operational",
+            "color": { "_type": "Color", "value": "#2ecc71" },
         })
     );
-    let reply = fx.post(uri).by_member().send().await?;
-    assert_eq!(reply.json["hostId"], "");
+
+    assert_eq!(matches[1]["monitor"]["_id"], PROMQL_MONITOR);
+    assert_eq!(matches[1]["isForThisService"], true);
+    assert_eq!(
+        matches[1]["doubt"],
+        json!({ "uncertainLabels": ["startup_mode"] })
+    );
+    assert!(matches[1]["monitor"].get("monitorSteps").is_none());
+
+    // Invalid requests are refused with 400.
+    for body in [
+        json!({}),
+        json!({ "kind": "MacService", "serviceName": "Spooler", "hostId": HOST_ID, "hostIdentifier": "web-01" }),
+        json!({ "kind": "WindowsService", "serviceName": "", "hostId": HOST_ID, "hostIdentifier": "web-01" }),
+        json!({ "kind": "WindowsService", "serviceName": "Spooler", "hostId": "not-a-uuid", "hostIdentifier": "web-01" }),
+        json!({ "kind": "WindowsService", "serviceName": "Spooler", "hostId": HOST_ID }),
+    ] {
+        let bad = fx.post(uri).by_member().json(body).send().await?;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST, "body: {}", bad.json);
+    }
     assert_needs_a_project_principal(&fx, Verb::Post, uri).await
 }
 

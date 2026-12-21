@@ -1,15 +1,21 @@
 //! Google BigQuery dataset content sampler (Node's `GcpDataSecurityReader.readBigQuerySample`
 //! and `DataSecurityRunner.sampleBigQuery`).
 
+use super::model_files::recognize_fields_async;
 use super::sampler::ContentScanResult;
 use super::setup::ScanSetup;
+use crate::data_security::cloud::is_valid_gcp_project_id;
 use ou_data_classifier::content_fields::{DataStoreLocationKind, LocationFindings};
 use ou_data_classifier::data_confidence::DataConfidence;
-use ou_data_classifier::field_classifier::classify_field;
+use ou_data_classifier::field_classifier::{classify_field_with, FieldOptions, ModelRecognitions};
 use ou_data_classifier::field_collector::{FieldCollector, FieldCollectorLimits};
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::json::JsonValue;
+use ou_data_classifier::ner_model::{
+    get_model_warnings, read_model_resume_at, rotate_for_model, with_model_resume_at,
+    ModelTurnTracker, CONTENT_STORE_KEY,
+};
 use ou_data_classifier::shadow_count::{count_shadow_field, ShadowCounts};
 use ou_data_classifier::unplaced_fields::{
     describe_unplaced_field, UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN,
@@ -20,7 +26,7 @@ use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::cloud_savings::gcp::{read_key, send_gcp_json, sign_in_with_scope};
 use percent_encoding::utf8_percent_encode;
 use reqwest::Method;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 
 const BIGQUERY_READ_SCOPE: &str = "https://www.googleapis.com/auth/bigquery.readonly";
@@ -38,18 +44,6 @@ struct BigQueryField {
     field_type: String,
     repeated: bool,
     fields: Vec<BigQueryField>,
-}
-
-fn is_valid_gcp_project_id(project_id: &str) -> bool {
-    let bytes = project_id.as_bytes();
-    (6..=63).contains(&bytes.len())
-        && bytes.first().is_some_and(u8::is_ascii_lowercase)
-        && bytes
-            .last()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
 fn is_valid_dataset_id(dataset_id: &str) -> bool {
@@ -186,49 +180,14 @@ pub fn parse_bigquery_target(
     (project_id, dataset_id)
 }
 
-/// Samples a BigQuery dataset's tables and classifies their fields (`sampleBigQuery`).
-pub async fn sample_bigquery_dataset(
+async fn list_bigquery_tables(
     clouds: &Clouds,
-    settings: &ConnectionSettings,
-    project_id: &str,
-    dataset_id: &str,
-    setup: &ScanSetup,
-) -> Result<ContentScanResult, String> {
-    let project_id = project_id.trim();
-    let dataset_id = dataset_id.trim();
-    if !is_valid_gcp_project_id(project_id) {
-        return Err(format!("Invalid Google Cloud project ID \"{project_id}\"."));
-    }
-    if !is_valid_dataset_id(dataset_id) {
-        return Err("A dataset's id is letters, digits and underscores.".to_string());
-    }
-
-    let key = read_key(settings).map_err(|e| e.message)?;
-    let token = sign_in_with_scope(clouds, settings, &key, BIGQUERY_READ_SCOPE)
-        .await
-        .map_err(|e| e.message)?;
-
-    let max_tables = setup.limits.max_tables.min(BIGQUERY_MAX_TABLES);
-    let max_rows = setup
-        .limits
-        .max_rows_per_table
-        .min(BIGQUERY_MAX_ROWS_PER_TABLE);
-    let where_label = format!("{project_id}.{dataset_id}");
-    let mut result = ContentScanResult {
-        is_complete: true,
-        ..ContentScanResult::default()
-    };
-    if max_tables == 0 {
-        return Ok(result);
-    }
-
-    let tables_url = format!(
-        "{}/projects/{}/datasets/{}/tables",
-        clouds.endpoints.gcp_bigquery(),
-        utf8_percent_encode(project_id, URI_COMPONENT),
-        utf8_percent_encode(dataset_id, URI_COMPONENT)
-    );
-
+    token: &str,
+    tables_url: &str,
+    where_label: &str,
+    max_tables: usize,
+    result: &mut ContentScanResult,
+) -> Result<Option<(Vec<String>, bool)>, String> {
     let mut table_ids: Vec<String> = Vec::new();
     let mut more_tables = false;
     let mut page_token = String::new();
@@ -243,7 +202,7 @@ pub async fn sample_bigquery_dataset(
         }
         let response = match send_gcp_json(
             clouds,
-            &token,
+            token,
             Method::GET,
             &url,
             None,
@@ -261,7 +220,7 @@ pub async fn sample_bigquery_dataset(
                     err.message
                 ));
                 result.is_complete = false;
-                return Ok(result);
+                return Ok(None);
             }
         };
         for raw in response
@@ -306,12 +265,175 @@ pub async fn sample_bigquery_dataset(
         page_token = next.to_string();
     }
 
+    Ok(Some((table_ids, more_tables)))
+}
+
+struct BigQueryClassifyState<'a> {
+    result: &'a mut ContentScanResult,
+    high_confidence: &'a mut HashMap<String, Vec<String>>,
+    unplaced_fields: &'a mut Vec<UnplacedField>,
+    shadow_counts: &'a mut ShadowCounts,
+    turn: &'a mut ModelTurnTracker,
+}
+
+async fn classify_bigquery_table(
+    table_id: &str,
+    next_table: Option<&str>,
+    fields: &[BigQueryField],
+    rows: &[JsonValue],
+    setup: &ScanSetup,
+    state: &mut BigQueryClassifyState<'_>,
+) {
+    let mut collector = FieldCollector::new(FieldCollectorLimits::default());
+    for row in rows {
+        collector.add_record(row, "");
+    }
+    state.result.objects_read += 1;
+    state.result.rows_read += rows.len() as u64;
+    state.result.read_log.push(table_id.to_string());
+
+    let neighbour_names_owned: Vec<String> = fields
+        .iter()
+        .map(|col| format!("{table_id}.{}", col.name))
+        .collect();
+    let neighbour_refs: Vec<&str> = neighbour_names_owned.iter().map(String::as_str).collect();
+    let collected_fields = collector.fields();
+    let recognitions = if setup.model.is_some() {
+        state.turn.begin();
+        let owned_fields: Vec<(String, Vec<FieldValue>, bool)> = collected_fields
+            .iter()
+            .map(|f| (f.path.to_string(), f.values.clone(), false))
+            .collect();
+        let found =
+            recognize_fields_async(setup.model.as_ref(), CONTENT_STORE_KEY, owned_fields).await;
+        state.turn.end(table_id, next_table);
+        found
+    } else {
+        None
+    };
+    let field_options = FieldOptions {
+        recognitions: recognitions.as_ref().map(|r| r as &dyn ModelRecognitions),
+        ..FieldOptions::default()
+    };
+    for field in collected_fields {
+        let path_str = field.path.to_string();
+        let qualified = format!("{table_id}.{path_str}");
+        count_shadow_field(
+            state.shadow_counts,
+            &setup.shadow_detectors,
+            &qualified,
+            &field.values,
+        );
+        let classifications =
+            classify_field_with(&path_str, &field.values, &setup.scanner, &field_options);
+        if !classifications.is_empty() {
+            for classification in &classifications {
+                if classification.found.confidence == DataConfidence::High
+                    && !classification.found_by_model
+                {
+                    let bucket = state
+                        .high_confidence
+                        .entry(classification.found.data_type_id.clone())
+                        .or_default();
+                    for val in &field.values {
+                        if let FieldValue::Text(t) = val {
+                            let text = t.to_string();
+                            if !text.is_empty() {
+                                bucket.push(text);
+                            }
+                        }
+                    }
+                }
+            }
+            state.result.locations.push(LocationFindings {
+                location: qualified,
+                location_kind: DataStoreLocationKind::Column,
+                classifications,
+                sample_records: None,
+            });
+        } else if state.unplaced_fields.len() < MAX_UNPLACED_FIELDS_PER_SCAN {
+            if let Some(unplaced) = describe_unplaced_field(
+                &qualified,
+                &field.values,
+                &neighbour_refs,
+                DataStoreLocationKind::Column.as_str(),
+            ) {
+                state.unplaced_fields.push(unplaced);
+            }
+        }
+    }
+}
+
+/// Samples a BigQuery dataset's tables and classifies their fields (`sampleBigQuery`).
+pub async fn sample_bigquery_dataset(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    project_id: &str,
+    dataset_id: &str,
+    previous_state: Option<&Map<String, Value>>,
+    setup: &ScanSetup,
+) -> Result<ContentScanResult, String> {
+    let project_id = project_id.trim();
+    let dataset_id = dataset_id.trim();
+    if !is_valid_gcp_project_id(project_id) {
+        return Err(format!("Invalid Google Cloud project ID \"{project_id}\"."));
+    }
+    if !is_valid_dataset_id(dataset_id) {
+        return Err("A dataset's id is letters, digits and underscores.".to_string());
+    }
+
+    let key = read_key(settings).map_err(|e| e.message)?;
+    let token = sign_in_with_scope(clouds, settings, &key, BIGQUERY_READ_SCOPE)
+        .await
+        .map_err(|e| e.message)?;
+
+    let max_tables = setup.limits.max_tables.min(BIGQUERY_MAX_TABLES);
+    let max_rows = setup
+        .limits
+        .max_rows_per_table
+        .min(BIGQUERY_MAX_ROWS_PER_TABLE);
+    let where_label = format!("{project_id}.{dataset_id}");
+    let mut result = ContentScanResult {
+        is_complete: true,
+        ..ContentScanResult::default()
+    };
+    if max_tables == 0 {
+        return Ok(result);
+    }
+
+    let tables_url = format!(
+        "{}/projects/{}/datasets/{}/tables",
+        clouds.endpoints.gcp_bigquery(),
+        utf8_percent_encode(project_id, URI_COMPONENT),
+        utf8_percent_encode(dataset_id, URI_COMPONENT)
+    );
+
+    let Some((mut table_ids, more_tables)) = list_bigquery_tables(
+        clouds,
+        &token,
+        &tables_url,
+        &where_label,
+        max_tables,
+        &mut result,
+    )
+    .await?
+    else {
+        return Ok(result);
+    };
+
     let mut fingerprints = FingerprintAccumulator::new(&setup.fingerprint_key);
     let mut high_confidence: HashMap<String, Vec<String>> = HashMap::new();
     let mut unplaced_fields: Vec<UnplacedField> = Vec::new();
     let mut shadow_counts = ShadowCounts::new();
 
-    for table_id in &table_ids {
+    let prev_val = previous_state.cloned().map(Value::Object);
+    let resume_at = read_model_resume_at(prev_val.as_ref());
+    let mut turn = ModelTurnTracker::new(setup.model.as_ref(), resume_at.clone());
+    if turn.is_turning() {
+        table_ids = rotate_for_model(&table_ids, |id| id.as_str(), resume_at.as_deref());
+    }
+
+    for (idx, table_id) in table_ids.iter().enumerate() {
         let table_url = format!(
             "{tables_url}/{}",
             utf8_percent_encode(table_id, URI_COMPONENT)
@@ -404,61 +526,38 @@ pub async fn sample_bigquery_dataset(
             continue;
         }
 
-        let mut collector = FieldCollector::new(FieldCollectorLimits::default());
-        for row in &rows {
-            collector.add_record(row, "");
-        }
-        result.objects_read += 1;
-        result.rows_read += rows.len() as u64;
-        result.read_log.push(table_id.clone());
+        let next_table = if table_ids.len() > 1 {
+            table_ids
+                .get((idx + 1) % table_ids.len())
+                .map(String::as_str)
+        } else {
+            None
+        };
+        let mut classify_state = BigQueryClassifyState {
+            result: &mut result,
+            high_confidence: &mut high_confidence,
+            unplaced_fields: &mut unplaced_fields,
+            shadow_counts: &mut shadow_counts,
+            turn: &mut turn,
+        };
+        classify_bigquery_table(
+            table_id,
+            next_table,
+            &fields,
+            &rows,
+            setup,
+            &mut classify_state,
+        )
+        .await;
+    }
 
-        let neighbour_names_owned: Vec<String> = fields
-            .iter()
-            .map(|col| format!("{table_id}.{}", col.name))
-            .collect();
-        let neighbour_refs: Vec<&str> = neighbour_names_owned.iter().map(String::as_str).collect();
-        for field in collector.fields() {
-            let path_str = field.path.to_string();
-            let qualified = format!("{table_id}.{path_str}");
-            count_shadow_field(
-                &mut shadow_counts,
-                &setup.shadow_detectors,
-                &qualified,
-                &field.values,
-            );
-            let classifications = classify_field(&path_str, &field.values, &setup.scanner);
-            if !classifications.is_empty() {
-                for classification in &classifications {
-                    if classification.found.confidence == DataConfidence::High {
-                        let bucket = high_confidence
-                            .entry(classification.found.data_type_id.clone())
-                            .or_default();
-                        for val in &field.values {
-                            if let FieldValue::Text(t) = val {
-                                let text = t.to_string();
-                                if !text.is_empty() {
-                                    bucket.push(text);
-                                }
-                            }
-                        }
-                    }
-                }
-                result.locations.push(LocationFindings {
-                    location: qualified,
-                    location_kind: DataStoreLocationKind::Column,
-                    classifications,
-                    sample_records: None,
-                });
-            } else if unplaced_fields.len() < MAX_UNPLACED_FIELDS_PER_SCAN {
-                if let Some(unplaced) = describe_unplaced_field(
-                    &qualified,
-                    &field.values,
-                    &neighbour_refs,
-                    DataStoreLocationKind::Column.as_str(),
-                ) {
-                    unplaced_fields.push(unplaced);
-                }
-            }
+    for warning in get_model_warnings(setup.model.as_ref(), CONTENT_STORE_KEY) {
+        result.warnings.push(warning);
+    }
+    if turn.is_turning() || previous_state.is_some() {
+        let next_val = with_model_resume_at(prev_val.as_ref(), turn.next_resume_at().as_deref());
+        if let Value::Object(map) = next_val {
+            result.next_state = Some(map);
         }
     }
 

@@ -13,7 +13,9 @@
 //!
 //! The sessions a user signed in to without SSO are their live `UserSession`
 //! rows that are not an SSO sign-in (`UserSessionService.getSessionKindSql`);
-//! a record holding none ends them, as `endSessionsSignedInWithoutSso` does.
+//! explicit `end_sessions_without_sso` and `end_user_sessions_without_sso`
+//! calls revoke them without touching `User` or `File` rows, whereas
+//! `upsert_user` never implicitly revokes sessions.
 //! Whether a user can sign in on their own is whether they have a password, a
 //! passkey or security key, or an authenticator app. Not in Node's tables, so
 //! answered as `UserRecord::new` holds it and never written: whether an
@@ -46,6 +48,10 @@ use uuid::Uuid;
 /// without SSO (`SESSION_END_REVOKED_REASONS[SignedInWithoutSso]`).
 pub const SIGNED_IN_WITHOUT_SSO_REASON: &str = "Signed in without SSO";
 
+/// What `revokedReason` holds for a session ended because an admin cleared the
+/// person's saved sign-in settings (`SESSION_END_CAUSE_REVOKED_REASONS[SignInSettingsCleared]`).
+pub const SIGN_IN_SETTINGS_CLEARED_REASON: &str = "Sign-in settings cleared by admin";
+
 /// What `revokedReason` holds for a session ended after too many wrong
 /// attempts to confirm it was its owner's.
 pub const REAUTHENTICATION_FAILED_REASON: &str = "Too many failed re-authentications";
@@ -57,6 +63,19 @@ pub const API_KEY_WITHOUT_END_MS: i64 = 253_402_300_799_000;
 /// and `getLiveSessionsQuery` select it.
 const LIVE_SESSION_WITHOUT_SSO: &str = r#"s."isRevoked" = false AND s."refreshTokenExpiresAt" > now()
     AND (s."additionalInfo" ->> 'isGlobalLogin') IS DISTINCT FROM 'false' AND s."deletedAt" IS NULL"#;
+
+/// Non-master-admin, non-deleted users who still have any local sign-in setting
+/// saved, matching Node's `COVERED_PEOPLE_WITH_SETTINGS_SQL`.
+const COVERED_PEOPLE_WITH_SETTINGS_SQL: &str = r#"u."isMasterAdmin" = false
+    AND u."deletedAt" IS NULL
+    AND (
+        u."password" IS NOT NULL
+        OR u."enableTwoFactorAuth" = true
+        OR (u."resetPasswordToken" IS NOT NULL AND u."resetPasswordExpires" > now())
+        OR EXISTS (SELECT 1 FROM "UserTotpAuth" app WHERE app."userId" = u."_id" AND app."deletedAt" IS NULL)
+        OR EXISTS (SELECT 1 FROM "UserWebAuthn" key WHERE key."userId" = u."_id" AND key."deletedAt" IS NULL)
+        OR EXISTS (SELECT 1 FROM "UserTwoFactorBackupCode" code WHERE code."userId" = u."_id" AND code."usedAt" IS NULL AND code."deletedAt" IS NULL)
+    )"#;
 
 /// Exact 33 routine email event types (`ROUTINE_EMAIL_EVENT_TYPES`).
 pub(crate) const ROUTINE_EMAIL_EVENT_TYPES: [&str; 33] = [
@@ -98,7 +117,8 @@ pub(crate) const ROUTINE_EMAIL_EVENT_TYPES: [&str; 33] = [
 const SELECT_USERS: &str = r#"SELECT u."_id", u."email", u."name", u."timezone", u."companyName",
     u."isMasterAdmin", u."isEmailVerified", u."password", u."passwordSalt", u."isPasswordGenerated",
     u."enableTwoFactorAuth", u."webauthnRegistrationChallenge", u."resetPasswordToken",
-    u."resetPasswordExpires", f."file" AS "pictureBytes", f."fileType" AS "pictureType"
+    u."resetPasswordExpires", u."magicLinkToken", u."magicLinkExpires",
+    f."file" AS "pictureBytes", f."fileType" AS "pictureType"
     FROM "User" u LEFT JOIN "File" f ON f."_id" = u."profilePictureId" AND f."deletedAt" IS NULL
         AND f."createdByUserId" = u."_id"
     WHERE u."deletedAt" IS NULL"#;
@@ -117,6 +137,8 @@ fn user_from(row: &PgRow) -> Result<(Uuid, UserRecord), sqlx::Error> {
     user.pending_webauthn_challenge = row.try_get("webauthnRegistrationChallenge")?;
     user.reset_password_token_hash = row.try_get("resetPasswordToken")?;
     user.reset_password_expires_at_ms = ms_of(row, "resetPasswordExpires")?;
+    user.magic_link_token_hash = row.try_get("magicLinkToken")?;
+    user.magic_link_expires_at_ms = ms_of(row, "magicLinkExpires")?;
     user.profile_picture_bytes = row.try_get("pictureBytes")?;
     user.profile_picture_mime = row.try_get("pictureType")?;
     Ok((id, user))
@@ -533,10 +555,10 @@ impl UserStore for PgCoreStore {
             r#"INSERT INTO "User" AS u ("_id", "email", "name", "slug", "timezone", "companyName",
                "isMasterAdmin", "password", "passwordSalt", "isPasswordGenerated",
                "enableTwoFactorAuth", "webauthnRegistrationChallenge", "resetPasswordToken",
-               "resetPasswordExpires", "isEmailVerified", "isBlocked", "version",
-               "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, false,
-               1, $16, now(), now())
+               "resetPasswordExpires", "magicLinkToken", "magicLinkExpires", "isEmailVerified",
+               "isBlocked", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+               false, 1, $18, now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "email" = EXCLUDED."email",
                "name" = EXCLUDED."name", "timezone" = EXCLUDED."timezone",
                "companyName" = EXCLUDED."companyName", "isMasterAdmin" = EXCLUDED."isMasterAdmin",
@@ -550,6 +572,8 @@ impl UserStore for PgCoreStore {
                  ELSE u."webauthnRegistrationChallengeExpiresAt" END,
                "resetPasswordToken" = EXCLUDED."resetPasswordToken",
                "resetPasswordExpires" = EXCLUDED."resetPasswordExpires",
+               "magicLinkToken" = EXCLUDED."magicLinkToken",
+               "magicLinkExpires" = EXCLUDED."magicLinkExpires",
                "version" = u."version" + 1, "updatedAt" = now()"#,
         )
         .bind(id)
@@ -566,6 +590,8 @@ impl UserStore for PgCoreStore {
         .bind(&user.pending_webauthn_challenge)
         .bind(&user.reset_password_token_hash)
         .bind(user.reset_password_expires_at_ms.and_then(at))
+        .bind(&user.magic_link_token_hash)
+        .bind(user.magic_link_expires_at_ms.and_then(at))
         .bind(user.is_email_verified)
         .bind(SYSTEM_ACTOR)
         .execute(&self.pool)
@@ -579,23 +605,6 @@ impl UserStore for PgCoreStore {
         });
         self.write_picture(id, picture).await?;
         self.write_sign_in_methods(id, &user).await?;
-        if user.sessions_without_sso == 0 {
-            // `UserSessionService.endSessionsSignedInWithoutSso`, for this user:
-            // the sessions it ends, in the order Node's `updateBy` finds them.
-            let ended: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                r#"WITH ended AS (UPDATE "UserSession" s SET "isRevoked" = true,
-                   "revokedAt" = now(), "revokedReason" = $2, "version" = s."version" + 1,
-                   "updatedAt" = now() WHERE s."userId" = $1 AND {LIVE_SESSION_WITHOUT_SSO}
-                   RETURNING s."_id", s."createdAt")
-                   SELECT "_id"::text FROM ended ORDER BY "createdAt" DESC, "_id" ASC"#
-            )))
-            .bind(id)
-            .bind(SIGNED_IN_WITHOUT_SSO_REASON)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(failed)?;
-            self.announce_sessions_ended(ended).await;
-        }
         Ok(())
     }
 
@@ -698,6 +707,97 @@ impl UserStore for PgCoreStore {
         let was_live = !ended.is_empty();
         self.announce_sessions_ended(ended).await;
         Ok(was_live)
+    }
+
+    async fn count_people_with_sessions_without_sso(&self) -> Result<usize, DomainError> {
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COUNT(DISTINCT s."userId")::bigint
+               FROM "UserSession" s
+               INNER JOIN "User" u ON u."_id" = s."userId"
+               WHERE u."deletedAt" IS NULL
+                 AND u."isMasterAdmin" = false
+                 AND {LIVE_SESSION_WITHOUT_SSO}"#
+        )))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    async fn end_sessions_without_sso(&self) -> Result<u32, DomainError> {
+        let ended: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"WITH ended AS (
+                   UPDATE "UserSession" s
+                   SET "isRevoked" = true,
+                       "revokedAt" = now(),
+                       "revokedReason" = $1,
+                       "version" = s."version" + 1,
+                       "updatedAt" = now()
+                   FROM "User" u
+                   WHERE u."_id" = s."userId"
+                     AND u."deletedAt" IS NULL
+                     AND u."isMasterAdmin" = false
+                     AND {LIVE_SESSION_WITHOUT_SSO}
+                   RETURNING s."_id", s."createdAt"
+               )
+               SELECT "_id"::text FROM ended ORDER BY "createdAt" DESC, "_id" ASC"#
+        )))
+        .bind(SIGNED_IN_WITHOUT_SSO_REASON)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let count = u32::try_from(ended.len()).unwrap_or(u32::MAX);
+        self.announce_sessions_ended(ended).await;
+        Ok(count)
+    }
+
+    async fn end_user_sessions_without_sso(&self, user_id: &str) -> Result<u32, DomainError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(0);
+        };
+        let ended: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"WITH ended AS (
+                   UPDATE "UserSession" s
+                   SET "isRevoked" = true,
+                       "revokedAt" = now(),
+                       "revokedReason" = $2,
+                       "version" = s."version" + 1,
+                       "updatedAt" = now()
+                   WHERE s."userId" = $1
+                     AND {LIVE_SESSION_WITHOUT_SSO}
+                   RETURNING s."_id", s."createdAt"
+               )
+               SELECT "_id"::text FROM ended ORDER BY "createdAt" DESC, "_id" ASC"#
+        )))
+        .bind(id)
+        .bind(SIGN_IN_SETTINGS_CLEARED_REASON)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let count = u32::try_from(ended.len()).unwrap_or(u32::MAX);
+        self.announce_sessions_ended(ended).await;
+        Ok(count)
+    }
+
+    async fn count_people_with_saved_sign_in_settings(&self) -> Result<usize, DomainError> {
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COUNT(*)::bigint FROM "User" u WHERE {COVERED_PEOPLE_WITH_SETTINGS_SQL}"#
+        )))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    async fn list_user_ids_with_saved_sign_in_settings(&self) -> Result<Vec<String>, DomainError> {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT u."_id"::text FROM "User" u
+               WHERE {COVERED_PEOPLE_WITH_SETTINGS_SQL}
+               ORDER BY u."_id"::text ASC"#
+        )))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)
     }
 
     async fn rehash_password(

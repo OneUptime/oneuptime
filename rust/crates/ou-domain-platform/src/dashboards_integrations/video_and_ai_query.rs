@@ -1,6 +1,6 @@
+use crate::caller_guard::{CallerGuard, Check, Permissions, AI_UNAVAILABLE};
 use crate::oauth_state;
 use crate::state::PlatformDomainState;
-use crate::unserved::{Check, Permissions, Unserved};
 use crate::video_call_oauth;
 use crate::{assert_authenticated_project_principal, PlatformError, RequestHeaders};
 use axum::body::Bytes;
@@ -103,7 +103,7 @@ pub(super) async fn video_call_zoom_events(
 }
 
 // ============================================================================
-// Routes Not Served Yet: Node's Refusals of the Caller, Then This Server's
+// Route Caller Guards: Dashboard Import AI & Workspace Integrations
 // ============================================================================
 
 /// The words `DashboardAPI` refuses a converter without the role with.
@@ -112,14 +112,14 @@ pub(super) const CONVERT_QUERY_REFUSED: &str =
 
 /// `DashboardAPI`'s `/import/convert-query-with-ai`: what Node asks of the
 /// caller first, and what a server without OneUptime AI answers.
-pub(super) static CONVERT_QUERY_WITH_AI: Unserved = Unserved::thrown(
+pub(super) static CONVERT_QUERY_WITH_AI: CallerGuard = CallerGuard::thrown_with_message(
     &[
         Check::SignedIn,
         Check::ProductOn(ProductKey::Dashboards),
         Check::Member,
         Check::CanCreate("Dashboard", CONVERT_QUERY_REFUSED),
     ],
-    "Converting a query with OneUptime AI is not served by this OneUptime server yet.",
+    AI_UNAVAILABLE,
 );
 
 /// `DashboardAPI`'s `/import/convert-query-with-ai`: one query of a dashboard
@@ -142,9 +142,7 @@ pub(super) async fn convert_query_with_ai(
         return refused;
     }
     let Some(converter) = state.import_query_converter.clone() else {
-        return CONVERT_QUERY_WITH_AI
-            .answer_with_state(&state, &headers, &params, &body)
-            .await;
+        return CONVERT_QUERY_WITH_AI.unavailable_response();
     };
     let props = match headers.props() {
         Ok(props) => props,
@@ -164,9 +162,6 @@ pub(super) async fn convert_query_with_ai(
     }
 }
 
-/// What the Mattermost routes are refused with here.
-pub const MATTERMOST_NOT_SERVED: &str = "Mattermost is not served by this OneUptime server yet.";
-
 /// `WorkspaceOAuthState.MANAGE_CONNECTION_PERMISSIONS`.
 pub(crate) const MANAGE_CONNECTION_PERMISSIONS: &[&str] =
     &["ProjectOwner", "ProjectAdmin", "ProjectMember"];
@@ -182,34 +177,27 @@ pub(super) const TEST_NOTIFICATION_REFUSED: &str =
     "You do not have permission to send test notifications in this project.";
 
 /// `/mattermost/teams` and `/mattermost/connect`.
-pub(super) static MATTERMOST_CONNECTING: Unserved = Unserved::sent(
-    &[
-        Check::Member,
-        Check::Permitted(
-            Permissions::Listed(MANAGE_CONNECTION_PERMISSIONS),
-            MATTERMOST_CONNECT_REFUSED,
-        ),
-    ],
-    MATTERMOST_NOT_SERVED,
-);
+pub(super) static MATTERMOST_CONNECTING: CallerGuard = CallerGuard::sent(&[
+    Check::Member,
+    Check::Permitted(
+        Permissions::Listed(MANAGE_CONNECTION_PERMISSIONS),
+        MATTERMOST_CONNECT_REFUSED,
+    ),
+]);
 
 /// `/mattermost/default-team`.
-pub(super) static MATTERMOST_DEFAULT_TEAM: Unserved = Unserved::sent(
-    &[
-        Check::Member,
-        Check::Permitted(
-            Permissions::Listed(MANAGE_CONNECTION_PERMISSIONS),
-            MATTERMOST_DEFAULT_TEAM_REFUSED,
-        ),
-    ],
-    MATTERMOST_NOT_SERVED,
-);
+pub(super) static MATTERMOST_DEFAULT_TEAM: CallerGuard = CallerGuard::sent(&[
+    Check::Member,
+    Check::Permitted(
+        Permissions::Listed(MANAGE_CONNECTION_PERMISSIONS),
+        MATTERMOST_DEFAULT_TEAM_REFUSED,
+    ),
+]);
 
 /// The routes any member of the project may call, which then read the
 /// project's connection: `/connected-teams`, `/channels`,
 /// `/account-suggestion` and `/sign-in-link`.
-pub(super) static MATTERMOST_OF_A_MEMBER: Unserved =
-    Unserved::sent(&[Check::Member], MATTERMOST_NOT_SERVED);
+pub(super) static MATTERMOST_OF_A_MEMBER: CallerGuard = CallerGuard::sent(&[Check::Member]);
 
 /// What a test send asks of its caller (`TestSendAccess.assertMaySendTest`
 /// of a `WorkspaceNotificationRule`): a member, a writable credential, the
@@ -222,8 +210,7 @@ pub(super) const TEST_SEND_CHECKS: &[Check] = &[
 ];
 
 /// `/mattermost/channels/test`.
-pub(super) static MATTERMOST_TEST_SEND: Unserved =
-    Unserved::sent(TEST_SEND_CHECKS, MATTERMOST_NOT_SERVED);
+pub(super) static MATTERMOST_TEST_SEND: CallerGuard = CallerGuard::sent(TEST_SEND_CHECKS);
 
 /// What `PUT /slack/channel-cache` refuses a caller who may not manage the
 /// connection with.

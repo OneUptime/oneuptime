@@ -12,6 +12,7 @@ use ou_ai::{
     AiLogRequest, AiLogResponse, MessageRole, ProjectLlm, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
 };
 use ou_db_pg::DbError;
+use ou_domain_platform::caller_guard::AI_UNAVAILABLE;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -515,9 +516,6 @@ async fn a_server_with_no_oneuptime_ai_says_it_does_not_serve_the_route() -> Tes
             json!({ "dataAssetId": table, "sentence": "a rule" }),
         )
         .await?;
-    assert_eq!(
-        refusal,
-        refused("Data Observability is not served by this OneUptime server yet.")
-    );
+    assert_eq!(refusal, refused(AI_UNAVAILABLE));
     Ok(())
 }

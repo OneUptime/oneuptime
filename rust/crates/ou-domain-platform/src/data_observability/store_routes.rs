@@ -3,10 +3,11 @@
 //! and data product badge routes of Node's `DataObservabilityAPI.ts`, at `9d77202ce4e`).
 //!
 //! Each asks first what Node asked of its caller - signed in, of the project, holding one of the
-//! product's permissions for the kind of route it is - as the routes not served yet are refused
-//! (`crate::unserved`); a change, or an action, is refused while the server has switched Data
-//! Observability off, and a read is not.
+//! product's permissions for the kind of route it is (and label-scoped through `PgService` where
+//! required) - with [`crate::caller_guard::CallerGuard`]; a change, or an action, is refused while
+//! the server has switched Data Observability off, and a read is not.
 
+use crate::caller_guard::{CallerGuard, STORE_UNAVAILABLE};
 use crate::dashboards_integrations::count_data_observability_attention;
 use crate::data_observability::alert_explanation::{assert_can_read_alert, read_alert_explanation};
 use crate::data_observability::alert_feedback::{record_feedback, AlertFeedback};
@@ -42,14 +43,11 @@ use crate::data_observability::table_reads::{
     late_tables_of_ai_apps, spend_summary, table_dashboards, table_errors, table_sensitivity,
 };
 use crate::data_observability::watched_tables::WatchedTableLimit;
-use crate::security_data::{
-    DATA_PRODUCT_BADGE_NOT_SERVED, DO_CONNECT, DO_OPERATE, DO_READ, DO_READ_BY_KEY,
-};
+use crate::security_data::{DO_CONNECT, DO_OPERATE, DO_READ, DO_READ_BY_KEY};
 use crate::security_data_hooks::data_store::normalized_watched_paths;
 use crate::served_route::{failed, route, Call};
 use crate::service_map_details::request_id_of;
 use crate::state::PlatformDomainState;
-use crate::unserved::Unserved;
 use crate::RequestHeaders;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -903,7 +901,7 @@ async fn ask_circuit_breaker(
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
-    static GUARD: Unserved = DO_READ_BY_KEY;
+    static GUARD: CallerGuard = DO_READ_BY_KEY;
     let call = match Call::begin(&GUARD, &state, &headers, &HashMap::new(), &body).await {
         Ok(call) => call,
         Err(refused) => return refused,
@@ -970,8 +968,6 @@ async fn product_badge(
     Path(params): Path<HashMap<String, String>>,
     Query(asked): Query<HashMap<String, String>>,
 ) -> Response {
-    // A server without its database reads no badge: refused, in plain text, as before it served
-    // them.
     let Some(pool) = state.store.pg_pool() else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -979,7 +975,7 @@ async fn product_badge(
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("text/plain; charset=utf-8"),
             )],
-            DATA_PRODUCT_BADGE_NOT_SERVED,
+            STORE_UNAVAILABLE,
         )
             .into_response();
     };

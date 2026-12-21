@@ -3024,3 +3024,127 @@ fn sort_permission_enforces_relation_permissions_single_and_multi_hop(
 
     Ok(())
 }
+
+#[test]
+fn single_tenant_cross_tenant_filters_enforce_rbac_and_preserve_exclusions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let monitor = find_table("Monitor").ok_or("Monitor")?;
+    let empty_user = user_with_perms(P1, vec![]);
+    let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+    let viewer = user_with_perms(P1, vec![UserPermission::allow("Viewer")]);
+
+    // 1. Unauthorized caller passing another projectId MUST still be refused (422), NOT get Ok(False).
+    let cross_query = object(json!({ "projectId": P2 }));
+    let denied = rbac
+        .check_query_permissions(
+            monitor,
+            &cross_query,
+            None,
+            None,
+            &empty_user,
+            DatabaseRequestType::Read,
+            None,
+        )
+        .err()
+        .ok_or("unauthorized cross-tenant query must be refused")?;
+    assert!(matches!(denied, DbError::NotAuthorized(_)), "{denied:?}");
+    assert_eq!(denied.http_status(), 422);
+
+    // 2. Caller with table read but unauthorized select or sort column + cross-tenant projectId
+    //    MUST still be refused rather than short-circuiting before select/sort checks.
+    let secret_select = object(json!({ "incomingEmailCustomLocalPart": true }));
+    let denied_select = rbac
+        .check_query_permissions(
+            monitor,
+            &cross_query,
+            Some(&secret_select),
+            None,
+            &viewer,
+            DatabaseRequestType::Read,
+            None,
+        )
+        .err()
+        .ok_or("unauthorized select on cross-tenant query must be refused")?;
+    assert!(
+        matches!(denied_select, DbError::NotAuthorized(_)),
+        "{denied_select:?}"
+    );
+    let secret_sort = object(json!({ "incomingEmailCustomLocalPart": "ASC" }));
+    let denied_sort = rbac
+        .check_query_permissions(
+            monitor,
+            &cross_query,
+            None,
+            Some(&secret_sort),
+            &viewer,
+            DatabaseRequestType::Read,
+            None,
+        )
+        .err()
+        .ok_or("unauthorized sort on cross-tenant query must be refused")?;
+    assert!(
+        matches!(denied_sort, DbError::NotAuthorized(_)),
+        "{denied_sort:?}"
+    );
+
+    // 3. Authorized caller whose projectId filter excludes their own tenant MUST get ScopePredicate::False
+    //    (never silently widened back to all rows of P1).
+    for excluded_filter in [
+        json!(P2),
+        json!({ "_type": "EqualTo", "value": P2 }),
+        json!({ "_type": "NotEqual", "value": P1 }),
+        json!({ "_type": "NotEqualOrNull", "value": P1 }),
+        json!({ "_type": "Includes", "value": [P2] }),
+        json!({ "_type": "Includes", "value": [] }),
+        json!({ "_type": "IncludesNone", "value": [P1] }),
+        json!({ "_type": "IsNull" }),
+        Value::Null,
+    ] {
+        let q = object(json!({ "projectId": excluded_filter }));
+        let res = rbac.check_query_permissions(
+            monitor,
+            &q,
+            None,
+            None,
+            &owner,
+            DatabaseRequestType::Read,
+            None,
+        )?;
+        assert_eq!(
+            res.branches[0].scope_predicates,
+            vec![ScopePredicate::False],
+            "expected False for excluded filter {excluded_filter}"
+        );
+    }
+
+    // 4. Authorized caller whose filter keeps P1 gets pinned to P1 without ScopePredicate::False.
+    for kept_filter in [
+        json!(P1),
+        json!({ "_type": "EqualTo", "value": P1 }),
+        json!({ "_type": "NotEqual", "value": P2 }),
+        json!({ "_type": "Includes", "value": [P1, P2] }),
+        json!({ "_type": "IncludesNone", "value": [P2] }),
+        json!({ "_type": "NotNull" }),
+    ] {
+        let q = object(json!({ "projectId": kept_filter }));
+        let res = rbac.check_query_permissions(
+            monitor,
+            &q,
+            None,
+            None,
+            &owner,
+            DatabaseRequestType::Read,
+            None,
+        )?;
+        assert_eq!(res.branches[0].query["projectId"], json!(P1));
+        assert!(
+            !res.branches[0]
+                .scope_predicates
+                .contains(&ScopePredicate::False),
+            "expected P1 kept for filter {kept_filter}"
+        );
+    }
+
+    Ok(())
+}

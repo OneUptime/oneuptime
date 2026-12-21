@@ -1,11 +1,14 @@
 //! ClickHouse sample loading and live scrub-rule proof evaluation.
 
 use super::*;
+use crate::data_security::content_scan::model_files::{
+    model_rereads_read_async, server_model_rereads_for_setup,
+};
 use crate::data_security::content_scan::setup::ScanSetup;
 use crate::data_security::telemetry::occurrences::{
-    build_occurrence_matcher, build_telemetry_occurrence_statement, get_occurrence_read_limit,
-    get_occurrence_window, plan_occurrence_read, OccurrencePairsColumn, OccurrencePlan,
-    OccurrenceRead, OccurrenceStatementInput,
+    build_occurrence_matcher_with_model, build_telemetry_occurrence_statement,
+    get_occurrence_read_limit, get_occurrence_window, plan_occurrence_read, OccurrencePairsColumn,
+    OccurrencePlan, OccurrenceRead, OccurrenceStatementInput,
 };
 use crate::data_security::telemetry::scanner::{
     from_raw_json_value, read_events, read_pairs, read_telemetry_record_values, read_text,
@@ -18,9 +21,10 @@ use crate::data_security::telemetry_scrub_target::{ScrubRuleSignal, ScrubbedFiel
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_data_classifier::data_confidence::DataConfidence;
 use ou_data_classifier::data_type_catalog::built_in_data_type;
-use ou_data_classifier::field_classifier::{classify_field_with, FieldOptions};
+use ou_data_classifier::field_classifier::{classify_field_with, FieldOptions, ModelRecognitions};
 use ou_data_classifier::field_name_hints::hinted_data_type_ids;
 use ou_data_classifier::js::JsString;
+use ou_data_classifier::ner_model::ModelRereads;
 use ou_data_classifier::FieldValue;
 use ou_database_agent::js::js_trim;
 use ou_database_agent::rows::js_date_parse;
@@ -739,11 +743,31 @@ pub(super) fn values_at(
         .collect()
 }
 
-pub(super) fn is_clean_value(location: &str, value: &str, setup: &ScanSetup) -> bool {
+pub(super) fn is_clean_value(
+    location: &str,
+    value: &str,
+    setup: &ScanSetup,
+    model: Option<&dyn ModelRecognitions>,
+) -> bool {
     let sample = [FieldValue::from(value)];
-    !classify_field_with(location, &sample, &setup.scanner, &FieldOptions::default())
+    let options = FieldOptions {
+        recognitions: model,
+        read_with_model: model.is_some(),
+        ..FieldOptions::default()
+    };
+    !classify_field_with(location, &sample, &setup.scanner, &options)
         .into_iter()
         .any(|c| c.values_with_match > 0 && c.found.confidence != DataConfidence::Low)
+}
+
+pub(super) fn is_judged(model: Option<&ModelRereads>, value: Option<&str>) -> bool {
+    let Some(model) = model else {
+        return true;
+    };
+    match value {
+        None => true,
+        Some(v) => v.trim().is_empty() || model.is_read(v),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -757,12 +781,21 @@ pub(super) async fn count_at_place<F>(
     owner_id: &str,
     mut proof: StoredScrubRuleProof,
     now: DateTime<Utc>,
+    mut shared_model: Option<&mut Option<ModelRereads>>,
     scrub_row: F,
 ) -> ScrubProofOutcome
 where
     F: Fn(&Map<String, Value>) -> Map<String, Value>,
 {
-    if finding.is_found_by_model {
+    let mut owned_model = match shared_model.as_deref_mut() {
+        Some(slot) => slot.take(),
+        None => server_model_rereads_for_setup(finding.is_found_by_model, setup).await,
+    };
+
+    if owned_model.as_ref().is_some_and(|m| !m.is_available()) {
+        if let Some(slot) = shared_model {
+            *slot = owned_model;
+        }
         return failed_outcome(proof, ScrubProofFailure::ModelUnavailable);
     }
 
@@ -772,12 +805,14 @@ where
     )
     .await
     else {
+        if let Some(slot) = shared_model {
+            *slot = owned_model;
+        }
         return failed_outcome(proof, ScrubProofFailure::CouldNotRead);
     };
 
-    let holds_the_data = build_occurrence_matcher(finding.data_type_id, finding.location, setup);
-    let is_found_by_name = built_in_data_type(finding.data_type_id)
-        .is_some_and(|dt| dt.is_found_by_name)
+    let is_found_by_name = owned_model.is_none()
+        && built_in_data_type(finding.data_type_id).is_some_and(|dt| dt.is_found_by_name)
         && hinted_data_type_ids(JsString::from(finding.location).as_js(), &setup.extra_hints)
             .iter()
             .any(|id| id == finding.data_type_id);
@@ -793,9 +828,52 @@ where
         let scrubbed_row = scrub_row(row);
         let after = values_at(&scrubbed_row, plan.source, caps, finding.location);
 
+        if let Some(m) = owned_model.take() {
+            let m = model_rereads_read_async(m, before.clone()).await;
+            let after_to_read: Vec<String> = {
+                let matcher_before = build_occurrence_matcher_with_model(
+                    finding.data_type_id,
+                    finding.location,
+                    setup,
+                    Some(&m as &dyn ModelRecognitions),
+                );
+                before
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, value)| {
+                        let left = after.get(idx)?;
+                        (left != value && m.is_read(value) && matcher_before(value).is_some())
+                            .then(|| left.clone())
+                    })
+                    .collect()
+            };
+            let m = if after_to_read.is_empty() {
+                m
+            } else {
+                model_rereads_read_async(m, after_to_read).await
+            };
+            owned_model = Some(m);
+        }
+
+        let active_recognitions = owned_model.as_ref().map(|m| m as &dyn ModelRecognitions);
+        let holds_the_data = build_occurrence_matcher_with_model(
+            finding.data_type_id,
+            finding.location,
+            setup,
+            active_recognitions,
+        );
+
         for (idx, value) in before.iter().enumerate() {
             let left = after.get(idx);
+            if !is_judged(owned_model.as_ref(), Some(value.as_str())) {
+                continue;
+            }
             if holds_the_data(value).is_some() {
+                if left.map(String::as_str) != Some(value.as_str())
+                    && !is_judged(owned_model.as_ref(), left.map(String::as_str))
+                {
+                    continue;
+                }
                 proof.values_with_data += 1;
                 let still_holds = left.is_some_and(|l| {
                     holds_the_data(l).is_some()
@@ -804,17 +882,36 @@ where
                 if still_holds {
                     proof.values_still_with_data += 1;
                 }
-            } else if is_clean_value(finding.location, value, setup) {
+            } else if is_clean_value(finding.location, value, setup, active_recognitions) {
                 proof.other_values += 1;
                 if left.map(String::as_str) != Some(value.as_str()) {
                     proof.other_values_changed += 1;
                 }
             }
         }
+
+        if owned_model
+            .as_ref()
+            .is_some_and(|m| m.is_out_of_time() || !m.is_available())
+        {
+            break;
+        }
+    }
+
+    let model_unavailable = owned_model.as_ref().is_some_and(|m| !m.is_available());
+    if let Some(slot) = shared_model {
+        *slot = owned_model;
     }
 
     if proof.values_with_data == 0 {
-        return failed_outcome(proof, ScrubProofFailure::NothingToProveOn);
+        return failed_outcome(
+            proof,
+            if model_unavailable {
+                ScrubProofFailure::ModelUnavailable
+            } else {
+                ScrubProofFailure::NothingToProveOn
+            },
+        );
     }
 
     let overreach = if proof.other_values > 0 {
@@ -843,6 +940,34 @@ pub async fn prove_scrub_rule(
     owner_id: Option<&str>,
     encryption_secret: &str,
     now: DateTime<Utc>,
+) -> ScrubProofOutcome {
+    prove_scrub_rule_with_model(
+        clickhouse,
+        cache,
+        project_id,
+        rule,
+        finding,
+        setup,
+        owner_id,
+        encryption_secret,
+        now,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn prove_scrub_rule_with_model(
+    clickhouse: &ClickHouseClient,
+    cache: &mut ProofRowCache,
+    project_id: Uuid,
+    rule: &ScrubProofRule<'_>,
+    finding: &ScrubProofFinding<'_>,
+    setup: &ScanSetup,
+    owner_id: Option<&str>,
+    encryption_secret: &str,
+    now: DateTime<Utc>,
+    shared_model: Option<&mut Option<ModelRereads>>,
 ) -> ScrubProofOutcome {
     let keys_value = Value::Array(
         rule.attribute_keys
@@ -894,6 +1019,7 @@ pub async fn prove_scrub_rule(
         effective_owner,
         proof,
         now,
+        shared_model,
         |row| {
             scrub_row_for_proof(
                 &project_str,
@@ -908,4 +1034,43 @@ pub async fn prove_scrub_rule(
         },
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_security::content_scan::model_files::test_helpers::{
+        synthetic_test_model_rereads, synthetic_test_scan_setup,
+    };
+
+    #[tokio::test]
+    async fn model_rereads_judges_before_and_after_scrub_values_with_synthetic_onnx(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let setup = synthetic_test_scan_setup(None);
+        let model = synthetic_test_model_rereads(60_000.0)?;
+        let before = "Ticket for Maria Gonzalez at 14 Calle Mayor, order delivered".to_string();
+        let after_scrubbed = "Ticket for [REDACTED] at 14 Calle Mayor, order delivered".to_string();
+        let clean = "order delivered by support team".to_string();
+
+        // Before reading, model-backed values are not yet judged.
+        assert!(!is_judged(Some(&model), Some(before.as_str())));
+
+        let model = model_rereads_read_async(
+            model,
+            vec![before.clone(), after_scrubbed.clone(), clean.clone()],
+        )
+        .await;
+        assert!(is_judged(Some(&model), Some(before.as_str())));
+        assert!(is_judged(Some(&model), Some(after_scrubbed.as_str())));
+
+        let recognitions: Option<&dyn ModelRecognitions> = Some(&model);
+        let matcher =
+            build_occurrence_matcher_with_model("person-name", "body", &setup, recognitions);
+        assert!(matcher(&before).is_some());
+        assert!(matcher(&after_scrubbed).is_none());
+        assert!(matcher(&clean).is_none());
+        assert!(is_clean_value("body", &clean, &setup, recognitions));
+        assert!(!is_clean_value("body", &before, &setup, recognitions));
+        Ok(())
+    }
 }

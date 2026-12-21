@@ -1662,4 +1662,20 @@ mod tests {
         assert_eq!(read("YWI6"), None);
         assert_eq!(read("YToK"), None);
     }
+
+    #[test]
+    fn detector_builder_helpers_set_expected_metadata() {
+        let token = prefixed_token("tok", &["TOK_"], &["token"], "TOK_[A-Z0-9]{10}");
+        assert_eq!(token.data_type_id, "tok");
+        assert_eq!(token.specificity, 3);
+        assert!(token.quick_check.is_some());
+        let named = named_secret("sec", &["secret"], "[A-Za-z0-9]{16}");
+        assert!(named.requires_context);
+        assert_eq!(named.specificity, 2);
+        let auth = authorization_header("authorization:\\s*bearer\\s+([A-Za-z0-9._-]+)");
+        assert_eq!(auth.data_type_id, "authorization-header");
+        assert_eq!(auth.value_group, 1);
+        assert!(is_code_reference(js("monitor.id!").as_js()));
+        assert!(!is_generic_secret_value(js("123456789012").as_js()));
+    }
 }

@@ -10,8 +10,7 @@
 //!   the API's envelope, where Node answers its `execution` errors 422 and
 //!   passes other failures to its error handler;
 //! - an instant query always answers a vector, where Node answers a range
-//!   selector with a matrix;
-//! - only one `match[]` selector is read.
+//!   selector with a matrix.
 //!
 //! Porting Node's engine is follow-up work.
 
@@ -35,7 +34,7 @@ pub(super) use crate::scope::TelemetryServiceFilter;
 pub(super) use crate::telemetry_api::authorize_guarded_read;
 pub(super) use crate::{attach_request_id, unexplained_failure, AnalyticsApiState};
 pub(super) use axum::body::Bytes;
-pub(super) use axum::extract::{Path, Query as AxumQuery, State};
+pub(super) use axum::extract::{Path, Query as AxumQuery, RawQuery, State};
 pub(super) use axum::http::{header, StatusCode};
 pub(super) use axum::response::{IntoResponse, Response};
 pub(super) use axum::routing::get;

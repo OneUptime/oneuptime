@@ -3,6 +3,7 @@
 //! as OneUptime (`isRoot`, soft-deleted runs left out), and its conditional updates through the
 //! repository, which bump the run's version and `updatedAt` as TypeORM does.
 
+use crate::pg::pg_err;
 use crate::policy_runs::in_flight::{
     keep_level_in_flight, level_in_flight, LevelInFlight, PageAgainClaim, PageAgainInFlight,
     PageStart, PAGE_STARTED,
@@ -95,7 +96,7 @@ pub async fn find_stuck_runs(
     .bind(after)
     .fetch_all(pool)
     .await
-    .map_err(failed)?;
+    .map_err(pg_err("on_call_runs"))?;
     let runs = rows
         .iter()
         .map(|row| {
@@ -111,7 +112,7 @@ pub async fn find_stuck_runs(
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()
-        .map_err(failed)?;
+        .map_err(pg_err("on_call_runs"))?;
     let next_after = match runs.last() {
         Some(last) if runs.len() == BATCH_SIZE => Some(last.id),
         _ => None,
@@ -343,17 +344,17 @@ pub async fn keep_page_again_start_if_missing(
     .bind(run_id)
     .fetch_optional(pool)
     .await
-    .map_err(failed)?;
+    .map_err(pg_err("on_call_runs"))?;
     let Some(row) = row else {
         return Ok(false);
     };
-    let status: Option<String> = row.try_get("status").map_err(failed)?;
+    let status: Option<String> = row.try_get("status").map_err(pg_err("on_call_runs"))?;
     let rule: Option<Uuid> = row
         .try_get("lastExecutedEscalationRuleId")
-        .map_err(failed)?;
+        .map_err(pg_err("on_call_runs"))?;
     let place: Option<i32> = row
         .try_get("lastExecutedEscalationRuleOrder")
-        .map_err(failed)?;
+        .map_err(pg_err("on_call_runs"))?;
     let starting = matches!(status.as_deref(), Some("Scheduled" | "Started"));
     // A run that started a level has its rule, or its place, recorded (`hasOnCallRunStartedALevel`).
     if !starting || rule.is_some() || place.is_some() {
@@ -388,10 +389,4 @@ pub async fn keep_page_again_start_if_missing(
         )));
     }
     Ok(true)
-}
-
-/// A read or write of the runs that failed.
-fn failed(err: sqlx::Error) -> DomainError {
-    tracing::error!(error = %err, "on-call runs: the database could not be read or written");
-    DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
 }

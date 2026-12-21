@@ -11,26 +11,33 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use chrono::Utc;
+use chrono::{Duration as ChronoDuration, Utc};
+use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::ValkeyCacheBackend;
 use ou_config::EnvSource;
 use ou_domain_platform::not_served::ZOOM_EVENTS_NOT_SET_UP;
-use ou_domain_platform::oauth_state::BROWSER_BINDING_COOKIE_NAME;
+use ou_domain_platform::oauth_state::{
+    cache_key_for_state, consume_oauth_state, create_oauth_state, ConnectStartPage,
+    WorkspaceOAuthFlow, BROWSER_BINDING_COOKIE_NAME,
+};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryPlatformStore, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, InMemoryPlatformStore,
+    PlatformConfig, PlatformDomainState, PlatformStore,
 };
 use ou_domain_platform::video_call_oauth::{
     hmac_sha256_hex, sign_zoom_event, LiveVideoCallOAuthProvider, VideoCallAppCredentials,
-    VideoCallOAuthConfig, GOOGLE_MEET_SCOPE, MICROSOFT_CONSUMER_TENANT_ID,
-    MICROSOFT_TEAMS_MEETING_PERMISSION, VIDEO_CALL_CONNECT_PERMISSION_MESSAGE,
-    ZOOM_SIGNATURE_HEADER, ZOOM_SIGN_IN_REMOVED_MESSAGE, ZOOM_TIMESTAMP_HEADER,
+    VideoCallOAuthConfig, VideoCallOAuthTokenStore, GOOGLE_MEET_SCOPE,
+    MICROSOFT_CONSUMER_TENANT_ID, MICROSOFT_TEAMS_MEETING_PERMISSION,
+    VIDEO_CALL_CONNECT_PERMISSION_MESSAGE, ZOOM_SIGNATURE_HEADER, ZOOM_SIGN_IN_REMOVED_MESSAGE,
+    ZOOM_TIMESTAMP_HEADER,
 };
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use serde_json::{json, Value};
 use sqlx::Row;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
@@ -798,6 +805,717 @@ async fn video_call_oauth_full_roundtrips_and_zoom_webhooks_on_live_postgres() -
             )
             .as_str()
         )
+    );
+
+    mock_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn video_call_oauth_blocks_blocked_accounts_projects_label_scoped_members_and_missing_state_expiry(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (base_url, mock_task) = start_mock_oauth_server().await?;
+
+    let oauth_cfg = VideoCallOAuthConfig {
+        zoom: Some(VideoCallAppCredentials {
+            client_id: "zoom-client".to_string(),
+            client_secret: "zoom-secret".to_string(),
+            tenant_id: None,
+        }),
+        zoom_token_url: format!("{base_url}/zoom/oauth/token"),
+        zoom_api_base_url: format!("{base_url}/zoom/v2"),
+        ssrf_policy: SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+            ..SsrfPolicy::default()
+        },
+        ..VideoCallOAuthConfig::default()
+    };
+
+    let config = PlatformConfig::default();
+    let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    let state = Arc::new(PlatformDomainState::with_components(
+        config,
+        Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(LiveVideoCallOAuthProvider::new(oauth_cfg)),
+        Arc::new(InMemoryHealthProbe::default()),
+    ));
+    let router = common::router(Arc::clone(&state));
+
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    let label_id = Uuid::new_v4();
+    let perm_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'Acme', $2, NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("acme-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug", "isEmailVerified", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'vc@acme.test', $2, true, NOW(), NOW())"#,
+    )
+    .bind(user_id)
+    .bind(format!("vc-{}", user_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Ops', $3, NOW(), NOW())"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .bind(format!("ops-{}", team_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, true, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'prod', 'prod', '#000000', NOW(), NOW())"#,
+    )
+    .bind(label_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'CreateVideoCallConnection', false, NOW(), NOW())"#,
+    )
+    .bind(perm_id)
+    .bind(project_id)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+
+    let user_id_str = user_id.to_string();
+    let project_id_str = project_id.to_string();
+    let owner = user_headers(&user_id_str, &project_id_str);
+
+    // Helper: mint state while user is permitted, then run callback after mutating PG state.
+    let mint_zoom_state = || {
+        let router = router.clone();
+        let owner = owner.clone();
+        async move {
+            let start = send(
+                &router,
+                Method::GET,
+                "/api/video-call-oauth/zoom/authorize-url",
+                &owner,
+                None,
+            )
+            .await?;
+            assert_eq!(start.status, StatusCode::OK, "{}", start.text()?);
+            let cookie = extract_binding_cookie(start.header("set-cookie").ok_or("cookie")?);
+            let st = start.json()?["state"].as_str().ok_or("state")?.to_string();
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((st, cookie))
+        }
+    };
+
+    // 1. Label-scoped grant on TeamPermissionLabel must NOT authorize project-wide VideoCallConnection.
+    let (st_label, ck_label) = mint_zoom_state().await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId") VALUES ($1, $2)"#,
+    )
+    .bind(perm_id)
+    .bind(label_id)
+    .execute(&pool)
+    .await?;
+    let cb_label = send(
+        &router,
+        Method::GET,
+        &format!("/api/video-call-oauth/zoom/callback?code=good-code&state={st_label}"),
+        &[("cookie", ck_label.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(cb_label.status, StatusCode::FOUND);
+    assert!(
+        cb_label
+            .header("location")
+            .unwrap_or("")
+            .contains("error=no-permission"),
+        "label-scoped permission must be refused: {:?}",
+        cb_label.header("location")
+    );
+    sqlx::query(r#"DELETE FROM "TeamPermissionLabel" WHERE "teamPermissionId" = $1"#)
+        .bind(perm_id)
+        .execute(&pool)
+        .await?;
+
+    // 2. Unlabelled block permission cancels CreateVideoCallConnection.
+    let (st_blk_perm, ck_blk_perm) = mint_zoom_state().await?;
+    let blk_perm_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'CreateVideoCallConnection', true, NOW(), NOW())"#,
+    )
+    .bind(blk_perm_id)
+    .bind(project_id)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+    let cb_blk_perm = send(
+        &router,
+        Method::GET,
+        &format!("/api/video-call-oauth/zoom/callback?code=good-code&state={st_blk_perm}"),
+        &[("cookie", ck_blk_perm.as_str())],
+        None,
+    )
+    .await?;
+    assert!(
+        cb_blk_perm
+            .header("location")
+            .unwrap_or("")
+            .contains("error=no-permission"),
+        "block permission must be refused: {:?}",
+        cb_blk_perm.header("location")
+    );
+    sqlx::query(r#"DELETE FROM "TeamPermission" WHERE "_id" = $1"#)
+        .bind(blk_perm_id)
+        .execute(&pool)
+        .await?;
+
+    // 3. Blocked user (even with isMasterAdmin = true) is refused on both authorize-url and callback.
+    let (st_user_blk, ck_user_blk) = mint_zoom_state().await?;
+    sqlx::query(r#"UPDATE "User" SET "isBlocked" = true, "isMasterAdmin" = true WHERE "_id" = $1"#)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+    let start_user_blk = send(
+        &router,
+        Method::GET,
+        "/api/video-call-oauth/zoom/authorize-url",
+        &owner,
+        None,
+    )
+    .await?;
+    assert_eq!(start_user_blk.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let cb_user_blk = send(
+        &router,
+        Method::GET,
+        &format!("/api/video-call-oauth/zoom/callback?code=good-code&state={st_user_blk}"),
+        &[("cookie", ck_user_blk.as_str())],
+        None,
+    )
+    .await?;
+    assert!(
+        cb_user_blk
+            .header("location")
+            .unwrap_or("")
+            .contains("error=no-permission"),
+        "blocked user must be refused: {:?}",
+        cb_user_blk.header("location")
+    );
+    sqlx::query(
+        r#"UPDATE "User" SET "isBlocked" = false, "isMasterAdmin" = false WHERE "_id" = $1"#,
+    )
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+
+    // 4. Blocked project is refused on both authorize-url and callback.
+    let (st_proj_blk, ck_proj_blk) = mint_zoom_state().await?;
+    sqlx::query(r#"UPDATE "Project" SET "isBlocked" = true WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let start_proj_blk = send(
+        &router,
+        Method::GET,
+        "/api/video-call-oauth/zoom/authorize-url",
+        &owner,
+        None,
+    )
+    .await?;
+    assert_eq!(start_proj_blk.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let cb_proj_blk = send(
+        &router,
+        Method::GET,
+        &format!("/api/video-call-oauth/zoom/callback?code=good-code&state={st_proj_blk}"),
+        &[("cookie", ck_proj_blk.as_str())],
+        None,
+    )
+    .await?;
+    assert!(
+        cb_proj_blk
+            .header("location")
+            .unwrap_or("")
+            .contains("error=no-permission"),
+        "blocked project must be refused: {:?}",
+        cb_proj_blk.header("location")
+    );
+
+    // 5. OAuth state missing both expiresAt and expiresAtMs (or malformed expiresAt) MUST fail CLOSED.
+    let binding = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+    let binding_hash = ou_crypto::sha256_hex(binding.as_bytes());
+    let mut cookie_headers = axum::http::HeaderMap::new();
+    cookie_headers.insert(
+        header::COOKIE,
+        axum::http::HeaderValue::from_str(&format!("{BROWSER_BINDING_COOKIE_NAME}={binding}"))?,
+    );
+    for (tok, tampered) in [
+        (
+            "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+            json!({
+                "flow": "VideoCallZoomConnect",
+                "projectId": project_id.to_string(),
+                "userId": user_id.to_string(),
+                "startPage": "project-settings",
+                "browserBindingHash": binding_hash,
+            }),
+        ),
+        (
+            "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+            json!({
+                "flow": "VideoCallZoomConnect",
+                "projectId": project_id.to_string(),
+                "userId": user_id.to_string(),
+                "startPage": "project-settings",
+                "browserBindingHash": binding_hash,
+                "expiresAt": "not-a-timestamp",
+            }),
+        ),
+    ] {
+        state
+            .oauth_state_cache
+            .set_if_absent(
+                &cache_key_for_state(tok),
+                tampered.to_string(),
+                std::time::Duration::from_secs(60),
+            )
+            .await?;
+        let consumed = consume_oauth_state(
+            state.oauth_state_cache.as_ref(),
+            &cookie_headers,
+            Some(tok),
+            &[WorkspaceOAuthFlow::VideoCallZoomConnect],
+            Utc::now(),
+        )
+        .await;
+        assert!(
+            consumed.is_none(),
+            "tampered OAuth state without valid expiry must fail closed for {tok}"
+        );
+    }
+
+    mock_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn mattermost_callback_rejects_blocked_user_and_project_and_preserves_api_created_tokens(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let config = PlatformConfig::default();
+    let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    let state = Arc::new(PlatformDomainState::with_components(
+        config,
+        Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+    ));
+    let router = common::router(Arc::clone(&state));
+
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    let mm_team_id = "1234567890abcdefghij123456";
+    let mm_user_id_1 = "abcdefghij1234567890abcdef";
+    let mm_user_id_2 = "fedcba0987654321jihgfedcba";
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'Acme', $2, NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("acme-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug", "isEmailVerified", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'mm@acme.test', $2, true, NOW(), NOW())"#,
+    )
+    .bind(user_id)
+    .bind(format!("mm-{}", user_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Ops', $3, NOW(), NOW())"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .bind(format!("ops-{}", team_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, true, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken" (
+               "_id", "projectId", "workspaceType", "workspaceProjectId",
+               "authToken", "miscData", "version", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, 'Mattermost', $3, 'bot-tok', '{}'::jsonb, 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(mm_team_id)
+    .execute(&pool)
+    .await?;
+
+    let mint_mm = |mm_uid: &str| {
+        let state = Arc::clone(&state);
+        let mm_uid = mm_uid.to_string();
+        async move {
+            let mut payload = serde_json::Map::new();
+            payload.insert("mattermostUserId".to_string(), json!(mm_uid));
+            payload.insert("mattermostUsername".to_string(), json!("jdoe"));
+            payload.insert("teamId".to_string(), json!(mm_team_id));
+            let created = create_oauth_state(
+                state.oauth_state_cache.as_ref(),
+                &state.config,
+                &axum::http::HeaderMap::new(),
+                WorkspaceOAuthFlow::MattermostUserSignIn,
+                &project_id.to_string(),
+                &user_id.to_string(),
+                ConnectStartPage::UserSettings,
+                false,
+                Some(payload),
+            )
+            .await
+            .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
+            let ck = extract_binding_cookie(&created.set_cookie);
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((created.state, ck))
+        }
+    };
+
+    // 1. Blocked user must be refused with ?error=not-a-member.
+    sqlx::query(r#"UPDATE "User" SET "isBlocked" = true WHERE "_id" = $1"#)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+    let (st_u, ck_u) = mint_mm(mm_user_id_1).await?;
+    let resp_u = send(
+        &router,
+        Method::GET,
+        &format!("/api/mattermost/auth/user?state={st_u}"),
+        &[("cookie", ck_u.as_str())],
+        None,
+    )
+    .await?;
+    assert!(
+        resp_u
+            .header("location")
+            .unwrap_or("")
+            .contains("error=not-a-member"),
+        "blocked user must be refused: {:?}",
+        resp_u.header("location")
+    );
+    sqlx::query(r#"UPDATE "User" SET "isBlocked" = false WHERE "_id" = $1"#)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+
+    // 2. Blocked project must be refused with ?error=not-a-member.
+    sqlx::query(r#"UPDATE "Project" SET "isBlocked" = true WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let (st_p, ck_p) = mint_mm(mm_user_id_1).await?;
+    let resp_p = send(
+        &router,
+        Method::GET,
+        &format!("/api/mattermost/auth/user?state={st_p}"),
+        &[("cookie", ck_p.as_str())],
+        None,
+    )
+    .await?;
+    assert!(
+        resp_p
+            .header("location")
+            .unwrap_or("")
+            .contains("error=not-a-member"),
+        "blocked project must be refused: {:?}",
+        resp_p.header("location")
+    );
+    sqlx::query(r#"UPDATE "Project" SET "isBlocked" = false WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+    // 3. Existing API-created WorkspaceUserAuthToken (`createdByUserId IS NOT NULL`) must NEVER
+    //    be overwritten by the sign-in callback; sign-in creates & updates its own `createdByUserId IS NULL` row.
+    let api_row_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceUserAuthToken" (
+               "_id", "projectId", "userId", "createdByUserId", "workspaceType",
+               "workspaceUserId", "authToken", "miscData", "version", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, $3, $3, 'Mattermost', 'api-created-id', 'api-tok', '{}'::jsonb, 1, NOW(), NOW())"#,
+    )
+    .bind(api_row_id)
+    .bind(project_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+
+    let (st_1, ck_1) = mint_mm(mm_user_id_1).await?;
+    let ok_1 = send(
+        &router,
+        Method::GET,
+        &format!("/api/mattermost/auth/user?state={st_1}"),
+        &[("cookie", ck_1.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        ok_1.header("location"),
+        Some(
+            format!(
+                "https://oneuptime.com/dashboard/{project_id}/user-settings/mattermost-integration"
+            )
+            .as_str()
+        )
+    );
+    // API-created row remained completely untouched!
+    let api_ws_uid: String = sqlx::query_scalar(
+        r#"SELECT "workspaceUserId" FROM "WorkspaceUserAuthToken" WHERE "_id" = $1"#,
+    )
+    .bind(api_row_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(api_ws_uid, "api-created-id");
+
+    // Second sign-in updates the `createdByUserId IS NULL` row in-place rather than duplicating.
+    let (st_2, ck_2) = mint_mm(mm_user_id_2).await?;
+    let ok_2 = send(
+        &router,
+        Method::GET,
+        &format!("/api/mattermost/auth/user?state={st_2}"),
+        &[("cookie", ck_2.as_str())],
+        None,
+    )
+    .await?;
+    assert!(!ok_2.header("location").unwrap_or("").contains("error="));
+
+    let sign_in_rows: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "workspaceUserId" FROM "WorkspaceUserAuthToken"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "workspaceType" = 'Mattermost'
+             AND "createdByUserId" IS NULL AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(sign_in_rows, vec![mm_user_id_2.to_string()]);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn video_call_oauth_token_store_serializes_zoom_refresh_with_valkey_and_preserves_http_status_errors(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let valkey_url = match std::env::var("OU_TEST_VALKEY_URL") {
+        Ok(u) if !u.trim().is_empty() => u,
+        _ => {
+            if ou_testkit::services_required() {
+                return Err("OU_TEST_VALKEY_URL is not set and OU_TEST_REQUIRE_SERVICES=1".into());
+            }
+            return Ok(());
+        }
+    };
+    let valkey = ValkeyCacheBackend::connect(&valkey_url).await?;
+    let valkey_sem = Semaphore::from_backend(Some(&valkey));
+
+    let refresh_state = Arc::new(parking_lot::Mutex::new((
+        HashSet::<String>::new(),
+        0usize,
+        0usize,
+    )));
+    let st_clone = Arc::clone(&refresh_state);
+    let mock_app = Router::new().route(
+        "/zoom/oauth/token",
+        post(move |body: String| {
+            let st_clone = Arc::clone(&st_clone);
+            async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let params: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+                    .into_owned()
+                    .collect();
+                let rt = params.get("refresh_token").cloned().unwrap_or_default();
+                if rt == "revoked-rt" {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "error": "invalid_grant", "reason": "Token revoked" })),
+                    );
+                }
+                let mut guard = st_clone.lock();
+                guard.1 += 1;
+                if guard.0.contains(&rt) {
+                    guard.2 += 1;
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "error": "invalid_grant", "reason": "Reused token" })),
+                    );
+                }
+                guard.0.insert(rt);
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "access_token": "zoom-rotated-at",
+                        "refresh_token": "zoom-rotated-rt",
+                        "expires_in": 3600,
+                    })),
+                )
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let mock_base = format!("http://{}", listener.local_addr()?);
+    let mock_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let enc_secret = "platform-16127-secret";
+    let project_id = Uuid::new_v4();
+    let conn_id = Uuid::new_v4();
+    let revoked_conn_id = Uuid::new_v4();
+    let acct_id = format!("zoom-plat-{}", Uuid::new_v4().simple());
+    let now = Utc::now();
+    let expired_at = (now - ChronoDuration::hours(2)).to_rfc3339();
+    let stale_at = (now - ChronoDuration::days(10)).to_rfc3339();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'Acme', $2, NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("acme-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let initial_enc = ou_crypto::encrypt(
+        &json!({
+            "accessToken": "zoom-old-at",
+            "refreshToken": "zoom-single-use-rt",
+            "accessTokenExpiresAt": expired_at,
+            "tokensRefreshedAt": stale_at,
+        })
+        .to_string(),
+        enc_secret,
+    );
+    sqlx::query(
+        r#"INSERT INTO "VideoCallConnection"
+           ("_id", "version", "projectId", "name", "provider", "authMethod",
+            "connectedAccount", "connectedAccountId", "secrets", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Zoom Plat', 'Zoom', 'OAuth', 'plat@acme.test', $3, $4, NOW(), NOW())"#,
+    )
+    .bind(conn_id)
+    .bind(project_id)
+    .bind(&acct_id)
+    .bind(&initial_enc)
+    .execute(&pool)
+    .await?;
+
+    let revoked_enc = ou_crypto::encrypt(
+        &json!({
+            "accessToken": "zoom-revoked-at",
+            "refreshToken": "revoked-rt",
+            "accessTokenExpiresAt": expired_at,
+            "tokensRefreshedAt": now.to_rfc3339(),
+        })
+        .to_string(),
+        enc_secret,
+    );
+    sqlx::query(
+        r#"INSERT INTO "VideoCallConnection"
+           ("_id", "version", "projectId", "name", "provider", "authMethod",
+            "connectedAccount", "connectedAccountId", "secrets", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Zoom Revoked', 'Zoom', 'OAuth', 'rev@acme.test', $3, $4, NOW(), NOW())"#,
+    )
+    .bind(revoked_conn_id)
+    .bind(project_id)
+    .bind(format!("zoom-rev-{}", Uuid::new_v4().simple()))
+    .bind(&revoked_enc)
+    .execute(&pool)
+    .await?;
+
+    let oauth_cfg = VideoCallOAuthConfig {
+        zoom: Some(VideoCallAppCredentials {
+            client_id: "zoom-cid".to_string(),
+            client_secret: "zoom-csec".to_string(),
+            tenant_id: None,
+        }),
+        zoom_token_url: format!("{mock_base}/zoom/oauth/token"),
+        zoom_api_base_url: format!("{mock_base}/zoom/v2"),
+        ssrf_policy: SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+            ..SsrfPolicy::default()
+        },
+        ..VideoCallOAuthConfig::default()
+    };
+
+    let store_a = VideoCallOAuthTokenStore::new(
+        LiveVideoCallOAuthProvider::new(oauth_cfg.clone()),
+        enc_secret,
+        None,
+    )
+    .with_locks(valkey_sem.clone())
+    .with_write_retry_base_delay(Duration::from_millis(5));
+    let store_b =
+        VideoCallOAuthTokenStore::new(LiveVideoCallOAuthProvider::new(oauth_cfg), enc_secret, None)
+            .with_locks(valkey_sem)
+            .with_write_retry_base_delay(Duration::from_millis(5));
+
+    // Race get_access_token against keep_sign_ins_alive across two store instances.
+    let (tok_res, keep_res) = tokio::join!(
+        store_a.get_access_token(&pool, conn_id, now),
+        store_b.keep_sign_ins_alive(&pool, 7, now),
+    );
+    let tok = tok_res?;
+    let _kept = keep_res?;
+    assert_eq!(tok.access_token, "zoom-rotated-at");
+    {
+        let guard = refresh_state.lock();
+        assert_eq!(guard.1, 1, "expected exactly 1 Zoom token refresh");
+        assert_eq!(
+            guard.2, 0,
+            "expected zero duplicate Zoom refresh-token spends"
+        );
+    }
+
+    // Revoked OAuth refresh returns `"OAuth provider returned HTTP 400"` for call_transcripts parity.
+    let Err(refused_err) = store_a.get_access_token(&pool, revoked_conn_id, now).await else {
+        return Err("expected revoked Zoom refresh token to fail".into());
+    };
+    assert!(
+        refused_err.ends_with("returned HTTP 400"),
+        "expected call_transcripts-compatible HTTP 400 error suffix, got: {refused_err}"
     );
 
     mock_task.abort();

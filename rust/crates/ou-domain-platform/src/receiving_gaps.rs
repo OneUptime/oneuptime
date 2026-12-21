@@ -14,9 +14,9 @@
 //!
 //! [`ReceivingCoverage`]: ou_monitor::receiving_coverage::ReceivingCoverage
 
+use crate::caller_guard::{CallerGuard, Check, Holding, Model};
 use crate::service_map_details::read_moment;
 use crate::state::PlatformDomainState;
-use crate::unserved::{Check, Holding, Model, Unserved};
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::State;
@@ -38,17 +38,14 @@ const MAX_JS_DATE_MS: f64 = 8.64e15;
 
 /// Who may ask: someone signed in, or holding a key, who names a project
 /// and may read its metrics.
-static RECEIVING_GAPS_CALLER: Unserved = Unserved::thrown(
-    &[
-        Check::Credentials,
-        Check::ProjectInRequest,
-        Check::Holds(
-            Holding::ModelRead(Model::Analytics("MetricItemV3")),
-            "You do not have permission to read metrics for this project.",
-        ),
-    ],
-    "",
-);
+static RECEIVING_GAPS_CALLER: CallerGuard = CallerGuard::thrown(&[
+    Check::Credentials,
+    Check::ProjectInRequest,
+    Check::Holds(
+        Holding::ModelRead(Model::Analytics("MetricItemV3")),
+        "You do not have permission to read metrics for this project.",
+    ),
+]);
 
 fn bad_data(message: impl Into<String>) -> Response {
     PlatformError::Thrown {

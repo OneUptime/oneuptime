@@ -303,6 +303,10 @@ impl PgMcpBackend {
         tool: &McpToolDescriptor,
         ctx: &ToolExecutionContext,
     ) -> Result<InteractionProps, String> {
+        if tool.is_mutating() && !ctx.can_write {
+            return Err("Read-only credentials cannot execute mutating tools.".to_owned());
+        }
+
         if matches!(tool.access, McpToolAccess::Public)
             && ctx.project_id.is_none()
             && ctx.user_id.is_none()
@@ -327,10 +331,6 @@ impl PgMcpBackend {
         };
         let project_id = project_id_raw.trim().to_ascii_lowercase();
 
-        if tool.is_mutating() && !ctx.can_write {
-            return Err("Read-only credentials cannot execute mutating tools.".to_owned());
-        }
-
         // OAuth delegated user path
         if let Some(user_id_raw) = ctx.user_id.as_deref() {
             let user_id = user_id_raw.trim().to_ascii_lowercase();
@@ -340,24 +340,36 @@ impl PgMcpBackend {
 
             if let Some(resolver) = &self.auth_resolver {
                 props.is_enterprise_edition = resolver.is_enterprise_edition().await;
-                if let Ok(global) = resolver.get_user_global_permissions(&user_id).await {
-                    props.user_global_access_permission = Some(global);
-                }
-                if let Ok(Some(tenant)) = resolver
+                let global = resolver
+                    .get_user_global_permissions(&user_id)
+                    .await
+                    .map_err(|err| format!("Failed to resolve user global permissions: {err}"))?;
+                props.user_global_access_permission = Some(global);
+                if let Some(tenant) = resolver
                     .get_user_tenant_permissions(&user_id, &project_id)
                     .await
+                    .map_err(|err| format!("Failed to resolve user tenant permissions: {err}"))?
                 {
                     props
                         .user_tenant_access_permission
                         .insert(project_id.clone(), tenant);
                 }
-                if let Ok(team_ids) = resolver.get_user_team_ids(&user_id, &project_id).await {
-                    props.user_team_ids = team_ids;
-                }
-                if let Ok(Some(plan)) = resolver.get_current_plan(&project_id).await {
+                props.user_team_ids = resolver
+                    .get_user_team_ids(&user_id, &project_id)
+                    .await
+                    .map_err(|err| format!("Failed to resolve user team memberships: {err}"))?;
+                if let Some(plan) = resolver
+                    .get_current_plan(&project_id)
+                    .await
+                    .map_err(|err| format!("Failed to resolve project plan: {err}"))?
+                {
                     props.current_plan = Some(plan.plan);
                     props.is_subscription_unpaid = plan.is_subscription_unpaid;
-                } else if let Ok(Some(project)) = resolver.get_project(&project_id).await {
+                } else if let Some(project) = resolver
+                    .get_project(&project_id)
+                    .await
+                    .map_err(|err| format!("Failed to resolve project: {err}"))?
+                {
                     props.current_plan = project.current_plan;
                     props.is_subscription_unpaid = project.is_subscription_unpaid;
                 }
@@ -408,10 +420,18 @@ impl PgMcpBackend {
         );
         if let Some(resolver) = &self.auth_resolver {
             props.is_enterprise_edition = resolver.is_enterprise_edition().await;
-            if let Ok(Some(plan)) = resolver.get_current_plan(&project_id).await {
+            if let Some(plan) = resolver
+                .get_current_plan(&project_id)
+                .await
+                .map_err(|err| format!("Failed to resolve project plan: {err}"))?
+            {
                 props.current_plan = Some(plan.plan);
                 props.is_subscription_unpaid = plan.is_subscription_unpaid;
-            } else if let Ok(Some(project)) = resolver.get_project(&project_id).await {
+            } else if let Some(project) = resolver
+                .get_project(&project_id)
+                .await
+                .map_err(|err| format!("Failed to resolve project: {err}"))?
+            {
                 props.current_plan = project.current_plan;
                 props.is_subscription_unpaid = project.is_subscription_unpaid;
             }

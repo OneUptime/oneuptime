@@ -10,14 +10,17 @@
 //! the collection. The connection string is never logged and is taken out of every error.
 //!
 //! PostgreSQL and MySQL/MariaDB are read with the statements a Database Agent reads them with
-//! ([`ou_database_agent`]). The other engines Node collected are not read by this server yet:
-//! their collection fails, saying so.
+//! ([`ou_database_agent`]); SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks,
+//! Athena, Oracle, MongoDB, and Dataverse are read through [`super::engines`].
 
 use crate::data_observability::asset_facts::{data_table_key, DataAssetColumn};
 use crate::data_observability::check_planner::{
     CheckLimits, PlannedDataCheck, PlannedFreshnessRead, PlannedSample,
 };
-use crate::data_observability::collection::ApprovedHosts;
+use crate::data_observability::collection::{
+    parse_libpq_pairs, resolve_postgres_approved_addresses, verify_postgres_hosts_approved,
+    ApprovedHosts,
+};
 use crate::data_observability::engines::athena::read_athena_connection;
 use crate::data_observability::engines::bigquery::read_bigquery_connection;
 use crate::data_observability::engines::clickhouse::read_clickhouse_connection;
@@ -49,7 +52,7 @@ use ou_database_agent::work::DatabaseAgentLineageEdge;
 use ou_http_kit::outbound_user_agent;
 use ou_security_connectors::transport::{ConnectorTransport, GuardedTransport};
 use serde_json::{json, Map, Value};
-use sqlx::mysql::{MySqlConnectOptions, MySqlSslMode};
+use sqlx::mysql::MySqlConnectOptions;
 use sqlx::postgres::PgConnectOptions;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -627,64 +630,23 @@ pub fn read_connection_target(engine: &str, connection_string: &str) -> Option<T
         });
     }
     if engine == "postgresql" {
-        let pairs = libpq_pairs(value);
+        let Ok(pairs) = parse_libpq_pairs(value) else {
+            return None;
+        };
+        let last = |name: &str| {
+            pairs
+                .iter()
+                .rev()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
         return Some(TableHealthTarget {
-            database_name: read_target_name(pairs.get("dbname").map(String::as_str)),
-            host: read_target_name(pairs.get("host").map(String::as_str)),
-            port: read_target_port(pairs.get("port").map(String::as_str)),
+            database_name: read_target_name(last("dbname")),
+            host: read_target_name(last("host")),
+            port: read_target_port(last("port")),
         });
     }
     None
-}
-
-/// libpq's `key=value key='value'` form.
-fn libpq_pairs(value: &str) -> std::collections::HashMap<String, String> {
-    let mut pairs = std::collections::HashMap::new();
-    let chars: Vec<char> = value.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        // A key: word characters.
-        let start = i;
-        while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
-            i += 1;
-        }
-        if i == start {
-            i += 1;
-            continue;
-        }
-        let key: String = chars[start..i].iter().collect::<String>().to_lowercase();
-        let mut j = i;
-        while j < chars.len() && chars[j].is_whitespace() {
-            j += 1;
-        }
-        if chars.get(j) != Some(&'=') {
-            continue;
-        }
-        j += 1;
-        while j < chars.len() && chars[j].is_whitespace() {
-            j += 1;
-        }
-        let mut raw = String::new();
-        if chars.get(j) == Some(&'\'') {
-            j += 1;
-            while j < chars.len() && chars[j] != '\'' {
-                if chars[j] == '\\' && j + 1 < chars.len() {
-                    j += 1;
-                }
-                raw.push(chars[j]);
-                j += 1;
-            }
-            j += 1;
-        } else {
-            while j < chars.len() && !chars[j].is_whitespace() {
-                raw.push(chars[j]);
-                j += 1;
-            }
-        }
-        pairs.insert(key, raw);
-        i = j;
-    }
-    pairs
 }
 
 /// The addresses the egress guard approved for `host`, the host the driver dials.
@@ -718,12 +680,34 @@ where
     Err(failed.unwrap_or_else(|| SessionError("No database address to connect to.".to_string())))
 }
 
+/// Pins a parsed `MySqlConnectOptions` to the guard-approved IP addresses for its configured host
+/// while preserving the original hostname in `tls_sni_servername` (unless the caller already
+/// passed an explicit `tls-sni-servername` query override). Never weakens
+/// `MySqlSslMode::VerifyIdentity` when dialing the approved IP literal.
+fn pin_mysql_options(
+    options: MySqlConnectOptions,
+    approved: &ApprovedHosts,
+    has_explicit_sni: bool,
+) -> Result<(Vec<IpAddr>, MySqlConnectOptions), SessionError> {
+    let original_host = options
+        .get_host()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    let addresses = approved_addresses_of(approved, &original_host)?.to_vec();
+    let pinned = if has_explicit_sni {
+        options
+    } else {
+        options.tls_sni_servername(&original_host)
+    };
+    Ok((addresses, pinned))
+}
+
 /// How the session of a store's connection string is opened: at an address the egress guard
 /// approved for the host it names (`approved`), never by the name again, so a name that resolves
-/// elsewhere a moment later is never reached. A PostgreSQL certificate is still checked against
-/// the host name (`hostaddr`); a MySQL one, dialed by address, has its chain checked where the
-/// connection string asks for its name too (`VERIFY_IDENTITY` read as `VERIFY_CA`), as a live
-/// data source's is.
+/// elsewhere a moment later is never reached. Both PostgreSQL (`hostaddr`) and MySQL
+/// (`tls_sni_servername`) keep certificate hostname verification bound to the original host name
+/// when dialing the guard-approved IP literal.
 pub(crate) async fn open_session(
     engine: &str,
     connection_string: &str,
@@ -731,24 +715,31 @@ pub(crate) async fn open_session(
 ) -> Result<ReadOnlySession, SessionError> {
     match engine {
         "postgresql" => {
+            verify_postgres_hosts_approved("postgresql", connection_string, approved)
+                .map_err(SessionError)?;
             let options =
                 PgConnectOptions::from_str(connection_string.trim()).map_err(SessionError::from)?;
-            let addresses = approved_addresses_of(approved, options.get_host())?;
+            let addresses = resolve_postgres_approved_addresses(
+                "postgresql",
+                connection_string,
+                &options,
+                approved,
+            )
+            .map_err(SessionError)?;
             open_at_each(addresses, |address| {
                 ReadOnlySession::open_postgres(options.clone().hostaddr(address))
             })
             .await
         }
         "mysql" => {
-            let mut options =
-                MySqlConnectOptions::from_str(&without_mariadb_scheme(connection_string))
-                    .map_err(SessionError::from)?;
-            let addresses = approved_addresses_of(approved, options.get_host())?;
-            if matches!(options.get_ssl_mode(), MySqlSslMode::VerifyIdentity) {
-                options = options.ssl_mode(MySqlSslMode::VerifyCa);
-            }
-            open_at_each(addresses, |address| {
-                ReadOnlySession::open_mysql(options.clone().host(&address.to_string()))
+            let normalized = without_mariadb_scheme(connection_string);
+            let options = MySqlConnectOptions::from_str(&normalized).map_err(SessionError::from)?;
+            let has_explicit_sni = url::Url::parse(&normalized)
+                .ok()
+                .is_some_and(|u| u.query_pairs().any(|(k, _)| k == "tls-sni-servername"));
+            let (addresses, pinned) = pin_mysql_options(options, approved, has_explicit_sni)?;
+            open_at_each(&addresses, |address| {
+                ReadOnlySession::open_mysql(pinned.clone().host(&address.to_string()))
             })
             .await
         }
@@ -1379,6 +1370,10 @@ async fn run_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use sqlx::mysql::MySqlSslMode;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn lineage_is_read_at_each_hours_first_collection() -> Result<(), chrono::ParseError> {
@@ -1456,6 +1451,216 @@ mod tests {
                 host: Some("maria".to_string()),
                 port: Some(3306),
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn open_session_refuses_keyword_value_file_params_and_unapproved_hostaddr() {
+        let mut approved = ApprovedHosts::default();
+        approved.approve("db.example.com", vec![IpAddr::from([198, 51, 100, 1])]);
+
+        let file_err = open_session(
+            "postgresql",
+            "host=db.example.com sslrootcert=/etc/passwd dbname=app",
+            &approved,
+        )
+        .await
+        .err()
+        .map(|e| e.0)
+        .unwrap_or_default();
+        assert!(
+            file_err.contains("sslrootcert"),
+            "expected file-param refusal, got: {file_err}"
+        );
+
+        for payload in [
+            "host=db.example.com hostaddr=169.254.169.254 dbname=app",
+            "postgres://u:p@db.example.com/app?hostaddr=169.254.169.254",
+        ] {
+            let hostaddr_err = open_session("postgresql", payload, &approved)
+                .await
+                .err()
+                .map(|e| e.0)
+                .unwrap_or_default();
+            assert_eq!(
+                hostaddr_err, "Database host 169.254.169.254 could not be reached.",
+                "{payload}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mysql_verify_identity_enforces_original_hostname_when_dialing_approved_ip() {
+        // 1. pin_mysql_options never downgrades VerifyIdentity to VerifyCa.
+        let mut approved = ApprovedHosts::default();
+        approved.approve("expected-host.example", vec![IpAddr::from([127, 0, 0, 1])]);
+        let parsed = MySqlConnectOptions::from_str(
+            "mysql://user:pass@expected-host.example:3306/db?ssl-mode=VERIFY_IDENTITY",
+        );
+        assert!(parsed.is_ok());
+        if let Ok(opts) = parsed {
+            let pinned = pin_mysql_options(opts, &approved, false);
+            assert!(pinned.is_ok());
+            if let Ok((addrs, opts)) = pinned {
+                assert_eq!(addrs, vec![IpAddr::from([127, 0, 0, 1])]);
+                assert!(matches!(opts.get_ssl_mode(), MySqlSslMode::VerifyIdentity));
+            }
+        }
+
+        // 2. Build a test CA and two CA-signed leaf certs: one for other-host.example, one for
+        // expected-host.example.
+        let Ok(ca_key) = rcgen::KeyPair::generate() else {
+            return;
+        };
+        let mut ca_params = rcgen::CertificateParams::default();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let Ok(ca_cert) = ca_params.self_signed(&ca_key) else {
+            return;
+        };
+        let ca_pem = ca_cert.pem();
+
+        let sign_leaf = |dns_name: &str| -> Option<(Vec<u8>, Vec<u8>)> {
+            let leaf_key = rcgen::KeyPair::generate().ok()?;
+            let params = rcgen::CertificateParams::new(vec![dns_name.to_string()]).ok()?;
+            let issuer = rcgen::Issuer::new(ca_params.clone(), &ca_key);
+            let leaf = params.signed_by(&leaf_key, &issuer).ok()?;
+            Some((
+                leaf.pem().into_bytes(),
+                leaf_key.serialize_pem().into_bytes(),
+            ))
+        };
+
+        let Some((wrong_cert_pem, wrong_key_pem)) = sign_leaf("other-host.example") else {
+            return;
+        };
+        let Some((right_cert_pem, right_key_pem)) = sign_leaf("expected-host.example") else {
+            return;
+        };
+
+        let ca_path = std::env::temp_dir().join(format!(
+            "ou-mysql-verify-identity-ca-{}.pem",
+            uuid::Uuid::new_v4()
+        ));
+        if std::fs::write(&ca_path, ca_pem.as_bytes()).is_err() {
+            return;
+        }
+
+        // MySQL 8.0.18 Initial Handshake v10 payload with SSL capability enabled.
+        const MYSQL_HANDSHAKE_V10: &[u8] = b"\n8.0.18\x00\x19\x00\x00\x00\x114aB0c\x06g\x00\xff\xff\xff\x02\x00\xff\xc7\x15\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00tL\x03s\x0f[4\rl4. \x00caching_sha2_password\x00";
+
+        async fn run_mock_mysql_tls_server(
+            cert_pem: Vec<u8>,
+            key_pem: Vec<u8>,
+        ) -> Option<(u16, tokio::task::JoinHandle<Result<Option<String>, String>>)> {
+            let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&cert_pem)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            let key = PrivateKeyDer::from_pem_slice(&key_pem).ok()?;
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            let server_config = rustls::ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .ok()?
+                .with_no_client_auth()
+                .with_single_cert(certs, key)
+                .ok()?;
+            let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.ok()?;
+            let port = listener.local_addr().ok()?.port();
+
+            let handle = tokio::spawn(async move {
+                let (mut tcp, _) = listener
+                    .accept()
+                    .await
+                    .map_err(|e| format!("accept: {e}"))?;
+                let len = MYSQL_HANDSHAKE_V10.len();
+                let mut packet = Vec::with_capacity(4 + len);
+                packet.push((len & 0xff) as u8);
+                packet.push(((len >> 8) & 0xff) as u8);
+                packet.push(((len >> 16) & 0xff) as u8);
+                packet.push(0); // sequence_id = 0
+                packet.extend_from_slice(MYSQL_HANDSHAKE_V10);
+                tcp.write_all(&packet)
+                    .await
+                    .map_err(|e| format!("write handshake: {e}"))?;
+                tcp.flush().await.map_err(|e| format!("flush: {e}"))?;
+
+                // Read MySQL SslRequest packet (4-byte header + 32-byte payload).
+                let mut ssl_req = [0u8; 36];
+                tcp.read_exact(&mut ssl_req)
+                    .await
+                    .map_err(|e| format!("read ssl_req: {e}"))?;
+
+                let tls = acceptor
+                    .accept(tcp)
+                    .await
+                    .map_err(|e| format!("tls accept: {e}"))?;
+                let sni = tls.get_ref().1.server_name().map(str::to_string);
+                Ok(sni)
+            });
+
+            Some((port, handle))
+        }
+
+        // Case A: CA-signed cert for `other-host.example` while dialing approved IP for
+        // `expected-host.example` under `ssl-mode=VERIFY_IDENTITY` MUST fail TLS hostname check.
+        let Some((wrong_port, wrong_server)) =
+            run_mock_mysql_tls_server(wrong_cert_pem, wrong_key_pem).await
+        else {
+            let _ = std::fs::remove_file(&ca_path);
+            return;
+        };
+        let wrong_url = format!(
+            "mysql://user:pass@expected-host.example:{wrong_port}/db?ssl-mode=VERIFY_IDENTITY&ssl-ca={}",
+            ca_path.display()
+        );
+        let wrong_err = open_session("mysql", &wrong_url, &approved)
+            .await
+            .err()
+            .map(|e| e.0)
+            .unwrap_or_default();
+        let wrong_server_res = wrong_server.await;
+        assert!(
+            wrong_server_res
+                .as_ref()
+                .is_ok_and(|res| res.is_err()),
+            "TLS server must observe client rejecting mismatched certificate: {wrong_server_res:?}, client_err={wrong_err}"
+        );
+        assert!(
+            wrong_err.to_ascii_lowercase().contains("certificate")
+                || wrong_err.to_ascii_lowercase().contains("tls")
+                || wrong_err.contains("NotValidForName"),
+            "expected TLS hostname verification failure, got: {wrong_err}"
+        );
+
+        // Case B: CA-signed cert for `expected-host.example` dialed via approved IP 127.0.0.1
+        // MUST pass TLS verification AND send SNI `expected-host.example`.
+        let Some((right_port, right_server)) =
+            run_mock_mysql_tls_server(right_cert_pem, right_key_pem).await
+        else {
+            let _ = std::fs::remove_file(&ca_path);
+            return;
+        };
+        let right_url = format!(
+            "mysql://user:pass@expected-host.example:{right_port}/db?ssl-mode=VERIFY_IDENTITY&ssl-ca={}",
+            ca_path.display()
+        );
+        // Server closes after completing TLS handshake (no auth OK packet), so open_session fails
+        // AFTER TLS verification succeeds.
+        let right_err = open_session("mysql", &right_url, &approved)
+            .await
+            .err()
+            .map(|e| e.0)
+            .unwrap_or_default();
+        let right_server_res = right_server.await;
+        let _ = std::fs::remove_file(&ca_path);
+        assert!(
+            right_server_res
+                .as_ref()
+                .ok()
+                .and_then(|res| res.as_ref().ok())
+                .and_then(|sni| sni.as_deref())
+                == Some("expected-host.example"),
+            "TLS handshake must succeed with SNI expected-host.example: {right_server_res:?}, client_err={right_err}"
         );
     }
 }

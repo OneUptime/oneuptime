@@ -1934,3 +1934,66 @@ pub fn classify_container(container: &Value) -> Option<ContainerDatabaseClassifi
         version: parse_image_version(image),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn label_value_and_js_number_text_cover_numeric_and_non_scalar_labels() {
+        let mut labels = Map::new();
+        labels.insert("int".to_string(), json!(-42));
+        labels.insert("u64".to_string(), json!(u64::MAX));
+        labels.insert("whole_float".to_string(), json!(12.0));
+        labels.insert("frac_float".to_string(), json!(3.5));
+        labels.insert("flag".to_string(), json!(true));
+        labels.insert("obj".to_string(), json!({"nested": 1}));
+        assert_eq!(label_value(&labels, "int").as_deref(), Some("-42"));
+        assert_eq!(
+            label_value(&labels, "u64").as_deref(),
+            Some("18446744073709551615")
+        );
+        assert_eq!(label_value(&labels, "whole_float").as_deref(), Some("12"));
+        assert_eq!(label_value(&labels, "frac_float").as_deref(), Some("3.5"));
+        assert_eq!(label_value(&labels, "flag").as_deref(), Some("true"));
+        assert_eq!(label_value(&labels, "obj"), None);
+    }
+
+    #[test]
+    fn group_kubernetes_database_candidates_skips_blank_entries_and_dedups_pod_services() {
+        let blank_sys = KubernetesDatabaseCandidate {
+            system: String::new(),
+            namespace: "prod".to_string(),
+            workload_kind: "StatefulSet".to_string(),
+            workload_name: "pg".to_string(),
+            pod_name: "pg-0".to_string(),
+            container_name: "postgres".to_string(),
+            image: None,
+            version: None,
+            operator: None,
+            role: None,
+            ports: vec![5432],
+            service_names: vec![],
+            headless_service_name: None,
+            owner_kind: None,
+            owner_name: None,
+            evidence: vec![],
+        };
+        let valid_a = KubernetesDatabaseCandidate {
+            system: "postgresql".to_string(),
+            headless_service_name: Some("pg-headless".to_string()),
+            ..blank_sys.clone()
+        };
+        let valid_dup_pod = KubernetesDatabaseCandidate {
+            headless_service_name: Some("pg-headless-dup".to_string()),
+            ..valid_a.clone()
+        };
+        let groups = group_kubernetes_database_candidates(&[blank_sys, valid_a, valid_dup_pod]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(
+            groups[0].pod_service_names,
+            vec![("pg-0".to_string(), "pg-headless".to_string())]
+        );
+    }
+}

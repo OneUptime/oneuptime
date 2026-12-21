@@ -11,7 +11,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use axum::Router;
-use chrono::Utc;
+use chrono::{Duration as ChronoDuration, NaiveDateTime, Utc};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use fred::interfaces::{KeysInterface, LuaInterface};
@@ -21,6 +21,12 @@ use ou_db_ch::schema::{apply_clickhouse_baseline, ClickHouseBaseline, ClusterTar
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_jobs::{EnqueueJob, NackOutcome};
+use ou_telemetry::otlp_codec::{
+    encode_logs_protobuf, encode_metrics_protobuf, encode_traces_protobuf, AnyValue, KeyValue,
+    NumberDataPoint, NumberValue, OtlpLogRecord, OtlpLogsRequest, OtlpMetric, OtlpMetricData,
+    OtlpMetricsRequest, OtlpResource, OtlpSpan, OtlpTracesRequest, ResourceLogs, ResourceMetrics,
+    ResourceSpans, ScopeLogs, ScopeMetrics, ScopeSpans,
+};
 use ou_testkit::{TestClickHouseDatabase, VALKEY_URL_VAR};
 use ou_workers::consumers::ai_investigation::{
     hand_back_ai_run, is_hand_back_allowed, RUN_AI_INVESTIGATION_JOB_NAME,
@@ -1031,9 +1037,9 @@ async fn ai_investigation_consumer_claims_enforces_subject_lane_and_hands_back_o
 #[tokio::test]
 async fn telemetry_consumer_persists_to_ch_manages_valkey_and_backpressure() -> TestResult {
     ou_testkit::trace_everything();
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, ch_client) = ou_testkit::or_skip!(fresh_clickhouse().await?);
     let valkey = ou_testkit::or_skip!(connect_valkey().await?);
-    let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
     let env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);
     let prefix = ou_testkit::unique_name("w3a_consumer_test");
 
@@ -1046,6 +1052,13 @@ async fn telemetry_consumer_persists_to_ch_manages_valkey_and_backpressure() -> 
     register_queue_consumers(&runtime, &deps);
 
     let project_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1::uuid, 1, 'ConsumerTest', $2)"#,
+    )
+    .bind(&project_id)
+    .bind(format!("consumer-test-{project_id}"))
+    .execute(&pool)
+    .await?;
     let log_body_key = format!("{prefix}:telemetry:logs");
     let otlp_logs = json!({
         "resourceLogs": [{
@@ -1104,7 +1117,7 @@ async fn telemetry_consumer_persists_to_ch_manages_valkey_and_backpressure() -> 
     )?;
     assert_eq!(
         log_row.get("severityText").and_then(Value::as_str),
-        Some("ERROR")
+        Some("Error")
     );
     assert_eq!(
         log_row.get("body").and_then(Value::as_str),
@@ -1175,4 +1188,480 @@ async fn telemetry_consumer_persists_to_ch_manages_valkey_and_backpressure() -> 
     let _: i64 = valkey.client().del(&keep_key).await?;
 
     Ok(())
+}
+
+/// Verifies `TelemetryConsumer` decodes OTLP protobuf & OTLP JSON for logs, traces,
+/// and metrics through the full `ou-telemetry` pipeline (original timestamps, durations,
+/// parentSpanId, statusCode, attributes, numeric metric values, project retention,
+/// active scrub rules, and clean DLQ failure without deleting corrupt staged bodies) (#16142).
+#[tokio::test]
+async fn telemetry_consumer_decodes_protobuf_and_json_with_timestamps_pipelines_and_retention(
+) -> TestResult {
+    ou_testkit::trace_everything();
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let valkey = ou_testkit::or_skip!(connect_valkey().await?);
+    let env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);
+    let prefix = ou_testkit::unique_name("da08_telemetry");
+
+    let project_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "defaultTelemetryRetentionInDays")
+           VALUES ($1::uuid, 1, 'PipelineTest', $2, 45)"#,
+    )
+    .bind(&project_id)
+    .bind(format!("pipeline-test-{project_id}"))
+    .execute(&pool)
+    .await?;
+
+    // Active PG LogScrubRule (email -> redact) to prove TelemetryConsumer runs full pipelines.
+    sqlx::query(
+        r#"INSERT INTO "LogScrubRule"
+           ("_id", "version", "projectId", "name", "patternType", "scrubAction", "fieldsToScrub", "isEnabled", "sortOrder")
+           VALUES ($1::uuid, 1, $2::uuid, 'Redact Emails', 'email', 'redact', 'both', true, 0)"#,
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&project_id)
+    .execute(&pool)
+    .await?;
+
+    let (deps, _cache) = make_deps(&pool, env.clone());
+    let deps = deps
+        .with_clickhouse(ch_client.clone())
+        .with_valkey(Arc::clone(&valkey));
+    let runtime = make_runtime(None, &env).await?;
+    register_queue_consumers(&runtime, &deps);
+
+    let min_expected_retention = (Utc::now() + ChronoDuration::days(43)).naive_utc();
+
+    // 1. OTLP Protobuf Logs (gzipped)
+    let log_ts: u64 = 1_735_689_600_123_456_789;
+    let pb_logs = encode_logs_protobuf(&OtlpLogsRequest {
+        resource_logs: vec![ResourceLogs {
+            resource: Some(OtlpResource {
+                attributes: vec![KeyValue {
+                    key: "service.name".into(),
+                    value: AnyValue::String("billing-api".into()),
+                }],
+                dropped_attributes_count: 0,
+            }),
+            scope_logs: vec![ScopeLogs {
+                scope: None,
+                log_records: vec![OtlpLogRecord {
+                    time_unix_nano: log_ts,
+                    observed_time_unix_nano: 0,
+                    severity_number: 17,
+                    severity_text: "ERROR".into(),
+                    body: Some(AnyValue::String(
+                        "Invoice failed for alice@example.com".into(),
+                    )),
+                    attributes: vec![KeyValue {
+                        key: "http.method".into(),
+                        value: AnyValue::String("POST".into()),
+                    }],
+                    dropped_attributes_count: 0,
+                    flags: 0,
+                    trace_id: "aa".repeat(16),
+                    span_id: "bb".repeat(8),
+                    event_name: String::new(),
+                }],
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        }],
+    });
+    let pb_log_key = format!("{prefix}:pb:logs");
+    let _: () = valkey
+        .client()
+        .set(&pb_log_key, gzip_bytes(&pb_logs)?, None, None, false)
+        .await?;
+    runtime
+        .queue_backend()
+        .enqueue(&EnqueueJob::new(
+            QueueName::Telemetry.as_str(),
+            json!({
+                "type": "Logs",
+                "projectId": project_id,
+                "bodyKey": pb_log_key,
+                "contentType": "application/x-protobuf",
+                "contentEncoding": "gzip"
+            }),
+        ))
+        .await?;
+    let outcome = runtime
+        .process_next_job(QueueName::Telemetry)
+        .await?
+        .ok_or("expected protobuf log job")?;
+    assert!(
+        matches!(
+            outcome,
+            JobProcessOutcome::OneOff {
+                succeeded: true,
+                ..
+            }
+        ),
+        "expected protobuf log success, got {outcome:?}"
+    );
+    let log_remaining: Option<Vec<u8>> = valkey.client().get(&pb_log_key).await?;
+    assert!(log_remaining.is_none());
+
+    let log_json = ch_client
+        .execute(&format!(
+            "SELECT timeUnixNano, body, attributes, primaryEntityId, retentionDate FROM LogItemV3 WHERE projectId = '{project_id}' FORMAT JSONEachRow"
+        ))
+        .await?;
+    let log_row: Value = serde_json::from_str(
+        log_json
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .ok_or("expected LogItemV3 row")?,
+    )?;
+    assert_eq!(
+        json_u64(&log_row["timeUnixNano"]),
+        Some(1_735_689_600_123_456_789)
+    );
+    assert_eq!(
+        log_row["body"].as_str(),
+        Some("Invoice failed for [REDACTED]")
+    );
+    assert_eq!(log_row["attributes"]["http.method"].as_str(), Some("POST"));
+    assert!(
+        !log_row["primaryEntityId"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty(),
+        "service resolution must populate primaryEntityId"
+    );
+    let log_ret = NaiveDateTime::parse_from_str(
+        log_row["retentionDate"]
+            .as_str()
+            .ok_or("missing retentionDate")?,
+        "%Y-%m-%d %H:%M:%S",
+    )?;
+    assert!(
+        log_ret >= min_expected_retention,
+        "expected 45-day project retention, got {log_ret}"
+    );
+
+    // 2. OTLP Protobuf Traces (raw protobuf)
+    let span_start: u64 = 1_735_689_610_000_000_000;
+    let span_end: u64 = 1_735_689_610_250_000_000;
+    let pb_traces = encode_traces_protobuf(&OtlpTracesRequest {
+        resource_spans: vec![ResourceSpans {
+            resource: Some(OtlpResource {
+                attributes: vec![KeyValue {
+                    key: "service.name".into(),
+                    value: AnyValue::String("billing-api".into()),
+                }],
+                dropped_attributes_count: 0,
+            }),
+            scope_spans: vec![ScopeSpans {
+                scope: None,
+                spans: vec![OtlpSpan {
+                    trace_id: "11".repeat(16),
+                    span_id: "22".repeat(8),
+                    trace_state: String::new(),
+                    parent_span_id: "1122334455667788".into(),
+                    flags: 0,
+                    name: "POST /charge".into(),
+                    kind: 2,
+                    start_time_unix_nano: span_start,
+                    end_time_unix_nano: span_end,
+                    attributes: vec![KeyValue {
+                        key: "db.system".into(),
+                        value: AnyValue::String("postgresql".into()),
+                    }],
+                    dropped_attributes_count: 0,
+                    events: vec![],
+                    links: vec![],
+                    status_code: 2,
+                    status_message: "timeout".into(),
+                }],
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        }],
+    });
+    let pb_trace_key = format!("{prefix}:pb:traces");
+    let _: () = valkey
+        .client()
+        .set(&pb_trace_key, pb_traces, None, None, false)
+        .await?;
+    runtime
+        .queue_backend()
+        .enqueue(&EnqueueJob::new(
+            QueueName::Telemetry.as_str(),
+            json!({
+                "type": "Traces",
+                "projectId": project_id,
+                "bodyKey": pb_trace_key,
+                "contentType": "application/x-protobuf"
+            }),
+        ))
+        .await?;
+    let outcome = runtime
+        .process_next_job(QueueName::Telemetry)
+        .await?
+        .ok_or("expected protobuf trace job")?;
+    assert!(matches!(
+        outcome,
+        JobProcessOutcome::OneOff {
+            succeeded: true,
+            ..
+        }
+    ));
+
+    // 3. OTLP JSON Traces (preserving original timestamps, duration, parentSpanId, statusCode, attributes)
+    let json_trace_key = format!("{prefix}:json:traces");
+    let json_traces = serde_json::to_vec(&json!({
+        "resourceSpans": [{
+            "resource": {
+                "attributes": [{ "key": "service.name", "value": { "stringValue": "checkout-api" } }]
+            },
+            "scopeSpans": [{
+                "spans": [{
+                    "traceId": "33333333333333333333333333333333",
+                    "spanId": "4444444444444444",
+                    "parentSpanId": "5555555555555555",
+                    "name": "GET /cart",
+                    "startTimeUnixNano": "1735689620000000000",
+                    "endTimeUnixNano": "1735689620125000000",
+                    "status": { "code": 1, "message": "ok" },
+                    "attributes": [
+                        { "key": "http.route", "value": { "stringValue": "/cart" } }
+                    ]
+                }]
+            }]
+        }]
+    }))?;
+    let _: () = valkey
+        .client()
+        .set(&json_trace_key, json_traces, None, None, false)
+        .await?;
+    runtime
+        .queue_backend()
+        .enqueue(&EnqueueJob::new(
+            QueueName::Telemetry.as_str(),
+            json!({
+                "type": "traces",
+                "projectId": project_id,
+                "bodyKey": json_trace_key,
+                "contentType": "application/json"
+            }),
+        ))
+        .await?;
+    let outcome = runtime
+        .process_next_job(QueueName::Telemetry)
+        .await?
+        .ok_or("expected json trace job")?;
+    assert!(matches!(
+        outcome,
+        JobProcessOutcome::OneOff {
+            succeeded: true,
+            ..
+        }
+    ));
+
+    let spans_raw = ch_client
+        .execute(&format!(
+            "SELECT name, startTimeUnixNano, endTimeUnixNano, durationUnixNano, parentSpanId, statusCode, attributes, retentionDate FROM SpanItemV3 WHERE projectId = '{project_id}' ORDER BY startTimeUnixNano FORMAT JSONEachRow"
+        ))
+        .await?;
+    let span_rows: Vec<Value> = spans_raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    assert_eq!(span_rows.len(), 2);
+    assert_eq!(span_rows[0]["name"].as_str(), Some("POST /charge"));
+    assert_eq!(
+        json_u64(&span_rows[0]["startTimeUnixNano"]),
+        Some(1_735_689_610_000_000_000)
+    );
+    assert_eq!(
+        json_u64(&span_rows[0]["endTimeUnixNano"]),
+        Some(1_735_689_610_250_000_000)
+    );
+    assert_eq!(
+        json_u64(&span_rows[0]["durationUnixNano"]),
+        Some(250_000_000)
+    );
+    assert_eq!(
+        span_rows[0]["parentSpanId"].as_str(),
+        Some("1122334455667788")
+    );
+    assert_eq!(span_rows[0]["statusCode"].as_i64(), Some(2));
+    assert_eq!(
+        span_rows[0]["attributes"]["db.system"].as_str(),
+        Some("postgresql")
+    );
+
+    assert_eq!(span_rows[1]["name"].as_str(), Some("GET /cart"));
+    assert_eq!(
+        json_u64(&span_rows[1]["durationUnixNano"]),
+        Some(125_000_000)
+    );
+    assert_eq!(
+        span_rows[1]["parentSpanId"].as_str(),
+        Some("5555555555555555")
+    );
+    assert_eq!(span_rows[1]["statusCode"].as_i64(), Some(1));
+    assert_eq!(
+        span_rows[1]["attributes"]["http.route"].as_str(),
+        Some("/cart")
+    );
+    let span_ret = NaiveDateTime::parse_from_str(
+        span_rows[0]["retentionDate"]
+            .as_str()
+            .ok_or("missing span retentionDate")?,
+        "%Y-%m-%d %H:%M:%S",
+    )?;
+    assert!(span_ret >= min_expected_retention);
+
+    // 4. OTLP Protobuf Metrics (gzipped, preserving numeric value & timestamp)
+    let metric_ts: u64 = 1_735_689_630_000_000_000;
+    let pb_metrics = encode_metrics_protobuf(&OtlpMetricsRequest {
+        resource_metrics: vec![ResourceMetrics {
+            resource: Some(OtlpResource {
+                attributes: vec![KeyValue {
+                    key: "service.name".into(),
+                    value: AnyValue::String("billing-api".into()),
+                }],
+                dropped_attributes_count: 0,
+            }),
+            scope_metrics: vec![ScopeMetrics {
+                scope: None,
+                metrics: vec![OtlpMetric {
+                    name: "http.server.duration".into(),
+                    description: String::new(),
+                    unit: "ms".into(),
+                    data: OtlpMetricData::Gauge(vec![NumberDataPoint {
+                        attributes: vec![KeyValue {
+                            key: "route".into(),
+                            value: AnyValue::String("/checkout".into()),
+                        }],
+                        start_time_unix_nano: 0,
+                        time_unix_nano: metric_ts,
+                        value: Some(NumberValue::Double(42.5)),
+                        exemplars: vec![],
+                        flags: 0,
+                    }]),
+                }],
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        }],
+    });
+    let pb_metric_key = format!("{prefix}:pb:metrics");
+    let _: () = valkey
+        .client()
+        .set(&pb_metric_key, gzip_bytes(&pb_metrics)?, None, None, false)
+        .await?;
+    runtime
+        .queue_backend()
+        .enqueue(&EnqueueJob::new(
+            QueueName::Telemetry.as_str(),
+            json!({
+                "type": "Metrics",
+                "projectId": project_id,
+                "bodyKey": pb_metric_key,
+                "contentType": "application/x-protobuf",
+                "contentEncoding": "gzip"
+            }),
+        ))
+        .await?;
+    let outcome = runtime
+        .process_next_job(QueueName::Telemetry)
+        .await?
+        .ok_or("expected protobuf metrics job")?;
+    assert!(matches!(
+        outcome,
+        JobProcessOutcome::OneOff {
+            succeeded: true,
+            ..
+        }
+    ));
+
+    let metric_raw = ch_client
+        .execute(&format!(
+            "SELECT name, timeUnixNano, value, attributes, retentionDate FROM MetricItemV3 WHERE projectId = '{project_id}' FORMAT JSONEachRow"
+        ))
+        .await?;
+    let metric_row: Value = serde_json::from_str(
+        metric_raw
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .ok_or("expected MetricItemV3 row")?,
+    )?;
+    assert_eq!(metric_row["name"].as_str(), Some("http.server.duration"));
+    assert_eq!(
+        json_u64(&metric_row["timeUnixNano"]),
+        Some(1_735_689_630_000_000_000)
+    );
+    assert_eq!(metric_row["value"].as_f64(), Some(42.5));
+    assert_eq!(
+        metric_row["attributes"]["route"].as_str(),
+        Some("/checkout")
+    );
+    let metric_ret = NaiveDateTime::parse_from_str(
+        metric_row["retentionDate"]
+            .as_str()
+            .ok_or("missing metric retentionDate")?,
+        "%Y-%m-%d %H:%M:%S",
+    )?;
+    assert!(metric_ret >= min_expected_retention);
+
+    // 5. Corrupt staged protobuf fails cleanly into DLQ and does NOT silently delete bodyKey.
+    let corrupt_pb_key = format!("{prefix}:pb:corrupt");
+    let _: () = valkey
+        .client()
+        .set(
+            &corrupt_pb_key,
+            vec![
+                0xff_u8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            ],
+            None,
+            None,
+            false,
+        )
+        .await?;
+    let mut bad_pb_job = EnqueueJob::new(
+        QueueName::Telemetry.as_str(),
+        json!({
+            "type": "Logs",
+            "projectId": project_id,
+            "bodyKey": corrupt_pb_key,
+            "contentType": "application/x-protobuf"
+        }),
+    );
+    bad_pb_job.max_attempts = 1;
+    runtime.queue_backend().enqueue(&bad_pb_job).await?;
+    let bad_outcome = runtime
+        .process_next_job(QueueName::Telemetry)
+        .await?
+        .ok_or("expected corrupt protobuf job")?;
+    assert!(
+        matches!(
+            bad_outcome,
+            JobProcessOutcome::OneOff {
+                succeeded: false,
+                nack: Some(NackOutcome::DeadLettered),
+                ..
+            }
+        ),
+        "corrupt protobuf must move to DLQ cleanly, got {bad_outcome:?}"
+    );
+    let kept_corrupt: Option<Vec<u8>> = valkey.client().get(&corrupt_pb_key).await?;
+    assert!(
+        kept_corrupt.is_some(),
+        "corrupt bodyKey must NOT be silently deleted on decode failure"
+    );
+    let _: i64 = valkey.client().del(&corrupt_pb_key).await?;
+
+    Ok(())
+}
+
+fn json_u64(v: &Value) -> Option<u64> {
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
 }

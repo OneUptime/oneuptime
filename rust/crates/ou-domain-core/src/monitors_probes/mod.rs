@@ -3,11 +3,17 @@
 
 mod groups_probes_captures;
 mod monitors_templates;
+mod service_and_k8s_queries;
 #[cfg(test)]
 mod tests;
 
 pub use groups_probes_captures::*;
 use monitors_templates::*;
+use service_and_k8s_queries::{
+    find_kubernetes_warning_events_monitors, find_monitors_watching_host_service,
+    parse_host_service_monitors_request, parse_kubernetes_warning_events_request,
+    serialize_host_service_monitor_match,
+};
 
 pub(super) use crate::infra_inventory::assert_product_is_on;
 pub(super) use crate::monitors_parity::{

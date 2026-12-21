@@ -11,13 +11,13 @@ use super::decide::{count_blocks_this_hour, read_limit, was_paged_this_hour};
 use super::policy::{ready_policy, PolicyMatch, ACTED_OUTCOMES, SPARED_OUTCOMES};
 use super::trial::{read_trial_rows, summarize_trial, TrialSummary};
 use crate::caller::RequestHeaders;
+use crate::caller_guard::{first_refusal, CallerGuard, Check};
 use crate::custom_domain_readiness::no_cache_json;
 use crate::dashboards_integrations::dashboard_pg_service;
 use crate::security_block_destinations::{find_for_project, Destination};
 use crate::security_data_hooks::security_automatic_response_policy::READY_KINDS;
 use crate::security_data_hooks::security_block_rules::is_for_destination;
 use crate::state::PlatformDomainState;
-use crate::unserved::{first_refusal, Check, Unserved};
 use crate::PlatformError;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -31,20 +31,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Who may read it, in Node's order and words: the permission to read the policies. A server
-/// without the database to read them from says it does not serve the read.
-pub(crate) static AUTOMATIC_RESPONSE_OVERVIEW: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanRead(
-            "SecurityAutomaticResponsePolicy",
-            "Reading automatic response policies takes a role that can read playbooks.",
-        ),
-    ],
-    "Reading automatic response policies is not served by this OneUptime server yet.",
-);
+/// Who may read it, in Node's order and words: the permission to read the policies.
+pub(crate) static AUTOMATIC_RESPONSE_OVERVIEW: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::SecurityEvents),
+    Check::Principal,
+    Check::CanRead(
+        "SecurityAutomaticResponsePolicy",
+        "Reading automatic response policies takes a role that can read playbooks.",
+    ),
+]);
 
 /// The window time to block is shown over (`SECURITY_AUTOMATIC_RESPONSE_TIME_TO_BLOCK_DAYS`).
 pub const TIME_TO_BLOCK_DAYS: i64 = 30;
@@ -650,9 +646,7 @@ pub(crate) async fn post_overview(
         Err(refused) => return refused.into_response(),
     };
     let (Some(pool), Some(project)) = (state.store.pg_pool(), project) else {
-        return AUTOMATIC_RESPONSE_OVERVIEW
-            .answer_with_state(&state, &headers, &no_params, &body)
-            .await;
+        return AUTOMATIC_RESPONSE_OVERVIEW.unavailable_response();
     };
     match read_overview(&state, pool, project).await {
         Ok(overview) => no_cache_json(overview),

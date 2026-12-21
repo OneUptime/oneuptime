@@ -21,27 +21,9 @@ use neuvector::{
     NeuVectorContainmentOutcome, NeuVectorResponseClient, NeuVectorWorkloadLookupResult,
 };
 use okta::{okta_user_url, OktaContainmentOutcome, OktaResponseClient};
+pub(crate) use ou_http_kit::encode_uri_component;
 use std::collections::HashMap;
 use std::sync::Arc;
-
-/// JS-compatible `encodeURIComponent` for path segments.
-pub(crate) fn encode_uri_component(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        let is_unreserved = byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if is_unreserved {
-            out.push(char::from(byte));
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
-}
 
 /// OData string literal: single quotes doubled (`odataQuotedValue`).
 pub(crate) fn odata_quoted_value(value: &str) -> String {

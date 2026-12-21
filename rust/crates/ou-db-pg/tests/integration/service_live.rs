@@ -2197,3 +2197,119 @@ async fn delete_cleans_unheld_files_published_images_toggle_and_usage_announced(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn single_tenant_cross_tenant_and_compound_project_filters_live() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+
+    const PROJECT_B: &str = "77777777-7777-4777-8777-777777777777";
+    const STATUS_A: &str = "77777777-7777-4777-8777-777777777771";
+    const STATUS_B: &str = "77777777-7777-4777-8777-777777777772";
+    for sql in [
+        format!("INSERT INTO \"Project\" (_id, version, name, slug) VALUES ('{PROJECT_B}', 1, 'Beta', 'beta')"),
+        format!("INSERT INTO \"MonitorStatus\" (_id, version, \"projectId\", name, slug, color, \"isOperationalState\", \"priority\") VALUES ('{STATUS_A}', 1, '{PROJECT}', 'Operational', 'operational', '#00ff00', true, 1)"),
+        format!("INSERT INTO \"MonitorStatus\" (_id, version, \"projectId\", name, slug, color, \"isOperationalState\", \"priority\") VALUES ('{STATUS_B}', 1, '{PROJECT_B}', 'Operational', 'operational-b', '#00ff00', true, 1)"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(&pool)
+            .await?;
+    }
+
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let monitor_table = table("Monitor")?;
+    let root = InteractionProps::root();
+
+    service
+        .create(
+            monitor_table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "Alpha Monitor",
+                "monitorType": "Manual",
+                "currentMonitorStatusId": STATUS_A,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    service
+        .create(
+            monitor_table,
+            object(json!({
+                "projectId": PROJECT_B,
+                "name": "Beta Monitor",
+                "monitorType": "Manual",
+                "currentMonitorStatusId": STATUS_B,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?;
+
+    // 1. Unauthorized caller in PROJECT querying PROJECT_B MUST get 422 NotAuthorized, not Ok([]).
+    let no_perms = InteractionProps::for_user(OWNER, Some(PROJECT));
+    let denied = service
+        .find_by(
+            monitor_table,
+            object(json!({ "projectId": PROJECT_B }))?,
+            None,
+            None,
+            0,
+            10,
+            &no_perms,
+            false,
+        )
+        .await
+        .err()
+        .ok_or("unauthorized caller must receive NotAuthorized on cross-tenant filter")?;
+    assert!(matches!(denied, DbError::NotAuthorized(_)), "{denied:?}");
+
+    // 2. Authorized caller in PROJECT passing compound filters that exclude PROJECT MUST get 0 rows.
+    let owner = project_owner();
+    for query in [
+        json!({ "projectId": PROJECT_B }),
+        json!({ "projectId": { "_type": "NotEqual", "value": PROJECT } }),
+        json!({ "projectId": { "_type": "Includes", "value": [PROJECT_B] } }),
+        json!({ "projectId": { "_type": "IsNull" } }),
+    ] {
+        let found = service
+            .find_by(
+                monitor_table,
+                object(query.clone())?,
+                None,
+                None,
+                0,
+                10,
+                &owner,
+                false,
+            )
+            .await?;
+        assert!(
+            found.rows.is_empty(),
+            "filter {query} must return 0 rows, got {:?}",
+            found.rows
+        );
+    }
+
+    // 3. Authorized caller passing Includes([PROJECT, PROJECT_B]) returns ONLY PROJECT's row.
+    let kept = service
+        .find_by(
+            monitor_table,
+            object(json!({ "projectId": { "_type": "Includes", "value": [PROJECT, PROJECT_B] } }))?,
+            Some(&object(json!({ "name": true }))?),
+            None,
+            0,
+            10,
+            &owner,
+            false,
+        )
+        .await?;
+    assert_eq!(kept.rows.len(), 1);
+    assert_eq!(kept.rows[0].get("name"), Some(&json!("Alpha Monitor")));
+
+    Ok(())
+}

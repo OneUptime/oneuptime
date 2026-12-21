@@ -15,6 +15,7 @@ mod tests;
 pub use sql_engines::{mssql_cell_to_json, sanitize_sql_error};
 pub use sql_safety_and_net::{
     apply_grafana_interval_macros, apply_sql_time_macros, validate_read_only_sql,
+    validate_read_only_sql_for_dialect,
 };
 pub(crate) use sql_safety_and_net::{decrypt_custom_headers, resolve_and_validate_url};
 

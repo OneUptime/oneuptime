@@ -20,6 +20,7 @@ use crate::data_observability::spend_ingest::{
 use crate::data_observability::table_health::{
     CollectedLineageEdge, TableHealthCollectOptions, MAX_LINEAGE_EDGES_PER_COLLECTION,
 };
+use crate::data_security::cloud::is_valid_gcp_project_id;
 use async_trait::async_trait;
 use chrono::Utc;
 use http::Method;
@@ -54,7 +55,7 @@ pub const BIGQUERY_BUSY_JOB_REASONS: &[&str] = &[
 ];
 
 /// Parsed BigQuery connection (`BigQueryConnection`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct BigQueryConnection {
     pub project_id: String,
     pub dataset: String,
@@ -62,13 +63,14 @@ pub struct BigQueryConnection {
     pub service_account_json: String,
 }
 
-fn is_valid_project(project_id: &str) -> bool {
-    let bytes = project_id.as_bytes();
-    (5..=63).contains(&bytes.len())
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1..]
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'-'))
+impl std::fmt::Debug for BigQueryConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BigQueryConnection")
+            .field("project_id", &self.project_id)
+            .field("dataset", &self.dataset)
+            .field("location", &self.location)
+            .finish_non_exhaustive()
+    }
 }
 
 fn is_valid_dataset(dataset: &str) -> bool {
@@ -110,7 +112,7 @@ pub fn read_bigquery_connection(value: &str) -> Result<BigQueryConnection, Strin
         location: Some(read_str("location")).filter(|s| !s.is_empty()),
         service_account_json,
     };
-    if !is_valid_project(&conn.project_id) {
+    if !is_valid_gcp_project_id(&conn.project_id) {
         return Err("The BigQuery connection needs its projectId.".to_string());
     }
     if !is_valid_dataset(&conn.dataset) {
@@ -999,5 +1001,18 @@ mod tests {
         assert_eq!(edges[1].upstream_database, None);
         assert_eq!(edges[1].upstream_schema, "analytics");
         assert_eq!(edges[1].upstream_table, "orders");
+    }
+
+    #[test]
+    fn debug_redacts_service_account_json() {
+        let conn = BigQueryConnection {
+            project_id: "acme-prod".to_string(),
+            dataset: "analytics".to_string(),
+            location: Some("US".to_string()),
+            service_account_json: "SUPER_SECRET_SA_PRIVATE_KEY_SENTINEL".to_string(),
+        };
+        let rendered = format!("{conn:?}");
+        assert!(rendered.contains("acme-prod"));
+        assert!(!rendered.contains("SUPER_SECRET_SA_PRIVATE_KEY_SENTINEL"));
     }
 }

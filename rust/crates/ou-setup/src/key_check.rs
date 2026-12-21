@@ -1196,6 +1196,54 @@ mod tests {
                 "rotation": "nothing-to-end"
             })
         );
+        assert_eq!(
+            health_answer(&KeyCheckResult::of(Verdict::Matches)),
+            "matches"
+        );
+        assert_eq!(
+            health_answer(&KeyCheckResult::of(Verdict::SampleMatches)),
+            "matches"
+        );
+        assert_eq!(
+            health_answer(&KeyCheckResult::of(Verdict::DoesNotMatch)),
+            "mismatch"
+        );
+        assert_eq!(
+            health_answer(&KeyCheckResult::of(Verdict::SampleDoesNotMatch)),
+            "mismatch"
+        );
+        assert_eq!(
+            health_answer(&KeyCheckResult::unknown("offline".to_string())),
+            "unknown"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn read_for_health_handles_missing_stored_present_and_unreachable_db(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let enc = settings("health-check-key", None);
+        // 1. No stored check row yet -> falls back to sample_or_unknown (matches on empty DB).
+        let before = read_for_health(&pool, &enc).await;
+        assert_eq!(health_answer(&before), "matches");
+        assert_eq!(before.verdict, Verdict::SampleMatches);
+
+        // 2. Write stored check via check_at_boot -> read_for_health reads stored check directly.
+        let startup = check_at_boot(&pool, &enc, InstallKind::DockerCompose, false).await?;
+        assert!(startup.wrote_check);
+        let stored_ok = read_for_health(&pool, &enc).await;
+        assert_eq!(stored_ok.verdict, Verdict::Matches);
+        assert_eq!(health_answer(&stored_ok), "matches");
+        let wrong_key = read_for_health(&pool, &settings("wrong-key", None)).await;
+        assert_eq!(wrong_key.verdict, Verdict::DoesNotMatch);
+        assert_eq!(health_answer(&wrong_key), "mismatch");
+
+        // 3. Closed pool -> returns Unknown rather than panicking or matching.
+        pool.close().await;
+        let offline = read_for_health(&pool, &enc).await;
+        assert_eq!(offline.verdict, Verdict::Unknown);
+        assert_eq!(health_answer(&offline), "unknown");
         Ok(())
     }
 }

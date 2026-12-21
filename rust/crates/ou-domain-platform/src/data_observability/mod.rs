@@ -57,6 +57,7 @@ pub mod failing_rows;
 pub mod js;
 pub mod lineage;
 pub mod metric_rows;
+pub mod mongo_checks;
 pub mod overview;
 pub mod personal_data_columns;
 pub mod pipeline_schedule;

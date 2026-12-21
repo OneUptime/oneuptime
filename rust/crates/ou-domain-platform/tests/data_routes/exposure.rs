@@ -19,6 +19,7 @@ use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
+use ou_domain_platform::caller_guard::AI_UNAVAILABLE;
 use ou_domain_platform::data_security::exposure::assessment::{Desk, DraftOutcome, DraftSkip};
 use ou_domain_platform::data_security::exposure::run::{run, RunAiSkip, RunOutcome, RunSkip};
 use ou_domain_platform::data_security::exposure::stored::DraftPart;
@@ -500,10 +501,7 @@ async fn a_case_about_two_stores_is_assessed_for_the_one_a_person_picks_and_refu
     let (status, answer) = ask(&platform, &member, &case_text, "/draft", json!({})).await?;
     assert_eq!(
         (status, answer),
-        (
-            StatusCode::BAD_REQUEST,
-            refused("Data Security is not served by this OneUptime server yet.")
-        ),
+        (StatusCode::BAD_REQUEST, refused(AI_UNAVAILABLE)),
         "/draft"
     );
     Ok(())

@@ -1321,3 +1321,86 @@ impl Drop for InFlightHttpGuard {
         self.tracker.in_flight.fetch_sub(1, Ordering::SeqCst);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pem_byte_alpn_and_nested_query_param_helpers_handle_all_shapes() {
+        assert_eq!(extract_pem_list(&Value::Null), None);
+        assert_eq!(extract_pem_list(&json!([])), None);
+        assert_eq!(extract_pem_list(&json!(42)), None);
+        assert_eq!(
+            extract_pem_list(&json!("PEM1")),
+            Some(vec!["PEM1".to_string()])
+        );
+        assert_eq!(
+            extract_pem_list(&json!([65, 66])),
+            Some(vec!["AB".to_string()])
+        );
+        assert_eq!(
+            extract_pem_list(&json!([
+                "P1",
+                [67, 68],
+                { "type": "Buffer", "data": [69, 70] },
+                42
+            ])),
+            Some(vec!["P1".to_string(), "CD".to_string(), "EF".to_string()])
+        );
+        assert_eq!(
+            extract_pem_list(&json!({ "type": "Buffer", "data": [71, 72] })),
+            Some(vec!["GH".to_string()])
+        );
+        assert_eq!(extract_pem_list(&json!({ "type": "Other" })), None);
+
+        assert_eq!(extract_byte_payload(&Value::Null), None);
+        assert_eq!(extract_byte_payload(&json!("hi")), Some(b"hi".to_vec()));
+        assert_eq!(extract_byte_payload(&json!([1, 2])), Some(vec![1, 2]));
+        assert_eq!(
+            extract_byte_payload(&json!(["a", { "type": "Buffer", "data": [98] }, 999])),
+            Some(b"ab".to_vec())
+        );
+        assert_eq!(extract_byte_payload(&json!([999])), None);
+        assert_eq!(
+            extract_byte_payload(&json!({ "type": "Buffer", "data": [3, 4] })),
+            Some(vec![3, 4])
+        );
+        assert_eq!(extract_byte_payload(&json!(true)), None);
+
+        assert_eq!(extract_alpn_protocols(&json!("h2")), vec![b"h2".to_vec()]);
+        assert_eq!(
+            extract_alpn_protocols(&json!([104, 50])),
+            vec![b"h2".to_vec()]
+        );
+        assert_eq!(
+            extract_alpn_protocols(&json!(["http/1.1", ""])),
+            vec![b"http/1.1".to_vec()]
+        );
+        assert_eq!(
+            extract_alpn_protocols(&json!({ "type": "Buffer", "data": [104, 50] })),
+            vec![b"h2".to_vec()]
+        );
+        assert!(extract_alpn_protocols(&json!(123)).is_empty());
+        assert!(try_as_byte_vec(&[]).is_none());
+        assert!(try_as_byte_vec(&[json!(256)]).is_none());
+
+        let mut pairs = Vec::new();
+        flatten_query_param(
+            "filter",
+            &json!([{ "k": "v" }, [1, 2], "s", null, true]),
+            &mut pairs,
+        );
+        assert_eq!(
+            pairs,
+            vec![
+                ("filter[][k]".to_string(), "v".to_string()),
+                ("filter[][]".to_string(), "1".to_string()),
+                ("filter[][]".to_string(), "2".to_string()),
+                ("filter[]".to_string(), "s".to_string()),
+                ("filter[]".to_string(), "true".to_string()),
+            ]
+        );
+    }
+}

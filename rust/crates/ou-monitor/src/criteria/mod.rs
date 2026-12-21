@@ -3,17 +3,30 @@
 //! `Criteria/APIRequestCriteria` and `Criteria/CompareCriteria`: each filter
 //! on the check alone, the criteria in order, the first one met deciding.
 //!
-//! What Node judges with stored history (filters evaluated over time, counted
-//! over checks or compared with the previous check, and a criteria held until
-//! its own recovery condition is met), with a script (JavaScript expressions)
-//! or only in some hours is not judged here: it answers [`NotJudged`], so
-//! nothing changes on a guess.
+//! Layout of this tree:
+//! - [`criteria`](self): synchronous request/SSL/incoming-request filter evaluation,
+//!   shared comparison helpers, and top-level dispatch.
+//! - [`types`]: synchronous filter evaluators for all extended monitor types
+//!   (Synthetic, Custom JS, DNS/DNSSEC, NTP, Domain, SQL/Database, External Status Page,
+//!   Server, Incoming Email, Network Device, Probe Status, Telemetry, and Infrastructure;
+//!   re-exported at `crate::criteria_types` for backward compatibility).
+//! - `async_eval`: asynchronous evaluation adding `ou-sandbox` JavaScript expressions,
+//!   ClickHouse evaluate-over-time windows, match history, and recovery criteria.
+//! - `per_series`: per-series grouped criteria fan-out.
+//!
+//! What synchronous evaluation cannot judge on a single check alone (filters
+//! evaluated over time, counted over checks or compared with the previous check,
+//! a criteria held until its own recovery condition is met, or a JavaScript
+//! expression filter requiring async sandbox evaluation) answers [`NotJudged`],
+//! so nothing changes on a guess.
 
-use crate::active_hours::is_criteria_active;
-use crate::criteria_types::{
+pub mod types;
+
+use self::types::{
     extra_check_on, find_disk_metric, is_metric_backed_monitor_type, monitor_type,
     to_agent_disk_path,
 };
+use crate::active_hours::is_criteria_active;
 use crate::evaluation_summary::{
     MonitorEvaluationCriteriaResult, MonitorEvaluationFilterResult, MonitorEvaluationSeries,
     MonitorEvaluationSeriesRow, MonitorEvaluationSummary,
@@ -164,32 +177,15 @@ pub fn js_number(value: f64) -> String {
 pub fn convert_to_number(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Number(number) => number.as_f64().filter(|n| !n.is_nan()),
-        Value::String(text) => parse_int(text),
+        Value::String(text) => parse_js_int(text),
         _ => None,
     }
 }
 
-/// JavaScript's `parseInt(text)`: leading blanks, a sign, then the longest run
-/// of digits (hexadecimal after `0x`); none is `NaN`.
-fn parse_int(text: &str) -> Option<f64> {
-    let trimmed = text.trim_start();
-    let (negative, unsigned) = match trimmed.as_bytes().first() {
-        Some(b'-') => (true, &trimmed[1..]),
-        Some(b'+') => (false, &trimmed[1..]),
-        _ => (false, trimmed),
-    };
-    let (radix, digits) = match unsigned.get(..2) {
-        Some("0x" | "0X") => (16, &unsigned[2..]),
-        _ => (10, unsigned),
-    };
-    let run: String = digits.chars().take_while(|c| c.is_digit(radix)).collect();
-    let magnitude =
-        run.chars()
-            .filter_map(|c| c.to_digit(radix))
-            .fold(None, |total: Option<f64>, digit| {
-                Some(total.unwrap_or(0.0) * f64::from(radix) + f64::from(digit))
-            })?;
-    Some(if negative { -magnitude } else { magnitude })
+/// JavaScript's `parseInt(text)` via [`ou_config::js::parse_int`], mapping `NaN` to `None`.
+fn parse_js_int(text: &str) -> Option<f64> {
+    let value = ou_config::js::parse_int(text, None);
+    (!value.is_nan()).then_some(value)
 }
 
 /// A JS value as `String(value)` writes a threshold.
@@ -310,12 +306,12 @@ fn is_judged_over_time(filter: &Map<String, Value>) -> bool {
     truthy(filter.get("evaluateOverTime")) && truthy(filter.get("evaluateOverTimeOptions"))
 }
 
-/// What every filter needs before it is judged on the check alone.
-fn judged_on_the_check(filter: &Map<String, Value>) -> Result<(), NotJudged> {
+/// What every synchronous filter needs before it is judged on the check alone.
+pub(crate) fn judged_on_the_check(filter: &Map<String, Value>) -> Result<(), NotJudged> {
     let check_on = text_of(filter, "checkOn");
     if check_on == check_on::JAVASCRIPT_EXPRESSION {
         return Err(NotJudged(
-            "a JavaScript expression filter runs in Node's script sandbox".to_string(),
+            "a JavaScript expression filter requires async sandbox evaluation".to_string(),
         ));
     }
     if is_judged_over_time(filter) {
@@ -424,7 +420,7 @@ pub fn heartbeat_minutes(value: Option<&Value>) -> Option<f64> {
         return None;
     }
     match value? {
-        Value::String(text) => parse_int(text),
+        Value::String(text) => parse_js_int(text),
         Value::Number(number) => number.as_f64(),
         _ => None,
     }
@@ -773,7 +769,7 @@ pub fn judge_filter(
     if monitor.monitor_type == INCOMING_REQUEST {
         return judge_incoming_request_filter(response, filter, monitor.now);
     }
-    crate::criteria_types::judge_extended_filter(monitor, response, filter)
+    self::types::judge_extended_filter(monitor, response, filter)
 }
 
 /// A criteria's filters on a check (`isMonitorInstanceCriteriaFiltersMet`):
@@ -1562,6 +1558,36 @@ mod wave4_criteria_tests {
         assert!(ctx.contains("system.cpu.utilization"), "ctx={ctx}");
         assert!(ctx.contains("92.5"), "ctx={ctx}");
         assert!(ctx.contains("web-01"), "ctx={ctx}");
+        Ok(())
+    }
+
+    #[test]
+    fn sync_javascript_expression_filter_reports_async_sandbox_requirement(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let filter_val = json!({
+            "checkOn": check_on::JAVASCRIPT_EXPRESSION,
+            "filterType": filter_type::TRUE,
+            "value": "{{responseStatusCode}} === 200"
+        });
+        let filter = filter_val.as_object().ok_or("filter object")?;
+        let expected = NotJudged(
+            "a JavaScript expression filter requires async sandbox evaluation".to_string(),
+        );
+        assert_eq!(
+            judge_request_filter(&json!({}), filter),
+            Err(expected.clone())
+        );
+        assert_eq!(
+            self::types::judge_extended_filter(
+                JudgedMonitor {
+                    monitor_type: monitor_type::DNS,
+                    now: Utc::now(),
+                },
+                &json!({}),
+                filter,
+            ),
+            Err(expected)
+        );
         Ok(())
     }
 }

@@ -17,9 +17,11 @@
 //!   `pendingWorkDueInMs`) matching `ProbePendingWorkState.toResponse`.
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use fred::interfaces::LuaInterface;
 use fred::prelude::Client as ValkeyClient;
-use ou_cache::CacheBackend;
+use ou_cache::{
+    valkey_hash_delete, valkey_hash_entries, valkey_hash_set_with_expiry,
+    valkey_hash_set_with_expiry_and_len, valkey_stream_add_capped_with_expiry, CacheBackend,
+};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::{ProbePendingWork, ProbePendingWorkHints};
 use ou_monitor::probe_store::canonical_address;
@@ -104,121 +106,6 @@ pub const FLEET_LOG_STREAM_MAX_LENGTH: u64 = 2000;
 /// Maximum entries kept in the raised probe fleet log stream.
 pub const FLEET_LOG_RAISED_STREAM_MAX_LENGTH: u64 = 1000;
 
-const HSET_EXPIRE_HLEN_LUA: &str = r#"
-redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
-redis.call('EXPIRE', KEYS[1], ARGV[3])
-return redis.call('HLEN', KEYS[1])
-"#;
-
-const HSET_EXPIRE_LUA: &str = r#"
-redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
-redis.call('EXPIRE', KEYS[1], ARGV[3])
-return 1
-"#;
-
-const HGET_LUA: &str = "return redis.call('HGET', KEYS[1], ARGV[1])";
-const HGETALL_LUA: &str = "return redis.call('HGETALL', KEYS[1])";
-const HDEL_LUA: &str = "return redis.call('HDEL', KEYS[1], unpack(ARGV))";
-
-const XADD_CAPPED_EXPIRE_LUA: &str = r#"
-local max_len = ARGV[1]
-local ttl = ARGV[2]
-for i = 3, #ARGV do
-  redis.call('XADD', KEYS[1], 'MAXLEN', '~', max_len, '*', 'line', ARGV[i])
-end
-redis.call('EXPIRE', KEYS[1], ttl)
-return #ARGV - 2
-"#;
-
-pub(super) async fn valkey_hset_expire_hlen(
-    client: &ValkeyClient,
-    key: &str,
-    field: &str,
-    value: &str,
-    ttl_secs: i64,
-) -> Result<usize, fred::error::Error> {
-    let len: i64 = client
-        .eval(
-            HSET_EXPIRE_HLEN_LUA,
-            vec![key.to_string()],
-            vec![field.to_string(), value.to_string(), ttl_secs.to_string()],
-        )
-        .await?;
-    Ok(usize::try_from(len).unwrap_or(0))
-}
-
-async fn valkey_hset_expire(
-    client: &ValkeyClient,
-    key: &str,
-    field: &str,
-    value: &str,
-    ttl_secs: i64,
-) -> Result<(), fred::error::Error> {
-    let _: i64 = client
-        .eval(
-            HSET_EXPIRE_LUA,
-            vec![key.to_string()],
-            vec![field.to_string(), value.to_string(), ttl_secs.to_string()],
-        )
-        .await?;
-    Ok(())
-}
-
-pub(super) async fn valkey_hget(
-    client: &ValkeyClient,
-    key: &str,
-    field: &str,
-) -> Result<Option<String>, fred::error::Error> {
-    client
-        .eval(HGET_LUA, vec![key.to_string()], vec![field.to_string()])
-        .await
-}
-
-pub(super) async fn valkey_hgetall(
-    client: &ValkeyClient,
-    key: &str,
-) -> Result<HashMap<String, String>, fred::error::Error> {
-    let flat: Vec<String> = client
-        .eval(HGETALL_LUA, vec![key.to_string()], Vec::<String>::new())
-        .await?;
-    let mut map = HashMap::with_capacity(flat.len() / 2);
-    let mut iter = flat.into_iter();
-    while let (Some(field), Some(val)) = (iter.next(), iter.next()) {
-        map.insert(field, val);
-    }
-    Ok(map)
-}
-
-async fn valkey_hdel(
-    client: &ValkeyClient,
-    key: &str,
-    fields: Vec<String>,
-) -> Result<i64, fred::error::Error> {
-    if fields.is_empty() {
-        return Ok(0);
-    }
-    client.eval(HDEL_LUA, vec![key.to_string()], fields).await
-}
-
-async fn valkey_xadd_capped_expire(
-    client: &ValkeyClient,
-    stream_key: &str,
-    max_len: u64,
-    ttl_secs: i64,
-    lines: Vec<String>,
-) -> Result<(), fred::error::Error> {
-    if lines.is_empty() {
-        return Ok(());
-    }
-    let mut args = Vec::with_capacity(lines.len() + 2);
-    args.push(max_len.to_string());
-    args.push(ttl_secs.to_string());
-    args.extend(lines);
-    let _: i64 = client
-        .eval(XADD_CAPPED_EXPIRE_LUA, vec![stream_key.to_string()], args)
-        .await?;
-    Ok(())
-}
 /// TTL for fleet log keys (25 hours).
 pub const FLEET_LOG_TTL_SECS: i64 = 25 * 60 * 60;
 pub(super) const FLEET_LOG_KEPT_FOR_MS: i64 = 24 * 60 * 60 * 1000;
@@ -650,12 +537,12 @@ impl ProbeReplicaDiagnosticsStore {
 
         let write_res = tokio::time::timeout(
             VALKEY_FAST_TIMEOUT,
-            valkey_hset_expire_hlen(
+            valkey_hash_set_with_expiry_and_len(
                 client,
                 &redis_key,
                 instance_id,
                 &serialized,
-                PROBE_REPLICA_DIAGNOSTICS_TTL_SECS,
+                Duration::from_secs(u64::try_from(PROBE_REPLICA_DIAGNOSTICS_TTL_SECS).unwrap_or(1)),
             ),
         )
         .await;
@@ -694,7 +581,8 @@ impl ProbeReplicaDiagnosticsStore {
         if let Some(client) = &self.valkey {
             let redis_key = Self::key_for(&norm_id);
             if let Ok(Ok(map)) =
-                tokio::time::timeout(VALKEY_FAST_TIMEOUT, valkey_hgetall(client, &redis_key)).await
+                tokio::time::timeout(VALKEY_FAST_TIMEOUT, valkey_hash_entries(client, &redis_key))
+                    .await
             {
                 let mut out: Vec<Value> = map
                     .into_values()
@@ -957,12 +845,12 @@ impl ProbeHeartbeatStores {
             if let Ok(serialized) = serde_json::to_string(&process) {
                 let _ = tokio::time::timeout(
                     FLEET_WRITE_TIMEOUT,
-                    valkey_hset_expire(
+                    valkey_hash_set_with_expiry(
                         client,
                         FLEET_PROCESSES_KEY,
                         &field,
                         &serialized,
-                        FLEET_PROCESSES_TTL_SECS,
+                        Duration::from_secs(u64::try_from(FLEET_PROCESSES_TTL_SECS).unwrap_or(1)),
                     ),
                 )
                 .await;
@@ -1005,32 +893,35 @@ impl ProbeHeartbeatStores {
         }
         let replica_field = fleet_probe_field(hostname);
         let now_ms = now.timestamp_millis().to_string();
+        let fleet_log_ttl = Duration::from_secs(u64::try_from(FLEET_LOG_TTL_SECS).unwrap_or(1));
         let _ = tokio::time::timeout(FLEET_WRITE_TIMEOUT, async {
-            valkey_xadd_capped_expire(
+            valkey_stream_add_capped_with_expiry(
                 client,
                 FLEET_LOG_PROBE_STREAM_KEY,
+                "line",
+                &normal_lines,
                 FLEET_LOG_STREAM_MAX_LENGTH,
-                FLEET_LOG_TTL_SECS,
-                normal_lines,
+                fleet_log_ttl,
             )
             .await?;
-            valkey_xadd_capped_expire(
+            valkey_stream_add_capped_with_expiry(
                 client,
                 FLEET_LOG_RAISED_PROBE_STREAM_KEY,
+                "line",
+                &raised_lines,
                 FLEET_LOG_RAISED_STREAM_MAX_LENGTH,
-                FLEET_LOG_TTL_SECS,
-                raised_lines,
+                fleet_log_ttl,
             )
             .await?;
-            valkey_hset_expire(
+            valkey_hash_set_with_expiry(
                 client,
                 FLEET_LOG_REPLICAS_KEY,
                 &replica_field,
                 &now_ms,
-                FLEET_LOG_TTL_SECS,
+                fleet_log_ttl,
             )
             .await?;
-            Ok::<(), fred::error::Error>(())
+            Ok::<(), ou_cache::CacheError>(())
         })
         .await;
     }
@@ -1150,9 +1041,9 @@ pub(super) async fn prune_valkey_hash(
     ttl_secs: i64,
     max_entries: usize,
     keep_field: &str,
-) -> Result<(), fred::error::Error> {
+) -> Result<(), ou_cache::CacheError> {
     let Ok(Ok(raw)) =
-        tokio::time::timeout(VALKEY_FAST_TIMEOUT, valkey_hgetall(client, redis_key)).await
+        tokio::time::timeout(VALKEY_FAST_TIMEOUT, valkey_hash_entries(client, redis_key)).await
     else {
         return Ok(());
     };
@@ -1181,7 +1072,7 @@ pub(super) async fn prune_valkey_hash(
     if !to_delete.is_empty() {
         let _ = tokio::time::timeout(
             VALKEY_FAST_TIMEOUT,
-            valkey_hdel(client, redis_key, to_delete),
+            valkey_hash_delete(client, redis_key, &to_delete),
         )
         .await;
     }

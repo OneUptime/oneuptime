@@ -1514,3 +1514,62 @@ pub(crate) const DOCKER_ENGINE_WRITE_PATHS: &[&str] = &[
 
 /// The command groups only a swarm manager runs.
 pub(crate) const DOCKER_SWARM_GROUPS: &[&str] = &["service", "node", "stack"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_string()).collect()
+    }
+
+    #[test]
+    fn docker_time_memory_and_bounds_cover_all_units_and_formats() {
+        // Go duration units including fractional parts, ns/us/ms/s/m/h, and invalid cases.
+        assert!(is_go_duration("0"));
+        assert!(is_go_duration("1.5h30m10ms5us2ns"));
+        assert!(!is_go_duration("1."));
+        assert!(!is_go_duration("1d"));
+        assert_eq!(parse_docker_relative_time_seconds("not-a-time"), None);
+        assert!(parse_docker_relative_time_seconds("1h2m3s4ms5us6ns").is_some_and(|v| v > 3723.0));
+
+        // RFC3339 date-time variations: date only, no seconds, fractional seconds, Z, +/-HH:MM, invalid.
+        assert!(is_docker_time_value("2026-01-02"));
+        assert!(is_docker_time_value("2026-01-02T12:34"));
+        assert!(is_docker_time_value("2026-01-02T12:34:56.123456Z"));
+        assert!(is_docker_time_value("2026-01-02T12:34:56+05:30"));
+        assert!(is_docker_time_value("2026-01-02T12:34:56-0400"));
+        assert!(!is_docker_time_value("2026-01-02X12:34"));
+        assert!(!is_docker_time_value("2026-01-02T12:xx"));
+        assert!(!is_docker_time_value("2026-01-02T12:34:xx"));
+        assert!(!is_docker_time_value("2026-01-02T12:34:56."));
+        assert!(!is_docker_time_value("2026-01-02T12:34:56+xx"));
+        assert!(!is_docker_time_value("2026-01-02T12:34:56?"));
+
+        // Memory sizes including decimal fraction & invalid fraction.
+        assert!(is_docker_memory_size("1.5GiB"));
+        assert!(!is_docker_memory_size("1.1234567g"));
+
+        // Policy dispatcher bounds directly on Docker Engine policy.
+        let eval = |words: &[String]| {
+            crate::policy::ResourceToolPolicy::evaluate_argv(
+                &crate::docker_engine::DOCKER_ENGINE_COMMAND_POLICY,
+                words,
+            )
+        };
+        assert_eq!(eval(&[]).tier, ResourceCommandTier::Denied);
+        assert_eq!(
+            eval(&s(&["podman", "ps"])).tier,
+            ResourceCommandTier::Denied
+        );
+        let too_many: Vec<String> = std::iter::once("docker".to_string())
+            .chain((0..=MAX_RESOURCE_COMMAND_TOKENS).map(|_| "ps".to_string()))
+            .collect();
+        assert_eq!(eval(&too_many).tier, ResourceCommandTier::Denied);
+        let too_long = vec![
+            "docker".to_string(),
+            "a".repeat(MAX_COMMAND_LENGTH_CHARS + 1),
+        ];
+        assert_eq!(eval(&too_long).tier, ResourceCommandTier::Denied);
+    }
+}
