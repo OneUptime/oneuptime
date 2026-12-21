@@ -88,7 +88,7 @@
     "acorn": "^8.15.0",
     "axios": "^1.16.0",
     "buffer": "^6.0.3",
-    "cron-parser": "^4.8.1",
+    "cron-parser": "^5.10.1",
     "crypto-js": "^4.2.0",
     "dompurify": "^3.4.0",
     "dotenv": "^16.4.4",
@@ -163,6 +163,7 @@
     "test-exclude": {
       ".": "^7.0.2",
       "minimatch": "^11.0.12"
-    }
+    },
+    "parse5": "^8.1.1"
   }
 }
