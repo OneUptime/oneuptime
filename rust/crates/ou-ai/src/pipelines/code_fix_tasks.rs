@@ -70,6 +70,100 @@ pub(super) async fn load_authorized_run(
     Ok(run)
 }
 
+/// Loads a `CodeFix` run and authorizes `agent` on it, answering missing, wrong-type,
+/// cross-tenant, unclaimed, or inactive runs with the identical generic `"Task not found"`
+/// error so probing keys cannot distinguish existence across tenants (`AIAgentDataAPI.ts`).
+pub(super) async fn load_code_fix_run_opaque(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    task_id: &str,
+    access: CodeFixRunAccess,
+) -> Result<AiRunRecord, AiError> {
+    let deny = || AiError::BadData("Task not found".to_string());
+    let run = state
+        .pipeline_store
+        .get_run(task_id)
+        .await?
+        .ok_or_else(deny)?;
+    if !run.run_type.eq_ignore_ascii_case("CodeFix") {
+        return Err(deny());
+    }
+    authorize_agent_run(agent, &run, access).map_err(|_| deny())?;
+    Ok(run)
+}
+
+fn run_exception_id(run: &AiRunRecord) -> Option<String> {
+    run.triggered_by_telemetry_exception_id
+        .clone()
+        .filter(|id| !id.trim().is_empty())
+        .or_else(|| {
+            if !run
+                .code_fix_task_type
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case("FixException"))
+            {
+                return None;
+            }
+            run.task_context
+                .as_ref()
+                .and_then(|ctx| {
+                    ctx.get("exceptionId")
+                        .or_else(|| ctx.get("sourceId"))
+                        .and_then(Value::as_str)
+                })
+                .filter(|id| !id.trim().is_empty())
+                .map(ToString::to_string)
+        })
+}
+
+fn run_matches_exception(run: &AiRunRecord, exception_id: &str) -> bool {
+    run.run_type.eq_ignore_ascii_case("CodeFix")
+        && run_exception_id(run).is_some_and(|id| id.eq_ignore_ascii_case(exception_id))
+}
+
+/// Ports Node's `CodeFixAgentAuth.deniesAccessToProject` + `AIAgentDataAPI.deniesAccessToException`
+/// + `holdsRunOfProject`: every worker may only read an exception of a `Running` `CodeFix` run it
+/// currently holds. A request naming `taskId` must name an active `CodeFix` run bound to
+/// `exception_id` and claimed by `identity`. A request omitting `taskId` is always refused for a
+/// global Runner and otherwise requires the project worker to hold an active `CodeFix` run for
+/// `(exception_project_id, exception_id)`. All denials return generic `"Exception not found"`.
+async fn ensure_exception_access(
+    state: &AiState,
+    identity: &AiAgentRecord,
+    named_run: Option<&AiRunRecord>,
+    has_task_id: bool,
+    exception_id: &str,
+    exception_project_id: &str,
+) -> Result<(), AiError> {
+    let deny = || AiError::BadData("Exception not found".to_string());
+    if authorize_agent_project(Some(identity), Some(exception_project_id)).is_err() {
+        return Err(deny());
+    }
+    if has_task_id {
+        let Some(run) = named_run else {
+            return Err(deny());
+        };
+        if !run.project_id.eq_ignore_ascii_case(exception_project_id)
+            || !run_matches_exception(run, exception_id)
+            || authorize_agent_run(Some(identity), run, CodeFixRunAccess::Work).is_err()
+        {
+            return Err(deny());
+        }
+        return Ok(());
+    }
+    if identity.is_global_runner() {
+        return Err(deny());
+    }
+    let held = state
+        .pipeline_store
+        .agent_holds_active_code_fix_run(&identity.id, exception_project_id, Some(exception_id))
+        .await?;
+    if !held {
+        return Err(deny());
+    }
+    Ok(())
+}
+
 pub(super) async fn code_fix_alive(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -513,28 +607,19 @@ pub(super) async fn code_fix_get_exception_details(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
-    let run = if let Some(tid) = opt_str(&body, "taskId") {
-        Some(load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?)
-    } else {
-        None
+    let task_id = opt_str(&body, "taskId");
+    let named_run = match task_id {
+        Some(tid) => Some(
+            load_code_fix_run_opaque(&state, agent.as_ref(), tid, CodeFixRunAccess::Work)
+                .await
+                .map_err(|_| AiError::BadData("Exception not found".to_string()))?,
+        ),
+        None => None,
     };
     let exception_id = opt_str(&body, "exceptionId")
         .or_else(|| opt_str(&body, "id"))
         .map(ToString::to_string)
-        .or_else(|| {
-            run.as_ref().and_then(|r| {
-                r.triggered_by_telemetry_exception_id.clone().or_else(|| {
-                    r.task_context
-                        .as_ref()
-                        .and_then(|ctx| {
-                            ctx.get("exceptionId")
-                                .or_else(|| ctx.get("sourceId"))
-                                .and_then(Value::as_str)
-                        })
-                        .map(ToString::to_string)
-                })
-            })
-        })
+        .or_else(|| named_run.as_ref().and_then(run_exception_id))
         .ok_or_else(|| AiError::BadData("taskId or exceptionId is required".to_string()))?;
 
     let details = state
@@ -543,18 +628,25 @@ pub(super) async fn code_fix_get_exception_details(
         .await?;
     let Some(exc) = details else {
         if agent.is_some() {
-            return Err(AiError::NotFound(format!(
-                "Exception '{exception_id}' not found"
-            )));
+            return Err(AiError::BadData("Exception not found".to_string()));
         }
         return Ok(Json(json!({ "exception": Value::Null })));
     };
-    authorize_agent_project(agent.as_ref(), Some(&exc.project_id))?;
-    if let Some(ref run) = run {
-        if !run.project_id.eq_ignore_ascii_case(&exc.project_id) {
-            return Err(AiError::Forbidden(
-                "Exception does not belong to this run's project.".to_string(),
-            ));
+    if let Some(ref identity) = agent {
+        ensure_exception_access(
+            &state,
+            identity,
+            named_run.as_ref(),
+            task_id.is_some(),
+            &exc.id,
+            &exc.project_id,
+        )
+        .await?;
+    } else if let Some(ref run) = named_run {
+        if !run.project_id.eq_ignore_ascii_case(&exc.project_id)
+            || !run_matches_exception(run, &exc.id)
+        {
+            return Err(AiError::BadData("Exception not found".to_string()));
         }
     }
     let service = exc.service_id.as_ref().map(|sid| {
@@ -617,17 +709,78 @@ pub(super) async fn code_fix_get_code_repositories(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
-    let run = if let Some(tid) = opt_str(&body, "taskId") {
-        Some(load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?)
+    let task_id = opt_str(&body, "taskId");
+    let exception_id = opt_str(&body, "exceptionId");
+
+    let (project_id, run) = if let Some(ref identity) = agent {
+        if let Some(eid) = exception_id {
+            let named_run = match task_id {
+                Some(tid) => Some(
+                    load_code_fix_run_opaque(&state, Some(identity), tid, CodeFixRunAccess::Work)
+                        .await
+                        .map_err(|_| AiError::BadData("Exception not found".to_string()))?,
+                ),
+                None => None,
+            };
+            let exc = state
+                .pipeline_store
+                .get_telemetry_exception_details(eid)
+                .await?
+                .ok_or_else(|| AiError::BadData("Exception not found".to_string()))?;
+            ensure_exception_access(
+                &state,
+                identity,
+                named_run.as_ref(),
+                task_id.is_some(),
+                &exc.id,
+                &exc.project_id,
+            )
+            .await?;
+            (exc.project_id, named_run)
+        } else if let Some(tid) = task_id {
+            let run = load_code_fix_run_opaque(&state, Some(identity), tid, CodeFixRunAccess::Work)
+                .await?;
+            (run.project_id.clone(), Some(run))
+        } else {
+            if identity.is_global_runner() {
+                return Err(AiError::BadData(
+                    "taskId or exceptionId is required".to_string(),
+                ));
+            }
+            let pid = authorize_agent_project(Some(identity), opt_str(&body, "projectId"))
+                .map_err(|_| AiError::BadData("Task not found".to_string()))?
+                .ok_or_else(|| AiError::BadData("taskId or exceptionId is required".to_string()))?;
+            let held = state
+                .pipeline_store
+                .agent_holds_active_code_fix_run(&identity.id, &pid, None)
+                .await?;
+            if !held {
+                return Err(AiError::BadData("Task not found".to_string()));
+            }
+            (pid, None)
+        }
     } else {
-        None
+        let run = match task_id {
+            Some(tid) => {
+                Some(load_code_fix_run_opaque(&state, None, tid, CodeFixRunAccess::Work).await?)
+            }
+            None => None,
+        };
+        let requested_project = if let Some(ref r) = run {
+            Some(r.project_id.clone())
+        } else if let Some(eid) = exception_id {
+            state
+                .pipeline_store
+                .get_telemetry_exception_details(eid)
+                .await?
+                .map(|exc| exc.project_id)
+        } else {
+            opt_str(&body, "projectId").map(ToString::to_string)
+        };
+        let pid = requested_project
+            .ok_or_else(|| AiError::BadData("taskId or projectId is required".to_string()))?;
+        (pid, run)
     };
-    let requested_project = run
-        .as_ref()
-        .map(|r| r.project_id.as_str())
-        .or_else(|| opt_str(&body, "projectId"));
-    let project_id = authorize_agent_project(agent.as_ref(), requested_project)?
-        .ok_or_else(|| AiError::BadData("taskId or projectId is required".to_string()))?;
 
     let repos = if let Some(repo_id) = run.as_ref().and_then(|r| r.code_repository_id.as_deref()) {
         match state.pipeline_store.get_code_repository(repo_id).await? {

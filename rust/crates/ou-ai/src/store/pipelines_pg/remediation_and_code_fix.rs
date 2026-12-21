@@ -1269,6 +1269,47 @@ impl PgAiPipelinesStore {
         Ok(res.rows_affected() > 0)
     }
 
+    pub(super) async fn pg_agent_holds_active_code_fix_run(
+        &self,
+        agent_id: &str,
+        project_id: &str,
+        exception_id: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let (Some(agent_uuid), Some(project_uuid)) =
+            (parse_lookup_uuid(agent_id), parse_lookup_uuid(project_id))
+        else {
+            return Ok(false);
+        };
+        let exception_uuid = match exception_id {
+            Some(eid) => {
+                let Some(parsed) = parse_lookup_uuid(eid) else {
+                    return Ok(false);
+                };
+                Some(parsed)
+            }
+            None => None,
+        };
+        let held: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1
+                   FROM "AIRun"
+                   WHERE "projectId" = $1
+                     AND "runType" = 'CodeFix'
+                     AND "status" IN ('Running', 'InProgress')
+                     AND "aiAgentId" = $2
+                     AND ($3::uuid IS NULL OR "triggeredByTelemetryExceptionId" = $3)
+                     AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(project_uuid)
+        .bind(agent_uuid)
+        .bind(exception_uuid)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+        Ok(held)
+    }
+
     pub(super) async fn pg_heartbeat_runner(
         &self,
         runner_id: &str,

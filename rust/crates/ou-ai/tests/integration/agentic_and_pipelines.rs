@@ -803,12 +803,24 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         .0,
         StatusCode::BAD_REQUEST
     );
+    // Missing taskId on llm-completion is always refused (Node's AIAgentDataAPI).
     assert_eq!(
         send_json(
             &app,
             Method::POST,
             "/api/ai-agent-data/llm-completion",
             Some(json!({"projectId": "proj-1", "prompt": "fix"}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_json(
+            &app,
+            Method::POST,
+            "/api/ai-agent-data/llm-completion",
+            Some(json!({"taskId": task_id, "prompt": "fix"}))
         )
         .await?
         .0,

@@ -178,12 +178,16 @@ async fn the_coding_agents_completion_runs_on_the_projects_provider() -> TestRes
         tool_call: Some("read_file".to_string()),
         ..RecordingProjectLlm::default()
     });
+    let run_id = Uuid::new_v4().to_string();
+    let mut run = AiRunRecord::new(run_id.clone(), f.project_id.clone(), "CodeFix", "Running");
+    run.code_fix_task_type = Some("FixException".to_string());
+    f.state.pipeline_store.create_run(run).await?;
 
     let (status, reply) = post(
         &f.app,
         "/api/ai-agent-data/llm-completion",
         json!({
-            "projectId": f.project_id,
+            "taskId": run_id,
             "messages": [
                 { "role": "system", "content": "You fix code." },
                 { "role": "user", "content": "Fix the null check." }

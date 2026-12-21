@@ -1340,6 +1340,30 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         Ok(self.tables.read().exceptions.get(exception_id).cloned())
     }
 
+    async fn agent_holds_active_code_fix_run(
+        &self,
+        agent_id: &str,
+        project_id: &str,
+        exception_id: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let tables = self.tables.read();
+        Ok(tables.runs.values().any(|run| {
+            run.project_id.eq_ignore_ascii_case(project_id)
+                && run.run_type.eq_ignore_ascii_case("CodeFix")
+                && (run.status.eq_ignore_ascii_case("Running")
+                    || run.status.eq_ignore_ascii_case("InProgress"))
+                && run
+                    .ai_agent_id
+                    .as_deref()
+                    .is_some_and(|owner| owner.eq_ignore_ascii_case(agent_id))
+                && exception_id.is_none_or(|eid| {
+                    run.triggered_by_telemetry_exception_id
+                        .as_deref()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(eid))
+                })
+        }))
+    }
+
     async fn list_project_code_repositories(
         &self,
         project_id: &str,
