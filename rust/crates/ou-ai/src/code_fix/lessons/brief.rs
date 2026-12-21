@@ -1992,3 +1992,7 @@ async fn read_pull_request_outcomes_or_fail(
     }
     Ok(sort_pull_request_outcomes(&outcomes))
 }
+
+#[cfg(test)]
+#[path = "brief_tests.rs"]
+mod brief_tests;

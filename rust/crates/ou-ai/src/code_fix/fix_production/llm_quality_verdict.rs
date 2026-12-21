@@ -1148,4 +1148,685 @@ mod tests {
             .summary
             .contains("Avg cost per call for \"gpt-4o\" fell from $0.0400 to $0.0100 (-75%)"));
     }
+
+    #[test]
+    fn covers_formatters_target_labels_and_kind_strings() {
+        assert_eq!(LlmQualityFixKind::BadAnswerRate.as_str(), "BadAnswerRate");
+        assert_eq!(LlmQualityFixKind::ToolLoop.as_str(), "ToolLoop");
+        assert_eq!(LlmQualityFixKind::CostRegression.as_str(), "CostRegression");
+
+        assert_eq!(format_one_decimal(-0.0), "0");
+        assert_eq!(format_one_decimal(12.34), "12.3");
+        assert_eq!(format_percent(f64::NAN), "0%");
+        assert_eq!(format_percent(3.45), "3.5%");
+        assert_eq!(format_usd(f64::NAN), "$0.00");
+        assert_eq!(format_usd(-1.0), "$0.00");
+        assert_eq!(format_usd(1.5), "$1.50");
+        assert_eq!(format_usd(0.025), "$0.0250");
+        assert_eq!(format_usd(0.00123), "$0.00123");
+        assert_eq!(format_turns(f64::NAN), "0");
+        assert_eq!(format_turns(0.0), "0");
+        assert_eq!(format_turns(4.25), "4.3");
+        assert_eq!(format_tokens(f64::NAN), "0");
+        assert_eq!(format_tokens(0.0), "0");
+        assert_eq!(format_tokens(1500.4), "1,500");
+
+        // Resolve rates from counts when percentages are absent and guard zero denominators.
+        assert_eq!(
+            resolve_bad_answer_rate_percent(&LlmQualityMeasure {
+                call_count: 40,
+                bad_answer_count: Some(10),
+                ..Default::default()
+            }),
+            25.0
+        );
+        assert_eq!(
+            resolve_bad_answer_rate_percent(&LlmQualityMeasure::default()),
+            0.0
+        );
+        assert_eq!(
+            resolve_tool_loop_rate_percent(&LlmQualityMeasure {
+                conversation_count: Some(20),
+                looped_conversation_count: Some(5),
+                ..Default::default()
+            }),
+            25.0
+        );
+        assert_eq!(
+            resolve_tool_loop_rate_percent(&LlmQualityMeasure::default()),
+            0.0
+        );
+
+        // Target labels: parts without service, and service without parts.
+        assert_eq!(
+            describe_llm_quality_target(LlmQualityTargetLabel {
+                model: Some("claude-3-5-sonnet"),
+                ..Default::default()
+            }),
+            "\"claude-3-5-sonnet\""
+        );
+        assert_eq!(
+            describe_llm_quality_target(LlmQualityTargetLabel {
+                service_name: Some("billing-llm"),
+                ..Default::default()
+            }),
+            "LLM calls in \"billing-llm\""
+        );
+    }
+
+    #[test]
+    fn guardrails_ignore_missing_non_finite_or_undersampled_data() {
+        let missing = LlmQualityMeasure {
+            call_count: 50,
+            ..Default::default()
+        };
+        assert!(!assess_llm_latency_guardrail(&missing, &missing).has_regression);
+        assert!(!assess_cost_fix_quality_guardrail(&missing, &missing).has_regression);
+
+        let low_spans = LlmQualityMeasure {
+            call_count: 5,
+            p99_latency_ms: Some(1000.0),
+            latency_span_count: Some(5),
+            ..Default::default()
+        };
+        let high_after = LlmQualityMeasure {
+            call_count: 50,
+            p99_latency_ms: Some(5000.0),
+            latency_span_count: Some(50),
+            ..Default::default()
+        };
+        assert!(!assess_llm_latency_guardrail(&low_spans, &high_after).has_regression);
+
+        let zero_base = LlmQualityMeasure {
+            call_count: 50,
+            p99_latency_ms: Some(0.0),
+            latency_span_count: Some(50),
+            ..Default::default()
+        };
+        assert!(!assess_llm_latency_guardrail(&zero_base, &high_after).has_regression);
+
+        // Ratio >= 1.25x but increase < 250ms stays within guardrail and carries detail.
+        let fast_base = LlmQualityMeasure {
+            call_count: 50,
+            p99_latency_ms: Some(400.0),
+            latency_span_count: Some(50),
+            ..Default::default()
+        };
+        let fast_after = LlmQualityMeasure {
+            call_count: 50,
+            p99_latency_ms: Some(600.0),
+            latency_span_count: Some(50),
+            ..Default::default()
+        };
+        let assessed = assess_llm_latency_guardrail(&fast_base, &fast_after);
+        assert!(!assessed.has_regression);
+        assert!(assessed
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("LLM p99 latency")));
+    }
+
+    #[test]
+    fn decides_all_thin_and_zero_baseline_cases() {
+        // BadAnswerRate: thin calls and 0% bad answers.
+        let thin_calls = LlmQualityMeasure {
+            call_count: 5,
+            bad_answer_rate_percent: Some(50.0),
+            ..Default::default()
+        };
+        let v = decide_llm_quality_baseline(
+            LlmQualityFixKind::BadAnswerRate,
+            &thin_calls,
+            "\"chat\"",
+            None,
+            None,
+        );
+        assert_eq!(
+            v.as_ref().map(|v| v.status),
+            Some(FixProductionStatus::Unverifiable)
+        );
+        assert!(v.is_some_and(|v| v.summary.contains("too few to measure bad-answer rate")));
+
+        let zero_bad = LlmQualityMeasure {
+            call_count: 30,
+            bad_answer_rate_percent: Some(0.0),
+            ..Default::default()
+        };
+        let v = decide_llm_quality_baseline(
+            LlmQualityFixKind::BadAnswerRate,
+            &zero_bad,
+            "\"chat\"",
+            None,
+            None,
+        );
+        assert!(v.is_some_and(|v| v.summary.contains("0% bad answers")));
+
+        // ToolLoop: thin convs, repeated_tool_call=0%, turns_spike=0, both=0, valid.
+        let thin_convs = LlmQualityMeasure {
+            conversation_count: Some(3),
+            tool_loop_rate_percent: Some(50.0),
+            ..Default::default()
+        };
+        assert!(decide_llm_quality_baseline(
+            LlmQualityFixKind::ToolLoop,
+            &thin_convs,
+            "\"agent\"",
+            None,
+            None,
+        )
+        .is_some_and(|v| v.summary.contains("too few to measure tool-loop rate")));
+
+        let zero_loop = LlmQualityMeasure {
+            conversation_count: Some(15),
+            tool_loop_rate_percent: Some(0.0),
+            avg_turns_per_conversation: Some(0.0),
+            ..Default::default()
+        };
+        assert!(decide_llm_quality_baseline(
+            LlmQualityFixKind::ToolLoop,
+            &zero_loop,
+            "\"agent\"",
+            Some("repeated_tool_call"),
+            None,
+        )
+        .is_some_and(|v| v.summary.contains("0% looped conversations")));
+        assert!(decide_llm_quality_baseline(
+            LlmQualityFixKind::ToolLoop,
+            &zero_loop,
+            "\"agent\"",
+            Some("turns_spike"),
+            None,
+        )
+        .is_some_and(|v| v.summary.contains("no baseline turns-per-conversation")));
+        assert!(decide_llm_quality_baseline(
+            LlmQualityFixKind::ToolLoop,
+            &zero_loop,
+            "\"agent\"",
+            Some("both"),
+            None,
+        )
+        .is_some_and(|v| v
+            .summary
+            .contains("no baseline tool-loop or turn-count signal")));
+
+        let valid_loop = LlmQualityMeasure {
+            conversation_count: Some(15),
+            tool_loop_rate_percent: Some(25.0),
+            ..Default::default()
+        };
+        assert!(decide_llm_quality_baseline(
+            LlmQualityFixKind::ToolLoop,
+            &valid_loop,
+            "\"agent\"",
+            Some("repeated_tool_call"),
+            None,
+        )
+        .is_none());
+
+        // CostRegression: conversation driver passes even with <20 calls, thin calls fails, missing signal fails, valid passes.
+        let conv_cost = LlmQualityMeasure {
+            call_count: 5,
+            conversation_count: Some(12),
+            avg_cost_per_conversation_usd: Some(0.15),
+            ..Default::default()
+        };
+        assert!(decide_llm_quality_baseline(
+            LlmQualityFixKind::CostRegression,
+            &conv_cost,
+            "\"bot\"",
+            None,
+            Some("cost_per_conversation"),
+        )
+        .is_none());
+
+        let thin_cost = LlmQualityMeasure {
+            call_count: 5,
+            avg_cost_per_call_usd: Some(0.05),
+            ..Default::default()
+        };
+        assert!(decide_llm_quality_baseline(
+            LlmQualityFixKind::CostRegression,
+            &thin_cost,
+            "\"bot\"",
+            None,
+            Some("cost_per_call"),
+        )
+        .is_some_and(|v| v
+            .summary
+            .contains("too few to measure cost or tokens per call")));
+
+        let no_cost_signal = LlmQualityMeasure {
+            call_count: 40,
+            ..Default::default()
+        };
+        assert!(decide_llm_quality_baseline(
+            LlmQualityFixKind::CostRegression,
+            &no_cost_signal,
+            "\"bot\"",
+            None,
+            None,
+        )
+        .is_some_and(|v| v.summary.contains("no baseline cost or token usage")));
+
+        let valid_tokens_only = LlmQualityMeasure {
+            call_count: 40,
+            avg_tokens_per_call: Some(1200.0),
+            ..Default::default()
+        };
+        assert!(decide_llm_quality_baseline(
+            LlmQualityFixKind::CostRegression,
+            &valid_tokens_only,
+            "\"bot\"",
+            None,
+            Some("tokens_per_call"),
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn covers_watching_unverifiable_regressed_and_cost_metric_pair_branches() {
+        let (deployed_at, early_now) = deployed_and_now(6);
+        let (_, mid_now) = deployed_and_now(30);
+        let (_, over_now) = deployed_and_now(7 * 24 + 2);
+
+        let base_bad = LlmQualityMeasure {
+            call_count: 100,
+            bad_answer_rate_percent: Some(20.0),
+            ..Default::default()
+        };
+        // Less than 24h watched -> Watching.
+        let v = decide_llm_quality_verdict(LlmQualityVerdictInput {
+            kind: LlmQualityFixKind::BadAnswerRate,
+            deployed_at,
+            now: early_now,
+            baseline: &base_bad,
+            since_deploy: Some(&base_bad),
+            deploy_label: "v1.0",
+            target_label: "\"chat\"",
+            tool_loop_mode: None,
+            regression_driver: None,
+        });
+        assert_eq!(v.status, FixProductionStatus::Watching);
+
+        // Thin post-deploy calls: Watching before 7d, Unverifiable after 7d.
+        let thin_after = LlmQualityMeasure {
+            call_count: 5,
+            bad_answer_rate_percent: Some(5.0),
+            ..Default::default()
+        };
+        let v_mid = decide_llm_quality_verdict(LlmQualityVerdictInput {
+            kind: LlmQualityFixKind::BadAnswerRate,
+            deployed_at,
+            now: mid_now,
+            baseline: &base_bad,
+            since_deploy: Some(&thin_after),
+            deploy_label: "v1.0",
+            target_label: "\"chat\"",
+            tool_loop_mode: None,
+            regression_driver: None,
+        });
+        assert_eq!(v_mid.status, FixProductionStatus::Watching);
+        let v_over = decide_llm_quality_verdict(LlmQualityVerdictInput {
+            kind: LlmQualityFixKind::BadAnswerRate,
+            deployed_at,
+            now: over_now,
+            baseline: &base_bad,
+            since_deploy: Some(&thin_after),
+            deploy_label: "v1.0",
+            target_label: "\"chat\"",
+            tool_loop_mode: None,
+            regression_driver: None,
+        });
+        assert_eq!(v_over.status, FixProductionStatus::Unverifiable);
+        assert!(v_over.summary.contains("too few to verify improvement"));
+
+        // BadAnswerRate: Regressed (after >= before), slight drop Watching vs over Unverifiable, near-zero Verified.
+        let worse_bad = LlmQualityMeasure {
+            call_count: 50,
+            bad_answer_rate_percent: Some(22.0),
+            ..Default::default()
+        };
+        let v = decide_llm_quality_verdict(LlmQualityVerdictInput {
+            kind: LlmQualityFixKind::BadAnswerRate,
+            deployed_at,
+            now: mid_now,
+            baseline: &base_bad,
+            since_deploy: Some(&worse_bad),
+            deploy_label: "v1.0",
+            target_label: "\"chat\"",
+            tool_loop_mode: None,
+            regression_driver: None,
+        });
+        assert_eq!(v.status, FixProductionStatus::Regressed);
+
+        let slight_bad = LlmQualityMeasure {
+            call_count: 50,
+            bad_answer_rate_percent: Some(18.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_llm_quality_verdict(LlmQualityVerdictInput {
+                kind: LlmQualityFixKind::BadAnswerRate,
+                deployed_at,
+                now: mid_now,
+                baseline: &base_bad,
+                since_deploy: Some(&slight_bad),
+                deploy_label: "v1.0",
+                target_label: "\"chat\"",
+                tool_loop_mode: None,
+                regression_driver: None,
+            })
+            .status,
+            FixProductionStatus::Watching
+        );
+        assert_eq!(
+            decide_llm_quality_verdict(LlmQualityVerdictInput {
+                kind: LlmQualityFixKind::BadAnswerRate,
+                deployed_at,
+                now: over_now,
+                baseline: &base_bad,
+                since_deploy: Some(&slight_bad),
+                deploy_label: "v1.0",
+                target_label: "\"chat\"",
+                tool_loop_mode: None,
+                regression_driver: None,
+            })
+            .status,
+            FixProductionStatus::Unverifiable
+        );
+
+        let low_base = LlmQualityMeasure {
+            call_count: 100,
+            bad_answer_rate_percent: Some(2.0),
+            ..Default::default()
+        };
+        let near_zero_after = LlmQualityMeasure {
+            call_count: 100,
+            bad_answer_rate_percent: Some(0.5),
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_llm_quality_verdict(LlmQualityVerdictInput {
+                kind: LlmQualityFixKind::BadAnswerRate,
+                deployed_at,
+                now: mid_now,
+                baseline: &low_base,
+                since_deploy: Some(&near_zero_after),
+                deploy_label: "v1.0",
+                target_label: "\"chat\"",
+                tool_loop_mode: None,
+                regression_driver: None,
+            })
+            .status,
+            FixProductionStatus::Verified
+        );
+
+        // ToolLoop: thin convs Watching vs over Unverifiable, slight drop Watching vs over Unverifiable, loop regressed.
+        let base_loop = LlmQualityMeasure {
+            call_count: 100,
+            conversation_count: Some(20),
+            tool_loop_rate_percent: Some(30.0),
+            avg_turns_per_conversation: Some(10.0),
+            ..Default::default()
+        };
+        let thin_conv_after = LlmQualityMeasure {
+            call_count: 20,
+            conversation_count: Some(4),
+            tool_loop_rate_percent: Some(0.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_llm_quality_verdict(LlmQualityVerdictInput {
+                kind: LlmQualityFixKind::ToolLoop,
+                deployed_at,
+                now: mid_now,
+                baseline: &base_loop,
+                since_deploy: Some(&thin_conv_after),
+                deploy_label: "v2.0",
+                target_label: "\"agent\"",
+                tool_loop_mode: Some("repeated_tool_call"),
+                regression_driver: None,
+            })
+            .status,
+            FixProductionStatus::Watching
+        );
+        assert_eq!(
+            decide_llm_quality_verdict(LlmQualityVerdictInput {
+                kind: LlmQualityFixKind::ToolLoop,
+                deployed_at,
+                now: over_now,
+                baseline: &base_loop,
+                since_deploy: Some(&thin_conv_after),
+                deploy_label: "v2.0",
+                target_label: "\"agent\"",
+                tool_loop_mode: Some("repeated_tool_call"),
+                regression_driver: None,
+            })
+            .status,
+            FixProductionStatus::Unverifiable
+        );
+
+        let slight_loop = LlmQualityMeasure {
+            call_count: 80,
+            conversation_count: Some(20),
+            tool_loop_rate_percent: Some(24.0),
+            avg_turns_per_conversation: Some(9.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_llm_quality_verdict(LlmQualityVerdictInput {
+                kind: LlmQualityFixKind::ToolLoop,
+                deployed_at,
+                now: mid_now,
+                baseline: &base_loop,
+                since_deploy: Some(&slight_loop),
+                deploy_label: "v2.0",
+                target_label: "\"agent\"",
+                tool_loop_mode: Some("both"),
+                regression_driver: None,
+            })
+            .status,
+            FixProductionStatus::Watching
+        );
+        assert_eq!(
+            decide_llm_quality_verdict(LlmQualityVerdictInput {
+                kind: LlmQualityFixKind::ToolLoop,
+                deployed_at,
+                now: over_now,
+                baseline: &base_loop,
+                since_deploy: Some(&slight_loop),
+                deploy_label: "v2.0",
+                target_label: "\"agent\"",
+                tool_loop_mode: Some("both"),
+                regression_driver: None,
+            })
+            .status,
+            FixProductionStatus::Unverifiable
+        );
+        let worse_loop = LlmQualityMeasure {
+            call_count: 80,
+            conversation_count: Some(20),
+            tool_loop_rate_percent: Some(35.0),
+            avg_turns_per_conversation: Some(6.0),
+            ..Default::default()
+        };
+        let v_reg = decide_llm_quality_verdict(LlmQualityVerdictInput {
+            kind: LlmQualityFixKind::ToolLoop,
+            deployed_at,
+            now: mid_now,
+            baseline: &base_loop,
+            since_deploy: Some(&worse_loop),
+            deploy_label: "v2.0",
+            target_label: "\"agent\"",
+            tool_loop_mode: Some("repeated_tool_call"),
+            regression_driver: None,
+        });
+        assert_eq!(v_reg.status, FixProductionStatus::Regressed);
+        assert!(v_reg.summary.contains("tool-loop rate stayed at 35%"));
+
+        // CostRegression: all select_cost_metric_pair drivers + unavailable / regressed / slight Watching vs Unverifiable.
+        let conv_base = LlmQualityMeasure {
+            call_count: 10,
+            conversation_count: Some(15),
+            avg_cost_per_conversation_usd: Some(0.50),
+            avg_tokens_per_conversation: Some(8000.0),
+            avg_tokens_per_call: Some(1000.0),
+            ..Default::default()
+        };
+        let conv_after = LlmQualityMeasure {
+            call_count: 10,
+            conversation_count: Some(15),
+            avg_cost_per_conversation_usd: Some(0.25),
+            avg_tokens_per_conversation: Some(4000.0),
+            avg_tokens_per_call: Some(500.0),
+            ..Default::default()
+        };
+        let v_cost_conv = decide_llm_quality_verdict(LlmQualityVerdictInput {
+            kind: LlmQualityFixKind::CostRegression,
+            deployed_at,
+            now: mid_now,
+            baseline: &conv_base,
+            since_deploy: Some(&conv_after),
+            deploy_label: "v3.0",
+            target_label: "\"bot\"",
+            tool_loop_mode: None,
+            regression_driver: Some("cost_per_conversation"),
+        });
+        assert_eq!(v_cost_conv.status, FixProductionStatus::Verified);
+        assert!(v_cost_conv.summary.contains("Avg cost per conversation"));
+
+        let v_tok_conv = decide_llm_quality_verdict(LlmQualityVerdictInput {
+            kind: LlmQualityFixKind::CostRegression,
+            deployed_at,
+            now: mid_now,
+            baseline: &conv_base,
+            since_deploy: Some(&conv_after),
+            deploy_label: "v3.0",
+            target_label: "\"bot\"",
+            tool_loop_mode: None,
+            regression_driver: Some("tokens_per_conversation"),
+        });
+        assert_eq!(v_tok_conv.status, FixProductionStatus::Verified);
+        assert!(v_tok_conv.summary.contains("Avg tokens per conversation"));
+
+        let call_base = LlmQualityMeasure {
+            call_count: 50,
+            avg_tokens_per_call: Some(1000.0),
+            ..Default::default()
+        };
+        let call_after_tok = LlmQualityMeasure {
+            call_count: 50,
+            avg_tokens_per_call: Some(600.0),
+            ..Default::default()
+        };
+        // Explicit tokens_per_call driver AND fallback to tokens_per_call when cost is absent.
+        for driver in [Some("tokens_per_call"), None] {
+            let v = decide_llm_quality_verdict(LlmQualityVerdictInput {
+                kind: LlmQualityFixKind::CostRegression,
+                deployed_at,
+                now: mid_now,
+                baseline: &call_base,
+                since_deploy: Some(&call_after_tok),
+                deploy_label: "v3.0",
+                target_label: "\"bot\"",
+                tool_loop_mode: None,
+                regression_driver: driver,
+            });
+            assert_eq!(v.status, FixProductionStatus::Verified);
+            assert!(v.summary.contains("Avg tokens per call"));
+        }
+
+        // Unavailable post-deploy metric: Watching vs over Unverifiable.
+        let no_cost_after = LlmQualityMeasure {
+            call_count: 50,
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_llm_quality_verdict(LlmQualityVerdictInput {
+                kind: LlmQualityFixKind::CostRegression,
+                deployed_at,
+                now: mid_now,
+                baseline: &call_base,
+                since_deploy: Some(&no_cost_after),
+                deploy_label: "v3.0",
+                target_label: "\"bot\"",
+                tool_loop_mode: None,
+                regression_driver: None,
+            })
+            .status,
+            FixProductionStatus::Watching
+        );
+        assert_eq!(
+            decide_llm_quality_verdict(LlmQualityVerdictInput {
+                kind: LlmQualityFixKind::CostRegression,
+                deployed_at,
+                now: over_now,
+                baseline: &call_base,
+                since_deploy: Some(&no_cost_after),
+                deploy_label: "v3.0",
+                target_label: "\"bot\"",
+                tool_loop_mode: None,
+                regression_driver: None,
+            })
+            .status,
+            FixProductionStatus::Unverifiable
+        );
+
+        // Cost regressed (after >= baseline) and slight drop Watching vs over Unverifiable.
+        let worse_tok = LlmQualityMeasure {
+            call_count: 50,
+            avg_tokens_per_call: Some(1200.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_llm_quality_verdict(LlmQualityVerdictInput {
+                kind: LlmQualityFixKind::CostRegression,
+                deployed_at,
+                now: mid_now,
+                baseline: &call_base,
+                since_deploy: Some(&worse_tok),
+                deploy_label: "v3.0",
+                target_label: "\"bot\"",
+                tool_loop_mode: None,
+                regression_driver: None,
+            })
+            .status,
+            FixProductionStatus::Regressed
+        );
+        let slight_tok = LlmQualityMeasure {
+            call_count: 50,
+            avg_tokens_per_call: Some(920.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_llm_quality_verdict(LlmQualityVerdictInput {
+                kind: LlmQualityFixKind::CostRegression,
+                deployed_at,
+                now: mid_now,
+                baseline: &call_base,
+                since_deploy: Some(&slight_tok),
+                deploy_label: "v3.0",
+                target_label: "\"bot\"",
+                tool_loop_mode: None,
+                regression_driver: None,
+            })
+            .status,
+            FixProductionStatus::Watching
+        );
+        assert_eq!(
+            decide_llm_quality_verdict(LlmQualityVerdictInput {
+                kind: LlmQualityFixKind::CostRegression,
+                deployed_at,
+                now: over_now,
+                baseline: &call_base,
+                since_deploy: Some(&slight_tok),
+                deploy_label: "v3.0",
+                target_label: "\"bot\"",
+                tool_loop_mode: None,
+                regression_driver: None,
+            })
+            .status,
+            FixProductionStatus::Unverifiable
+        );
+    }
 }

@@ -1427,6 +1427,10 @@ fn read_task_number(search: &str) -> Option<i64> {
 }
 
 #[cfg(test)]
+#[path = "reads_tests.rs"]
+mod reads_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

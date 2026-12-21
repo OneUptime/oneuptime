@@ -36,6 +36,7 @@ use ou_code_host::hosts::writes::{
 };
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::{DbError, InteractionProps};
+use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
 use serde_json::{json, Map, Value};
 use sqlx::types::Json as SqlJson;
 use sqlx::Row;
@@ -50,9 +51,11 @@ use super::{
 };
 use crate::code_fix::ci_log::redact_ci_text;
 use crate::governance::untrusted_line;
+use crate::production_review::composer::text::github_safe_text;
 use crate::production_review::host::{
     GitHubReviewedRepository, ProductionReviewHost, ProductionReviewHosts,
 };
+use crate::production_review::report::ProductionReviewPosting;
 use crate::suspect_commits::short_commit_sha;
 
 /// A pull request the caller may not read, or none (`REVERT_PULL_REQUEST_NOT_FOUND_MESSAGE`).
@@ -1080,10 +1083,6 @@ pub struct RevertBody<'a> {
 /// The revert pull request's description (`buildRevertPullRequestBody`): why it was opened -
 /// only where the repository may show production, and the fix carries no private record.
 pub fn build_revert_pull_request_body(input: &RevertBody<'_>) -> String {
-    use crate::production_review::composer::text::github_safe_text;
-    use crate::production_review::report::ProductionReviewPosting;
-    use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
-
     let term = if input.pull_request_term.is_empty() {
         "pull request"
     } else {
@@ -1688,6 +1687,10 @@ async fn try_direct_revert(
         commit_sha,
     })
 }
+
+#[cfg(test)]
+#[path = "revert_tests.rs"]
+mod revert_tests;
 
 #[cfg(test)]
 mod direct_revert_tests {

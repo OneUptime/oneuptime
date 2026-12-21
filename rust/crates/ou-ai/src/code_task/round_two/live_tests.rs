@@ -1,0 +1,507 @@
+//! Live PostgreSQL, ClickHouse, and mock GitLab transport tests covering `code_task/round_two.rs`.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::{Duration, Utc};
+use ou_base_api::InMemoryAuthResolver;
+use ou_cache::{AtomicCacheBackend, LocalCacheBackend};
+use ou_code_host::hosts::http::{
+    CodeHostHttpError, CodeHostHttpRequest, CodeHostHttpResponse, CodeHostTransport,
+};
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::{
+    DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
+};
+use serde_json::{json, Map, Value};
+use uuid::Uuid;
+
+use super::*;
+use crate::billing::{AiBilling, RechargeGuard};
+use crate::code_fix::pull_request_opener::CodeHosts;
+use crate::daily_usage::AiDailyUsageCounter;
+use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
+use crate::store::pg::PgAiStore;
+use crate::usage::AiUsage;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const ENCRYPTION_SECRET: &str = "round-two-test-secret";
+const MERGE_SHA: &str = "abcdef1234567890abcdef1234567890abcdef12";
+
+#[derive(Debug)]
+struct StubRoundTwoLlm {
+    daily_limit_reached: bool,
+}
+
+#[async_trait]
+impl ProjectLlm for StubRoundTwoLlm {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn reached_project_daily_limit(&self, _project_id: Uuid) -> bool {
+        self.daily_limit_reached
+    }
+
+    async fn execute_with_logging(&self, _request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        Err(DbError::BadData("unused in test".to_string()))
+    }
+}
+
+#[derive(Debug)]
+struct MockGitLabDiffTransport {
+    fail_mr: bool,
+}
+
+#[async_trait]
+impl CodeHostTransport for MockGitLabDiffTransport {
+    async fn send(
+        &self,
+        request: CodeHostHttpRequest,
+    ) -> Result<CodeHostHttpResponse, CodeHostHttpError> {
+        let url = &request.url;
+        let ok = |v: Value| {
+            Ok(CodeHostHttpResponse::new(
+                200,
+                v.to_string(),
+                BTreeMap::new(),
+            ))
+        };
+        if url.contains("/merge_requests/42/diffs") || url.contains("/merge_requests/42/changes") {
+            if self.fail_mr {
+                return Ok(CodeHostHttpResponse::new(
+                    500,
+                    "err".to_string(),
+                    BTreeMap::new(),
+                ));
+            }
+            return ok(json!([{
+                "old_path": "src/checkout.ts",
+                "new_path": "src/checkout.ts",
+                "new_file": false,
+                "deleted_file": false,
+                "renamed_file": false,
+                "diff": "@@ -10,1 +10,2 @@\n+if (!card) return;"
+            }]));
+        }
+        if url.contains("/merge_requests/42") {
+            if self.fail_mr {
+                return Ok(CodeHostHttpResponse::new(
+                    500,
+                    "err".to_string(),
+                    BTreeMap::new(),
+                ));
+            }
+            return ok(json!({
+                "iid": 42,
+                "title": "Fix checkout",
+                "state": "merged",
+                "web_url": "https://gitlab.example/acme/api/-/merge_requests/42",
+                "source_branch": "fix/checkout",
+                "target_branch": "main",
+                "sha": MERGE_SHA,
+                "diff_refs": { "base_sha": MERGE_SHA, "head_sha": MERGE_SHA, "start_sha": MERGE_SHA }
+            }));
+        }
+        if url.contains("/repository/commits/") && url.contains("/diff") {
+            return ok(json!([{
+                "old_path": "src/fallback.ts",
+                "new_path": "src/fallback.ts",
+                "new_file": false,
+                "deleted_file": false,
+                "renamed_file": false,
+                "diff": "@@ -1,1 +1,1 @@\n-a\n+b"
+            }]));
+        }
+        if url.contains("/repository/commits/") {
+            return ok(json!({
+                "id": MERGE_SHA,
+                "title": "Fix checkout",
+                "author_name": "Alice",
+                "committed_date": "2026-10-22T10:00:00Z"
+            }));
+        }
+        Ok(CodeHostHttpResponse::new(
+            404,
+            "{}".to_string(),
+            BTreeMap::new(),
+        ))
+    }
+}
+
+fn owner_props(project_id: Uuid, user_id: Uuid) -> InteractionProps {
+    let mut props = InteractionProps {
+        tenant_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        ..InteractionProps::default()
+    };
+    props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission {
+                permission: "ProjectOwner".to_string(),
+                label_ids: Vec::new(),
+                is_block_permission: false,
+                scope: None,
+                team_id: None,
+                team_name: None,
+            }],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+fn build_state(
+    pool: sqlx::PgPool,
+    service: Arc<PgService>,
+    clickhouse: ClickHouseClient,
+    transport: Arc<dyn CodeHostTransport>,
+    counters: Arc<dyn AtomicCacheBackend>,
+) -> CodeTaskApiState {
+    let ai_store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
+    let usage = AiUsage::new(
+        ai_store.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let billing = AiBilling::new(
+        ai_store.clone(),
+        RechargeGuard::without_valkey(),
+        false,
+        None,
+    );
+    let auth = Arc::new(InMemoryAuthResolver::new("jwt-round-two"));
+    CodeTaskApiState::new(
+        auth,
+        Arc::clone(&service),
+        pool,
+        ai_store.clone(),
+        ai_store,
+        usage,
+        billing,
+    )
+    .with_clickhouse(clickhouse)
+    .with_try_again_counters(counters)
+    .with_code_hosts(CodeHosts::new(service, transport))
+}
+
+#[tokio::test]
+async fn covers_manual_and_automatic_round_two_flows_with_live_pg_ch_and_mock_gitlab() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch, clickhouse)) =
+        ou_db_ch::testing::fresh_clickhouse_tables(&["ExceptionItemV3"]).await?
+    else {
+        return Ok(());
+    };
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let svc_id = Uuid::new_v4();
+    let conn_id = Uuid::new_v4();
+    let repo_id = Uuid::new_v4();
+    let llm_id = Uuid::new_v4();
+    let runner_id = Uuid::new_v4();
+    let exc_id = Uuid::new_v4();
+    let now = Utc::now();
+    let deployed_at = now - Duration::hours(2);
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "paymentProviderPlanId",
+               "enableAi", "enableAutomaticExceptionRemediation")
+           VALUES ($1, 1, 'Acme', $2, 'enterprise', TRUE, TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(format!("acme-{project_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+           VALUES ($1, 1, 'Alice', $2, $3)"#,
+    )
+    .bind(user_id)
+    .bind(format!("alice-{user_id}@example.com"))
+    .bind(format!("alice-{user_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'api', $3)"#,
+    )
+    .bind(svc_id)
+    .bind(project_id)
+    .bind(format!("api-{svc_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug",
+               "llmType", "modelName", "isDefault")
+           VALUES ($1, 1, $2, 'OpenAI', $3, 'OpenAI', 'gpt-4o', TRUE)"#,
+    )
+    .bind(llm_id)
+    .bind(project_id)
+    .bind(format!("llm-{llm_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key",
+               "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes", "lastAlive")
+           VALUES ($1, 1, $2, 'Runner', $3, $4, FALSE, TRUE, TRUE, TRUE, NOW())"#,
+    )
+    .bind(runner_id)
+    .bind(project_id)
+    .bind(format!("runner-{runner_id}"))
+    .bind(ou_crypto::encrypt("runner-key", ENCRYPTION_SECRET))
+    .execute(&pool)
+    .await?;
+
+    let conn_row: Map<String, Value> = json!({
+        "_id": conn_id.to_string(),
+        "projectId": project_id.to_string(),
+        "provider": "GitLab",
+        "hostUrl": "https://gitlab.example",
+        "accountLogin": "bot",
+        "credentials": json!({ "token": "glpat-r2-test", "username": "bot" }).to_string(),
+        "isReachableFromServer": true,
+    })
+    .as_object()
+    .cloned()
+    .ok_or("map")?;
+    service
+        .create(
+            table("CodeRepositoryConnection")?,
+            conn_row,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug",
+               "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName",
+               "codeRepositoryConnectionId", "maxOpenFixPullRequests")
+           VALUES ($1, 1, $2, 'api', $3, 'GitLab', 'acme', 'api', 'main', $4, 5)"#,
+    )
+    .bind(repo_id)
+    .bind(project_id)
+    .bind(format!("api-{repo_id}"))
+    .bind(conn_id)
+    .execute(&pool)
+    .await?;
+
+    // Exception row + post-deploy ClickHouse occurrence for read_occurrences!
+    let fp = "fp-r2-exception-1";
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId",
+               "exceptionType", "message", "fingerprint")
+           VALUES ($1, 1, $2, $3, 'TypeError', 'card null', $4)"#,
+    )
+    .bind(exc_id)
+    .bind(project_id)
+    .bind(svc_id)
+    .bind(fp)
+    .execute(&pool)
+    .await?;
+
+    let exc_time = (now - Duration::minutes(30))
+        .format("%Y-%m-%d %H:%M:%S%.9f")
+        .to_string();
+    let exc_line = format!(
+        "{}\n",
+        json!({
+            "projectId": project_id.to_string(),
+            "primaryEntityId": svc_id.to_string(),
+            "time": exc_time,
+            "exceptionType": "TypeError",
+            "message": "card null in checkout",
+            "stackTrace": "TypeError: card null\n    at pay (src/checkout.ts:12:4)",
+            "release": "v2.0.0",
+            "fingerprint": fp,
+            "duplicateOf": "",
+        })
+    );
+    clickhouse
+        .insert_json_each_row_bytes("ExceptionItemV3Local", exc_line.as_bytes())
+        .await?;
+
+    // First turn (with exception) + reply turn that opened PR #42.
+    let first_turn_id = Uuid::new_v4();
+    let reply_turn_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status",
+               "codeFixTaskType", "triggeredByTelemetryExceptionId")
+           VALUES ($1, 1, $3, 'CodeFix', 'Completed', 'FixException', $4),
+                  ($2, 1, $3, 'CodeFix', 'Completed', 'CodeRequest', NULL)"#,
+    )
+    .bind(first_turn_id)
+    .bind(reply_turn_id)
+    .bind(project_id)
+    .bind(exc_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "codeTaskId" = $1 WHERE "_id" = $2"#)
+        .bind(first_turn_id)
+        .bind(reply_turn_id)
+        .execute(&pool)
+        .await?;
+
+    let pr_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+               "aiRunId", "title", "pullRequestNumber", "pullRequestUrl", "pullRequestState",
+               "mergeCommitSha", "baseRefName", "productionStatus", "productionCheck",
+               "productionSummary", "deployedAt", "deployedVersion", "deployedCommitSha")
+           VALUES ($1, 1, $2, $3, $4, 'Fix checkout', 42,
+               'https://gitlab.example/acme/api/-/merge_requests/42', 'merged', $5, 'main',
+               'Regressed', 'Exception', 'Exception kept firing', $6, 'v2.0.0', $5)"#,
+    )
+    .bind(pr_id)
+    .bind(project_id)
+    .bind(repo_id)
+    .bind(reply_turn_id)
+    .bind(MERGE_SHA)
+    .bind(deployed_at)
+    .execute(&pool)
+    .await?;
+
+    let cache = Arc::new(LocalCacheBackend::new(100));
+    let state = build_state(
+        pool.clone(),
+        Arc::clone(&service),
+        clickhouse.clone(),
+        Arc::new(MockGitLabDiffTransport { fail_mr: false }),
+        cache.clone(),
+    );
+    let props = owner_props(project_id, user_id);
+
+    // 1. read_previous_pull_request_diff: PR files path AND commit fallback path!
+    let fix = read_fix(&pool, project_id, pr_id).await?.ok_or("fix")?;
+    let repo_row = read_repository(&state, project_id, repo_id)
+        .await?
+        .ok_or("repo")?;
+    let pr_diff = read_previous_pull_request_diff(&state, project_id, &fix, &repo_row).await;
+    assert!(pr_diff.contains("src/checkout.ts"), "{pr_diff}");
+
+    let state_fallback = build_state(
+        pool.clone(),
+        Arc::clone(&service),
+        clickhouse.clone(),
+        Arc::new(MockGitLabDiffTransport { fail_mr: true }),
+        cache.clone(),
+    );
+    let commit_diff =
+        read_previous_pull_request_diff(&state_fallback, project_id, &fix, &repo_row).await;
+    assert!(commit_diff.contains("src/fallback.ts"), "{commit_diff}");
+
+    // 2. Manual Round-2 fix: enqueues new task, attaches ClickHouse exception & diff, persists evidence; second click returns already_existed = true!
+    let r2 = trigger_manual_round_two_fix(&state, &props, project_id, user_id, pr_id).await?;
+    assert!(!r2.already_existed);
+    let r2_again = trigger_manual_round_two_fix(&state, &props, project_id, user_id, pr_id).await?;
+    assert!(r2_again.already_existed);
+    assert_eq!(r2_again.ai_run_id, r2.ai_run_id);
+
+    // Manual refusals: missing PR, not merged, not regressed, lock contention!
+    assert!(matches!(
+        trigger_manual_round_two_fix(&state, &props, project_id, user_id, Uuid::new_v4()).await,
+        Err(DbError::NotFound(_))
+    ));
+    let pr_lock = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+               "title", "pullRequestNumber", "pullRequestState", "productionStatus")
+           VALUES ($1, 1, $2, $3, 'Locked PR', 50, 'merged', 'Regressed')"#,
+    )
+    .bind(pr_lock)
+    .bind(project_id)
+    .bind(repo_id)
+    .execute(&pool)
+    .await?;
+    let lock_key = format!("{ROUND_TWO_LOCK_NAMESPACE}-{project_id}:{pr_lock}");
+    assert!(acquire_lock(&state, &lock_key).await);
+    assert!(matches!(
+        trigger_manual_round_two_fix(&state, &props, project_id, user_id, pr_lock).await,
+        Err(DbError::BadData(m)) if m == ROUND_TWO_BEING_STARTED_MESSAGE
+    ));
+    release_lock(&state, &lock_key).await;
+
+    // 3. Automatic Round-2 fix:
+    // 3a. Missing fix -> Error outcome.
+    let llm_ok = StubRoundTwoLlm {
+        daily_limit_reached: false,
+    };
+    let auto_missing =
+        trigger_automatic_round_two_fix(&state, &llm_ok, project_id, Uuid::new_v4(), now).await;
+    assert_eq!(auto_missing.outcome, FollowUpOutcome::Error);
+
+    // 3b. Externally registered watch -> NotOptedIn.
+    let ext_pr = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+               "title", "pullRequestNumber", "pullRequestState", "productionStatus", "productionBaseline")
+           VALUES ($1, 1, $2, $3, 'Ext PR', 51, 'merged', 'Regressed', $4)"#,
+    )
+    .bind(ext_pr)
+    .bind(project_id)
+    .bind(repo_id)
+    .bind(json!({"externalWatch": {"registeredByExternalAgent": true}}))
+    .execute(&pool)
+    .await?;
+    let auto_ext = trigger_automatic_round_two_fix(&state, &llm_ok, project_id, ext_pr, now).await;
+    assert_eq!(auto_ext.outcome, FollowUpOutcome::NotOptedIn);
+
+    // 3c. Daily limit reached -> blocked; then allowed -> enqueues automatically, and second call hits cache dedupe fence!
+    let auto_pr = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+               "aiRunId", "title", "pullRequestNumber", "pullRequestState", "mergeCommitSha",
+               "productionStatus", "productionCheck", "productionSummary", "deployedAt", "deployedVersion")
+           VALUES ($1, 1, $2, $3, $4, 'Auto PR', 52, 'merged', $5, 'Regressed', 'Exception',
+               'Still failing', $6, 'v2.0.0')"#,
+    )
+    .bind(auto_pr)
+    .bind(project_id)
+    .bind(repo_id)
+    .bind(first_turn_id)
+    .bind(MERGE_SHA)
+    .bind(deployed_at)
+    .execute(&pool)
+    .await?;
+    let llm_limited = StubRoundTwoLlm {
+        daily_limit_reached: true,
+    };
+    let auto_lim =
+        trigger_automatic_round_two_fix(&state, &llm_limited, project_id, auto_pr, now).await;
+    assert!(!auto_lim.enqueued);
+
+    let auto_enq = trigger_automatic_round_two_fix(&state, &llm_ok, project_id, auto_pr, now).await;
+    assert!(auto_enq.enqueued, "{auto_enq:?}");
+    assert_eq!(auto_enq.outcome, FollowUpOutcome::Enqueued);
+
+    // Second automatic trigger hits prior_automatic_attempts / cache fence -> refused!
+    let auto_dup = trigger_automatic_round_two_fix(&state, &llm_ok, project_id, auto_pr, now).await;
+    assert!(!auto_dup.enqueued);
+
+    // Project with AI disabled -> NotOptedIn/AiOff early return!
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = FALSE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let auto_off = trigger_automatic_round_two_fix(&state, &llm_ok, project_id, pr_lock, now).await;
+    assert!(!auto_off.enqueued);
+
+    Ok(())
+}

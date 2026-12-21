@@ -38,6 +38,8 @@
 //! that could not be checked, or that a run had no time left for, is checked again next time.
 
 mod checks;
+#[cfg(test)]
+mod checks_tests;
 mod deploy_and_settle;
 #[cfg(test)]
 mod tests;
