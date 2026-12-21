@@ -4,6 +4,7 @@
 //! and Docker Compose OTLP over gRPC checks (`OtlpGrpcCheck.js`).
 
 use std::io::ErrorKind;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use rustls::{
 };
 use serde_json::Value;
 use tokio::net::TcpStream;
+use tokio::task::JoinSet;
 use tokio_rustls::TlsConnector;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
@@ -40,6 +42,9 @@ pub const ADDRESS_CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 pub const CERTIFICATE_WARN_DAYS: i64 = 14;
 /// TLS handshake timeout (`TLS_TIMEOUT_MS`).
 pub const TLS_TIMEOUT: Duration = Duration::from_secs(10);
+/// RFC 8305 connection attempt stagger across multiple resolved addresses
+/// (matching Node's `net.autoSelectFamilyAttemptTimeout` of 250ms).
+const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
 /// Compose OTLP gRPC setting name.
 pub const OTLP_GRPC_SETTING: &str = "ONEUPTIME_OTLP_GRPC_PORT";
 const OTLP_GRPC_DOCS_URL: &str =
@@ -483,12 +488,118 @@ fn map_connect_error(err: &std::io::Error) -> String {
     }
 }
 
+/// Deduplicates resolved socket addresses and interleaves address families (RFC 8305 §4)
+/// while preserving the OS-preferred first family and relative order within each family.
+fn interleave_address_families(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let mut unique: Vec<SocketAddr> = Vec::with_capacity(addrs.len());
+    for addr in addrs {
+        if !unique.contains(&addr) {
+            unique.push(addr);
+        }
+    }
+    let Some(first) = unique.first().copied() else {
+        return unique;
+    };
+    let first_is_v6 = first.is_ipv6();
+    let mut primary = unique
+        .iter()
+        .copied()
+        .filter(|a| a.is_ipv6() == first_is_v6);
+    let mut secondary = unique
+        .iter()
+        .copied()
+        .filter(|a| a.is_ipv6() != first_is_v6);
+    let mut ordered = Vec::with_capacity(unique.len());
+    loop {
+        let p = primary.next();
+        let s = secondary.next();
+        if let Some(addr) = p {
+            ordered.push(addr);
+        }
+        if let Some(addr) = s {
+            ordered.push(addr);
+        }
+        if p.is_none() && s.is_none() {
+            break;
+        }
+    }
+    ordered
+}
+
+/// Connects to the first reachable address in `addrs` within `total_timeout`,
+/// falling back immediately when an address fails (e.g. `::1` returning `ECONNREFUSED`
+/// while `127.0.0.1` is listening) and staggering across slow/blackholed addresses
+/// like Node's `tls.connect` (`autoSelectFamily`).
+async fn connect_first_reachable(
+    addrs: Vec<SocketAddr>,
+    total_timeout: Duration,
+) -> Result<TcpStream, String> {
+    let ordered = interleave_address_families(addrs);
+    if ordered.is_empty() {
+        return Err("ENOTFOUND".to_string());
+    }
+
+    let deadline = tokio::time::Instant::now() + total_timeout;
+    let mut in_flight: JoinSet<std::io::Result<TcpStream>> = JoinSet::new();
+    let mut next_idx = 0usize;
+    let mut last_err: Option<std::io::Error> = None;
+
+    loop {
+        if in_flight.is_empty() {
+            if let Some(&addr) = ordered.get(next_idx) {
+                next_idx += 1;
+                in_flight.spawn(TcpStream::connect(addr));
+            } else {
+                break;
+            }
+        }
+
+        tokio::select! {
+            () = tokio::time::sleep_until(deadline) => {
+                return Err("ETIMEDOUT".to_string());
+            }
+            () = tokio::time::sleep(HAPPY_EYEBALLS_DELAY), if next_idx < ordered.len() => {
+                if let Some(&addr) = ordered.get(next_idx) {
+                    next_idx += 1;
+                    in_flight.spawn(TcpStream::connect(addr));
+                }
+            }
+            Some(joined) = in_flight.join_next() => {
+                match joined {
+                    Ok(Ok(stream)) => return Ok(stream),
+                    Ok(Err(err)) => last_err = Some(err),
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+
+    Err(last_err.map_or_else(|| "ERROR".to_string(), |err| map_connect_error(&err)))
+}
+
 /// Connects via TLS to `hostname:port`, trusting public roots plus any PEM CAs in
 /// `trusted_ca_pem`, and inspects the presented peer certificate without failing on
 /// untrusted certs (`Doctor.js::defaultCertificate`).
 pub async fn inspect_certificate(
     hostname: &str,
     port: u16,
+    trusted_ca_pem: Option<&str>,
+) -> CertificateOutcome {
+    let addrs: Vec<SocketAddr> =
+        match tokio::time::timeout(TLS_TIMEOUT, tokio::net::lookup_host((hostname, port))).await {
+            Ok(Ok(addrs)) => addrs.collect(),
+            Ok(Err(err)) => return CertificateOutcome::Failed(map_connect_error(&err)),
+            Err(_) => return CertificateOutcome::Failed("ETIMEDOUT".to_string()),
+        };
+    if addrs.is_empty() {
+        return CertificateOutcome::Failed("ENOTFOUND".to_string());
+    }
+    inspect_certificate_at(hostname, addrs, trusted_ca_pem).await
+}
+
+async fn inspect_certificate_at(
+    hostname: &str,
+    addrs: Vec<SocketAddr>,
     trusted_ca_pem: Option<&str>,
 ) -> CertificateOutcome {
     let mut roots = RootCertStore::empty();
@@ -527,20 +638,9 @@ pub async fn inspect_certificate(
         return CertificateOutcome::Failed("EINVAL".to_string());
     };
 
-    let resolved =
-        match tokio::time::timeout(TLS_TIMEOUT, tokio::net::lookup_host((hostname, port))).await {
-            Ok(Ok(mut addrs)) => match addrs.next() {
-                Some(addr) => addr,
-                None => return CertificateOutcome::Failed("ENOTFOUND".to_string()),
-            },
-            Ok(Err(err)) => return CertificateOutcome::Failed(map_connect_error(&err)),
-            Err(_) => return CertificateOutcome::Failed("ETIMEDOUT".to_string()),
-        };
-
-    let stream = match tokio::time::timeout(TLS_TIMEOUT, TcpStream::connect(resolved)).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(err)) => return CertificateOutcome::Failed(map_connect_error(&err)),
-        Err(_) => return CertificateOutcome::Failed("ETIMEDOUT".to_string()),
+    let stream = match connect_first_reachable(addrs, TLS_TIMEOUT).await {
+        Ok(s) => s,
+        Err(code) => return CertificateOutcome::Failed(code),
     };
 
     let handshake = tokio::time::timeout(TLS_TIMEOUT, connector.connect(server_name, stream)).await;
@@ -918,4 +1018,140 @@ pub fn otlp_grpc_findings(settings: &Settings, answer: &OtlpGrpcAnswer) -> Vec<F
             "Run npm start, which publishes the port, then check that the ingress is running: docker compose ps ingress. To close the port instead, leave {OTLP_GRPC_SETTING} empty in {CONFIG_FILE}. See {OTLP_GRPC_DOCS_URL}"
         ),
     )]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use rcgen::{
+        BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair,
+        SanType,
+    };
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+
+    use super::{
+        connect_first_reachable, inspect_certificate_at, interleave_address_families,
+        CertificateOutcome, TLS_TIMEOUT,
+    };
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    async fn unused_loopback_v4_addr() -> Result<SocketAddr, std::io::Error> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let addr = listener.local_addr()?;
+        drop(listener);
+        Ok(addr)
+    }
+
+    #[test]
+    fn interleave_address_families_alternates_and_deduplicates() {
+        let v6_a = SocketAddr::from((Ipv6Addr::LOCALHOST, 443));
+        let v6_b = SocketAddr::from((Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1), 443));
+        let v4_a = SocketAddr::from((Ipv4Addr::LOCALHOST, 443));
+        let v4_b = SocketAddr::from((Ipv4Addr::new(127, 0, 0, 2), 443));
+
+        assert_eq!(
+            interleave_address_families(vec![v6_a, v6_b, v4_a, v4_b, v6_a]),
+            vec![v6_a, v4_a, v6_b, v4_b]
+        );
+        assert_eq!(
+            interleave_address_families(vec![v4_a, v4_b]),
+            vec![v4_a, v4_b]
+        );
+        assert!(interleave_address_families(Vec::new()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn connect_first_reachable_falls_back_past_refused_address() -> TestResult {
+        let live_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let live_addr = live_listener.local_addr()?;
+        let dead_v4 = unused_loopback_v4_addr().await?;
+        // Include an IPv6 loopback entry on the live port (which nothing listens on) first,
+        // matching dual-stack hosts where `localhost` resolves `[::1, 127.0.0.1]`.
+        let dead_v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, live_addr.port()));
+
+        let accept_task = tokio::spawn(async move { live_listener.accept().await });
+        let stream =
+            connect_first_reachable(vec![dead_v6, dead_v4, live_addr], Duration::from_secs(5))
+                .await
+                .map_err(|code| format!("expected fallback connect to succeed, got {code}"))?;
+        assert_eq!(stream.peer_addr()?, live_addr);
+        let _ = accept_task.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn connect_first_reachable_reports_enotfound_and_econnrefused() -> TestResult {
+        assert_eq!(
+            connect_first_reachable(Vec::new(), TLS_TIMEOUT)
+                .await
+                .err()
+                .as_deref(),
+            Some("ENOTFOUND")
+        );
+        let dead_a = unused_loopback_v4_addr().await?;
+        let dead_b = unused_loopback_v4_addr().await?;
+        assert_eq!(
+            connect_first_reachable(vec![dead_a, dead_b], Duration::from_secs(5))
+                .await
+                .err()
+                .as_deref(),
+            Some("ECONNREFUSED")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn inspect_certificate_at_falls_back_from_refused_ipv6_to_ipv4_tls_server() -> TestResult
+    {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut ca_params = CertificateParams::default();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, "OneUptime Fallback Test CA");
+        ca_params.distinguished_name = dn;
+        let ca_key = KeyPair::generate()?;
+        let ca_cert = ca_params.self_signed(&ca_key)?;
+        let issuer = Issuer::from_params(&ca_params, &ca_key);
+
+        let mut leaf_params = CertificateParams::default();
+        leaf_params.subject_alt_names = vec![SanType::DnsName("localhost".try_into()?)];
+        let leaf_key = KeyPair::generate()?;
+        let leaf_cert = leaf_params.signed_by(&leaf_key, &issuer)?;
+
+        let server_config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(leaf_cert.der().to_vec())],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
+            )?;
+        let acceptor = TlsAcceptor::from(Arc::new(server_config));
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let live_addr = listener.local_addr()?;
+        let server_task = tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                let _ = acceptor.accept(stream).await;
+            }
+        });
+
+        let addrs = vec![
+            SocketAddr::from((Ipv6Addr::LOCALHOST, live_addr.port())),
+            live_addr,
+        ];
+        let outcome = inspect_certificate_at("localhost", addrs, Some(&ca_cert.pem())).await;
+        server_task.abort();
+        match outcome {
+            CertificateOutcome::Presented(info) => {
+                assert!(info.authorized, "expected trusted cert, got {info:?}");
+            }
+            other => return Err(format!("expected Presented cert, got {other:?}").into()),
+        }
+        Ok(())
+    }
 }
