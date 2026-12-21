@@ -1,5 +1,6 @@
 //! PostgreSQL/ClickHouse-backed Enterprise Governance & AdminHealth HTTP routers.
 
+use super::store_and_export::AuditExportItem;
 use super::*;
 use crate::audit_export::{
     build_test_export_record, decrypt_json_secrets, deliver_audit_export_batch,
@@ -24,7 +25,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value};
 use std::fmt;
 use std::sync::Arc;
@@ -450,27 +451,76 @@ async fn pg_audit_export_project_test(
     run_audit_export_test_request(&state, Some(project_id), &raw_body).await
 }
 
+fn parse_export_id(raw_body: &[u8]) -> Result<Uuid, Response> {
+    let body = serde_json::from_slice::<Value>(raw_body)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    body.get("exportId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.len() == 36)
+        .and_then(|s| Uuid::try_parse(s).ok())
+        .ok_or_else(|| thrown(StatusCode::BAD_REQUEST, "A valid export ID is required."))
+}
+
+async fn entries_lost_at_response(
+    state: &PgGovernanceApiState,
+    item: &AuditExportItem,
+) -> Result<Response, Response> {
+    let now = Utc::now();
+    let entries_lost_at = if item.is_enabled && item.failing_since.is_some() {
+        state
+            .store
+            .find_soonest_unsent_retention_date(item, now)
+            .await
+            .map_err(|err| {
+                tracing::error!(%err, "Audit log entries-lost-at query failed");
+                thrown(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Database error while processing governance request",
+                )
+            })?
+    } else {
+        None
+    };
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "entriesLostAt": entries_lost_at.map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            "entriesLostReadAt": now.to_rfc3339_opts(SecondsFormat::Millis, true),
+        })),
+    )
+        .into_response())
+}
+
 async fn pg_audit_export_project_lost_at(
     State(state): State<Arc<PgGovernanceApiState>>,
     Extension(caller): Extension<Caller>,
+    raw_body: Bytes,
 ) -> Result<Response, Response> {
     let session = caller.signed_in().await?;
-    let project_id = session.assert_authenticated_project_member()?;
+    let project_id_str = session.assert_authenticated_project_member()?;
     if !state
         .is_feature_active(EnterpriseFeature::AuditLogs, Utc::now())
         .await
     {
         return Ok(license_required_response());
     }
-    let oldest = state
+    let project_id = parse_project_uuid(project_id_str)?;
+    let export_id = parse_export_id(&raw_body)?;
+    let item = state
         .store
-        .oldest_audit_retention_date(Uuid::parse_str(project_id).ok())
-        .await;
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({ "entriesLostAt": oldest })),
-    )
-        .into_response())
+        .load_audit_export(export_id)
+        .await
+        .map_err(gov_db_error)?;
+    let Some(item) = item.filter(|it| it.project_id == Some(project_id)) else {
+        return Ok(thrown(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            NOT_YOUR_PROJECTS_DATA,
+        ));
+    };
+    entries_lost_at_response(&state, &item).await
 }
 
 async fn pg_audit_export_instance_test(
@@ -491,14 +541,28 @@ async fn pg_audit_export_instance_test(
 async fn pg_audit_export_instance_lost_at(
     State(state): State<Arc<PgGovernanceApiState>>,
     Extension(caller): Extension<Caller>,
+    raw_body: Bytes,
 ) -> Result<Response, Response> {
     caller.master_admin_session().await?;
-    let oldest = state.store.oldest_audit_retention_date(None).await;
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({ "entriesLostAt": oldest })),
-    )
-        .into_response())
+    if !state
+        .is_feature_active(EnterpriseFeature::AuditLogs, Utc::now())
+        .await
+    {
+        return Ok(license_required_response());
+    }
+    let export_id = parse_export_id(&raw_body)?;
+    let item = state
+        .store
+        .load_audit_export(export_id)
+        .await
+        .map_err(gov_db_error)?;
+    let Some(item) = item.filter(|it| it.project_id.is_none()) else {
+        return Ok(thrown(
+            StatusCode::BAD_REQUEST,
+            "The export no longer exists.",
+        ));
+    };
+    entries_lost_at_response(&state, &item).await
 }
 
 async fn pg_team_compliance_status(
