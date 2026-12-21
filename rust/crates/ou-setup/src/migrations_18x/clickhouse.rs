@@ -213,7 +213,7 @@ pub(crate) fn escape_ch_literal(value: &str) -> String {
     value.replace('\\', "\\\\").replace('\'', "''")
 }
 
-fn normalize_expression(expr: &str) -> String {
+pub(crate) fn normalize_expression(expr: &str) -> String {
     expr.chars()
         .filter(|c| !c.is_whitespace() && *c != '(' && *c != ')')
         .collect()
@@ -259,7 +259,7 @@ fn json_count(rows: &[Value]) -> u64 {
         .unwrap_or(0)
 }
 
-async fn get_column_default(
+pub(crate) async fn get_column_default(
     ctx: ClickHouseMigrationContext<'_>,
     table: &str,
     column: &str,

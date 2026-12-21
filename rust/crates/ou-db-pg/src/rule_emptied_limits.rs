@@ -927,6 +927,87 @@ pub async fn clear_after_switch_on(pool: &PgPool, rule_table: &str, rule_ids: &[
     }
 }
 
+/// Every rule whose list still holds records, all of them soft deleted — read as an empty list,
+/// so the rule puts no limit there — is switched off and noted, as a delete would have done
+/// (`RuleEmptiedLimits.switchOffRulesLimitedOnlyToDeletedRecords`, `#9066`).
+///
+/// A list already in a rule's note is left as it is, so this is idempotent and safe to run any
+/// number of times. Returns every rule noted/switched off.
+pub async fn switch_off_rules_limited_only_to_deleted_records(
+    pool: &PgPool,
+) -> Result<Vec<RuleNotedByDelete>, DbError> {
+    let mut to_note: Vec<RuleToNote> = Vec::new();
+    for list in rule_limit_lists() {
+        let has_name =
+            find_table(list.record_table).is_some_and(|table| find_column(table, "name").is_some());
+        let names_agg = if has_name {
+            r#"array_agg(COALESCE(t."name"::text, '') ORDER BY t."name") AS "names""#
+        } else {
+            r#"array_agg(''::text) AS "names""#
+        };
+        let without_criteria = if list.kind == RuleLimitListKind::Match {
+            r#"r."criteria" IS NULL AND "#
+        } else {
+            ""
+        };
+        let sql = format!(
+            r#"SELECT r."_id" AS "ruleId",
+                      r."projectId" AS "projectId",
+                      r."isEnabled" AS "isEnabled",
+                      r."emptiedLimits" AS "emptiedLimits",
+                      {names_agg},
+                      max(t."deletedAt") AS "deletedAt"
+                 FROM {rules} r
+                 JOIN {join} j ON j.{rule} = r."_id"
+                 JOIN {records} t ON t."_id" = j.{record}
+                WHERE {without_criteria}NOT EXISTS (
+                    SELECT 1
+                      FROM {join} k
+                      JOIN {records} u ON u."_id" = k.{record}
+                     WHERE k.{rule} = r."_id"
+                       AND u."deletedAt" IS NULL
+                  )
+                GROUP BY r."_id", r."projectId", r."isEnabled", r."emptiedLimits""#,
+            rules = quote(list.rule_table),
+            join = quote(list.join_table),
+            records = quote(list.record_table),
+            rule = quote(&list.rule_column),
+            record = quote(&list.record_column),
+        );
+        let rows = sqlx::query(built_sql(&sql))
+            .fetch_all(pool)
+            .await
+            .map_err(database_error)?;
+        for row in rows {
+            let state = rule_state(&row)?;
+            if read_rule_emptied_limits(&state.emptied_limits)
+                .iter()
+                .any(|entry| entry.list == list.list)
+            {
+                continue;
+            }
+            let names: Vec<String> = row.try_get("names").unwrap_or_default();
+            let deleted_at: Option<DateTime<Utc>> =
+                row.try_get("deletedAt").map_err(database_error)?;
+            let entry = build_rule_emptied_limit(
+                list.list,
+                &names,
+                deleted_at.unwrap_or_else(Utc::now),
+                state.is_enabled == Some(true),
+            );
+            add_entry(&mut to_note, list.rule_table, state, entry);
+        }
+    }
+    let noted = write_notes(pool, to_note).await?;
+    if !noted.is_empty() {
+        tracing::info!(
+            "Switched off {} rules whose lists held only deleted records (#9066).",
+            noted.len()
+        );
+    }
+    Ok(noted)
+}
+
 /// The rules whose list holds one of the records, with the ones each holds.
 async fn read_rules_holding(
     pool: &PgPool,

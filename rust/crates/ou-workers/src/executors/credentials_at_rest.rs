@@ -323,8 +323,8 @@ async fn run_group(
         // itself ran a while.
         Kept::WebhookLogs => {
             let since = started_at - SETTLE_PERIOD;
-            let are_logs_masked = mask_webhook_logs(pool, since, deadline).await;
-            let are_lines_masked = mask_sending_lines(pool, since, deadline).await;
+            let are_logs_masked = mask_webhook_logs(pool, Some(since), Some(deadline)).await;
+            let are_lines_masked = mask_sending_lines(pool, Some(since), Some(deadline)).await;
             GroupPass {
                 is_done: are_logs_masked && are_lines_masked,
                 written: 0,
@@ -572,20 +572,36 @@ fn described(error: sqlx::Error) -> HandlerError {
     ))
 }
 
-/// Masks the webhook addresses logged whole since `since`, each kept by its scheme, host and
-/// port, and in an error its status message quotes it in (`maskWebhookLogs`). A page of rows at
-/// a time, in one statement, each row held to the values read. Whether every page was read and
-/// written: a masked address masks to itself, so a page that failed is masked by the next run.
-async fn mask_webhook_logs(pool: &PgPool, since: DateTime<Utc>, deadline: &JobDeadline) -> bool {
+/// Masks all webhook addresses logged whole across `"WebhookLog"` and
+/// `"UserOnCallLogTimeline"` (`MaskWebhookAddressesInLogs` data migration, `#9013`).
+/// Returns `true` when every page was read and written without error.
+pub async fn mask_all_webhook_addresses_in_logs(pool: &PgPool) -> bool {
+    let are_logs_masked = mask_webhook_logs(pool, None, None).await;
+    let are_lines_masked = mask_sending_lines(pool, None, None).await;
+    are_logs_masked && are_lines_masked
+}
+
+/// Masks the webhook addresses logged whole (all rows when `since` is `None`, or rows written
+/// or changed since `since`), each kept by its scheme, host and port, and in an error its
+/// status message quotes it in (`maskWebhookLogs`). A page of rows at a time, in one statement,
+/// each row held to the values read. Whether every page was read and written: a masked address
+/// masks to itself, so a page that failed is masked by the next run.
+async fn mask_webhook_logs(
+    pool: &PgPool,
+    since: Option<DateTime<Utc>>,
+    deadline: Option<&JobDeadline>,
+) -> bool {
     let select = format!(
         r#"SELECT "_id", "webhookUrl"::text, "statusMessage"::text FROM "WebhookLog"
-           WHERE ("createdAt" >= $1 OR "updatedAt" >= $1) AND ($2::uuid IS NULL OR "_id" > $2)
+           WHERE "webhookUrl" IS NOT NULL
+             AND ($1::timestamptz IS NULL OR "createdAt" >= $1 OR "updatedAt" >= $1)
+             AND ($2::uuid IS NULL OR "_id" > $2)
            ORDER BY "_id" ASC LIMIT {LOG_PAGE_SIZE}"#
     );
     let mut are_all_masked = true;
     let mut after: Option<Uuid> = None;
     loop {
-        if deadline.has_passed() {
+        if deadline.is_some_and(JobDeadline::has_passed) {
             return false;
         }
         let rows: Vec<(Uuid, String, Option<String>)> =
@@ -651,15 +667,21 @@ async fn mask_webhook_logs(pool: &PgPool, since: DateTime<Utc>, deadline: &JobDe
     }
 }
 
-/// A page's webhook line that named the address it was sent to, logged since `since`, says only
-/// what it does (`maskSendingLines`). Whether it could be written.
-async fn mask_sending_lines(pool: &PgPool, since: DateTime<Utc>, deadline: &JobDeadline) -> bool {
-    if deadline.has_passed() {
+/// A page's webhook line that named the address it was sent to (all rows when `since` is `None`,
+/// or logged since `since`), says only what it does (`maskSendingLines`). Whether it could be
+/// written.
+async fn mask_sending_lines(
+    pool: &PgPool,
+    since: Option<DateTime<Utc>>,
+    deadline: Option<&JobDeadline>,
+) -> bool {
+    if deadline.is_some_and(JobDeadline::has_passed) {
         return false;
     }
     let written = sqlx::query(
         r#"UPDATE "UserOnCallLogTimeline" SET "statusMessage" = $1
-           WHERE "statusMessage" ~ $2 AND ("createdAt" >= $3 OR "updatedAt" >= $3)"#,
+           WHERE "statusMessage" ~ $2
+             AND ($3::timestamptz IS NULL OR "createdAt" >= $3 OR "updatedAt" >= $3)"#,
     )
     .bind(SENDING_WEBHOOK_MESSAGE)
     .bind(SENDING_LINE_WITH_ADDRESS)

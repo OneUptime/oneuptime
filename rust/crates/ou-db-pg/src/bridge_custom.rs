@@ -657,6 +657,22 @@ pub(crate) fn generate_custom_field_variable_key(name: &str, taken: &HashSet<Str
     )
 }
 
+/// Backfills missing `"IncidentCustomField"."variableKey"` values directly on a
+/// live [`sqlx::PgPool`] (used by both the historical schema migration
+/// `AddIncidentCustomFieldCreateAndNotificationSettings1795800000000` and the
+/// pre-17.0.0 data migration `BackfillIncidentCustomFieldVariableKeys`).
+pub async fn backfill_incident_custom_field_variable_keys_on_pool(
+    pool: &sqlx::PgPool,
+    migration: &str,
+) -> Result<(), crate::PgError> {
+    let mut tx = pool.begin().await?;
+    backfill_incident_custom_field_variable_keys(&mut tx, migration)
+        .await
+        .map_err(|err| err.error)?;
+    tx.commit().await?;
+    Ok(())
+}
+
 pub(crate) async fn backfill_incident_custom_field_variable_keys(
     tx: &mut Transaction<'_, Postgres>,
     migration: &str,

@@ -427,7 +427,9 @@ const NAMES_CHECK_IN_METRIC_LIKE: &str = r#"%"oneuptime.managed_device.check_in.
 
 const MANAGED_DEVICE_FEED_MARKDOWN: &str = "📱 **This monitor now reads its connection's Android devices.**\n\nThe connection imports its Apple devices too since this release, and an Apple device checks in hours apart, when Apple's push service wakes it. This monitor reads the devices it read before, so it alerts as it did; the connection's **Set up alerts** offers its Apple devices a monitor of their own. Its criteria are unchanged.";
 
-fn stored_metric_monitors_mut(monitor_steps: &mut Value) -> Vec<&mut Map<String, Value>> {
+pub(crate) fn stored_metric_monitors_mut(
+    monitor_steps: &mut Value,
+) -> Vec<&mut Map<String, Value>> {
     let mut out = Vec::new();
     let Some(steps) = monitor_steps
         .as_object_mut()
@@ -660,7 +662,7 @@ fn parse_azure_container_app_name(resource_id: &str) -> Option<String> {
 
 /// Whether a stored `metricMonitor` reads in 1-minute buckets (`<= 3 hours`,
 /// and not `aggregatesWholeWindow: true`).
-fn is_minute_read_interval(metric_monitor: &Map<String, Value>) -> bool {
+pub(crate) fn is_minute_read_interval(metric_monitor: &Map<String, Value>) -> bool {
     if metric_monitor
         .get("aggregatesWholeWindow")
         .and_then(Value::as_bool)
@@ -855,7 +857,7 @@ pub(crate) fn container_app_feed_markdown(restored: &[RestoredContainerAppMetric
         .into_string()
 }
 
-async fn insert_monitor_feed(
+pub(crate) async fn insert_monitor_feed(
     pool: &PgPool,
     project_id: Uuid,
     monitor_id: Uuid,

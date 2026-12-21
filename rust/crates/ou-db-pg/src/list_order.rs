@@ -151,6 +151,47 @@ pub fn sort_items(items: &[ListOrderItem], sort_order: SortOrder) -> Vec<ListOrd
     sorted
 }
 
+/// Node's `needsListOrderNormalization`: whether any row lacks a number or two
+/// rows share the same number (lists with unique numbers and gaps are left alone).
+pub fn needs_normalization(items: &[ListOrderItem]) -> bool {
+    let mut seen = std::collections::HashSet::with_capacity(items.len());
+    for item in items {
+        let Some(value) = item.value else {
+            return true;
+        };
+        if !seen.insert(rank_key(value)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Node's `getListOrderChanges`: assigns `1..=n` (Ascending) or `n..=1`
+/// (Descending) to `ordered_items` and returns only the rows whose number changed.
+pub fn list_order_changes(
+    ordered_items: &[ListOrderItem],
+    sort_order: SortOrder,
+) -> Vec<ListOrderChange> {
+    let count = ordered_items.len();
+    let mut changes = Vec::new();
+    for (index, item) in ordered_items.iter().enumerate() {
+        let target = match sort_order {
+            SortOrder::Ascending => (index + 1) as f64,
+            SortOrder::Descending => (count - index) as f64,
+        };
+        if item
+            .value
+            .is_none_or(|cur| rank_key(cur) != rank_key(target))
+        {
+            changes.push(ListOrderChange {
+                id: item.id.clone(),
+                value: target,
+            });
+        }
+    }
+    changes
+}
+
 /// Node's `getListOrderAppendValue`: the number that puts a new row last - one past the last
 /// row's whole number, or 1 in a list with no numbered row.
 pub fn append_value(siblings: &[ListOrderItem], sort_order: SortOrder) -> f64 {

@@ -73,7 +73,7 @@ pub use baseline::{
     DATA_MIGRATIONS_RUN_BY_THIS_RELEASE, DEFAULT_CHUNK_STATEMENTS,
 };
 pub use bridge_18x::{all_bridge_migrations, BridgeMigration, BridgeStep};
-pub use bridge_custom::BridgeSqlParam;
+pub use bridge_custom::{backfill_incident_custom_field_variable_keys_on_pool, BridgeSqlParam};
 pub use create_scope::PendingRecord;
 pub use hooks::{
     CarryForward, CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext,
@@ -244,9 +244,9 @@ pub enum PgError {
         /// The first of them.
         first_missing: String,
     },
-    /// Pre-17.0.0 Node data migrations did not all run on the database.
+    /// Required baseline data migrations did not all run on the database.
     #[error(
-        "pre-17.0.0 data migrations have not all run on this database ({missing:?}); upgrade to OneUptime 18.7.6 (the last v18 release) first and let its migrate job finish, then upgrade to this release"
+        "required baseline data migrations have not all run on this database ({missing:?}); upgrade to OneUptime 18.7.6 (the last v18 release) first and let its migrate job finish, then upgrade to this release"
     )]
     DataMigrationsBehind {
         /// Those that have not run.
