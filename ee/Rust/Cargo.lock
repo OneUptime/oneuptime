@@ -3586,6 +3586,7 @@ dependencies = [
  "ou-delivery-ledger",
  "ou-http-kit",
  "ou-i18n",
+ "ou-ical",
  "ou-markdown",
  "ou-model-hooks",
  "ou-monitor-text",
