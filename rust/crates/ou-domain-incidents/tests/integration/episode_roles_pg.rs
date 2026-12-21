@@ -317,22 +317,21 @@ fn without_by(
 
 /// What the hooks asked about records of `kind`, sorted, waiting up to ten seconds for `count`.
 async fn wait_for(recorder: &Recorder, kind: WorkspaceEventType, count: usize) -> Vec<Asked> {
-    let mut asked = Vec::new();
-    for _ in 0..100 {
-        asked = recorder
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut asked: Vec<Asked> = recorder
             .asked
             .lock()
             .iter()
             .filter(|asked| asked.kind() == kind)
             .cloned()
             .collect();
-        if asked.len() >= count {
-            break;
+        if asked.len() >= count || tokio::time::Instant::now() >= deadline {
+            asked.sort_by_key(|asked| format!("{asked:?}"));
+            return asked;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    asked.sort_by_key(|asked| format!("{asked:?}"));
-    asked
 }
 
 #[tokio::test]
@@ -511,9 +510,30 @@ async fn only_the_hook_says_what_an_update_changes_never_the_request() -> TestRe
         without_by(incident_roles(&pool).await?),
         on_both(ADA, RESPONDER)
     );
-    // Nobody is invited for it.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(recorder.asked.lock().clone(), Vec::new());
+    // Nobody is invited for the notes-only update: flush the background invite queue with a real
+    // sentinel role move and verify only the sentinel's episode/incident invites fire (never Bo).
+    assert_eq!(
+        change_role(
+            &service,
+            json!({"_id": &first}),
+            json!({"incidentRoleId": COMMANDER})
+        )
+        .await?,
+        1
+    );
+    let episode_asks = wait_for(&recorder, WorkspaceEventType::IncidentEpisode, 2).await;
+    assert_eq!(
+        episode_asks,
+        vec![
+            Asked::InviteUsers(
+                WorkspaceEventType::IncidentEpisode,
+                EPISODE.to_string(),
+                vec![ADA.to_string()],
+                WorkspaceInviteReason::Roles,
+            ),
+            Asked::RefreshTopic(WorkspaceEventType::IncidentEpisode, EPISODE.to_string()),
+        ]
+    );
     Ok(())
 }
 
@@ -921,11 +941,37 @@ async fn only_the_hook_says_what_an_update_of_an_incident_s_role_changes() -> Te
             .fetch_one(&pool)
             .await?;
     assert_eq!(notes.as_deref(), Some("Paged at 09:00"));
-    // Nothing is said, nobody is told again, and nobody is invited.
+    // Nothing is said, nobody is told again, and nobody is invited for the notes-only update:
+    // flush the background invite queue with a real sentinel role move and verify only Ada's
+    // sentinel invite fires (never Bo).
     assert_eq!(role_feed(&pool, FIRST).await?, said_on_first);
     assert_eq!(role_feed(&pool, SECOND).await?, Vec::new());
     assert!(is_told(&pool, &adas).await?);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(recorder.asked.lock().clone(), Vec::new());
+    assert_eq!(
+        service
+            .update_by(
+                table("IncidentMember")?,
+                UpdateBy::new(
+                    obj(json!({"_id": &adas})),
+                    obj(json!({"incidentRoleId": COMMANDER})),
+                    bo()
+                ),
+            )
+            .await?,
+        1
+    );
+    let asks = wait_for(&recorder, WorkspaceEventType::Incident, 2).await;
+    assert_eq!(
+        asks,
+        vec![
+            Asked::InviteUsers(
+                WorkspaceEventType::Incident,
+                FIRST.to_string(),
+                vec![ADA.to_string()],
+                WorkspaceInviteReason::Roles,
+            ),
+            Asked::RefreshTopic(WorkspaceEventType::Incident, FIRST.to_string()),
+        ]
+    );
     Ok(())
 }

@@ -347,10 +347,12 @@ mod tests {
     #[tokio::test]
     async fn a_program_that_runs_on_or_prints_on_is_stopped_with_what_it_started() -> TestResult {
         let dir = tempfile::tempdir()?;
+        let pid_file = dir.path().join("child.pid");
         let left = dir.path().join("left");
         let script = format!(
-            "(sleep 2; echo still here > {}) & sleep 30",
-            left.to_string_lossy()
+            "(sleep 30; echo still here > {}) & echo $! > {}; wait",
+            left.to_string_lossy(),
+            pid_file.to_string_lossy(),
         );
         assert_eq!(
             run(&script, Duration::from_millis(300)).await,
@@ -360,7 +362,26 @@ mod tests {
             run("yes", CREDENTIAL_PROCESS_TIMEOUT).await,
             ProcessOutcome::TooMuchOutput
         );
-        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let child_pid = std::fs::read_to_string(&pid_file)?.trim().to_string();
+        assert!(!child_pid.is_empty(), "background child wrote its pid");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let still_alive = tokio::process::Command::new("kill")
+                .args(["-0", &child_pid])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await
+                .is_ok_and(|status| status.success());
+            if !still_alive {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "what the program started (pid {child_pid}) ran on after timeout"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
         assert!(!left.exists(), "what the program started ran on");
         Ok(())
     }
