@@ -541,12 +541,14 @@ jobs:
       # and before the API starts, and the stack settles at 3 GiB (9 GiB with
       # them). Tests/Ops/DevFrontendWatchers.test.js and the harness self-test
       # hold the bring-up to it.
+      # timeout_minutes is 50 because a cold rust/Dockerfile.app release build
+      # on a 4-core runner takes ~35-45m; 30m killed attempt 1 mid-compile.
       - name: Start OneUptime services
         uses: nick-fields/retry@v3
         env:
           ONEUPTIME_DEV_WATCH_FRONTENDS: "false"
         with:
-          timeout_minutes: 30
+          timeout_minutes: 50
           max_attempts: 3
           retry_wait_seconds: 60
           command: npm run dev --services="app ingress" && npm run status-check
