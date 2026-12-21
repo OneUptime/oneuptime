@@ -54,6 +54,41 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// (`sameServerRedirectsOnly`): GitHub answers a renamed repository's old address so.
 const MAX_REDIRECTS: usize = 5;
 
+/// Maximum response body size read from GitHub REST / OAuth endpoints (4 MiB, `#16123`).
+pub(crate) const GITHUB_MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Failure reading a bounded HTTP response body.
+#[derive(Debug)]
+pub(crate) enum BoundedReadError {
+    TooLarge,
+    Transport(reqwest::Error),
+}
+
+/// Reads an HTTP response body into UTF-8 text while enforcing a strict byte ceiling on both
+/// `Content-Length` and streamed chunks so oversized responses cannot exhaust memory (`#16123`).
+pub(crate) async fn read_bounded_response_text(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, BoundedReadError> {
+    if let Some(len) = response.content_length() {
+        if len > max_bytes as u64 {
+            return Err(BoundedReadError::TooLarge);
+        }
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(BoundedReadError::Transport)?
+    {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(BoundedReadError::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// How long the App's JWT is good for, in seconds: under GitHub's ten minutes, with the
 /// minute it is dated back for a clock that runs behind.
 const APP_JWT_LIFETIME_SECONDS: i64 = 540;
@@ -393,7 +428,16 @@ impl GitHubApp {
                 GitHubAppError::Failed(format!("{doing} GitHub could not be reached: {error}"))
             })?;
         let status = response.status().as_u16();
-        let text = response.text().await.unwrap_or_default();
+        let text = read_bounded_response_text(response, GITHUB_MAX_RESPONSE_BYTES)
+            .await
+            .map_err(|error| match error {
+                BoundedReadError::TooLarge => GitHubAppError::Failed(format!(
+                    "{doing} GitHub answered with more than OneUptime reads at once."
+                )),
+                BoundedReadError::Transport(err) => GitHubAppError::Failed(format!(
+                    "{doing} GitHub's answer could not be read: {err}"
+                )),
+            })?;
         let body = serde_json::from_str(&text).unwrap_or(Value::Null);
         Ok(Answer { status, body })
     }
@@ -802,7 +846,7 @@ fn encode(value: &str) -> String {
 }
 
 /// Redirects followed only to the server asked, and only so many.
-fn same_server_redirects() -> reqwest::redirect::Policy {
+pub(crate) fn same_server_redirects() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         let same_server = attempt.previous().first().is_some_and(|first| {
             first.scheme() == attempt.url().scheme()
