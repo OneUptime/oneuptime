@@ -1,4 +1,11 @@
-use super::twilio_client::{node_fs_error, twilio_http_client, NODE_ERRNO_WORDS};
+#[cfg(unix)]
+use super::twilio_client::node_fs_error;
+use super::twilio_client::twilio_http_client;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+use super::twilio_client::NODE_ERRNO_WORDS;
 use super::*;
 use crate::messaging_push::NeverReachedRetry;
 use ou_http_kit::testing::{run_again, TestCa, TestError};
@@ -6,7 +13,9 @@ use parking_lot::Mutex;
 #[cfg(unix)]
 use rustix::io::Errno;
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::io;
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;

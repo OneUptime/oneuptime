@@ -80,7 +80,9 @@ jobs:
     # The amd64 leg keeps the name pull requests wait on.
     name: Crossplane provider${{ matrix.arch == 'arm64' && ' on arm64' || '' }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    # Match terraform-provider-e2e.yml: cold Rust app Docker builds plus
+    # provider generation, kind setup, and Crossplane E2E exceed 120m on 4-core runners.
+    timeout-minutes: 180
     strategy:
       # The nightly arm64 leg's failure says nothing about amd64's.
       fail-fast: false
@@ -286,12 +288,14 @@ jobs:
       # watches none: its five watchers, building again at once beside the
       # API's first boot, took the stack past this runner's 16 GB, and the job
       # lost its runner here (terraform-provider-e2e.yml explains it too).
+      # timeout_minutes is 50 because a cold rust/Dockerfile.app release build
+      # on a 4-core runner takes ~35-45m; 30m killed attempt 1 mid-compile.
       - name: Start OneUptime services
         uses: nick-fields/retry@v3
         env:
           ONEUPTIME_DEV_WATCH_FRONTENDS: "false"
         with:
-          timeout_minutes: 30
+          timeout_minutes: 50
           max_attempts: 3
           retry_wait_seconds: 60
           command: npm run dev --services="app ingress" && npm run status-check
