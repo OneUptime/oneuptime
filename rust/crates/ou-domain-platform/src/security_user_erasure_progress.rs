@@ -24,9 +24,9 @@
 //! A time it waits for that has passed reads as now: the next run, within a minute, gets to it.
 
 use crate::caller::RequestHeaders;
+use crate::caller_guard::{first_refusal, CallerGuard, Check};
 use crate::custom_domain_readiness::no_cache_json;
 use crate::state::PlatformDomainState;
-use crate::unserved::{first_refusal, Check, Unserved};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
@@ -55,20 +55,16 @@ pub(crate) const DETECTION_TURN_SETTLE_MS: i64 = 12 * 60 * 1000 + 30 * 1000;
 /// The latest time a JavaScript date holds (8.64e15 ms): a finding's time past it is none.
 const LATEST_DATE_MS: u128 = 8_640_000_000_000_000;
 
-/// Who may ask, in Node's order and words; a server without the database to read it from says
-/// it does not serve the progress.
-pub(crate) static ERASURE_PROGRESS: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanRead(
-            "SecurityUserErasureRequest",
-            "Reading how far an erasure has got takes a role that can read Erasure Requests.",
-        ),
-    ],
-    "Reading how far an erasure has got is not served by this OneUptime server yet.",
-);
+/// Who may ask, in Node's order and words.
+pub(crate) static ERASURE_PROGRESS: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::SecurityEvents),
+    Check::Principal,
+    Check::CanRead(
+        "SecurityUserErasureRequest",
+        "Reading how far an erasure has got takes a role that can read Erasure Requests.",
+    ),
+]);
 
 /// A request filed and not started (`SecurityUserErasureRequestStatus.Pending`).
 const PENDING: &str = "Pending";
@@ -355,9 +351,7 @@ pub(crate) async fn post_progress(
         .normalized_tenant_id()
         .and_then(|id| Uuid::parse_str(&id).ok());
     let (Some(pool), Some(project)) = (state.store.pg_pool(), project) else {
-        return ERASURE_PROGRESS
-            .answer_with_state(&state, &headers, &no_params, &body)
-            .await;
+        return ERASURE_PROGRESS.unavailable_response();
     };
     let requests = match read_open_requests(pool, project).await {
         Ok(requests) => requests,

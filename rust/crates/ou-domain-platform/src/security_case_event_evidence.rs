@@ -12,6 +12,7 @@
 //! it was. The case's timeline says it once for them all.
 
 use crate::caller::RequestHeaders;
+use crate::caller_guard::{first_refusal, Check, Envelope};
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::security_data::{
     reads_security_case, SECURITY_CASE_EVENTS_CASE_NOT_FOUND, SECURITY_EVENT_READ,
@@ -24,7 +25,6 @@ use crate::security_signals::matched_events::{read_matched_events, SNAPSHOT_COLU
 use crate::slo_feed::GRAY_500;
 use crate::state::PlatformDomainState;
 use crate::telemetry_reads::service_filter_of;
-use crate::unserved::{first_refusal, Check, Envelope};
 use crate::PlatformError;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};

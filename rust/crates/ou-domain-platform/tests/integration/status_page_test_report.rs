@@ -15,13 +15,13 @@ use ou_db_pg::{
     PermissionScope, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
 };
+use ou_domain_platform::caller_guard::{AUTHENTICATION_REQUIRED, NOT_AUTHORIZED_FOR_PROJECT};
 use ou_domain_platform::state::{
     InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
     PlatformDomainState, PlatformStore,
 };
 use ou_domain_platform::status_page_test_report::{NOT_PERMITTED_MESSAGE, STATUS_PAGE_ID_MESSAGE};
 use ou_domain_platform::testing::TwinStore;
-use ou_domain_platform::unserved::{AUTHENTICATION_REQUIRED, NOT_AUTHORIZED_FOR_PROJECT};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{

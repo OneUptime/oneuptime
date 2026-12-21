@@ -1,4 +1,5 @@
 use super::*;
+use crate::caller_guard::{CallerGuard, Check, Envelope, Permissions, TableRead};
 use crate::live_data_source::resolve_and_validate_url;
 use crate::oauth_state;
 use crate::slack_connect;
@@ -6,7 +7,6 @@ use crate::slack_settings;
 use crate::state::PlatformDomainState;
 use crate::teams_app;
 use crate::teams_connect;
-use crate::unserved::{Check, Envelope, Permissions, TableRead, Unserved};
 use crate::video_call_oauth;
 use crate::RequestHeaders;
 use axum::body::Bytes;
@@ -36,43 +36,40 @@ pub(super) mod workspace_callers {
     /// `CommonAPI.assertAuthenticatedProjectMember`: a person of the
     /// project. Signing in with Slack or Microsoft Teams, and the reads of
     /// the project's workspaces, teams, channels and chats.
-    pub(super) static MEMBER: Unserved = Unserved::sent(&[Check::Member], "");
+    pub(super) static MEMBER: CallerGuard = CallerGuard::sent(&[Check::Member]);
 
     /// A member who may manage the project's workspace connections
     /// (`WorkspaceOAuthState.MANAGE_CONNECTION_PERMISSIONS`), refused in
     /// the words of the route.
     macro_rules! managing {
         ($refusal:expr) => {
-            Unserved::sent(
-                &[
-                    Check::Member,
-                    Check::Permitted(Permissions::Listed(MANAGE_CONNECTION_PERMISSIONS), $refusal),
-                ],
-                "",
-            )
+            CallerGuard::sent(&[
+                Check::Member,
+                Check::Permitted(Permissions::Listed(MANAGE_CONNECTION_PERMISSIONS), $refusal),
+            ])
         };
     }
 
     /// `GET /slack/install-url`.
-    pub(super) static SLACK_INSTALL: Unserved =
+    pub(super) static SLACK_INSTALL: CallerGuard =
         managing!(slack_connect::SLACK_CONNECT_PERMISSION_MESSAGE);
 
     /// `PUT /slack/channel-cache`.
-    pub(super) static SLACK_CHANNEL_CACHE: Unserved = managing!(SLACK_CHANNEL_CACHE_REFUSED);
+    pub(super) static SLACK_CHANNEL_CACHE: CallerGuard = managing!(SLACK_CHANNEL_CACHE_REFUSED);
 
     /// `PUT /slack/default-workspace`.
-    pub(super) static SLACK_DEFAULT_WORKSPACE: Unserved =
+    pub(super) static SLACK_DEFAULT_WORKSPACE: CallerGuard =
         managing!(SLACK_DEFAULT_WORKSPACE_REFUSED);
 
     /// `GET /microsoft-teams/admin-consent`.
-    pub(super) static TEAMS_ADMIN_CONSENT: Unserved = managing!(TEAMS_CONNECT_REFUSED);
+    pub(super) static TEAMS_ADMIN_CONSENT: CallerGuard = managing!(TEAMS_CONNECT_REFUSED);
 
     /// `POST /matrix/test` and `POST /matrix/connect`.
-    pub(super) static MATRIX_CONNECTING: Unserved = managing!(MATRIX_CONNECT_REFUSED);
+    pub(super) static MATRIX_CONNECTING: CallerGuard = managing!(MATRIX_CONNECT_REFUSED);
 
     /// `POST /slack/channels/test`, `/microsoft-teams/channels/test` and
     /// `/microsoft-teams/chats/test`.
-    pub(super) static TEST_SEND: Unserved = Unserved::sent(TEST_SEND_CHECKS, "");
+    pub(super) static TEST_SEND: CallerGuard = CallerGuard::sent(TEST_SEND_CHECKS);
 }
 
 /// What a press of a Mattermost button, or a form it opened, is answered with when its context
@@ -81,59 +78,53 @@ pub const MATTERMOST_UNVERIFIED_PRESS: &str =
     "This button could not be verified, so nothing was done. Open the record in OneUptime instead.";
 
 /// `/mattermost/interactive`: a press of a button in Mattermost.
-pub(super) static MATTERMOST_PRESS: Unserved = Unserved {
+pub(super) static MATTERMOST_PRESS: CallerGuard = CallerGuard {
     checks: &[],
-    refusal: MATTERMOST_UNVERIFIED_PRESS,
+    unavailable: MATTERMOST_UNVERIFIED_PRESS,
     envelope: Envelope::MattermostPress,
 };
 
 /// `/mattermost/dialog`: a dialog submitted in Mattermost.
-pub(super) static MATTERMOST_DIALOG: Unserved = Unserved {
+pub(super) static MATTERMOST_DIALOG: CallerGuard = CallerGuard {
     checks: &[],
-    refusal: MATTERMOST_UNVERIFIED_PRESS,
+    unavailable: MATTERMOST_UNVERIFIED_PRESS,
     envelope: Envelope::MattermostDialog,
 };
 
 /// `VideoCallConnectionAPI`'s `/test`: whoever may create or update a
 /// connection (`assertCanTest`).
-pub(super) static VIDEO_CALL_CONNECTION_TEST: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::Member,
-        Check::Permitted(
-            Permissions::Listed(&[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "SettingsAdmin",
-                "CreateVideoCallConnection",
-                "EditVideoCallConnection",
-            ]),
-            "Project Owners, Project Admins and Settings Admins can test video call connections.",
-        ),
-    ],
-    "Testing a video call connection is not served by this OneUptime server yet.",
-);
+pub(super) static VIDEO_CALL_CONNECTION_TEST: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::Member,
+    Check::Permitted(
+        Permissions::Listed(&[
+            "ProjectOwner",
+            "ProjectAdmin",
+            "SettingsAdmin",
+            "CreateVideoCallConnection",
+            "EditVideoCallConnection",
+        ]),
+        "Project Owners, Project Admins and Settings Admins can test video call connections.",
+    ),
+]);
 
 /// `VideoCallConnectionAPI`'s `/zoom-transcript-reconnect`: whoever may
 /// read a connection's settings (`getSetupReadPermissions`).
-pub(super) static ZOOM_TRANSCRIPT_RECONNECT: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::Member,
-        Check::Permitted(
-            Permissions::Listed(&[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "SettingsAdmin",
-                "SettingsMember",
-                "SettingsViewer",
-                "ReadVideoCallConnection",
-            ]),
-            "Only people who can read the project's settings can see which video call connections to reconnect.",
-        ),
-    ],
-    "Finding the Zoom connections to reconnect is not served by this OneUptime server yet.",
-);
+pub(super) static ZOOM_TRANSCRIPT_RECONNECT: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::Member,
+    Check::Permitted(
+        Permissions::Listed(&[
+            "ProjectOwner",
+            "ProjectAdmin",
+            "SettingsAdmin",
+            "SettingsMember",
+            "SettingsViewer",
+            "ReadVideoCallConnection",
+        ]),
+        "Only people who can read the project's settings can see which video call connections to reconnect.",
+    ),
+]);
 
 /// Who may read inventory items and their relationships, as both models
 /// declare it.
@@ -432,7 +423,10 @@ pub(super) async fn slack_test_channel(
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
-    if let Some(refused) = workspace_callers::TEST_SEND.refuse_caller(&headers, &Value::Null) {
+    if let Some(refused) = workspace_callers::TEST_SEND
+        .refuse_caller_with_state(&state, &headers, &HashMap::new(), &Value::Null)
+        .await
+    {
         return refused;
     }
     slack_settings::send_test(&state, &headers, &parse_json_body(&body)).await
@@ -595,7 +589,10 @@ pub(super) async fn teams_test_channel(
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
-    if let Some(refused) = workspace_callers::TEST_SEND.refuse_caller(&headers, &Value::Null) {
+    if let Some(refused) = workspace_callers::TEST_SEND
+        .refuse_caller_with_state(&state, &headers, &HashMap::new(), &Value::Null)
+        .await
+    {
         return refused;
     }
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
@@ -974,9 +971,7 @@ pub(super) async fn mattermost_list_teams(
         return refused;
     }
     if state.store.pg_pool().is_none() {
-        return MATTERMOST_CONNECTING
-            .answer_with_state(&state, &headers, &HashMap::new(), &payload)
-            .await;
+        return MATTERMOST_CONNECTING.unavailable_response();
     }
     let Some(server_url) = payload
         .get("serverUrl")
@@ -1063,9 +1058,7 @@ pub(super) async fn mattermost_connect(
         return refused;
     }
     let Some(pool) = state.store.pg_pool() else {
-        return MATTERMOST_CONNECTING
-            .answer_with_state(&state, &headers, &HashMap::new(), &payload)
-            .await;
+        return MATTERMOST_CONNECTING.unavailable_response();
     };
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
@@ -1163,9 +1156,7 @@ pub(super) async fn mattermost_connected_teams(
         return refused;
     }
     let Some(pool) = state.store.pg_pool() else {
-        return MATTERMOST_OF_A_MEMBER
-            .answer_with_state(&state, &headers, &HashMap::new(), &empty)
-            .await;
+        return MATTERMOST_OF_A_MEMBER.unavailable_response();
     };
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
@@ -1209,9 +1200,7 @@ pub(super) async fn mattermost_set_default_team(
         return refused;
     }
     let Some(pool) = state.store.pg_pool() else {
-        return MATTERMOST_DEFAULT_TEAM
-            .answer_with_state(&state, &headers, &HashMap::new(), &payload)
-            .await;
+        return MATTERMOST_DEFAULT_TEAM.unavailable_response();
     };
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
@@ -1246,9 +1235,7 @@ pub(super) async fn mattermost_list_channels(
         return refused;
     }
     let Some(pool) = state.store.pg_pool() else {
-        return MATTERMOST_OF_A_MEMBER
-            .answer_with_state(&state, &headers, &HashMap::new(), &empty)
-            .await;
+        return MATTERMOST_OF_A_MEMBER.unavailable_response();
     };
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
@@ -1307,13 +1294,14 @@ pub(super) async fn mattermost_test_channel(
     body: Bytes,
 ) -> Response {
     let payload = parse_json_body(&body);
-    if let Some(refused) = MATTERMOST_TEST_SEND.refuse_caller(&headers, &payload) {
+    if let Some(refused) = MATTERMOST_TEST_SEND
+        .refuse_caller_with_state(&state, &headers, &HashMap::new(), &payload)
+        .await
+    {
         return refused;
     }
     let Some(pool) = state.store.pg_pool() else {
-        return MATTERMOST_TEST_SEND
-            .answer_with_state(&state, &headers, &HashMap::new(), &payload)
-            .await;
+        return MATTERMOST_TEST_SEND.unavailable_response();
     };
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
@@ -1382,9 +1370,7 @@ pub(super) async fn mattermost_account_suggestion(
         return refused;
     }
     let Some(pool) = state.store.pg_pool() else {
-        return MATTERMOST_OF_A_MEMBER
-            .answer_with_state(&state, &headers, &HashMap::new(), &empty)
-            .await;
+        return MATTERMOST_OF_A_MEMBER.unavailable_response();
     };
     let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
@@ -1443,9 +1429,7 @@ pub(super) async fn mattermost_sign_in_link(
         return refused;
     }
     let Some(pool) = state.store.pg_pool() else {
-        return MATTERMOST_OF_A_MEMBER
-            .answer_with_state(&state, &headers, &HashMap::new(), &payload)
-            .await;
+        return MATTERMOST_OF_A_MEMBER.unavailable_response();
     };
     let (project_id, user_id) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,
@@ -1523,31 +1507,26 @@ pub(super) async fn mattermost_sign_in_link(
 /// with buttons and signs no context, so no press can be verified: each is answered as Node
 /// answers one it cannot verify, and nothing is done.
 pub(super) async fn mattermost_interactive(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    body: Bytes,
+    State(_state): State<Arc<PlatformDomainState>>,
+    _headers: RequestHeaders,
+    _body: Bytes,
 ) -> Response {
-    let payload = parse_json_body(&body);
-    MATTERMOST_PRESS
-        .answer_with_state(&state, &headers, &HashMap::new(), &payload)
-        .await
+    MATTERMOST_PRESS.unavailable_response()
 }
 
 /// `/mattermost/dialog`: a form a press opened, submitted in Mattermost. Like a press, it
 /// carries nothing this server signed, so nothing is done; a cancelled form is answered with
 /// nothing, as Node answers it.
 pub(super) async fn mattermost_dialog(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
+    State(_state): State<Arc<PlatformDomainState>>,
+    _headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
     let payload = parse_json_body(&body);
     if payload.get("cancelled") == Some(&Value::Bool(true)) {
         return Json(json!({})).into_response();
     }
-    MATTERMOST_DIALOG
-        .answer_with_state(&state, &headers, &HashMap::new(), &payload)
-        .await
+    MATTERMOST_DIALOG.unavailable_response()
 }
 
 // ---------- VideoCallConnectionAPI (/test & /zoom-transcript-reconnect) ----------
@@ -1562,9 +1541,7 @@ pub(super) async fn video_call_connection_test(
         return refused;
     }
     let Some(pool) = state.store.pg_pool() else {
-        return VIDEO_CALL_CONNECTION_TEST
-            .answer_with_state(&state, &headers, &HashMap::new(), &payload)
-            .await;
+        return VIDEO_CALL_CONNECTION_TEST.unavailable_response();
     };
     let Some(conn_id) = payload
         .get("videoCallConnectionId")
@@ -1675,9 +1652,7 @@ pub(super) async fn video_call_zoom_transcript_reconnect(
         return refused;
     }
     let Some(pool) = state.store.pg_pool() else {
-        return ZOOM_TRANSCRIPT_RECONNECT
-            .answer_with_state(&state, &headers, &HashMap::new(), &empty)
-            .await;
+        return ZOOM_TRANSCRIPT_RECONNECT.unavailable_response();
     };
     let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
         Ok(ids) => ids,

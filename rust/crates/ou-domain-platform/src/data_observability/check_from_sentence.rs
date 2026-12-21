@@ -14,6 +14,7 @@
 //! in, when it is one the Dashboard is read in: one more line in the system message. Anything
 //! else sent as a language is dropped at the route and never reaches the prompt.
 
+use crate::caller_guard::{CallerGuard, AI_UNAVAILABLE};
 use crate::data_observability::asset_facts::{read_data_asset_columns, DataAssetColumn};
 use crate::data_observability::check_rules::{
     check_custom_sql_for_dialect, check_mongo_pipeline, DATAVERSE_NO_WITH_MESSAGE,
@@ -26,7 +27,6 @@ use crate::served_route::{answer, Call};
 use crate::service_map_details::request_id_of;
 use crate::state::PlatformDomainState;
 use crate::tool_import::json_text::{self, JsonNode};
-use crate::unserved::Unserved;
 use crate::RequestHeaders;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -697,11 +697,11 @@ pub async fn draft_check_from_sentence(
 
 /// What `checks/suggest` asks of its caller first (`OPERATE_PERMISSIONS`): a member of the
 /// project who may operate Data Observability, while the server has it on.
-static CHECK_SUGGEST: &Unserved = &DO_OPERATE;
+static CHECK_SUGGEST: &CallerGuard = &DO_OPERATE;
 
 /// `POST /data-observability/checks/suggest`: a check of the body's `dataAssetId` from its
-/// `sentence`, in its `language` where that is one the Dashboard is read in. Answered as not
-/// served by a server whose platform has no OneUptime AI to ask.
+/// `sentence`, in its `language` where that is one the Dashboard is read in. Answers
+/// [`AI_UNAVAILABLE`] when the server has no OneUptime AI configured.
 pub async fn post_check_suggest(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -713,9 +713,7 @@ pub async fn post_check_suggest(
         Err(refused) => return refused,
     };
     let Some(llm) = state.project_llm.clone() else {
-        return CHECK_SUGGEST
-            .answer_with_state(&state, &headers, &params, &call.body)
-            .await;
+        return CHECK_SUGGEST.unavailable_response_with(AI_UNAVAILABLE);
     };
     answer(suggest(&call, llm.as_ref()).await, request_id_of(&headers))
 }

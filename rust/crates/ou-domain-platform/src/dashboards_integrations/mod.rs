@@ -14,7 +14,7 @@ mod workspaces;
 pub(crate) use header_counts::*;
 use home_overview::*;
 use public_dashboard::*;
-pub use video_and_ai_query::*;
+pub(crate) use video_and_ai_query::*;
 pub use workspaces::*;
 
 use crate::state::{DashboardRecord, PlatformDomainState};

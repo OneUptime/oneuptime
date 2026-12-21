@@ -1,12 +1,12 @@
-//! DataSourceAPI test/query handlers, automatic protections, and Data Observability / Data Security unserved definitions.
+//! DataSourceAPI test/query handlers, automatic protections, and Data Observability / Data Security caller guards.
 
 use super::*;
+use crate::caller_guard::{first_refusal, CallerGuard, Check, Holding, Model, Permissions};
 use crate::custom_domain_readiness::no_cache_json;
 use crate::dashboards_integrations::dashboard_pg_service;
 use crate::security_protected_addresses::ProtectedAddressGroup;
 use crate::state::{DataSourceQueryRequest, DataSourceRecord, PlatformDomainState};
 use crate::telemetry_reads::service_filter_of;
-use crate::unserved::{first_refusal, Check, Holding, Model, Permissions, Unserved};
 use crate::{assert_authenticated_project_member, PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::State;
@@ -249,7 +249,7 @@ pub(super) async fn data_source_query(
 }
 
 // ============================================================================
-// Routes Not Served Yet: Node's Refusals of the Caller, Then This Server's
+// Route Caller Guards: Node's Refusals of the Caller
 // ============================================================================
 
 /// A security event read: `new SecurityEvent().getReadPermissions()`.
@@ -270,39 +270,32 @@ pub(crate) const SECURITY_EVENT_READER: &[Check] = &[
 ];
 
 /// `SecurityCaseAPI`'s `/incident-security`, in Node's order and words
-/// ([`crate::security_incident_security`]); only a server without the database to read it from
-/// answers that it does not serve it.
-pub(crate) static INCIDENT_SECURITY: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::Member,
-        Check::CanRead(
-            "SecurityCase",
-            "Reading security cases takes a Security role, or Project Owner or Project Admin.",
-        ),
-    ],
-    "Reading an incident's security cases is not served by this OneUptime server yet.",
-);
+/// ([`crate::security_incident_security`]).
+pub(crate) static INCIDENT_SECURITY: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::Member,
+    Check::CanRead(
+        "SecurityCase",
+        "Reading security cases takes a Security role, or Project Owner or Project Admin.",
+    ),
+]);
 
 /// `SecurityProtectedEntityAPI`'s `/automatic`.
-static AUTOMATIC_PROTECTIONS: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanRead(
-            "SecurityProtectedEntity",
-            "Reading what OneUptime protects takes a role that can read Protected Entities.",
-        ),
-    ],
-    "Reading what OneUptime protects is not served by this OneUptime server yet.",
-);
+static AUTOMATIC_PROTECTIONS: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::SecurityEvents),
+    Check::Principal,
+    Check::CanRead(
+        "SecurityProtectedEntity",
+        "Reading what OneUptime protects takes a role that can read Protected Entities.",
+    ),
+]);
 
 /// `SecurityProtectedEntityAPI`'s `/security-protected-entity/automatic`: what OneUptime protects
 /// of the project by itself, source by source, read as the caller reads
 /// (`SecurityProtectedAddresses.listAutomaticProtections`): a kind of record they may not read is
-/// listed as not read. Asks what Node's route asks first; a store that reads none of it answers
-/// that it is not served.
+/// listed as not read. Asks what Node's route asks first; a store without PostgreSQL answers with
+/// [`crate::caller_guard::STORE_UNAVAILABLE`].
 pub(super) async fn automatic_protections(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -338,24 +331,12 @@ pub(super) async fn automatic_protections(
                 .map(ProtectedAddressGroup::to_json)
                 .collect::<Vec<_>>(),
         })),
-        Ok(None) => {
-            AUTOMATIC_PROTECTIONS
-                .answer_with_state(&state, &headers, &no_params, &body)
-                .await
-        }
+        Ok(None) => AUTOMATIC_PROTECTIONS.unavailable_response(),
         Err(error) => error.into_response(),
     }
 }
 
 // ---- Data Observability ----------------------------------------------------
-
-/// What Data Observability's routes are refused with here.
-pub const DATA_OBSERVABILITY_NOT_SERVED: &str =
-    "Data Observability is not served by this OneUptime server yet.";
-
-/// What the data product badge is refused with here.
-pub const DATA_PRODUCT_BADGE_NOT_SERVED: &str =
-    "Data product badges are not served by this OneUptime server yet.";
 
 /// `DATA_OBSERVABILITY_READ_PERMISSIONS`.
 const DATA_OBSERVABILITY_READ: &[&str] = &[
@@ -398,79 +379,60 @@ pub(crate) const DATA_OBSERVABILITY_REFUSED: &str =
     "You do not have permission to do this in Data Observability.";
 
 /// A Data Observability read: a signed-in member who may read it.
-pub(crate) const DO_READ: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::Member,
-        Check::Permitted(
-            Permissions::Listed(DATA_OBSERVABILITY_READ),
-            DATA_OBSERVABILITY_REFUSED,
-        ),
-    ],
-    DATA_OBSERVABILITY_NOT_SERVED,
-);
+pub(crate) const DO_READ: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::Member,
+    Check::Permitted(
+        Permissions::Listed(DATA_OBSERVABILITY_READ),
+        DATA_OBSERVABILITY_REFUSED,
+    ),
+]);
 
 /// A Data Observability read the project's API keys may make too
 /// (`allowsApiKey`): what a build in CI signs in with.
-pub(crate) const DO_READ_BY_KEY: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::Principal,
-        Check::Permitted(
-            Permissions::Listed(DATA_OBSERVABILITY_READ),
-            DATA_OBSERVABILITY_REFUSED,
-        ),
-    ],
-    DATA_OBSERVABILITY_NOT_SERVED,
-);
+pub(crate) const DO_READ_BY_KEY: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::Principal,
+    Check::Permitted(
+        Permissions::Listed(DATA_OBSERVABILITY_READ),
+        DATA_OBSERVABILITY_REFUSED,
+    ),
+]);
 
 /// A Data Observability action.
-pub(crate) const DO_OPERATE: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::DataObservability),
-        Check::Member,
-        Check::Permitted(
-            Permissions::Listed(DATA_OBSERVABILITY_OPERATE),
-            DATA_OBSERVABILITY_REFUSED,
-        ),
-    ],
-    DATA_OBSERVABILITY_NOT_SERVED,
-);
+pub(crate) const DO_OPERATE: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::DataObservability),
+    Check::Member,
+    Check::Permitted(
+        Permissions::Listed(DATA_OBSERVABILITY_OPERATE),
+        DATA_OBSERVABILITY_REFUSED,
+    ),
+]);
 
 /// A Data Observability action the project's API keys may take too.
-pub(crate) const DO_OPERATE_BY_KEY: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::DataObservability),
-        Check::Principal,
-        Check::Permitted(
-            Permissions::Listed(DATA_OBSERVABILITY_OPERATE),
-            DATA_OBSERVABILITY_REFUSED,
-        ),
-    ],
-    DATA_OBSERVABILITY_NOT_SERVED,
-);
+pub(crate) const DO_OPERATE_BY_KEY: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::DataObservability),
+    Check::Principal,
+    Check::Permitted(
+        Permissions::Listed(DATA_OBSERVABILITY_OPERATE),
+        DATA_OBSERVABILITY_REFUSED,
+    ),
+]);
 
 /// A change of what Data Observability connects to.
-pub(crate) const DO_CONNECT: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::DataObservability),
-        Check::Member,
-        Check::Permitted(
-            Permissions::Listed(DATA_OBSERVABILITY_CONNECT),
-            DATA_OBSERVABILITY_REFUSED,
-        ),
-    ],
-    DATA_OBSERVABILITY_NOT_SERVED,
-);
+pub(crate) const DO_CONNECT: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::DataObservability),
+    Check::Member,
+    Check::Permitted(
+        Permissions::Listed(DATA_OBSERVABILITY_CONNECT),
+        DATA_OBSERVABILITY_REFUSED,
+    ),
+]);
 
 // ---- Data Security ----------------------------------------------------------
-
-/// What Data Security's routes are refused with here.
-pub const DATA_SECURITY_NOT_SERVED: &str =
-    "Data Security is not served by this OneUptime server yet.";
 
 /// What Data Security refuses a caller without the role with.
 const DATA_SECURITY_REFUSED: &str = "You do not have permission to do this in Data Security.";
@@ -479,17 +441,14 @@ const DATA_SECURITY_REFUSED: &str = "You do not have permission to do this in Da
 /// `permissions === READ_PERMISSIONS` does).
 macro_rules! data_security_read_route {
     ($($permission:literal),+ $(,)?) => {
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::Member,
-                Check::Permitted(
-                    Permissions::Listed(&[$($permission),+]),
-                    DATA_SECURITY_REFUSED,
-                ),
-            ],
-            DATA_SECURITY_NOT_SERVED,
-        )
+        CallerGuard::thrown(&[
+            Check::SignedIn,
+            Check::Member,
+            Check::Permitted(
+                Permissions::Listed(&[$($permission),+]),
+                DATA_SECURITY_REFUSED,
+            ),
+        ])
     };
 }
 
@@ -497,23 +456,20 @@ macro_rules! data_security_read_route {
 /// refused while Data Security is switched off on the server.
 macro_rules! data_security_route {
     ($($permission:literal),+ $(,)?) => {
-        Unserved::thrown(
-            &[
-                Check::SignedIn,
-                Check::ProductOn(ProductKey::DataSecurity),
-                Check::Member,
-                Check::Permitted(
-                    Permissions::Listed(&[$($permission),+]),
-                    DATA_SECURITY_REFUSED,
-                ),
-            ],
-            DATA_SECURITY_NOT_SERVED,
-        )
+        CallerGuard::thrown(&[
+            Check::SignedIn,
+            Check::ProductOn(ProductKey::DataSecurity),
+            Check::Member,
+            Check::Permitted(
+                Permissions::Listed(&[$($permission),+]),
+                DATA_SECURITY_REFUSED,
+            ),
+        ])
     };
 }
 
 /// `DATA_SECURITY_READ_PERMISSIONS`: who reads the stores.
-pub(crate) const DS_READ: Unserved = data_security_read_route!(
+pub(crate) const DS_READ: CallerGuard = data_security_read_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -523,7 +479,7 @@ pub(crate) const DS_READ: Unserved = data_security_read_route!(
 );
 
 /// `DATA_SECURITY_OPERATE_PERMISSIONS`: who changes the stores.
-pub(crate) const DS_OPERATE: Unserved = data_security_route!(
+pub(crate) const DS_OPERATE: CallerGuard = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -532,7 +488,7 @@ pub(crate) const DS_OPERATE: Unserved = data_security_route!(
 );
 
 /// `EXPLAIN_ISSUE_PERMISSIONS`: who reads the issues.
-pub(crate) const DS_READ_ISSUES: Unserved = data_security_route!(
+pub(crate) const DS_READ_ISSUES: CallerGuard = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -542,7 +498,7 @@ pub(crate) const DS_READ_ISSUES: Unserved = data_security_route!(
 );
 
 /// `DATA_SECURITY_ISSUE_PERMISSIONS`: who works the issues.
-pub(crate) const DS_WORK_ISSUES: Unserved = data_security_route!(
+pub(crate) const DS_WORK_ISSUES: CallerGuard = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -551,7 +507,7 @@ pub(crate) const DS_WORK_ISSUES: Unserved = data_security_route!(
 );
 
 /// `DATA_SECURITY_SCRUB_PERMISSIONS`: who may scrub a finding's data.
-pub(crate) const DS_SCRUB: Unserved = data_security_route!(
+pub(crate) const DS_SCRUB: CallerGuard = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "CreateProjectLogScrubRule",
@@ -560,14 +516,14 @@ pub(crate) const DS_SCRUB: Unserved = data_security_route!(
 );
 
 /// `DROP_METRIC_PERMISSIONS`.
-pub(crate) const DS_DROP_METRIC: Unserved = data_security_route!(
+pub(crate) const DS_DROP_METRIC: CallerGuard = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "CreateProjectMetricPipelineRule",
 );
 
 /// `OCCURRENCE_PERMISSIONS`.
-pub(crate) const DS_OCCURRENCES: Unserved = data_security_route!(
+pub(crate) const DS_OCCURRENCES: CallerGuard = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -576,7 +532,7 @@ pub(crate) const DS_OCCURRENCES: Unserved = data_security_route!(
 );
 
 /// `APPLY_TO_SIMILAR_PERMISSIONS`.
-pub(crate) const DS_SIMILAR: Unserved = data_security_route!(
+pub(crate) const DS_SIMILAR: CallerGuard = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -585,7 +541,7 @@ pub(crate) const DS_SIMILAR: Unserved = data_security_route!(
 );
 
 /// `AI_PROPOSAL_PERMISSIONS`.
-pub(crate) const DS_AI_PROPOSAL: Unserved = data_security_route!(
+pub(crate) const DS_AI_PROPOSAL: CallerGuard = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -595,25 +551,22 @@ pub(crate) const DS_AI_PROPOSAL: Unserved = data_security_route!(
 );
 
 /// `fix-with-ai` on a Data Security issue: starts a task in Code too.
-pub(crate) const DS_FIX_WITH_AI: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::DataSecurity),
-        Check::ProductOn(ProductKey::Code),
-        Check::Member,
-        Check::Permitted(
-            Permissions::Listed(&[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "SecurityAdmin",
-                "SecurityMember",
-                "EditDataSecurityIssue",
-            ]),
-            DATA_SECURITY_REFUSED,
-        ),
-    ],
-    DATA_SECURITY_NOT_SERVED,
-);
+pub(crate) const DS_FIX_WITH_AI: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::DataSecurity),
+    Check::ProductOn(ProductKey::Code),
+    Check::Member,
+    Check::Permitted(
+        Permissions::Listed(&[
+            "ProjectOwner",
+            "ProjectAdmin",
+            "SecurityAdmin",
+            "SecurityMember",
+            "EditDataSecurityIssue",
+        ]),
+        DATA_SECURITY_REFUSED,
+    ),
+]);
 
 /// Who reads a Data Security issue (`ISSUE_GROUP_READ_PERMISSIONS`).
 const ISSUE_READERS: Permissions =
@@ -621,58 +574,52 @@ const ISSUE_READERS: Permissions =
 
 /// `/data-security-issue-group/:id/fix-plan`: a group's fix plan is for
 /// anyone who reads issues (`DataSecurityIssueGroups.canReadAny`).
-pub(crate) const DS_GROUP_FIX_PLAN: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::DataSecurity),
-        Check::Member,
-        Check::Permitted(
-            Permissions::Listed(&[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "SecurityAdmin",
-                "SecurityMember",
-                "SecurityViewer",
-                "ReadDataSecurityIssue",
-            ]),
-            DATA_SECURITY_REFUSED,
-        ),
-        Check::Holds(
-            Holding::AnyOf(ISSUE_READERS),
-            "Groups of issues are for those who read Data Security issues.",
-        ),
-    ],
-    DATA_SECURITY_NOT_SERVED,
-);
+pub(crate) const DS_GROUP_FIX_PLAN: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::DataSecurity),
+    Check::Member,
+    Check::Permitted(
+        Permissions::Listed(&[
+            "ProjectOwner",
+            "ProjectAdmin",
+            "SecurityAdmin",
+            "SecurityMember",
+            "SecurityViewer",
+            "ReadDataSecurityIssue",
+        ]),
+        DATA_SECURITY_REFUSED,
+    ),
+    Check::Holds(
+        Holding::AnyOf(ISSUE_READERS),
+        "Groups of issues are for those who read Data Security issues.",
+    ),
+]);
 
 /// `/data-security-issue-group/:id/fix`: asking for a group's fix is for one
 /// who reads issues across the whole project (`DataSecurityIssueGroups.canRead`).
-pub(crate) const DS_GROUP_FIX: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::DataSecurity),
-        Check::Member,
-        Check::Permitted(
-            Permissions::Listed(&[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "SecurityAdmin",
-                "SecurityMember",
-                "EditDataSecurityIssue",
-                "EditDataStore",
-            ]),
-            DATA_SECURITY_REFUSED,
-        ),
-        Check::Holds(
-            Holding::AcrossProject(ISSUE_READERS),
-            "Asking for a group's fix takes permission to read Data Security issues across the whole project.",
-        ),
-    ],
-    DATA_SECURITY_NOT_SERVED,
-);
+pub(crate) const DS_GROUP_FIX: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::DataSecurity),
+    Check::Member,
+    Check::Permitted(
+        Permissions::Listed(&[
+            "ProjectOwner",
+            "ProjectAdmin",
+            "SecurityAdmin",
+            "SecurityMember",
+            "EditDataSecurityIssue",
+            "EditDataStore",
+        ]),
+        DATA_SECURITY_REFUSED,
+    ),
+    Check::Holds(
+        Holding::AcrossProject(ISSUE_READERS),
+        "Asking for a group's fix takes permission to read Data Security issues across the whole project.",
+    ),
+]);
 
 /// `EXPOSURE_ASSESSMENT_READ_PERMISSIONS`: `/security-case/:id/exposure-assessment`.
-pub(crate) static EXPOSURE_ASSESSMENT: Unserved = data_security_route!(
+pub(crate) static EXPOSURE_ASSESSMENT: CallerGuard = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -682,7 +629,7 @@ pub(crate) static EXPOSURE_ASSESSMENT: Unserved = data_security_route!(
 );
 
 /// `EXPOSURE_ASSESSMENT_CHANGE_PERMISSIONS`.
-pub(crate) const DS_ASSESS_EXPOSURE: Unserved = data_security_route!(
+pub(crate) const DS_ASSESS_EXPOSURE: CallerGuard = data_security_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -692,21 +639,16 @@ pub(crate) const DS_ASSESS_EXPOSURE: Unserved = data_security_route!(
 
 /// `DataSecurityActionAPI`'s run: a person of the project or its API key,
 /// with no sign-in middleware ahead of it.
-pub(crate) static DATA_SECURITY_ACTION_RUN: Unserved = Unserved::thrown(
-    &[Check::DataSecurityActionProducts, Check::Principal],
-    DATA_SECURITY_NOT_SERVED,
-);
+pub(crate) static DATA_SECURITY_ACTION_RUN: CallerGuard =
+    CallerGuard::thrown(&[Check::DataSecurityActionProducts, Check::Principal]);
 
 /// `DataSecurityCustomDataTypeAPI`'s draft.
-pub(crate) const DESCRIBE_DATA_TYPE: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::DataSecurity),
-        Check::Member,
-        Check::CanCreate(
-            "DataSecurityCustomDataType",
-            "Describing a data type takes a role that can create data types.",
-        ),
-    ],
-    DATA_SECURITY_NOT_SERVED,
-);
+pub(crate) const DESCRIBE_DATA_TYPE: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::DataSecurity),
+    Check::Member,
+    Check::CanCreate(
+        "DataSecurityCustomDataType",
+        "Describing a data type takes a role that can create data types.",
+    ),
+]);

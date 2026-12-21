@@ -15,8 +15,8 @@
 //! - resolves service display names from `Service` with the caller's props;
 //! - assembles `{ startTime, endTime, queues, services, flows, truncation }`.
 
+use crate::caller_guard::{CallerGuard, Check, Holding, Model};
 use crate::state::PlatformDomainState;
-use crate::unserved::{Check, Holding, Model, Unserved};
 use crate::RequestHeaders;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -64,17 +64,14 @@ const CLICKHOUSE_READ_TIMEOUT_SECS: u64 = 15;
 const SERVICE_NAME_CHUNK_SIZE: usize = 1_000;
 
 /// Auth checks matching Node's `MessageQueueTopologyAPI` before touching the body.
-pub static MESSAGE_QUEUE_TOPOLOGY_AUTH: Unserved = Unserved::thrown(
-    &[
-        Check::TenantScoped,
-        Check::OneProjectAtATime("The queues topology is read one project at a time."),
-        Check::Holds(
-            Holding::ModelRead(Model::Analytics("SpanItemV3")),
-            TRACES_REFUSED,
-        ),
-    ],
-    "",
-);
+pub static MESSAGE_QUEUE_TOPOLOGY_AUTH: CallerGuard = CallerGuard::thrown(&[
+    Check::TenantScoped,
+    Check::OneProjectAtATime("The queues topology is read one project at a time."),
+    Check::Holds(
+        Holding::ModelRead(Model::Analytics("SpanItemV3")),
+        TRACES_REFUSED,
+    ),
+]);
 
 /// Live `MessageQueue` row loaded from PostgreSQL.
 #[derive(Debug, Clone)]

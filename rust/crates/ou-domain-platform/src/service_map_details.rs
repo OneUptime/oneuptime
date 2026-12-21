@@ -19,9 +19,9 @@
 //! those rows' ids reach ClickHouse, as bound parameters. Spans are read
 //! only for services whose traces the caller may read.
 
+use crate::caller_guard::{CallerGuard, Check, Holding, Model, TableRead};
 use crate::dashboards_integrations::dashboard_pg_service;
 use crate::state::PlatformDomainState;
-use crate::unserved::{Check, Holding, Model, TableRead, Unserved};
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::State;
@@ -88,17 +88,14 @@ const NO_CLICKHOUSE: &str =
 
 /// Who may ask for an edge's call history: someone signed in, or holding a
 /// key, who names a project and may read its traces.
-static TIMESERIES_CALLER: Unserved = Unserved::thrown(
-    &[
-        Check::Credentials,
-        Check::ProjectInRequest,
-        Check::Holds(
-            Holding::ModelRead(Model::Analytics("SpanItemV3")),
-            TRACES_REFUSED,
-        ),
-    ],
-    "",
-);
+static TIMESERIES_CALLER: CallerGuard = CallerGuard::thrown(&[
+    Check::Credentials,
+    Check::ProjectInRequest,
+    Check::Holds(
+        Holding::ModelRead(Model::Analytics("SpanItemV3")),
+        TRACES_REFUSED,
+    ),
+]);
 
 /// The read of the project's services that both routes make. `Service`
 /// declares some of its readers twice, and Node's refusal names them as
@@ -129,10 +126,10 @@ pub static SERVICE_NAMES_READ: TableRead = TableRead {
 };
 
 /// The status route asks only for a project before it reads the body.
-static STATUS_CALLER: Unserved = Unserved::thrown(&[Check::ProjectInRequest], "");
+static STATUS_CALLER: CallerGuard = CallerGuard::thrown(&[Check::ProjectInRequest]);
 
 /// The read of the project's services, refused in Node's words.
-static SERVICES_READ: Unserved = Unserved::thrown(&[Check::Reads(&SERVICE_NAMES_READ)], "");
+static SERVICES_READ: CallerGuard = CallerGuard::thrown(&[Check::Reads(&SERVICE_NAMES_READ)]);
 
 // ============================================================================
 // Shared answers

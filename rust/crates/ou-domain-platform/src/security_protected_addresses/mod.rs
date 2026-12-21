@@ -32,10 +32,10 @@ mod tests;
 pub(crate) use checker::*;
 pub(crate) use listing::*;
 
+use crate::caller_guard::{holds_any_of, Model};
 use crate::security_data_hooks::network_address_block::{
     canonical_address, contains_block, parse, AddressFamily, NetworkAddressBlock,
 };
-use crate::unserved::{holds_any_of, Model};
 use ou_db_pg::{DatabaseRequestType, InteractionProps};
 use ou_http_kit::ssrf::SsrfPolicy;
 use parking_lot::Mutex;

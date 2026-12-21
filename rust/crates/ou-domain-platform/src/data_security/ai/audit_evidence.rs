@@ -10,6 +10,7 @@ use super::compliance_input::{
 };
 use super::input::Prompt;
 use super::strict_answer::{read_strict_answer, Shape};
+use crate::caller_guard::caller_holds_any;
 use crate::data_security::audit_evidence::{
     audit_evidence_entry_key, edit_audit_evidence_paragraph, hold_audit_evidence_to_facts,
     is_evidence_paragraph_stale, merge_audit_evidence_draft, read_project_audit_evidence,
@@ -20,7 +21,6 @@ use crate::data_security::audit_evidence::{
 use crate::data_security::audit_evidence_reader::{read_audit_evidence, AuditEvidenceRead};
 use crate::data_security::compliance::FRAMEWORKS;
 use crate::data_security::record_reader::RecordReader;
-use crate::unserved::caller_holds_any;
 use chrono::{DateTime, Utc};
 use ou_ai::ProjectLlm;
 use ou_database_agent::js::is_js_uuid;

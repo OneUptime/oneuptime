@@ -19,7 +19,7 @@
 //! Nothing says a group was cut down: that alone would tell of the stores left out.
 
 use super::grouping::{facts_of_stores, managed_as_code, Cause, GroupFacts, GroupStore, Tags};
-use crate::unserved::{holds_any_of, Model};
+use crate::caller_guard::{holds_any_of, Model};
 use chrono::{DateTime, Duration, Utc};
 use ou_database_agent::js::{is_js_uuid, locale_compare};
 use ou_db_pg::{find_table, DatabaseRequestType, DbError, InteractionProps, PgService};

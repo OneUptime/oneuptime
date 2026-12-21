@@ -3,6 +3,7 @@
 //! `Types/SecurityEvent/DetectionRetrohunt.ts`).
 
 use crate::caller::RequestHeaders;
+use crate::caller_guard::{first_refusal, Check, Envelope};
 use crate::dashboards_integrations::dashboard_pg_service;
 use crate::detection_reads::{
     check_read_fits, push_second, read_date, read_number, read_text, DetectionMatchGroup,
@@ -31,7 +32,6 @@ use crate::sigma_correlations::{
     Correlation, CorrelationMatches, CorrelationRead, TEMPORAL_CANDIDATE_LIMIT,
 };
 use crate::state::PlatformDomainState;
-use crate::unserved::{first_refusal, Check, Envelope};
 use crate::PlatformError;
 use axum::body::Bytes;
 use axum::extract::State;

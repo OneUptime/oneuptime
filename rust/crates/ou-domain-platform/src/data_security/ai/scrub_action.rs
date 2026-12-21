@@ -18,6 +18,7 @@ use super::scrub_writer::{
     ScrubRuleWriterOutcome, ScrubRuleWriterPlace, ScrubRuleWriterRule,
     MAX_SCRUB_RULE_WRITER_PLACES,
 };
+use crate::caller_guard::holds_any_of;
 use crate::data_security::checks::{
     check_of as check_info, is_telemetry_finding_check, telemetry_check_of_data_type,
     CheckedFinding, FINDING_FRESHNESS_IN_DAYS,
@@ -47,7 +48,6 @@ use crate::data_security::telemetry_scrub_coverage::{
 use crate::data_security::telemetry_scrub_target::{ScrubRuleSignal, ScrubTarget};
 use crate::drop_filter_impact::Signal;
 use crate::scrub_rule_readers::{find_scrub_rule_readers_with_service, ScrubRuleReading};
-use crate::unserved::holds_any_of;
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::ProjectLlm;
 use ou_db_pg::{find_table, DbError, DeleteBy, InteractionProps, PgService};

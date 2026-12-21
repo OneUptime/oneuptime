@@ -11,6 +11,7 @@
 //! Read with the caller's own permissions, inside the project, bounded.
 
 use crate::caller::RequestHeaders;
+use crate::caller_guard::first_refusal;
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::security_case_values::CaseValues;
 use crate::security_data::INCIDENT_SECURITY;
@@ -18,7 +19,6 @@ use crate::security_data_hooks::common::{date_of, date_text, object, table};
 use crate::security_entity_risk::score::entity_risk_key;
 use crate::security_signals::entities::read_security_entities;
 use crate::state::PlatformDomainState;
-use crate::unserved::first_refusal;
 use crate::PlatformError;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -84,11 +84,8 @@ pub(crate) async fn post_incident_security(
         Err(refused) => return refused.into_response(),
     };
     let project_id = props.normalized_tenant_id().unwrap_or_default();
-    // A server without the database to read them from says it does not serve them.
     let Some(pool) = state.store.pg_pool() else {
-        return INCIDENT_SECURITY
-            .answer_with_state(&state, &headers, &no_params, &body)
-            .await;
+        return INCIDENT_SECURITY.unavailable_response();
     };
     let Some(incident_id) = body
         .get("incidentId")

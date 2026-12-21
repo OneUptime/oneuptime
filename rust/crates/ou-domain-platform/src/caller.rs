@@ -32,6 +32,7 @@ use ou_base_api::{
 use ou_db_pg::{InteractionProps, RbacEngine, UserType};
 use ou_wire::ExceptionCode;
 
+pub use crate::caller_guard::{CallerGuard, AI_UNAVAILABLE, STORE_UNAVAILABLE};
 use crate::state::{CallerPrincipal, CredentialKind, PlatformDomainState};
 use crate::PlatformError;
 

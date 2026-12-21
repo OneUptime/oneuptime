@@ -525,7 +525,7 @@ pub(super) async fn write_case_feed_pg(
 
 mod blocklist_feed;
 mod case_routes;
-mod data_sources_and_unserved;
+mod data_sources_and_guards;
 mod playbook_routes;
 
 pub use blocklist_feed::{
@@ -537,16 +537,13 @@ pub use blocklist_feed::{
 };
 pub(crate) use case_routes::reads_security_case;
 pub use case_routes::SECURITY_CASE_EVENTS_CASE_NOT_FOUND;
-pub(crate) use data_sources_and_unserved::{
+pub(crate) use data_sources_and_guards::{
     DATA_OBSERVABILITY_CONNECT, DATA_OBSERVABILITY_REFUSED, DATA_SECURITY_ACTION_RUN,
     DESCRIBE_DATA_TYPE, DO_CONNECT, DO_OPERATE, DO_OPERATE_BY_KEY, DO_READ, DO_READ_BY_KEY,
     DS_AI_PROPOSAL, DS_ASSESS_EXPOSURE, DS_DROP_METRIC, DS_FIX_WITH_AI, DS_GROUP_FIX,
     DS_GROUP_FIX_PLAN, DS_OCCURRENCES, DS_OPERATE, DS_READ, DS_READ_ISSUES, DS_SCRUB, DS_SIMILAR,
     DS_WORK_ISSUES, EXPOSURE_ASSESSMENT, INCIDENT_SECURITY, SECURITY_EVENT_READ,
     SECURITY_EVENT_READER,
-};
-pub use data_sources_and_unserved::{
-    DATA_OBSERVABILITY_NOT_SERVED, DATA_PRODUCT_BADGE_NOT_SERVED, DATA_SECURITY_NOT_SERVED,
 };
 
 use blocklist_feed::{
@@ -560,7 +557,7 @@ use case_routes::{
     security_case_ai_triage_evidence, security_case_ai_triage_start,
     security_case_declare_incident, security_case_evidence_file, security_case_overview,
 };
-use data_sources_and_unserved::{automatic_protections, data_source_query, data_source_test};
+use data_sources_and_guards::{automatic_protections, data_source_query, data_source_test};
 use playbook_routes::{
     playbook_run_approval_readout, playbook_run_approve, playbook_run_reject, playbook_run_undo,
 };

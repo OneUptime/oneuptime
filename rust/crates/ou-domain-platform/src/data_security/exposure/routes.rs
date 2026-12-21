@@ -16,11 +16,11 @@ use super::assessment::{
     set_people_places_for_person, Desk,
 };
 use super::stored::DraftPart;
+use crate::caller_guard::{CallerGuard, AI_UNAVAILABLE};
 use crate::security_data::{DS_ASSESS_EXPOSURE, EXPOSURE_ASSESSMENT};
 use crate::served_route::{answer, Call};
 use crate::service_map_details::request_id_of;
 use crate::state::PlatformDomainState;
-use crate::unserved::Unserved;
 use crate::RequestHeaders;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -34,7 +34,7 @@ use uuid::Uuid;
 
 /// Who may start an assessment: who may edit the case (`EXPOSURE_ASSESSMENT_CHANGE_PERMISSIONS`);
 /// the start then holds them to reading the store and its findings too.
-static ASSESS_GUARD: Unserved = DS_ASSESS_EXPOSURE;
+static ASSESS_GUARD: CallerGuard = DS_ASSESS_EXPOSURE;
 
 /// `readId`: the path's case, refused as Node refused a malformed one.
 fn case_id(params: &HashMap<String, String>) -> Result<Uuid, DbError> {
@@ -114,7 +114,8 @@ pub(crate) async fn assess_exposure(
 }
 
 /// `/security-case/:id/exposure-assessment/draft`: OneUptime AI writes the assessment up, every
-/// part a person edited kept as written. A server without OneUptime AI refuses it as not served.
+/// part a person edited kept as written. Answers [`AI_UNAVAILABLE`] when OneUptime AI is not
+/// configured.
 pub(crate) async fn draft_exposure(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -126,9 +127,7 @@ pub(crate) async fn draft_exposure(
         Err(refused) => return refused,
     };
     let Some(llm) = state.project_llm.clone() else {
-        return ASSESS_GUARD
-            .answer_with_state(&state, &headers, &params, &call.body)
-            .await;
+        return ASSESS_GUARD.unavailable_response_with(AI_UNAVAILABLE);
     };
     let result = match case_id(&params) {
         Ok(security_case_id) => {

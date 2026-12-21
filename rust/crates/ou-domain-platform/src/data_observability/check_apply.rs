@@ -9,6 +9,7 @@
 //! the checks' own service, with its checks and hooks; each saved check's alert is set up after.
 
 use crate::caller::RequestHeaders;
+use crate::caller_guard::CallerGuard;
 use crate::data_observability::check_alerts::sync_data_check_alert;
 use crate::data_observability::check_manifest::{read_data_check_manifest, DataCheckManifestEntry};
 use crate::data_observability::check_rules::{
@@ -16,7 +17,6 @@ use crate::data_observability::check_rules::{
 };
 use crate::data_observability::js::json_number;
 use crate::state::PlatformDomainState;
-use crate::unserved::Unserved;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
@@ -590,9 +590,8 @@ pub async fn apply_data_checks(
     Ok(result)
 }
 
-/// What `checks/apply` asks of its caller first (`OPERATE_PERMISSIONS`, `allowsApiKey`): the
-/// route's own refusal is never reached while it is served.
-pub(crate) static CHECK_APPLY: &Unserved = &crate::security_data::DO_OPERATE_BY_KEY;
+/// What `checks/apply` asks of its caller first (`OPERATE_PERMISSIONS`, `allowsApiKey`).
+pub(crate) static CHECK_APPLY: &CallerGuard = &crate::security_data::DO_OPERATE_BY_KEY;
 
 /// `POST /data-observability/checks/apply`: the body's `manifest` applied, or only judged with
 /// `isDryRun`, with `shouldPrune` deleting what the file no longer names.
@@ -610,9 +609,7 @@ pub async fn post_check_apply(
         return refused;
     }
     let (Some(service), Some(pool)) = (state.hooked_service.clone(), state.store.pg_pool()) else {
-        return CHECK_APPLY
-            .answer_with_state(&state, &headers, &params, &body)
-            .await;
+        return CHECK_APPLY.unavailable_response();
     };
     let props = match headers.props() {
         Ok(props) => props,

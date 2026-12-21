@@ -12,14 +12,14 @@ use crate::common::{
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+use ou_domain_platform::caller_guard::{
+    AUTHENTICATION_REQUIRED, NOT_AUTHORIZED_FOR_PROJECT, PROJECT_ID_REQUIRED,
+};
 use ou_domain_platform::state::{
     InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
     PlatformDomainState, PlatformStore,
 };
 use ou_domain_platform::testing::TwinStore;
-use ou_domain_platform::unserved::{
-    AUTHENTICATION_REQUIRED, NOT_AUTHORIZED_FOR_PROJECT, PROJECT_ID_REQUIRED,
-};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;

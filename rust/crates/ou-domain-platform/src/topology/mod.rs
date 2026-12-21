@@ -15,8 +15,8 @@ mod tests;
 pub use evaluator::*;
 pub use routes::*;
 
+use crate::caller_guard::{CallerGuard, Check};
 use crate::dashboards_integrations::{INVENTORY_ITEM_READ, INVENTORY_ITEM_RELATIONSHIP_READ};
-use crate::unserved::{Check, Unserved};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -86,25 +86,19 @@ pub const UNDISCOVERED_RESOURCE_LABEL: &str = "Undiscovered resource";
 pub(super) const TOPOLOGY_ONE_PROJECT: &str = "Topology is read one project at a time.";
 
 /// Authorization guard for routes reading both `InventoryItem` and `InventoryItemRelationship`.
-pub(super) static TOPOLOGY_MAP_AUTH: Unserved = Unserved::thrown(
-    &[
-        Check::TenantScoped,
-        Check::OneProjectAtATime(TOPOLOGY_ONE_PROJECT),
-        Check::Reads(&INVENTORY_ITEM_READ),
-        Check::Reads(&INVENTORY_ITEM_RELATIONSHIP_READ),
-    ],
-    "",
-);
+pub(super) static TOPOLOGY_MAP_AUTH: CallerGuard = CallerGuard::thrown(&[
+    Check::TenantScoped,
+    Check::OneProjectAtATime(TOPOLOGY_ONE_PROJECT),
+    Check::Reads(&INVENTORY_ITEM_READ),
+    Check::Reads(&INVENTORY_ITEM_RELATIONSHIP_READ),
+]);
 
 /// Authorization guard for routes reading `InventoryItem` alone.
-pub(super) static TOPOLOGY_ITEMS_AUTH: Unserved = Unserved::thrown(
-    &[
-        Check::TenantScoped,
-        Check::OneProjectAtATime(TOPOLOGY_ONE_PROJECT),
-        Check::Reads(&INVENTORY_ITEM_READ),
-    ],
-    "",
-);
+pub(super) static TOPOLOGY_ITEMS_AUTH: CallerGuard = CallerGuard::thrown(&[
+    Check::TenantScoped,
+    Check::OneProjectAtATime(TOPOLOGY_ONE_PROJECT),
+    Check::Reads(&INVENTORY_ITEM_READ),
+]);
 
 // ============================================================================
 // Type Rules (`Common/Types/Topology/TopologyTypeRules.ts`)

@@ -25,8 +25,8 @@
 //!   about, are left out: adding the event to them would show nobody
 //!   anything.
 
+use crate::caller_guard::{CallerGuard, Check, PROJECT_ID_REQUIRED};
 use crate::state::PlatformDomainState;
-use crate::unserved::{Check, Unserved, PROJECT_ID_REQUIRED};
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::State;
@@ -72,7 +72,7 @@ const NO_POSTGRES: &str =
 /// Who may ask: someone signed in (`requireUserAuthentication`), a person of
 /// the project named or one of its API keys
 /// (`CommonAPI.assertAuthenticatedProjectPrincipal`).
-static CALLER: Unserved = Unserved::thrown(&[Check::SignedIn, Check::Principal], "");
+static CALLER: CallerGuard = CallerGuard::thrown(&[Check::SignedIn, Check::Principal]);
 
 /// The kinds of event a request may ask about
 /// (`StatusPagesListingMonitors.eventTypes`). Incidents are not among them:
