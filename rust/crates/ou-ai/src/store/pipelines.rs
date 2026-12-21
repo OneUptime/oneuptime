@@ -511,6 +511,8 @@ pub struct AutoRemediationSuggestionRecord {
     pub runbook_id: Option<String>,
     /// Optional runbook name snapshot (`varchar(100)`).
     pub runbook_name_snapshot: Option<String>,
+    /// Optional started runbook execution UUID (`AutoRemediationSuggestion.runbookExecutionId`).
+    pub runbook_execution_id: Option<String>,
     /// Status (`"Planning"`, `"Suggested"`, `"Approved"`, `"AutoExecuted"`, `"Dismissed"`, `"NoneApplicable"`).
     pub status: String,
     /// Execution mode (`"Suggest"`, `"FullAuto"`).
@@ -557,6 +559,7 @@ impl AutoRemediationSuggestionRecord {
             rule_name_snapshot: None,
             runbook_id: None,
             runbook_name_snapshot: None,
+            runbook_execution_id: None,
             status: status.into(),
             execution_mode: "Suggest".to_string(),
             suggestion_type: "Runbook".to_string(),

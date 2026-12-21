@@ -4,6 +4,11 @@ use super::*;
 use crate::auto_remediation::approval::{Approver, Decision, Person};
 use crate::auto_remediation::cloud_dry_run;
 use crate::auto_remediation::command_plan::CommandPlan;
+use crate::auto_remediation::round::{
+    count_round_other_checks, filter_round_events, get_round_applied_steps, get_round_checks,
+    get_round_explanation, get_round_mcp_changes, get_round_try_again_refusal,
+    is_terminal_run_status, to_lifecycle_events_json, to_round_run_json, RoundTryAgainRefusal,
+};
 use crate::auto_remediation::suggestion::Subject;
 use crate::fix_rules::{evaluate_rules_for_alert, evaluate_rules_for_incident};
 use crate::governance::{AI_INCIDENT_CALL_SUMMARY_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE};
@@ -14,7 +19,7 @@ use crate::remediation::{
     is_valid_plan_fingerprint, post_remediation_feed, PLAN_CHANGED_MESSAGE,
 };
 use crate::store::{
-    AiInsightAction, AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate,
+    AiInsightAction, AiRunRecord, AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate,
 };
 use crate::viewer::{Signal, Viewer};
 use crate::AiError;
@@ -1342,6 +1347,44 @@ pub(super) async fn auto_remediation_try_again(
     Ok(Json(json!({ "result": "Evaluated", "ok": true })))
 }
 
+fn fix_subject(fix: &AutoRemediationSuggestionRecord) -> Option<Subject> {
+    fix.incident_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .map(Subject::Incident)
+        .or_else(|| {
+            fix.alert_id
+                .as_deref()
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .map(Subject::Alert)
+        })
+}
+
+async fn is_fix_subject_resolved(
+    state: &AiState,
+    fix: &AutoRemediationSuggestionRecord,
+) -> Result<bool, AiError> {
+    let (Some(pool), Some(subject)) = (state.pipeline_store.pg_pool(), fix_subject(fix)) else {
+        return Ok(false);
+    };
+    subject
+        .is_resolved(pool)
+        .await
+        .map_err(|e| AiError::Internal(format!("failed to check subject resolution state: {e}")))
+}
+
+async fn read_round_run(
+    state: &AiState,
+    existing: &AutoRemediationSuggestionRecord,
+) -> Result<Option<AiRunRecord>, AiError> {
+    let Some(rid) = existing.ai_run_id.as_deref() else {
+        return Ok(None);
+    };
+    let run = state.pipeline_store.get_run(rid).await?;
+    // Node `RemediationRound.readRun`: a run of another project is no run of this round.
+    Ok(run.filter(|r| r.project_id.eq_ignore_ascii_case(&existing.project_id)))
+}
+
 pub(super) async fn auto_remediation_round(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -1370,29 +1413,36 @@ pub(super) async fn auto_remediation_round(
         })?;
     authorize_resource_project(Some(&body), caller.as_ref(), &existing.project_id, access)?;
 
-    let run = match existing.ai_run_id.as_deref() {
-        Some(rid) => state.pipeline_store.get_run(rid).await?,
-        None => None,
-    };
-    let events = match existing.ai_run_id.as_deref() {
-        Some(rid) => state.pipeline_store.list_run_events(rid).await?,
+    let run = read_round_run(&state, &existing).await?;
+    let raw_events = match run.as_ref() {
+        Some(r) => state.pipeline_store.list_run_events(&r.id).await?,
         None => Vec::new(),
     };
-    let command_count = existing
-        .command_plan
+    let round_events = filter_round_events(&raw_events, &existing.project_id);
+    let applied_steps = get_round_applied_steps(
+        existing.command_plan.as_ref(),
+        existing.mcp_tool_call_plan.as_ref(),
+        existing.runbook_execution_id.as_deref(),
+    );
+    let is_run_over = run
         .as_ref()
-        .and_then(|p| p.get("commands"))
-        .and_then(Value::as_array)
-        .map(|cmds| {
-            cmds.iter()
-                .filter(|c| c.get("runnerJobId").and_then(Value::as_str).is_some())
-                .count()
-        })
-        .unwrap_or(0);
-    let mut may_try_again = run
-        .as_ref()
-        .is_some_and(|r| matches!(r.status.as_str(), "Error" | "Stale" | "Cancelled"))
-        && command_count == 0;
+        .is_none_or(|r| is_terminal_run_status(&r.status));
+    let mcp_changes = get_round_mcp_changes(existing.mcp_tool_call_plan.as_ref());
+    let checks = get_round_checks(&round_events, is_run_over, &mcp_changes);
+    let other_check_count = count_round_other_checks(&round_events);
+    let explanation = get_round_explanation(&round_events);
+    let lifecycle_events = to_lifecycle_events_json(&round_events);
+
+    let mut may_try_again = get_round_try_again_refusal(
+        &existing.status,
+        existing.ai_run_id.as_deref(),
+        run.as_ref().map(|r| r.status.as_str()),
+        applied_steps,
+    )
+    .is_none();
+    if may_try_again && is_fix_subject_resolved(&state, &existing).await? {
+        may_try_again = false;
+    }
     // Try again is offered only to someone who may change the fix's incident or alert
     // (`canViewerChangeSubject`).
     if let (true, Some(viewer), Some(signal)) = (may_try_again, &viewer, fix_signal(&existing)) {
@@ -1400,16 +1450,12 @@ pub(super) async fn auto_remediation_round(
     }
 
     Ok(Json(json!({
-        "run": run,
-        "events": events,
-        "checks": [],
-        "otherCheckCount": 0,
-        "explanation": existing.rationale_markdown,
-        "appliedSteps": {
-            "commandCount": command_count,
-            "changeCount": command_count,
-            "isRunbookStarted": false
-        },
+        "run": run.as_ref().map(to_round_run_json),
+        "events": lifecycle_events,
+        "checks": checks,
+        "otherCheckCount": other_check_count,
+        "explanation": explanation,
+        "appliedSteps": applied_steps,
         "mayTryAgain": may_try_again
     })))
 }
@@ -1450,20 +1496,40 @@ pub(super) async fn auto_remediation_round_try_again(
             )));
         }
     }
+    // Node `RemediationFixProducts.assertMayActOn`: refuse when the record's product (or Runbooks
+    // for a runbook pick) is switched off on the server.
+    if let Some(products) = state.server_products() {
+        if existing.incident_id.is_some() {
+            products.assert_product_is_on(ProductKey::Incidents).await?;
+        } else if existing.alert_id.is_some() {
+            products.assert_product_is_on(ProductKey::Alerts).await?;
+        }
+        if existing.suggestion_type == "Runbook" {
+            products.assert_product_is_on(ProductKey::Runbooks).await?;
+        }
+    }
 
-    let already_applied = existing
-        .command_plan
-        .as_ref()
-        .and_then(|p| p.get("commands"))
-        .and_then(Value::as_array)
-        .is_some_and(|cmds| {
-            cmds.iter()
-                .any(|c| c.get("runnerJobId").and_then(Value::as_str).is_some())
-        });
-    if already_applied {
-        return Err(AiError::BadData(
-            "Cannot retry a remediation round that has already applied changes.".to_string(),
-        ));
+    let run = read_round_run(&state, &existing).await?;
+    let applied_steps = get_round_applied_steps(
+        existing.command_plan.as_ref(),
+        existing.mcp_tool_call_plan.as_ref(),
+        existing.runbook_execution_id.as_deref(),
+    );
+    if let Some(refusal) = get_round_try_again_refusal(
+        &existing.status,
+        existing.ai_run_id.as_deref(),
+        run.as_ref().map(|r| r.status.as_str()),
+        applied_steps,
+    ) {
+        return Err(AiError::BadData(refusal.message().to_string()));
+    }
+    if is_fix_subject_resolved(&state, &existing).await? {
+        let refusal = if existing.incident_id.is_some() {
+            RoundTryAgainRefusal::IncidentResolved
+        } else {
+            RoundTryAgainRefusal::AlertResolved
+        };
+        return Err(AiError::BadData(refusal.message().to_string()));
     }
 
     let new_run_id = Uuid::new_v4();
@@ -1537,7 +1603,7 @@ pub(super) async fn auto_remediation_round_try_again(
         .map_err(|e| AiError::Internal(format!("failed to start the fix again: {e}")))?;
         if admitted.rows_affected() == 0 {
             return Err(AiError::BadData(
-                "This fix was already tried again, or it moved on.".to_string(),
+                RoundTryAgainRefusal::AlreadyStarted.message().to_string(),
             ));
         }
         let created = sqlx::query(

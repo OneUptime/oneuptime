@@ -240,7 +240,7 @@ pub(super) fn code_fix_task_from_row(
     })
 }
 
-pub(super) const SUGGESTION_COLUMNS: &str = r#""_id", "projectId", "incidentId", "alertId", "ruleNameSnapshot", "runbookId", "runbookNameSnapshot", "status", "executionMode", "suggestionType", "rationaleMarkdown", "aiRunId", "commandPlan", "mcpToolCallPlan", "approvedByUserId", "approvedAt", "dismissedByUserId", "dismissedAt", "savedAsRunbookId", "createdAt", "updatedAt""#;
+pub(super) const SUGGESTION_COLUMNS: &str = r#""_id", "projectId", "incidentId", "alertId", "ruleNameSnapshot", "runbookId", "runbookNameSnapshot", "runbookExecutionId", "status", "executionMode", "suggestionType", "rationaleMarkdown", "aiRunId", "commandPlan", "mcpToolCallPlan", "approvedByUserId", "approvedAt", "dismissedByUserId", "dismissedAt", "savedAsRunbookId", "createdAt", "updatedAt""#;
 
 pub(super) fn map_suggestion_row(
     row: &sqlx::postgres::PgRow,
@@ -253,6 +253,7 @@ pub(super) fn map_suggestion_row(
         rule_name_snapshot: row.try_get("ruleNameSnapshot")?,
         runbook_id: opt_uuid_str(row.try_get("runbookId")?),
         runbook_name_snapshot: row.try_get("runbookNameSnapshot")?,
+        runbook_execution_id: opt_uuid_str(row.try_get("runbookExecutionId")?),
         status: row.try_get("status")?,
         execution_mode: row.try_get("executionMode")?,
         suggestion_type: row.try_get("suggestionType")?,

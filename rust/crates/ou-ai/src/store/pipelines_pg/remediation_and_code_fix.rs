@@ -27,6 +27,10 @@ impl PgAiPipelinesStore {
         let incident_id = parse_opt_uuid("incidentId", suggestion.incident_id.as_deref())?;
         let alert_id = parse_opt_uuid("alertId", suggestion.alert_id.as_deref())?;
         let runbook_id = parse_opt_uuid("runbookId", suggestion.runbook_id.as_deref())?;
+        let runbook_execution_id = parse_opt_uuid(
+            "runbookExecutionId",
+            suggestion.runbook_execution_id.as_deref(),
+        )?;
         let ai_run_id = parse_opt_uuid("aiRunId", suggestion.ai_run_id.as_deref())?;
         let approved_by = parse_opt_uuid(
             "approvedByUserId",
@@ -48,7 +52,7 @@ impl PgAiPipelinesStore {
                    "status", "executionMode", "suggestionType", "rationaleMarkdown",
                    "aiRunId", "commandPlan", "mcpToolCallPlan",
                    "approvedByUserId", "approvedAt", "dismissedByUserId", "dismissedAt",
-                   "savedAsRunbookId"
+                   "savedAsRunbookId", "runbookExecutionId"
                )
                VALUES (
                    $1, 1, $2, $3, $4,
@@ -56,7 +60,7 @@ impl PgAiPipelinesStore {
                    $8, $9, $10, $11,
                    $12, $13, $14,
                    $15, $16, $17, $18,
-                   $19
+                   $19, $20
                )
                RETURNING {SUGGESTION_COLUMNS}"#
         );
@@ -90,6 +94,7 @@ impl PgAiPipelinesStore {
             .bind(dismissed_by)
             .bind(suggestion.dismissed_at)
             .bind(saved_runbook_id)
+            .bind(runbook_execution_id)
             .fetch_one(&self.pool)
             .await
             .map_err(failed("AutoRemediationSuggestion"))?;
@@ -106,6 +111,10 @@ impl PgAiPipelinesStore {
         let incident_id = parse_opt_uuid("incidentId", suggestion.incident_id.as_deref())?;
         let alert_id = parse_opt_uuid("alertId", suggestion.alert_id.as_deref())?;
         let runbook_id = parse_opt_uuid("runbookId", suggestion.runbook_id.as_deref())?;
+        let runbook_execution_id = parse_opt_uuid(
+            "runbookExecutionId",
+            suggestion.runbook_execution_id.as_deref(),
+        )?;
         let ai_run_id = parse_opt_uuid("aiRunId", suggestion.ai_run_id.as_deref())?;
         let approved_by = parse_opt_uuid(
             "approvedByUserId",
@@ -127,7 +136,7 @@ impl PgAiPipelinesStore {
                    "status", "executionMode", "suggestionType", "rationaleMarkdown",
                    "aiRunId", "commandPlan", "mcpToolCallPlan",
                    "approvedByUserId", "approvedAt", "dismissedByUserId", "dismissedAt",
-                   "savedAsRunbookId"
+                   "savedAsRunbookId", "runbookExecutionId"
                )
                VALUES (
                    $1, 1, $2, $3, $4,
@@ -135,7 +144,7 @@ impl PgAiPipelinesStore {
                    $8, $9, $10, $11,
                    $12, $13, $14,
                    $15, $16, $17, $18,
-                   $19
+                   $19, $20
                )
                ON CONFLICT ("_id") DO UPDATE SET
                    "status" = EXCLUDED."status",
@@ -148,6 +157,7 @@ impl PgAiPipelinesStore {
                    "dismissedByUserId" = COALESCE(EXCLUDED."dismissedByUserId", "AutoRemediationSuggestion"."dismissedByUserId"),
                    "dismissedAt" = COALESCE(EXCLUDED."dismissedAt", "AutoRemediationSuggestion"."dismissedAt"),
                    "savedAsRunbookId" = COALESCE(EXCLUDED."savedAsRunbookId", "AutoRemediationSuggestion"."savedAsRunbookId"),
+                   "runbookExecutionId" = COALESCE(EXCLUDED."runbookExecutionId", "AutoRemediationSuggestion"."runbookExecutionId"),
                    "version" = "AutoRemediationSuggestion"."version" + 1,
                    "updatedAt" = CURRENT_TIMESTAMP
                WHERE "AutoRemediationSuggestion"."deletedAt" IS NULL
@@ -183,6 +193,7 @@ impl PgAiPipelinesStore {
             .bind(dismissed_by)
             .bind(suggestion.dismissed_at)
             .bind(saved_runbook_id)
+            .bind(runbook_execution_id)
             .fetch_optional(&self.pool)
             .await
             .map_err(failed("AutoRemediationSuggestion"))?;
