@@ -23,6 +23,7 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 // ============================================================================
@@ -86,6 +87,7 @@ struct LicenseProviderCache {
 pub struct LicenseProvider {
     loader: Arc<dyn LicenseInputsLoader>,
     key_ring: TrustedLicenseKeyRing,
+    is_billing_enabled: AtomicBool,
     marketplace_override: RwLock<Option<LicenseSnapshot>>,
     cache: RwLock<LicenseProviderCache>,
 }
@@ -97,6 +99,7 @@ impl fmt::Debug for LicenseProvider {
                 "has_marketplace_override",
                 &self.marketplace_override.read().is_some(),
             )
+            .field("is_billing_enabled", &self.is_billing_enabled())
             .finish()
     }
 }
@@ -107,9 +110,28 @@ impl LicenseProvider {
         Self {
             loader,
             key_ring,
+            is_billing_enabled: AtomicBool::new(false),
             marketplace_override: RwLock::new(None),
             cache: RwLock::new(LicenseProviderCache::default()),
         }
+    }
+
+    /// Configures whether SaaS billing mode (`IS_BILLING_ENABLED=true`) is active.
+    /// On OneUptime Cloud, Enterprise features are governed by per-project Stripe plans
+    /// rather than offline self-hosted Ed25519 license tokens.
+    pub fn with_billing_enabled(self, enabled: bool) -> Self {
+        self.is_billing_enabled.store(enabled, Ordering::Relaxed);
+        self
+    }
+
+    /// Updates whether SaaS billing mode (`IS_BILLING_ENABLED=true`) is active.
+    pub fn set_billing_enabled(&self, enabled: bool) {
+        self.is_billing_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Returns whether SaaS billing mode (`IS_BILLING_ENABLED=true`) is active.
+    pub fn is_billing_enabled(&self) -> bool {
+        self.is_billing_enabled.load(Ordering::Relaxed)
     }
 
     /// Installs or clears a self-hosted marketplace license classification snapshot.
@@ -220,17 +242,19 @@ impl LicenseProvider {
     }
 
     /// Runtime fail-open feature check.
+    /// Always returns `true` when SaaS billing mode (`IS_BILLING_ENABLED=true`) is active.
     pub async fn is_feature_active(&self, feature: EnterpriseFeature, now: DateTime<Utc>) -> bool {
-        self.get_snapshot(now).await.is_feature_active(feature)
+        self.is_billing_enabled() || self.get_snapshot(now).await.is_feature_active(feature)
     }
 
     /// Configuration-write fail-closed feature check.
+    /// Always returns `true` when SaaS billing mode (`IS_BILLING_ENABLED=true`) is active.
     pub async fn can_configure_feature(
         &self,
         feature: EnterpriseFeature,
         now: DateTime<Utc>,
     ) -> bool {
-        self.get_snapshot(now).await.can_configure_feature(feature)
+        self.is_billing_enabled() || self.get_snapshot(now).await.can_configure_feature(feature)
     }
 
     /// Fail-closed custom-branding entitlement check.

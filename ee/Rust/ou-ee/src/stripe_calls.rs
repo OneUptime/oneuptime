@@ -1345,6 +1345,14 @@ impl StripeApi<'_> {
         if let Some(ref mr) = max_red {
             params.push(("max_redemptions", mr.as_str()));
         }
+        let metadata_params: Vec<(String, &str)> = coupon
+            .metadata
+            .iter()
+            .map(|(key, value)| (format!("metadata[{key}]"), *value))
+            .collect();
+        for (key, value) in &metadata_params {
+            params.push((key.as_str(), *value));
+        }
         let created = self.post("/coupons", &params, None).await?;
         Ok(text(&created["id"]))
     }

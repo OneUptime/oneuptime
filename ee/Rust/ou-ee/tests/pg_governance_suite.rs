@@ -30,12 +30,12 @@ use ou_db_pg::session_audit::{
 };
 use ou_db_pg::{find_table, AuditEmitter, AuditEvent, AuditUpdate, SignInSettingsClearedAudit};
 use ou_ee::governance::{
-    build_pg_admin_health_router, build_pg_audit_export_router, build_pg_custom_channel_router,
-    build_pg_help_and_support_router, build_pg_session_length_router,
-    build_pg_team_compliance_router, build_pg_white_label_router, format_pg_active_query,
-    format_pg_blocked_session, format_pg_vacuum_progress, map_pg_statements_result,
-    PgAuditLogRecorder, PgGovernanceApiState, PgGovernanceStore, ACTIVITY_QUERY_TEXT_LENGTH,
-    AUDIT_LOG_CH_TABLE,
+    build_pg_admin_health_router, build_pg_audit_export_router, build_pg_backup_router,
+    build_pg_custom_channel_router, build_pg_help_and_support_router,
+    build_pg_session_length_router, build_pg_team_compliance_router, build_pg_white_label_router,
+    format_pg_active_query, format_pg_blocked_session, format_pg_vacuum_progress,
+    map_pg_statements_result, PgAuditLogRecorder, PgGovernanceApiState, PgGovernanceStore,
+    ACTIVITY_QUERY_TEXT_LENGTH, AUDIT_LOG_CH_TABLE,
 };
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, issue_license_token, InMemoryLicenseInputsLoader,
@@ -1952,6 +1952,88 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
         .0,
         StatusCode::PAYMENT_REQUIRED
     );
+
+    // Self-hosted Admin Health MUST fail closed (402) when the license snapshot is Missing
+    // (no token and no first_seen_at), matching Node's canConfigureFeature (#16102).
+    let missing_license = Arc::new(LicenseProvider::new(
+        Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs::default())),
+        TrustedLicenseKeyRing::empty(),
+    ));
+    let missing_state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: false,
+        license: missing_license,
+        internal_service_secret: cluster_secret.to_string(),
+        store: store.clone(),
+    });
+    let missing_ah = build_pg_admin_health_router(missing_state, ids.auth());
+    assert_eq!(
+        send(&missing_ah, "GET", "/overview", &[admin], None)
+            .await?
+            .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    assert_eq!(
+        send(&missing_ah, "GET", "/postgres-activity", &[admin], None)
+            .await?
+            .0,
+        StatusCode::PAYMENT_REQUIRED
+    );
+
+    // OneUptime Cloud (IS_BILLING_ENABLED=true) has no offline self-hosted Ed25519 license
+    // token: governance, backup, and Admin Health gates MUST honor billing mode (#16102).
+    let cloud_state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: true,
+        license: make_license_provider(false, false)?,
+        internal_service_secret: cluster_secret.to_string(),
+        store: store.clone(),
+    });
+    assert_eq!(
+        send(
+            &build_pg_admin_health_router(cloud_state.clone(), ids.auth()),
+            "GET",
+            "/overview",
+            &[admin],
+            None,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &build_pg_audit_export_router(cloud_state.clone(), ids.auth()),
+            "POST",
+            "/audit-log-export/entries-lost-at",
+            &[member1, tenant(p1)],
+            Some(json!({})),
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &build_pg_session_length_router(cloud_state.clone(), ids.auth()),
+            "POST",
+            "/session-length/preview",
+            &[admin],
+            Some(json!({"sessionLengthInMinutes": 60})),
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let (backup_st, backup_body) = send(
+        &build_pg_backup_router(cloud_state, ids.auth()),
+        "GET",
+        "/backup/overview",
+        &[admin],
+        None,
+    )
+    .await?;
+    assert_eq!(backup_st, StatusCode::OK);
+    assert_eq!(backup_body["isActive"], json!(true));
+    assert_eq!(backup_body["isAvailable"], json!(true));
 
     // Empty GlobalConfig fallback in load_branding().
     sqlx::query(r#"DELETE FROM "GlobalConfig""#)

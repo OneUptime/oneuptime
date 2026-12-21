@@ -75,7 +75,7 @@ async fn a_provider_that_cannot_load_its_inputs_says_so() -> TestResult {
     assert_eq!(snapshot.reason.as_deref(), Some("inputs-unavailable"));
     assert_eq!(
         format!("{provider:?}"),
-        "LicenseProvider { has_marketplace_override: false }"
+        "LicenseProvider { has_marketplace_override: false, is_billing_enabled: false }"
     );
     Ok(())
 }
@@ -149,7 +149,7 @@ async fn a_marketplace_license_takes_over_when_it_ranks_higher() -> TestResult {
     provider.set_marketplace_snapshot(Some(snapshot(LicenseStatus::Valid, None)));
     assert_eq!(
         format!("{provider:?}"),
-        "LicenseProvider { has_marketplace_override: true }"
+        "LicenseProvider { has_marketplace_override: true, is_billing_enabled: false }"
     );
     assert_eq!(
         provider.get_snapshot(now).await.status,
@@ -171,6 +171,54 @@ async fn a_marketplace_license_takes_over_when_it_ranks_higher() -> TestResult {
     assert_eq!(
         provider.get_snapshot(now).await.status,
         LicenseStatus::Missing
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn billing_enabled_bypasses_offline_license_feature_gates() -> TestResult {
+    let now = Utc::now();
+    // Expired self-hosted trial with no Ed25519 token: both active & configure fail closed when billing is off.
+    let expired_inputs = LicenseInputs {
+        enterprise_edition_first_seen_at: Some(now - ChronoDuration::days(60)),
+        ..LicenseInputs::default()
+    };
+    let provider = LicenseProvider::new(
+        Arc::new(InMemoryLicenseInputsLoader::new(expired_inputs)),
+        TrustedLicenseKeyRing::empty(),
+    )
+    .with_billing_enabled(true);
+
+    assert!(provider.is_billing_enabled());
+    assert!(
+        provider
+            .is_feature_active(EnterpriseFeature::Scim, now)
+            .await
+    );
+    assert!(
+        provider
+            .can_configure_feature(EnterpriseFeature::InstanceHealth, now)
+            .await
+    );
+    assert!(
+        provider
+            .can_configure_feature(EnterpriseFeature::Backups, now)
+            .await
+    );
+    // Custom white-label branding remains forbidden in SaaS billing mode.
+    assert!(!provider.is_white_label_allowed(true, now).await);
+
+    provider.set_billing_enabled(false);
+    assert!(!provider.is_billing_enabled());
+    assert!(
+        !provider
+            .is_feature_active(EnterpriseFeature::Scim, now)
+            .await
+    );
+    assert!(
+        !provider
+            .can_configure_feature(EnterpriseFeature::InstanceHealth, now)
+            .await
     );
     Ok(())
 }

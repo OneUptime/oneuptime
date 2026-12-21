@@ -183,6 +183,8 @@ pub struct ResellerCouponRequest<'a> {
     pub max_redemptions: Option<u64>,
     /// Duration in months (`None` = `"forever"`, `Some(m)` = `"repeating"`).
     pub duration_in_months: Option<u32>,
+    /// Optional Stripe coupon metadata pairs (e.g. `licenseKey`, `resellerPlanId`).
+    pub metadata: &'a [(&'a str, &'a str)],
 }
 
 #[cfg(test)]

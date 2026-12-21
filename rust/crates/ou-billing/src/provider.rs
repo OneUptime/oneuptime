@@ -541,6 +541,7 @@ mod tests {
                     percent_off: 100.0,
                     max_redemptions: Some(1),
                     duration_in_months: None,
+                    metadata: &[("licenseKey", "lic-1")],
                 })
                 .await,
             Err(BillingError::NotEnabled)

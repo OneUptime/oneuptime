@@ -1247,10 +1247,11 @@ pub fn build_pg_scim_api_router(state: Arc<PgScimApiState>, auth: EeAuth) -> Rou
 }
 
 async fn pg_scim_license_gate(state: &PgScimApiState, now: DateTime<Utc>) -> Result<(), Response> {
-    if state
-        .license
-        .is_feature_active(EnterpriseFeature::Scim, now)
-        .await
+    if state.store.is_billing_enabled()
+        || state
+            .license
+            .is_feature_active(EnterpriseFeature::Scim, now)
+            .await
     {
         return Ok(());
     }

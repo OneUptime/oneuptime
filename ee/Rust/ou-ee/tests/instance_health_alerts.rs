@@ -838,6 +838,21 @@ async fn the_jobs_run_licensed_by_one_worker_at_a_time() -> TestResult {
     assert_eq!(written, 0);
     assert!(summary.contains("skipped") && summary.contains("Enterprise license"));
 
+    // On OneUptime Cloud (IS_BILLING_ENABLED=true), instance health runs even with no offline license (#16102).
+    let mut cloud_ctx = job_context(
+        &pool,
+        license_provider(false)?,
+        lock.clone(),
+        mailer.clone(),
+        None,
+    )?;
+    cloud_ctx.env = EnvSource::from_pairs([("HOST", "health.test"), ("BILLING_ENABLED", "true")]);
+    let (_, cloud_summary) = run_instance_health_job(&cloud_ctx, POSTGRES_HEALTH_JOB, now).await?;
+    assert!(
+        !cloud_summary.contains("Enterprise license"),
+        "Cloud billing mode must not skip on offline license: {cloud_summary}"
+    );
+
     let license = license_provider(true)?;
     let held = lock
         .acquire(

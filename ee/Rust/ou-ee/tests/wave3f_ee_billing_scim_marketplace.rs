@@ -28,7 +28,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::Identities;
-use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::crypto_tokens::{JsonWebToken, ResellerClaims, TokenSigningKey, UserSessionClaims};
 use ou_auth::session_length::{SessionLengthRule, SessionLengths};
 use ou_billing::{
     BillingProvider, BillingSettings, ChangePlanRequest, CustomerBusinessDetails,
@@ -479,9 +479,22 @@ async fn wave3f_stripe_calls_and_billing_provider() -> TestResult {
             percent_off: 100.0,
             max_redemptions: Some(1),
             duration_in_months: None,
+            metadata: &[("licenseKey", "lic-unit"), ("resellerPlanId", "rp-unit")],
         })
         .await?;
     assert_eq!(coupon_id, "cpn_reseller_1");
+    let coupon_call = mock
+        .calls()
+        .into_iter()
+        .rev()
+        .find(|c| c.route() == "POST /coupons")
+        .ok_or("missing POST /coupons call")?;
+    let coupon_form = coupon_call.form();
+    assert!(coupon_form.contains(&("metadata[licenseKey]".to_string(), "lic-unit".to_string())));
+    assert!(coupon_form.contains(&(
+        "metadata[resellerPlanId]".to_string(),
+        "rp-unit".to_string()
+    )));
     Ok(())
 }
 
@@ -754,6 +767,7 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
                 percent_off: 50.0,
                 max_redemptions: None,
                 duration_in_months: Some(3),
+                metadata: &[],
             })
             .await?,
         "cpn_ent"
@@ -1077,13 +1091,99 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
     .execute(&pool)
     .await?;
     let ids = Identities::new();
-    let admin = ids.master_admin()?;
+    let user_hdr = ids.user()?;
+    let signing_key = TokenSigningKey::from_encryption_secret(Some("reseller-test-signing-key-01"));
+    let reseller_token = JsonWebToken::sign_reseller_token(
+        &signing_key,
+        &ResellerClaims {
+            reseller_id: "appsumo".to_string(),
+        },
+        3600,
+        None,
+    )?;
+    let reseller_auth = format!("Bearer {reseller_token}");
+    let other_reseller_token = JsonWebToken::sign_reseller_token(
+        &signing_key,
+        &ResellerClaims {
+            reseller_id: "other-partner".to_string(),
+        },
+        3600,
+        None,
+    )?;
+    let other_reseller_auth = format!("Bearer {other_reseller_token}");
+    // Regular user session JWT signed with the SAME key must still be rejected (wrong purpose -> 401).
+    let same_key_user_jwt = JsonWebToken::sign_user_login_token(
+        &signing_key,
+        &UserSessionClaims {
+            user_id: Uuid::new_v4().to_string(),
+            session_id: Uuid::new_v4().to_string(),
+            email: "user@example.test".to_string(),
+            name: "Regular User".to_string(),
+            timezone: None,
+            is_master_admin: false,
+            is_global_login: true,
+            signed_in_at: None,
+            last_active_at: None,
+        },
+        900,
+        None,
+    )?;
+    let same_key_user_auth = format!("Bearer {same_key_user_jwt}");
+
     let billing_state = Arc::new(
         PgBillingApiState::new(true, "whsec_test", Some(stripe_prov.clone()), store.clone())
             .with_plans(plans.clone())
-            .with_mailer(Some(mailer.clone())),
+            .with_mailer(Some(mailer.clone()))
+            .with_dashboard_url("https://oneuptime.test")
+            .with_token_signing_key(signing_key),
     );
     let router = build_pg_billing_router(billing_state, ids.auth());
+
+    // Regular signed-in user session (different key or same key) is rejected with 401 (#16103).
+    let activate_payload = json!({
+        "action": "activate",
+        "plan_id": "tier1",
+        "uuid": "license-key-1",
+        "activation_email": "buyer+1@appsumo.test"
+    });
+    assert_eq!(
+        send_json(
+            &router,
+            "POST",
+            "/reseller-plan/action/appsumo",
+            &[user_hdr],
+            Some(activate_payload.clone()),
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            "POST",
+            "/reseller-plan/action/appsumo",
+            &[("authorization", same_key_user_auth.as_str())],
+            Some(activate_payload.clone()),
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    // Reseller JWT for a different reseller is rejected with 403 (#16103).
+    assert_eq!(
+        send_json(
+            &router,
+            "POST",
+            "/reseller-plan/action/appsumo",
+            &[("authorization", other_reseller_auth.as_str())],
+            Some(activate_payload.clone()),
+        )
+        .await?
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
     mock.on(
         "POST /coupons",
         vec![reply(200, json!({ "id": "cpn_as_1" }))],
@@ -1092,17 +1192,32 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
         &router,
         "POST",
         "/reseller-plan/action/appsumo",
-        &[admin],
-        Some(json!({
-            "action": "activate",
-            "plan_id": "tier1",
-            "uuid": "license-key-1",
-            "activation_email": "buyer@appsumo.test"
-        })),
+        &[("authorization", reseller_auth.as_str())],
+        Some(activate_payload),
     )
     .await?;
     assert_eq!(st, StatusCode::CREATED, "reseller activate failed: {body}");
     assert_eq!(body["message"], json!("product activated"));
+    assert_eq!(
+        body["redirect_url"],
+        json!("https://oneuptime.test/accounts/register?email=buyer%2B1%40appsumo.test&promoCode=cpn_as_1&partnerId=appsumo")
+    );
+    // Verify Stripe coupon creation included licenseKey & resellerPlanId metadata (#16103).
+    let activate_coupon_call = mock
+        .calls()
+        .into_iter()
+        .rev()
+        .find(|c| c.route() == "POST /coupons")
+        .ok_or("missing activate POST /coupons call")?;
+    let activate_form = activate_coupon_call.form();
+    assert!(activate_form.contains(&(
+        "metadata[licenseKey]".to_string(),
+        "license-key-1".to_string()
+    )));
+    assert!(activate_form.contains(&(
+        "metadata[resellerPlanId]".to_string(),
+        reseller_plan_id.to_string()
+    )));
     Ok(())
 }
 
@@ -2703,26 +2818,65 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         .is_err());
     let _ = semaphore.release(&held_ai).await;
 
-    // 3j. POST /reseller-plan/action/{reseller_id}: ALL validation, error, enhance_tier, reduce_tier, refund, unknown action, closed pool branches!
+    // 3j. POST /reseller-plan/action/{reseller_id}: ALL auth, validation, error, enhance_tier, reduce_tier, refund, unknown action, closed pool branches!
     let ids = Identities::new();
-    let admin = ids.master_admin()?;
+    let signing_key = TokenSigningKey::from_encryption_secret(Some("reseller-cov-signing-key-01"));
+    let cov_reseller_tok = JsonWebToken::sign_reseller_token(
+        &signing_key,
+        &ResellerClaims {
+            reseller_id: "res_cov".to_string(),
+        },
+        3600,
+        None,
+    )?;
+    let cov_reseller_hdr = format!("Bearer {cov_reseller_tok}");
+    let wrong_reseller_tok = JsonWebToken::sign_reseller_token(
+        &signing_key,
+        &ResellerClaims {
+            reseller_id: "wrong_reseller".to_string(),
+        },
+        3600,
+        None,
+    )?;
+    let wrong_reseller_hdr = format!("Bearer {wrong_reseller_tok}");
     let billing_state = Arc::new(
         PgBillingApiState::new(true, "whsec_t", Some(stripe_prov.clone()), store.clone())
-            .with_plans(plans.clone()),
+            .with_plans(plans.clone())
+            .with_token_signing_key(signing_key.clone()),
     );
     let router = build_pg_billing_router(billing_state, ids.auth());
-    // Unauth 401
+    // Missing, non-Bearer, empty Bearer, or invalid token -> 401
+    for bad_hdrs in [
+        vec![],
+        vec![("authorization", "Basic dXNlcjpwYXNz")],
+        vec![("authorization", "Bearer   ")],
+        vec![("authorization", "Bearer not-a-jwt")],
+    ] {
+        assert_eq!(
+            send_json(
+                &router,
+                "POST",
+                "/reseller-plan/action/res_cov",
+                &bad_hdrs,
+                Some(json!({}))
+            )
+            .await?
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    // Mismatched reseller token -> 403
     assert_eq!(
         send_json(
             &router,
             "POST",
             "/reseller-plan/action/res_cov",
-            &[],
+            &[("authorization", wrong_reseller_hdr.as_str())],
             Some(json!({}))
         )
         .await?
         .0,
-        StatusCode::UNAUTHORIZED
+        StatusCode::FORBIDDEN
     );
     // Missing action / plan_id / uuid / unknown plan / wrong reseller / invalid email / unknown action
     for payload in [
@@ -2738,7 +2892,7 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
                 &router,
                 "POST",
                 "/reseller-plan/action/res_cov",
-                &[admin],
+                &[("authorization", cov_reseller_hdr.as_str())],
                 Some(payload)
             )
             .await?
@@ -2746,8 +2900,17 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
             StatusCode::BAD_REQUEST
         );
     }
+    // Authenticated as wrong_reseller requesting a plan owned by res_cov -> 400
     assert_eq!(
-        send_json(&router, "POST", "/reseller-plan/action/wrong_reseller", &[admin], Some(json!({ "action": "activate", "plan_id": "rp_cov", "uuid": "l1", "activation_email": "a@b.test" }))).await?.0,
+        send_json(
+            &router,
+            "POST",
+            "/reseller-plan/action/wrong_reseller",
+            &[("authorization", wrong_reseller_hdr.as_str())],
+            Some(json!({ "action": "activate", "plan_id": "rp_cov", "uuid": "l1", "activation_email": "a@b.test" }))
+        )
+        .await?
+        .0,
         StatusCode::BAD_REQUEST
     );
     // Stripe coupon failure
@@ -2759,14 +2922,23 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
             refusal(500, "api_error", None, "coupon err"),
         ],
     );
-    assert!(send_json(&router, "POST", "/reseller-plan/action/res_cov", &[admin], Some(json!({ "action": "activate", "plan_id": "rp_cov", "uuid": "l1", "activation_email": "a@b.test" }))).await?.0.is_server_error());
+    assert!(send_json(
+        &router,
+        "POST",
+        "/reseller-plan/action/res_cov",
+        &[("authorization", cov_reseller_hdr.as_str())],
+        Some(json!({ "action": "activate", "plan_id": "rp_cov", "uuid": "l1", "activation_email": "a@b.test" }))
+    )
+    .await?
+    .0
+    .is_server_error());
     // enhance_tier not found -> 400; then seed Project with resellerLicenseId -> enhance_tier 200, reduce_tier 200, refund 200!
     assert_eq!(
         send_json(
             &router,
             "POST",
             "/reseller-plan/action/res_cov",
-            &[admin],
+            &[("authorization", cov_reseller_hdr.as_str())],
             Some(json!({ "action": "enhance_tier", "plan_id": "rp_cov", "uuid": "lic-miss" }))
         )
         .await?
@@ -2784,7 +2956,7 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
             &router,
             "POST",
             "/reseller-plan/action/res_cov",
-            &[admin],
+            &[("authorization", cov_reseller_hdr.as_str())],
             Some(json!({ "action": "enhance_tier", "plan_id": "rp_cov", "uuid": "lic-live-1" }))
         )
         .await?
@@ -2796,7 +2968,7 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
             &router,
             "POST",
             "/reseller-plan/action/res_cov",
-            &[admin],
+            &[("authorization", cov_reseller_hdr.as_str())],
             Some(json!({ "action": "reduce_tier", "plan_id": "rp_cov", "uuid": "lic-live-1" }))
         )
         .await?
@@ -2808,40 +2980,71 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
             &router,
             "POST",
             "/reseller-plan/action/res_cov",
-            &[admin],
+            &[("authorization", cov_reseller_hdr.as_str())],
             Some(json!({ "action": "refund", "plan_id": "rp_cov", "uuid": "lic-live-1" }))
         )
         .await?
         .0,
         StatusCode::OK
     );
-    // No provider router -> 400; closed pool router -> 500
-    let no_prov_router = build_pg_billing_router(
-        Arc::new(PgBillingApiState::new(
-            false,
-            "whsec_t",
-            None,
-            store.clone(),
-        )),
+    // Billing disabled -> 400; billing enabled without Stripe provider -> 400; closed pool -> 500
+    let billing_disabled_router = build_pg_billing_router(
+        Arc::new(
+            PgBillingApiState::new(false, "whsec_t", None, store.clone())
+                .with_token_signing_key(signing_key.clone()),
+        ),
         ids.auth(),
     );
     assert_eq!(
-        send_json(&no_prov_router, "POST", "/reseller-plan/action/res_cov", &[admin], Some(json!({ "action": "activate", "plan_id": "rp_cov", "uuid": "l1", "activation_email": "a@b.test" }))).await?.0,
+        send_json(
+            &billing_disabled_router,
+            "POST",
+            "/reseller-plan/action/res_cov",
+            &[("authorization", cov_reseller_hdr.as_str())],
+            Some(json!({ "action": "activate", "plan_id": "rp_cov", "uuid": "l1", "activation_email": "a@b.test" }))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let no_prov_router = build_pg_billing_router(
+        Arc::new(
+            PgBillingApiState::new(true, "whsec_t", None, store.clone())
+                .with_token_signing_key(signing_key.clone()),
+        ),
+        ids.auth(),
+    );
+    assert_eq!(
+        send_json(
+            &no_prov_router,
+            "POST",
+            "/reseller-plan/action/res_cov",
+            &[("authorization", cov_reseller_hdr.as_str())],
+            Some(json!({ "action": "activate", "plan_id": "rp_cov", "uuid": "l1", "activation_email": "a@b.test" }))
+        )
+        .await?
+        .0,
         StatusCode::BAD_REQUEST
     );
     let closed = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new());
     closed.close().await;
     let closed_router = build_pg_billing_router(
-        Arc::new(PgBillingApiState::new(
-            true,
-            "whsec_t",
-            None,
-            Arc::new(PgBillingStore::new(closed)),
-        )),
+        Arc::new(
+            PgBillingApiState::new(true, "whsec_t", None, Arc::new(PgBillingStore::new(closed)))
+                .with_token_signing_key(signing_key),
+        ),
         ids.auth(),
     );
     assert_eq!(
-        send_json(&closed_router, "POST", "/reseller-plan/action/res_cov", &[admin], Some(json!({ "action": "activate", "plan_id": "rp_cov", "uuid": "l1", "activation_email": "a@b.test" }))).await?.0,
+        send_json(
+            &closed_router,
+            "POST",
+            "/reseller-plan/action/res_cov",
+            &[("authorization", cov_reseller_hdr.as_str())],
+            Some(json!({ "action": "activate", "plan_id": "rp_cov", "uuid": "l1", "activation_email": "a@b.test" }))
+        )
+        .await?
+        .0,
         StatusCode::INTERNAL_SERVER_ERROR
     );
 

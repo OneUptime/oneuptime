@@ -932,6 +932,7 @@ impl AppDatabase {
             crate::licensing::server_features(module.is_some(), billing_enabled, licensing.clone());
         let edition_gate = Arc::new(AppEditionWriteGate::new(
             module.is_some(),
+            billing_enabled,
             licensing.clone(),
         ));
         let replica_router = Arc::new(replica_router(datastores));
