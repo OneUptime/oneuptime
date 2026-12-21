@@ -648,3 +648,578 @@ impl<'a> ZipReader<'a> {
         Ok(entries)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{Compress, Compression, FlushCompress};
+
+    struct TestEntry<'a> {
+        name: &'a str,
+        data: &'a [u8],
+        method: u16,
+        flags: u16,
+        declared_uncompressed: Option<u32>,
+        override_local_offset: Option<u32>,
+        data_descriptor: Option<bool>, // Some(true) = with signature, Some(false) = without
+    }
+
+    fn deflate_raw(input: &[u8]) -> Vec<u8> {
+        let mut comp = Compress::new(Compression::default(), false);
+        let mut out = vec![0u8; input.len().saturating_add(64).max(128)];
+        let _ = comp.compress(input, &mut out, FlushCompress::Finish);
+        out.truncate(comp.total_out() as usize);
+        out
+    }
+
+    fn push_u16(buf: &mut Vec<u8>, v: u16) {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    fn push_u32(buf: &mut Vec<u8>, v: u32) {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    fn build_zip(
+        entries: &[TestEntry<'_>],
+        include_eocd: bool,
+        eocd_entries_override: Option<u16>,
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        let mut first_offset = 0u32;
+
+        for (idx, item) in entries.iter().enumerate() {
+            let local_offset = out.len() as u32;
+            if idx == 0 {
+                first_offset = local_offset;
+            }
+            let payload = if item.method == METHOD_DEFLATED {
+                deflate_raw(item.data)
+            } else {
+                item.data.to_vec()
+            };
+            let comp_len = payload.len() as u32;
+            let uncomp_len = item.declared_uncompressed.unwrap_or(item.data.len() as u32);
+            let use_dd = item.data_descriptor.is_some();
+            let flags = if use_dd {
+                item.flags | FLAG_DATA_DESCRIPTOR
+            } else {
+                item.flags
+            };
+            let name_bytes = item.name.as_bytes();
+
+            // Local file header (30 bytes + name)
+            push_u32(&mut out, LOCAL_HEADER_SIGNATURE);
+            push_u16(&mut out, 20);
+            push_u16(&mut out, flags);
+            push_u16(&mut out, item.method);
+            push_u16(&mut out, 0);
+            push_u16(&mut out, 0);
+            push_u32(&mut out, 0);
+            push_u32(&mut out, if use_dd { 0 } else { comp_len });
+            push_u32(&mut out, if use_dd { 0 } else { uncomp_len });
+            push_u16(&mut out, name_bytes.len() as u16);
+            push_u16(&mut out, 0);
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(&payload);
+            if let Some(with_sig) = item.data_descriptor {
+                if with_sig {
+                    push_u32(&mut out, DATA_DESCRIPTOR_SIGNATURE);
+                }
+                push_u32(&mut out, 0);
+                push_u32(&mut out, comp_len);
+                push_u32(&mut out, uncomp_len);
+            }
+
+            // Central directory header (46 bytes + name)
+            let cd_offset = item
+                .override_local_offset
+                .map(|v| if v == u32::MAX - 1 { first_offset } else { v })
+                .unwrap_or(local_offset);
+            push_u32(&mut cd, CENTRAL_HEADER_SIGNATURE);
+            push_u16(&mut cd, 20);
+            push_u16(&mut cd, 20);
+            push_u16(&mut cd, flags);
+            push_u16(&mut cd, item.method);
+            push_u16(&mut cd, 0);
+            push_u16(&mut cd, 0);
+            push_u32(&mut cd, 0);
+            push_u32(&mut cd, comp_len);
+            push_u32(&mut cd, uncomp_len);
+            push_u16(&mut cd, name_bytes.len() as u16);
+            push_u16(&mut cd, 0);
+            push_u16(&mut cd, 0);
+            push_u16(&mut cd, 0);
+            push_u16(&mut cd, 0);
+            push_u32(&mut cd, 0);
+            push_u32(&mut cd, cd_offset);
+            cd.extend_from_slice(name_bytes);
+        }
+
+        if include_eocd {
+            let cd_offset = out.len() as u32;
+            let cd_size = cd.len() as u32;
+            out.extend_from_slice(&cd);
+            let count = eocd_entries_override.unwrap_or(entries.len() as u16);
+            push_u32(&mut out, END_OF_CENTRAL_DIRECTORY_SIGNATURE);
+            push_u16(&mut out, 0);
+            push_u16(&mut out, 0);
+            push_u16(&mut out, count);
+            push_u16(&mut out, count);
+            push_u32(&mut out, cd_size);
+            push_u32(&mut out, cd_offset);
+            push_u16(&mut out, 0);
+        }
+        out
+    }
+
+    #[test]
+    fn rejects_non_zip_encrypted_unsupported_method_and_zip_bombs() {
+        let non_zip = ZipReader::open(b"plain text");
+        assert!(non_zip.is_err());
+        if let Err(err) = non_zip {
+            assert!(!err.is_zip_bomb);
+            assert!(err.to_string().contains("not a ZIP"));
+        }
+
+        // Encrypted, unsupported compression method, shared-offset bomb, and fake ratio bomb.
+        let bytes = build_zip(
+            &[
+                TestEntry {
+                    name: "enc.txt",
+                    data: b"secret",
+                    method: METHOD_STORED,
+                    flags: FLAG_ENCRYPTED | FLAG_UTF8_NAME,
+                    declared_uncompressed: None,
+                    override_local_offset: None,
+                    data_descriptor: None,
+                },
+                TestEntry {
+                    name: "lzma.txt",
+                    data: b"abc",
+                    method: 14,
+                    flags: 0,
+                    declared_uncompressed: None,
+                    override_local_offset: None,
+                    data_descriptor: None,
+                },
+                TestEntry {
+                    name: "orig.txt",
+                    data: b"hello",
+                    method: METHOD_STORED,
+                    flags: 0,
+                    declared_uncompressed: None,
+                    override_local_offset: None,
+                    data_descriptor: None,
+                },
+                TestEntry {
+                    name: "alias.txt",
+                    data: b"hello",
+                    method: METHOD_STORED,
+                    flags: 0,
+                    declared_uncompressed: None,
+                    override_local_offset: Some(u32::MAX - 1),
+                    data_descriptor: None,
+                },
+                TestEntry {
+                    name: "ratio.txt",
+                    data: b"a",
+                    method: METHOD_DEFLATED,
+                    flags: 0,
+                    declared_uncompressed: Some(100_000),
+                    override_local_offset: None,
+                    data_descriptor: None,
+                },
+            ],
+            true,
+            None,
+        );
+        let opened = ZipReader::open(&bytes);
+        assert!(opened.is_ok());
+        if let Ok(mut zip) = opened {
+            assert!(!zip.is_truncated());
+            assert!(zip.read_text("missing.txt").ok().flatten().is_none());
+            assert!(zip.read_text("enc.txt").is_err());
+            assert!(zip.read_text("lzma.txt").is_err());
+            // Reading orig.txt succeeds; alias.txt points at entry 0 (already read once we read enc? no, orig is index 2).
+            let orig = zip.read_text("orig.txt");
+            assert_eq!(orig.ok().flatten(), Some(("hello".to_string(), false)));
+            if let Some(entry) = zip.find("orig.txt") {
+                let again = zip.read(&entry);
+                assert!(again.is_err_and(|e| e.is_zip_bomb));
+            }
+            let ratio_err = zip.read_text("ratio.txt");
+            assert!(ratio_err.is_err_and(|e| e.is_zip_bomb));
+        }
+    }
+
+    #[test]
+    fn enforces_total_entry_limits_corrupt_deflate_and_inflates_past_declared_bomb() {
+        // Declared uncompressed size smaller than actual inflated payload => zip bomb.
+        let payload = b"0123456789abcdef0123456789abcdef".repeat(10);
+        let bomb_bytes = build_zip(
+            &[TestEntry {
+                name: "liar.txt",
+                data: &payload,
+                method: METHOD_DEFLATED,
+                flags: FLAG_UTF8_NAME,
+                declared_uncompressed: Some(10),
+                override_local_offset: None,
+                data_descriptor: None,
+            }],
+            true,
+            None,
+        );
+        if let Ok(mut zip) = ZipReader::open(&bomb_bytes) {
+            assert!(zip.read_text("liar.txt").is_err_and(|e| e.is_zip_bomb));
+        }
+
+        // Entry larger than max_entry_bytes returns partial prefix; exhausting max_total_bytes
+        // returns empty partial slice.
+        let big_bytes = build_zip(
+            &[
+                TestEntry {
+                    name: "big_deflated.txt",
+                    data: &payload,
+                    method: METHOD_DEFLATED,
+                    flags: 0,
+                    declared_uncompressed: None,
+                    override_local_offset: None,
+                    data_descriptor: None,
+                },
+                TestEntry {
+                    name: "second.txt",
+                    data: b"more",
+                    method: METHOD_STORED,
+                    flags: 0,
+                    declared_uncompressed: None,
+                    override_local_offset: None,
+                    data_descriptor: None,
+                },
+            ],
+            true,
+            None,
+        );
+        let tight = ZipLimits {
+            max_entries: 10,
+            max_entry_bytes: 16,
+            max_total_bytes: 16,
+        };
+        if let Ok(mut zip) = ZipReader::open_with_limits(&big_bytes, tight) {
+            let first = zip.read_text("big_deflated.txt");
+            assert!(first.is_ok());
+            if let Ok(Some((text, partial))) = first {
+                assert_eq!(text.len(), 16);
+                assert!(partial);
+            }
+            let second = zip.read_text("second.txt");
+            assert_eq!(second.ok().flatten(), Some((String::new(), true)));
+        }
+
+        // Corrupt deflate stream returns non-bomb ZipError.
+        let mut corrupt = build_zip(
+            &[TestEntry {
+                name: "corrupt.txt",
+                data: b"hello world hello world",
+                method: METHOD_DEFLATED,
+                flags: 0,
+                declared_uncompressed: None,
+                override_local_offset: None,
+                data_descriptor: None,
+            }],
+            true,
+            None,
+        );
+        let payload_pos = LOCAL_HEADER_LENGTH + "corrupt.txt".len();
+        if let Some(byte) = corrupt.get_mut(payload_pos) {
+            *byte = 0xff;
+        }
+        if let Some(byte) = corrupt.get_mut(payload_pos + 1) {
+            *byte = 0xff;
+        }
+        if let Ok(mut zip) = ZipReader::open(&corrupt) {
+            assert!(zip.read_text("corrupt.txt").is_err_and(|e| !e.is_zip_bomb));
+        }
+
+        // Too many entries in EOCD => zip bomb.
+        let too_many = build_zip(
+            &[TestEntry {
+                name: "a.txt",
+                data: b"a",
+                method: METHOD_STORED,
+                flags: 0,
+                declared_uncompressed: None,
+                override_local_offset: None,
+                data_descriptor: None,
+            }],
+            true,
+            Some(50),
+        );
+        let max_one = ZipLimits {
+            max_entries: 1,
+            ..DEFAULT_ZIP_LIMITS
+        };
+        assert!(ZipReader::open_with_limits(&too_many, max_one).is_err_and(|e| e.is_zip_bomb));
+    }
+
+    #[test]
+    fn walks_local_headers_on_truncated_zip_data_descriptors_and_zip64_fallback(
+    ) -> Result<(), ZipError> {
+        // Truncated ZIP (no EOCD) with data descriptors (both with and without signature) and a
+        // stored entry after them.
+        let truncated = build_zip(
+            &[
+                TestEntry {
+                    name: "dd_sig.txt",
+                    data: b"first deflated entry",
+                    method: METHOD_DEFLATED,
+                    flags: FLAG_UTF8_NAME,
+                    declared_uncompressed: None,
+                    override_local_offset: None,
+                    data_descriptor: Some(true),
+                },
+                TestEntry {
+                    name: "dd_nosig.txt",
+                    data: b"second deflated entry",
+                    method: METHOD_DEFLATED,
+                    flags: 0,
+                    declared_uncompressed: None,
+                    override_local_offset: None,
+                    data_descriptor: Some(false),
+                },
+                TestEntry {
+                    name: "tail.txt",
+                    data: b"tail stored",
+                    method: METHOD_STORED,
+                    flags: 0,
+                    declared_uncompressed: None,
+                    override_local_offset: None,
+                    data_descriptor: None,
+                },
+            ],
+            false,
+            None,
+        );
+        let mut zip = ZipReader::open(&truncated)?;
+        assert!(zip.is_truncated());
+        assert_eq!(zip.entries().len(), 3);
+        assert_eq!(
+            zip.read_text("dd_sig.txt")?,
+            Some(("first deflated entry".to_string(), false))
+        );
+        assert_eq!(
+            zip.read_text("dd_nosig.txt")?,
+            Some(("second deflated entry".to_string(), false))
+        );
+        assert_eq!(
+            zip.read_text("tail.txt")?,
+            Some(("tail stored".to_string(), false))
+        );
+
+        // Local-header walk enforces max_entries bomb limit.
+        let max_two = ZipLimits {
+            max_entries: 2,
+            ..DEFAULT_ZIP_LIMITS
+        };
+        assert!(ZipReader::open_with_limits(&truncated, max_two).is_err_and(|e| e.is_zip_bomb));
+
+        // ZIP64 EOCD marker falls back cleanly to local-header walk.
+        let zip64 = build_zip(
+            &[TestEntry {
+                name: "only.txt",
+                data: b"zip64 fallback",
+                method: METHOD_STORED,
+                flags: 0,
+                declared_uncompressed: None,
+                override_local_offset: None,
+                data_descriptor: None,
+            }],
+            true,
+            Some(ZIP64_MARKER_16),
+        );
+        let mut zip = ZipReader::open(&zip64)?;
+        assert!(zip.is_truncated());
+        assert_eq!(
+            zip.read_text("only.txt")?,
+            Some(("zip64 fallback".to_string(), false))
+        );
+
+        // Bad local_header_offset in CD fails cleanly in data_start.
+        let bad_off = build_zip(
+            &[TestEntry {
+                name: "missing_lh.txt",
+                data: b"hi",
+                method: METHOD_STORED,
+                flags: 0,
+                declared_uncompressed: None,
+                override_local_offset: Some(9999),
+                data_descriptor: None,
+            }],
+            true,
+            None,
+        );
+        let mut zip = ZipReader::open(&bad_off)?;
+        assert!(zip.read_text("missing_lh.txt").is_err());
+
+        // Truncated deflate stream + prefix inflation + cut local header + corrupt CD cases.
+        let big_payload = b"hello world repeat ".repeat(200);
+        let deflated = deflate_raw(&big_payload);
+        assert!(inflate_raw_bounded(&deflated[..deflated.len() / 2], 4096, false).is_ok());
+        assert!(inflate_raw_bounded(&deflated, 32, true).is_ok_and(|o| o.output.len() == 32));
+        assert!(matches!(
+            inflate_raw_bounded(&deflated, 16, false),
+            Err(InflateErr::TooLarge)
+        ));
+        assert!(matches!(
+            inflate_raw_bounded(&deflated, 0, true),
+            Ok(o) if o.output.len() == 1
+        ));
+
+        // Deflated entry whose declared uncompressed_size exceeds limit falls back to prefix read.
+        let big_zip = build_zip(
+            &[TestEntry {
+                name: "big.txt",
+                data: &big_payload,
+                method: METHOD_DEFLATED,
+                flags: 0,
+                declared_uncompressed: u32::try_from(big_payload.len()).ok(),
+                override_local_offset: None,
+                data_descriptor: None,
+            }],
+            true,
+            None,
+        );
+        let small_limits = ZipLimits {
+            max_entry_bytes: 64,
+            max_total_bytes: 256,
+            ..DEFAULT_ZIP_LIMITS
+        };
+        let mut zip = ZipReader::open_with_limits(&big_zip, small_limits)?;
+        assert!(zip
+            .read_text("big.txt")?
+            .is_some_and(|(t, partial)| t.len() == 64 && partial));
+
+        // Local-header walk with data descriptor on STORED entry and on corrupt DEFLATED entry.
+        let mut stored_dd = Vec::new();
+        stored_dd.extend_from_slice(&LOCAL_HEADER_SIGNATURE.to_le_bytes());
+        stored_dd.extend_from_slice(&20u16.to_le_bytes());
+        stored_dd.extend_from_slice(&FLAG_DATA_DESCRIPTOR.to_le_bytes());
+        stored_dd.extend_from_slice(&METHOD_STORED.to_le_bytes());
+        stored_dd.extend_from_slice(&0u32.to_le_bytes());
+        stored_dd.extend_from_slice(&0u32.to_le_bytes());
+        stored_dd.extend_from_slice(&0u32.to_le_bytes());
+        stored_dd.extend_from_slice(&0u32.to_le_bytes());
+        stored_dd.extend_from_slice(&3u16.to_le_bytes());
+        stored_dd.extend_from_slice(&0u16.to_le_bytes());
+        stored_dd.extend_from_slice(b"a.t");
+        stored_dd.extend_from_slice(b"raw");
+        let mut zip = ZipReader::open(&stored_dd)?;
+        assert_eq!(zip.entries().len(), 1);
+        assert!(zip.read_text("a.t")?.is_some());
+
+        // Corrupt deflate under data descriptor pushes entry and stops walk cleanly.
+        let mut corrupt_dd = stored_dd.clone();
+        corrupt_dd[8..10].copy_from_slice(&METHOD_DEFLATED.to_le_bytes());
+        corrupt_dd[33..36].copy_from_slice(&[0xff, 0xff, 0xff]);
+        assert!(ZipReader::open(&corrupt_dd).is_ok());
+
+        // Cut local header (data_start > len) and bad CD signature fall back cleanly.
+        let mut cut_lh = stored_dd[..30].to_vec();
+        cut_lh[26..28].copy_from_slice(&100u16.to_le_bytes());
+        assert!(ZipReader::open(&cut_lh)?.entries().is_empty());
+        assert_eq!(
+            ZipReader::open(&[0x50, 0x4b, 0x03, 0x04])?.find_next_local_header(10),
+            None
+        );
+
+        // Cut local headers inside data_start (missing name_length and missing extra_length).
+        let cut_name_lh = [
+            0x50u8, 0x4b, 0x03, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0,
+        ];
+        let cut_extra_lh = [
+            0x50u8, 0x4b, 0x03, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0,
+        ];
+        let dummy_entry = ZipEntry {
+            name: "x".to_string(),
+            method: METHOD_STORED,
+            flags: 0,
+            compressed_size: Some(0),
+            uncompressed_size: Some(0),
+            local_header_offset: 0,
+        };
+        assert!(ZipReader::open(&cut_name_lh)?
+            .data_start(&dummy_entry)
+            .is_err());
+        assert!(ZipReader::open(&cut_extra_lh)?
+            .data_start(&dummy_entry)
+            .is_err());
+
+        // Corrupt central directories (dir past EOCD, bad CD signature, ZIP64 CD entry) fall back to local headers.
+        let mut cd_oob = build_zip(
+            &[TestEntry {
+                name: "ok.txt",
+                data: b"ok",
+                method: METHOD_STORED,
+                flags: 0,
+                declared_uncompressed: None,
+                override_local_offset: None,
+                data_descriptor: None,
+            }],
+            true,
+            None,
+        );
+        let eocd = cd_oob.len() - END_OF_CENTRAL_DIRECTORY_LENGTH;
+        cd_oob[eocd + 12..eocd + 16].copy_from_slice(&9999u32.to_le_bytes());
+        assert!(ZipReader::open(&cd_oob)?.is_truncated());
+
+        let mut cd_bad_sig = build_zip(
+            &[TestEntry {
+                name: "ok.txt",
+                data: b"ok",
+                method: METHOD_STORED,
+                flags: 0,
+                declared_uncompressed: None,
+                override_local_offset: None,
+                data_descriptor: None,
+            }],
+            true,
+            None,
+        );
+        let eocd2 = cd_bad_sig.len() - END_OF_CENTRAL_DIRECTORY_LENGTH;
+        let cd_off = u32::from_le_bytes([
+            cd_bad_sig[eocd2 + 16],
+            cd_bad_sig[eocd2 + 17],
+            cd_bad_sig[eocd2 + 18],
+            cd_bad_sig[eocd2 + 19],
+        ]) as usize;
+        cd_bad_sig[cd_off] = 0x00;
+        assert!(ZipReader::open(&cd_bad_sig)?.is_truncated());
+
+        let mut cd_zip64_entry = build_zip(
+            &[TestEntry {
+                name: "ok.txt",
+                data: b"ok",
+                method: METHOD_STORED,
+                flags: 0,
+                declared_uncompressed: None,
+                override_local_offset: None,
+                data_descriptor: None,
+            }],
+            true,
+            None,
+        );
+        let eocd3 = cd_zip64_entry.len() - END_OF_CENTRAL_DIRECTORY_LENGTH;
+        let cd_off3 = u32::from_le_bytes([
+            cd_zip64_entry[eocd3 + 16],
+            cd_zip64_entry[eocd3 + 17],
+            cd_zip64_entry[eocd3 + 18],
+            cd_zip64_entry[eocd3 + 19],
+        ]) as usize;
+        cd_zip64_entry[cd_off3 + 20..cd_off3 + 24].copy_from_slice(&ZIP64_MARKER_32.to_le_bytes());
+        assert!(ZipReader::open(&cd_zip64_entry)?.is_truncated());
+        Ok(())
+    }
+}

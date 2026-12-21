@@ -472,4 +472,59 @@ mod tests {
         );
         assert_eq!(rename_for(&row, "mysql"), None);
     }
+
+    #[test]
+    fn evidence_labels_sources_and_client_socket_edge_cases() {
+        assert_eq!(Evidence::Manual.label(), "a person");
+        assert!(Evidence::Collector.label().contains("Collector"));
+        assert!(Evidence::Container.label().contains("container"));
+        assert!(Evidence::ClientSpans.label().contains("traces"));
+
+        assert_eq!(Evidence::of_source("manual"), Some(Evidence::Manual));
+        assert_eq!(Evidence::of_source("collector"), Some(Evidence::Collector));
+        assert_eq!(Evidence::of_source("docker"), Some(Evidence::Container));
+        assert_eq!(
+            Evidence::of_source("client-spans"),
+            Some(Evidence::ClientSpans)
+        );
+        assert_eq!(Evidence::of_source("other"), None);
+
+        assert_eq!(
+            decide(
+                Some("postgresql"),
+                Some(Evidence::Manual),
+                "mysql",
+                Evidence::Collector
+            ),
+            None
+        );
+        assert_eq!(
+            decide(
+                Some("postgresql"),
+                Some(Evidence::Collector),
+                "postgresql",
+                Evidence::Manual
+            ),
+            Some(("postgresql".to_string(), Evidence::Manual))
+        );
+        assert!(!has_generated_name(&NameSource {
+            name: Some("   "),
+            db_system: Some("postgresql"),
+            ..NameSource::default()
+        }));
+        assert!(!is_client_socket_row(&ClientSocketRow {
+            name: Some("PostgreSQL 10.0.0.1:50000"),
+            db_system: Some("postgresql"),
+            server_address: Some("10.0.0.1"),
+            server_port: None,
+            endpoints: &[],
+        }));
+        assert!(!is_client_socket_row(&ClientSocketRow {
+            name: Some("PostgreSQL 10.0.0.1"),
+            db_system: Some("postgresql"),
+            server_address: Some("10.0.0.1"),
+            server_port: Some(-1),
+            endpoints: &[],
+        }));
+    }
 }

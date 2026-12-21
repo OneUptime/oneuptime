@@ -19,12 +19,17 @@
 //! Targets are canonical: a unit's full name as systemd resolves it (`nginx` is
 //! `nginx.service`), `pid:N` for a process, and `journal` for a vacuum.
 
+mod programs;
+mod systemd_and_journal;
+
 use crate::core::{
     denied_result, glob_matches_target, join_words, render_resource_display_command,
     ResourceCommandPolicyResult,
 };
 use crate::policy::ResourceToolPolicy;
 use crate::types::{ResourceCommandTier, HOST_PROGRAMS};
+use programs::*;
+use systemd_and_journal::*;
 
 /// The programs, in the order the Host entry of `AI_RESOURCE_TYPE_INFO` lists them.
 pub const HOST_COMMAND_PROGRAMS: &[&str] = HOST_PROGRAMS;
@@ -857,8 +862,51 @@ impl ResourceToolPolicy for HostCommandPolicy {
     }
 }
 
-mod programs;
-mod systemd_and_journal;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-use programs::*;
-use systemd_and_journal::*;
+    fn s(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_string()).collect()
+    }
+
+    #[test]
+    fn host_policy_bounds_value_checks_and_flag_helpers() {
+        assert_eq!(evaluate_host_argv(&[]).tier, ResourceCommandTier::Denied);
+        assert_eq!(
+            evaluate_host_argv(&s(&["/bin/ls"])).tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(check_value(ValueCheck::Any, "anything"), None);
+        let long_list = (0..35)
+            .map(|i| format!("a{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(check_value(
+            ValueCheck::List {
+                item: |_| true,
+                description: "names",
+                allowed: None,
+            },
+            &long_list
+        )
+        .is_some_and(|m| m.contains("too long a list")));
+
+        let sw = switch_flag("all", &["-a", "--all"]);
+        assert_eq!(sw.key, "all");
+        let vf = value_flag("lines", &["-n"], ValueCheck::WholeNumber(1, 100));
+        assert_eq!(vf.key, "lines");
+        assert!(repeatable(sw).repeatable);
+        assert!(dash_values(vf).value_may_start_with_dash);
+
+        // Unknown flags on allowed host tools are refused cleanly.
+        assert_eq!(
+            evaluate_host_argv(&s(&["uptime", "--bogus-flag"])).tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            evaluate_host_argv(&s(&["systemctl", "status", "--bogus", "nginx"])).tier,
+            ResourceCommandTier::Denied
+        );
+    }
+}

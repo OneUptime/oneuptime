@@ -420,5 +420,8 @@ mod tests {
         );
         assert_eq!(value.get("z"), None);
         assert_eq!(JsonValue::Null.get("a"), None);
+        // Round-trip all JSON escape sequences including \b, \f, \r, \t, \", \\, and control chars.
+        let escaped = "\"a\\\"b\\\\c\\bd\\fe\\nf\\rg\\th\\u0001\"";
+        assert_eq!(rewritten(escaped), Some(escaped.to_string()));
     }
 }

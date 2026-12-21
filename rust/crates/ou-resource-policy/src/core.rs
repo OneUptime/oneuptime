@@ -597,5 +597,41 @@ mod tests {
         assert_eq!(join_words(&["a"]), "a");
         assert_eq!(join_words(&["a", "b"]), "a and b");
         assert_eq!(join_words(&["a", "b", "c"]), "a, b and c");
+
+        // Tokenizer edge cases + ladder Read / SafeWrite / empty-reason branches.
+        assert!(tokenize_resource_command("").is_err());
+        assert!(tokenize_resource_command("echo \"a`b\"").is_err());
+        assert_eq!(
+            tokenize_resource_command("echo \"a\\nb\""),
+            Ok(vec!["echo".to_string(), "a\\nb".to_string()])
+        );
+        let read_res = ResourceCommandPolicyResult {
+            tier: ResourceCommandTier::Read,
+            reason: String::new(),
+            program: "uptime".to_string(),
+            args: vec![],
+            verb: "uptime".to_string(),
+            display_command: "uptime".to_string(),
+            targets: vec![],
+            requires_human: false,
+        };
+        assert_eq!(
+            apply_auto_execution_ladder(&read_res, false, false).verdict,
+            AutoExecutionVerdict::AutoApproved
+        );
+        let safe_res = ResourceCommandPolicyResult {
+            tier: ResourceCommandTier::SafeWrite,
+            reason: "safe restart".to_string(),
+            program: "systemctl".to_string(),
+            args: vec!["restart".to_string(), "app".to_string()],
+            verb: "restart".to_string(),
+            display_command: "systemctl restart app".to_string(),
+            targets: vec!["app".to_string()],
+            requires_human: false,
+        };
+        assert_eq!(
+            apply_auto_execution_ladder(&safe_res, false, false).verdict,
+            AutoExecutionVerdict::AutoApproved
+        );
     }
 }

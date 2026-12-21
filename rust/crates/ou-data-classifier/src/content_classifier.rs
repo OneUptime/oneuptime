@@ -1351,4 +1351,78 @@ mod tests {
             .collect();
         assert_eq!(locations, ["email"]);
     }
+
+    #[test]
+    fn content_format_display_and_scan_debug_cover_office_formats() {
+        for (format, expected) in [
+            (ContentFormat::Empty, "Empty"),
+            (ContentFormat::Word, "DOCX"),
+            (ContentFormat::Excel, "XLSX"),
+            (ContentFormat::PowerPoint, "PPTX"),
+            (ContentFormat::KeyFile, "Key file"),
+            (ContentFormat::Unsupported, "Unsupported"),
+        ] {
+            assert_eq!(format.to_string(), expected);
+        }
+        let scanner = Scanner::new(crate::text_scanner::ScannerOptions::default());
+        let scan = ContentScan::new(&scanner);
+        assert!(format!("{scan:?}").contains("has_recognitions"));
+        let sig = signature("Custom", &[0x01, 0x02]);
+        assert_eq!(sig.format, "Custom");
+        assert_eq!(sig.offset, 0);
+        assert!(describe_zip_refusal(&ZipError {
+            message: "corrupt".to_string(),
+            is_zip_bomb: false,
+        })
+        .contains("could not be read"));
+        assert!(describe_zip_refusal(&ZipError {
+            message: "too big".to_string(),
+            is_zip_bomb: true,
+        })
+        .contains("zip bomb"));
+
+        // Gzip data inflating past MAX_DECOMPRESSED_BYTES sets is_truncated warning.
+        let big = vec![b'a'; MAX_DECOMPRESSED_BYTES + 1024];
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let _ = std::io::Write::write_all(&mut enc, &big);
+        if let Ok(gz) = enc.finish() {
+            let result = classified("huge.txt.gz", &gz, false);
+            assert!(result.warnings.iter().any(|w| w.contains("inflates past")));
+        }
+
+        // Zip bomb EOCD (> max_entries) with .docx extension returns Unsupported with refusal warning.
+        let mut bomb_docx = vec![0x50, 0x4b, 0x03, 0x04];
+        bomb_docx.extend_from_slice(&[0u8; 26]);
+        bomb_docx.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        bomb_docx.extend_from_slice(&0u16.to_le_bytes());
+        bomb_docx.extend_from_slice(&0u16.to_le_bytes());
+        bomb_docx.extend_from_slice(&10_000u16.to_le_bytes());
+        bomb_docx.extend_from_slice(&10_000u16.to_le_bytes());
+        bomb_docx.extend_from_slice(&0u32.to_le_bytes());
+        bomb_docx.extend_from_slice(&0u32.to_le_bytes());
+        bomb_docx.extend_from_slice(&0u16.to_le_bytes());
+        let bad_docx = classified("broken.docx", &bomb_docx, false);
+        assert_eq!(bad_docx.format, ContentFormat::Unsupported);
+        assert!(bad_docx.warnings.iter().any(|w| w.contains("zip bomb")));
+
+        // Corrupt gzip payload (valid 10-byte gzip header + corrupt deflate bytes) returns Unsupported.
+        let bad_gz = classified(
+            "broken.txt.gz",
+            &[
+                0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff,
+            ],
+            false,
+        );
+        assert_eq!(bad_gz.format, ContentFormat::Unsupported);
+        assert!(bad_gz.warnings.iter().any(|w| w.contains("gzip")));
+
+        // NDJSON with trailing non-JSON sensitive leftover line counts leftover sensitive lines.
+        let mixed_ndjson = classified(
+            "events.ndjson",
+            b"{\"name\":\"ok\"}\nplain text with ann@acme.io\n",
+            false,
+        );
+        assert_eq!(mixed_ndjson.format, ContentFormat::JsonLines);
+        assert!(mixed_ndjson.records_with_sensitive >= 1);
+    }
 }

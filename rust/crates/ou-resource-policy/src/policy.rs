@@ -89,37 +89,31 @@ pub trait ResourceToolPolicy: Sync {
     fn evaluate_argv(&self, argv: &[String]) -> ResourceCommandPolicyResult;
 }
 
-/// The tool policy that answers for a resource type, if this build has ported it.
+/// The tool policy that answers for a resource type.
 ///
-/// Node had one for every type. The types still answered by the resource AI agent's own older
-/// rules (`ou-agent`'s `resource_ai`) have none here yet, and every function below that needs a
-/// tool policy refuses a command for them, as Node refused one for a type it did not know.
-pub fn tool_policy(resource_type: AiResourceType) -> Option<&'static dyn ResourceToolPolicy> {
+/// Every variant of [`AiResourceType`] has a ported command policy.
+pub fn tool_policy(resource_type: AiResourceType) -> &'static dyn ResourceToolPolicy {
     match resource_type {
-        AiResourceType::Host => Some(&HOST_COMMAND_POLICY),
-        AiResourceType::DockerHost | AiResourceType::PodmanHost => {
-            Some(&DOCKER_ENGINE_COMMAND_POLICY)
-        }
-        AiResourceType::DockerSwarmCluster => Some(&DOCKER_SWARM_COMMAND_POLICY),
-        AiResourceType::ProxmoxCluster => Some(&PROXMOX_COMMAND_POLICY),
-        AiResourceType::VMwareVCenter => Some(&GOVC_COMMAND_POLICY),
-        AiResourceType::CephCluster => Some(&CEPH_COMMAND_POLICY),
-        AiResourceType::AwsAccount => Some(&AWS_CLOUD_COMMAND_POLICY),
-        AiResourceType::AzureSubscription => Some(&AZURE_CLOUD_COMMAND_POLICY),
-        AiResourceType::GoogleCloudProject => Some(&GCP_CLOUD_COMMAND_POLICY),
-        AiResourceType::XcpNgPool => Some(&XCP_NG_COMMAND_POLICY),
-        AiResourceType::DatabaseServer => Some(&DATABASE_COMMAND_POLICY),
-        AiResourceType::OpenStackCloud => Some(&OPENSTACK_COMMAND_POLICY),
+        AiResourceType::Host => &HOST_COMMAND_POLICY,
+        AiResourceType::DockerHost | AiResourceType::PodmanHost => &DOCKER_ENGINE_COMMAND_POLICY,
+        AiResourceType::DockerSwarmCluster => &DOCKER_SWARM_COMMAND_POLICY,
+        AiResourceType::ProxmoxCluster => &PROXMOX_COMMAND_POLICY,
+        AiResourceType::VMwareVCenter => &GOVC_COMMAND_POLICY,
+        AiResourceType::CephCluster => &CEPH_COMMAND_POLICY,
+        AiResourceType::AwsAccount => &AWS_CLOUD_COMMAND_POLICY,
+        AiResourceType::AzureSubscription => &AZURE_CLOUD_COMMAND_POLICY,
+        AiResourceType::GoogleCloudProject => &GCP_CLOUD_COMMAND_POLICY,
+        AiResourceType::XcpNgPool => &XCP_NG_COMMAND_POLICY,
+        AiResourceType::DatabaseServer => &DATABASE_COMMAND_POLICY,
+        AiResourceType::OpenStackCloud => &OPENSTACK_COMMAND_POLICY,
     }
 }
 
-/// Whether this build carries Node's tool policy for the type.
-pub fn has_tool_policy(resource_type: AiResourceType) -> bool {
-    tool_policy(resource_type).is_some()
+/// Whether this build carries Node's tool policy for the type (always `true`, since every
+/// [`AiResourceType`] now has a ported policy).
+pub fn has_tool_policy(_resource_type: AiResourceType) -> bool {
+    true
 }
-
-const NO_POLICY_REASON: &str =
-    "this resource type has no command policy, so every command is refused";
 
 /// Does this target name a protected one (the dispatcher's own comparison)? Over-matching is
 /// the safe direction: case-insensitive, a leading `/` ignored (docker prints container names
@@ -219,9 +213,7 @@ pub fn evaluate_argv(
             ),
         );
     }
-    let Some(tool) = tool_policy(resource_type) else {
-        return denied_result(argv, NO_POLICY_REASON);
-    };
+    let tool = tool_policy(resource_type);
     if !tool.programs().contains(&program.as_str()) {
         return denied_result(
             argv,
@@ -308,11 +300,7 @@ pub fn describe_allowlist_pattern_problem(
     }
     let shown = js_trim(pattern);
     let info = resource_type.info();
-    let Some(tool) = tool_policy(resource_type) else {
-        return Some(format!(
-            "\"{shown}\" cannot be checked: this resource type has no command policy."
-        ));
-    };
+    let tool = tool_policy(resource_type);
     let argv = match tokenize_resource_command(pattern) {
         Ok(argv) => argv,
         Err(problem) => {
@@ -433,8 +421,7 @@ fn evaluate_with_stand_ins(
     if positions.is_empty() {
         return vec![evaluate_argv(resource_type, argv)];
     }
-    let tool_stand_ins =
-        tool_policy(resource_type).map_or(&[][..], |tool| tool.allowlist_stand_ins());
+    let tool_stand_ins = tool_policy(resource_type).allowlist_stand_ins();
     let mut candidates: Vec<&str> = Vec::new();
     for word in GENERIC_WILDCARD_STAND_INS.iter().chain(tool_stand_ins) {
         if *word != ALLOWLIST_WILDCARD_TOKEN && !candidates.contains(word) {
@@ -525,20 +512,13 @@ pub fn get_write_scope_refusal(
     for target in &targets {
         let hit = protected.iter().find(|entry| {
             is_protected_target(target, entry)
-                || tool
-                    .and_then(|tool| tool.is_protected_target(target, entry))
-                    .unwrap_or(false)
+                || tool.is_protected_target(target, entry).unwrap_or(false)
         });
         if let Some(entry) = hit {
-            let note = tool
-                .and_then(|tool| tool.protected_target_note())
-                .map_or_else(
-                    || {
-                        ": OneUptime AI never changes the agent itself or what it runs in."
-                            .to_string()
-                    },
-                    |note| format!(". {note}"),
-                );
+            let note = tool.protected_target_note().map_or_else(
+                || ": OneUptime AI never changes the agent itself or what it runs in.".to_string(),
+                |note| format!(". {note}"),
+            );
             return Some(format!(
                 "\"{shown}\" would change {target}, which the {agent_name} protects ({entry}){note}"
             ));
@@ -560,7 +540,7 @@ pub fn get_write_scope_refusal(
     }
     for target in targets {
         let in_scope = scope.iter().any(|glob| glob_matches_target(glob, target))
-            || tool.is_some_and(|tool| tool.is_target_in_write_scope(target, &scope));
+            || tool.is_target_in_write_scope(target, &scope);
         if !in_scope {
             return Some(format!(
                 "\"{shown}\" would change {target}, which is outside the targets the {agent_name} may change ({allowed}). Add it to {RESOURCE_AI_WRITE_TARGETS_ENV} on the agent and restart it, or leave this change to a human."
@@ -572,28 +552,272 @@ pub fn get_write_scope_refusal(
 
 /// The tool's read-command cheat-sheet, for the investigation tool's description.
 pub fn get_read_command_guide(resource_type: AiResourceType) -> String {
-    tool_policy(resource_type).map_or_else(
-        || {
-            "- Unavailable: this resource type has no command policy, so every command is refused."
-                .to_string()
-        },
-        |tool| tool.read_command_guide(),
-    )
+    tool_policy(resource_type).read_command_guide()
 }
 
 /// The tool's write-command cheat-sheet, for the remediation tools' descriptions.
 pub fn get_write_command_guide(resource_type: AiResourceType) -> String {
-    tool_policy(resource_type).map_or_else(
-        || {
-            "- Unavailable: this resource type has no command policy, so every command is refused."
-                .to_string()
-        },
-        |tool| tool.write_command_guide(),
-    )
+    tool_policy(resource_type).write_command_guide()
 }
 
 /// Why an entry of the agent's write or protected targets means nothing to this type's tool, or
 /// `None` (`describeTargetEntryProblem`).
 pub fn describe_target_entry_problem(resource_type: AiResourceType, entry: &str) -> Option<String> {
-    tool_policy(resource_type).and_then(|tool| tool.describe_target_entry_problem(entry))
+    tool_policy(resource_type).describe_target_entry_problem(entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::MAX_RESOURCE_COMMAND_TOKENS;
+
+    #[test]
+    fn every_resource_type_has_total_policy_and_command_guides() {
+        for resource_type in AiResourceType::ALL {
+            assert!(has_tool_policy(resource_type));
+            let policy = tool_policy(resource_type);
+            assert!(!policy.name().is_empty());
+            assert!(!policy.programs().is_empty());
+            let read_guide = get_read_command_guide(resource_type);
+            let write_guide = get_write_command_guide(resource_type);
+            assert!(!read_guide.is_empty(), "{resource_type:?}");
+            assert!(!write_guide.is_empty(), "{resource_type:?}");
+            let _ = describe_target_entry_problem(resource_type, "invalid::entry");
+        }
+    }
+
+    #[test]
+    fn evaluate_argv_guards_malformed_inputs_and_protects_targets() {
+        assert_eq!(
+            evaluate_argv(AiResourceType::Host, &[]).tier,
+            ResourceCommandTier::Denied
+        );
+        let too_many: Vec<String> = (0..=MAX_RESOURCE_COMMAND_TOKENS)
+            .map(|i| format!("w{i}"))
+            .collect();
+        assert_eq!(
+            evaluate_argv(AiResourceType::Host, &too_many).tier,
+            ResourceCommandTier::Denied
+        );
+        let too_long = vec!["uptime".to_string(), "a".repeat(MAX_COMMAND_LENGTH_CHARS)];
+        assert_eq!(
+            evaluate_argv(AiResourceType::Host, &too_long).tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            evaluate_argv(AiResourceType::Host, &["uptime\n".to_string()]).tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            evaluate_argv(
+                AiResourceType::Host,
+                &["sudo".to_string(), "uptime".to_string()]
+            )
+            .tier,
+            ResourceCommandTier::Denied
+        );
+        let with_path = evaluate_argv(AiResourceType::Host, &["/usr/bin/uptime".to_string()]);
+        assert_eq!(with_path.tier, ResourceCommandTier::Denied);
+        assert!(with_path.reason.contains("without a path"));
+        assert!(is_read_only(AiResourceType::Host, "uptime"));
+        assert!(!is_read_only(
+            AiResourceType::Host,
+            "systemctl restart nginx"
+        ));
+        assert_eq!(
+            evaluate_command(AiResourceType::Host, "uptime 'unclosed").tier,
+            ResourceCommandTier::Denied
+        );
+
+        // Protected target matching including hex prefix & leading slash.
+        assert!(is_protected_target("/web-1", "web-1"));
+        assert!(is_protected_target("3f2a", "3f2a9c0123456789"));
+        assert!(!is_protected_target("", "web-1"));
+        assert!(!is_protected_target("web-1", ""));
+
+        // Auto-execution, allowlist matching, broadness & problem checks.
+        let verdict = evaluate_for_auto_execution(
+            AiResourceType::Host,
+            "systemctl stop nginx.service",
+            &["systemctl stop *".to_string()],
+            false,
+        );
+        assert_eq!(
+            verdict.verdict,
+            crate::types::AutoExecutionVerdict::AutoApproved
+        );
+        assert!(is_broad_allowlist_pattern(
+            AiResourceType::Host,
+            "systemctl stop *"
+        ));
+        assert!(!is_broad_allowlist_pattern(
+            AiResourceType::Host,
+            "systemctl stop nginx.service"
+        ));
+        assert!(!is_broad_allowlist_pattern(AiResourceType::Host, "   "));
+        assert!(describe_allowlist_pattern_problem(AiResourceType::Host, "   ").is_some());
+        assert!(describe_allowlist_pattern_problem(
+            AiResourceType::Host,
+            &"a".repeat(RESOURCE_ALLOWLIST_MAX_PATTERN_LENGTH + 1)
+        )
+        .is_some());
+        assert!(
+            describe_allowlist_pattern_problem(AiResourceType::Host, "systemctl 'unclosed")
+                .is_some()
+        );
+        assert!(
+            describe_allowlist_pattern_problem(AiResourceType::Host, "unknowncmd foo bar")
+                .is_some()
+        );
+        assert!(
+            describe_allowlist_pattern_problem(AiResourceType::Host, "systemctl stop").is_some()
+        );
+        assert!(
+            describe_allowlist_pattern_problem(AiResourceType::Host, "systemctl * nginx").is_some()
+        );
+        assert!(
+            describe_allowlist_pattern_problem(AiResourceType::Host, "systemctl status nginx")
+                .is_some()
+        );
+        assert!(
+            describe_allowlist_pattern_problem(AiResourceType::Host, "systemctl bogus nginx")
+                .is_some()
+        );
+        let too_many_patterns: Vec<String> = (0..=RESOURCE_ALLOWLIST_MAX_PATTERNS)
+            .map(|i| format!("systemctl stop app-{i}"))
+            .collect();
+        assert!(describe_allowlist_problems(AiResourceType::Host, &too_many_patterns).is_some());
+        assert!(!matches_allowlist(
+            AiResourceType::Host,
+            "systemctl 'unclosed",
+            &["systemctl stop *".to_string()]
+        ));
+
+        // Write scope refusals: read ok, denied refused, read-only agent refused, protected refused,
+        // out-of-scope refused, in-scope ok.
+        let read_res = evaluate_command(AiResourceType::Host, "uptime");
+        assert_eq!(
+            get_write_scope_refusal(&read_res, false, &[], &[], AiResourceType::Host),
+            None
+        );
+        let denied_res = evaluate_command(AiResourceType::Host, "rm -rf /");
+        assert!(
+            get_write_scope_refusal(&denied_res, true, &[], &[], AiResourceType::Host).is_some()
+        );
+        let write_res = evaluate_command(AiResourceType::Host, "systemctl restart nginx.service");
+        assert!(
+            get_write_scope_refusal(&write_res, false, &[], &[], AiResourceType::Host).is_some()
+        );
+        assert!(get_write_scope_refusal(
+            &write_res,
+            true,
+            &[],
+            &["nginx.service".to_string()],
+            AiResourceType::Host
+        )
+        .is_some());
+        assert!(get_write_scope_refusal(
+            &write_res,
+            true,
+            &["redis.service".to_string()],
+            &[],
+            AiResourceType::Host
+        )
+        .is_some());
+        assert_eq!(
+            get_write_scope_refusal(
+                &write_res,
+                true,
+                &["nginx.*".to_string()],
+                &[],
+                AiResourceType::Host
+            ),
+            None
+        );
+        let untargeted = ResourceCommandPolicyResult {
+            tier: ResourceCommandTier::SafeWrite,
+            reason: "write".to_string(),
+            program: "systemctl".to_string(),
+            args: vec![],
+            verb: "daemon-reload".to_string(),
+            display_command: String::new(),
+            targets: vec![],
+            requires_human: false,
+        };
+        assert!(get_write_scope_refusal(
+            &untargeted,
+            true,
+            &["nginx.*".to_string()],
+            &[],
+            AiResourceType::Host
+        )
+        .is_some());
+        let blank_sanitized = sanitize_tool_result(
+            &["uptime".to_string()],
+            ResourceCommandPolicyResult {
+                tier: ResourceCommandTier::Read,
+                reason: String::new(),
+                program: String::new(),
+                args: vec![],
+                verb: String::new(),
+                display_command: String::new(),
+                targets: vec![],
+                requires_human: false,
+            },
+        );
+        assert_eq!(blank_sanitized.reason, "no reason was given");
+        assert_eq!(blank_sanitized.program, "uptime");
+
+        // describe_allowlist_problems iterates through patterns and rejects invalid entries.
+        assert_eq!(
+            describe_allowlist_problems(
+                AiResourceType::Host,
+                &["systemctl stop nginx.service".to_string()]
+            ),
+            None
+        );
+        assert!(describe_allowlist_problems(
+            AiResourceType::Host,
+            &[
+                "systemctl stop nginx.service".to_string(),
+                "rm -rf /".to_string()
+            ]
+        )
+        .is_some());
+        assert!(!is_broad_allowlist_pattern(
+            AiResourceType::Host,
+            "rm -rf /"
+        ));
+
+        // Default is_protected_target returns None; tool-specific protected target hook fires.
+        assert_eq!(
+            tool_policy(AiResourceType::Host).is_protected_target("nginx", "nginx"),
+            None
+        );
+        let govc_write = evaluate_command(
+            AiResourceType::VMwareVCenter,
+            "govc vm.power -on /DC/vm/prod/Web-01",
+        );
+        assert!(get_write_scope_refusal(
+            &govc_write,
+            true,
+            &[],
+            &["web-*".to_string()],
+            AiResourceType::VMwareVCenter,
+        )
+        .is_some());
+        assert_eq!(
+            evaluate_command(AiResourceType::Host, "").tier,
+            ResourceCommandTier::Denied
+        );
+        let too_many_words = vec!["uptime"; MAX_RESOURCE_COMMAND_TOKENS + 1].join(" ");
+        assert_eq!(
+            evaluate_command(AiResourceType::Host, &too_many_words).tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            evaluate_command(AiResourceType::Host, "docker ps").tier,
+            ResourceCommandTier::Denied
+        );
+    }
 }

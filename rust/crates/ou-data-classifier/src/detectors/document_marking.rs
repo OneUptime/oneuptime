@@ -49,3 +49,22 @@ pub(super) const DOCUMENT_MARKING_DETECTORS: &[DetectorDefinition] = &[
         "(?<![A-Za-z])(?:internal use only|for internal use|internal only|not for (?:external )?distribution|do not distribute)(?![A-Za-z])",
     ),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marking_helper_builds_case_insensitive_detector_definition() {
+        let def = marking(
+            "custom-marking",
+            &["confidential"],
+            DataConfidence::High,
+            "strictly confidential",
+        );
+        assert_eq!(def.data_type_id, "custom-marking");
+        assert_eq!(def.flags, "gi");
+        assert_eq!(def.specificity, 2);
+        assert!(def.quick_check.is_some());
+    }
+}

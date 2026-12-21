@@ -4,8 +4,7 @@
 //! The schedules only decide what is due; each piece of work - one project, one store, one
 //! connection - is a job of its own, deduplicated by what it is about and keeping the latest
 //! asked for, so a person saving five settings in a row queues one evaluation. Queueing is best
-//! effort: the scheduled runs reach everything anyway. Nothing is queued for a job this server
-//! does not run yet (`ou_workers::not_ported`).
+//! effort: the scheduled runs reach everything anyway.
 
 use crate::security_data_hooks::common::{enqueue, worker_job};
 use crate::security_data_hooks::data_security_jobs::queue_data_security_evaluation;
@@ -65,10 +64,6 @@ async fn queue(
     delay: Duration,
     what: &str,
 ) -> bool {
-    // A job this server does not run is not queued: its run would only fail.
-    if ou_workers::not_ported::is_not_run(name) {
-        return false;
-    }
     let job = worker_job(name, payload, delay, Some(key));
     enqueue(
         Some(pool),

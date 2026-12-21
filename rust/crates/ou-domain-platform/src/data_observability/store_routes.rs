@@ -3,9 +3,9 @@
 //! and data product badge routes of Node's `DataObservabilityAPI.ts`, at `9d77202ce4e`).
 //!
 //! Each asks first what Node asked of its caller - signed in, of the project, holding one of the
-//! product's permissions for the kind of route it is - as the routes not served yet are refused
-//! (`crate::unserved`); a change, or an action, is refused while the server has switched Data
-//! Observability off, and a read is not.
+//! product's permissions for the kind of route it is (and label-scoped through `PgService` where
+//! required); a change, or an action, is refused while the server has switched Data Observability
+//! off, and a read is not.
 
 use crate::dashboards_integrations::count_data_observability_attention;
 use crate::data_observability::alert_explanation::{assert_can_read_alert, read_alert_explanation};

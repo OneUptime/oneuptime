@@ -868,5 +868,26 @@ mod tests {
             _ => Vec::new(),
         };
         assert_eq!(cases, [true, true, false]);
+
+        // Modifier flags m/s, negated shorthand classes \D/\W, \f/\v escapes, and syntax errors.
+        let ok_pat = "(?m-s:^\\D\\W\\f\\v$)";
+        let ok_units: Vec<u16> = ok_pat.encode_utf16().collect();
+        assert!(parse_pattern(&ok_units, PatternFlags::read("s")).is_ok());
+
+        for bad in [
+            "abc\\",
+            "\\p{NotARealProperty}",
+            "\\u{110000}",
+            "(?<g>a)[\\k<g>]",
+        ] {
+            let bad_units: Vec<u16> = bad.encode_utf16().collect();
+            assert!(
+                parse_pattern(&bad_units, PatternFlags::read("u")).is_err(),
+                "{bad}"
+            );
+        }
+        // Two-digit octal escape in non-unicode mode (`\12` -> 10) and escaped backslash in class.
+        let oct_units: Vec<u16> = r"[\12\\]".encode_utf16().collect();
+        assert!(parse_pattern(&oct_units, PatternFlags::read("")).is_ok());
     }
 }

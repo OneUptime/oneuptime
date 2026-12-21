@@ -217,3 +217,85 @@ fn is_file_backed_output_format(value: &str) -> bool {
     let format = value.split('=').next().unwrap_or_default().to_lowercase();
     format.contains("file")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_string()).collect()
+    }
+
+    #[test]
+    fn guards_denied_long_short_output_and_override_flags() {
+        assert_eq!(
+            KubectlArgvGuard::get_certain_verb(&args(&[
+                "--namespace",
+                "shop",
+                "--match-server-version",
+                "-n",
+                "prod",
+                "-nshop",
+                "get",
+                "pods"
+            ]))
+            .as_deref(),
+            Some("get")
+        );
+        assert_eq!(
+            KubectlArgvGuard::get_certain_verb(&args(&["--", "get", "pods"])),
+            None
+        );
+        assert_eq!(
+            KubectlArgvGuard::get_certain_verb(&args(&["--unknown", "get"])),
+            None
+        );
+        assert_eq!(
+            KubectlArgvGuard::get_certain_verb(&args(&["-x", "get"])),
+            None
+        );
+        assert_eq!(
+            KubectlArgvGuard::get_certain_verb(&args(&["--namespace=shop"])),
+            None
+        );
+
+        // Allowed normal commands, explain --recursive, patch -p, negative numbers, `-` and `--`.
+        assert_eq!(
+            KubectlArgvGuard::get_refusal_reason(&args(&[
+                "get", "pods", "-n", "shop", "-o", "json", "--", "-5", "-"
+            ])),
+            None
+        );
+        assert_eq!(
+            KubectlArgvGuard::get_refusal_reason(&args(&["explain", "pods", "--recursive=true"])),
+            None
+        );
+        assert_eq!(
+            KubectlArgvGuard::get_refusal_reason(&args(&[
+                "patch",
+                "deploy/web",
+                "-p",
+                r#"{"spec":{"replicas":2}}"#
+            ])),
+            None
+        );
+
+        // Denied flags: kubeconfig, as-group, overrides, file-backed output, short -f/-o=file.
+        for bad in [
+            args(&["get", "pods", "--kubeconfig=/etc/kc"]),
+            args(&["get", "pods", "--as-group=system:masters"]),
+            args(&["run", "x", "--overrides={}"]),
+            args(&["get", "pods", "--output=go-template-file=/etc/passwd"]),
+            args(&["get", "pods", "--output", "jsonpath-file=/etc/passwd"]),
+            args(&["get", "pods", "-f", "/etc/passwd"]),
+            args(&["get", "pods", "-o=go-template-file=/etc/passwd"]),
+            args(&["get", "pods", "-o=", "go-template-file=/etc/passwd"]),
+            args(&["get", "pods", "--recursive"]),
+        ] {
+            assert!(
+                KubectlArgvGuard::get_refusal_reason(&bad).is_some(),
+                "expected refusal for {bad:?}"
+            );
+        }
+    }
+}

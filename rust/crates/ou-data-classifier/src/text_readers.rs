@@ -1453,5 +1453,13 @@ mod tests {
         assert_eq!(read("12a", 10), Some(12.0));
         assert_eq!(read("x", 16), None);
         assert_eq!(char_code_of(-1.0), 0xffff);
+        assert_eq!(
+            decode_json_string(js("a\\tb\\rc\\bd\\fe\\u0041\\").as_js()),
+            "a\tb\rc\u{8}d\u{c}eA"
+        );
+        assert_eq!(decode_xml_entities(js("a & b & c").as_js()), "a & b & c");
+        assert!(markup_to_text(js("<!-- open comment").as_js(), true)
+            .to_string()
+            .contains("open comment"));
     }
 }

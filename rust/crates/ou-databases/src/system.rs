@@ -281,5 +281,10 @@ mod tests {
                 "{system}"
             );
         }
+        assert_eq!(
+            receiver_hint(["not-a-receiver", "otelcol/receiver/postgresqlreceiver"]),
+            Some("postgresql")
+        );
+        assert_eq!(receiver_hint(["not-a-receiver"]), None);
     }
 }

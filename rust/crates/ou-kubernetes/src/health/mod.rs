@@ -24,6 +24,22 @@
 //! of the Dashboard's locales. Kubernetes' own reasons and messages are values, as
 //! Kubernetes wrote them.
 
+mod assess;
+mod findings_and_summary;
+
+use assess::*;
+pub use assess::{
+    assess_autoscaler, assess_container, assess_cron_job, assess_daemon_set, assess_deployment,
+    assess_deployment_config, assess_job, assess_namespace, assess_node, assess_pod,
+    assess_resource, assess_stateful_set, assess_volume, assess_volume_claim, health_severity,
+    last_restart_reason,
+};
+pub use findings_and_summary::{
+    assess_cron_job_with_runs, attention_findings, cluster_health, newest_jobs, object_key,
+    pod_status_bucket, sort_attention_findings, AttentionFinding, ClusterHealth, PodStatusBucket,
+    PodStatusBucketOf, KUBERNETES_ATTENTION_KIND_ORDER,
+};
+
 use crate::js_builtins::{
     locale_compare, number_to_string, serialize_number, serialize_optional_number, trim,
     value_to_number, value_to_time,
@@ -803,22 +819,6 @@ pub fn job_cron_job(row: &HealthRow) -> Option<ObjectRef> {
             name: owner.name,
         })
 }
-
-mod assess;
-mod findings_and_summary;
-
-use assess::*;
-pub use assess::{
-    assess_autoscaler, assess_container, assess_cron_job, assess_daemon_set, assess_deployment,
-    assess_deployment_config, assess_job, assess_namespace, assess_node, assess_pod,
-    assess_resource, assess_stateful_set, assess_volume, assess_volume_claim, health_severity,
-    last_restart_reason,
-};
-pub use findings_and_summary::{
-    assess_cron_job_with_runs, attention_findings, cluster_health, newest_jobs, object_key,
-    pod_status_bucket, sort_attention_findings, AttentionFinding, ClusterHealth, PodStatusBucket,
-    PodStatusBucketOf, KUBERNETES_ATTENTION_KIND_ORDER,
-};
 
 #[cfg(test)]
 mod tests;

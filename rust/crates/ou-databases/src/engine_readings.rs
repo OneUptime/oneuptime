@@ -511,3 +511,41 @@ pub fn fold_reading(
         Aggregation::Avg => total() / values.len() as f64,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reading_metric_names_and_parse_readings_edge_cases() {
+        let names = reading_metric_names();
+        assert!(!names.is_empty());
+        assert!(names.iter().any(|n| n.starts_with("postgresql.")));
+        assert!(templates_of(Some("not-an-engine")).is_empty());
+
+        let parsed = parse_readings(&json!({
+            "instances": {
+                "bad-type": "not-an-object",
+                "blank-time": { "at": "   ", "values": { "k": 1 } },
+                "no-values": { "at": "2026-01-02", "values": "nope" },
+                "date-only": { "at": "2026-01-02", "values": { "k": 1.5, "bad": "x" } }
+            }
+        }));
+        assert!(parsed.is_some());
+        if let Some(readings) = parsed {
+            assert_eq!(readings.instances.len(), 1);
+            let inst = readings.instances.get("date-only");
+            assert!(inst.is_some());
+            if let Some(inst) = inst {
+                assert_eq!(iso(inst.at), "2026-01-02T00:00:00.000Z");
+                assert_eq!(inst.values.get("k"), Some(&1.5));
+            }
+            let out = readings.to_json();
+            assert_eq!(out["instances"]["date-only"]["values"]["k"], json!(1.5));
+        }
+        assert!(js_number(f64::NAN).is_none());
+        assert_eq!(js_number(1.25), Some(json!(1.25)));
+        assert_eq!(js_number(42.0), Some(json!(42)));
+    }
+}

@@ -872,3 +872,81 @@ impl ResourceToolPolicy for OpenStackCommandPolicy {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MAX_COMMAND_LENGTH_CHARS, MAX_RESOURCE_COMMAND_TOKENS};
+
+    fn s(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_string()).collect()
+    }
+
+    #[test]
+    fn openstack_policy_bounds_query_overwrite_and_protected_targets() {
+        assert_eq!(
+            OPENSTACK_COMMAND_POLICY.evaluate_argv(&[]).tier,
+            ResourceCommandTier::Denied
+        );
+        let too_many: Vec<String> = std::iter::once("openstack".to_string())
+            .chain((0..=MAX_RESOURCE_COMMAND_TOKENS).map(|_| "a".to_string()))
+            .collect();
+        assert_eq!(
+            OPENSTACK_COMMAND_POLICY.evaluate_argv(&too_many).tier,
+            ResourceCommandTier::Denied
+        );
+        let too_long = vec![
+            "openstack".to_string(),
+            "a".repeat(MAX_COMMAND_LENGTH_CHARS + 1),
+        ];
+        assert_eq!(
+            OPENSTACK_COMMAND_POLICY.evaluate_argv(&too_long).tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            OPENSTACK_COMMAND_POLICY
+                .evaluate_argv(&s(&["openstack", "server\nlist"]))
+                .tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            OPENSTACK_COMMAND_POLICY
+                .evaluate_argv(&s(&["nova", "list"]))
+                .tier,
+            ResourceCommandTier::Denied
+        );
+
+        let mut query = vec![("k".to_string(), "1".to_string())];
+        set_entry(&mut query, "k", "2");
+        assert_eq!(query, vec![("k".to_string(), "2".to_string())]);
+
+        assert_eq!(
+            OPENSTACK_COMMAND_POLICY
+                .is_protected_target("host:compute-01.prod.local", "host:compute-01"),
+            Some(true)
+        );
+        assert_eq!(
+            OPENSTACK_COMMAND_POLICY.is_protected_target("host:compute-01", "host:other-*"),
+            Some(false)
+        );
+        assert_eq!(
+            OPENSTACK_COMMAND_POLICY.is_protected_target("server:abc", "host:compute-01"),
+            Some(false)
+        );
+        assert_eq!(
+            OPENSTACK_COMMAND_POLICY
+                .evaluate_argv(&s(&[
+                    "openstack",
+                    "server",
+                    "list",
+                    "--all-projects",
+                    "--project",
+                    "0123456789abcdef0123456789abcdef",
+                    "--limit",
+                    "10"
+                ]))
+                .tier,
+            ResourceCommandTier::Read
+        );
+    }
+}

@@ -10,8 +10,8 @@
 //! the collection. The connection string is never logged and is taken out of every error.
 //!
 //! PostgreSQL and MySQL/MariaDB are read with the statements a Database Agent reads them with
-//! ([`ou_database_agent`]). The other engines Node collected are not read by this server yet:
-//! their collection fails, saying so.
+//! ([`ou_database_agent`]); SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks,
+//! Athena, Oracle, MongoDB, and Dataverse are read through [`super::engines`].
 
 use crate::data_observability::asset_facts::{data_table_key, DataAssetColumn};
 use crate::data_observability::check_planner::{

@@ -853,3 +853,39 @@ pub fn is_same_cloud_resource_id(provider: CloudProvider, left: &str, right: &st
         left == right
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_resource_id_helpers_cover_parts_quoting_and_provider_comparison() -> Result<(), String>
+    {
+        assert!(is_same_cloud_resource_id(
+            CloudProvider::Azure,
+            "/Subscriptions/ABC/resourceGroups/RG",
+            "/subscriptions/abc/resourcegroups/rg"
+        ));
+        assert!(!is_same_cloud_resource_id(
+            CloudProvider::Aws,
+            "arn:aws:ecs:us-east-1:123456789012:service/Prod/Web",
+            "arn:aws:ecs:us-east-1:123456789012:service/prod/web"
+        ));
+        assert!(is_same_cloud_resource_id(
+            CloudProvider::Gcp,
+            "projects/p/zones/z/instances/i",
+            "projects/p/zones/z/instances/i"
+        ));
+
+        let id = parse_cloud_resource_id(
+            CloudProvider::Aws,
+            "arn:aws:ecs:us-east-1:123456789012:service/prod/web",
+        )?;
+        assert_eq!(id.part("cluster"), "prod");
+        assert_eq!(id.part("missing"), "");
+        // Control characters in invalid IDs exercise json_quote escape branches.
+        let err = parse_cloud_resource_id(CloudProvider::Aws, "bad\u{8}\u{c}\n\r\"\\");
+        assert!(err.is_err());
+        Ok(())
+    }
+}

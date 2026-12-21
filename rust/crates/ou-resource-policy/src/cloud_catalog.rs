@@ -1332,3 +1332,78 @@ pub fn get_cloud_write_command_guide(provider: CloudProvider) -> String {
     );
     lines.join("\n")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_string()).collect()
+    }
+
+    #[test]
+    fn cloud_catalog_helpers_names_and_integer_flags() -> Result<(), String> {
+        assert!(!cloud_operation_names().is_empty());
+        let changes = cloud_change_operation_names();
+        assert!(!changes.is_empty());
+        assert!(!changes.contains(&"whoami"));
+
+        // get_cloud_integer_flag returns explicit value or flag default or None.
+        let cmd = parse_cloud_command(
+            CloudProvider::Aws,
+            &s(&[
+                "cloud",
+                "scale-out",
+                "arn:aws:ecs:us-east-1:123456789012:service/prod/web",
+                "--count",
+                "3",
+            ]),
+        )?;
+        assert_eq!(get_cloud_integer_flag(&cmd, "count"), Some(3));
+        assert_eq!(get_cloud_integer_flag(&cmd, "nonexistent"), None);
+
+        // Dry run parses with dry_run_of populated and guides render for every provider.
+        let dry_cmd = parse_cloud_command(
+            CloudProvider::Aws,
+            &s(&[
+                "cloud",
+                "dry-run",
+                "scale-out",
+                "arn:aws:ecs:us-east-1:123456789012:service/prod/web",
+                "--count",
+                "3",
+            ]),
+        )?;
+        assert!(is_cloud_dry_run(&dry_cmd));
+        for provider in [CloudProvider::Aws, CloudProvider::Azure, CloudProvider::Gcp] {
+            assert!(!get_cloud_read_command_guide(provider).is_empty());
+            assert!(!get_cloud_write_command_guide(provider).is_empty());
+        }
+
+        // CloudProvider::of maps every cloud resource type and returns None otherwise.
+        assert_eq!(
+            CloudProvider::of(AiResourceType::AwsAccount),
+            Some(CloudProvider::Aws)
+        );
+        assert_eq!(
+            CloudProvider::of(AiResourceType::AzureSubscription),
+            Some(CloudProvider::Azure)
+        );
+        assert_eq!(
+            CloudProvider::of(AiResourceType::GoogleCloudProject),
+            Some(CloudProvider::Gcp)
+        );
+        assert_eq!(CloudProvider::of(AiResourceType::Host), None);
+
+        // Empty / wrong-program commands fail cleanly; undo of read op returns Nothing.
+        assert!(parse_cloud_command(CloudProvider::Aws, &[]).is_err());
+        assert!(parse_cloud_command(CloudProvider::Aws, &s(&["aws", "whoami"])).is_err());
+        let whoami = parse_cloud_command(CloudProvider::Aws, &s(&["cloud", "whoami"]))?;
+        assert!(!is_cloud_dry_run(&whoami));
+        assert!(matches!(
+            get_cloud_undo_command(&whoami, &BTreeMap::new()),
+            CloudUndoResult::Nothing(_)
+        ));
+        Ok(())
+    }
+}

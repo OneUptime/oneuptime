@@ -1542,3 +1542,71 @@ impl ResourceToolPolicy for CephCommandPolicy {
         evaluate_ceph_argv(argv)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MAX_COMMAND_LENGTH_CHARS, MAX_RESOURCE_COMMAND_TOKENS};
+
+    fn s(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_string()).collect()
+    }
+
+    #[test]
+    fn ceph_policy_bounds_and_rule_builder() {
+        assert_eq!(evaluate_ceph_argv(&[]).tier, ResourceCommandTier::Denied);
+        assert_eq!(
+            evaluate_ceph_argv(&s(&["rados", "ls"])).tier,
+            ResourceCommandTier::Denied
+        );
+        let too_many: Vec<String> = std::iter::once("ceph".to_string())
+            .chain((0..=MAX_RESOURCE_COMMAND_TOKENS).map(|_| "status".to_string()))
+            .collect();
+        assert_eq!(
+            evaluate_ceph_argv(&too_many).tier,
+            ResourceCommandTier::Denied
+        );
+        let too_long = vec!["ceph".to_string(), "a".repeat(MAX_COMMAND_LENGTH_CHARS + 1)];
+        assert_eq!(
+            evaluate_ceph_argv(&too_long).tier,
+            ResourceCommandTier::Denied
+        );
+        let r = rule(&["status"], "", Reader::NoArguments("reads cluster status"));
+        assert_eq!(r.words, &["status"]);
+
+        // OSD flags, crash IDs, missing fs arg, and denied command families.
+        for flag in ["nobackfill", "norecover", "noscrub", "nodeep-scrub"] {
+            let res = evaluate_ceph_argv(&s(&["ceph", "osd", "set", flag]));
+            assert_eq!(res.tier, ResourceCommandTier::RiskyWrite, "{flag}");
+        }
+        assert_eq!(
+            evaluate_ceph_argv(&s(&["ceph", "status", "--watch"])).tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            evaluate_ceph_argv(&s(&["ceph", "fs", "status", "extra1", "extra2"])).tier,
+            ResourceCommandTier::Denied
+        );
+        for denied_cmd in [
+            &["ceph", "osd", "unset-group", "noout"][..],
+            &["ceph", "osd", "test-reweight-by-utilization"][..],
+            &["ceph", "osd", "pool", "rmsnap", "p", "s"][..],
+            &["ceph", "smb", "ls"][..],
+            &["ceph", "status", "unexpected"][..],
+        ] {
+            assert_eq!(
+                evaluate_ceph_argv(&s(denied_cmd)).tier,
+                ResourceCommandTier::Denied
+            );
+        }
+        let crash_id = "2026-01-02T03:04:05.123456Z_01234567-89ab-cdef-0123-456789abcdef";
+        assert_eq!(
+            evaluate_ceph_argv(&s(&["ceph", "crash", "info", crash_id])).tier,
+            ResourceCommandTier::Read
+        );
+        assert_eq!(
+            evaluate_ceph_argv(&s(&["ceph", "crash", "archive", crash_id])).tier,
+            ResourceCommandTier::SafeWrite
+        );
+    }
+}
