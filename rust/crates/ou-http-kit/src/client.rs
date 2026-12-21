@@ -1056,4 +1056,217 @@ mod tests {
         assert_eq!(order, expected);
         assert_eq!(dial_order(&[], 80), Vec::new());
     }
+
+    #[tokio::test]
+    async fn sni_override_multi_address_failover_and_bad_gzip_decode_errors() -> TestResult {
+        // 1. HTTPS SNI servername override: connect to 127.0.0.1 for https://origin.test while
+        // presenting a cert issued for `sni.test` and preserving `Host: origin.test:<port>`.
+        let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, "SNI Root");
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca = CertifiedIssuer::self_signed(ca_params, KeyPair::generate()?)?;
+        let leaf_key = KeyPair::generate()?;
+        let leaf =
+            CertificateParams::new(vec!["sni.test".to_string()])?.signed_by(&leaf_key, &ca)?;
+        let server_cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.der().clone()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
+        )?;
+        let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+        let tls_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let tls_port = tls_listener.local_addr()?.port();
+        let tls_server = tokio::spawn(async move {
+            if let Ok((stream, _)) = tls_listener.accept().await {
+                if let Ok(mut tls_stream) = acceptor.accept(stream).await {
+                    let mut buf = [0u8; 2048];
+                    let n = tls_stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let has_host = req.to_ascii_lowercase().contains("host: origin.test");
+                    let body = if has_host {
+                        "sni-host-ok"
+                    } else {
+                        "missing-host"
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = tls_stream.write_all(resp.as_bytes()).await;
+                    let _ = tls_stream.shutdown().await;
+                }
+            }
+        });
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ca.der().clone())?;
+        let policy = SsrfPolicy {
+            allowlist: vec![
+                crate::AllowlistEntry::ExactHost("origin.test".to_string()),
+                crate::AllowlistEntry::ExactHost("multi.test".to_string()),
+            ],
+            ..SsrfPolicy::default()
+        };
+        let retry = RetryConfig {
+            max_attempts: 1,
+            request_timeout: Duration::from_secs(5),
+            ..RetryConfig::default()
+        };
+        let url = format!("https://origin.test:{tls_port}/check");
+        let resp = send_pinned(
+            &policy,
+            &retry,
+            PinnedRequest {
+                method: Method::GET,
+                url: &url,
+                resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+                headers: HeaderMap::new(),
+                body: None,
+                certificate_check: CertificateCheck::Required,
+                tls_options: TlsOptions {
+                    servername: Some("sni.test".to_string()),
+                    ..TlsOptions::default()
+                },
+            },
+            Route::Direct,
+            Tls::Checked(Arc::new(roots.clone())),
+        )
+        .await?;
+        tls_server.abort();
+        assert_eq!(resp.body, Bytes::from_static(b"sni-host-ok"));
+
+        // Invalid SNI servername fails cleanly before connecting.
+        let bad_sni = send_pinned(
+            &policy,
+            &retry,
+            PinnedRequest {
+                method: Method::GET,
+                url: &url,
+                resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+                headers: HeaderMap::new(),
+                body: None,
+                certificate_check: CertificateCheck::Required,
+                tls_options: TlsOptions {
+                    servername: Some("not a valid host!".to_string()),
+                    ..TlsOptions::default()
+                },
+            },
+            Route::Direct,
+            Tls::Checked(Arc::new(roots)),
+        )
+        .await;
+        assert!(bad_sni.is_err());
+
+        // 2. Multi-address failover: first address is an unused loopback IPv6 (or closed port),
+        // second address is our listening 127.0.0.1 HTTP server returning a body and bad gzip.
+        let http_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let http_port = http_listener.local_addr()?.port();
+        let http_server = tokio::spawn(async move {
+            for idx in 0..2 {
+                if let Ok((mut stream, _)) = http_listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let resp = if idx == 0 {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nfailover!"
+                            .as_bytes()
+                            .to_vec()
+                    } else {
+                        b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 6\r\nConnection: close\r\n\r\nnotgz!".to_vec()
+                    };
+                    let _ = stream.write_all(&resp).await;
+                    let _ = stream.shutdown().await;
+                }
+            }
+        });
+        let multi_url = format!("http://multi.test:{http_port}/");
+        // Probe a second loopback IP (::1) where nothing listens on `http_port`, then fall over to 127.0.0.1.
+        let failover = send_pinned(
+            &policy,
+            &retry,
+            PinnedRequest {
+                method: Method::POST,
+                url: &multi_url,
+                resolved_ips: vec![
+                    IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+                    IpAddr::V4(Ipv4Addr::LOCALHOST),
+                ],
+                headers: HeaderMap::new(),
+                body: Some(Bytes::from_static(b"hello")),
+                certificate_check: CertificateCheck::Required,
+                tls_options: TlsOptions::default(),
+            },
+            Route::Direct,
+            Tls::Reqwest,
+        )
+        .await?;
+        assert_eq!(failover.body, Bytes::from_static(b"failover!"));
+
+        // Corrupt gzip response triggers DecodeFailed with Node's "incorrect header check".
+        let bad_gzip = send_pinned(
+            &policy,
+            &retry,
+            PinnedRequest {
+                method: Method::GET,
+                url: &multi_url,
+                resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+                headers: HeaderMap::new(),
+                body: None,
+                certificate_check: CertificateCheck::Required,
+                tls_options: TlsOptions::default(),
+            },
+            Route::Direct,
+            Tls::Reqwest,
+        )
+        .await;
+        http_server.abort();
+        assert!(
+            matches!(
+                bad_gzip,
+                Err(PinnedRequestError::DecodeFailed { ref message, .. })
+                    if message == "incorrect header check"
+            ),
+            "expected DecodeFailed, got {bad_gzip:?}"
+        );
+
+        // 3. All addresses refused across multiple IPs -> Unanswered::Refused.
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let closed_port = closed_listener.local_addr()?.port();
+        drop(closed_listener);
+        let closed_url = format!("http://multi.test:{closed_port}/");
+        let all_refused = send_pinned(
+            &policy,
+            &retry,
+            PinnedRequest {
+                method: Method::GET,
+                url: &closed_url,
+                resolved_ips: vec![
+                    IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+                ],
+                headers: HeaderMap::new(),
+                body: None,
+                certificate_check: CertificateCheck::Required,
+                tls_options: TlsOptions::default(),
+            },
+            Route::Direct,
+            Tls::Reqwest,
+        )
+        .await;
+        assert!(
+            matches!(
+                all_refused,
+                Err(PinnedRequestError::Unanswered {
+                    reason: Unanswered::Refused(ref addrs),
+                    ..
+                }) if addrs.len() == 2
+            ),
+            "expected Refused with 2 addrs, got {all_refused:?}"
+        );
+        Ok(())
+    }
 }

@@ -670,6 +670,7 @@ impl SipRegistrar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::SipTransportKind;
 
     #[test]
     fn granted_expiries() {
@@ -680,5 +681,109 @@ mod tests {
         assert_eq!(positive_int("0"), None);
         assert_eq!(positive_int("-5"), None);
         assert_eq!(positive_int(""), None);
+    }
+
+    #[tokio::test]
+    async fn registrar_handles_407_sha256_provisional_mismatched_and_stop_unregister(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pbx = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+        let pbx_port = pbx.local_addr()?.port();
+        let saw_unregister = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_unregister_c = Arc::clone(&saw_unregister);
+
+        let srv = tokio::spawn(async move {
+            let mut buf = vec![0u8; 65_536];
+            let mut challenged = false;
+            loop {
+                let Ok((len, peer)) = pbx.recv_from(&mut buf).await else {
+                    break;
+                };
+                let Ok(req) = crate::sip_message::parse_sip_message(&buf[..len]) else {
+                    continue;
+                };
+                let via = req.header("via").unwrap_or("");
+                let from = req.header("from").unwrap_or("");
+                let to = req.header("to").unwrap_or("");
+                let call_id = req.header("call-id").unwrap_or("");
+                let cseq = req.header("cseq").unwrap_or("1 REGISTER");
+                let expires = req.header("expires").unwrap_or("60");
+                if expires.trim() == "0" {
+                    saw_unregister_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let ok = format!(
+                        "SIP/2.0 200 OK\r\nVia: {via}\r\nFrom: {from}\r\nTo: {to};tag=t1\r\nCall-ID: {call_id}\r\nCSeq: {cseq}\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    let _ = pbx.send_to(ok.as_bytes(), peer).await;
+                    break;
+                }
+                if !challenged {
+                    challenged = true;
+                    // Send wrong Call-ID, wrong CSeq, and 100 Trying first to exercise wait_for_message filters.
+                    let wrong_id = format!(
+                        "SIP/2.0 200 OK\r\nVia: {via}\r\nFrom: {from}\r\nTo: {to}\r\nCall-ID: other-call\r\nCSeq: {cseq}\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    let _ = pbx.send_to(wrong_id.as_bytes(), peer).await;
+                    let wrong_cseq = format!(
+                        "SIP/2.0 200 OK\r\nVia: {via}\r\nFrom: {from}\r\nTo: {to}\r\nCall-ID: {call_id}\r\nCSeq: 999 REGISTER\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    let _ = pbx.send_to(wrong_cseq.as_bytes(), peer).await;
+                    let trying = format!(
+                        "SIP/2.0 100 Trying\r\nVia: {via}\r\nFrom: {from}\r\nTo: {to}\r\nCall-ID: {call_id}\r\nCSeq: {cseq}\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    let _ = pbx.send_to(trying.as_bytes(), peer).await;
+                    let challenge = format!(
+                        "SIP/2.0 407 Proxy Auth Required\r\nVia: {via}\r\nFrom: {from}\r\nTo: {to};tag=t1\r\nCall-ID: {call_id}\r\nCSeq: {cseq}\r\nProxy-Authenticate: Digest realm=\"pbx.test\", nonce=\"n123\", algorithm=SHA-256, qop=\"auth\"\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    let _ = pbx.send_to(challenge.as_bytes(), peer).await;
+                } else {
+                    let ok = format!(
+                        "SIP/2.0 200 OK\r\nVia: {via}\r\nFrom: {from}\r\nTo: {to};tag=t1\r\nCall-ID: {call_id}\r\nCSeq: {cseq}\r\nContact: <sip:u@127.0.0.1>;expires=120\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    let _ = pbx.send_to(ok.as_bytes(), peer).await;
+                }
+            }
+        });
+
+        let reg = SipRegistrar::new(SipRegistrarConfig {
+            sip: SipEndpointConfig {
+                pbx_host: "127.0.0.1".to_string(),
+                pbx_port: f64::from(pbx_port),
+                username: Some("1001".to_string()),
+                password: Some("secret".to_string()),
+                transport: SipTransportKind::Udp,
+                ..SipEndpointConfig::default()
+            },
+            expires_seconds: Some(60.0),
+            request_timeout_ms: Some(2_000.0),
+            ..SipRegistrarConfig::default()
+        });
+        assert!(format!("{reg:?}").contains("SipRegistrar"));
+        reg.start().await;
+        let status = reg.status();
+        assert_eq!(status.state, SipRegistrationState::Registered, "{status:?}");
+        assert_eq!(status.expires_seconds, Some(120));
+        reg.stop().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), srv).await;
+        assert!(saw_unregister.load(std::sync::atomic::Ordering::SeqCst));
+
+        // Silent UDP peer triggers REGISTER timeout failure cleanly.
+        let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+        let silent_port = silent.local_addr()?.port();
+        let reg_timeout = SipRegistrar::new(SipRegistrarConfig {
+            sip: SipEndpointConfig {
+                pbx_host: "127.0.0.1".to_string(),
+                pbx_port: f64::from(silent_port),
+                username: Some("1001".to_string()),
+                transport: SipTransportKind::Udp,
+                ..SipEndpointConfig::default()
+            },
+            request_timeout_ms: Some(80.0),
+            initial_backoff_ms: Some(5_000.0),
+            ..SipRegistrarConfig::default()
+        });
+        reg_timeout.start().await;
+        assert_eq!(reg_timeout.status().state, SipRegistrationState::Failed);
+        assert!(reg_timeout.status().last_error.is_some());
+        reg_timeout.stop().await;
+        Ok(())
     }
 }

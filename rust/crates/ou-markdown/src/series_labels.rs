@@ -672,5 +672,23 @@ mod tests {
             summary.len(),
             "Pod: ".len() + MAX_LABEL_VALUE_LENGTH_IN_TITLE
         );
+
+        // Arrays, numbers, booleans, separator-only keys, tiny truncation budgets, and case tie-breaks.
+        let mixed = labels(json!({
+            "tags": ["alpha", 42, true, null, {"ignored": 1}],
+            "---": "val",
+        }));
+        let mixed_summary = build_inline_summary(Some(&mixed));
+        assert!(mixed_summary.contains("alpha, 42, true"), "{mixed_summary}");
+        assert!(mixed_summary.contains("---: val"), "{mixed_summary}");
+        let tie = labels(json!({
+            "alpha": "first",
+            "ALPHA": "second",
+        }));
+        let tie_summary = build_inline_summary(Some(&tie));
+        assert!(tie_summary.contains("first") && tie_summary.contains("second"));
+        assert_eq!(truncate_value("abcdef", 3), "def");
+        assert_eq!(truncate_value("abcdef", 0), "abcdef");
+        assert_eq!(labels(json!("not-an-object")).len(), 0);
     }
 }

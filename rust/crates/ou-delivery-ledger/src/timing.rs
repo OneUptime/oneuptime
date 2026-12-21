@@ -679,4 +679,147 @@ mod tests {
             Some(created.timestamp_millis())
         );
     }
+
+    struct FailingCacheBackend;
+
+    impl CacheBackend for FailingCacheBackend {
+        fn get<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _key: &'life1 str,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<Option<String>, CacheError>> + Send + 'async_trait>,
+        >
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Err(CacheError::Backend("injected get error".to_string())) })
+        }
+
+        fn set<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _key: &'life1 str,
+            _value: String,
+            _ttl: Duration,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), CacheError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Err(CacheError::Backend("injected set error".to_string())) })
+        }
+
+        fn delete<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _key: &'life1 str,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), CacheError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Err(CacheError::Backend("injected delete error".to_string())) })
+        }
+    }
+
+    #[tokio::test]
+    async fn timing_helpers_handle_empty_ids_scopes_histograms_and_cache_errors() {
+        let now = Utc::now();
+        let past = now - ChronoDuration::seconds(30);
+        let future = now + ChronoDuration::seconds(30);
+
+        // ScheduledSendMoment zero/negative rejection and due-moment clamping.
+        assert_eq!(
+            ScheduledSendMoment::from_cache_value(r#"{"dueAt":0,"schedule":"repeat"}"#),
+            None
+        );
+        assert_eq!(get_due_moment(Some(past), now), past);
+        assert_eq!(get_due_moment(Some(future), now), now);
+        assert_eq!(get_due_moment(None, now), now);
+
+        // start_page outside vs inside run_as_record_is_created.
+        let outside = start_page(Some(past), now);
+        assert_eq!(outside.start, PageStartKind::PageStarted);
+        assert_eq!(outside.started_at, past);
+
+        let inside = run_as_record_is_created(past, async {
+            assert!(current_record_creation_start().is_some());
+            start_page(Some(now), now)
+        })
+        .await;
+        assert_eq!(inside.start, PageStartKind::RecordCreated);
+        assert_eq!(inside.started_at, past);
+
+        let cache = LocalCacheBackend::new(64);
+        // Empty/whitespace ids are ignored without touching cache.
+        remember_run_page_start(&cache, "   ", inside).await;
+        assert_eq!(take_run_page_start(&cache, "  ").await, None);
+        assert!(!store_page_start_of(&cache, " ", inside).await);
+        assert_eq!(take_page_start_of(&cache, "").await, None);
+        let sched = ScheduledSendMoment {
+            due_at: past,
+            schedule: SendSchedule::RuleWait,
+        };
+        assert!(!store_due_time_of(&cache, "", sched).await);
+        assert_eq!(take_due_time_of(&cache, " ").await, None);
+        remember_rules_checked_at(&cache, "", now).await;
+        assert_eq!(read_rules_checked_at(&cache, "").await, None);
+
+        // Calling remember_* outside active scopes is a no-op.
+        remember_page_start_of(&cache, "n-outside").await;
+        remember_due_time_of(&cache, "n-outside").await;
+        assert_eq!(take_page_start_of(&cache, "n-outside").await, None);
+        assert_eq!(take_due_time_of(&cache, "n-outside").await, None);
+
+        // Run page start store & single-take roundtrip.
+        remember_run_page_start(&cache, "run-1", inside).await;
+        assert_eq!(
+            take_run_page_start(&cache, "run-1")
+                .await
+                .map(|m| m.started_at.timestamp_millis()),
+            Some(past.timestamp_millis())
+        );
+        assert_eq!(take_run_page_start(&cache, "run-1").await, None);
+
+        // Non-digit / missing rules-checked cache value returns None.
+        assert_eq!(read_rules_checked_at(&cache, "missing-log").await, None);
+        let _ = cache
+            .set(
+                &cache_key(RULES_CHECKED_CACHE_NAMESPACE, "bad-log"),
+                "not-a-timestamp".to_string(),
+                RULES_CHECKED_CACHE_TTL,
+            )
+            .await;
+        assert_eq!(read_rules_checked_at(&cache, "bad-log").await, None);
+
+        // Failing cache backend never panics and returns None/false.
+        let failing = FailingCacheBackend;
+        remember_run_page_start(&failing, "run-err", inside).await;
+        assert_eq!(take_run_page_start(&failing, "run-err").await, None);
+        assert!(!store_page_start_of(&failing, "n-err", inside).await);
+        assert_eq!(take_page_start_of(&failing, "n-err").await, None);
+        assert!(!store_due_time_of(&failing, "n-err", sched).await);
+        assert_eq!(take_due_time_of(&failing, "n-err").await, None);
+        remember_rules_checked_at(&failing, "log-err", now).await;
+        assert_eq!(read_rules_checked_at(&failing, "log-err").await, None);
+
+        // Recording histograms (with and without custom channel identity) executes cleanly.
+        let custom = CustomChannelIdentity::of("chan-1", Some("Pager Bridge"));
+        record_time_to_send(
+            DeliveryChannel::CustomChannel,
+            inside,
+            Some(TriggerType::Incident),
+            custom.as_ref(),
+            now,
+        );
+        record_send_lag(
+            DeliveryChannel::Sms,
+            sched,
+            Some(TriggerType::Alert),
+            None,
+            now,
+        );
+    }
 }

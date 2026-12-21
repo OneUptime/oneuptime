@@ -1316,6 +1316,10 @@ fn back_to_page_with_params(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use ou_http_kit::ssrf::AllowlistEntry;
+    use tokio::net::TcpListener;
 
     fn connection(workspace_project_id: &str, misc_data: Value) -> ProjectConnection {
         ProjectConnection {
@@ -1474,5 +1478,335 @@ mod tests {
         assert!(bot.contains(&"channels:history".to_owned()), "{bot:?}");
         assert!(!bot.contains(&"chat:write.public".to_owned()), "{bot:?}");
         assert!(manifest_scopes("user").is_empty());
+    }
+
+    #[tokio::test]
+    async fn enterprise_org_transitions_token_errors_and_pg_save_are_enforced(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mock = Router::new()
+            .route(
+                "/auth.teams.list",
+                post(|hdrs: axum::http::HeaderMap| async move {
+                    let auth = hdrs
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth.contains("fail-list") {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({ "ok": false, "error": "missing_scope" })),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "ok": true,
+                            "teams": [{ "id": "T1", "name": "Ops" }]
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/auth.test",
+                post(|hdrs: axum::http::HeaderMap| async move {
+                    let auth = hdrs
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth.contains("good-old") {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({ "ok": true, "team_id": "T3", "enterprise_id": "E9" })),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "ok": false, "error": "invalid_auth" })),
+                    )
+                }),
+            )
+            .route(
+                "/oauth.http500",
+                post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({}))) }),
+            )
+            .route(
+                "/oauth.badclient",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "ok": false, "error": "invalid_client_id" })),
+                    )
+                }),
+            )
+            .route(
+                "/oauth.emptyerr",
+                post(|| async { (StatusCode::OK, Json(json!({ "ok": false }))) }),
+            )
+            .route(
+                "/oauth.ok",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "ok": true, "access_token": "x" })),
+                    )
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock).await;
+        });
+        let origin = format!("http://{addr}/");
+        let slack = SlackClient::new(&origin, false);
+
+        // Enterprise install moving up from workspace T1 (via listed workspaces) stamps channelCache.
+        let org_install = read_installation(&json!({
+            "team": null,
+            "enterprise": { "id": "E9", "name": "Acme Group" },
+            "is_enterprise_install": true,
+        }))
+        .ok_or("missing org install")?;
+
+        let existing_ws = ProjectConnection {
+            id: Uuid::nil(),
+            workspace_project_id: "T1".to_owned(),
+            auth_token: String::new(),
+            misc_data: json!({
+                "teamId": "T1",
+                "channelCache": {
+                    "inc-1": { "id": "C1", "name": "inc-1" },
+                    "inc-2": { "id": "C2", "name": "inc-2", "teamId": "T1" }
+                }
+            }),
+        };
+        let (misc, replaces) =
+            installed_connection(&org_install, "ok-tok", "UBOT", Some(&existing_ws), &slack).await;
+        assert_eq!(replaces.as_deref(), Some("T1"));
+        assert_eq!(misc.get("defaultWorkspaceId"), Some(&json!("T1")));
+        assert_eq!(
+            misc.pointer("/channelCache/inc-1/teamId"),
+            Some(&json!("T1"))
+        );
+
+        // Re-installing same org preserves defaultWorkspaceId, channelCache, and records removedWorkspaces.
+        let existing_org = ProjectConnection {
+            id: Uuid::nil(),
+            workspace_project_id: "E9".to_owned(),
+            auth_token: String::new(),
+            misc_data: json!({
+                "isEnterpriseInstall": true,
+                "enterpriseId": "E9",
+                "defaultWorkspaceId": "T1",
+                "channelCache": { "inc": { "id": "C1" } },
+                "workspaces": [
+                    { "id": "T1", "name": "Ops" },
+                    { "id": "T2", "name": "Removed" }
+                ]
+            }),
+        };
+        let (reinstalled_ok, replaces_none) =
+            installed_connection(&org_install, "ok-tok", "UBOT", Some(&existing_org), &slack).await;
+        assert_eq!(replaces_none, None);
+        assert_eq!(reinstalled_ok.get("defaultWorkspaceId"), Some(&json!("T1")));
+        assert!(reinstalled_ok.get("channelCache").is_some());
+        assert_eq!(
+            reinstalled_ok.pointer("/removedWorkspaces/0/id"),
+            Some(&json!("T2"))
+        );
+
+        // auth.teams.list failure falls back to previous workspaces without error.
+        let (reinstalled_fail, _) = installed_connection(
+            &org_install,
+            "fail-list",
+            "UBOT",
+            Some(&existing_org),
+            &slack,
+        )
+        .await;
+        assert!(reinstalled_fail.get("removedWorkspaces").is_none());
+
+        // is_same_organization edge branches: empty ids, same id, enterpriseId match,
+        // empty auth token, auth.test ok & auth.test error.
+        let ws_empty = connection("", json!({}));
+        assert!(!is_same_organization(&ws_empty, &org_install, &[], &slack).await);
+        let ws_same = connection("E9", json!({}));
+        assert!(is_same_organization(&ws_same, &org_install, &[], &slack).await);
+        let ws_with_ent = connection("T9", json!({ "enterpriseId": "E9" }));
+        assert!(is_same_organization(&ws_with_ent, &org_install, &[], &slack).await);
+        let ws_no_tok = connection("T3", json!({}));
+        assert!(!is_same_organization(&ws_no_tok, &org_install, &[], &slack).await);
+        let ws_good_tok = ProjectConnection {
+            id: Uuid::nil(),
+            workspace_project_id: "T3".to_owned(),
+            auth_token: "good-old".to_owned(),
+            misc_data: json!({}),
+        };
+        assert!(is_same_organization(&ws_good_tok, &org_install, &[], &slack).await);
+        let ws_bad_tok = ProjectConnection {
+            id: Uuid::nil(),
+            workspace_project_id: "T3".to_owned(),
+            auth_token: "bad-old".to_owned(),
+            misc_data: json!({}),
+        };
+        assert!(!is_same_organization(&ws_bad_tok, &org_install, &[], &slack).await);
+
+        // token_request error & success branches.
+        let app = SlackConnectApp {
+            client_id: Some("cid".into()),
+            client_secret: Some("csec".into()),
+            api_origin: origin.clone(),
+            ssrf_policy: SsrfPolicy {
+                allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+                ..SsrfPolicy::default()
+            },
+        };
+        assert!(token_request(&app, "oauth.http500", &[("a", "1")])
+            .await
+            .is_err());
+        assert!(token_request(&app, "oauth.badclient", &[("a", "1")])
+            .await
+            .is_err());
+        assert!(token_request(&app, "oauth.emptyerr", &[("a", "1")])
+            .await
+            .is_err());
+        assert!(token_request(&app, "oauth.ok", &[("a", "1")]).await.is_ok());
+
+        // Live PG save_project_connection + is_account_of_connection.
+        if let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
+            let proj = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Slk', $2)"#,
+            )
+            .bind(proj)
+            .bind(format!("slk-{}", proj.simple()))
+            .execute(&pool)
+            .await?;
+            save_project_connection(&pool, proj, None, "T1", "enc", &json!({}), None)
+                .await
+                .map_err(|r| format!("insert failed: {}", r.reason))?;
+            let state = PlatformDomainState::in_memory();
+            let loaded = project_connection(&state, &pool, proj)
+                .await?
+                .ok_or("missing connection")?;
+            // Refuses moving to an unrelated workspace.
+            assert!(save_project_connection(
+                &pool,
+                proj,
+                Some(&loaded),
+                "T2",
+                "enc2",
+                &json!({}),
+                None
+            )
+            .await
+            .is_err());
+            // Allows replacing when `replaces` matches.
+            save_project_connection(
+                &pool,
+                proj,
+                Some(&loaded),
+                "E9",
+                "enc3",
+                &json!({
+                    "isEnterpriseInstall": true,
+                    "enterpriseId": "E9",
+                    "workspaces": [{ "id": "T1", "name": "Ops" }]
+                }),
+                Some("T1"),
+            )
+            .await
+            .map_err(|r| format!("replace failed: {}", r.reason))?;
+            let loaded_org = project_connection(&state, &pool, proj)
+                .await?
+                .ok_or("missing org connection")?;
+            assert!(!is_account_of_connection(&pool, &slack, proj, &loaded_org, "", "").await);
+            assert!(is_account_of_connection(&pool, &slack, proj, &loaded_org, "E9", "").await);
+            assert!(is_account_of_connection(&pool, &slack, proj, &loaded_org, "T9", "E9").await);
+            assert!(is_account_of_connection(&pool, &slack, proj, &loaded_org, "T1", "").await);
+            assert!(!is_account_of_connection(&pool, &slack, proj, &loaded, "T9", "").await);
+        }
+
+        // Route error paths: install_url, sign_in_url, install_callback, sign_in_callback.
+        let uncfg_state = std::sync::Arc::new(PlatformDomainState::in_memory());
+        let anon_hdrs = crate::connect_callback::tests::anonymous_request_headers(
+            std::sync::Arc::clone(&uncfg_state),
+        )
+        .await?;
+        assert_eq!(
+            install_url(&uncfg_state, &anon_hdrs, &HashMap::new())
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            sign_in_url(&uncfg_state, &anon_hdrs, &HashMap::new())
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let pid_s = Uuid::new_v4().to_string();
+        let uid_s = Uuid::new_v4().to_string();
+        let authed = crate::connect_callback::tests::session_request_headers(
+            std::sync::Arc::clone(&uncfg_state),
+            &uid_s,
+            Some(&pid_s),
+            &["ProjectOwner"],
+            false,
+        )
+        .await?;
+        assert_eq!(
+            install_url(&uncfg_state, &authed, &HashMap::new())
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            sign_in_url(&uncfg_state, &authed, &HashMap::new())
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let cb_bad =
+            install_callback(&uncfg_state, &anon_hdrs, (&pid_s, &uid_s), &HashMap::new()).await;
+        assert_eq!(cb_bad.status(), StatusCode::FOUND);
+        let si_bad =
+            sign_in_callback(&uncfg_state, &anon_hdrs, (&pid_s, &uid_s), &HashMap::new()).await;
+        assert_eq!(si_bad.status(), StatusCode::FOUND);
+
+        // finish_install error paths: no workspace in token answer, no bot token, no PG.
+        let cfg_state = PlatformDomainState {
+            slack_connect: app,
+            ..PlatformDomainState::in_memory()
+        };
+        let rec = WorkspaceOAuthStateRecord {
+            flow: WorkspaceOAuthFlow::SlackInstall,
+            project_id: pid_s,
+            user_id: uid_s,
+            start_page: ConnectStartPage::ProjectSettings,
+            browser_binding_hash: String::new(),
+            expires_at: None,
+            expires_at_ms: None,
+            tenant_id: None,
+            oidc_nonce: None,
+            payload: None,
+        };
+        assert_eq!(
+            finish_install(&uncfg_state, &HashMap::new(), &rec)
+                .await
+                .err()
+                .map(|r| r.code),
+            Some(ConnectCallbackError::NotConfigured)
+        );
+        assert_eq!(
+            finish_install(&cfg_state, &HashMap::new(), &rec)
+                .await
+                .err()
+                .map(|r| r.code),
+            Some(ConnectCallbackError::CouldNotFinish)
+        );
+
+        server.abort();
+        Ok(())
     }
 }

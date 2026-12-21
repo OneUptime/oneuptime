@@ -930,3 +930,149 @@ fn unreadable_duration_falls_back_to_default_span_without_dropping_event() -> Te
     assert_eq!(events.events[1].ends_at, events.events[1].starts_at);
     Ok(())
 }
+
+#[test]
+fn recurrence_error_display_override_and_vtimezone_edge_cases() -> TestResult {
+    assert_eq!(
+        CalendarError::NotACalendar.to_string(),
+        "the text is not an iCalendar file"
+    );
+    assert_eq!(
+        CalendarError::TooComplex.to_string(),
+        "the calendar takes too long to work out"
+    );
+
+    // Repeating events with unreadable DURATION fall back to 1 day (all-day) or 0s (timed).
+    let mut lines = event(
+        "rep-all-day",
+        "Bad Dur Day",
+        (";VALUE=DATE:20261016", ""),
+        &["DURATION:NOTADUR", "RRULE:FREQ=DAILY;COUNT=2"],
+    );
+    lines.extend(event(
+        "rep-timed",
+        "Bad Dur Timed",
+        (":20261016T090000Z", ""),
+        &["DURATION:NOTADUR", "RRULE:FREQ=DAILY;COUNT=2"],
+    ));
+    let events = read(&calendar(&lines))?;
+    assert_eq!(events.events.len(), 4);
+
+    // Override with unreadable RECURRENCE-ID is ignored while valid master series stays.
+    let mut override_lines = event(
+        "ov-1",
+        "Master",
+        (":20261016T090000Z", ":20261016T100000Z"),
+        &["RRULE:FREQ=DAILY;COUNT=2"],
+    );
+    override_lines.extend(event(
+        "ov-1",
+        "Bad Override",
+        (":20261017T110000Z", ":20261017T120000Z"),
+        &["RECURRENCE-ID:not-a-date"],
+    ));
+    let events = read(&calendar(&override_lines))?;
+    assert_eq!(events.events.len(), 2);
+
+    // Brought-in override past window stops cleanly when max_occurrences is reached.
+    let mut brought_lines = event(
+        "br-1",
+        "Master",
+        (":20261016T090000Z", ":20261016T100000Z"),
+        &["RRULE:FREQ=DAILY"],
+    );
+    brought_lines.extend(event(
+        "br-1",
+        "Moved Early 1",
+        (":20261017T080000Z", ":20261017T090000Z"),
+        &["RECURRENCE-ID:20280105T090000Z"],
+    ));
+    brought_lines.extend(event(
+        "br-1",
+        "Moved Early 2",
+        (":20261017T100000Z", ":20261017T110000Z"),
+        &["RECURRENCE-ID:20280106T090000Z"],
+    ));
+    let limits = Limits {
+        max_occurrences: 1,
+        ..Limits::default()
+    };
+    let events = read_with(&calendar(&brought_lines), &limits)?;
+    assert_eq!(events.events.len(), 1);
+    assert!(events.has_more_events);
+
+    // Yearly BYYEARDAY+BYDAY, Yearly BYDAY+BYMONTHDAY, BYSECOND, Monthly/Weekly/Hourly hitting horizon.
+    let mut rule_lines = event(
+        "yd-bd",
+        "YearDay Mon",
+        (":20260101T090000Z", ":20260101T100000Z"),
+        &["RRULE:FREQ=YEARLY;BYYEARDAY=1,2,3,4,5,6,7;BYDAY=MO"],
+    );
+    rule_lines.extend(event(
+        "bd-md",
+        "Friday 13",
+        (":20260101T090000Z", ":20260101T100000Z"),
+        &["RRULE:FREQ=YEARLY;BYDAY=FR;BYMONTHDAY=13;BYSECOND=30"],
+    ));
+    rule_lines.extend(event(
+        "m-hor",
+        "Monthly Horizon",
+        (":20261101T090000Z", ":20261101T100000Z"),
+        &["RRULE:FREQ=MONTHLY;BYMONTH=2;BYMONTHDAY=30"],
+    ));
+    rule_lines.extend(event(
+        "w-hor",
+        "Weekly Horizon",
+        (":20261101T090000Z", ":20261101T100000Z"),
+        &["RRULE:FREQ=WEEKLY;BYMONTH=2;BYDAY=MO;INTERVAL=4"],
+    ));
+    rule_lines.extend(event(
+        "h-hor",
+        "Hourly Horizon",
+        (":20271101T090000Z", ":20271101T100000Z"),
+        &["RRULE:FREQ=HOURLY;BYMONTH=2;INTERVAL=24"],
+    ));
+    let events = read(&calendar(&rule_lines))?;
+    assert!(!events.events.is_empty());
+
+    // VTIMEZONE observance with floating RDATE (no Z suffix).
+    let mut vtz_rdate = vec![
+        "BEGIN:VTIMEZONE".to_string(),
+        "TZID:FloatingRdateZone".to_string(),
+        "BEGIN:STANDARD".to_string(),
+        "DTSTART:20260101T020000".to_string(),
+        "TZOFFSETFROM:+0200".to_string(),
+        "TZOFFSETTO:+0100".to_string(),
+        "RDATE:20261025T030000".to_string(),
+        "END:STANDARD".to_string(),
+        "END:VTIMEZONE".to_string(),
+    ];
+    vtz_rdate.extend(event(
+        "rdate-ev",
+        "Rdate Event",
+        (
+            ";TZID=FloatingRdateZone:20261103T090000",
+            ";TZID=FloatingRdateZone:20261103T100000",
+        ),
+        &[],
+    ));
+    let events = read(&calendar(&vtz_rdate))?;
+    assert_eq!(events.events.len(), 1);
+
+    // Non-digit time field in DTSTART is rejected cleanly without crashing, and over-long folded line is dropped.
+    let mut bad_lines = event("bad-time", "Bad Time", (":20261103T09xx00Z", ""), &[]);
+    let long_chunk = "x".repeat(40_000);
+    bad_lines.push("BEGIN:VEVENT".to_string());
+    bad_lines.push("UID:long-fold".to_string());
+    bad_lines.push("DTSTART:20261103T090000Z".to_string());
+    bad_lines.push("DTEND:20261103T100000Z".to_string());
+    bad_lines.push(format!("DESCRIPTION:{long_chunk}"));
+    bad_lines.push(format!(" {long_chunk}"));
+    bad_lines.push(format!(" {long_chunk}"));
+    bad_lines.push("SUMMARY:After Long Fold".to_string());
+    bad_lines.push("END:VEVENT".to_string());
+    let events = read(&calendar(&bad_lines))?;
+    assert_eq!(titles(&events), ["After Long Fold"]);
+    assert_eq!(events.skipped_series, 1);
+    Ok(())
+}

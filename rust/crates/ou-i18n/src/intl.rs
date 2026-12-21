@@ -315,4 +315,23 @@ mod tests {
         assert_eq!(format_percent("xx", 12.5), "13%");
         assert_eq!(format_money("xx", 4120.0, "USD", 0), "$4,120");
     }
+
+    #[test]
+    fn non_finite_percents_single_day_range_and_unclosed_dated_pattern() {
+        assert_eq!(format_percent("en", f64::NAN), "NaN%");
+        assert_eq!(format_percent("de", f64::INFINITY), "inf%");
+        assert_eq!(format_money("en", f64::NAN, "USD", 2), "$0.00");
+        assert_eq!(format_money("en", -4120.5, "USD", 2), "-$4,120.50");
+
+        let day = Day {
+            year: 2026,
+            month: 11,
+            day: 16,
+        };
+        assert_eq!(format_day_range("en", day, day), format_day("en", day));
+        assert_eq!(format_day_range("de", day, day), format_day("de", day));
+        if let Some(p) = patterns("en") {
+            assert_eq!(p.dated("{d}{unclosed", day, day), "16{unclosed");
+        }
+    }
 }

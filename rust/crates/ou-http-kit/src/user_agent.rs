@@ -18,3 +18,37 @@ pub fn outbound_user_agent(version: &str) -> String {
         false => format!("OneUptime/{sanitized} (+https://oneuptime.com)"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_and_sanitizes_outbound_user_agent() {
+        assert_eq!(
+            outbound_user_agent("10.2.3-rc+1_a"),
+            "OneUptime/10.2.3-rc+1_a (+https://oneuptime.com)"
+        );
+        assert_eq!(
+            outbound_user_agent(" unknown "),
+            "OneUptime (+https://oneuptime.com)"
+        );
+        assert_eq!(
+            outbound_user_agent("UNKNOWN"),
+            "OneUptime (+https://oneuptime.com)"
+        );
+        assert_eq!(
+            outbound_user_agent("   "),
+            "OneUptime (+https://oneuptime.com)"
+        );
+        assert_eq!(
+            outbound_user_agent("1.0 (bad; chars!)"),
+            "OneUptime/1.0badchars (+https://oneuptime.com)"
+        );
+        let long = "a".repeat(80);
+        assert_eq!(
+            outbound_user_agent(&long),
+            format!("OneUptime/{} (+https://oneuptime.com)", "a".repeat(64))
+        );
+    }
+}

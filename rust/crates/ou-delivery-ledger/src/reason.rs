@@ -626,6 +626,13 @@ mod tests {
             describe("slack:token_revoked").meaning,
             Some(SLACK_NOT_CONNECTED_MEANING)
         );
+        assert_eq!(twilio_error_code_meaning("not-a-code"), None);
+        let telegram = describe("telegram:401");
+        assert_eq!(telegram.label, "Telegram 401");
+        assert_eq!(telegram.url.as_deref(), Some(TELEGRAM_ERRORS_URL));
+        let expo = describe("expo:DeviceNotRegistered");
+        assert_eq!(expo.label, "Expo DeviceNotRegistered");
+        assert_eq!(expo.url.as_deref(), Some(EXPO_ERRORS_URL));
         // Not a kept code: said as it is, with nothing more.
         assert_eq!(
             describe("whatever"),

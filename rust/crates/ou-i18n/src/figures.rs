@@ -331,6 +331,15 @@ mod tests {
             assert_eq!(format_number(bad, "en"), "0");
             assert_eq!(format_number(bad, "de"), "0");
             assert_eq!(format_number(bad, "fa"), "۰");
+            assert_eq!(format_bytes_in_language(bad, "en"), "0\u{a0}MB");
+            assert_eq!(format_bytes_in_language(bad, "de"), "0\u{a0}MB");
         }
+
+        // Negative numbers, negative bytes, and unknown unit English fallback.
+        assert_eq!(format_number(-1234.0, "en"), "-1,234");
+        assert_eq!(format_number(-1234.0, "de"), "-1.234");
+        assert_eq!(format_bytes_in_language(-42.0, "en"), "0\u{a0}MB");
+        assert_eq!(write_unit("widget", 1, "de"), "1\u{a0}widget");
+        assert_eq!(write_unit("widget", 3, "de"), "3\u{a0}widgets");
     }
 }

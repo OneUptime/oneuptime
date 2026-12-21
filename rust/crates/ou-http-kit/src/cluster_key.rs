@@ -198,3 +198,63 @@ pub async fn post_internal_with_cluster_key_for_answer(
         .await
         .map_err(map_transport)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{http::HeaderMap, routing::post, Router};
+    use tokio::net::TcpListener;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn internal_service_client_and_streaming_post_send_encoded_cluster_key() -> TestResult {
+        assert!(InternalServiceClient::new("", Duration::from_secs(2)).is_err());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let app = Router::new().route(
+                "/echo-key",
+                post(|headers: HeaderMap| async move {
+                    headers
+                        .get(CLUSTER_KEY_HEADER)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string()
+                }),
+            );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let secret = "real-secret+key/value=1234567890";
+        let client = InternalServiceClient::new(secret, Duration::from_secs(5))?;
+        let dbg = format!("{client:?}");
+        assert!(dbg.contains("InternalServiceClient"));
+        assert!(!dbg.contains(secret));
+
+        let url = format!("http://{addr}/echo-key");
+        let resp = client
+            .post(&url)
+            .json(&serde_json::json!({ "ok": true }))
+            .send()
+            .await?;
+        assert!(resp.status().is_success());
+        let expected_encoded = encode_cluster_key_header_value(secret)?;
+        assert_eq!(resp.text().await?, expected_encoded);
+
+        let streamed = post_internal_with_cluster_key_for_answer(
+            &url,
+            secret,
+            &serde_json::json!({ "stream": 1 }),
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+        )
+        .await?;
+        assert!(streamed.status().is_success());
+        assert_eq!(streamed.text().await?, expected_encoded);
+
+        server.abort();
+        Ok(())
+    }
+}

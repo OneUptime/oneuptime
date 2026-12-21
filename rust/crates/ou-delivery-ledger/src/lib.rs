@@ -408,10 +408,12 @@ mod tests {
 
     #[test]
     fn every_channel_and_outcome_reads_back_as_written() {
-        for (channel, text, _) in CHANNELS {
+        for (channel, text, display_name) in CHANNELS {
             assert_eq!(DeliveryChannel::parse(text), Some(channel));
             assert_eq!(channel.as_str(), text);
+            assert_eq!(channel.name(), display_name);
         }
+        assert_eq!(DeliveryConfig::parse("invalid"), None);
         for (outcome, text) in OUTCOMES {
             assert_eq!(DeliveryOutcome::parse(text), Some(outcome));
         }
@@ -423,6 +425,15 @@ mod tests {
     #[test]
     fn a_reason_is_labelled_by_its_source_and_a_network_code_by_itself() {
         assert_eq!(reason_label("twilio:20003"), "Twilio 20003");
+        assert_eq!(reason_label("meta:131047"), "Meta 131047");
+        assert_eq!(reason_label("telegram:403"), "Telegram 403");
+        assert_eq!(
+            reason_label("expo:DeviceNotRegistered"),
+            "Expo DeviceNotRegistered"
+        );
+        assert_eq!(reason_label("smtp:535"), "SMTP 535");
+        assert_eq!(reason_label("http:502"), "HTTP 502");
+        assert_eq!(reason_label("slack:token_revoked"), "Slack token_revoked");
         assert_eq!(reason_label("net:ECONNREFUSED"), "ECONNREFUSED");
         assert_eq!(reason_label(""), "");
         assert_eq!(reason_label("not a reason"), "");

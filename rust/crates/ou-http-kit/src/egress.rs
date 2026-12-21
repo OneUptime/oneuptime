@@ -188,3 +188,23 @@ pub fn ip_literal(text: &str) -> Option<IpAddr> {
     };
     address.parse().ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn parses_ipv4_ipv6_and_scoped_ipv6_literals() {
+        assert_eq!(
+            ip_literal("127.0.0.1"),
+            Some(IpAddr::V4(Ipv4Addr::LOCALHOST))
+        );
+        assert_eq!(
+            ip_literal("fe80::1%eth0"),
+            Some(IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1)))
+        );
+        assert_eq!(ip_literal("fe80::1%"), None);
+        assert_eq!(ip_literal("example.com"), None);
+    }
+}

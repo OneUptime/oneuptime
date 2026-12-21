@@ -564,4 +564,17 @@ mod tests {
             .iter()
             .all(|c| matches!(c.name, "HINCRBY" | "EXPIRE")));
     }
+
+    #[tokio::test]
+    async fn bounded_reports_timeout_when_command_exceeds_deadline() {
+        let err = bounded(Duration::from_millis(5), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok::<(), String>(())
+        })
+        .await;
+        assert!(
+            matches!(err, Err(ref msg) if msg.contains("Valkey did not answer within 5 ms")),
+            "expected timeout error, got {err:?}"
+        );
+    }
 }

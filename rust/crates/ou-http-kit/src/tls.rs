@@ -1494,4 +1494,182 @@ mod tests {
             "{none}"
         );
     }
+
+    #[test]
+    fn tls_options_ca_pems_ciphers_protocols_servername_and_mtls_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let key = rcgen::KeyPair::generate()?;
+        let cert =
+            rcgen::CertificateParams::new(vec!["client.test".to_string()])?.self_signed(&key)?;
+        let cert_pem = cert.pem();
+        let key_pem = key.serialize_pem();
+
+        assert!(is_certificate_pem(&cert_pem));
+        assert!(!is_certificate_pem("not a pem"));
+        assert!(!is_certificate_pem(&key_pem));
+
+        let roots = TrustRoots::web_pki().with_extra([cert.der().clone()]);
+
+        // Custom ca_pems (valid PEM + empty fallback to NO_ANCHOR).
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                ca_pems: Some(vec![cert_pem.clone()]),
+                ..TlsOptions::default()
+            }
+        )
+        .is_ok());
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                ca_pems: Some(vec!["not-a-cert".to_string()]),
+                ..TlsOptions::default()
+            }
+        )
+        .is_ok());
+
+        // IP servername disables SNI; invalid non-IP servername returns error.
+        let ip_cfg = node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                servername: Some("127.0.0.1".to_string()),
+                ..TlsOptions::default()
+            },
+        )?;
+        assert!(!ip_cfg.enable_sni);
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                servername: Some("bad host name!".to_string()),
+                ..TlsOptions::default()
+            }
+        )
+        .is_err());
+
+        // Protocol selection branches (secure_protocol + min/max version ranks & errors).
+        for proto in ["TLS_method", "TLSv1_3_method", "TLSv1_2_method"] {
+            assert!(node_tls_config_with_options(
+                CertificateCheck::Required,
+                &roots,
+                &TlsOptions {
+                    secure_protocol: Some(proto.to_string()),
+                    ..TlsOptions::default()
+                }
+            )
+            .is_ok());
+        }
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                secure_protocol: Some("BOGUS_method".to_string()),
+                ..TlsOptions::default()
+            }
+        )
+        .is_err());
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                min_version: Some("SSLv3".to_string()),
+                max_version: Some("TLSv1.3".to_string()),
+                ..TlsOptions::default()
+            }
+        )
+        .is_ok());
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                min_version: Some("TLSv1".to_string()),
+                max_version: Some("TLSv1.1".to_string()),
+                ..TlsOptions::default()
+            }
+        )
+        .is_err());
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                min_version: Some("TLSv9".to_string()),
+                ..TlsOptions::default()
+            }
+        )
+        .is_err());
+
+        // Cipher list modifiers (!, -, +, OpenSSL groups, and empty spec).
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                ciphers: Some("  : , ".to_string()),
+                ..TlsOptions::default()
+            }
+        )
+        .is_err());
+        for spec in [
+            "!AES128:-CHACHA20:+SHA384",
+            "ALL:TLS13:TLS12:ECDHE:RSA:ECDSA:AES:AES256:SHA256",
+        ] {
+            assert!(
+                node_tls_config_with_options(
+                    CertificateCheck::Required,
+                    &roots,
+                    &TlsOptions {
+                        ciphers: Some(spec.to_string()),
+                        ..TlsOptions::default()
+                    }
+                )
+                .is_ok(),
+                "{spec}"
+            );
+        }
+
+        // mTLS client identity: valid cert+key, empty cert, encrypted key, missing key.
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                cert_pems: vec![cert_pem.clone()],
+                key_pems: vec![key_pem],
+                ..TlsOptions::default()
+            }
+        )
+        .is_ok());
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                cert_pems: vec!["not a cert".to_string()],
+                key_pems: vec!["not a key".to_string()],
+                ..TlsOptions::default()
+            }
+        )
+        .is_err());
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                cert_pems: vec![cert_pem.clone()],
+                key_pems: vec!["-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAA\n-----END ENCRYPTED PRIVATE KEY-----".to_string()],
+                ..TlsOptions::default()
+            }
+        )
+        .is_err());
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                cert_pems: vec![cert_pem],
+                key_pems: vec!["no pem items here".to_string()],
+                ..TlsOptions::default()
+            }
+        )
+        .is_err());
+        Ok(())
+    }
 }

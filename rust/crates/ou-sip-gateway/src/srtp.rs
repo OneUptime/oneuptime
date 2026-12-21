@@ -480,4 +480,102 @@ mod tests {
         assert_eq!(SipSrtpMode::parse_lenient(" required"), SipSrtpMode::Off);
         assert!(!is_supported_srtp_suite("aes_cm_128_hmac_sha1_80"));
     }
+
+    #[test]
+    fn rtp_header_length_rejects_malformed_and_parses_csrc_and_extensions() {
+        assert_eq!(rtp_header_length(&[0x80; 11]), None);
+        // Wrong RTP version (v=1 instead of v=2).
+        assert_eq!(rtp_header_length(&[0x40; 12]), None);
+        // CSRC count claims 2 CSRCs (20 bytes) but packet only has 16 bytes.
+        let mut short_csrc = [0_u8; 16];
+        short_csrc[0] = 0x82;
+        assert_eq!(rtp_header_length(&short_csrc), None);
+        // Extension flag set, but fewer than 4 bytes remain after fixed header.
+        let mut short_ext = [0_u8; 14];
+        short_ext[0] = 0x90;
+        assert_eq!(rtp_header_length(&short_ext), None);
+        // Extension header declares 2 words (8 bytes) beyond packet end.
+        let mut truncated_ext = [0_u8; 18];
+        truncated_ext[0] = 0x90;
+        truncated_ext[14] = 0;
+        truncated_ext[15] = 2;
+        assert_eq!(rtp_header_length(&truncated_ext), None);
+        // Valid 1 CSRC + 1-word extension -> 12 + 4 + 4 + 4 = 24 bytes.
+        let mut valid = [0_u8; 28];
+        valid[0] = 0x91;
+        valid[18] = 0;
+        valid[19] = 1;
+        assert_eq!(rtp_header_length(&valid), Some(24));
+    }
+
+    #[test]
+    fn srtp_context_handles_roc_rollover_late_packets_replay_window_and_invalid_inputs(
+    ) -> Result<(), GatewayError> {
+        let key = [0x11_u8; 16];
+        let salt = [0x22_u8; 14];
+        let mut sender = SrtpContext::new(SrtpCryptoSuite::AesCm128HmacSha1_80, &key, &salt, None)?;
+        let mut receiver =
+            SrtpContext::new(SrtpCryptoSuite::AesCm128HmacSha1_80, &key, &salt, None)?;
+        assert_eq!(sender.session_keys().session_enc_key.len(), 16);
+        assert_eq!(sender.roc(), 0);
+        assert!(sender.protect(&[0x40; 12]).is_err());
+        assert!(receiver.unprotect(&[0x80; 15]).is_none());
+
+        let make_rtp = |seq: u16, byte: u8| -> Vec<u8> {
+            let mut pkt = vec![0x80, 0x00, 0, 0, 0, 0, 0, 160, 0x12, 0x34, 0x56, 0x78];
+            pkt[2..4].copy_from_slice(&seq.to_be_bytes());
+            pkt.extend_from_slice(&[byte; 20]);
+            pkt
+        };
+
+        // Start near 65535 and roll over to 0 -> ROC increments from 0 to 1.
+        let p_65534 = make_rtp(65_534, 0xaa);
+        let p_65535 = make_rtp(65_535, 0xbb);
+        let p_0 = make_rtp(0, 0xcc);
+        let p_1 = make_rtp(1, 0xdd);
+
+        let e_65535 = sender.protect(&p_65535)?;
+        let e_0 = sender.protect(&p_0)?;
+        assert_eq!(sender.roc(), 1);
+        // Protect a late packet from before the rollover (seq 65534 while s_l=0, roc=1).
+        let e_65534 = sender.protect(&p_65534)?;
+        let e_1 = sender.protect(&p_1)?;
+
+        assert_eq!(receiver.unprotect(&e_65535), Some(p_65535.clone()));
+        assert_eq!(receiver.unprotect(&e_0), Some(p_0.clone()));
+        assert_eq!(receiver.roc(), 1);
+        // Late packet from previous ROC unprotects cleanly.
+        assert_eq!(receiver.unprotect(&e_65534), Some(p_65534.clone()));
+        // Replay of seq 0 must be rejected.
+        assert_eq!(receiver.unprotect(&e_0), None);
+        // Advance beyond 64-packet replay window and reject stale packet.
+        let p_100 = make_rtp(100, 0xee);
+        let e_100 = sender.protect(&p_100)?;
+        assert_eq!(receiver.unprotect(&e_100), Some(p_100));
+        assert_eq!(receiver.unprotect(&e_1), None);
+
+        // Fresh receiver at ROC=0 receiving seq 10 first then seq 65530 (>0x8000 ahead at roc=0) rejects.
+        let mut fresh_rx =
+            SrtpContext::new(SrtpCryptoSuite::AesCm128HmacSha1_80, &key, &salt, None)?;
+        let mut fresh_tx =
+            SrtpContext::new(SrtpCryptoSuite::AesCm128HmacSha1_80, &key, &salt, None)?;
+        let e_10 = fresh_tx.protect(&make_rtp(10, 1))?;
+        assert!(fresh_rx.unprotect(&e_10).is_some());
+        let mut other_tx =
+            SrtpContext::new(SrtpCryptoSuite::AesCm128HmacSha1_80, &key, &salt, None)?;
+        let e_65530 = other_tx.protect(&make_rtp(65_530, 2))?;
+        assert_eq!(fresh_rx.unprotect(&e_65530), None);
+
+        // Tampered auth tag rejected.
+        let mut tampered = e_10;
+        if let Some(last) = tampered.last_mut() {
+            *last ^= 0xff;
+        }
+        assert_eq!(fresh_rx.unprotect(&tampered), None);
+
+        // Derive key errors on wrong key/salt lengths.
+        assert!(derive_srtp_session_keys(&[0_u8; 8], &salt).is_err());
+        assert!(derive_srtp_session_keys(&key, &[0_u8; 8]).is_err());
+        Ok(())
+    }
 }

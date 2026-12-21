@@ -428,6 +428,9 @@ impl RtpSession {
             Some(socket) => socket,
             None => UdpSocket::bind((bind_ip, 0)).await?,
         };
+        // Prime Tokio's epoll writable readiness before returning so the first
+        // non-blocking `try_send_to` frame is not dropped with a spurious `WouldBlock`.
+        let _ = socket.writable().await;
         let local_port = socket.local_addr()?.port();
         let socket = Arc::new(socket);
 
@@ -762,5 +765,163 @@ pub fn bridge_rtp_sessions(leg_a: &RtpSession, leg_b: &RtpSession) -> RtpBridge 
         b,
         a_listener,
         b_listener,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn rtp_session_accessors_port_alignment_playback_and_close_paths() -> TestResult {
+        let session = RtpSession::default();
+        assert!(format!("{session:?}").contains("RtpSession"));
+        assert!(!session.is_srtp_active());
+        assert_eq!(session.codec(), NegotiatedCodec::Pcmu);
+        assert_eq!(session.codec_payload_type(), 0);
+        assert_eq!(session.telephone_event_payload_type(), Some(101));
+
+        // Play before open/remote is configured is a clean no-op.
+        session
+            .stream_pcm16_audio(&[100_i16; 160], Some(1.0))
+            .await?;
+
+        // Odd min_port rounds up to even port; also verify port range works.
+        let port = session
+            .open("127.0.0.1", Some(41_001.0), Some(41_200.0))
+            .await?;
+        assert_eq!(session.local_port(), port);
+        assert_eq!(port % 2, 0);
+
+        // Register & remove raw listener.
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let id = session.on_raw_frame(move |_| {
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+        });
+        session.remove_raw_listener(id);
+
+        // Configure invalid remote port (> 65535) errors on stream_pcm16_audio.
+        let sink = UdpSocket::bind("127.0.0.1:0").await?;
+        let sink_port = sink.local_addr()?.port();
+        session
+            .configure_remote("127.0.0.1", 70_000, NegotiatedCodec::Pcma, 8, Some(101))
+            .await;
+        assert!(session
+            .stream_pcm16_audio(&[100_i16; 160], Some(1.0))
+            .await
+            .is_err());
+
+        // Configure PCMA and play two frames, stopping playback via RtpHandle.
+        session
+            .configure_remote(
+                "127.0.0.1",
+                u64::from(sink_port),
+                NegotiatedCodec::Pcma,
+                8,
+                None,
+            )
+            .await;
+        assert_eq!(session.codec(), NegotiatedCodec::Pcma);
+        assert_eq!(session.codec_payload_type(), 8);
+        assert_eq!(session.telephone_event_payload_type(), None);
+        let handle = session.handle();
+        assert!(format!("{handle:?}").contains("RtpHandle"));
+        session
+            .stream_pcm16_audio(&[500_i16; 160], Some(1.0))
+            .await?;
+        let mut recv_buf = [0_u8; 512];
+        let (n, _) =
+            tokio::time::timeout(Duration::from_secs(2), sink.recv_from(&mut recv_buf)).await??;
+        assert!(n >= 12 + 160);
+        assert_eq!(recv_buf[1] & 0x7f, 8);
+        handle.stop_playback();
+
+        // Opening an already-closed session returns an error.
+        session.close();
+        assert!(session.open("127.0.0.1", None, None).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bridge_transcodes_pcmu_pcma_and_forwards_rfc4733_dtmf() -> TestResult {
+        // Leg A uses PCMU (PT 0, DTMF PT 101); Leg B uses PCMA (PT 8, DTMF PT 102).
+        let leg_a = RtpSession::new();
+        let leg_b = RtpSession::new();
+        let port_a = leg_a.open("127.0.0.1", None, None).await?;
+        let port_b = leg_b.open("127.0.0.1", None, None).await?;
+
+        let peer_a = UdpSocket::bind("127.0.0.1:0").await?;
+        let peer_b = UdpSocket::bind("127.0.0.1:0").await?;
+        let peer_a_port = peer_a.local_addr()?.port();
+        let peer_b_port = peer_b.local_addr()?.port();
+
+        leg_a
+            .configure_remote(
+                "127.0.0.1",
+                u64::from(peer_a_port),
+                NegotiatedCodec::Pcmu,
+                0,
+                Some(101),
+            )
+            .await;
+        leg_b
+            .configure_remote(
+                "127.0.0.1",
+                u64::from(peer_b_port),
+                NegotiatedCodec::Pcma,
+                8,
+                Some(102),
+            )
+            .await;
+
+        let bridge = bridge_rtp_sessions(&leg_a, &leg_b);
+        assert!(format!("{bridge:?}").contains("RtpBridge"));
+
+        // Send PCMU audio from peer A -> leg A -> transcoded PCMA -> peer B.
+        let mut rtp_pcmu = vec![0x80, 0x00, 0, 1, 0, 0, 0, 160, 0, 0, 0, 1];
+        rtp_pcmu.extend_from_slice(&encode_mulaw(&[1000_i16; 160]));
+        peer_a.send_to(&rtp_pcmu, ("127.0.0.1", port_a)).await?;
+        let mut buf = [0_u8; 512];
+        let (n, _) =
+            tokio::time::timeout(Duration::from_secs(2), peer_b.recv_from(&mut buf)).await??;
+        assert_eq!(buf[1] & 0x7f, 8, "PCMU must transcode to PCMA on leg B");
+        assert_eq!(n, 12 + 160);
+
+        // Send PCMA audio from peer B -> leg B -> transcoded PCMU -> peer A.
+        let mut rtp_pcma = vec![0x80, 0x08, 0, 2, 0, 0, 1, 64, 0, 0, 0, 2];
+        rtp_pcma.extend_from_slice(&encode_alaw(&[1000_i16; 160]));
+        peer_b.send_to(&rtp_pcma, ("127.0.0.1", port_b)).await?;
+        let (n, _) =
+            tokio::time::timeout(Duration::from_secs(2), peer_a.recv_from(&mut buf)).await??;
+        assert_eq!(buf[1] & 0x7f, 0, "PCMA must transcode to PCMU on leg A");
+        assert_eq!(n, 12 + 160);
+
+        // Send RFC 4733 DTMF (PT 101) from peer A -> remapped to PT 102 on peer B.
+        let dtmf_pkt = vec![
+            0x80, 101, 0, 3, 0, 0, 2, 0, 0, 0, 0, 1, 0x01, 0x8a, 0x00, 0xa0,
+        ];
+        peer_a.send_to(&dtmf_pkt, ("127.0.0.1", port_a)).await?;
+        let (n, _) =
+            tokio::time::timeout(Duration::from_secs(2), peer_b.recv_from(&mut buf)).await??;
+        assert_eq!(buf[1] & 0x7f, 102, "RFC 4733 PT must remap to dst PT");
+        assert_eq!(&buf[12..n], &[0x01, 0x8a, 0x00, 0xa0]);
+
+        // Non-G.711 unknown payload type (e.g. PT 96) is dropped without forwarding.
+        let unknown_pkt = vec![0x80, 96, 0, 4, 0, 0, 2, 160, 0, 0, 0, 1, 1, 2, 3, 4];
+        peer_a.send_to(&unknown_pkt, ("127.0.0.1", port_a)).await?;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(60), peer_b.recv_from(&mut buf))
+                .await
+                .is_err()
+        );
+
+        // Direct send_payload & unbridge.
+        leg_a.send_payload(&[0xff; 160], None, true, None);
+        bridge.unbridge();
+        Ok(())
     }
 }

@@ -487,3 +487,216 @@ pub async fn open_sip_transport(
         reader,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::ErrorKind;
+    use tokio::net::TcpListener;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn port_validation_connect_errors_and_endpoint_helpers() {
+        assert_eq!(socket_port(5060.0, true).ok(), Some(5060));
+        assert_eq!(socket_port(0.0, false).ok(), Some(0));
+        assert!(socket_port(0.0, true).is_err());
+        assert!(socket_port(65_536.0, false).is_err());
+        assert!(socket_port(f64::NAN, true).is_err());
+
+        for (kind, expected) in [
+            (ErrorKind::ConnectionRefused, "ECONNREFUSED"),
+            (ErrorKind::ConnectionReset, "ECONNRESET"),
+            (ErrorKind::TimedOut, "ETIMEDOUT"),
+            (ErrorKind::HostUnreachable, "EHOSTUNREACH"),
+            (ErrorKind::NetworkUnreachable, "ENETUNREACH"),
+            (ErrorKind::AddrNotAvailable, "EADDRNOTAVAIL"),
+        ] {
+            let err = connect_error(&std::io::Error::from(kind), "pbx.test", 5060);
+            assert!(err.to_string().contains(expected), "{err}");
+        }
+        let other = connect_error(&std::io::Error::other("custom boom"), "pbx.test", 5060);
+        assert!(other.to_string().contains("custom boom"), "{other}");
+
+        let plain_tls_err = tls_error(std::io::Error::other("broken pipe"));
+        assert!(plain_tls_err.to_string().contains("broken pipe"));
+
+        let ep_local = SipEndpointConfig {
+            pbx_host: "127.0.0.1".to_string(),
+            pbx_port: 5060.0,
+            transport: SipTransportKind::Udp,
+            ..SipEndpointConfig::default()
+        };
+        assert_eq!(ep_local.rtp_bind_ip(), "127.0.0.1");
+        let ep_remote = SipEndpointConfig {
+            pbx_host: "198.51.100.10".to_string(),
+            ..ep_local
+        };
+        assert_eq!(ep_remote.rtp_bind_ip(), "0.0.0.0");
+    }
+
+    #[tokio::test]
+    async fn detect_local_ip_resolve_and_tcp_buffer_cap_and_timeouts() -> TestResult {
+        assert_eq!(detect_local_ip("127.0.0.1").await, "127.0.0.1");
+        assert_eq!(detect_local_ip("::1").await, "127.0.0.1");
+        assert_eq!(detect_local_ip("2001:db8::1").await, "127.0.0.1");
+        assert!(!detect_local_ip("198.51.100.10").await.is_empty());
+        assert_eq!(
+            resolve_host_ipv4("127.0.0.1", 5060).await?,
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 5060))
+        );
+        assert_eq!(
+            resolve_host_ipv4("localhost", 5060).await?.ip(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        );
+        let not_found = resolve_host_ipv4("nonexistent.invalid", 5060)
+            .await
+            .err()
+            .ok_or("expected ENOTFOUND")?;
+        assert!(not_found.to_string().contains("ENOTFOUND"), "{not_found}");
+
+        // Outbound TCP transport: local_ip override + oversized stream triggers cap and closes.
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let peer = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                // Flood more than MAX_SIP_STREAM_BUFFER_BYTES without CRLFCRLF.
+                let chunk = vec![b'X'; 32 * 1024];
+                for _ in 0..20 {
+                    if sock.write_all(&chunk).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let transport = open_sip_transport(
+            &SipEndpointConfig {
+                pbx_host: "127.0.0.1".to_string(),
+                pbx_port: f64::from(port),
+                transport: SipTransportKind::Tcp,
+                local_ip: Some("10.0.0.42".to_string()),
+                ..SipEndpointConfig::default()
+            },
+            2000,
+        )
+        .await?;
+        assert_eq!(transport.local_address, "10.0.0.42");
+        let _ = peer.await;
+        // Closed stream returns None on wait_for_message with short timeout.
+        let mut rx = transport.subscribe();
+        assert!(
+            wait_for_message(&mut rx, Duration::from_millis(50), |_| true)
+                .await
+                .is_none()
+        );
+        transport.close();
+
+        // Unresolvable TCP host returns ENOTFOUND.
+        let err = open_sip_transport(
+            &SipEndpointConfig {
+                pbx_host: "nonexistent.invalid".to_string(),
+                pbx_port: 5060.0,
+                transport: SipTransportKind::Tcp,
+                ..SipEndpointConfig::default()
+            },
+            2000,
+        )
+        .await
+        .err()
+        .ok_or("expected ENOTFOUND")?;
+        assert!(err.to_string().contains("ENOTFOUND"), "{err}");
+
+        // UDP transport with local_ip override and non-SIP datagram ignored cleanly.
+        let udp = open_sip_transport(
+            &SipEndpointConfig {
+                pbx_host: "127.0.0.1".to_string(),
+                pbx_port: 5060.0,
+                transport: SipTransportKind::Udp,
+                local_ip: Some("10.0.0.99".to_string()),
+                ..SipEndpointConfig::default()
+            },
+            2000,
+        )
+        .await?;
+        assert_eq!(udp.local_address, "10.0.0.99");
+        let sender = UdpSocket::bind("127.0.0.1:0").await?;
+        sender
+            .send_to(b"not a sip message", ("127.0.0.1", udp.local_port))
+            .await?;
+        udp.close();
+
+        // Wait on closed broadcast channel exits immediately.
+        let (tx, mut closed_rx) = broadcast::channel::<Arc<SipMessage>>(1);
+        drop(tx);
+        assert!(
+            wait_for_message(&mut closed_rx, Duration::from_secs(1), |_| true)
+                .await
+                .is_none()
+        );
+
+        // Debug formatting, detect_local_ip variants (IPv6, hostname, loopback),
+        // non-loopback UDP bind, stream send-after-close, and stream buffer cap disconnect.
+        assert_eq!(detect_local_ip("localhost").await, "127.0.0.1");
+        assert_eq!(detect_local_ip("::1").await, "127.0.0.1");
+        assert_eq!(detect_local_ip("2001:db8::1").await, "127.0.0.1");
+        assert!(!detect_local_ip("nonexistent.invalid").await.is_empty());
+
+        let udp_any = open_sip_transport(
+            &SipEndpointConfig {
+                pbx_host: "localhost".to_string(),
+                pbx_port: 5060.0,
+                transport: SipTransportKind::Udp,
+                ..SipEndpointConfig::default()
+            },
+            1000,
+        )
+        .await?;
+        assert!(format!("{udp_any:?}").contains("SipTransport"));
+        udp_any.close();
+
+        // TCP stream sends error after close(), and closes when peer floods past MAX_SIP_STREAM_BUFFER_BYTES.
+        let flood_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let flood_port = flood_listener.local_addr()?.port();
+        let flood_srv = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = flood_listener.accept().await {
+                let junk = vec![b'A'; 128 * 1024];
+                for _ in 0..16 {
+                    if sock.write_all(&junk).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let tcp_flood = open_sip_transport(
+            &SipEndpointConfig {
+                pbx_host: "127.0.0.1".to_string(),
+                pbx_port: f64::from(flood_port),
+                transport: SipTransportKind::Tcp,
+                ..SipEndpointConfig::default()
+            },
+            2000,
+        )
+        .await?;
+        assert!(format!("{tcp_flood:?}").contains("TCP"));
+        let _ = flood_srv.await;
+        tcp_flood.close();
+        assert!(tcp_flood
+            .send(b"OPTIONS sip:a@b SIP/2.0\r\n\r\n")
+            .await
+            .is_err());
+
+        // Lagged broadcast receiver skips lagged error and still receives next message.
+        let (lag_tx, mut lag_rx) = broadcast::channel::<Arc<SipMessage>>(1);
+        let msg = Arc::new(parse_sip_message(
+            b"SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP 127.0.0.1:5060\r\nFrom: <sip:a@b>\r\nTo: <sip:a@b>\r\nCall-ID: lag1\r\nCSeq: 1 OPTIONS\r\nContent-Length: 0\r\n\r\n",
+        )?);
+        let _ = lag_tx.send(Arc::clone(&msg));
+        let _ = lag_tx.send(Arc::clone(&msg));
+        assert!(
+            wait_for_message(&mut lag_rx, Duration::from_secs(1), |m| m.code() == 200)
+                .await
+                .is_some()
+        );
+        Ok(())
+    }
+}

@@ -270,5 +270,11 @@ mod tests {
             HeaderValue::from_static("\"deadbeef-gzip\""),
         );
         assert!(if_none_match_matches(&multi, &gz_etag));
+
+        assert_eq!(PrecompressedEncoding::Brotli.as_str(), "br");
+        assert_eq!(PrecompressedEncoding::Gzip.as_str(), "gzip");
+        assert_eq!(PrecompressedEncoding::Brotli.suffix(), ".br");
+        assert_eq!(PrecompressedEncoding::Gzip.suffix(), ".gz");
+        assert!(accepted_encodings_from_headers(&HeaderMap::new()).is_empty());
     }
 }
