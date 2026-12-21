@@ -1,5 +1,7 @@
 //! The Cloud AI agent's executor, against a fake of each cloud that records every request.
 
+mod coverage;
+
 use super::http::{CloudHttpRequest, CloudHttpResponse, CloudTransport, CloudTransportFuture};
 use super::run::CloudRuntime;
 use super::*;

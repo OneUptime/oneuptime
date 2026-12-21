@@ -1,5 +1,7 @@
 //! The XCP-ng AI agent's executor, against a fake Xen Orchestra that records every request.
 
+mod coverage;
+
 use super::transport::{XoHttpRequest, XoHttpResponse, XoTransportFuture};
 use super::*;
 use crate::resource_ai::{

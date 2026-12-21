@@ -1,3 +1,5 @@
+mod coverage;
+
 use super::*;
 use crate::resource_ai::{render_resource_display_command, tokenize_resource_command};
 use axum::extract::State;
