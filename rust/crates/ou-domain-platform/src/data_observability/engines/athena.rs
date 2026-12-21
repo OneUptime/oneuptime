@@ -24,6 +24,7 @@ use crate::data_observability::lineage::VIEW_DEFINITION_SOURCE;
 use crate::data_observability::table_health::{
     CollectedLineageEdge, TableHealthCollectOptions, MAX_LINEAGE_EDGES_PER_COLLECTION,
 };
+use crate::data_security::cloud::is_aws_region;
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
@@ -66,23 +67,6 @@ impl std::fmt::Debug for AthenaConnection {
             .field("workgroup", &self.workgroup)
             .finish_non_exhaustive()
     }
-}
-
-/// Validates an AWS Region string (`/^[a-z]{2}(-[a-z]+)+-\d$/`).
-fn is_athena_region(value: &str) -> bool {
-    let parts: Vec<&str> = value.split('-').collect();
-    if parts.len() < 3 {
-        return false;
-    }
-    let first = parts[0];
-    let last = parts[parts.len() - 1];
-    first.len() == 2
-        && first.bytes().all(|b| b.is_ascii_lowercase())
-        && last.len() == 1
-        && last.bytes().all(|b| b.is_ascii_digit())
-        && parts[1..parts.len() - 1]
-            .iter()
-            .all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_lowercase()))
 }
 
 /// Validates a Glue/Athena database, catalog, or workgroup name (`/^[A-Za-z0-9_-]{1,255}$/`).
@@ -142,7 +126,7 @@ pub fn read_athena_connection(value: &str) -> Result<AthenaConnection, EngineErr
         (!loc.is_empty()).then_some(loc)
     };
 
-    if !is_athena_region(&region) {
+    if !is_aws_region(&region) {
         return Err(EngineError::plain(
             "The Athena connection needs the AWS Region its Glue database is in, such as us-east-1.",
         ));

@@ -221,14 +221,14 @@ fn month_number(abbrev: &str) -> Option<u32> {
     }
 }
 
-/// Parses `"[06/Feb/2019:00:00:38 +0000]"` (with optional brackets) into a UTC timestamp
-/// (`parseS3LogTime`).
+/// Parses `"[06/Feb/2019:00:00:38 +0000]"` (with optional matching `[` and `]` brackets) into a
+/// UTC timestamp (`parseS3LogTime`).
 pub fn parse_s3_log_time(value: &str) -> Option<DateTime<Utc>> {
-    let trimmed = value
-        .strip_prefix('[')
-        .unwrap_or(value)
-        .strip_suffix(']')
-        .unwrap_or(value);
+    let trimmed = if value.starts_with('[') || value.ends_with(']') {
+        value.strip_prefix('[')?.strip_suffix(']')?
+    } else {
+        value
+    };
     // Exact format: dd/Mon/yyyy:hh:mm:ss +zzzz (26 ASCII bytes).
     let bytes = trimmed.as_bytes();
     if bytes.len() != 26 {
@@ -252,6 +252,9 @@ pub fn parse_s3_log_time(value: &str) -> Option<DateTime<Utc>> {
     let second: u32 = trimmed.get(18..20)?.parse().ok()?;
     let off_hours: i64 = trimmed.get(22..24)?.parse().ok()?;
     let off_minutes: i64 = trimmed.get(24..26)?.parse().ok()?;
+    if !(0..=23).contains(&off_hours) || !(0..=59).contains(&off_minutes) {
+        return None;
+    }
     let sign: i64 = if bytes[21] == b'-' { -1 } else { 1 };
     let offset_secs = sign * (off_hours * 60 + off_minutes) * 60;
     let base = Utc
@@ -1463,5 +1466,34 @@ mod tests {
             }
         );
         assert_eq!(read.listings_from_outside, 1);
+    }
+
+    #[test]
+    fn parse_s3_log_time_enforces_matching_brackets_and_offset_bounds() {
+        assert_eq!(
+            parse_s3_log_time("[06/Feb/2019:00:00:38 +0000]"),
+            Utc.with_ymd_and_hms(2019, 2, 6, 0, 0, 38).single()
+        );
+        assert_eq!(
+            parse_s3_log_time("06/Feb/2019:00:00:38 +0000"),
+            Utc.with_ymd_and_hms(2019, 2, 6, 0, 0, 38).single()
+        );
+        assert_eq!(
+            parse_s3_log_time("[06/Feb/2019:00:00:38 -0530]"),
+            Utc.with_ymd_and_hms(2019, 2, 6, 5, 30, 38).single()
+        );
+        assert_eq!(
+            parse_s3_log_time("[06/Feb/2019:23:59:59 +2359]"),
+            Utc.with_ymd_and_hms(2019, 2, 6, 0, 0, 59).single()
+        );
+        // Mismatched brackets must be rejected cleanly.
+        assert_eq!(parse_s3_log_time("[06/Feb/2019:00:00:38 +0000"), None);
+        assert_eq!(parse_s3_log_time("06/Feb/2019:00:00:38 +0000]"), None);
+        // Out-of-range timezone offsets must be rejected cleanly.
+        assert_eq!(parse_s3_log_time("[06/Feb/2019:00:00:38 +2400]"), None);
+        assert_eq!(parse_s3_log_time("[06/Feb/2019:00:00:38 +2500]"), None);
+        assert_eq!(parse_s3_log_time("[06/Feb/2019:00:00:38 +0060]"), None);
+        assert_eq!(parse_s3_log_time("[06/Feb/2019:00:00:38 +0099]"), None);
+        assert_eq!(parse_s3_log_time("[06/Feb/2019:00:00:38 -9999]"), None);
     }
 }

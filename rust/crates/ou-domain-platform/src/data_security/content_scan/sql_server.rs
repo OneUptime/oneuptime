@@ -183,9 +183,12 @@ pub fn read_sql_server_target(connection_string: &str) -> Result<SqlServerTarget
     Ok(target)
 }
 
+const SQL_SERVER_SESSION_CLOSED: &str =
+    "The SQL Server connection was closed after a previous statement timed out or failed.";
+
 /// A connection to one SQL Server database.
 pub(super) struct SqlServerSession {
-    client: Client<Compat<TcpStream>>,
+    client: Option<Client<Compat<TcpStream>>>,
 }
 
 fn quote(name: &str) -> Result<String, String> {
@@ -246,7 +249,11 @@ impl SqlServerSession {
                     .map_err(|error| error.to_string())
             };
             match tokio::time::timeout(CONNECT_TIMEOUT, connect).await {
-                Ok(Ok(client)) => return Ok(Self { client }),
+                Ok(Ok(client)) => {
+                    return Ok(Self {
+                        client: Some(client),
+                    })
+                }
                 Ok(Err(error)) => last_error = Some(error),
                 Err(_) => last_error = Some("Connecting timed out.".to_string()),
             }
@@ -254,12 +261,17 @@ impl SqlServerSession {
         Err(last_error.unwrap_or_else(|| "No database address to connect to.".to_string()))
     }
 
-    pub(super) async fn close(self) {
-        let _ = tokio::time::timeout(CONNECT_TIMEOUT, self.client.close()).await;
+    pub(super) async fn close(mut self) {
+        if let Some(client) = self.client.take() {
+            let _ = tokio::time::timeout(CONNECT_TIMEOUT, client.close()).await;
+        }
     }
 
     /// The rows of one statement, `params` standing for `@P1`, `@P2`...
     async fn rows(&mut self, sql: &str, params: &[&str]) -> Result<Vec<Row>, String> {
+        let Some(client) = self.client.as_mut() else {
+            return Err(SQL_SERVER_SESSION_CLOSED.to_string());
+        };
         let bounded = format!(
             "SET LOCK_TIMEOUT {LOCK_TIMEOUT_IN_MS}; SET DEADLOCK_PRIORITY LOW; SET TEXTSIZE {}; {sql}",
             MAX_VALUE_LENGTH * 2
@@ -269,18 +281,27 @@ impl SqlServerSession {
             .map(|param| param as &dyn tiberius::ToSql)
             .collect();
         let read = async {
-            self.client
+            client
                 .query(bounded, &params)
                 .await?
                 .into_first_result()
                 .await
         };
         match tokio::time::timeout(STATEMENT_TIMEOUT, read).await {
-            Ok(rows) => rows.map_err(|error| error.to_string()),
-            Err(_) => Err(format!(
-                "The statement ran past {} seconds.",
-                STATEMENT_TIMEOUT.as_secs()
-            )),
+            Ok(Ok(rows)) => Ok(rows),
+            Ok(Err(error)) => {
+                if !matches!(error, tiberius::error::Error::Server(_)) {
+                    self.client = None;
+                }
+                Err(error.to_string())
+            }
+            Err(_) => {
+                self.client = None;
+                Err(format!(
+                    "The statement ran past {} seconds.",
+                    STATEMENT_TIMEOUT.as_secs()
+                ))
+            }
         }
     }
 
@@ -460,6 +481,15 @@ mod tests {
         assert!(
             accepted.load(std::sync::atomic::Ordering::SeqCst),
             "SqlServerSession::open must dial the pinned approved IP, not re-resolve db.test.invalid"
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_sql_server_session_fails_fast() {
+        let mut session = SqlServerSession { client: None };
+        assert_eq!(
+            session.rows("SELECT 1", &[]).await.err().as_deref(),
+            Some(SQL_SERVER_SESSION_CLOSED)
         );
     }
 }

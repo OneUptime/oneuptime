@@ -5,8 +5,8 @@ use super::super::access::{level, AccessEntry};
 use super::super::discovery::CloudStoreRead;
 use super::super::kinds::kind;
 use super::{
-    normalize_cloud_tags, principal_type, set_fact, set_string_list, unique_in_order,
-    CloudDataSecurityReadResult, DEFAULT_MAX_DURATION_SECS, DEFAULT_MAX_REQUESTS,
+    is_valid_gcp_project_id, normalize_cloud_tags, principal_type, set_fact, set_string_list,
+    unique_in_order, CloudDataSecurityReadResult, DEFAULT_MAX_DURATION_SECS, DEFAULT_MAX_REQUESTS,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_domain_core::cloud_costs::records::{
@@ -235,19 +235,6 @@ pub fn is_service_account_email(email: &str) -> bool {
     }
     let domain = email[at + 1..].to_lowercase();
     domain == SERVICE_ACCOUNT_DOMAIN || domain.ends_with(&format!(".{SERVICE_ACCOUNT_DOMAIN}"))
-}
-
-fn is_valid_gcp_project_id(id: &str) -> bool {
-    let bytes = id.as_bytes();
-    if bytes.len() < 4 || bytes.len() > 30 || !bytes[0].is_ascii_lowercase() {
-        return false;
-    }
-    if bytes[bytes.len() - 1] == b'-' {
-        return false;
-    }
-    bytes
-        .iter()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
 fn describe_places(places: &[String]) -> String {

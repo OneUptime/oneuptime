@@ -3,6 +3,7 @@
 
 use super::sampler::ContentScanResult;
 use super::setup::ScanSetup;
+use crate::data_security::cloud::is_valid_gcp_project_id;
 use ou_data_classifier::content_fields::{DataStoreLocationKind, LocationFindings};
 use ou_data_classifier::data_confidence::DataConfidence;
 use ou_data_classifier::field_classifier::classify_field;
@@ -38,18 +39,6 @@ struct BigQueryField {
     field_type: String,
     repeated: bool,
     fields: Vec<BigQueryField>,
-}
-
-fn is_valid_gcp_project_id(project_id: &str) -> bool {
-    let bytes = project_id.as_bytes();
-    (6..=63).contains(&bytes.len())
-        && bytes.first().is_some_and(u8::is_ascii_lowercase)
-        && bytes
-            .last()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
 fn is_valid_dataset_id(dataset_id: &str) -> bool {
