@@ -791,18 +791,406 @@ pub(super) fn is_text_unique_column(col: &PgColumnDescriptor) -> bool {
     matches!(
         col.column_type,
         Some(
-            "Name"
+            "Text"
+                | "Name"
+                | "Short Text"
                 | "ShortText"
+                | "Long Text"
                 | "LongText"
+                | "Very Long Text"
                 | "VeryLongText"
                 | "Domain"
                 | "Email"
+                | "Short URL"
                 | "ShortURL"
+                | "Long URL"
                 | "LongURL"
                 | "Slug"
                 | "IP"
                 | "Phone"
                 | "Hostname"
+                | "Permission"
         )
-    )
+    ) || matches!(col.sql_type, "varchar" | "text" | "character varying")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::props::{UserPermission, UserTenantAccessPermission};
+    use crate::service::InMemoryPgExecutor;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    const P1: &str = "11111111-1111-4111-8111-111111111111";
+    const U1: &str = "22222222-2222-4222-8222-222222222222";
+
+    fn obj(v: Value) -> Map<String, Value> {
+        match v {
+            Value::Object(m) => m,
+            _ => Map::new(),
+        }
+    }
+
+    fn member(perms: &[&str]) -> InteractionProps {
+        let mut props = InteractionProps::for_user(U1, Some(P1));
+        props.user_tenant_access_permission.insert(
+            P1.to_string(),
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: perms.iter().map(|p| UserPermission::allow(*p)).collect(),
+            },
+        );
+        props
+    }
+
+    #[test]
+    fn unique_value_helpers_handle_scalars_numbers_objects_and_refusals() -> Result<(), String> {
+        // is_unique_write_value
+        assert!(is_unique_write_value(&json!("alpha")));
+        assert!(!is_unique_write_value(&json!("   ")));
+        assert!(is_unique_write_value(&json!(42)));
+        assert!(is_unique_write_value(&json!({ "value": "slug" })));
+        assert!(!is_unique_write_value(&json!({ "value": "   " })));
+        assert!(!is_unique_write_value(&json!(true)));
+        assert!(!is_unique_write_value(&Value::Null));
+
+        // is_same_unique_value
+        assert!(is_same_unique_value(Some(&json!(10)), &json!(10.0)));
+        assert!(is_same_unique_value(Some(&json!(" 10 ")), &json!(10)));
+        assert!(!is_same_unique_value(Some(&json!("abc")), &json!(10)));
+        assert!(!is_same_unique_value(None, &json!(10)));
+        assert!(is_same_unique_value(Some(&json!(" Foo ")), &json!("foo")));
+        assert!(!is_same_unique_value(Some(&json!("   ")), &json!("foo")));
+        assert!(!is_same_unique_value(None, &json!("foo")));
+
+        // unique_scalar_to_string
+        assert_eq!(unique_scalar_to_string(&Value::Null), None);
+        assert_eq!(
+            unique_scalar_to_string(&json!("hi")),
+            Some("hi".to_string())
+        );
+        assert_eq!(unique_scalar_to_string(&json!(7)), Some("7".to_string()));
+        assert_eq!(
+            unique_scalar_to_string(&json!(true)),
+            Some("true".to_string())
+        );
+        assert_eq!(
+            unique_scalar_to_string(&json!({ "_id": P1 })),
+            Some(P1.to_string())
+        );
+        assert_eq!(
+            unique_scalar_to_string(&json!({ "value": 99 })),
+            Some("99".to_string())
+        );
+        assert_eq!(
+            unique_scalar_to_string(&json!({ "value": false })),
+            Some("false".to_string())
+        );
+        assert_eq!(unique_scalar_to_string(&json!({ "value": [] })), None);
+        assert_eq!(unique_scalar_to_string(&json!([1, 2])), None);
+
+        // read_unique_scope_value
+        let row = obj(json!({
+            "projectId": null,
+            "team": { "_id": U1 },
+            "slug": "a"
+        }));
+        assert_eq!(read_unique_scope_value(&row, "projectId"), None);
+        assert_eq!(
+            read_unique_scope_value(&row, "teamId"),
+            Some(U1.to_string())
+        );
+        assert_eq!(read_unique_scope_value(&row, "slug"), Some("a".to_string()));
+        assert_eq!(read_unique_scope_value(&row, "missing"), None);
+
+        // several_given_one_value
+        let sev = find_table("IncidentSeverity").ok_or("IncidentSeverity")?;
+        assert!(several_given_one_value(sev, "name").contains("Rename one at a time."));
+        assert!(several_given_one_value(sev, "slug").contains("Change one at a time."));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn in_memory_unique_column_by_together_and_required_names_enforced() -> Result<(), String>
+    {
+        let service = PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        );
+        let root = InteractionProps::root();
+        let owner = member(&["ProjectOwner"]);
+
+        // Seed a project with requireUniqueNames = true.
+        let project_tbl = find_table("Project").ok_or("Project")?;
+        let _ = service
+            .create(
+                project_tbl,
+                obj(json!({ "_id": P1, "name": "Acme", "requireUniqueNames": true })),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+
+        // 1. @UniqueColumnBy (AlertSeverity.name per projectId): active conflict, update self allowed,
+        //    multi-row update clash refused; plus non-name column (ApiKeyPermission.permission) -> ValueTaken.
+        let sev_tbl = find_table("AlertSeverity").ok_or("AlertSeverity")?;
+        let l1 = service
+            .create(
+                sev_tbl,
+                obj(json!({ "projectId": P1, "name": "Prod", "color": "#ff0000", "order": 1 })),
+                &owner,
+                Vec::new(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let l1_id = Uuid::parse_str(
+            l1.record
+                .get("_id")
+                .and_then(Value::as_str)
+                .ok_or("l1 _id")?,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let dup = service
+            .create(
+                sev_tbl,
+                obj(json!({ "projectId": P1, "name": "  prod  ", "color": "#ff0000", "order": 2 })),
+                &owner,
+                Vec::new(),
+            )
+            .await;
+        assert!(matches!(dup, Err(DbError::NameTaken { .. })), "{dup:?}");
+
+        // Non-name @UniqueColumnBy (ApiKeyPermission.permission with NULL apiKeyCustomRoleId) -> ValueTaken.
+        let ak_tbl = find_table("ApiKey").ok_or("ApiKey")?;
+        let ak = service
+            .create(
+                ak_tbl,
+                obj(json!({ "projectId": P1, "name": "Key 1" })),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let ak_id = ak
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("ak_id")?
+            .to_string();
+        let akp_tbl = find_table("ApiKeyPermission").ok_or("ApiKeyPermission")?;
+        let _ = service
+            .create(
+                akp_tbl,
+                obj(json!({ "projectId": P1, "apiKeyId": ak_id, "permission": "ReadProjectIncident" })),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let dup_val = service
+            .create(
+                akp_tbl,
+                obj(json!({ "projectId": P1, "apiKeyId": ak_id, "permission": "ReadProjectIncident" })),
+                &root,
+                Vec::new(),
+            )
+            .await;
+        assert!(
+            matches!(dup_val, Err(DbError::ValueTaken { .. })),
+            "{dup_val:?}"
+        );
+
+        // Blank name skips check in check_unique_constraints_for_row.
+        assert!(service
+            .check_unique_constraints_for_row(
+                sev_tbl,
+                &obj(json!({ "projectId": P1, "name": "   " })),
+                &owner,
+                None,
+                None
+            )
+            .await
+            .is_ok());
+
+        // Single-row update with same name in different case succeeds.
+        assert!(service
+            .check_unique_constraints_on_update(
+                sev_tbl,
+                &[l1_id],
+                &obj(json!({ "name": "PROD" })),
+                &owner,
+            )
+            .await
+            .is_ok());
+
+        // Multi-row update giving two rows the same name in one scope fails.
+        let l2 = service
+            .create(
+                sev_tbl,
+                obj(json!({ "projectId": P1, "name": "Staging", "color": "#00ff00", "order": 2 })),
+                &owner,
+                Vec::new(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let l2_id = Uuid::parse_str(
+            l2.record
+                .get("_id")
+                .and_then(Value::as_str)
+                .ok_or("l2 _id")?,
+        )
+        .map_err(|e| e.to_string())?;
+        let clash = service
+            .check_unique_constraints_on_update(
+                sev_tbl,
+                &[l1_id, l2_id],
+                &obj(json!({ "name": "Shared" })),
+                &owner,
+            )
+            .await;
+        assert!(
+            matches!(clash, Err(DbError::BadData(ref m)) if m.contains("Rename one at a time")),
+            "{clash:?}"
+        );
+
+        // 2. @UniqueColumnsTogether (ApiKeyCustomRole: apiKeyId + customRoleId)
+        let cr_tbl = find_table("CustomRole").ok_or("CustomRole")?;
+        let cr = service
+            .create(
+                cr_tbl,
+                obj(json!({ "projectId": P1, "name": "Role 1" })),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let r_id = cr
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("r_id")?
+            .to_string();
+        let akcr_tbl = find_table("ApiKeyCustomRole").ok_or("ApiKeyCustomRole")?;
+        let k_id = ak_id;
+        let first_link = service
+            .create(
+                akcr_tbl,
+                obj(json!({ "projectId": P1, "apiKeyId": k_id, "customRoleId": r_id })),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let first_link_id = Uuid::parse_str(
+            first_link
+                .record
+                .get("_id")
+                .and_then(Value::as_str)
+                .ok_or("link id")?,
+        )
+        .map_err(|e| e.to_string())?;
+        let dup_link = service
+            .create(
+                akcr_tbl,
+                obj(json!({ "projectId": P1, "apiKeyId": k_id, "customRoleId": r_id })),
+                &root,
+                Vec::new(),
+            )
+            .await;
+        assert!(
+            matches!(dup_link, Err(DbError::BadData(ref m)) if m.contains("already exists")),
+            "{dup_link:?}"
+        );
+        // Updating the same link row excludes itself.
+        assert!(service
+            .check_unique_constraints_on_update(
+                akcr_tbl,
+                &[first_link_id],
+                &obj(json!({ "apiKeyId": k_id, "customRoleId": r_id })),
+                &owner,
+            )
+            .await
+            .is_ok());
+
+        // 3. @UniqueNameWhenRequired (Monitor.name when Project.requireUniqueNames = true)
+        let mon_tbl = find_table("Monitor").ok_or("Monitor")?;
+        let m1 = service
+            .create(
+                mon_tbl,
+                obj(json!({ "projectId": P1, "name": "API   Health" })),
+                &owner,
+                Vec::new(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let m1_id = Uuid::parse_str(
+            m1.record
+                .get("_id")
+                .and_then(Value::as_str)
+                .ok_or("m1 id")?,
+        )
+        .map_err(|e| e.to_string())?;
+        // Duplicate normalized name refused for non-root.
+        let dup_mon = service
+            .create(
+                mon_tbl,
+                obj(json!({ "projectId": P1, "name": "api health" })),
+                &owner,
+                Vec::new(),
+            )
+            .await;
+        assert!(
+            matches!(dup_mon, Err(DbError::NameTaken { .. })),
+            "{dup_mon:?}"
+        );
+        // number_taken_name numbers to "API Health 2".
+        let mut numbered_data = obj(json!({ "projectId": P1, "name": "API Health" }));
+        service
+            .number_taken_name(mon_tbl, &mut numbered_data, &owner, None)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert_eq!(numbered_data.get("name"), Some(&json!("API Health 2")));
+
+        // Multi-row update under requireUniqueNames refuses immediately.
+        let multi_refused = service
+            .check_unique_constraints_on_update(
+                mon_tbl,
+                &[m1_id, Uuid::new_v4()],
+                &obj(json!({ "name": "Same" })),
+                &owner,
+            )
+            .await;
+        assert!(
+            matches!(multi_refused, Err(DbError::BadData(ref m)) if m.contains("multiple records the same name")),
+            "{multi_refused:?}"
+        );
+
+        // Archived record conflict emits archived wording.
+        let m2 = service
+            .create(
+                mon_tbl,
+                obj(json!({ "projectId": P1, "name": "Legacy", "isArchived": true })),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        assert!(m2.record.get("_id").is_some());
+        let arch_conflict = service
+            .create(
+                mon_tbl,
+                obj(json!({ "projectId": P1, "name": "legacy" })),
+                &owner,
+                Vec::new(),
+            )
+            .await;
+        assert!(
+            matches!(arch_conflict, Err(DbError::NameTaken { ref message, .. }) if message.contains("archived")),
+            "{arch_conflict:?}"
+        );
+        Ok(())
+    }
 }

@@ -2166,4 +2166,738 @@ mod tests {
             .collect();
         assert_eq!(allows, ["ReadProjectIncident"]);
     }
+
+    fn in_memory_service() -> PgService {
+        PgService::new(
+            std::sync::Arc::new(crate::service::InMemoryPgExecutor::new()),
+            crate::service::PgServiceConfig::default(),
+        )
+    }
+
+    async fn seed(service: &PgService, table_name: &str, row: Value) -> Result<String, String> {
+        let tbl = find_table(table_name).ok_or_else(|| format!("missing table {table_name}"))?;
+        let created = service
+            .create(tbl, object(row), &InteractionProps::root(), Vec::new())
+            .await
+            .map_err(|e| format!("seed {table_name}: {e}"))?;
+        created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("missing _id on {table_name}"))
+    }
+
+    #[test]
+    fn scope_parsing_assertions_custom_role_problems_and_switching_off() {
+        assert_eq!(scope_of(Some(&json!("All"))), Some(PermissionScope::All));
+        assert_eq!(
+            scope_of(Some(&json!("Owned"))),
+            Some(PermissionScope::Owned)
+        );
+        assert_eq!(
+            scope_of(Some(&json!("Labels"))),
+            Some(PermissionScope::Labels)
+        );
+        assert_eq!(scope_of(Some(&json!("Unknown"))), None);
+        assert_eq!(scope_of(None), None);
+        assert_eq!(object(json!("not-an-object")), Map::new());
+        assert!(table("NonExistentTableForCeilingTest").is_err());
+
+        // assert_project_is_tenant
+        assert!(assert_project_is_tenant(PROJECT, &InteractionProps::root(), "no").is_ok());
+        let master = InteractionProps {
+            is_master_admin: true,
+            ..InteractionProps::default()
+        };
+        assert!(assert_project_is_tenant(PROJECT, &master, "no").is_ok());
+        let member = person_holding(vec![UserPermission::allow("ReadIncident")]);
+        assert!(assert_project_is_tenant(PROJECT, &member, "outside").is_ok());
+        let other = "b2000000-0000-4000-8000-000000000002";
+        assert!(matches!(
+            assert_project_is_tenant(other, &member, "outside"),
+            Err(DbError::NotAuthorized(msg)) if msg == "outside"
+        ));
+        let no_tenant = InteractionProps::default();
+        assert!(!may_give_team_permission(
+            &no_tenant,
+            "ReadIncident",
+            None,
+            &[],
+            None
+        ));
+
+        // assert_can_grant_team_permission
+        assert!(assert_can_grant_team_permission(
+            &member,
+            "ReadIncident",
+            Some(PermissionScope::All),
+            &[],
+            None
+        )
+        .is_ok());
+        assert!(matches!(
+            assert_can_grant_team_permission(
+                &member,
+                "DeleteIncident",
+                Some(PermissionScope::All),
+                &[],
+                None
+            ),
+            Err(DbError::NotAuthorized(msg)) if msg.contains("You cannot grant")
+        ));
+        let mut wf = person_holding(vec![UserPermission {
+            scope: Some(PermissionScope::Owned),
+            ..UserPermission::allow("ReadIncident")
+        }]);
+        wf.user_type = crate::props::UserType::Workflow;
+        assert!(matches!(
+            assert_can_grant_team_permission(
+                &wf,
+                "DeleteIncident",
+                Some(PermissionScope::All),
+                &[],
+                None
+            ),
+            Err(DbError::NotAuthorized(msg)) if msg.contains("This workflow cannot grant")
+        ));
+        assert!(matches!(
+            assert_can_grant_team_permission(
+                &wf,
+                "ReadIncident",
+                Some(PermissionScope::Owned),
+                &[],
+                None
+            ),
+            Err(DbError::NotAuthorized(msg)) if msg.contains("Only resources they own")
+        ));
+
+        // api_key_copy_labels
+        let owned_row = RolePermissionRow {
+            permission: "ReadIncident".to_string(),
+            scope: Some("Owned".to_string()),
+            label_ids: vec![L1.to_string()],
+        };
+        assert_eq!(api_key_copy_labels(&owned_row), None);
+        let label_row = RolePermissionRow {
+            permission: "ReadIncident".to_string(),
+            scope: Some("Labels".to_string()),
+            label_ids: vec![L2.to_uppercase(), L1.to_string(), L2.to_string()],
+        };
+        assert_eq!(
+            api_key_copy_labels(&label_row),
+            Some(vec![L1.to_string(), L2.to_string()])
+        );
+        let all_row = RolePermissionRow {
+            permission: "ReadIncident".to_string(),
+            scope: Some("All".to_string()),
+            label_ids: vec![L1.to_string()],
+        };
+        assert_eq!(api_key_copy_labels(&all_row), Some(Vec::new()));
+
+        // custom_role_permission_problem
+        assert_eq!(
+            custom_role_permission_problem(&json!(""), &json!("All"), 0),
+            Some("Pick a permission.".to_string())
+        );
+        assert_eq!(
+            custom_role_permission_problem(&json!("ProjectOwner"), &json!("All"), 0),
+            Some(PROJECT_OWNER_NOT_IN_A_CUSTOM_ROLE_MESSAGE.to_string())
+        );
+        assert!(
+            custom_role_permission_problem(&json!("Public"), &json!("All"), 0)
+                .is_some_and(|m| m.contains("can't be given to a team"))
+        );
+        assert_eq!(
+            custom_role_permission_problem(&json!("ReadProjectIncident"), &json!(true), 0),
+            Some(UNKNOWN_SCOPE_MESSAGE.to_string())
+        );
+        assert_eq!(
+            custom_role_permission_problem(&json!("ReadProjectIncident"), &json!("Bogus"), 0),
+            Some(UNKNOWN_SCOPE_MESSAGE.to_string())
+        );
+        assert!(
+            custom_role_permission_problem(&json!("ProjectAdmin"), &json!("Owned"), 0)
+                .is_some_and(|m| m.contains("reaches the whole project"))
+        );
+        assert_eq!(
+            custom_role_permission_problem(&json!("ReadProjectIncident"), &json!("All"), 1),
+            Some(LABELS_NEED_THE_LABELS_SCOPE_MESSAGE.to_string())
+        );
+        assert_eq!(
+            custom_role_permission_problem(&json!("ReadProjectIncident"), &json!("Labels"), 0),
+            Some(LABELS_SCOPE_NEEDS_A_LABEL_MESSAGE.to_string())
+        );
+        assert_eq!(
+            custom_role_permission_problem(&json!("ReadProjectIncident"), &json!(null), 0),
+            None
+        );
+        assert_eq!(
+            custom_role_permission_problem(&json!("ReadProjectIncident"), &json!(false), 0),
+            None
+        );
+        assert_eq!(
+            custom_role_permission_problem(&json!("ReadProjectIncident"), &json!(0), 0),
+            None
+        );
+        assert_eq!(
+            custom_role_permission_problem(&json!("ReadProjectIncident"), &json!(""), 0),
+            None
+        );
+        assert_eq!(
+            custom_role_permission_problem(&json!("ReadProjectIncident"), &json!("Labels"), 2),
+            None
+        );
+
+        // Provider naming, join_team_names, provider_team_ids
+        assert_eq!(SsoProviderKind::Saml.name(), "SSO provider");
+        assert_eq!(SsoProviderKind::Oidc.name(), "OIDC provider");
+        assert_eq!(SsoProviderKind::Scim.name(), "SCIM connection");
+        assert_eq!(join_team_names(&[]), "");
+        assert_eq!(join_team_names(&["Owners".to_string()]), "Owners");
+        assert_eq!(
+            join_team_names(&["Owners".to_string(), "Members".to_string()]),
+            "Owners and Members"
+        );
+        assert_eq!(
+            join_team_names(&[
+                "A".to_string(),
+                "B".to_string(),
+                "C".to_string(),
+                "D".to_string(),
+                "E".to_string(),
+                "F".to_string(),
+            ]),
+            "A, B, C, D, E and 1 more"
+        );
+        assert!(
+            provider_teams_refusal_message(SsoProviderKind::Saml, &["Owners".to_string()])
+                .contains("Owners gives")
+        );
+        assert!(provider_teams_refusal_message(
+            SsoProviderKind::Oidc,
+            &["Owners".to_string(), "Admin".to_string()]
+        )
+        .contains("those teams give"));
+        assert!(provider_outside_project_message(SsoProviderKind::Scim).contains("SCIM connection"));
+
+        assert_eq!(provider_team_ids(&Value::Null).ok(), Some(Vec::new()));
+        assert_eq!(
+            provider_team_ids(&json!(L1.to_uppercase())).ok(),
+            Some(vec![L1.to_string()])
+        );
+        assert_eq!(
+            provider_team_ids(&json!([L1, { "_id": L1 }, L2])).ok(),
+            Some(vec![L1.to_string(), L2.to_string()])
+        );
+        assert!(provider_team_ids(&json!(["not-a-uuid"])).is_err());
+
+        // is_only_switching_off
+        let row = object(json!({
+            "isEnabled": true,
+            "name": "Okta\r\n ",
+            "count": 3,
+            "flag": true,
+            "note": null,
+            "teams": [{ "_id": L2 }, { "_id": L1 }]
+        }));
+        assert!(!is_only_switching_off(
+            &row,
+            &object(json!({ "isEnabled": true })),
+            &["teams"]
+        ));
+        assert!(is_only_switching_off(
+            &row,
+            &object(json!({
+                "isEnabled": false,
+                "name": " Okta\r",
+                "count": 3,
+                "flag": true,
+                "note": null,
+                "teams": [L1.to_uppercase(), L2, L1]
+            })),
+            &["teams"]
+        ));
+        assert!(!is_only_switching_off(
+            &row,
+            &object(json!({ "isEnabled": false, "missingCol": "x" })),
+            &["teams"]
+        ));
+        assert!(!is_only_switching_off(
+            &row,
+            &object(json!({ "isEnabled": false, "name": { "obj": 1 } })),
+            &["teams"]
+        ));
+        assert!(!is_only_switching_off(
+            &row,
+            &object(json!({ "isEnabled": false, "teams": null })),
+            &["teams"]
+        ));
+        let single_rel_row = object(json!({ "teams": L1 }));
+        assert!(is_only_switching_off(
+            &single_rel_row,
+            &object(json!({ "isEnabled": false, "teams": L1 })),
+            &["teams"]
+        ));
+
+        // Blocked ProjectOwner does not satisfy holds_unblocked_project_owner.
+        let blocked_owner = person_holding(vec![
+            UserPermission::allow("ProjectOwner"),
+            UserPermission::block("ProjectOwner"),
+        ]);
+        assert!(!holds_unblocked_project_owner(&blocked_owner, PROJECT));
+    }
+
+    #[tokio::test]
+    async fn custom_role_api_key_team_and_provider_ceilings_enforce_all_paths() -> Result<(), String>
+    {
+        let service = in_memory_service();
+        let other_project = "b2000000-0000-4000-8000-000000000002";
+
+        let _ = seed(
+            &service,
+            "Label",
+            json!({ "_id": L1, "projectId": PROJECT, "name": "Prod" }),
+        )
+        .await?;
+        let role_id = seed(
+            &service,
+            "CustomRole",
+            json!({ "projectId": PROJECT, "name": "Responder" }),
+        )
+        .await?;
+        let unnamed_role_id = seed(
+            &service,
+            "CustomRole",
+            json!({ "projectId": PROJECT, "name": "" }),
+        )
+        .await?;
+        let _ = seed(
+            &service,
+            "CustomRolePermission",
+            json!({
+                "projectId": PROJECT,
+                "customRoleId": role_id,
+                "permission": "ReadIncident",
+                "scope": "Labels",
+                "labels": [{ "_id": L1 }]
+            }),
+        )
+        .await?;
+        let _ = seed(
+            &service,
+            "CustomRolePermission",
+            json!({
+                "projectId": PROJECT,
+                "customRoleId": role_id,
+                "permission": "EditIncident",
+                "scope": "Owned"
+            }),
+        )
+        .await?;
+        let _ = seed(
+            &service,
+            "CustomRolePermission",
+            json!({
+                "projectId": PROJECT,
+                "customRoleId": unnamed_role_id,
+                "permission": "DeleteIncident",
+                "scope": "All"
+            }),
+        )
+        .await?;
+
+        // read_role_as_giver: root, missing role, caller without ReadCustomRole, caller with ReadCustomRole
+        assert_eq!(
+            read_role_as_giver(&service, &role_id, PROJECT, &InteractionProps::root())
+                .await
+                .map_err(|e| e.to_string())?,
+            "Responder"
+        );
+        assert!(matches!(
+            read_role_as_giver(
+                &service,
+                "99999999-9999-4999-8999-999999999999",
+                PROJECT,
+                &InteractionProps::root()
+            )
+            .await,
+            Err(DbError::BadData(msg)) if msg == "Invalid Custom Role ID"
+        ));
+        let blind = person_holding(vec![UserPermission::allow("ReadIncident")]);
+        assert!(matches!(
+            read_role_as_giver(&service, &role_id, PROJECT, &blind).await,
+            Err(DbError::NotAuthorized(msg)) if msg == CUSTOM_ROLE_NOT_READABLE_MESSAGE
+        ));
+
+        let reader_l1 = person_holding(vec![
+            UserPermission::allow("ReadProjectTeam"),
+            scoped("ReadIncident", PermissionScope::Labels, &[L1]),
+        ]);
+        assert!(
+            assert_can_give_role_to_api_key(&service, &role_id, PROJECT, &reader_l1)
+                .await
+                .is_ok()
+        );
+        assert!(assert_can_give_role_to_api_key(
+            &service,
+            &role_id,
+            PROJECT,
+            &InteractionProps::root()
+        )
+        .await
+        .is_ok());
+        let reader_only_role = person_holding(vec![UserPermission::allow("ReadProjectTeam")]);
+        assert!(matches!(
+            assert_can_give_role_to_api_key(&service, &role_id, PROJECT, &reader_only_role).await,
+            Err(DbError::NotAuthorized(msg)) if msg.contains("Responder")
+        ));
+        assert!(matches!(
+            assert_can_give_role_to_api_key(&service, &unnamed_role_id, PROJECT, &reader_only_role)
+                .await,
+            Err(DbError::NotAuthorized(msg)) if msg.contains("this role")
+        ));
+
+        // API key take check
+        let key_id = seed(
+            &service,
+            "ApiKey",
+            json!({ "projectId": PROJECT, "name": "CI Key" }),
+        )
+        .await?;
+        let _ = seed(
+            &service,
+            "ApiKeyPermission",
+            json!({
+                "projectId": PROJECT,
+                "apiKeyId": key_id,
+                "permission": "ReadIncident",
+                "isBlockPermission": false,
+                "labels": [{ "_id": L1 }]
+            }),
+        )
+        .await?;
+        assert!(assert_caller_can_take_key(
+            &service,
+            &key_id,
+            "CI Key",
+            PROJECT,
+            &InteractionProps::root()
+        )
+        .await
+        .is_ok());
+        assert!(
+            assert_caller_can_take_key(&service, &key_id, "CI Key", PROJECT, &reader_l1)
+                .await
+                .is_ok()
+        );
+        assert!(matches!(
+            assert_caller_can_take_key(&service, &key_id, "CI Key", PROJECT, &reader_only_role)
+                .await,
+            Err(DbError::NotAuthorized(msg)) if msg.contains("CI Key")
+        ));
+        assert!(matches!(
+            assert_caller_can_take_key(&service, &key_id, "", PROJECT, &reader_only_role).await,
+            Err(DbError::NotAuthorized(msg)) if msg.contains("this API key")
+        ));
+
+        // assert_can_give_role_to_team: owner bypass, missing role, workflow Owned refusal, user refusal, allowed
+        let owner = person_holding(vec![UserPermission::allow("ProjectOwner")]);
+        assert!(
+            assert_can_give_role_to_team(&service, &role_id, PROJECT, &owner)
+                .await
+                .is_ok()
+        );
+        assert!(matches!(
+            assert_can_give_role_to_team(
+                &service,
+                "99999999-9999-4999-8999-999999999999",
+                PROJECT,
+                &reader_l1
+            )
+            .await,
+            Err(DbError::BadData(msg)) if msg == "Invalid Custom Role ID"
+        ));
+        let mut wf_l1 = reader_l1.clone();
+        wf_l1.user_type = crate::props::UserType::Workflow;
+        assert!(matches!(
+            assert_can_give_role_to_team(&service, &role_id, PROJECT, &wf_l1).await,
+            Err(DbError::NotAuthorized(msg)) if msg.contains("Only resources they own")
+        ));
+        assert!(matches!(
+            assert_can_give_role_to_team(&service, &unnamed_role_id, PROJECT, &reader_l1).await,
+            Err(DbError::NotAuthorized(msg)) if msg.contains("this role")
+        ));
+        let full_edit = person_holding(vec![
+            UserPermission::allow("ReadIncident"),
+            UserPermission::allow("EditIncident"),
+        ]);
+        assert!(
+            assert_can_give_role_to_team(&service, &role_id, PROJECT, &full_edit)
+                .await
+                .is_ok()
+        );
+
+        // Teams, team_rows, assert_can_grant_team_permissions, assert_can_lift_team_blocks
+        let team_a = seed(
+            &service,
+            "Team",
+            json!({ "projectId": PROJECT, "name": "Ops" }),
+        )
+        .await?;
+        let team_b = seed(
+            &service,
+            "Team",
+            json!({ "projectId": PROJECT, "name": "" }),
+        )
+        .await?;
+        let _ = seed(
+            &service,
+            "TeamPermission",
+            json!({
+                "projectId": PROJECT,
+                "teamId": team_a,
+                "permission": "ReadIncident",
+                "scope": "Labels",
+                "isBlockPermission": false,
+                "labels": [{ "_id": L1 }]
+            }),
+        )
+        .await?;
+        let _ = seed(
+            &service,
+            "TeamPermission",
+            json!({
+                "projectId": PROJECT,
+                "teamId": team_a,
+                "permission": "DeleteIncident",
+                "scope": "All",
+                "isBlockPermission": true
+            }),
+        )
+        .await?;
+        let _ = seed(
+            &service,
+            "TeamPermission",
+            json!({
+                "projectId": PROJECT,
+                "teamId": team_b,
+                "permission": "EditAlert",
+                "scope": "All",
+                "isBlockPermission": true
+            }),
+        )
+        .await?;
+        assert!(team_rows(&service, &[], PROJECT, false)
+            .await
+            .map_err(|e| e.to_string())?
+            .is_empty());
+
+        // Grant team permissions: root, owner, member with joined-team copy + DeleteIncident, refused member
+        assert!(assert_can_grant_team_permissions(
+            &service,
+            &team_a,
+            PROJECT,
+            &InteractionProps::root()
+        )
+        .await
+        .is_ok());
+        assert!(
+            assert_can_grant_team_permissions(&service, &team_a, PROJECT, &owner)
+                .await
+                .is_ok()
+        );
+        let same_team_member = person_holding(vec![
+            UserPermission {
+                team_id: Some(team_a.clone()),
+                scope: Some(PermissionScope::Labels),
+                ..UserPermission::allow("ReadIncident").with_labels([L1])
+            },
+            UserPermission::allow("DeleteIncident"),
+        ]);
+        assert!(
+            assert_can_grant_team_permissions(&service, &team_a, PROJECT, &same_team_member)
+                .await
+                .is_ok()
+        );
+        // Mismatched scope on joined team does not cover
+        let wrong_scope_member = person_holding(vec![
+            UserPermission {
+                team_id: Some(team_a.clone()),
+                scope: Some(PermissionScope::Owned),
+                ..UserPermission::allow("ReadIncident")
+            },
+            UserPermission::allow("DeleteIncident"),
+        ]);
+        assert!(
+            assert_can_grant_team_permissions(&service, &team_a, PROJECT, &wrong_scope_member)
+                .await
+                .is_err()
+        );
+
+        // Lift team blocks: root/empty, owner, holder of blocked permission, refused (leaves = true/false, named/unnamed)
+        assert!(
+            assert_can_lift_team_blocks(&service, &[], PROJECT, &reader_l1, true)
+                .await
+                .is_ok()
+        );
+        assert!(assert_can_lift_team_blocks(
+            &service,
+            std::slice::from_ref(&team_a),
+            PROJECT,
+            &owner,
+            false
+        )
+        .await
+        .is_ok());
+        assert!(assert_can_lift_team_blocks(
+            &service,
+            std::slice::from_ref(&team_a),
+            PROJECT,
+            &same_team_member,
+            false
+        )
+        .await
+        .is_ok());
+        assert!(matches!(
+            assert_can_lift_team_blocks(
+                &service,
+                std::slice::from_ref(&team_a),
+                PROJECT,
+                &reader_l1,
+                true
+            )
+            .await,
+            Err(DbError::NotAuthorized(msg)) if msg.contains("You cannot leave the Ops team")
+        ));
+        assert!(matches!(
+            assert_can_lift_team_blocks(
+                &service,
+                std::slice::from_ref(&team_b),
+                PROJECT,
+                &reader_l1,
+                false
+            )
+            .await,
+            Err(DbError::NotAuthorized(msg)) if msg.contains("You cannot remove this member from this team")
+        ));
+
+        // teams_caller_cannot_grant & assert_can_save_provider_teams
+        let both_teams = vec![team_a.clone(), team_b.clone()];
+        assert!(teams_caller_cannot_grant(
+            &service,
+            &both_teams,
+            PROJECT,
+            &InteractionProps::root()
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .is_empty());
+        assert!(
+            teams_caller_cannot_grant(&service, &both_teams, PROJECT, &owner)
+                .await
+                .map_err(|e| e.to_string())?
+                .is_empty()
+        );
+        let refused = teams_caller_cannot_grant(&service, &both_teams, PROJECT, &reader_l1)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert_eq!(refused, both_teams);
+
+        // assert_can_save_provider_teams: root valid/missing/no-project, non-root outside project, SCIM refused/allowed, SAML refused/allowed
+        assert!(assert_can_save_provider_teams(
+            &service,
+            SsoProviderKind::Saml,
+            Some(PROJECT),
+            &json!([team_a]),
+            &InteractionProps::root()
+        )
+        .await
+        .is_ok());
+        assert!(matches!(
+            assert_can_save_provider_teams(
+                &service,
+                SsoProviderKind::Saml,
+                None,
+                &json!([team_a]),
+                &InteractionProps::root()
+            )
+            .await,
+            Err(DbError::BadData(msg)) if msg == TEAMS_WITHOUT_PROJECT_MESSAGE
+        ));
+        assert!(matches!(
+            assert_can_save_provider_teams(
+                &service,
+                SsoProviderKind::Saml,
+                Some(other_project),
+                &json!([team_a]),
+                &InteractionProps::root()
+            )
+            .await,
+            Err(DbError::BadData(msg)) if msg == TEAMS_NOT_IN_PROJECT_MESSAGE
+        ));
+        assert!(matches!(
+            assert_can_save_provider_teams(
+                &service,
+                SsoProviderKind::Oidc,
+                None,
+                &json!([]),
+                &reader_l1
+            )
+            .await,
+            Err(DbError::NotAuthorized(msg)) if msg.contains("OIDC provider")
+        ));
+        assert!(matches!(
+            assert_can_save_provider_teams(
+                &service,
+                SsoProviderKind::Oidc,
+                Some(other_project),
+                &json!([]),
+                &reader_l1
+            )
+            .await,
+            Err(DbError::NotAuthorized(msg)) if msg.contains("OIDC provider")
+        ));
+        assert!(matches!(
+            assert_can_save_provider_teams(
+                &service,
+                SsoProviderKind::Scim,
+                Some(PROJECT),
+                &json!([]),
+                &reader_l1
+            )
+            .await,
+            Err(DbError::NotAuthorized(msg)) if msg == SCIM_SAVE_REFUSAL_MESSAGE
+        ));
+        assert!(assert_can_save_provider_teams(
+            &service,
+            SsoProviderKind::Scim,
+            Some(PROJECT),
+            &json!([team_a]),
+            &owner
+        )
+        .await
+        .is_ok());
+        assert!(assert_can_save_provider_teams(
+            &service,
+            SsoProviderKind::Saml,
+            Some(PROJECT),
+            &json!([team_a]),
+            &same_team_member
+        )
+        .await
+        .is_ok());
+        assert!(matches!(
+            assert_can_save_provider_teams(
+                &service,
+                SsoProviderKind::Saml,
+                Some(PROJECT),
+                &json!([team_a]),
+                &reader_l1
+            )
+            .await,
+            Err(DbError::NotAuthorized(msg)) if msg.contains("Ops")
+        ));
+        Ok(())
+    }
 }

@@ -791,4 +791,154 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn data_security_issue_read_scope_covers_all_none_and_labelled_paths() -> Result<(), DbError> {
+        let label_a = "11111111-1111-4111-8111-111111111111";
+        let label_b = "22222222-2222-4222-8222-222222222222";
+        let team_a = "33333333-3333-4333-8333-333333333333";
+
+        // Master admin and root see every issue.
+        let master = InteractionProps {
+            is_master_admin: true,
+            ..InteractionProps::default()
+        };
+        assert!(reads_every_data_security_issue(&master));
+        assert_eq!(
+            data_security_issue_read_scope(&master),
+            DataSecurityIssueReadScope::All
+        );
+
+        // Multi-tenant or missing tenant sees none.
+        let mut multi = member("SecurityAdmin");
+        multi.is_multi_tenant_request = true;
+        assert!(!reads_every_data_security_issue(&multi));
+        assert_eq!(
+            data_security_issue_read_scope(&multi),
+            DataSecurityIssueReadScope::None
+        );
+
+        let no_access = InteractionProps {
+            user_id: Some(USER.to_string()),
+            tenant_id: Some(PROJECT.to_string()),
+            ..InteractionProps::default()
+        };
+        assert!(!reads_every_data_security_issue(&no_access));
+        assert_eq!(
+            data_security_issue_read_scope(&no_access),
+            DataSecurityIssueReadScope::None
+        );
+
+        // Table-wide block refuses every issue.
+        let mut blocked_all = member("ReadDataSecurityIssue");
+        if let Some(t) = blocked_all.user_tenant_access_permission.get_mut(PROJECT) {
+            t.permissions
+                .push(UserPermission::block("ReadDataSecurityIssue"));
+        }
+        assert!(!reads_every_data_security_issue(&blocked_all));
+        assert_eq!(
+            data_security_issue_read_scope(&blocked_all),
+            DataSecurityIssueReadScope::None
+        );
+
+        // Labelled allow + owned allow + labelled block produces Labelled scope and SQL.
+        let mut labelled_props = InteractionProps {
+            user_id: Some(USER.to_string()),
+            tenant_id: Some(PROJECT.to_string()),
+            ..InteractionProps::default()
+        };
+        let label_allow = UserPermission {
+            scope: Some(PermissionScope::Labels),
+            ..UserPermission::allow("ReadDataSecurityIssue").with_labels([label_a, "not-a-uuid"])
+        };
+        let owned_allow = UserPermission {
+            scope: Some(PermissionScope::Owned),
+            team_id: Some(team_a.to_string()),
+            ..UserPermission::allow("ReadDataSecurityIssue")
+        };
+        let label_block = UserPermission {
+            scope: Some(PermissionScope::Labels),
+            ..UserPermission::block("ReadDataSecurityIssue").with_labels([label_b])
+        };
+        labelled_props.user_tenant_access_permission.insert(
+            PROJECT.to_string(),
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: vec![label_allow, owned_allow, label_block],
+            },
+        );
+        assert!(!reads_every_data_security_issue(&labelled_props));
+        let scope = data_security_issue_read_scope(&labelled_props);
+        assert!(matches!(scope, DataSecurityIssueReadScope::Labelled(_)));
+
+        let reader = AiRunReader::of(&labelled_props);
+        assert!(!reader.reads_every_data_security_issue);
+        assert!(reader.readable_data_security_issues.is_some());
+
+        let mut binder = ParamBinder::new();
+        let sql = AiRunCondition::Run(reader.clone()).compile("t0", &mut binder)?;
+        assert!(sql.contains("DataStoreLabel"), "{sql}");
+        assert!(sql.contains("DataStoreOwnerUser"), "{sql}");
+        assert!(sql.contains("DataStoreOwnerTeam"), "{sql}");
+        assert!(sql.contains("NOT EXISTS"), "{sql}");
+        assert!(sql.contains("telemetryLeakFix"), "{sql}");
+
+        // Owned-scoped allow with no user_id and no team_id compiles to FALSE for grants.
+        let mut anon_owned = InteractionProps {
+            user_id: None,
+            tenant_id: Some(PROJECT.to_string()),
+            ..InteractionProps::default()
+        };
+        anon_owned.user_tenant_access_permission.insert(
+            PROJECT.to_string(),
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: vec![UserPermission {
+                    scope: Some(PermissionScope::Owned),
+                    ..UserPermission::allow("ReadDataSecurityIssue")
+                }],
+            },
+        );
+        let anon_reader = AiRunReader::of(&anon_owned);
+        let mut binder = ParamBinder::new();
+        let anon_sql = AiRunCondition::NamesReadableRun {
+            column: "aiRunId".to_string(),
+            reader: anon_reader,
+        }
+        .compile("t0", &mut binder)?;
+        assert!(anon_sql.contains("FALSE"), "{anon_sql}");
+
+        // Project-wide allow plus label block keeps granted_label_ids empty while blocking label_b.
+        let mut wide_with_block = member("ReadDataSecurityIssue");
+        if let Some(t) = wide_with_block
+            .user_tenant_access_permission
+            .get_mut(PROJECT)
+        {
+            t.permissions.push(UserPermission {
+                scope: Some(PermissionScope::Labels),
+                ..UserPermission::block("ReadDataSecurityIssue").with_labels([label_b])
+            });
+        }
+        let wide_scope = data_security_issue_read_scope(&wide_with_block);
+        assert!(matches!(
+            wide_scope,
+            DataSecurityIssueReadScope::Labelled(ref s)
+                if s.granted_label_ids.is_empty() && s.blocked_label_ids.len() == 1
+        ));
+
+        // API key (no user_id) reading runs gets project-wide clause without userId check.
+        let mut api_reader = AiRunReader::of(&member("ProjectAdmin"));
+        api_reader.user_id = None;
+        let mut binder = ParamBinder::new();
+        let api_sql = readable_run_row_sql("t0", &api_reader, &mut binder)?;
+        assert_eq!(
+            api_sql.as_deref(),
+            Some("((t0.\"runType\" = ANY($1::text[])))")
+        );
+        assert_eq!(
+            readable_named(INCIDENT, "t0", "incidentId", &api_reader, &mut binder)?,
+            "TRUE"
+        );
+        Ok(())
+    }
 }

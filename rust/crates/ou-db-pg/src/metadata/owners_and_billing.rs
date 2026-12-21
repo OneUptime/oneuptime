@@ -1041,3 +1041,73 @@ impl BillingPlanGateRegistry {
         self.column_gates.len()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_billing_plan_gate_required_for_maps_operations_and_free() {
+        let gate = ColumnBillingPlanGate {
+            create: Some(PlanType::Growth),
+            read: Some(PlanType::Free),
+            update: Some(PlanType::Enterprise),
+        };
+        assert_eq!(
+            gate.required_for(DatabaseRequestType::Create),
+            Some(PlanType::Growth)
+        );
+        assert_eq!(gate.required_for(DatabaseRequestType::Read), None);
+        assert_eq!(
+            gate.required_for(DatabaseRequestType::Update),
+            Some(PlanType::Enterprise)
+        );
+        assert_eq!(gate.required_for(DatabaseRequestType::Delete), None);
+
+        let open = ColumnBillingPlanGate::default();
+        assert_eq!(open.required_for(DatabaseRequestType::Create), None);
+        assert_eq!(open.required_for(DatabaseRequestType::Update), None);
+    }
+
+    #[test]
+    fn billing_plan_gate_registry_register_and_query_round_trip() {
+        let mut reg = BillingPlanGateRegistry::default();
+        assert!(reg.table_count() > 0);
+        assert!(reg.column_count() > 0);
+        assert!(reg.is_readable_below_plan("ApiKey"));
+        assert!(!reg.delete_stays_gated("ApiKey"));
+
+        let custom_gate = BillingPlanGate {
+            create: S,
+            read: F,
+            update: E,
+            delete: G,
+        };
+        reg.register("CustomTable", custom_gate);
+        assert_eq!(reg.get("CustomTable"), Some(custom_gate));
+
+        reg.set_leftover_policy(
+            "CustomTable",
+            TableBillingLeftoverPolicy {
+                readable_below_plan: true,
+                delete_stays_gated: true,
+            },
+        );
+        assert!(reg.is_readable_below_plan("CustomTable"));
+        assert!(reg.delete_stays_gated("CustomTable"));
+
+        let col = ColumnBillingPlanGate {
+            create: G,
+            read: S,
+            update: E,
+        };
+        reg.register_column("CustomTable", "secretCol", col);
+        assert_eq!(reg.get_column("CustomTable", "secretCol"), Some(col));
+
+        let (_, tbl_g, tbl_p) = tbl_gate("T", G, F, S, E, true, false);
+        assert_eq!(tbl_g.create, G);
+        assert!(tbl_p.readable_below_plan);
+        let (_, _, col_g) = col_gate("T", "c", G, S, E);
+        assert_eq!(col_g.update, E);
+    }
+}

@@ -1166,3 +1166,377 @@ pub(super) fn extract_m2m_writes_with_names(
     }
     Ok((writes, names))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hooks::UpdateBy;
+    use crate::metadata::find_table;
+    use crate::service::{
+        InMemoryPgExecutor, RecordingAuditEmitter, RecordingRealtimeEmitter,
+        RecordingWorkflowEmitter,
+    };
+    use std::sync::Arc;
+
+    const P1: &str = "11111111-1111-4111-8111-111111111111";
+    const P2: &str = "22222222-2222-4222-8222-222222222222";
+    const U1: &str = "33333333-3333-4333-8333-333333333333";
+
+    fn obj(v: Value) -> Map<String, Value> {
+        match v {
+            Value::Object(m) => m,
+            _ => Map::new(),
+        }
+    }
+
+    #[test]
+    fn value_change_helpers_cover_every_column_and_wire_type() -> Result<(), String> {
+        // to_stored_bool
+        assert_eq!(to_stored_bool(&json!(true)), Some(true));
+        assert_eq!(to_stored_bool(&json!(1)), Some(true));
+        assert_eq!(to_stored_bool(&json!(0)), Some(false));
+        assert_eq!(to_stored_bool(&json!(2)), None);
+        assert_eq!(to_stored_bool(&json!("t")), Some(true));
+        assert_eq!(to_stored_bool(&json!("FALSE")), Some(false));
+        assert_eq!(to_stored_bool(&json!("maybe")), None);
+        assert_eq!(to_stored_bool(&Value::Null), None);
+
+        // to_instant_millis
+        let iso = to_instant_millis(&json!("2026-01-02T03:04:05.123Z")).ok_or("rfc3339")?;
+        assert_eq!(
+            to_instant_millis(&json!("2026-01-02 03:04:05.123+00")),
+            Some(iso)
+        );
+        assert_eq!(
+            to_instant_millis(&json!("2026-01-02 03:04:05.123")),
+            Some(iso)
+        );
+        assert!(to_instant_millis(&json!("2026-01-02")).is_some());
+        assert_eq!(to_instant_millis(&json!(iso)), Some(iso));
+        assert_eq!(to_instant_millis(&json!(1234.5)), Some(1234));
+        assert_eq!(to_instant_millis(&json!("not-a-date")), None);
+        assert_eq!(to_instant_millis(&Value::Null), None);
+
+        // extract_id_text & to_finite_f64
+        assert_eq!(extract_id_text(&json!(" abc ")), Some("abc".to_string()));
+        assert_eq!(
+            extract_id_text(&json!({ "id": " def " })),
+            Some("def".to_string())
+        );
+        assert_eq!(
+            extract_id_text(&json!({ "value": " ghi " })),
+            Some("ghi".to_string())
+        );
+        assert_eq!(extract_id_text(&json!(5)), None);
+        assert_eq!(to_finite_f64(&json!(3.5)), Some(3.5));
+        assert_eq!(to_finite_f64(&json!(" 42 ")), Some(42.0));
+        assert_eq!(to_finite_f64(&json!("nan")), None);
+        assert_eq!(to_finite_f64(&json!(true)), None);
+
+        // json_values_deep_equal & get_changed_custom_field_names
+        assert!(json_values_deep_equal(&json!(1), &json!(1.0)));
+        assert!(json_values_deep_equal(
+            &json!([1, {"a": 2}]),
+            &json!([1.0, {"a": 2.0}])
+        ));
+        assert!(!json_values_deep_equal(&json!([1]), &json!([1, 2])));
+        assert!(!json_values_deep_equal(&json!({"a": 1}), &json!({"b": 1})));
+        assert!(!json_values_deep_equal(&json!("1"), &json!(1)));
+        assert_eq!(
+            get_changed_custom_field_names(
+                Some(&json!({"a": 1, "b": "x", "c": true})),
+                Some(&json!({"a": 1.0, "b": "y", "d": 2}))
+            ),
+            vec!["b".to_string(), "c".to_string(), "d".to_string()]
+        );
+
+        // is_column_value_changed across bool, timestamp, uuid, numeric, jsonb, hashed, null
+        let monitor = find_table("Monitor").ok_or("Monitor")?;
+        let disabled_col = find_column(monitor, "disableActiveMonitoring");
+        assert!(!is_column_value_changed(
+            disabled_col,
+            Some(&json!("t")),
+            &json!(true)
+        ));
+        assert!(is_column_value_changed(
+            disabled_col,
+            Some(&json!(false)),
+            &json!(true)
+        ));
+        let created_col = find_column(monitor, "createdAt");
+        assert!(!is_column_value_changed(
+            created_col,
+            Some(&json!("2026-01-02 03:04:05.123+00")),
+            &json!("2026-01-02T03:04:05.123Z")
+        ));
+        let proj_col = find_column(monitor, "projectId");
+        assert!(!is_column_value_changed(
+            proj_col,
+            Some(&json!(P1)),
+            &json!({ "_id": P1.to_uppercase() })
+        ));
+        let cf_col = find_column(monitor, "customFields");
+        assert!(!is_column_value_changed(
+            cf_col,
+            Some(&json!({"k": 1})),
+            &json!({"k": 1.0})
+        ));
+        let user_tbl = find_table("User").ok_or("User")?;
+        let pw_col = find_column(user_tbl, "password");
+        assert!(is_column_value_changed(
+            pw_col,
+            Some(&json!("a")),
+            &json!("b")
+        ));
+        assert!(!is_column_value_changed(None, None, &Value::Null));
+        assert!(is_column_value_changed(None, None, &json!("x")));
+
+        // enforce_tenant_relation_matches_scalar
+        let user_props = InteractionProps::for_user(U1, Some(P1));
+        let mut same_proj = obj(json!({ "project": { "_id": P1 } }));
+        enforce_tenant_relation_matches_scalar(monitor, &mut same_proj, &user_props)
+            .map_err(|e| e.to_string())?;
+        assert!(!same_proj.contains_key("project"));
+        let mut wrong_proj = obj(json!({ "project": { "_id": P2 } }));
+        assert!(
+            enforce_tenant_relation_matches_scalar(monitor, &mut wrong_proj, &user_props).is_err()
+        );
+
+        // fill_id_columns_from_relations: create strips server-owned relation into fields_left_out;
+        // update maps null relation to null FK.
+        let mut left_out = Vec::new();
+        let mut create_data = obj(json!({
+            "createdByUser": { "_id": U1 },
+            "currentMonitorStatus": { "_id": P2 }
+        }));
+        fill_id_columns_from_relations(
+            monitor,
+            &mut create_data,
+            &user_props,
+            DatabaseRequestType::Create,
+            &mut left_out,
+        );
+        assert!(left_out.contains(&"createdByUser".to_string()));
+        assert_eq!(create_data.get("currentMonitorStatusId"), Some(&json!(P2)));
+
+        let mut update_data = obj(json!({ "currentMonitorStatus": null }));
+        fill_id_columns_from_relations(
+            monitor,
+            &mut update_data,
+            &user_props,
+            DatabaseRequestType::Update,
+            &mut left_out,
+        );
+        assert_eq!(
+            update_data.get("currentMonitorStatusId"),
+            Some(&Value::Null)
+        );
+
+        // extract_m2m_writes errors on non-array or invalid ID
+        let mut bad_m2m = obj(json!({ "labels": "not-an-array" }));
+        assert!(extract_m2m_writes(monitor, &mut bad_m2m).is_err());
+        let mut bad_entry = obj(json!({ "labels": ["not-a-uuid"] }));
+        assert!(extract_m2m_writes(monitor, &mut bad_entry).is_err());
+
+        // valid_row_write_sql_columns ignores _id, updatedAt, empty expr, unknown col
+        let mut sql_map = BTreeMap::new();
+        sql_map.insert("_id".to_string(), "now()".to_string());
+        sql_map.insert("updatedAt".to_string(), "now()".to_string());
+        sql_map.insert("name".to_string(), "   ".to_string());
+        sql_map.insert("description".to_string(), "'x'".to_string());
+        sql_map.insert("nonExistent".to_string(), "1".to_string());
+        assert_eq!(
+            valid_row_write_sql_columns(monitor, &sql_map),
+            vec!["description".to_string()]
+        );
+
+        // is_row_changing_before_write edge cases: Missing, Unread, cross-tenant, row_write_sql, list_changes
+        let written = obj(json!({ "name": "A" }));
+        let empty_spec = UpdateWriteSpec {
+            written_scalars: &written,
+            m2m_replacements: &[],
+            m2m_prop_names: &[],
+            list_changes: None,
+            valid_row_sql_cols: &[],
+            switch_stamps: &[],
+            props: &user_props,
+        };
+        assert!(!is_row_changing_before_write(
+            monitor,
+            &UpdateDiffSnapshot {
+                state: RowSnapshotState::Missing,
+                m2m_before: BTreeMap::new(),
+            },
+            &empty_spec,
+        ));
+        assert!(is_row_changing_before_write(
+            monitor,
+            &UpdateDiffSnapshot {
+                state: RowSnapshotState::Unread,
+                m2m_before: BTreeMap::new(),
+            },
+            &empty_spec,
+        ));
+        assert!(!is_row_changing_before_write(
+            monitor,
+            &UpdateDiffSnapshot {
+                state: RowSnapshotState::Found(obj(json!({ "projectId": P2, "name": "B" }))),
+                m2m_before: BTreeMap::new(),
+            },
+            &empty_spec,
+        ));
+        let sql_cols = vec!["description".to_string()];
+        let sql_spec = UpdateWriteSpec {
+            valid_row_sql_cols: &sql_cols,
+            ..empty_spec
+        };
+        assert!(is_row_changing_before_write(
+            monitor,
+            &UpdateDiffSnapshot {
+                state: RowSnapshotState::Found(obj(json!({ "projectId": P1, "name": "A" }))),
+                m2m_before: BTreeMap::new(),
+            },
+            &sql_spec,
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn audit_workflow_realtime_helpers_and_compute_row_update_changes() -> Result<(), String>
+    {
+        let audit = Arc::new(RecordingAuditEmitter::default());
+        let wf = Arc::new(RecordingWorkflowEmitter::default());
+        let rt = Arc::new(RecordingRealtimeEmitter::default());
+        let service = PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig {
+                audit_emitter: Some(audit.clone()),
+                workflow_emitter: Some(wf.clone()),
+                realtime_emitter: Some(rt.clone()),
+                ..PgServiceConfig::default()
+            },
+        );
+        let monitor = find_table("Monitor").ok_or("Monitor")?;
+        let root = InteractionProps::root();
+        let created = service
+            .create(
+                monitor,
+                obj(json!({ "projectId": P1, "name": "Web" })),
+                &root,
+                Vec::new(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let mon_id = Uuid::parse_str(
+            created
+                .record
+                .get("_id")
+                .and_then(Value::as_str)
+                .ok_or("mon id")?,
+        )
+        .map_err(|e| e.to_string())?;
+
+        // record_in_audit_log, record_update_in_audit_log, record_rules_switched_off
+        let p1_uuid = Uuid::parse_str(P1).map_err(|e| e.to_string())?;
+        service
+            .record_in_audit_log(
+                monitor,
+                DatabaseRequestType::Update,
+                &mon_id.to_string(),
+                Some(P1),
+                &root,
+            )
+            .await;
+        service
+            .record_update_in_audit_log(monitor, mon_id, p1_uuid, &root)
+            .await;
+        service
+            .record_rules_switched_off(
+                &[
+                    rule_emptied_limits::RuleNotedByDelete {
+                        rule_table: "Monitor",
+                        rule_id: mon_id,
+                        project_id: None,
+                        was_enabled: Some(true),
+                        emptied_limits_before: Value::Null,
+                        emptied_limits_written: Vec::new(),
+                    },
+                    rule_emptied_limits::RuleNotedByDelete {
+                        rule_table: "NonExistentTable",
+                        rule_id: mon_id,
+                        project_id: Some(p1_uuid),
+                        was_enabled: Some(true),
+                        emptied_limits_before: Value::Null,
+                        emptied_limits_written: Vec::new(),
+                    },
+                ],
+                &root,
+            )
+            .await;
+        assert!(audit.events().len() >= 3);
+
+        // start_workflows_watching: empty columns skipped, missing row skipped, existing row emits
+        let before_wf = wf.events().len();
+        service
+            .start_workflows_watching(monitor, mon_id, Some(P1.to_string()), &[])
+            .await;
+        service
+            .start_workflows_watching(monitor, Uuid::new_v4(), Some(P1.to_string()), &["name"])
+            .await;
+        assert_eq!(wf.events().len(), before_wf);
+        service
+            .start_workflows_watching(monitor, mon_id, Some(P1.to_string()), &["name"])
+            .await;
+        assert_eq!(wf.events().len(), before_wf + 1);
+        assert!(wf.events()[before_wf].heard_only_where_watched);
+
+        // decide_realtime_before_delete empty vs non-empty, decide_realtime_before_update empty vs written
+        assert!(service
+            .decide_realtime_before_delete(monitor, &[], &HashMap::new(), &root)
+            .await
+            .is_none());
+        let _ = service
+            .decide_realtime_before_delete(monitor, &[mon_id], &HashMap::new(), &root)
+            .await;
+        let empty_ub = UpdateBy::new(Map::new(), Map::new(), root.clone());
+        assert!(service
+            .decide_realtime_before_update(monitor, &[], &empty_ub, &[])
+            .await
+            .is_none());
+        let mut lc = ListChanges::new();
+        lc.insert(
+            "labels".to_string(),
+            ListChange {
+                add: vec![Uuid::new_v4()],
+                remove: Vec::new(),
+            },
+        );
+        let mut ub = UpdateBy::new(Map::new(), obj(json!({ "name": "New" })), root.clone());
+        ub.list_changes = Some(lc);
+        let _ = service
+            .decide_realtime_before_update(
+                monitor,
+                &[(P1.to_string(), vec![mon_id.to_string()])],
+                &ub,
+                &["description".to_string()],
+            )
+            .await;
+
+        // announce_create missing row -> Ok(None), existing row -> Ok(Some) + emits audit/workflow/realtime
+        assert!(service
+            .announce_create(
+                monitor,
+                Uuid::new_v4(),
+                CreateBy::new(Map::new(), root.clone())
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .is_none());
+        let announced = service
+            .announce_create(monitor, mon_id, CreateBy::new(Map::new(), root.clone()))
+            .await
+            .map_err(|e| e.to_string())?;
+        assert!(announced.is_some());
+        Ok(())
+    }
+}

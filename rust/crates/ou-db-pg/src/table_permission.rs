@@ -1295,6 +1295,51 @@ mod tests {
             refusal(check(&wildcard_blocked_for_l1, &MONITOR, None))?,
             "You may not do this. Edit All Operational Resources is in your team's permission block list for some labels."
         );
+
+        // ModelPermissions::for_table + permissions(op), past participles, nobody_may / read_for_write / column_who_may.
+        let mon_tbl = crate::metadata::find_table("Monitor").ok_or("Monitor")?;
+        let mp = ModelPermissions::for_table(mon_tbl);
+        assert!(!mp.permissions(DatabaseRequestType::Create).is_empty());
+        assert!(!mp.permissions(DatabaseRequestType::Read).is_empty());
+        assert!(!mp.permissions(DatabaseRequestType::Update).is_empty());
+        assert!(!mp.permissions(DatabaseRequestType::Delete).is_empty());
+
+        for (op, expected) in [
+            (DatabaseRequestType::Create, "created"),
+            (DatabaseRequestType::Read, "read"),
+            (DatabaseRequestType::Update, "updated"),
+            (DatabaseRequestType::Delete, "deleted"),
+        ] {
+            assert_eq!(operation_past_participle(op), expected);
+        }
+        assert!(nobody_may_refusal("", DatabaseRequestType::Create).starts_with("These records"));
+        assert!(nobody_may_refusal("Audit Log", DatabaseRequestType::Delete)
+            .contains("cannot be deleted"));
+        assert!(
+            read_for_write_nobody_may_refusal("", DatabaseRequestType::Update)
+                .starts_with("These records")
+        );
+        assert!(missing_table_permission_refusal(
+            mon_tbl,
+            DatabaseRequestType::Update,
+            &[],
+            Some("because")
+        )
+        .contains("because nobody may read them"));
+        assert!(
+            missing_table_permission_refusal(mon_tbl, DatabaseRequestType::Create, &[], None)
+                .contains("OneUptime keeps them itself")
+        );
+        for (op, needle) in [
+            ("create", "set by the server"),
+            ("update", "changed by the server"),
+            ("select", "not readable"),
+            ("query", "cannot be filtered"),
+            ("sort", "cannot be sorted"),
+            ("other", "No permission allows it."),
+        ] {
+            assert!(column_who_may(op, &[]).contains(needle), "{op}");
+        }
         Ok(())
     }
 }

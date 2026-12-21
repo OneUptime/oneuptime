@@ -198,5 +198,50 @@ mod tests {
             .at(),
             None
         );
+        let long_msg = format!("{}\nsecond line", "x".repeat(MAX_ERROR_LENGTH + 50));
+        let line = error_line(&sqlx::Error::Io(std::io::Error::other(long_msg)));
+        assert_eq!(line.chars().count(), MAX_ERROR_LENGTH);
+    }
+
+    #[tokio::test]
+    async fn disk_full_write_records_rate_limits_and_reads_from_cache() -> Result<(), String> {
+        let cache = Arc::new(ou_cache::LocalCacheBackend::new(64));
+        let key = "test:disk-full-write";
+        install_with_key(cache.clone(), key);
+        // Non-disk-full error is ignored.
+        record(&sqlx::Error::RowNotFound);
+        assert_eq!(read(cache.as_ref(), key).await, None);
+
+        let err = sqlx::Error::Io(std::io::Error::other(
+            "could not extend file: No space left on device\ndetails",
+        ));
+        let t0 = Utc::now();
+        LAST_RECORDED_MS.store(i64::MIN, Ordering::Relaxed);
+        record_at(&err, t0);
+        // Immediate duplicate within RECORD_INTERVAL is rate-limited.
+        record_at(&err, t0 + chrono::Duration::seconds(1));
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let stored = read(cache.as_ref(), key)
+            .await
+            .ok_or("expected DiskFullWrite to be stored")?;
+        assert!(stored.error.contains("No space left on device"));
+        assert!(stored.at().is_some());
+
+        // Invalid JSON and invalid timestamp in cache return None cleanly.
+        cache
+            .set(key, "not-json".to_string(), Duration::from_secs(10))
+            .await
+            .map_err(|e| e.to_string())?;
+        assert_eq!(read(cache.as_ref(), key).await, None);
+        cache
+            .set(
+                key,
+                r#"{"at":"bad-date","error":"x"}"#.to_string(),
+                Duration::from_secs(10),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        assert_eq!(read(cache.as_ref(), key).await, None);
+        Ok(())
     }
 }

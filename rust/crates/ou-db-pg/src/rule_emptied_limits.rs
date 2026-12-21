@@ -1141,3 +1141,111 @@ async fn write_notes(
     }
     Ok(noted)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emptied_limits_parsing_building_merging_and_refusal_wording() {
+        assert!(read_rule_emptied_limits(&Value::Null).is_empty());
+        let parsed = read_rule_emptied_limits(&json!([
+            "not-an-object",
+            { "list": "", "names": [], "count": 1, "deletedAt": "2026-01-01T00:00:00Z", "switchedOff": true },
+            { "list": "monitors", "names": [123], "count": 1, "deletedAt": "2026-01-01T00:00:00Z", "switchedOff": true },
+            { "list": "monitors", "names": ["API"], "count": 2, "deletedAt": "2026-01-01T00:00:00Z", "switchedOff": false }
+        ]));
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].list, "monitors");
+        assert_eq!(parsed[0].count, 2);
+
+        // Long names are truncated with ellipsis, sorted case-insensitively, capped to max names.
+        let long_name = "x".repeat(RULE_EMPTIED_LIMIT_MAX_NAME_LENGTH + 20);
+        let built = build_rule_emptied_limit(
+            "monitors",
+            &[
+                "  ".to_string(),
+                "beta".to_string(),
+                "Alpha".to_string(),
+                "alpha".to_string(),
+                long_name.clone(),
+                "gamma".to_string(),
+                "delta".to_string(),
+                "epsilon".to_string(),
+            ],
+            Utc::now(),
+            true,
+        );
+        assert_eq!(built.names.len(), RULE_EMPTIED_LIMIT_MAX_NAMES);
+        assert_eq!(built.count, 8);
+        assert!(entry_name(&long_name).ends_with('\u{2026}'));
+
+        // add_rule_emptied_limits preserves switched_off if either old or new was true.
+        let existing_json = Value::Array(vec![built.to_json()]);
+        let second = RuleEmptiedLimit {
+            list: "monitors".to_string(),
+            names: vec!["Only".to_string()],
+            count: 1,
+            deleted_at: "2026-02-03T04:05:06.000Z".to_string(),
+            switched_off: false,
+        };
+        let merged = add_rule_emptied_limits(&existing_json, &[second]);
+        assert_eq!(merged.len(), 1);
+        assert!(merged[0].switched_off);
+        assert_eq!(merged[0].names, vec!["Only".to_string()]);
+
+        // describe_rule_emptied_limit_names across 0 (1 vs plural), 1, 2, >count
+        let empty_one = RuleEmptiedLimit {
+            list: "monitors".to_string(),
+            names: Vec::new(),
+            count: 1,
+            deleted_at: "2026-02-03T04:05:06.000Z".to_string(),
+            switched_off: true,
+        };
+        assert_eq!(describe_rule_emptied_limit_names(&empty_one), "1 record");
+        let empty_many = RuleEmptiedLimit {
+            count: 3,
+            ..empty_one.clone()
+        };
+        assert_eq!(describe_rule_emptied_limit_names(&empty_many), "3 records");
+        let single = RuleEmptiedLimit {
+            names: vec!["Checkout".to_string()],
+            count: 1,
+            ..empty_one.clone()
+        };
+        assert_eq!(describe_rule_emptied_limit_names(&single), "Checkout");
+        let pair = RuleEmptiedLimit {
+            names: vec!["Checkout".to_string(), "Billing".to_string()],
+            count: 2,
+            ..empty_one.clone()
+        };
+        assert_eq!(
+            describe_rule_emptied_limit_names(&pair),
+            "Checkout and Billing"
+        );
+        let more = RuleEmptiedLimit {
+            names: vec!["Checkout".to_string(), "Billing".to_string()],
+            count: 5,
+            ..empty_one
+        };
+        assert_eq!(
+            describe_rule_emptied_limit_names(&more),
+            "Checkout, Billing and 3 more"
+        );
+
+        let list = RuleLimitList {
+            rule_table: "IncidentGroupingRule",
+            list: "monitors",
+            kind: RuleLimitListKind::Match,
+            title: "Monitors",
+            join_table: "IncidentGroupingRuleMonitor",
+            rule_column: "incidentGroupingRuleId".to_string(),
+            record_column: "monitorId".to_string(),
+            record_table: "Monitor",
+        };
+        let refusal = switch_on_refusal(&list, &more);
+        assert!(refusal.contains("2026-02-03"));
+        assert!(refusal.contains("Checkout, Billing and 3 more"));
+        assert!(refusal.contains("monitors"));
+    }
+}

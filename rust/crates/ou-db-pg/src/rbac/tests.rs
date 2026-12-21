@@ -3148,3 +3148,309 @@ fn single_tenant_cross_tenant_filters_enforce_rbac_and_preserve_exclusions(
 
     Ok(())
 }
+
+#[test]
+fn engine_columns_write_covers_composite_filters_nested_selects_withholding_and_writes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let alert = find_table("Alert").ok_or("Alert")?;
+    let monitor = find_table("Monitor").ok_or("Monitor")?;
+    let user_tbl = find_table("User").ok_or("User")?;
+    let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+    let owner_held = RbacEngine::held_permissions_for(&owner, Some(P1));
+
+    // 1. MultiSearch, FilterGroups, OwnedBy (AnyOwner / me / myTeams), LinkedTo (link table / relation / column)
+    let composite = object(json!({
+        "_multi": { "_type": "MultiSearch", "fields": ["title", "description"] },
+        "_groups": { "_type": "FilterGroups", "groups": [{ "title": "Outage" }] },
+        "owners": { "_type": "OwnedBy", "match": "AnyOwner", "me": true, "myTeams": true },
+        "_linked": { "_type": "LinkedTo", "relations": { "monitors": {}, "currentIncidentState": {}, "title": {} } }
+    }));
+    rbac.check_query_columns_permission(incident, &composite, &owner, &owner_held)?;
+
+    // OwnedBy refused when caller cannot read owner tables.
+    let inc_only = user_with_perms(P1, vec![UserPermission::allow("ReadIncident")]);
+    let inc_only_held = RbacEngine::held_permissions_for(&inc_only, Some(P1));
+    assert!(rbac
+        .check_owned_by_filter(
+            incident,
+            &json!({ "_type": "OwnedBy", "match": "AnyOwner" }),
+            &inc_only,
+            &inc_only_held
+        )
+        .is_err());
+    // OwnedBy on a table with no owner table registry entry is a no-op.
+    rbac.check_owned_by_filter(
+        user_tbl,
+        &json!({ "_type": "OwnedBy", "match": "AnyOwner" }),
+        &inc_only,
+        &inc_only_held,
+    )?;
+
+    // LinkedTo denied when caller lacks read permission on linked table / relation / column.
+    assert!(rbac
+        .check_query_columns_permission(
+            incident,
+            &object(json!({ "_l": { "_type": "LinkedTo", "relations": { "monitors": {} } } })),
+            &inc_only,
+            &inc_only_held
+        )
+        .is_err());
+
+    // 2. Nested relation filter: protected column refused, ungranted column refused, 2-hop traversal.
+    let alert_only = user_with_perms(P1, vec![UserPermission::allow("ReadAlert")]);
+    let alert_only_held = RbacEngine::held_permissions_for(&alert_only, Some(P1));
+    // Ungranted relation filter column (`monitor.description`) refused for Alert-only reader.
+    assert!(rbac
+        .check_query_columns_permission(
+            alert,
+            &object(json!({ "monitor": { "description": "Prod" } })),
+            &alert_only,
+            &alert_only_held
+        )
+        .is_err());
+    // Protected column through relation (User.password via createdByUser) -> denied.
+    assert!(rbac
+        .check_query_columns_permission(
+            alert,
+            &object(json!({ "createdByUser": { "password": "secret" } })),
+            &owner,
+            &owner_held
+        )
+        .is_err());
+    // Deep nested relation filter (Alert -> monitor -> currentMonitorStatus -> name).
+    rbac.check_query_columns_permission(
+        alert,
+        &object(json!({ "monitor": { "currentMonitorStatus": { "name": "Operational" } } })),
+        &owner,
+        &owner_held,
+    )?;
+    // Blocked target table triggers none_read_reason_sentence with table-wide block clause.
+    let blocked_mon = user_with_perms(
+        P1,
+        vec![
+            UserPermission::allow("ReadAlert"),
+            UserPermission::allow("ReadProjectMonitor"),
+            UserPermission::block("ReadProjectMonitor").with_team(T1, Some("Ops")),
+        ],
+    );
+    let blocked_mon_held = RbacEngine::held_permissions_for(&blocked_mon, Some(P1));
+    let why_blocked = rbac.none_read_reason_sentence(monitor, &blocked_mon_held);
+    assert!(why_blocked.as_deref().is_some_and(|w| w.contains("Ops")));
+    // Parent read missing triggers vowel/consonant article wording (`IncidentInternalNote` / `AlertInternalNote`).
+    let alert_note = find_table("AlertInternalNote").ok_or("AlertInternalNote")?;
+    let inc_note = find_table("IncidentInternalNote").ok_or("IncidentInternalNote")?;
+    let mon_only_held = RbacEngine::held_permissions_for(
+        &user_with_perms(P1, vec![UserPermission::allow("ReadProjectMonitor")]),
+        Some(P1),
+    );
+    assert!(rbac
+        .none_read_reason_sentence(alert_note, &mon_only_held)
+        .as_deref()
+        .is_some_and(|w| w.starts_with("An ")));
+    assert!(rbac
+        .none_read_reason_sentence(inc_note, &mon_only_held)
+        .as_deref()
+        .is_some_and(|w| w.starts_with("An ")));
+    let sp_res = find_table("StatusPageResource").ok_or("StatusPageResource")?;
+    assert!(rbac
+        .none_read_reason_sentence(sp_res, &mon_only_held)
+        .as_deref()
+        .is_some_and(|w| w.starts_with("A ")));
+
+    // 3. check_select_permission: nested relation select, non-relation-readable column refusal,
+    //    label + owned withholding plan, without_unreadable_columns (root + restricted).
+    assert!(rbac
+        .check_select_permission(
+            alert,
+            &object(json!({ "createdByUser": { "password": true } })),
+            &owner,
+            &owner_held
+        )
+        .is_err());
+    let cleaned_root = rbac.without_unreadable_columns(
+        alert,
+        &object(json!({ "title": true, "monitor": { "name": true } })),
+        &InteractionProps::root(),
+    );
+    assert!(cleaned_root.contains_key("title"));
+    let cleaned_restricted = rbac.without_unreadable_columns(
+        alert,
+        &object(json!({
+            "_id": true,
+            "title": true,
+            "monitor": { "_id": true, "name": true, "currentMonitorStatus": { "name": true } },
+            "createdByUser": { "password": true, "name": true }
+        })),
+        &alert_only,
+    );
+    assert!(cleaned_restricted.contains_key("title"));
+
+    // 4. Protected sort column on base & target, and deep relation sort outside reach.
+    assert!(rbac
+        .check_sort_permission(
+            user_tbl,
+            &object(json!({ "password": "ASC" })),
+            &owner,
+            &owner_held
+        )
+        .is_err());
+    assert!(rbac
+        .check_sort_permission(
+            alert,
+            &object(json!({ "createdByUser": { "password": "ASC" } })),
+            &owner,
+            &owner_held
+        )
+        .is_err());
+
+    // 5. Create & update permission refusals: multi-tenant create, unknown column, _id/tenant/server-owned on update,
+    //    blocked column on create & update, check_owner_only_write, is_disable_only_update, is_plan_gated_column_default.
+    let mut multi = owner.clone();
+    multi.is_multi_tenant_request = true;
+    assert!(rbac
+        .check_create_permission(monitor, &object(json!({ "name": "X" })), &multi, Vec::new())
+        .is_err());
+    assert!(rbac
+        .check_create_permission(
+            monitor,
+            &object(json!({ "totallyUnknownCol": 1 })),
+            &owner,
+            Vec::new()
+        )
+        .is_err());
+    assert!(rbac
+        .check_update_system_columns(monitor, &object(json!({ "_id": P1 })), &owner)
+        .is_err());
+    assert!(rbac
+        .check_update_system_columns(monitor, &object(json!({ "projectId": P2 })), &owner)
+        .is_err());
+    assert!(rbac
+        .check_update_system_columns(
+            monitor,
+            &object(json!({ "createdAt": "2026-01-01" })),
+            &owner
+        )
+        .is_err());
+    assert!(rbac
+        .check_update_system_columns(monitor, &object(json!({ "unknownCol": 1 })), &owner)
+        .is_err());
+    rbac.check_update_system_columns(
+        monitor,
+        &object(json!({ "_id": P1 })),
+        &InteractionProps::root(),
+    )?;
+
+    // Blocked column on create/update
+    let blocked_edit = user_with_perms(
+        P1,
+        vec![
+            UserPermission::allow("CreateProjectMonitor"),
+            UserPermission::allow("EditProjectMonitor"),
+            UserPermission::allow("ReadProjectMonitor"),
+            UserPermission::block("EditProjectMonitor").with_team(T1, Some("Sec")),
+        ],
+    );
+    assert!(rbac
+        .check_update_permission(
+            monitor,
+            &object(json!({ "projectId": P1 })),
+            &object(json!({ "name": "X" })),
+            &blocked_edit
+        )
+        .is_err());
+
+    // check_owner_only_write: no user_id denied, different userId denied, same userId ok
+    let no_user = InteractionProps::default();
+    assert!(rbac
+        .check_owner_only_write(
+            &object(json!({ "userId": U1 })),
+            &no_user,
+            user_tbl,
+            "email"
+        )
+        .is_err());
+    let u2 = "99999999-9999-4999-8999-999999999999";
+    assert!(rbac
+        .check_owner_only_write(&object(json!({ "userId": u2 })), &owner, user_tbl, "email")
+        .is_err());
+    rbac.check_owner_only_write(&object(json!({ "userId": U1 })), &owner, user_tbl, "email")?;
+
+    // is_disable_only_update & is_plan_gated_column_default
+    assert!(!is_disable_only_update(None));
+    assert!(!is_disable_only_update(Some(&Map::new())));
+    assert!(is_disable_only_update(Some(&object(
+        json!({ "isEnabled": false, "isArchived": true, "disableActiveMonitoring": true })
+    ))));
+    assert!(!is_disable_only_update(Some(&object(
+        json!({ "isEnabled": true })
+    ))));
+
+    let disabled_col = find_column(monitor, "disableActiveMonitoring").ok_or("col")?;
+    assert!(is_plan_gated_column_default(disabled_col, &Value::Null));
+    assert!(is_plan_gated_column_default(disabled_col, &json!(false)));
+    assert!(!is_plan_gated_column_default(disabled_col, &json!(true)));
+    let desc_col = find_column(monitor, "description").ok_or("desc")?;
+    assert!(is_plan_gated_column_default(desc_col, &json!("")));
+
+    // 6. rbac/mod.rs helpers: timestamp_read_permissions, effective_column_permissions,
+    //    effective_relation_permissions, is_excluded_for_read_with_props (SSO awaited).
+    let ts_mapped =
+        timestamp_read_permissions(&["ProjectOwner", "UnAuthorizedSsoUser", "ProjectApiKey"]);
+    assert_eq!(ts_mapped, vec!["ProjectOwner", "ProjectApiKey"]);
+
+    let created_at = find_column(monitor, "createdAt").ok_or("createdAt")?;
+    let version_col = find_column(monitor, "version").ok_or("version")?;
+    let actor_col = find_column(monitor, "createdByActorType").ok_or("actor")?;
+    assert!(
+        effective_column_permissions(monitor, created_at, DatabaseRequestType::Delete).is_empty()
+    );
+    assert!(
+        !effective_column_permissions(monitor, created_at, DatabaseRequestType::Read).is_empty()
+    );
+    assert!(
+        !effective_column_permissions(monitor, created_at, DatabaseRequestType::Create).is_empty()
+    );
+    assert!(
+        !effective_column_permissions(monitor, version_col, DatabaseRequestType::Read).is_empty()
+    );
+    assert!(
+        effective_column_permissions(monitor, version_col, DatabaseRequestType::Update).is_empty()
+    );
+    assert!(
+        !effective_column_permissions(monitor, actor_col, DatabaseRequestType::Read).is_empty()
+    );
+    assert!(
+        effective_column_permissions(monitor, actor_col, DatabaseRequestType::Update).is_empty()
+    );
+
+    let rule_tbl = find_table("IncidentOnCallRule").ok_or("IncidentOnCallRule")?;
+    if let Some(c) = find_column(rule_tbl, "criteria") {
+        assert!(!effective_column_permissions(rule_tbl, c, DatabaseRequestType::Read).is_empty());
+    }
+    if let Some(c) = find_column(rule_tbl, "emptiedLimits") {
+        assert!(!effective_column_permissions(rule_tbl, c, DatabaseRequestType::Read).is_empty());
+        assert!(effective_column_permissions(rule_tbl, c, DatabaseRequestType::Update).is_empty());
+    }
+    if let Some(c) = find_column(rule_tbl, "workingHoursEnabled") {
+        assert!(!effective_column_permissions(rule_tbl, c, DatabaseRequestType::Update).is_empty());
+    }
+    if let Some(r) = find_relation(monitor, "lastModifiedByUser") {
+        assert!(!effective_relation_permissions(monitor, r, DatabaseRequestType::Read).is_empty());
+        assert!(effective_relation_permissions(monitor, r, DatabaseRequestType::Update).is_empty());
+        assert!(effective_relation_permissions(monitor, r, DatabaseRequestType::Delete).is_empty());
+    }
+    if let Some(r) = find_relation(rule_tbl, "workingHoursHolidayCalendar") {
+        assert!(!effective_relation_permissions(rule_tbl, r, DatabaseRequestType::Read).is_empty());
+    }
+
+    let mut sso_props = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+    if let Some(t) = sso_props.user_tenant_access_permission.get_mut(P1) {
+        t.is_sso_sign_in_awaited = true;
+    }
+    assert!(is_excluded_for_read_with_props("_id", &sso_props));
+    assert!(!is_excluded_for_read_with_props("createdAt", &sso_props));
+
+    Ok(())
+}

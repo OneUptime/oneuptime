@@ -281,5 +281,146 @@ mod tests {
             (SessionRevoked, "Session ended")
         );
         assert_eq!(SignOut.as_str(), "SignOut");
+        assert_eq!(SessionAuditAction::SignIn.as_str(), "SignIn");
+        assert_eq!(
+            SessionAuditAction::SessionTimeout.as_str(),
+            "SessionTimeout"
+        );
+        assert_eq!(
+            SessionAuditAction::SessionRevoked.as_str(),
+            "SessionRevoked"
+        );
+
+        let sid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let ev = SessionAuditEvent::new(
+            SessionAuditAction::SignIn,
+            sid,
+            SessionOwner::User { user_id: uid },
+        );
+        assert_eq!(ev.action, SessionAuditAction::SignIn);
+        assert_eq!(ev.session_id, sid);
+        assert_eq!(ev.owner, SessionOwner::User { user_id: uid });
+        assert!(ev.reason.is_none());
+        assert!(ev.sign_in_method.is_none());
+        assert!(ev.ended_at.is_none());
+
+        for (reason, expected_str, expected_desc) in [
+            (
+                SignInFailureReason::WrongPassword,
+                "WrongPassword",
+                "Wrong password",
+            ),
+            (
+                SignInFailureReason::WrongAuthenticatorCode,
+                "WrongAuthenticatorCode",
+                "Wrong authenticator code",
+            ),
+            (
+                SignInFailureReason::WrongBackupCode,
+                "WrongBackupCode",
+                "Wrong backup code",
+            ),
+            (
+                SignInFailureReason::SecurityKeyNotAccepted,
+                "SecurityKeyNotAccepted",
+                "Security key not accepted",
+            ),
+            (
+                SignInFailureReason::TooManyWrongCodes,
+                "TooManyWrongCodes",
+                "Too many wrong codes",
+            ),
+            (
+                SignInFailureReason::AccountBlocked,
+                "AccountBlocked",
+                "Account blocked by a server admin",
+            ),
+            (
+                SignInFailureReason::EmailNotVerified,
+                "EmailNotVerified",
+                "Email not verified",
+            ),
+            (
+                SignInFailureReason::SingleSignOnRequired,
+                "SingleSignOnRequired",
+                "Single sign-on required",
+            ),
+            (
+                SignInFailureReason::SingleSignOnRefused,
+                "SingleSignOnRefused",
+                "Single sign-on refused",
+            ),
+        ] {
+            assert_eq!(reason.as_str(), expected_str);
+            assert_eq!(reason.description(), expected_desc);
+        }
+
+        for (reason, action, desc) in [
+            (
+                Some("Idle timeout reached"),
+                SessionTimeout,
+                "Idle timeout reached",
+            ),
+            (
+                Some("Session length reached"),
+                SessionTimeout,
+                "Session length reached",
+            ),
+            (Some("Password reset"), SessionRevoked, "Password reset"),
+            (
+                Some("User blocked"),
+                SessionRevoked,
+                "Account blocked by a server admin",
+            ),
+            (
+                Some("Two factor auth required by admin"),
+                SessionRevoked,
+                "Two-factor authentication required by a server admin",
+            ),
+            (
+                Some("Two factor auth reset by admin"),
+                SessionRevoked,
+                "Two-factor authentication reset by a server admin",
+            ),
+            (
+                Some("Signed in without SSO"),
+                SessionRevoked,
+                "Signed out by a server admin because single sign-on is required",
+            ),
+            (
+                Some("Sign-in settings cleared by admin"),
+                SessionRevoked,
+                "Signed out by a server admin who cleared their sign-in settings",
+            ),
+            (
+                Some("Too many failed re-authentications"),
+                SessionRevoked,
+                "Signed out after too many wrong attempts to confirm it was them",
+            ),
+        ] {
+            assert_eq!(user_session_end(reason), (action, desc), "{reason:?}");
+        }
+
+        for (reason, action, desc) in [
+            (
+                Some("Refresh token expired"),
+                SessionTimeout,
+                "Not used for 30 days",
+            ),
+            (Some("Password changed"), SessionRevoked, "Password changed"),
+            (
+                Some("Its sign-in is no longer accepted by the status page"),
+                SessionRevoked,
+                "Sign-in no longer accepted by the status page",
+            ),
+            (None, SessionRevoked, "Session ended"),
+        ] {
+            assert_eq!(
+                status_page_session_end(reason),
+                (action, desc),
+                "{reason:?}"
+            );
+        }
     }
 }

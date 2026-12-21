@@ -548,3 +548,254 @@ fn leave_out_every_held_column(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::props::{PermissionScope, UserPermission, UserTenantAccessPermission};
+    use crate::service::{InMemoryPgExecutor, PgServiceConfig};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    const P1: &str = "11111111-1111-4111-8111-111111111111";
+    const U1: &str = "22222222-2222-4222-8222-222222222222";
+    const U2: &str = "33333333-3333-4333-8333-333333333333";
+    const L1: &str = "44444444-4444-4444-8444-444444444444";
+
+    fn obj(v: Value) -> Map<String, Value> {
+        match v {
+            Value::Object(m) => m,
+            _ => Map::new(),
+        }
+    }
+
+    fn user_props(perms: Vec<UserPermission>) -> InteractionProps {
+        let mut p = InteractionProps::for_user(U1, Some(P1));
+        p.user_tenant_access_permission.insert(
+            P1.to_string(),
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: perms,
+            },
+        );
+        p
+    }
+
+    #[test]
+    fn select_depth_and_owner_only_column_checks_refuse_leaks() -> Result<(), String> {
+        let notif_rule = find_table("UserNotificationRule").ok_or("UserNotificationRule")?;
+        let user_sms = find_table("UserSMS").ok_or("UserSMS")?;
+        let props = user_props(vec![UserPermission::allow("ProjectOwner")]);
+
+        // check_select_depth: shallow ok, nested object/array refused.
+        check_select_depth(notif_rule, &obj(json!({ "userSms": { "_id": true } })))
+            .map_err(|e| e.to_string())?;
+        assert!(check_select_depth(
+            notif_rule,
+            &obj(json!({ "userSms": { "user": { "name": true } } }))
+        )
+        .is_err());
+        assert!(check_select_depth(notif_rule, &obj(json!({ "userSms": { "x": [] } }))).is_err());
+
+        // Root / master / pinned-to-caller all pass owner-only checks.
+        check_owner_only_columns(
+            notif_rule,
+            &obj(json!({ "userId": U1 })),
+            Some(&obj(json!({ "userSms": { "phone": true } }))),
+            Some(&obj(json!({ "userSms": { "phone": "ASC" } }))),
+            &props,
+        )
+        .map_err(|e| e.to_string())?;
+        check_owner_only_columns(
+            notif_rule,
+            &Map::new(),
+            Some(&obj(json!({ "userSms": { "phone": true } }))),
+            None,
+            &InteractionProps::root(),
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Unpinned select of owner-only relation column refused.
+        let sel_err = check_owner_only_columns(
+            notif_rule,
+            &obj(json!({ "userId": U2 })),
+            Some(&obj(json!({ "userSms": { "phone": true } }))),
+            None,
+            &props,
+        );
+        assert!(
+            matches!(sel_err, Err(DbError::NotAuthorized(ref m)) if m.contains("read phone of Phone Number for SMS Notifications through userSms")),
+            "{sel_err:?}"
+        );
+
+        // Unpinned sort on base owner-only column and relation owner-only column refused.
+        let base_sort = check_owner_only_columns(
+            user_sms,
+            &Map::new(),
+            None,
+            Some(&obj(json!({ "phone": "ASC" }))),
+            &props,
+        );
+        assert!(
+            matches!(base_sort, Err(DbError::NotAuthorized(ref m)) if m.contains("sort on - phone")),
+            "{base_sort:?}"
+        );
+        let rel_sort = check_owner_only_columns(
+            notif_rule,
+            &Map::new(),
+            None,
+            Some(&obj(json!({ "userSms": { "phone": "DESC" } }))),
+            &props,
+        );
+        assert!(
+            matches!(rel_sort, Err(DbError::NotAuthorized(ref m)) if m.contains("phone of Phone Number for SMS Notifications through userSms")),
+            "{rel_sort:?}"
+        );
+
+        // Unpinned filter on direct column, MultiSearch, FilterGroups, relation object, relation array refused.
+        assert!(check_owner_only_columns(
+            user_sms,
+            &obj(json!({ "phone": "+1555" })),
+            None,
+            None,
+            &props
+        )
+        .is_err());
+        assert!(check_owner_only_columns(
+            user_sms,
+            &obj(json!({ "_m": { "_type": "MultiSearch", "fields": ["name", "phone"] } })),
+            None,
+            None,
+            &props
+        )
+        .is_err());
+        assert!(check_owner_only_columns(
+            user_sms,
+            &obj(json!({ "_g": { "_type": "FilterGroups", "groups": [{ "phone": "+1" }] } })),
+            None,
+            None,
+            &props
+        )
+        .is_err());
+        let rel_flt = check_owner_only_columns(
+            notif_rule,
+            &obj(json!({ "userSms": { "phone": "+1" } })),
+            None,
+            None,
+            &props,
+        );
+        assert!(
+            matches!(rel_flt, Err(DbError::NotAuthorized(ref m)) if m.contains("query on phone of Phone Number for SMS Notifications through userSms")),
+            "{rel_flt:?}"
+        );
+        assert!(check_owner_only_columns(
+            notif_rule,
+            &obj(json!({ "userSms": [{ "phone": "+1" }] })),
+            None,
+            None,
+            &props
+        )
+        .is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn related_reach_filter_conditions_and_withholding_cover_single_and_multi_tenant(
+    ) -> Result<(), String> {
+        let cloud_account = find_table("CloudAccount").ok_or("CloudAccount")?;
+        let cloud_budget = find_table("CloudBudget").ok_or("CloudBudget")?;
+        let acc_col = find_column(cloud_account, "accountId").ok_or("accountId")?;
+
+        // Root has empty reach; ungranted / blocked reader gets ScopePredicate::False.
+        assert!(related_reach(cloud_account, acc_col, &InteractionProps::root()).is_empty());
+        let empty_user = user_props(Vec::new());
+        assert_eq!(
+            related_reach(cloud_account, acc_col, &empty_user),
+            vec![ScopePredicate::False]
+        );
+        let blocked = user_props(vec![
+            UserPermission::allow("ProjectOwner"),
+            UserPermission::block("ProjectOwner"),
+        ]);
+        assert_eq!(
+            related_reach(cloud_account, acc_col, &blocked),
+            vec![ScopePredicate::False]
+        );
+
+        // Labelled CloudAccount reader gets narrow reach & filter_conditions.
+        let labelled = user_props(vec![UserPermission {
+            scope: Some(PermissionScope::Labels),
+            ..UserPermission::allow("ProjectMember").with_labels([L1])
+        }]);
+        let reach = related_reach(cloud_account, acc_col, &labelled);
+        assert!(!reach.is_empty());
+        assert!(filter_conditions(
+            cloud_account,
+            &obj(json!({ "accountId": "123" })),
+            &InteractionProps::root(),
+            None
+        )
+        .is_empty());
+        let conds = filter_conditions(
+            cloud_account,
+            &obj(json!({ "_id": U1, "accountId": "123", "unknownCol": "x" })),
+            &labelled,
+            Uuid::parse_str(P1).ok(),
+        );
+        assert!(!conds.is_empty());
+
+        // withhold_related_columns on single-tenant and multi-tenant (with and without projectId)
+        let service = PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        );
+        let select = obj(json!({
+            "cloudAccount": { "_id": true, "accountId": true, "regionCount": true }
+        }));
+        let acc_id = Uuid::new_v4().to_string();
+        let mut rows = vec![obj(json!({
+            "projectId": P1,
+            "cloudAccount": { "_id": acc_id, "accountId": "123456789012", "regionCount": 3 }
+        }))];
+        // Root leaves rows untouched.
+        service
+            .withhold_related_columns(
+                cloud_budget,
+                Some(&select),
+                &InteractionProps::root(),
+                &mut rows,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        assert!(rows[0]["cloudAccount"].get("accountId").is_some());
+
+        // Single-tenant caller whose reach does not include acc_id has held columns stripped.
+        service
+            .withhold_related_columns(cloud_budget, Some(&select), &empty_user, &mut rows)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert!(rows[0]["cloudAccount"].get("accountId").is_none());
+        assert!(rows[0]["cloudAccount"].get("regionCount").is_none());
+
+        // Multi-tenant caller: row with projectId goes through withheld_kept_columns, row without
+        // projectId goes through leave_out_every_held_column.
+        let mut multi_props = empty_user.clone();
+        multi_props.is_multi_tenant_request = true;
+        let mut multi_rows = vec![
+            obj(json!({
+                "projectId": P1,
+                "cloudAccount": { "_id": acc_id, "accountId": "111" }
+            })),
+            obj(json!({
+                "cloudAccount": [{ "_id": acc_id, "accountId": "222" }]
+            })),
+        ];
+        service
+            .withhold_related_columns(cloud_budget, Some(&select), &multi_props, &mut multi_rows)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert!(multi_rows[0]["cloudAccount"].get("accountId").is_none());
+        assert!(multi_rows[1]["cloudAccount"][0].get("accountId").is_none());
+        Ok(())
+    }
+}
