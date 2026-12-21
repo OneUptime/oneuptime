@@ -1940,11 +1940,17 @@ mod tests {
 #[cfg(test)]
 mod live_client_tests {
     use super::*;
+    use crate::state::{
+        CoreDomainConfig, CoreDomainState, CoreStore, InMemoryCoreStore, ProjectRecord,
+        SettingsStore,
+    };
     use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use aws_lc_rs::hmac;
     use axum::extract::{Path, Query, State};
     use axum::routing::{get, post};
     use axum::Router;
     use base64::engine::general_purpose::STANDARD as BASE64_STD;
+    use ou_base_api::{AuthResolver, InMemoryAuthResolver};
     use ou_code_host::github::app::{GITHUB_API_VERSION, INSTALLATION_NOT_FOUND_MESSAGE};
     use parking_lot::Mutex;
     use std::sync::Arc;
@@ -2469,6 +2475,130 @@ mod live_client_tests {
             let listed = client.list_installations_for_oauth_code("oauth-code").await;
             assert!(matches!(listed, Err(DomainError::BadData(_))), "{listed:?}");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn github_webhook_verifies_hmac_and_handles_install_deployment_and_release_events(
+    ) -> TestResult {
+        let store = Arc::new(InMemoryCoreStore::new());
+        let pid = Uuid::new_v4().to_string();
+        store.insert_project(ProjectRecord::new(pid.clone(), "GHProj"));
+        store.bind_project_github_installation(&pid, "777").await?;
+
+        let secret = "whsec_test_github_1234";
+        let cfg = CoreDomainConfig {
+            github_webhook_secret: Some(secret.to_string()),
+            ..CoreDomainConfig::default()
+        };
+        let auth: Arc<dyn AuthResolver> = Arc::new(InMemoryAuthResolver::new("gh-test-jwt"));
+        let mut state = CoreDomainState::with_in_memory_providers(
+            cfg,
+            auth,
+            Arc::clone(&store) as Arc<dyn CoreStore>,
+        );
+        state.cache = Some(Arc::new(ou_cache::LocalCacheBackend::new(64)));
+
+        let sign = |body: &[u8]| -> Result<String, Box<dyn std::error::Error>> {
+            let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+            let tag = hmac::sign(&key, body);
+            Ok(format!("sha256={}", hex::encode(tag.as_ref())))
+        };
+
+        // Missing & invalid signature refused
+        let empty_hdrs = HeaderMap::new();
+        assert!(
+            handle_github_webhook(&state, &empty_hdrs, Bytes::from_static(b"{}"))
+                .await
+                .is_err()
+        );
+        let mut bad_hdrs = HeaderMap::new();
+        bad_hdrs.insert("x-hub-signature-256", "sha256=deadbeef".parse()?);
+        assert!(
+            handle_github_webhook(&state, &bad_hdrs, Bytes::from_static(b"{}"))
+                .await
+                .is_err()
+        );
+
+        // installation.created imports repositories
+        let install_body = Bytes::from(
+            json!({
+                "action": "created",
+                "installation": { "id": 777 },
+                "repositories": [{ "full_name": "acme/api", "name": "api", "default_branch": "main" }]
+            })
+            .to_string(),
+        );
+        let mut h = HeaderMap::new();
+        h.insert("x-hub-signature-256", sign(&install_body)?.parse()?);
+        h.insert("x-github-event", "installation".parse()?);
+        h.insert("x-github-delivery", "del-inst-1".parse()?);
+        let res = handle_github_webhook(&state, &h, install_body).await?;
+        assert_eq!(res.0["success"], true);
+        assert!(store
+            .find_connected_github_repository("777", "acme", "api")
+            .await?
+            .is_some());
+
+        // deployment_status recorded once, then deduped on second delivery
+        let ds_body = Bytes::from(
+            json!({
+                "action": "created",
+                "installation": { "id": 777 },
+                "repository": { "full_name": "acme/api", "name": "api", "owner": { "login": "acme" } },
+                "deployment": { "id": 91, "sha": "abc1234", "environment": "production", "ref": "main" },
+                "deployment_status": { "id": 501, "state": "success", "description": "Deployed" }
+            })
+            .to_string(),
+        );
+        let mut h_ds = HeaderMap::new();
+        h_ds.insert("x-hub-signature-256", sign(&ds_body)?.parse()?);
+        h_ds.insert("x-github-event", "deployment_status".parse()?);
+        h_ds.insert("x-github-delivery", "del-ds-1".parse()?);
+        let r1 = handle_github_webhook(&state, &h_ds, ds_body.clone()).await?;
+        assert_eq!(r1.0["success"], true);
+        let r2 = handle_github_webhook(&state, &h_ds, ds_body).await?;
+        assert_eq!(r2.0["success"], true);
+
+        // release published recorded once, then deduped
+        let rel_body = Bytes::from(
+            json!({
+                "action": "published",
+                "installation": { "id": 777 },
+                "repository": { "full_name": "acme/api", "name": "api", "owner": { "login": "acme" } },
+                "release": { "id": 801, "tag_name": "v1.2.3", "name": "Release 1.2.3", "draft": false, "prerelease": false }
+            })
+            .to_string(),
+        );
+        let mut h_rel = HeaderMap::new();
+        h_rel.insert("x-hub-signature-256", sign(&rel_body)?.parse()?);
+        h_rel.insert("x-github-event", "release".parse()?);
+        h_rel.insert("x-github-delivery", "del-rel-1".parse()?);
+        let _ = handle_github_webhook(&state, &h_rel, rel_body.clone()).await?;
+        let _ = handle_github_webhook(&state, &h_rel, rel_body).await?;
+
+        // installation_repositories added & removed
+        let ir_body = Bytes::from(
+            json!({
+                "action": "added",
+                "installation": { "id": 777 },
+                "repositories_added": [{ "full_name": "acme/web", "name": "web" }],
+                "repositories_removed": [{ "full_name": "acme/api" }]
+            })
+            .to_string(),
+        );
+        let mut h_ir = HeaderMap::new();
+        h_ir.insert("x-hub-signature-256", sign(&ir_body)?.parse()?);
+        h_ir.insert("x-github-event", "installation_repositories".parse()?);
+        let _ = handle_github_webhook(&state, &h_ir, ir_body).await?;
+        assert!(store
+            .find_connected_github_repository("777", "acme", "web")
+            .await?
+            .is_some());
+        assert!(store
+            .find_connected_github_repository("777", "acme", "api")
+            .await?
+            .is_none());
         Ok(())
     }
 }

@@ -346,3 +346,46 @@ fn push_transform(statement: &mut Statement, column: &str, moves: &[(String, Uui
     statement.push_text_array_param(&to, ParamOptions::plain());
     statement.push_sql(", networkDeviceId)");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn store_helpers_format_kinds_timestamps_cluster_and_transforms() {
+        assert_eq!(kind_of("uplink"), Some(UsageKind::Uplink));
+        assert_eq!(kind_of("uplinkHealth"), Some(UsageKind::UplinkHealth));
+        assert_eq!(kind_of("application"), Some(UsageKind::Application));
+        assert_eq!(kind_of("client"), Some(UsageKind::Client));
+        assert_eq!(kind_of("unknown"), None);
+
+        let row = Map::from_iter([
+            ("ms".into(), json!("1700000000000")),
+            ("zero".into(), json!(0)),
+            ("neg".into(), json!(-5)),
+            ("txt".into(), json!("net-1")),
+        ]);
+        assert_eq!(read_ms(&row, "ms"), Some(1_700_000_000_000));
+        assert_eq!(read_ms(&row, "zero"), None);
+        assert_eq!(read_ms(&row, "neg"), None);
+        assert_eq!(read_ms(&row, "missing"), None);
+        assert_eq!(read_text(&row, "txt"), "net-1");
+        assert_eq!(read_text(&row, "missing"), "");
+
+        assert_eq!(on_cluster("my_cluster-1.0"), " ON CLUSTER 'my_cluster-1.0'");
+        assert_eq!(on_cluster(""), "");
+        assert_eq!(on_cluster("bad cluster; DROP"), "");
+
+        let mut stmt = Statement::new();
+        let dev = Uuid::new_v4();
+        push_transform(&mut stmt, "deviceSerial", &[("Q2XX-1".into(), dev)]);
+        let rendered = stmt.sql.clone();
+        assert!(rendered.contains("transform(deviceSerial"));
+        assert!(rendered.contains("networkDeviceId)"));
+
+        let mut stmt2 = Statement::new();
+        kind_in(&mut stmt2, UPLINK_KINDS);
+        assert!(stmt2.sql.contains("kind IN ("));
+    }
+}

@@ -21,8 +21,10 @@ use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use fred::interfaces::{KeysInterface, LuaInterface};
 use http_body_util::BodyExt;
+use ou_admin::global_probes_behind::DevicePollCapacitySource;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+use ou_config::EnvSource;
 use ou_crypto::encrypt as encrypt_secret_value;
 use ou_db_ch::testing::fresh_clickhouse;
 use ou_db_pg::metadata::find_table;
@@ -37,14 +39,29 @@ use ou_domain_core::cloud_budgets::notices::{
     can_read_budgets, ensure_notice_setting, find_left_part_way, give_up, people, plan, take_up,
     who_can_read, ATTEMPTS_AT_MOST, NOTICE_KIND,
 };
+use ou_domain_core::cloud_cost_reports::content::{costs_url, StoredReport};
+use ou_domain_core::cloud_cost_reports::sender::{
+    access_key as cost_report_access_key, may_read_costs, ReportSender,
+};
 use ou_domain_core::cloud_parity::{
     repair_host_credential_profile_flags, repair_project_call_sms_defaults,
     settle_project_call_sms_defaults,
+};
+use ou_domain_core::cloud_reads::health::{Reading, Readings, Severity};
+use ou_domain_core::cloud_reads::readings::{
+    collect as collect_readings, from_streamed, merge_collected_readings, write_from_payloads,
+    write_from_payloads_with_streamed, write_reason, Collected, Held, WriteReason,
+};
+use ou_domain_core::cloud_tags::rules::Rule as CloudTagRule;
+use ou_domain_core::cloud_tags::suggestions::{
+    find_missing as find_missing_cloud_tags, Subject as CloudTagSubject, CLOUDFORMATION_STACK_TAG,
+    SUBJECT_COLUMNS,
 };
 use ou_domain_core::device_management::check_ins::{
     record_check_ins, record_connection_reads, ReadConnection, ReadWent,
 };
 use ou_domain_core::device_management::device::Provider as DmProvider;
+use ou_domain_core::device_management::runner::{FleetOutcome, FleetReader};
 use ou_domain_core::device_management::sync::{Owner as DmOwner, StoredDevice};
 use ou_domain_core::device_management::transport::{
     Answer as DmAnswer, Request as DmRequest, Transport as DmTransport, Unsent as DmUnsent,
@@ -56,6 +73,7 @@ use ou_domain_core::live_clients::{
     LiveControllerProber,
 };
 use ou_domain_core::pg_store::PgCoreStore;
+use ou_domain_core::probe_capacity_health::HealthDevicePollCapacity;
 use ou_domain_core::probe_valkey::{
     read_hash_all, read_probe_key_refusal, read_probe_recent_problems, read_probe_self_checks,
     PROBE_RECENT_PROBLEMS_PREFIX, PROBE_REFUSAL_PREFIX, PROBE_REPLICA_DIAGNOSTICS_PREFIX,
@@ -65,6 +83,7 @@ use ou_domain_core::{
     CoreDomainState,
 };
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_telemetry::cloud_stream_readings::{StreamedCollectedReadings, StreamedReadingValue};
 use ou_testkit::or_skip;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
@@ -2006,5 +2025,822 @@ async fn probe_valkey_reads_real_valkey_hashes_and_strings() -> TestResult {
     let _: i64 = client
         .del(vec![refusal_key, problems_key, diag_key])
         .await?;
+    Ok(())
+}
+
+#[derive(Debug)]
+struct PathDmTransport {
+    mode: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait]
+impl DmTransport for PathDmTransport {
+    async fn send(&self, req: DmRequest) -> Result<DmAnswer, DmUnsent> {
+        let cur = self.mode.load(std::sync::atomic::Ordering::SeqCst);
+        if cur == 2 {
+            return Ok(DmAnswer::new(401, "unauthorized".to_string()));
+        }
+        let now_iso = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        if req.url.contains("/user_info/") {
+            return Ok(DmAnswer::new(
+                200,
+                json!({"content": {"profile": {"enterprise": "12345678-1234-1234-1234-1234567890ab", "role": "Admin"}}}).to_string(),
+            ));
+        }
+        if req.url.contains("/v2/devices/") {
+            let devices = if cur == 0 {
+                json!([
+                    {
+                        "id": "aaaaaaaa-1111-1111-1111-111111111111",
+                        "device_name": "Kiosk-01",
+                        "platform": "ANDROID",
+                        "status": 1,
+                        "serial_number": "SN-001",
+                        "hardware_info": { "model": "Pixel 8", "manufacturer": "Google" },
+                        "software_info": { "os_version": "14" }
+                    },
+                    {
+                        "id": "bbbbbbbb-2222-2222-2222-222222222222",
+                        "device_name": "Kiosk-02",
+                        "platform": "ANDROID",
+                        "status": 1,
+                        "serial_number": "SN-002",
+                        "hardware_info": { "model": "Pixel 7", "manufacturer": "Google" },
+                        "software_info": { "os_version": "14" }
+                    }
+                ])
+            } else {
+                // Second run removes iPad-02 so release_devices runs!
+                json!([
+                    {
+                        "id": "aaaaaaaa-1111-1111-1111-111111111111",
+                        "device_name": "Kiosk-01-Renamed",
+                        "platform": "ANDROID",
+                        "status": 1,
+                        "serial_number": "SN-001",
+                        "hardware_info": { "model": "Pixel 8", "manufacturer": "Google" },
+                        "software_info": { "os_version": "15" }
+                    }
+                ])
+            };
+            return Ok(DmAnswer::new(
+                200,
+                json!({"content": {"count": 2, "results": devices}}).to_string(),
+            ));
+        }
+        if req.url.contains("/devicegroup/") {
+            return Ok(DmAnswer::new(
+                200,
+                json!({"content": {"results": [{"id": "grp-1", "name": "Lobby"}]}}).to_string(),
+            ));
+        }
+        if req.url.contains("/v2/heartbeat/") {
+            return Ok(DmAnswer::new(
+                200,
+                json!({"content": {"results": [{"device_id": "aaaaaaaa-1111-1111-1111-111111111111", "timestamp": now_iso}]}}).to_string(),
+            ));
+        }
+        if req.url.contains("/app/") {
+            return Ok(DmAnswer::new(
+                200,
+                json!({"content": {"results": [{"app_name": "POS", "package_name": "com.acme.pos", "version_name": "2.1"}]}}).to_string(),
+            ));
+        }
+        Ok(DmAnswer::new(
+            200,
+            json!({"content": {"results": []}}).to_string(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn live_cloud_client_error_branches_fleet_reader_hosts_and_probe_capacity_health_work_on_pg(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let user_id = insert_user(&pool, "cloud-err@example.com", "Cloud Err").await?;
+    let project_id = insert_project(&pool, "CloudErrAndDm", user_id).await?;
+    let pid_str = project_id.to_string();
+
+    // 1. RSA PEM error branches in live_clients/cloud.rs
+    assert!(parse_rsa_private_key_pem("not-a-pem").is_err());
+    assert!(parse_rsa_private_key_pem(
+        "-----BEGIN PRIVATE KEY-----\n!!!bad-b64!!!\n-----END PRIVATE KEY-----"
+    )
+    .is_err());
+    assert!(parse_rsa_private_key_pem(
+        "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----"
+    )
+    .is_err());
+    assert!(parse_rsa_private_key_pem(
+        "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----"
+    )
+    .is_err());
+
+    // 2. Local Axum driving EVERY AWS, Azure, and GCP error/warn branch in LiveCloudConnectionClient
+    let scenario = Arc::new(Mutex::new("ok".to_string()));
+    let sc = Arc::clone(&scenario);
+    let app = Router::new().fallback(any(move |uri: axum::http::Uri, body: Bytes| {
+        let sc = Arc::clone(&sc);
+        async move {
+            let rest = uri.path().trim_start_matches('/').to_string();
+            let mode = sc.lock().clone();
+            let body_str = String::from_utf8_lossy(&body).into_owned();
+            if body_str.contains("Action=GetCallerIdentity") {
+                return match mode.as_str() {
+                    "aws_403" => (StatusCode::FORBIDDEN, "<Error><Code>AccessDenied</Code><Message>denied</Message></Error>".to_string()),
+                    "aws_401" => (StatusCode::UNAUTHORIZED, "<Error><Code>InvalidClientTokenId</Code><Message>bad key</Message></Error>".to_string()),
+                    "aws_429" => (StatusCode::TOO_MANY_REQUESTS, "<Error><Code>Throttling</Code><Message>slow</Message></Error>".to_string()),
+                    "aws_500" => (StatusCode::INTERNAL_SERVER_ERROR, "oops".to_string()),
+                    _ => (StatusCode::OK, "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>".to_string()),
+                };
+            }
+            if rest.contains("oauth2/v2.0/token") {
+                return match mode.as_str() {
+                    "az_tok_401" => (StatusCode::UNAUTHORIZED, json!({"error": "invalid_client", "error_description": "bad az-sec"}).to_string()),
+                    "az_tok_429" => (StatusCode::TOO_MANY_REQUESTS, json!({"error": "rate"}).to_string()),
+                    "az_tok_500" => (StatusCode::INTERNAL_SERVER_ERROR, "err".to_string()),
+                    "az_tok_empty" => (StatusCode::OK, json!({}).to_string()),
+                    _ => (StatusCode::OK, json!({"access_token": "az-tok", "expires_in": 3600}).to_string()),
+                };
+            }
+            if rest == "subscriptions" {
+                return match mode.as_str() {
+                    "az_sub_401" => (StatusCode::UNAUTHORIZED, "unauth".to_string()),
+                    "az_sub_403" => (StatusCode::FORBIDDEN, "forbid".to_string()),
+                    "az_sub_429" => (StatusCode::TOO_MANY_REQUESTS, "slow".to_string()),
+                    "az_sub_500" => (StatusCode::INTERNAL_SERVER_ERROR, "err".to_string()),
+                    "az_sub_empty" => (StatusCode::OK, json!({"value": [{"subscriptionId": "s0", "state": "Disabled"}]}).to_string()),
+                    _ => (StatusCode::OK, json!({"value": [{"subscriptionId": "sub-1", "displayName": "Prod", "state": "Enabled"}]}).to_string()),
+                };
+            }
+            if rest.contains("/resources") {
+                return (StatusCode::OK, json!({"value": []}).to_string());
+            }
+            if rest == "token" {
+                return match mode.as_str() {
+                    "gcp_tok_400" => (StatusCode::BAD_REQUEST, json!({"error": "invalid_grant", "error_description": "revoked"}).to_string()),
+                    "gcp_tok_429" => (StatusCode::TOO_MANY_REQUESTS, json!({"error": "rate"}).to_string()),
+                    "gcp_tok_500" => (StatusCode::INTERNAL_SERVER_ERROR, "err".to_string()),
+                    "gcp_tok_empty" => (StatusCode::OK, json!({}).to_string()),
+                    _ => (StatusCode::OK, json!({"access_token": "gcp-tok", "expires_in": 3600}).to_string()),
+                };
+            }
+            if rest.contains("metricDescriptors") {
+                return match mode.as_str() {
+                    "gcp_md_403" => (StatusCode::FORBIDDEN, "denied".to_string()),
+                    "gcp_md_500" => (StatusCode::INTERNAL_SERVER_ERROR, "err".to_string()),
+                    _ => (StatusCode::OK, json!({"metricDescriptors": []}).to_string()),
+                };
+            }
+            (StatusCode::OK, "{}".to_string())
+        }
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = LiveCloudConnectionClient::new(pool.clone())
+        .with_probe_override_url(&base)
+        .with_encryption_secrets(ENC_SECRET, None);
+    let ctx = ConnectionTestContext {
+        project_id: Some(pid_str.clone()),
+        encryption_secret: Some(ENC_SECRET.to_string()),
+        previous_encryption_secret: None,
+    };
+
+    // Unknown/bad connectionId & unknown provider
+    assert!(client
+        .test_connection(&ctx, &json!({"connectionId": "not-uuid"}))
+        .await
+        .is_err());
+    assert!(client
+        .test_connection(&ctx, &json!({"connectionId": Uuid::new_v4().to_string()}))
+        .await
+        .is_err());
+    assert_eq!(
+        client
+            .test_connection(&ctx, &json!({"provider": "oracle"}))
+            .await?["failureKind"],
+        "settings"
+    );
+
+    // AWS STS error classifications
+    for (mode, expected_kind) in [
+        ("aws_403", "permission"),
+        ("aws_401", "authentication"),
+        ("aws_429", "rate-limited"),
+        ("aws_500", "unavailable"),
+    ] {
+        *scenario.lock() = mode.to_string();
+        let res = client
+            .test_connection(
+                &ctx,
+                &json!({
+                    "provider": "aws",
+                    "config": { "authMethod": "aws-access-key", "region": "us-east-1" },
+                    "secrets": { "accessKeyId": "AKIAEXAMPLE123456789", "secretAccessKey": "super-secret-aws-key-value-1234" }
+                }),
+            )
+            .await?;
+        assert_eq!(res["failureKind"], expected_kind, "{mode}: {res}");
+    }
+
+    // Azure token & subscriptions & zero-resource warn branches
+    let az_payload = json!({
+        "provider": "azure",
+        "config": { "tenantId": "contoso.onmicrosoft.com", "clientId": "22222222-3333-4444-5555-666666666666" },
+        "secrets": { "clientSecret": "az-sec" }
+    });
+    for (mode, expected_status, expected_kind) in [
+        ("az_tok_401", "fail", "authentication"),
+        ("az_tok_429", "fail", "rate-limited"),
+        ("az_tok_500", "fail", "unavailable"),
+        ("az_tok_empty", "fail", "authentication"),
+        ("az_sub_401", "fail", "authentication"),
+        ("az_sub_403", "fail", "permission"),
+        ("az_sub_429", "fail", "rate-limited"),
+        ("az_sub_500", "fail", "unavailable"),
+        ("az_sub_empty", "warn", "permission"),
+        ("ok", "warn", ""),
+    ] {
+        *scenario.lock() = mode.to_string();
+        let res = client.test_connection(&ctx, &az_payload).await?;
+        assert_eq!(res["status"], expected_status, "{mode}: {res}");
+        if !expected_kind.is_empty() {
+            assert_eq!(res["failureKind"], expected_kind, "{mode}: {res}");
+        }
+    }
+
+    // GCP token, missing project_id warn, metricDescriptors 403/500/empty warn
+    let pem = make_rsa_pem()?;
+    let gcp_sa_no_proj = json!({
+        "type": "service_account",
+        "private_key": pem,
+        "client_email": "r@p.iam.gserviceaccount.com",
+        "token_uri": "https://oauth2.googleapis.com/token"
+    })
+    .to_string();
+    let gcp_sa_with_proj = json!({
+        "type": "service_account",
+        "project_id": "acme-gcp-1",
+        "private_key": pem,
+        "client_email": "r@acme-gcp-1.iam.gserviceaccount.com",
+        "token_uri": "https://oauth2.googleapis.com/token"
+    })
+    .to_string();
+    for (mode, expected_status) in [
+        ("gcp_tok_400", "fail"),
+        ("gcp_tok_429", "fail"),
+        ("gcp_tok_500", "fail"),
+        ("gcp_tok_empty", "fail"),
+        ("gcp_md_403", "fail"),
+        ("gcp_md_500", "fail"),
+        ("ok", "warn"),
+    ] {
+        *scenario.lock() = mode.to_string();
+        let res = client
+            .test_connection(
+                &ctx,
+                &json!({
+                    "provider": "gcp",
+                    "config": {},
+                    "secrets": { "serviceAccountJson": gcp_sa_with_proj }
+                }),
+            )
+            .await?;
+        assert_eq!(res["status"], expected_status, "{mode}: {res}");
+    }
+    *scenario.lock() = "ok".to_string();
+    let gcp_no_proj = client
+        .test_connection(
+            &ctx,
+            &json!({
+                "provider": "gcp",
+                "config": {},
+                "secrets": { "serviceAccountJson": gcp_sa_no_proj }
+            }),
+        )
+        .await?;
+    assert_eq!(gcp_no_proj["status"], "warn");
+
+    // Disabled CloudConnection read_now refused
+    let disabled_cc = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "isEnabled", "config", "secrets")
+           VALUES ($1, 1, $2, 'Disabled AWS', 'aws', false, '{}'::jsonb, '{}')"#,
+    )
+    .bind(disabled_cc)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    assert!(client
+        .read_now(&pid_str, &disabled_cc.to_string())
+        .await
+        .is_err());
+
+    // 3. DeviceManagement FleetReader::run -> sync devices + Host/Inventory creation + release_devices + failure + disabled skip
+    let dm_conn_id = Uuid::new_v4();
+    let enc_esper = encrypt_secret_value(
+        &json!({"apiKey": "esper-key-12345"}).to_string(),
+        ENC_SECRET,
+    );
+    sqlx::query(
+        r#"INSERT INTO "DeviceManagementConnection" ("_id", "version", "projectId", "name", "provider", "isEnabled", "config", "secrets")
+           VALUES ($1, 1, $2, 'Esper Fleet', 'esper', true, $3, $4)"#,
+    )
+    .bind(dm_conn_id)
+    .bind(project_id)
+    .bind(json!({"tenant": "acme", "readIntervalInMinutes": 15}))
+    .bind(enc_esper)
+    .execute(&pool)
+    .await?;
+
+    let mut dm_env = EnvSource::new();
+    dm_env.set("ENCRYPTION_SECRET", ENC_SECRET);
+    let dm_mode = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let reader = FleetReader {
+        pool: &pool,
+        clickhouse: None,
+        env: &dm_env,
+        transport: Arc::new(PathDmTransport {
+            mode: Arc::clone(&dm_mode),
+        }),
+        longest_pause: Some(std::time::Duration::from_millis(1)),
+    };
+    let out1 = reader.run(dm_conn_id, Utc::now()).await?;
+    assert!(matches!(out1, FleetOutcome::Ran(_)), "{out1:?}");
+    let dev_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ManagedDevice" WHERE "connectionId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(dm_conn_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(dev_count, 2);
+
+    // Second run removes iPad-02 -> exercises update + release_devices
+    dm_mode.store(1, std::sync::atomic::Ordering::SeqCst);
+    let out2 = reader.run(dm_conn_id, Utc::now()).await?;
+    assert!(matches!(out2, FleetOutcome::Ran(_)), "{out2:?}");
+
+    // Third run gets 401 -> records failure summary & lastError
+    dm_mode.store(2, std::sync::atomic::Ordering::SeqCst);
+    let out3 = reader.run(dm_conn_id, Utc::now()).await?;
+    assert!(matches!(out3, FleetOutcome::Ran(_)), "{out3:?}");
+
+    // Disabled connection skips cleanly
+    sqlx::query(r#"UPDATE "DeviceManagementConnection" SET "isEnabled" = false WHERE "_id" = $1"#)
+        .bind(dm_conn_id)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        reader.run(dm_conn_id, Utc::now()).await?,
+        FleetOutcome::Skipped
+    );
+
+    // 4. HealthDevicePollCapacity (probe_capacity_health.rs: 0% -> 100%)
+    let probe_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalProbe", "shouldAutoEnableProbeOnNewMonitors", "probeVersion", "connectionStatus")
+           VALUES ($1, 1, $2, 'Cap Probe', 'cap-probe', 'cap-key', true, false, '1.0.0', 'connected')"#,
+    )
+    .bind(probe_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname", "probeId",
+               "autoApplyVendorHealthTemplate", "collectEndpoints", "isArchived", "isPollingEnabled", "nextPollAt", "walkInterfaces")
+           VALUES ($1, 1, $2, 'sw-cap', 'sw-cap', '10.9.0.1', $3, false, false, false, true, now(), false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(probe_id)
+    .execute(&pool)
+    .await?;
+
+    let cap_src = HealthDevicePollCapacity::new(
+        pool.clone(),
+        Some(Arc::new(LocalCacheBackend::new(64)) as Arc<dyn CacheBackend>),
+    );
+    assert!(format!("{cap_src:?}").contains("has_cache"));
+    let _ = cap_src.capacity(probe_id).await;
+    assert!(cap_src.capacity(Uuid::new_v4()).await.is_none());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn cloud_cost_reports_load_helpers_and_sender_work_on_pg() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let user_id = insert_user(&pool, "costrep@example.com", "Cost Rep").await?;
+    let project_id = insert_project(&pool, "CostReportProj", user_id).await?;
+    let pid_str = project_id.to_string();
+
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'FinOps', 'finops')"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudAccount" ("_id", "version", "projectId", "name", "provider", "accountId", "environment",
+               "aiRemediationMode", "isAiInvestigationEnabled", "isAiLogReadEnabled")
+           VALUES ($1, 1, $2, 'Prod AWS', 'aws', '123456789012', 'production', 'off', false, false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let rep_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudCostReport" ("_id", "version", "projectId", "name", "isEnabled", "scope", "period", "recurringInterval", "isSentToGroupTeams", "emailAddresses", "timezone")
+           VALUES ($1, 1, $2, 'Weekly FinOps', true, 'AllAccounts', 'LastWeek', '{"_type":"Recurring","value":{"intervalType":"Week","intervalCount":1}}'::jsonb, false, $3, 'UTC')"#,
+    )
+    .bind(rep_id)
+    .bind(project_id)
+    .bind(json!(["finance@example.com"]))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudCostReportUser" ("cloudCostReportId", "userId") VALUES ($1, $2)"#,
+    )
+    .bind(rep_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudCostReportTeam" ("cloudCostReportId", "teamId") VALUES ($1, $2)"#,
+    )
+    .bind(rep_id)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+
+    // StoredReport::load, scope, period, windows, costs_url, may_read_costs, access_key
+    assert!(StoredReport::load(&pool, "not-a-uuid").await?.is_none());
+    assert!(StoredReport::load(&pool, &Uuid::new_v4().to_string())
+        .await?
+        .is_none());
+    let loaded = StoredReport::load(&pool, &rep_id.to_string())
+        .await?
+        .ok_or("loaded report")?;
+    assert_eq!(loaded.name, "Weekly FinOps");
+    assert_eq!(loaded.scope(), "AllAccounts");
+    assert_eq!(loaded.period(), "LastWeek");
+    assert_eq!(loaded.recipient_user_ids.len(), 1);
+    assert_eq!(loaded.recipient_team_ids.len(), 1);
+    let now = Utc::now();
+    let (cur_w, prev_w) = loaded.windows(now);
+    assert!(prev_w.start < cur_w.start);
+    let url = costs_url(
+        "https://oneuptime.test",
+        &loaded,
+        cur_w,
+        "amortized",
+        Some("view-1"),
+    );
+    assert!(url.contains(&pid_str));
+    assert!(url.contains("basis=amortized"));
+    assert!(url.contains("view=view-1"));
+
+    let owner_props = InteractionProps {
+        user_id: Some(user_id.to_string()),
+        tenant_id: Some(pid_str.clone()),
+        user_tenant_access_permission: std::collections::HashMap::from([(
+            pid_str.clone(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        )]),
+        ..InteractionProps::default()
+    };
+    assert!(may_read_costs(&owner_props, &pid_str));
+    assert!(!may_read_costs(&InteractionProps::default(), &pid_str));
+    assert!(!cost_report_access_key(&owner_props, &pid_str).is_empty());
+
+    // ReportSender::from_executor_deps without ClickHouse returns clear error
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let deps = ExecutorDeps::new(pool, service, Arc::new(LocalCacheBackend::new(64)));
+    assert!(ReportSender::from_executor_deps(&deps).is_err());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn cloud_tags_suggestions_and_readings_stream_merge_work_on_pg() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let user_id = insert_user(&pool, "tags-read@example.com", "Tags Reader").await?;
+    let project_id = insert_project(&pool, "TagsAndReadings", user_id).await?;
+
+    // 1. cloud_tags::suggestions::find_missing (owner teams, VM -> Host env, CFN stack, Azure RG, name prefix)
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "isPermissionsEditable", "isTeamEditable", "isTeamDeleteable", "shouldHaveAtLeastOneMember")
+           VALUES ($1, 1, $2, 'Payments', 'payments', true, true, true, false)"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let host_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier", "hostId", "cloudProvider", "cloudAccountId", "cloudRegion", "deploymentEnvironment")
+           VALUES ($1, 1, $2, 'vm-host-1', 'vm-host-1', 'vm-host-1', 'i-0abc1234', 'aws', '111122223333', 'us-east-1', 'production')"#,
+    )
+    .bind(host_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let res_subject = Uuid::new_v4();
+    let res_stack_nb = Uuid::new_v4();
+    let res_rg_nb = Uuid::new_v4();
+    let res_prefix_nb = Uuid::new_v4();
+    let cc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "isEnabled", "config", "secrets")
+           VALUES ($1, 1, $2, 'AWS Prod', 'AWS', true, '{}'::jsonb, '{}')"#,
+    )
+    .bind(cc_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" ("_id", "version", "projectId", "cloudConnectionId", "name", "slug", "cloudProvider", "cloudResourceKind", "cloudResourceType", "cloudAccountId", "cloudRegion", "cloudResourceGroup", "providerResourceId", "resourceIdentifier", "cloudTags", "isArchived")
+           VALUES ($1, 1, $2, $3, 'payments-api-01', 'payments-api-01', 'aws', 'resource', 'AWS::EC2::Instance', '111122223333', 'us-east-1', 'rg-pay', 'arn:aws:ec2:us-east-1:111122223333:instance/i-0abc1234', 'aws:111122223333:us-east-1:ec2_instance:i-0abc1234', $4, false),
+                  ($5, 1, $2, $3, 'payments-db-01', 'payments-db-01', 'aws', 'resource', 'AWS::RDS::DBInstance', '111122223333', 'us-east-1', 'rg-pay', 'db-1', 'aws:111122223333:us-east-1:rds_instance:db-1', $6, false),
+                  ($7, 1, $2, $3, 'payments-api-02', 'payments-api-02', 'aws', 'resource', 'AWS::EC2::Instance', '111122223333', 'us-east-1', 'rg-pay', 'i-0def5678', 'aws:111122223333:us-east-1:ec2_instance:i-0def5678', $8, false),
+                  ($9, 1, $2, $3, 'payments-worker-01', 'payments-worker-01', 'aws', 'resource', 'AWS::EC2::Instance', '111122223333', 'us-east-1', 'rg-pay', 'i-09990000', 'aws:111122223333:us-east-1:ec2_instance:i-09990000', $8, false)"#,
+    )
+    .bind(res_subject)
+    .bind(project_id)
+    .bind(cc_id)
+    .bind(json!({CLOUDFORMATION_STACK_TAG: "pay-stack"}))
+    .bind(res_stack_nb)
+    .bind(json!({CLOUDFORMATION_STACK_TAG: "pay-stack", "cost-center": "cc-100"}))
+    .bind(res_prefix_nb)
+    .bind(json!({"cost-center": "cc-100", "tier": "backend"}))
+    .bind(res_rg_nb)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "CloudResourceOwnerTeam" ("_id", "version", "projectId", "cloudResourceId", "teamId")
+           VALUES ($1, 1, $2, $3, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(res_subject)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+
+    let sql = format!(r#"SELECT {SUBJECT_COLUMNS} FROM "CloudResource" r WHERE r."_id" = $1"#);
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(res_subject)
+        .fetch_one(&pool)
+        .await?;
+    let subject = CloudTagSubject::from_row(&row)?;
+    let _vm = subject.vm();
+
+    let rules = vec![
+        CloudTagRule {
+            id: "r1".into(),
+            key: "team".into(),
+            allowed_values: vec![],
+            cloud_account_id: None,
+            description: None,
+        },
+        CloudTagRule {
+            id: "r2".into(),
+            key: "env".into(),
+            allowed_values: vec![],
+            cloud_account_id: None,
+            description: None,
+        },
+        CloudTagRule {
+            id: "r3".into(),
+            key: "cost-center".into(),
+            allowed_values: vec![],
+            cloud_account_id: None,
+            description: None,
+        },
+    ];
+    let missing =
+        find_missing_cloud_tags(&pool, project_id, vec![subject], |_| rules.clone()).await?;
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].missing.len(), 3);
+    assert!(
+        missing[0].missing.iter().all(|m| m.suggestion.is_some()),
+        "missing: {:?}",
+        missing[0].missing
+    );
+
+    // 2. cloud_reads::readings: collect (same-ts split sum + highest), from_streamed, merge_collected_readings, write_reason, write_from_payloads_with_streamed
+    let now = Utc::now();
+    let t_str = now.to_rfc3339();
+    let earlier_str = (now - ChronoDuration::minutes(5)).to_rfc3339();
+
+    let mut r_held: Readings = std::collections::BTreeMap::new();
+    r_held.insert(
+        "cpu_utilization".into(),
+        Reading {
+            value: 10.0,
+            time: earlier_str.clone(),
+            metric: Some("m1".into()),
+        },
+    );
+    let mut r_same = r_held.clone();
+    assert_eq!(
+        write_reason(
+            "aws",
+            "ec2_instance",
+            &Held::default(),
+            &r_same,
+            None,
+            None,
+            now
+        ),
+        Some(WriteReason::Unwritten)
+    );
+    assert_eq!(
+        write_reason(
+            "aws",
+            "ec2_instance",
+            &Held {
+                readings: r_held.clone(),
+                readings_at: Some(now - ChronoDuration::minutes(30)),
+                severity: None,
+            },
+            &r_same,
+            None,
+            None,
+            now
+        ),
+        Some(WriteReason::Refresh)
+    );
+    assert_eq!(
+        write_reason(
+            "aws",
+            "ec2_instance",
+            &Held {
+                readings: r_held.clone(),
+                readings_at: Some(now),
+                severity: Some(Severity::Warning),
+            },
+            &r_same,
+            None,
+            None,
+            now
+        ),
+        Some(WriteReason::Severity)
+    );
+    r_same.insert(
+        "extra".into(),
+        Reading {
+            value: 1.0,
+            time: t_str.clone(),
+            metric: None,
+        },
+    );
+    assert_eq!(
+        write_reason(
+            "aws",
+            "ec2_instance",
+            &Held {
+                readings: r_held.clone(),
+                readings_at: Some(now),
+                severity: None,
+            },
+            &r_same,
+            None,
+            None,
+            now
+        ),
+        Some(WriteReason::Readings)
+    );
+    let mut r_metric = r_held.clone();
+    if let Some(entry) = r_metric.get_mut("cpu_utilization") {
+        entry.metric = Some("m2".into());
+    }
+    assert_eq!(
+        write_reason(
+            "aws",
+            "ec2_instance",
+            &Held {
+                readings: r_held.clone(),
+                readings_at: Some(now),
+                severity: None,
+            },
+            &r_metric,
+            None,
+            None,
+            now
+        ),
+        Some(WriteReason::Metric)
+    );
+    let mut r_moved = r_held.clone();
+    if let Some(entry) = r_moved.get_mut("cpu_utilization") {
+        entry.value = 90.0;
+    }
+    assert_eq!(
+        write_reason(
+            "aws",
+            "ec2_instance",
+            &Held {
+                readings: r_held.clone(),
+                readings_at: Some(now),
+                severity: None,
+            },
+            &r_moved,
+            None,
+            None,
+            now
+        ),
+        Some(WriteReason::Moved)
+    );
+    assert_eq!(
+        write_reason(
+            "aws",
+            "ec2_instance",
+            &Held {
+                readings: r_held.clone(),
+                readings_at: Some(now),
+                severity: None,
+            },
+            &r_held,
+            None,
+            None,
+            now
+        ),
+        None
+    );
+
+    // from_streamed + merge_collected_readings + write_from_payloads_with_streamed
+    let mut streamed = std::collections::HashMap::new();
+    let res_id_key = "aws:111122223333:us-east-1:ec2_instance:i-0abc1234".to_string();
+    streamed.insert(
+        res_id_key.clone(),
+        StreamedCollectedReadings {
+            provider: "aws".into(),
+            resource_type: "ec2_instance".into(),
+            readings: std::collections::BTreeMap::from([(
+                "cpu_utilization".into(),
+                StreamedReadingValue {
+                    value: 42.5,
+                    time: t_str.clone(),
+                },
+            )]),
+        },
+    );
+    let converted = from_streamed(streamed.clone());
+    assert!(converted.contains_key(&res_id_key));
+    let mut older_map = std::collections::HashMap::new();
+    older_map.insert(
+        res_id_key.clone(),
+        Collected {
+            provider: "aws".into(),
+            resource_type: "ec2_instance".into(),
+            readings: std::collections::BTreeMap::from([(
+                "cpu_utilization".into(),
+                Reading {
+                    value: 11.0,
+                    time: earlier_str,
+                    metric: None,
+                },
+            )]),
+        },
+    );
+    let merged = merge_collected_readings(&older_map, &converted);
+    assert_eq!(merged[&res_id_key].readings["cpu_utilization"].value, 42.5);
+
+    let wr = write_from_payloads_with_streamed(&pool, project_id, cc_id, &[], streamed, now).await;
+    assert_eq!(wr.written, 1);
+    // Second call with empty payloads and no streamed updates exercises write_from_payloads too
+    let _wr2 = write_from_payloads(&pool, project_id, cc_id, &[], now).await;
+    let _empty_collect = collect_readings(&[]);
+
     Ok(())
 }

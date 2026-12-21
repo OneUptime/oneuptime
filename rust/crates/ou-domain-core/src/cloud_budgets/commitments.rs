@@ -1685,4 +1685,119 @@ mod tests {
         assert_eq!(days_left(now - Duration::hours(1), now), -1);
         Ok(())
     }
+
+    #[test]
+    fn coverage_decisions_nouns_labels_figures_and_run_results_cover_all_variants() -> TestResult {
+        // commitment_noun & kind_label across all cloud/kind variants
+        assert_eq!(commitment_noun("aws", "savings-plans"), "Savings Plan");
+        assert_eq!(commitment_noun("aws", "reservations"), "Reserved Instance");
+        assert_eq!(
+            commitment_noun("azure", "savings-plans"),
+            "Azure savings plan"
+        );
+        assert_eq!(
+            commitment_noun("azure", "reservations"),
+            "Azure reservation"
+        );
+        assert_eq!(
+            commitment_noun("gcp", "committed-use-discounts"),
+            "Committed use discount"
+        );
+        assert_eq!(kind_label("aws", "savings-plans"), "Savings Plans");
+        assert_eq!(kind_label("aws", "reservations"), "Reserved Instances");
+        assert_eq!(kind_label("azure", "savings-plans"), "Savings plans");
+        assert_eq!(kind_label("azure", "reservations"), "Reservations");
+        assert_eq!(
+            kind_label("gcp", "committed-use-discounts"),
+            "Committed use discounts"
+        );
+        assert_eq!(kind_label("other", "savings-plans"), "Savings Plans");
+        assert_eq!(kind_label("other", "reservations"), "Reserved Instances");
+        assert_eq!(
+            kind_label("other", "committed-use-discounts"),
+            "Committed use discounts"
+        );
+        assert_eq!(kind_label("other", "custom-kind"), "custom-kind");
+
+        // CommitmentFigures::read edge cases
+        assert!(CommitmentFigures::read(None).is_none());
+        assert!(CommitmentFigures::read(Some(&json!("not-obj"))).is_none());
+        let figs = CommitmentFigures::read(Some(&json!({
+            "days": 30,
+            "commitmentCost": "",
+            "coveredOnDemandCost": null,
+            "weekUnusedCost": 25.5
+        })))
+        .ok_or("figs")?;
+        assert_eq!(figs.commitment_cost, None);
+        assert_eq!(figs.covered_on_demand_cost, None);
+        assert_eq!(figs.week_unused_cost, Some(25.5));
+
+        // decide_coverage: TurnedOff, Ended, crossing below threshold (raise), Recovered
+        let prev = BTreeMap::from([
+            (
+                "k-off".to_string(),
+                CoverageEntry {
+                    percent: Some(50.0),
+                    alert_id: Some("a-1".into()),
+                },
+            ),
+            (
+                "k-end".to_string(),
+                CoverageEntry {
+                    percent: Some(50.0),
+                    alert_id: Some("a-2".into()),
+                },
+            ),
+            (
+                "k-drop".to_string(),
+                CoverageEntry {
+                    percent: Some(85.0),
+                    alert_id: None,
+                },
+            ),
+            (
+                "k-rec".to_string(),
+                CoverageEntry {
+                    percent: Some(60.0),
+                    alert_id: Some("a-3".into()),
+                },
+            ),
+        ]);
+        let off = decide_coverage(&[("k-off".into(), Some(40.0))], &prev, Some(70.0), false);
+        assert_eq!(off.resolve.len(), 1);
+        assert_eq!(off.resolve[0].2, Resolution::TurnedOff);
+
+        let mixed = decide_coverage(
+            &[
+                ("k-end".into(), None),
+                ("k-drop".into(), Some(62.0)),
+                ("k-rec".into(), Some(82.0)),
+            ],
+            &prev,
+            Some(75.0),
+            true,
+        );
+        assert_eq!(mixed.raise.len(), 1);
+        assert_eq!(mixed.raise[0].0, "k-drop");
+        assert_eq!(mixed.resolve.len(), 2);
+
+        // commitment_run_result ok & err
+        let ok_res = commitment_run_result(&CommitmentRunReport {
+            projects: 2,
+            written: 4,
+            left_for_later: 0,
+            failed: Vec::new(),
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(ok_res.records_processed, 2);
+        let err_res = commitment_run_result(&CommitmentRunReport {
+            projects: 1,
+            written: 0,
+            left_for_later: 1,
+            failed: vec![(Uuid::nil(), "db timeout".into())],
+        });
+        assert!(err_res.is_err());
+        Ok(())
+    }
 }

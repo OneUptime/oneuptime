@@ -471,9 +471,12 @@ impl Clouds {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
     use axum::http::StatusCode;
     use axum::routing::any;
     use axum::Router;
+    use base64::Engine as _;
     use serde_json::json;
     use tokio::net::TcpListener;
     use uuid::Uuid;
@@ -494,16 +497,47 @@ mod tests {
         assert!(needs(Some(""), "size").is_err());
         assert!(needs(None, "size").is_err());
 
-        // Local STS server for aws_server_identity + cache hit
-        let app = Router::new().route(
-            "/aws/sts/{region}/",
-            any(|| async {
-                (
-                    StatusCode::OK,
-                    "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account><Arn>arn:aws:iam::123456789012:user/oneuptime</Arn><UserId>AIDA123</UserId></GetCallerIdentityResult></GetCallerIdentityResponse>",
-                )
-            }),
-        );
+        // Local STS + AWS JSON 1.1 + Azure + GCP server
+        let app = Router::new()
+            .route(
+                "/aws/sts/{region}/",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account><Arn>arn:aws:iam::123456789012:user/oneuptime</Arn><UserId>AIDA123</UserId></GetCallerIdentityResult></GetCallerIdentityResponse>",
+                    )
+                }),
+            )
+            .route(
+                "/aws/wafv2/{region}/",
+                any(|| async { (StatusCode::OK, json!({"WebACLs": []}).to_string()) }),
+            )
+            .route(
+                "/azure-login/{*rest}",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        json!({"access_token": "az-tok", "expires_in": 3600}).to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/azure/{*rest}",
+                any(|| async { (StatusCode::OK, json!({"id": "arm-1"}).to_string()) }),
+            )
+            .route(
+                "/gcp-token",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        json!({"access_token": "gcp-tok", "expires_in": 3600}).to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/gcp/{*rest}",
+                any(|| async { (StatusCode::OK, json!({"items": []}).to_string()) }),
+            );
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         tokio::spawn(async move {
@@ -578,6 +612,105 @@ mod tests {
         assert!(clouds.apply(&settings, "oracle", &run).await.is_err());
         assert!(clouds.undo(&settings, "oracle", &run).await.is_err());
         assert!(Clouds::gcp_service_account_email(&settings).is_err());
+
+        // aws_json_1_1, azure_arm_request, gcp_request_json, gcp_service_account_email
+        let mut aws_cfg = Map::new();
+        aws_cfg.insert("authMethod".to_string(), json!("aws-access-key"));
+        let mut aws_sec = Map::new();
+        aws_sec.insert("accessKeyId".to_string(), json!("AKIA1234567890123456"));
+        aws_sec.insert("secretAccessKey".to_string(), json!("secret-aws"));
+        let aws_settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "aws".to_string(),
+            config: aws_cfg,
+            secrets: aws_sec,
+        };
+        let (waf_val, _) = clouds
+            .aws_json_1_1(
+                &aws_settings,
+                "123456789012",
+                "wafv2",
+                "us-east-1",
+                "AWSWAF_20190729.ListWebACLs",
+                &json!({"Scope": "REGIONAL"}),
+                "list web acls",
+                "WAFv2",
+                true,
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(waf_val["WebACLs"].is_array());
+
+        let mut az_cfg = Map::new();
+        az_cfg.insert(
+            "tenantId".to_string(),
+            json!("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+        );
+        az_cfg.insert(
+            "clientId".to_string(),
+            json!("11111111-1111-1111-1111-111111111111"),
+        );
+        let mut az_sec = Map::new();
+        az_sec.insert("clientSecret".to_string(), json!("az-secret"));
+        let az_settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "azure".to_string(),
+            config: az_cfg,
+            secrets: az_sec,
+        };
+        let arm_val = clouds
+            .azure_arm_request(
+                &az_settings,
+                reqwest::Method::GET,
+                "/subscriptions/sub-1?api-version=2022-12-01",
+                None,
+                Some("*"),
+                "get sub",
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(arm_val["id"], "arm-1");
+
+        let rsa = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+        let der = AsDer::<Pkcs8V1Der<'_>>::as_der(&rsa)?;
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            base64::engine::general_purpose::STANDARD.encode(der.as_ref())
+        );
+        let sa_json = json!({
+            "type": "service_account",
+            "client_email": "sa@demo.iam.gserviceaccount.com",
+            "private_key": pem,
+            "token_uri": "https://oauth2.googleapis.com/token"
+        })
+        .to_string();
+        let mut gcp_sec = Map::new();
+        gcp_sec.insert("serviceAccountJson".to_string(), json!(sa_json));
+        let gcp_settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "gcp".to_string(),
+            config: Map::new(),
+            secrets: gcp_sec,
+        };
+        assert_eq!(
+            Clouds::gcp_service_account_email(&gcp_settings).map_err(|e| format!("{e:?}"))?,
+            "sa@demo.iam.gserviceaccount.com"
+        );
+        let gcp_val = clouds
+            .gcp_request_json(
+                &gcp_settings,
+                reqwest::Method::GET,
+                &format!("http://{addr}/gcp/projects/demo/zones"),
+                None,
+                "list zones",
+                "Compute",
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(gcp_val["items"].is_array());
 
         // Clouds::new with EnvSource (no AWS credentials) fails gracefully
         let real_clouds = Clouds::new(Arc::new(EnvSource::new()))?;

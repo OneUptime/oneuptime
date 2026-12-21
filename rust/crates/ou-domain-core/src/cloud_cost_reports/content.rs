@@ -1257,4 +1257,138 @@ mod tests {
             ("2026-11-01".to_string(), "2026-11-30".to_string())
         );
     }
+
+    #[test]
+    fn currency_filters_commitments_row_parsers_and_figures_helpers_work() {
+        // text_of & number_of
+        let row = PgRow::from_iter([
+            ("str".to_string(), json!("hello")),
+            ("wrapped_str".to_string(), json!({"value": "wrapped"})),
+            ("num".to_string(), json!(42.5)),
+            ("str_num".to_string(), json!(" 12.25 ")),
+            ("obj_num".to_string(), json!({"value": 7.5})),
+            ("bad_num".to_string(), json!("nan")),
+        ]);
+        assert_eq!(text_of(&row, "str"), "hello");
+        assert_eq!(text_of(&row, "wrapped_str"), "wrapped");
+        assert_eq!(text_of(&row, "missing"), "");
+        assert_eq!(number_of(&row, "num"), 42.5);
+        assert_eq!(number_of(&row, "str_num"), 12.25);
+        assert_eq!(number_of(&row, "obj_num"), 7.5);
+        assert_eq!(number_of(&row, "bad_num"), 0.0);
+
+        // increase_of
+        let zero_day = UnusualDay {
+            day: "2026-12-01".into(),
+            account_name: "A".into(),
+            service: "EC2".into(),
+            amount: 10.0,
+            usual: 10.0,
+        };
+        assert_eq!(increase_of(&zero_day), 0.0);
+        let spike_day = UnusualDay {
+            amount: 50.0,
+            ..zero_day
+        };
+        assert_eq!(increase_of(&spike_day), 40.0);
+
+        // accounts_in_other_currencies + commitments_of
+        let accounts = vec![
+            CostAccount {
+                id: "a1".into(),
+                name: "USD Acct".into(),
+                provider: "aws".into(),
+                account_id: "1".into(),
+                provider_account_name: "USD Acct".into(),
+                cloud_connection_id: None,
+                cost_summary: Some(json!({"state": "reading", "currency": "USD"})),
+                savings_summary: Some(json!({
+                    "state": "reading",
+                    "count": 2,
+                    "monthlySavings": 100.0,
+                    "currency": "USD",
+                    "commitments": {
+                        "state": "reading",
+                        "currency": "USD",
+                        "hasCommitments": true,
+                        "eligibleCost": 1000.0,
+                        "coveredCost": 750.0,
+                        "committedSpend": 500.0,
+                        "usedSpend": 450.0
+                    }
+                })),
+            },
+            CostAccount {
+                id: "a2".into(),
+                name: "EUR Converted".into(),
+                provider: "gcp".into(),
+                account_id: "2".into(),
+                provider_account_name: "EUR Converted".into(),
+                cloud_connection_id: None,
+                cost_summary: Some(json!({
+                    "state": "reading",
+                    "currency": "EUR",
+                    "originalCurrency": "EUR",
+                    "convertedTo": "USD"
+                })),
+                savings_summary: None,
+            },
+            CostAccount {
+                id: "a3".into(),
+                name: "GBP Left Out".into(),
+                provider: "azure".into(),
+                account_id: "3".into(),
+                provider_account_name: "GBP Left Out".into(),
+                cloud_connection_id: None,
+                cost_summary: Some(json!({"state": "reading", "currency": "GBP"})),
+                savings_summary: None,
+            },
+            CostAccount {
+                id: "a4".into(),
+                name: "Paused".into(),
+                provider: "aws".into(),
+                account_id: "4".into(),
+                provider_account_name: "Paused".into(),
+                cloud_connection_id: None,
+                cost_summary: Some(json!({"state": "failed", "currency": "JPY"})),
+                savings_summary: None,
+            },
+        ];
+        let (left_out, _converted) = accounts_in_other_currencies(&accounts, "USD");
+        assert!(left_out
+            .iter()
+            .any(|a| a.name == "GBP Left Out" && a.currency == "GBP"));
+        assert!(!left_out.iter().any(|a| a.name == "Paused"));
+        let comm = commitments_of(&accounts, "USD");
+        assert!(comm.is_some());
+        assert!(commitments_of(&accounts[1..], "USD").is_none());
+
+        // Figures helpers: services_csv & allocation_request
+        let figs = Figures {
+            window: CostWindow {
+                start: day("2026-12-01"),
+                last_day: day("2026-12-07"),
+            },
+            previous: CostWindow {
+                start: day("2026-11-24"),
+                last_day: day("2026-11-30"),
+            },
+            currency: "USD",
+            basis: Basis::Amortized,
+            at: Utc::now(),
+        };
+        let csv = figs.services_csv(&Comparison {
+            shares: vec![ComparedShare {
+                key: "Amazon EC2".into(),
+                amount: 120.0,
+                previous_amount: 100.0,
+            }],
+            rest: Vec::new(),
+            total: 120.0,
+            previous_total: 100.0,
+        });
+        assert!(csv.contains("Amazon EC2"));
+        let alloc_req = figs.allocation_request(figs.window, Extras::NONE);
+        assert_eq!(alloc_req.currency.as_deref(), Some("USD"));
+    }
 }

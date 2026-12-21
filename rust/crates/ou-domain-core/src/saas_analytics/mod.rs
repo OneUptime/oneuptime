@@ -1016,3 +1016,199 @@ impl GoogleAnalyticsMpClient {
         }
     }
 }
+
+#[cfg(test)]
+mod extra_unit_tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::Router;
+    use ou_auth::attribution::UtmAttribution;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn attribution_product_analytics_marketing_and_ga4_clients_work_end_to_end(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let sign_up = SignUpAttribution {
+            utm: UtmAttribution {
+                utm_source: Some("google".into()),
+                utm_medium: Some("cpc".into()),
+                utm_campaign: Some("spring".into()),
+                utm_term: Some("uptime".into()),
+                utm_content: Some("ad1".into()),
+                utm_id: Some("cid-1".into()),
+                utm_source_platform: Some("gads".into()),
+                utm_creative_format: Some("text".into()),
+                utm_marketing_tactic: Some("retarget".into()),
+                gad_source: Some("1".into()),
+                gad_campaign_id: Some("gcamp-9".into()),
+                utm_url: Some("https://oneuptime.com/?utm_source=google".into()),
+            },
+            click_ids: Some(Map::from_iter([("gclid".into(), json!("click-123"))])),
+            first_touch: Some(Map::from_iter([("utmSource".into(), json!("direct"))])),
+        };
+        let row = AttributionRow::from_sign_up_attribution(&sign_up);
+        for key in [
+            "utmSource",
+            "utmMedium",
+            "utmCampaign",
+            "utmTerm",
+            "utmContent",
+            "utmId",
+            "utmSourcePlatform",
+            "utmCreativeFormat",
+            "utmMarketingTactic",
+            "gadSource",
+            "gadCampaignId",
+            "utmUrl",
+        ] {
+            assert!(row.property(key).is_some(), "missing {key}");
+        }
+        assert!(row.property("unknown").is_none());
+        let utm_props = row.utm_analytics_properties();
+        assert_eq!(utm_props.get("utm_source"), Some(&json!("google")));
+        let mkt_attr = row.to_marketing_attribution();
+        assert_eq!(mkt_attr["utmSource"], "google");
+        assert_eq!(
+            mkt_attr["utmUrl"],
+            "https://oneuptime.com/?utm_source=google"
+        );
+
+        assert!(hash_email(None).is_none());
+        assert!(hash_email(Some("   ")).is_none());
+        let h1 = hash_email(Some(" Alice@Example.COM "));
+        let h2 = hash_email(Some("alice@example.com"));
+        assert_eq!(h1, h2);
+
+        let now = Utc::now();
+        let ev = build_marketing_event(
+            MarketingEventType::SignUp,
+            "ev-1",
+            now,
+            Some("alice@example.com"),
+            Some(&row),
+            Map::from_iter([("plan".into(), json!("Growth"))]),
+        );
+        assert_eq!(ev["eventId"], "ev-1");
+        assert_eq!(ev["email"], "alice@example.com");
+        assert!(ev["emailHash"].as_str().is_some());
+
+        // Local Axum receiver for PostHog /capture/ and GA4 /mp/collect
+        let app = Router::new()
+            .route(
+                "/capture/",
+                post(|body: String| async move {
+                    if body.contains("fail-ev") {
+                        (StatusCode::INTERNAL_SERVER_ERROR, "boom")
+                    } else {
+                        (StatusCode::OK, r#"{"status":1}"#)
+                    }
+                }),
+            )
+            .route(
+                "/mp/collect",
+                post(|body: String| async move {
+                    if body.contains("tx-fail") {
+                        (StatusCode::BAD_GATEWAY, "err")
+                    } else {
+                        (StatusCode::NO_CONTENT, "")
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // ProductAnalyticsClient
+        let mut env = EnvSource::new();
+        env.set("ANALYTICS_KEY", "phc_test_key");
+        env.set("ANALYTICS_HOST", &base);
+        let pa = ProductAnalyticsClient::from_env(&env);
+        assert!(pa.is_configured());
+        assert!(format!("{pa:?}").contains("has_api_key"));
+        assert!(!ProductAnalyticsClient::default().is_configured());
+        assert_eq!(ProductAnalyticsClient::deterministic_uuid("k").len(), 36);
+        let ok_ev = ProductAnalyticsEvent {
+            event: "project_created".into(),
+            distinct_id: "alice@example.com".into(),
+            properties: Map::from_iter([("k".into(), json!(1))]),
+            deduplication_key: Some("dedup-1".into()),
+            timestamp: Some(now),
+        };
+        assert!(pa.send_capture(&ok_ev).await.map_err(|e| e.to_string())?);
+        let bad_ev = ProductAnalyticsEvent {
+            event: "fail-ev".into(),
+            ..ok_ev.clone()
+        };
+        assert!(pa.send_capture(&bad_ev).await.is_err());
+        assert!(!ProductAnalyticsClient::default()
+            .send_capture(&ok_ev)
+            .await
+            .map_err(|e| e.to_string())?);
+        pa.capture(ok_ev);
+
+        // MarketingWebhookConfig & Dispatcher
+        let mut m_env = EnvSource::new();
+        m_env.set("MARKETING_WEBHOOK_URL", "https://hooks.example.com/mkt");
+        let m_mis = MarketingWebhookConfig::from_env(&m_env);
+        assert!(m_mis.is_misconfigured());
+        assert!(!m_mis.is_configured());
+        assert!(format!("{m_mis:?}").contains("has_webhook_url"));
+        m_env.set("MARKETING_WEBHOOK_SECRET", "s3cr3t");
+        let disp = MarketingEventDispatcher::from_env(&m_env);
+        assert!(disp.is_configured());
+
+        // GoogleAnalyticsMpClient
+        let mut ga_env = EnvSource::new();
+        ga_env.set("BILLING_ENABLED", "true");
+        ga_env.set("GOOGLE_TAG_MANAGER_ENABLED", "true");
+        ga_env.set("GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET", "ga-sec");
+        let mut ga_cfg = GoogleAnalyticsMpConfig::from_env(&ga_env);
+        assert!(format!("{ga_cfg:?}").contains("has_api_secret"));
+        ga_cfg.endpoint_url = format!("{base}/mp/collect");
+        let ga = GoogleAnalyticsMpClient::new(ga_cfg);
+        assert!(ga.is_configured());
+        assert!(GoogleAnalyticsMpClient::has_attribution(&row));
+        assert!(!GoogleAnalyticsMpClient::has_attribution(
+            &AttributionRow::default()
+        ));
+        assert!(GoogleAnalyticsMpClient::campaign_details(&AttributionRow::default()).is_none());
+        let gads_only = AttributionRow {
+            click_ids: Map::from_iter([("gclid".into(), json!("abc"))]),
+            gad_campaign_id: Some("camp-77".into()),
+            ..AttributionRow::default()
+        };
+        let details =
+            GoogleAnalyticsMpClient::campaign_details(&gads_only).ok_or("gads details")?;
+        assert_eq!(details.get("source"), Some(&json!("google")));
+        assert_eq!(details.get("campaign_id"), Some(&json!("camp-77")));
+
+        let purchase = GoogleAnalyticsPurchase {
+            user_id: "u-1".into(),
+            transaction_id: "tx-ok".into(),
+            plan: "Growth".into(),
+            value: 99.0,
+            currency: "USD".into(),
+            occurred_at: now,
+            attribution: row,
+        };
+        assert!(ga
+            .send_purchase(&purchase)
+            .await
+            .map_err(|e| e.to_string())?);
+        let unattr = GoogleAnalyticsPurchase {
+            attribution: AttributionRow::default(),
+            ..purchase.clone()
+        };
+        assert!(!ga.send_purchase(&unattr).await.map_err(|e| e.to_string())?);
+        let fail_p = GoogleAnalyticsPurchase {
+            transaction_id: "tx-fail".into(),
+            ..purchase.clone()
+        };
+        assert!(ga.send_purchase(&fail_p).await.is_err());
+        ga.send_purchase_in_background(purchase);
+        Ok(())
+    }
+}

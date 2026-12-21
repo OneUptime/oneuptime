@@ -1192,4 +1192,196 @@ mod debug_redaction_tests {
         assert!(printed_totp.contains("[REDACTED]"));
         assert!(!printed_totp.contains("JBSWY3DPEHPK3PXP"));
     }
+
+    #[test]
+    fn session_sign_in_confirmation_window_and_reauth_routes_cover_all_methods(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now_dt = chrono::DateTime::parse_from_rfc3339("2026-12-18T12:00:00Z")?
+            .with_timezone(&chrono::Utc);
+        let now_ms = now_dt.timestamp_millis();
+
+        // Confirmed inside window -> Some(until); expired -> None; Refused -> None
+        let confirmed_row = LiveSessionRow {
+            created_at_ms: now_ms - 60_000,
+            sign_in: Some(SessionSignIn {
+                method: SignInMethod::Google,
+                second_factor: None,
+                sso_provider_id: None,
+                sso_provider_name: None,
+                sso_project_id: None,
+                sign_in_again: Some(SessionSignInAgain::Confirmed {
+                    reauthenticated_at: now_dt - chrono::Duration::minutes(1),
+                }),
+            }),
+        };
+        assert!(sign_in_confirmed_until_from_row(&confirmed_row, now_ms).is_some());
+
+        let expired_row = LiveSessionRow {
+            created_at_ms: now_ms - WINDOW_MS - 60_000,
+            sign_in: Some(SessionSignIn {
+                method: SignInMethod::Google,
+                second_factor: None,
+                sso_provider_id: None,
+                sso_provider_name: None,
+                sso_project_id: None,
+                sign_in_again: Some(SessionSignInAgain::Confirmed {
+                    reauthenticated_at: now_dt - chrono::Duration::hours(2),
+                }),
+            }),
+        };
+        assert!(sign_in_confirmed_until_from_row(&expired_row, now_ms).is_none());
+
+        let refused_row = LiveSessionRow {
+            created_at_ms: now_ms - 10_000,
+            sign_in: Some(SessionSignIn {
+                method: SignInMethod::Microsoft,
+                second_factor: None,
+                sso_provider_id: None,
+                sso_provider_name: None,
+                sso_project_id: None,
+                sign_in_again: Some(SessionSignInAgain::Refused {
+                    refusal: ou_auth::request_origin::SignInAgainRefusal::ReusedSession,
+                }),
+            }),
+        };
+        assert!(sign_in_confirmed_until_from_row(&refused_row, now_ms).is_none());
+
+        // SignInLink uses session creation time; Password without sign_in_again is None
+        let link_row = LiveSessionRow {
+            created_at_ms: now_ms - 10_000,
+            sign_in: Some(SessionSignIn {
+                method: SignInMethod::SignInLink,
+                second_factor: None,
+                sso_provider_id: None,
+                sso_provider_name: None,
+                sso_project_id: None,
+                sign_in_again: None,
+            }),
+        };
+        assert!(sign_in_confirmed_until_from_row(&link_row, now_ms).is_some());
+
+        let pw_row = LiveSessionRow {
+            created_at_ms: now_ms - 10_000,
+            sign_in: Some(SessionSignIn {
+                method: SignInMethod::Password,
+                second_factor: None,
+                sso_provider_id: None,
+                sso_provider_name: None,
+                sso_project_id: None,
+                sign_in_again: None,
+            }),
+        };
+        assert!(sign_in_confirmed_until_from_row(&pw_row, now_ms).is_none());
+
+        // Provider method predicate
+        for m in [
+            SignInMethod::Google,
+            SignInMethod::Microsoft,
+            SignInMethod::Saml,
+            SignInMethod::OpenIdConnect,
+            SignInMethod::Vercel,
+        ] {
+            assert!(is_provider_sign_in_method(m));
+        }
+        for m in [
+            SignInMethod::Password,
+            SignInMethod::SignInLink,
+            SignInMethod::Passkey,
+        ] {
+            assert!(!is_provider_sign_in_method(m));
+        }
+
+        // Route building across every SignInMethod variant
+        assert_eq!(sign_in_again_route(None), (None, "SignInPage", None));
+        let make =
+            |method, pid: Option<&str>, proj: Option<&str>, pname: Option<&str>| SessionSignIn {
+                method,
+                second_factor: None,
+                sso_provider_id: pid.map(str::to_string),
+                sso_provider_name: pname.map(str::to_string),
+                sso_project_id: proj.map(str::to_string),
+                sign_in_again: None,
+            };
+        assert_eq!(
+            sign_in_again_route(Some(&make(SignInMethod::Google, None, None, None))),
+            (
+                Some("/google/sign-in".into()),
+                "Google",
+                Some("Google".into())
+            )
+        );
+        assert_eq!(
+            sign_in_again_route(Some(&make(SignInMethod::Microsoft, None, None, None))),
+            (
+                Some("/microsoft/sign-in".into()),
+                "Microsoft",
+                Some("Microsoft".into())
+            )
+        );
+        assert_eq!(
+            sign_in_again_route(Some(&make(SignInMethod::Vercel, None, None, None))),
+            (None, "Vercel", Some("Vercel".into()))
+        );
+        assert_eq!(
+            sign_in_again_route(Some(&make(SignInMethod::Saml, None, None, None))),
+            (None, "SignInPage", None)
+        );
+        assert_eq!(
+            sign_in_again_route(Some(&make(
+                SignInMethod::Saml,
+                Some("sso-1"),
+                Some("proj-1"),
+                Some("Okta")
+            ))),
+            (
+                Some("/sso/proj-1/sso-1".into()),
+                "SingleSignOn",
+                Some("Okta".into())
+            )
+        );
+        assert_eq!(
+            sign_in_again_route(Some(&make(
+                SignInMethod::Saml,
+                Some("sso-1"),
+                None,
+                Some("Okta")
+            ))),
+            (
+                Some("/global-sso/sso-1".into()),
+                "SingleSignOn",
+                Some("Okta".into())
+            )
+        );
+        assert_eq!(
+            sign_in_again_route(Some(&make(SignInMethod::OpenIdConnect, None, None, None))),
+            (None, "SignInPage", None)
+        );
+        assert_eq!(
+            sign_in_again_route(Some(&make(
+                SignInMethod::OpenIdConnect,
+                Some("oidc-1"),
+                Some("proj-1"),
+                Some("Auth0")
+            ))),
+            (
+                Some("/oidc/proj-1/oidc-1".into()),
+                "SingleSignOn",
+                Some("Auth0".into())
+            )
+        );
+        assert_eq!(
+            sign_in_again_route(Some(&make(
+                SignInMethod::OpenIdConnect,
+                Some("oidc-1"),
+                None,
+                None
+            ))),
+            (Some("/global-oidc/oidc-1".into()), "SingleSignOn", None)
+        );
+        assert_eq!(
+            sign_in_again_route(Some(&make(SignInMethod::Passkey, None, None, None))),
+            (None, "SignInPage", None)
+        );
+        Ok(())
+    }
 }

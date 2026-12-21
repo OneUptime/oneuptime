@@ -30,6 +30,16 @@ use ou_db_pg::{
 };
 use ou_domain_core::hooks::{register_model_hooks_with_billing, ProjectBillingConfig};
 use ou_domain_core::infra_hooks::vmware_overrides::VMwareHealthRuleOverrideHooks;
+use ou_domain_core::infra_jobs::connection_reads::{
+    enqueue_due_azure_event_hubs, enqueue_due_fleet_reads,
+};
+use ou_domain_core::infra_jobs::openstack_notices_send::run_send_project_notices;
+use ou_domain_core::infra_jobs::xcp_ng_token_expiry::{
+    find_left_part_way as xcp_find_left_part_way, plan as xcp_plan,
+    record_xcp_ng_token_expiry_from_probe, resolve_xcp_ng_token_expiry_targets,
+    run_warn_expiring_xcp_ng_tokens,
+};
+use ou_domain_core::kubernetes_views::part as k8s_view_part;
 use ou_domain_core::network_alert_policy_engine::{
     policies_to_sync, MonitorPlanCheck, PolicyEngine, PolicyRunContext,
 };
@@ -38,13 +48,23 @@ use ou_domain_core::network_controller::meraki::ControllerDevice;
 use ou_domain_core::network_controller_device_add::{
     ask as ask_controller_device_add, assert_may_add, device_add_columns_left_out_reason,
     device_base_name, device_name_choices, is_probe_attachable, plan_device_add, plan_device_names,
-    plan_sites, role_key_of, DeviceAddRequest, DeviceAddState,
+    plan_sites, role_key_of, DeviceAddRequest, DeviceAddState, PgPersonProps,
 };
 use ou_domain_core::network_endpoints::{read_walk, vendor_of_mac, write_walk, Walk};
 use ou_domain_core::network_import::auto_import::{AutoImporter, RunRefusal};
+use ou_domain_core::network_import::devices::devices_at;
+use ou_domain_core::network_import::runner::{
+    sweep as sweep_network_imports, ImportRunner, RunnerTiming,
+};
 use ou_domain_core::network_parity::{
     backfill_missing_site_materialized_paths, on_monitor_status_changed_for_network,
     register_network_hooks,
+};
+use ou_domain_core::network_site_rollup::{
+    ancestor_ids, find_sites_due_for_rollup, health_groups_for_sites, mark_rollup_due_now,
+    project_statuses, recompute_rollup_for_site, recompute_rollups,
+    request_rollups_for_sites_and_ancestors, sites_under_ongoing_maintenance, subtree_site_ids,
+    SiteRollupWriter,
 };
 use ou_domain_core::openstack_across_products::{
     get_reach_of_hypervisor, get_reach_of_part, ReachOfPartInput,
@@ -54,13 +74,17 @@ use ou_domain_core::openstack_reach::{
 };
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
-    build_router, CoreDomainConfig, CoreDomainState, InMemoryCoreStore, NetworkDeviceRecord,
-    NetworkSiteRecord, OpenStackNoticeRecord, ProjectRecord,
+    build_router, AutoImportRuleRecord, CoreDomainConfig, CoreDomainState, InMemoryCoreStore,
+    MonitorRecord, MonitorTemplateRecord, NetworkDeviceRecord, NetworkSiteRecord,
+    OpenStackNoticeRecord, ProjectRecord,
 };
+use ou_jobs::PgJobQueue;
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_openstack::maintenance_part::{MaintenancePart, MaintenancePartKind};
 use ou_telemetry::correlation::{entity_key, EntityType};
 use ou_testkit::or_skip;
+use ou_workers::execution::JobDeadline;
+use ou_workers::{ExecutorDeps, InMemoryQueueBackend};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
@@ -4312,5 +4336,891 @@ async fn network_parity_hooks_and_backfill_enforce_hierarchy_device_policy_invar
             ),
         )
         .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn network_import_routes_runner_naming_and_site_rollups_work_end_to_end_on_pg() -> TestResult
+{
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let user_id = insert_user(&pool, "net-imp@example.com", "Net Imp").await?;
+    let project_id = insert_project(&pool, "NetImportRoutes").await?;
+    let pid_str = project_id.to_string();
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "isPermissionsEditable", "isTeamEditable", "isTeamDeleteable", "shouldHaveAtLeastOneMember")
+           VALUES ($1, 1, $2, 'Net Owners', 'net-owners', true, true, true, false)"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission")
+           VALUES ($1, 1, $2, $3, 'ProjectOwner', false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+
+    let (auth, tok) = setup_auth(user_id, project_id)?;
+    let store = Arc::new(PgCoreStore::new(pool.clone()));
+    let state = CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), auth, store);
+    let app = build_router(Arc::new(state));
+
+    // Seed MonitorStatus (Operational + Offline), Probe, Site hierarchy (parent -> child), Device, Scan, NamingRule, AutoImportRule, LabelRule
+    let op_status_id = Uuid::new_v4();
+    let down_status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "isOfflineState", "isArchived", "priority")
+           VALUES ($1, 1, $2, 'Operational', 'operational', '#00cc00', true, false, false, 1),
+                  ($3, 1, $2, 'Offline', 'offline', '#cc0000', false, true, false, 2)"#,
+    )
+    .bind(op_status_id)
+    .bind(project_id)
+    .bind(down_status_id)
+    .execute(&pool)
+    .await?;
+
+    let probe_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalProbe", "shouldAutoEnableProbeOnNewMonitors", "probeVersion", "connectionStatus")
+           VALUES ($1, 1, $2, 'Imp Probe', 'imp-probe', 'imp-key', false, false, '1.0.0', 'connected')"#,
+    )
+    .bind(probe_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let parent_site = Uuid::new_v4();
+    let child_site = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug", "code", "healthRollupPolicy", "offlineThresholdPercent", "shouldAlertWhenUnhealthy", "nextRollupDueAt", "depth", "materializedPath")
+           VALUES ($1, 1, $2, 'HQ', 'hq', 'HQ', 'WorstDevice', 50, false, now() - interval '1 minute', 0, $3)"#,
+    )
+    .bind(parent_site)
+    .bind(project_id)
+    .bind(format!("/{parent_site}/"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug", "code", "parentSiteId", "healthRollupPolicy", "offlineThresholdPercent", "shouldAlertWhenUnhealthy", "nextRollupDueAt", "depth", "materializedPath")
+           VALUES ($1, 1, $2, 'Floor1', 'floor1', 'F1', $3, 'PercentThreshold', 50, false, now() - interval '1 minute', 1, $4)"#,
+    )
+    .bind(child_site)
+    .bind(project_id)
+    .bind(parent_site)
+    .bind(format!("/{parent_site}/{child_site}/"))
+    .execute(&pool)
+    .await?;
+
+    let dev_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname", "siteId", "probeId", "currentMonitorStatusId", "isReachable", "lastPolledAt",
+               "autoApplyVendorHealthTemplate", "collectEndpoints", "isArchived", "isPollingEnabled", "nextPollAt", "walkInterfaces")
+           VALUES ($1, 1, $2, '10.10.0.5', 'dev-10-10-0-5', '10.10.0.5', $3, $4, $5, true, now(), false, false, false, true, now(), false)"#,
+    )
+    .bind(dev_id)
+    .bind(project_id)
+    .bind(child_site)
+    .bind(probe_id)
+    .bind(down_status_id)
+    .execute(&pool)
+    .await?;
+
+    // Naming rule: HQ-SW-{ip.4}
+    let naming_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceNamingRule" ("_id", "version", "projectId", "name", "namePattern", "isEnabled")
+           VALUES ($1, 1, $2, 'HQ Switch Rule', 'HQ-SW-{ip.4}', true)"#,
+    )
+    .bind(naming_rule_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    // Completed scan with discoveredDevices
+    let scan_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceDiscoveryScan" ("_id", "version", "projectId", "probeId", "cidr", "status",
+               "isSnmpEnabled", "isNetbiosLookupEnabled", "isRecurring", "useShortDeviceNames", "discoveredDevices")
+           VALUES ($1, 1, $2, $3, '10.10.0.0/24', 'Completed', true, false, false, true, $4)"#,
+    )
+    .bind(scan_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(json!([
+        { "ipAddress": "10.10.0.21", "sysName": "switch-21", "macAddress": "aa:bb:cc:00:00:21", "vendor": "Cisco", "snmpReachable": true, "isReachable": true }
+    ]))
+    .execute(&pool)
+    .await?;
+
+    // Auto-import rule & Label rule
+    let auto_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceAutoImportRule" ("_id", "version", "projectId", "name", "isEnabled", "isExclusion", "includePingOnlyHosts", "ipMatchTarget")
+           VALUES ($1, 1, $2, 'Auto Cisco', true, false, true, '10.10.0.0/24')"#,
+    )
+    .bind(auto_rule_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let label_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceLabelRule" ("_id", "version", "projectId", "name", "isEnabled")
+           VALUES ($1, 1, $2, 'Label All', true)"#,
+    )
+    .bind(label_rule_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    // 1. Trigger scan run + naming preview/plan/apply
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/network-device-discovery-scan/{scan_id}/run"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    sqlx::query(
+        r#"UPDATE "NetworkDeviceDiscoveryScan" SET "status" = 'Completed' WHERE "_id" = $1"#,
+    )
+    .bind(scan_id)
+    .execute(&pool)
+    .await?;
+
+    let (st, preview_body) = req_json(
+        &app,
+        Method::POST,
+        "/network-device-naming/preview-scan",
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "scanId": scan_id.to_string(), "ipAddresses": ["10.10.0.21"] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{preview_body}");
+
+    let (st, plan_body) = req_json(
+        &app,
+        Method::POST,
+        "/network-device-naming/plan",
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "deviceIds": [dev_id.to_string()] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{plan_body}");
+    assert_eq!(plan_body["hasRules"], true);
+
+    let (st, apply_body) = req_json(
+        &app,
+        Method::POST,
+        "/network-device-naming/apply",
+        &tok,
+        Some(&pid_str),
+        Some(json!({
+            "renames": [{
+                "deviceId": dev_id.to_string(),
+                "fromName": "10.10.0.5",
+                "toName": "HQ-SW-5"
+            }]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{apply_body}");
+    assert_eq!(apply_body["renamed"], 1);
+
+    // 2. Start discovery import from scan, inspect active/latest/get, sweep runner, stop & rules
+    let (st, started) = req_json(
+        &app,
+        Method::POST,
+        "/network-device-discovery-import/start",
+        &tok,
+        Some(&pid_str),
+        Some(json!({
+            "scanId": scan_id.to_string(),
+            "ipAddresses": ["10.10.0.21"]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{started}");
+    let import_id = started["import"]["id"]
+        .as_str()
+        .or_else(|| started["id"].as_str())
+        .ok_or("import id")?
+        .to_string();
+
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        &format!("/network-device-discovery-import/import/{import_id}"),
+        &tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        &format!("/network-device-discovery-import/scan/{scan_id}/latest"),
+        &tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        "/network-device-discovery-import/active",
+        &tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Execute the queued import via sweep (stale threshold) + ImportRunner::run_project!
+    let swept = sweep_network_imports(&pool, Utc::now() + ChronoDuration::minutes(10)).await?;
+    assert!(swept.projects.contains(&project_id));
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let env = EnvSource::new();
+    let person = PgPersonProps::new(pool.clone(), &env, false);
+    let plans = MonitorPlanCheck::off();
+    let runner = ImportRunner {
+        service: &svc,
+        pool: &pool,
+        plans: &plans,
+        person: &person,
+        timing: RunnerTiming::default(),
+    };
+    let ended = runner
+        .run_project(
+            project_id,
+            &JobDeadline::with_timeout(std::time::Duration::from_secs(30)),
+        )
+        .await?;
+    assert_eq!(ended, 1);
+
+    let _ = req_json(
+        &app,
+        Method::POST,
+        &format!("/network-device-discovery-import/import/{import_id}/stop"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/network-device-auto-import-rule/{auto_rule_id}/run"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/network-device-label-rule/{label_rule_id}/run"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // 3. network_site_rollup full PG lifecycle
+    let sub = subtree_site_ids(&pool, project_id, parent_site).await?;
+    assert!(sub.contains(&parent_site) && sub.contains(&child_site));
+    let anc = ancestor_ids(&pool, child_site).await?;
+    assert!(anc.contains(&parent_site));
+    let _maint = sites_under_ongoing_maintenance(&pool, project_id).await;
+    let statuses = project_statuses(&pool, project_id).await?;
+    assert_eq!(statuses.len(), 2);
+    let groups =
+        health_groups_for_sites(&pool, project_id, &[child_site, parent_site], Utc::now()).await?;
+    assert!(!groups.is_empty());
+
+    let due = find_sites_due_for_rollup(&pool, 50, Utc::now()).await?;
+    assert!(!due.is_empty());
+    mark_rollup_due_now(&pool, child_site).await;
+    request_rollups_for_sites_and_ancestors(&pool, project_id, &[child_site]).await;
+    let writer = SiteRollupWriter {
+        service: &svc,
+        pool: &pool,
+        alerts_disabled: false,
+    };
+    let _ = recompute_rollup_for_site(&writer, child_site, Utc::now()).await?;
+    let _ = recompute_rollups(&writer, &[child_site], true, &Utc::now, &|| false).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn infra_jobs_xcp_ng_token_expiry_openstack_notices_and_due_reads_work_on_pg() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let user_id = insert_user(&pool, "infra-jobs@example.com", "Infra Jobs User").await?;
+    let project_id = insert_project(&pool, "InfraJobsProj").await?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let cache = Arc::new(LocalCacheBackend::new(128));
+    let deps = ExecutorDeps::new(pool.clone(), service, cache);
+    let now = Utc::now();
+
+    // 1. XCP-ng token expiry recording, planning, left-part-way, and sweep job
+    let xcp_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "XcpNgConnection" ("_id", "version", "projectId", "name", "address", "connectionType",
+               "collectionIntervalInMinutes", "collectionSettingsVersion", "isApiTokenSet", "isOpenMetricsSecretSet", "isPasswordSet")
+           VALUES ($1, 1, $2, 'XO Lab', 'https://xo.internal', 'xo', 5, 1, true, false, false)"#,
+    )
+    .bind(xcp_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let exp_soon = now + ChronoDuration::days(5);
+    assert!(record_xcp_ng_token_expiry_from_probe(&pool, xcp_id, exp_soon).await?);
+    assert!(
+        record_xcp_ng_token_expiry_from_probe(&pool, xcp_id, exp_soon - ChronoDuration::hours(1))
+            .await?
+    );
+    assert!(
+        record_xcp_ng_token_expiry_from_probe(&pool, xcp_id, exp_soon + ChronoDuration::days(2))
+            .await?
+    );
+    assert!(!record_xcp_ng_token_expiry_from_probe(&pool, Uuid::new_v4(), exp_soon).await?);
+    let _targets = resolve_xcp_ng_token_expiry_targets(&pool, project_id, xcp_id).await?;
+    let planned = xcp_plan(&pool, project_id, xcp_id, 1, &[user_id], true, now).await;
+    assert_eq!(planned.to_tell.len(), 1);
+    let _left = xcp_find_left_part_way(&pool, now).await?;
+    let _xcp_run = run_warn_expiring_xcp_ng_tokens(&deps, now).await?;
+
+    // 2. OpenStack notices send job (lost send + due send)
+    let cloud_id = seed_openstack_cloud(&pool, project_id, "NoticeSendCloud").await?;
+    let notice_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OpenStackProjectNotice" ("_id", "version", "projectId", "openStackCloudId", "openStackProjectId", "isEnabled")
+           VALUES ($1, 1, $2, $3, 'os-p1', true)"#,
+    )
+    .bind(notice_id)
+    .bind(project_id)
+    .bind(cloud_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OpenStackProjectNoticeDelivery" ("_id", "version", "projectId", "openStackCloudId", "openStackProjectId",
+               "openStackProjectNoticeId", "event", "partKey", "dedupeKey", "status", "attempts", "facts", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'os-p1', $4, 'IncidentCreated', 'hv/1', 'dk-lost', 'Sending', 1, '{}'::jsonb, now() - interval '2 hours'),
+                  ($5, 1, $2, $3, 'os-p1', $4, 'IncidentCreated', 'hv/2', 'dk-due', 'Pending', 0, '{}'::jsonb, now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(cloud_id)
+    .bind(notice_id)
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    let send_run = run_send_project_notices(&deps, Utc::now).await?;
+    assert!(!send_run.summary().is_empty());
+
+    // 3. Connection reads due schedulers
+    let dm_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DeviceManagementConnection" ("_id", "version", "projectId", "name", "provider", "isEnabled", "config", "secrets", "nextPullAt")
+           VALUES ($1, 1, $2, 'Due Esper', 'esper', true, '{}'::jsonb, '{}', now() - interval '5 minutes')"#,
+    )
+    .bind(dm_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let az_cc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "isEnabled", "config", "secrets", "streamKeyCreatedAt")
+           VALUES ($1, 1, $2, 'Azure Stream', 'Azure', true, '{}'::jsonb, '{}', now())"#,
+    )
+    .bind(az_cc_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let env = EnvSource::new();
+    let queue = InMemoryQueueBackend::new();
+    let deadline = JobDeadline::with_timeout(std::time::Duration::from_secs(30));
+    let _fleet_q = enqueue_due_fleet_reads(&pool, &queue, None, &env, &deadline, now).await?;
+    let eh_q = enqueue_due_azure_event_hubs(&pool, now).await?;
+    assert_eq!(eh_q, 1);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn k8s_views_storage_array_probe_reach_and_template_auto_import_move_work_on_pg() -> TestResult
+{
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let user_id = insert_user(&pool, "k8s-sa@example.com", "K8s SA").await?;
+    let project_id = insert_project(&pool, "K8sStorageProbe").await?;
+    let pid_str = project_id.to_string();
+
+    // 1. Kubernetes views `part()` across Node, Deployment, DeploymentConfig, CronJob, StatefulSet & missing
+    let cluster_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "slug", "clusterIdentifier")
+           VALUES ($1, 1, $2, 'Prod K8s', 'prod-k8s', 'prod-k8s-1')"#,
+    )
+    .bind(cluster_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let insert_k8s_res = |kind: &'static str,
+                          name: &'static str,
+                          ns: &'static str,
+                          spec: Value,
+                          owners: Value,
+                          labels: Value| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                r#"INSERT INTO "KubernetesResource" ("_id", "version", "projectId", "kubernetesClusterId", "uid", "kind", "name", "namespaceKey", "spec", "ownerReferences", "labels", "lastSeenAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(cluster_id)
+            .bind(format!("uid-{kind}-{name}"))
+            .bind(kind)
+            .bind(name)
+            .bind(ns)
+            .bind(spec)
+            .bind(owners)
+            .bind(labels)
+            .execute(&pool)
+            .await
+        }
+    };
+    insert_k8s_res("Node", "node-1", "", json!({}), json!({}), json!({})).await?;
+    insert_k8s_res(
+        "Deployment",
+        "web",
+        "default",
+        json!({}),
+        json!({}),
+        json!({}),
+    )
+    .await?;
+    insert_k8s_res(
+        "DeploymentConfig",
+        "legacy-dc",
+        "default",
+        json!({}),
+        json!({}),
+        json!({}),
+    )
+    .await?;
+    insert_k8s_res(
+        "CronJob",
+        "nightly",
+        "default",
+        json!({}),
+        json!({}),
+        json!({}),
+    )
+    .await?;
+    insert_k8s_res(
+        "Job",
+        "nightly-28900",
+        "default",
+        json!({}),
+        json!({"items": [{"kind": "CronJob", "name": "nightly"}]}),
+        json!({}),
+    )
+    .await?;
+    insert_k8s_res(
+        "StatefulSet",
+        "db",
+        "default",
+        json!({}),
+        json!({}),
+        json!({}),
+    )
+    .await?;
+    insert_k8s_res(
+        "Pod",
+        "web-rs1-pod1",
+        "default",
+        json!({"nodeName": "node-1"}),
+        json!({"items": [{"kind": "ReplicaSet", "name": "web-rs1"}]}),
+        json!({}),
+    )
+    .await?;
+    insert_k8s_res(
+        "Pod",
+        "legacy-dc-1-pod",
+        "default",
+        json!({"nodeName": "node-1"}),
+        json!({"items": [{"kind": "ReplicationController", "name": "legacy-dc-1"}]}),
+        json!({"deploymentconfig": "legacy-dc"}),
+    )
+    .await?;
+    insert_k8s_res(
+        "Pod",
+        "nightly-28900-pod",
+        "default",
+        json!({"nodeName": "node-1"}),
+        json!({"items": [{"kind": "Job", "name": "nightly-28900"}]}),
+        json!({}),
+    )
+    .await?;
+    insert_k8s_res(
+        "Pod",
+        "db-0",
+        "default",
+        json!({"nodeName": "node-1"}),
+        json!({"items": [{"kind": "StatefulSet", "name": "db"}]}),
+        json!({}),
+    )
+    .await?;
+
+    let node_part = k8s_view_part(&pool, project_id, cluster_id, "Node", "node-1", None).await?;
+    assert!(node_part["part"].is_object());
+    let dep_part = k8s_view_part(
+        &pool,
+        project_id,
+        cluster_id,
+        "Deployment",
+        "web",
+        Some("default"),
+    )
+    .await?;
+    assert!(dep_part["part"].is_object());
+    let dc_part = k8s_view_part(
+        &pool,
+        project_id,
+        cluster_id,
+        "DeploymentConfig",
+        "legacy-dc",
+        Some("default"),
+    )
+    .await?;
+    assert!(dc_part["part"].is_object());
+    let cj_part = k8s_view_part(
+        &pool,
+        project_id,
+        cluster_id,
+        "CronJob",
+        "nightly",
+        Some("default"),
+    )
+    .await?;
+    assert!(cj_part["part"].is_object());
+    let sts_part = k8s_view_part(
+        &pool,
+        project_id,
+        cluster_id,
+        "StatefulSet",
+        "db",
+        Some("default"),
+    )
+    .await?;
+    assert!(sts_part["part"].is_object());
+    let missing_part = k8s_view_part(
+        &pool,
+        project_id,
+        cluster_id,
+        "Pod",
+        "does-not-exist",
+        Some("default"),
+    )
+    .await?;
+    assert!(missing_part["part"].is_null());
+
+    // 2. hosts_and_k8s HTTP routes: storage-array summary, k8s AI access logs/insights/reset, inventory overview
+    let sa_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StorageArray" ("_id", "version", "projectId", "name", "slug", "systemId")
+           VALUES ($1, 1, $2, 'SAN-01', 'san-01', 'san-01')"#,
+    )
+    .bind(sa_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    for (kind, name, status) in [
+        ("Volume", "vol-01", "online"),
+        ("Drive", "drv-01", "degraded"),
+        ("Controller", "ctrl-01", "failed"),
+        ("Host", "host-01", "online"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "StorageArrayResource" ("_id", "version", "projectId", "storageArrayId", "kind", "externalId", "name", "status", "lastSeenAt")
+               VALUES ($1, 1, $2, $3, $4, $5, $5, $6, now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(sa_id)
+        .bind(kind)
+        .bind(name)
+        .bind(status)
+        .execute(&pool)
+        .await?;
+    }
+
+    let (auth, tok) = setup_auth(user_id, project_id)?;
+    let store = Arc::new(PgCoreStore::new(pool.clone()));
+    let state = CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), auth, store);
+    let app = build_router(Arc::new(state));
+
+    let (st, sa_body) = req_json(
+        &app,
+        Method::POST,
+        &format!("/storage-array-resource/inventory-summary/{sa_id}"),
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{sa_body}");
+    assert_eq!(sa_body["volumeCount"], 1);
+    assert_eq!(sa_body["unhealthyHardwareCount"], 2);
+
+    let (st, logs_body) = req_json(
+        &app,
+        Method::POST,
+        "/kubernetes-cluster/ai-access/logs",
+        &tok,
+        Some(&pid_str),
+        Some(json!({"clusterId": cluster_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{logs_body}");
+    let (st, ins_body) = req_json(
+        &app,
+        Method::POST,
+        "/kubernetes-cluster/ai-access/insights",
+        &tok,
+        Some(&pid_str),
+        Some(json!({"clusterId": cluster_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{ins_body}");
+    let (st, _ov) = req_json(
+        &app,
+        Method::POST,
+        "/inventory-item/overview",
+        &tok,
+        Some(&pid_str),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // 3. network_import::devices::devices_at with probe_reach CTE (parent site probe + child site + site-less device)
+    let probe_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe")
+           VALUES ($1, 1, $2, 'ReachProbe', 'reach-probe', 'pk-reach', '1.0.0', false)"#,
+    )
+    .bind(probe_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let parent_site = Uuid::new_v4();
+    let child_site = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug", "probeId")
+           VALUES ($1, 1, $2, 'HQ Reach', 'hq-reach', $3)"#,
+    )
+    .bind(parent_site)
+    .bind(project_id)
+    .bind(probe_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug", "parentSiteId")
+           VALUES ($1, 1, $2, 'Floor 2', 'floor-2', $3)"#,
+    )
+    .bind(child_site)
+    .bind(project_id)
+    .bind(parent_site)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname", "siteId", "probeId")
+           VALUES ($1, 1, $2, 'SW-Child', 'sw-child', '10.88.0.10', $3, $4),
+                  ($5, 1, $2, 'SW-NoSite', 'sw-nosite', '10.88.0.20', NULL, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(child_site)
+    .bind(probe_id)
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    let seen = devices_at(
+        &pool,
+        project_id,
+        &["10.88.0.10".to_string(), "10.88.0.20".to_string()],
+        Some(probe_id),
+    )
+    .await?;
+    assert!(seen.contains_key("10.88.0.10"));
+
+    // 4. monitors_probes/monitors_templates.rs: template_change_start autoImportRuleId branches
+    let mem_store = Arc::new(InMemoryCoreStore::new());
+    let m_pid = Uuid::new_v4();
+    let m_uid = Uuid::new_v4();
+    let (m_auth, m_tok) = setup_auth(m_uid, m_pid)?;
+    let m_pid_s = m_pid.to_string();
+    mem_store.insert_project(ProjectRecord::new(m_pid_s.clone(), "TplMove"));
+    let t1 = Uuid::new_v4().to_string();
+    let t2 = Uuid::new_v4().to_string();
+    let t_other = Uuid::new_v4().to_string();
+    mem_store.insert_monitor_template(MonitorTemplateRecord {
+        id: t1.clone(),
+        project_id: m_pid_s.clone(),
+        name: "Ping A".into(),
+        monitor_type: "Ping".into(),
+        ..MonitorTemplateRecord::default()
+    });
+    mem_store.insert_monitor_template(MonitorTemplateRecord {
+        id: t2.clone(),
+        project_id: m_pid_s.clone(),
+        name: "Ping B".into(),
+        monitor_type: "Ping".into(),
+        ..MonitorTemplateRecord::default()
+    });
+    mem_store.insert_monitor_template(MonitorTemplateRecord {
+        id: t_other.clone(),
+        project_id: m_pid_s.clone(),
+        name: "API Tpl".into(),
+        monitor_type: "API".into(),
+        ..MonitorTemplateRecord::default()
+    });
+    let mon1 = Uuid::new_v4().to_string();
+    mem_store.insert_monitor(MonitorRecord {
+        id: mon1.clone(),
+        project_id: m_pid_s.clone(),
+        name: "Dev Mon".into(),
+        monitor_type: "Ping".into(),
+        monitor_template_id: Some(t1.clone()),
+        ..MonitorRecord::default()
+    });
+    let rule_excl = Uuid::new_v4().to_string();
+    let rule_ok = Uuid::new_v4().to_string();
+    mem_store.insert_auto_import_rule(AutoImportRuleRecord {
+        id: rule_excl.clone(),
+        project_id: m_pid_s.clone(),
+        name: "Exclude Printers".into(),
+        is_exclusion: true,
+        monitor_template_id: None,
+        monitor_template_name: None,
+        monitor_type: None,
+        monitor_ids: vec![],
+    });
+    mem_store.insert_auto_import_rule(AutoImportRuleRecord {
+        id: rule_ok.clone(),
+        project_id: m_pid_s.clone(),
+        name: "Switches Rule".into(),
+        is_exclusion: false,
+        monitor_template_id: Some(t1.clone()),
+        monitor_template_name: Some("Ping A".into()),
+        monitor_type: Some("Ping".into()),
+        monitor_ids: vec![mon1.clone()],
+    });
+
+    let m_state =
+        CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), m_auth, mem_store);
+    let m_app = build_router(Arc::new(m_state));
+
+    // Unlink with autoImportRuleId -> 400
+    let (st, _) = req_json(
+        &m_app,
+        Method::POST,
+        "/monitor-template-change/start",
+        &m_tok,
+        Some(&m_pid_s),
+        Some(json!({"kind": "unlink", "autoImportRuleId": rule_ok})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Exclusion rule -> 400
+    let (st, _) = req_json(
+        &m_app,
+        Method::POST,
+        "/monitor-template-change/start",
+        &m_tok,
+        Some(&m_pid_s),
+        Some(json!({"kind": "link", "monitorTemplateId": t2, "autoImportRuleId": rule_excl})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Same template -> 400
+    let (st, _) = req_json(
+        &m_app,
+        Method::POST,
+        "/monitor-template-change/start",
+        &m_tok,
+        Some(&m_pid_s),
+        Some(json!({"kind": "link", "monitorTemplateId": t1, "autoImportRuleId": rule_ok})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Mismatched monitorType -> 400
+    let (st, _) = req_json(
+        &m_app,
+        Method::POST,
+        "/monitor-template-change/start",
+        &m_tok,
+        Some(&m_pid_s),
+        Some(json!({"kind": "link", "monitorTemplateId": t_other, "autoImportRuleId": rule_ok})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Valid move -> 200
+    let (st, started) = req_json(
+        &m_app,
+        Method::POST,
+        "/monitor-template-change/start",
+        &m_tok,
+        Some(&m_pid_s),
+        Some(json!({"kind": "link", "monitorTemplateId": t2, "autoImportRuleId": rule_ok})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{started}");
+    // Second concurrent move on same rule -> 400
+    let (st, _) = req_json(
+        &m_app,
+        Method::POST,
+        "/monitor-template-change/start",
+        &m_tok,
+        Some(&m_pid_s),
+        Some(json!({"kind": "link", "monitorTemplateId": t2, "autoImportRuleId": rule_ok})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
     Ok(())
 }

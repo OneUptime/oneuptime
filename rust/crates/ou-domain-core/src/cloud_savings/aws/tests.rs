@@ -6,6 +6,7 @@ use axum::response::IntoResponse;
 use axum::routing::any;
 use axum::Router;
 use parking_lot::Mutex;
+use serde_json::Map;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -982,4 +983,189 @@ fn forms_are_encoded_as_aws_signs_them() {
         ]),
         "A%20b=x%2Fy~z&Policy=%7B%22a%22%3A1%7D"
     );
+}
+
+#[tokio::test]
+async fn aws_rest_json_s3_and_caller_identity_cover_streaming_retries_and_partitions() -> AnyResult
+{
+    let mock = Arc::new(AwsMock::default());
+    let (base, _srv) = start_aws_mock(Arc::clone(&mock)).await?;
+    let keys = AwsKeys {
+        access_key_id: "AKIAEXAMPLE".into(),
+        secret_access_key: "SECRETEXAMPLE".into(),
+        session_token: Some("SESSIONTOK".into()),
+    };
+    let clouds = Clouds::local(&base, keys.clone())?;
+
+    // 1. send_aws_rest with max_body_bytes cap + x-amzn-errortype wrapping + 429 retry + 503 non-repeatable
+    mock.push(StatusCode::OK, vec![], "0123456789abcdef");
+    let capped = send_aws_rest(
+        &clouds,
+        &keys,
+        "s3",
+        "",
+        None,
+        reqwest::Method::GET,
+        "/my-bucket/key",
+        &[("logging", ""), ("prefix", "a/b")],
+        &[("x-amz-expected-bucket-owner", "123456789012")],
+        b"",
+        "read object",
+        Some(6),
+        true,
+    )
+    .await
+    .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(capped.status, 200);
+    assert_eq!(capped.text(), "012345");
+
+    mock.push(
+        StatusCode::TOO_MANY_REQUESTS,
+        vec![("x-amzn-errortype", "ThrottlingException:detail")],
+        "slow down",
+    );
+    mock.push(StatusCode::OK, vec![], "recovered");
+    let retried = send_aws_rest(
+        &clouds,
+        &keys,
+        "es",
+        "us-west-2",
+        None,
+        reqwest::Method::POST,
+        "/domain",
+        &[],
+        &[],
+        b"{}",
+        "post domain",
+        None,
+        true,
+    )
+    .await
+    .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(retried.text(), "recovered");
+
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![("x-amzn-errortype", "AccessDeniedException:extra")],
+        "not allowed",
+    );
+    let err = send_aws_rest(
+        &clouds,
+        &keys,
+        "es",
+        "us-east-1",
+        None,
+        reqwest::Method::PUT,
+        "/domain",
+        &[],
+        &[],
+        b"{}",
+        "put domain",
+        None,
+        false,
+    )
+    .await;
+    assert!(err.is_err());
+
+    // 2. send_aws_json retry on 503 -> 200
+    mock.push(StatusCode::SERVICE_UNAVAILABLE, vec![], "busy");
+    mock.push(StatusCode::OK, vec![], r#"{"ok":true}"#);
+    let j = send_aws_json(
+        &clouds,
+        &keys,
+        "logs",
+        "us-east-1",
+        None,
+        "Logs_20140328.DescribeLogGroups",
+        "1.1",
+        &json!({}),
+        "list logs",
+        true,
+    )
+    .await
+    .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(j["ok"], true);
+
+    // 3. read_s3_rest with ConnectionSettings (429 retry + max_body_bytes cap + 403 fail)
+    let settings = ConnectionSettings {
+        project_id: Uuid::nil(),
+        connection_id: Uuid::nil(),
+        provider: "aws".into(),
+        config: Map::from_iter([
+            ("region".into(), json!("us-east-1")),
+            ("authMethod".into(), json!("aws-access-key")),
+        ]),
+        secrets: Map::from_iter([
+            ("accessKeyId".into(), json!("AKIAEXAMPLE")),
+            ("secretAccessKey".into(), json!("SECRETEXAMPLE")),
+        ]),
+    };
+    mock.push(StatusCode::TOO_MANY_REQUESTS, vec![], "slow");
+    mock.push(StatusCode::OK, vec![], "abcdefghij");
+    let s3_bytes = read_s3_rest(
+        &clouds,
+        &settings,
+        "",
+        "",
+        "/bkt/obj",
+        &[("versionId", "1")],
+        4,
+        "read s3",
+    )
+    .await
+    .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(s3_bytes, b"abcd");
+
+    mock.push(
+        StatusCode::FORBIDDEN,
+        vec![],
+        "<Error><Code>AccessDenied</Code><Message>no</Message></Error>",
+    );
+    assert!(read_s3_rest(
+        &clouds,
+        &settings,
+        "us-east-1",
+        "",
+        "/bkt/obj",
+        &[],
+        10,
+        "read s3"
+    )
+    .await
+    .is_err());
+
+    // 4. caller_identity & trusted_principal_arn across partitions + missing account error
+    mock.push(
+        StatusCode::OK,
+        vec![],
+        "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account><Arn>arn:aws-us-gov:iam::123456789012:user/bot</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>",
+    );
+    let gov = caller_identity(&clouds, &keys, "us-gov-west-1")
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(
+        gov.trusted_principal_arn(),
+        "arn:aws-us-gov:iam::123456789012:root"
+    );
+
+    let cn = AwsCallerIdentity {
+        account: "111122223333".into(),
+        arn: "arn:aws-cn:iam::111122223333:user/u".into(),
+    };
+    assert_eq!(
+        cn.trusted_principal_arn(),
+        "arn:aws-cn:iam::111122223333:root"
+    );
+    let comm = AwsCallerIdentity {
+        account: "111122223333".into(),
+        arn: "arn:aws:iam::111122223333:user/u".into(),
+    };
+    assert_eq!(
+        comm.trusted_principal_arn(),
+        "arn:aws:iam::111122223333:root"
+    );
+
+    mock.push(StatusCode::OK, vec![], "<GetCallerIdentityResponse/>");
+    assert!(caller_identity(&clouds, &keys, "us-east-1").await.is_err());
+    Ok(())
 }

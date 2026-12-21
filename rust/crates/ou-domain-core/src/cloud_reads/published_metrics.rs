@@ -1516,6 +1516,16 @@ async fn read_gcp_published(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+    use axum::extract::Path;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::any;
+    use axum::Router;
+    use base64::Engine as _;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
 
     fn stub_metric(name: &str, status: &str, block: Option<&str>) -> CloudPublishedMetric {
         CloudPublishedMetric {
@@ -1608,5 +1618,283 @@ mod tests {
             vec!["cloudsql.googleapis.com/".to_string()]
         );
         assert!(gcp_metric_prefixes_of_type("not_a_type").is_empty());
+    }
+
+    #[tokio::test]
+    async fn read_aws_and_gcp_published_metrics_cover_splits_unit_probe_and_descriptors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+        let der: Pkcs8V1Der<'_> = key.as_der()?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+        let pem = format!("-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n");
+        let sa = json!({
+            "type": "service_account",
+            "project_id": "shop-prod",
+            "private_key_id": "kid-pub-1",
+            "private_key": pem,
+            "client_email": "reader@shop-prod.iam.gserviceaccount.com",
+            "token_uri": "https://oauth2.googleapis.com/token"
+        })
+        .to_string();
+
+        let app = Router::new().route(
+            "/{*rest}",
+            any(|Path(rest): Path<String>, headers: HeaderMap| async move {
+                let target = headers
+                    .get("x-amz-target")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if rest.contains("token") {
+                    return (
+                        StatusCode::OK,
+                        json!({"access_token": "gcp-pub-tok", "expires_in": 3600}).to_string(),
+                    );
+                }
+                if target.ends_with(".ListMetrics") {
+                    return (
+                        StatusCode::OK,
+                        json!({
+                            "Metrics": [
+                                {
+                                    "Namespace": "AWS/EC2",
+                                    "MetricName": "CustomProbeMetric",
+                                    "Dimensions": [{ "Name": "InstanceId", "Value": "i-123" }]
+                                },
+                                {
+                                    "Namespace": "AWS/EC2",
+                                    "MetricName": "SplitOnlyMetric",
+                                    "Dimensions": [
+                                        { "Name": "InstanceId", "Value": "i-123" },
+                                        { "Name": "Queue", "Value": "high" }
+                                    ]
+                                }
+                            ]
+                        })
+                        .to_string(),
+                    );
+                }
+                if target.ends_with(".GetMetricData") {
+                    return (
+                        StatusCode::OK,
+                        json!({
+                            "MetricDataResults": [{
+                                "Id": "u3",
+                                "Timestamps": [1_700_000_000],
+                                "Values": [42.0]
+                            }]
+                        })
+                        .to_string(),
+                    );
+                }
+                if rest.contains("metricDescriptors") {
+                    return (
+                        StatusCode::OK,
+                        json!({
+                            "metricDescriptors": [
+                                {
+                                    "type": "cloudsql.googleapis.com/database/cpu/utilization",
+                                    "displayName": "CPU Utilization",
+                                    "description": "Fractional CPU",
+                                    "unit": "1",
+                                    "metricKind": "GAUGE",
+                                    "valueType": "DOUBLE",
+                                    "launchStage": "GA",
+                                    "monitoredResourceTypes": ["cloudsql_database"],
+                                    "labels": [{ "key": "database", "valueType": "STRING" }]
+                                },
+                                {
+                                    "type": "cloudsql.googleapis.com/database/old_metric",
+                                    "metricKind": "GAUGE",
+                                    "valueType": "DOUBLE",
+                                    "launchStage": "DEPRECATED",
+                                    "monitoredResourceTypes": ["cloudsql_database"],
+                                    "labels": []
+                                },
+                                {
+                                    "type": "cloudsql.googleapis.com/database/unreadable_str",
+                                    "metricKind": "DELTA",
+                                    "valueType": "STRING",
+                                    "launchStage": "GA",
+                                    "monitoredResourceTypes": ["cloudsql_database"],
+                                    "labels": []
+                                }
+                            ]
+                        })
+                        .to_string(),
+                    );
+                }
+                (StatusCode::OK, "{}".to_string())
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "AKIAEXAMPLE".into(),
+                secret_access_key: "SECRETEXAMPLE".into(),
+                session_token: None,
+            },
+        )?;
+        let budget = ReadBudget::new(100, std::time::Duration::from_secs(10));
+        let now = Utc::now();
+
+        // AWS published metrics (missing place error + success with split-only & unit probe)
+        let aws_settings = ConnectionSettings {
+            project_id: Uuid::nil(),
+            connection_id: Uuid::nil(),
+            provider: "aws".into(),
+            config: Map::from_iter([
+                ("region".into(), json!("us-east-1")),
+                ("accountId".into(), json!("123456789012")),
+                ("authMethod".into(), json!("aws-access-key")),
+            ]),
+            secrets: Map::from_iter([
+                ("accessKeyId".into(), json!("AKIAEXAMPLE")),
+                ("secretAccessKey".into(), json!("SECRETEXAMPLE")),
+            ]),
+        };
+        let aws_ctx = CloudResourceMetricsContext {
+            resource_id: "r-1".into(),
+            project_id: "p-1".into(),
+            name: "vm-1".into(),
+            provider: "aws".into(),
+            resource_type: "AWS::EC2::Instance".into(),
+            account_id: Some("123456789012".into()),
+            region: Some("us-east-1".into()),
+            provider_resource_id: Some("i-123".into()),
+            telemetry_attributes: None,
+            connection_id: Some("c-1".into()),
+            read_interval_in_minutes: 5,
+            added_metrics: Vec::new(),
+            sibling_resources: Vec::new(),
+        };
+        let mut learned = HashMap::new();
+        assert!(read_aws_published(
+            &clouds,
+            &aws_settings,
+            &budget,
+            &Map::new(),
+            &aws_ctx,
+            &BTreeMap::new(),
+            &[],
+            now,
+            &mut learned
+        )
+        .await
+        .is_err());
+
+        let attrs = BTreeMap::from([
+            (
+                AWS_CLOUDWATCH_NAMESPACE_ATTRIBUTE.to_string(),
+                "AWS/EC2".into(),
+            ),
+            (
+                format!("{AWS_CLOUDWATCH_DIMENSION_PREFIX}InstanceId"),
+                "i-123".into(),
+            ),
+        ]);
+        let added = vec![CloudAddedMetric {
+            key: "k-probe".into(),
+            provider: "aws".into(),
+            scope: "resource".into(),
+            resource_type: "AWS::EC2::Instance".into(),
+            cloud_resource_id: Some("r-1".into()),
+            azure_resource_id: None,
+            account_id: Some("123456789012".into()),
+            region: Some("us-east-1".into()),
+            dimensions: Some(vec![CloudAddedMetricDimension {
+                name: "InstanceId".into(),
+                value: "i-123".into(),
+            }]),
+            resource_labels: None,
+            namespace: Some("AWS/EC2".into()),
+            name: "CustomProbeMetric".into(),
+            aggregation: "Average".into(),
+            grain: None,
+            unit: String::new(),
+            split_by: None,
+            resource_label_keys: None,
+            added_at: "2026-12-01T00:00:00Z".into(),
+            added_by_user_id: None,
+        }];
+        let aws_out = read_aws_published(
+            &clouds,
+            &aws_settings,
+            &budget,
+            &Map::new(),
+            &aws_ctx,
+            &attrs,
+            &added,
+            now,
+            &mut learned,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(aws_out
+            .metrics
+            .iter()
+            .any(|m| m.name == "CustomProbeMetric" && m.unit == "Bytes"));
+        assert!(aws_out
+            .metrics
+            .iter()
+            .any(|m| m.name == "SplitOnlyMetric" && m.is_split_required == Some(true)));
+        assert_eq!(learned.get("k-probe").map(String::as_str), Some("Bytes"));
+
+        // GCP published metrics (missing place error + descriptors with deprecated/unreadable/splits)
+        let gcp_settings = ConnectionSettings {
+            project_id: Uuid::nil(),
+            connection_id: Uuid::nil(),
+            provider: "gcp".into(),
+            config: Map::from_iter([("projectId".into(), json!("shop-prod"))]),
+            secrets: Map::from_iter([("serviceAccountJson".into(), json!(sa))]),
+        };
+        let bad_gcp_ctx = CloudResourceMetricsContext {
+            resource_type: "unknown_gcp_type".into(),
+            ..aws_ctx.clone()
+        };
+        assert!(read_gcp_published(
+            &clouds,
+            &gcp_settings,
+            &budget,
+            &Map::new(),
+            &bad_gcp_ctx,
+            &BTreeMap::new(),
+            &[]
+        )
+        .await
+        .is_err());
+
+        let gcp_ctx = CloudResourceMetricsContext {
+            provider: "gcp".into(),
+            resource_type: "cloudsql_database".into(),
+            account_id: Some("shop-prod".into()),
+            ..aws_ctx
+        };
+        let gcp_out = read_gcp_published(
+            &clouds,
+            &gcp_settings,
+            &budget,
+            &Map::new(),
+            &gcp_ctx,
+            &BTreeMap::new(),
+            &[],
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(gcp_out.metrics.len(), 3);
+        assert!(gcp_out
+            .metrics
+            .iter()
+            .any(|m| m.block.as_deref() == Some("deprecated")));
+        assert!(gcp_out
+            .metrics
+            .iter()
+            .any(|m| m.block.as_deref() == Some("unreadable")));
+        Ok(())
     }
 }

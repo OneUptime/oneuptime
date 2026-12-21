@@ -486,6 +486,14 @@ mod tests {
     use super::super::savings::json;
     use super::super::savings::tests_fixture;
     use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::any;
+    use axum::Router;
+    use serde_json::json as sjson;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -567,6 +575,147 @@ mod tests {
             })
             .collect();
         assert_eq!(read, node);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn read_savings_handles_govcloud_org_non_org_and_budget_spent() -> TestResult {
+        let now = Utc::now();
+        // 1. GovCloud -> NotSetUp with commitments warning
+        let mut gov_cfg = Map::new();
+        gov_cfg.insert("regions".into(), sjson!("us-gov-west-1"));
+        gov_cfg.insert("accountId".into(), sjson!("111122223333"));
+        let gov_settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "aws".into(),
+            config: gov_cfg,
+            secrets: Map::new(),
+        };
+        let keys = AwsKeys {
+            access_key_id: "AKIA1234567890123456".into(),
+            secret_access_key: "secret".into(),
+            session_token: None,
+        };
+        let app = Router::new()
+            .route(
+                "/aws/sts/{region}/",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>111122223333</Account><Arn>arn:aws:iam::111122223333:user/u</Arn><UserId>AIDA</UserId></GetCallerIdentityResult></GetCallerIdentityResponse>",
+                    )
+                }),
+            )
+            .route(
+                "/aws/{service}/{region}/",
+                any(|headers: HeaderMap| async move {
+                    let target = headers
+                        .get("x-amz-target")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default();
+                    if target.contains("ListRecommendations") {
+                        return (
+                            StatusCode::OK,
+                            sjson!({
+                                "items": [{
+                                    "recommendationId": "rec-1",
+                                    "accountId": "111122223333",
+                                    "region": "us-east-1",
+                                    "resourceId": "i-0123456789abcdef0",
+                                    "resourceArn": "arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0",
+                                    "currentResourceType": "Ec2Instance",
+                                    "recommendedResourceType": "Ec2Instance",
+                                    "actionType": "Rightsize",
+                                    "estimatedMonthlySavings": 45.0,
+                                    "estimatedMonthlyCost": 120.0,
+                                    "currencyCode": "USD",
+                                    "currentResourceSummary": "m5.large",
+                                    "recommendedResourceSummary": "m5.medium",
+                                    "source": "ComputeOptimizer"
+                                }]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if target.contains("GetSavingsPlansCoverage") {
+                        return (StatusCode::OK, sjson!({"SavingsPlansCoverages": []}).to_string());
+                    }
+                    if target.contains("GetReservationCoverage") {
+                        return (StatusCode::OK, sjson!({"CoveragesByTime": []}).to_string());
+                    }
+                    if target.contains("GetSavingsPlansUtilization") {
+                        return (StatusCode::OK, sjson!({"SavingsPlansUtilizationsByTime": []}).to_string());
+                    }
+                    if target.contains("GetReservationUtilization") {
+                        return (StatusCode::OK, sjson!({"UtilizationsByTime": []}).to_string());
+                    }
+                    (StatusCode::OK, sjson!({}).to_string())
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let clouds = Clouds::local(&format!("http://{addr}"), keys)?;
+
+        let budget = ReadBudget::new(50, Duration::from_secs(20));
+        let gov_res = read_savings(&clouds, &gov_settings, &Map::new(), now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(gov_res.complete);
+        assert_eq!(gov_res.accounts[0].state, CostState::NotSetUp);
+        assert_eq!(gov_res.commitments.len(), 1);
+
+        // management_account_id helper
+        let mut org_cfg = Map::new();
+        org_cfg.insert("authMethod".into(), sjson!("aws-access-key"));
+        org_cfg.insert("scope".into(), sjson!("organization"));
+        org_cfg.insert(
+            "roleArn".into(),
+            sjson!("arn:aws:iam::999988887777:role/OrgRead"),
+        );
+        let mut aws_sec = Map::new();
+        aws_sec.insert("accessKeyId".into(), sjson!("AKIA1234567890123456"));
+        aws_sec.insert("secretAccessKey".into(), sjson!("secret"));
+        let org_settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "aws".into(),
+            config: org_cfg,
+            secrets: aws_sec.clone(),
+        };
+        assert_eq!(management_account_id(&org_settings), "999988887777");
+        assert_eq!(management_account_id(&gov_settings), "");
+
+        // 2. Commercial single account (caller_identity fallback when state/config has no accountId)
+        let mut single_cfg = Map::new();
+        single_cfg.insert("authMethod".into(), sjson!("aws-access-key"));
+        let single_settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "aws".into(),
+            config: single_cfg,
+            secrets: aws_sec,
+        };
+        let res_single = read_savings(&clouds, &single_settings, &Map::new(), now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(res_single.complete);
+        assert_eq!(res_single.recommendations.len(), 1);
+        assert!(res_single.commitment_inventory.is_some());
+
+        // 3. Organization read + zero-call budget spent path
+        let res_org = read_savings(&clouds, &org_settings, &Map::new(), now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(res_org.complete);
+        let zero_budget = ReadBudget::new(0, Duration::from_secs(10));
+        let res_spent = read_savings(&clouds, &org_settings, &Map::new(), now, &zero_budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!res_spent.complete);
         Ok(())
     }
 }

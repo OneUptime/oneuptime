@@ -1732,4 +1732,175 @@ mod tests {
             vec!["11111111-1111-4111-8111-111111111111".to_string()]
         );
     }
+
+    #[tokio::test]
+    async fn welcome_checklist_pure_rules_legacy_check_gaps_and_acknowledge_test_page_work(
+    ) -> TestResult {
+        // Pure helpers across every goal, step, off-product, and mutation variant
+        assert!(validate_goals_input(&[json!(42)]).is_err());
+        assert_eq!(
+            validate_goals_input(&[json!("explore"), json!("uptime"), json!("uptime")])?,
+            vec!["uptime".to_string(), "explore".to_string()]
+        );
+        for g in [
+            "uptime",
+            "on_call",
+            "status_page",
+            "telemetry",
+            "infrastructure",
+            "import",
+            "explore",
+            "bogus",
+        ] {
+            let _ = steps_of_goal(g);
+        }
+        assert!(!get_steps_for_goals(None).is_empty());
+        assert_eq!(
+            get_steps_for_goals(Some(&[
+                "telemetry".into(),
+                "infrastructure".into(),
+                "import".into()
+            ])),
+            vec!["import", "infrastructure", "telemetry", "on_call"]
+        );
+
+        let all_off: HashSet<ProductKey> = [
+            ProductKey::Monitors,
+            ProductKey::Hosts,
+            ProductKey::Kubernetes,
+            ProductKey::Cloud,
+            ProductKey::Docker,
+            ProductKey::Services,
+            ProductKey::OnCall,
+            ProductKey::StatusPages,
+        ]
+        .into_iter()
+        .collect();
+        for step in [
+            "monitor",
+            "infrastructure",
+            "telemetry",
+            "on_call",
+            "status_page",
+        ] {
+            assert!(is_welcome_step_off_on_server(step, &all_off), "{step}");
+        }
+        assert!(!is_welcome_step_off_on_server("team", &all_off));
+
+        let mut reached = HashSet::new();
+        assert!(should_ask_for_goals(None, true, false, &reached));
+        assert!(is_welcome_step_done(
+            "import",
+            &WelcomeOutcomeFacts {
+                reached: &reached,
+                has_policy_that_pages_someone: false,
+                has_finished_import: true,
+            }
+        ));
+        assert!(is_welcome_step_done(
+            "on_call",
+            &WelcomeOutcomeFacts {
+                reached: &reached,
+                has_policy_that_pages_someone: true,
+                has_finished_import: false,
+            }
+        ));
+        reached.insert("first_logs_received".to_string());
+        assert!(is_welcome_step_done_by_milestones("telemetry", &reached));
+        assert!(is_legacy_checklist_complete(&LegacyChecklistCounts {
+            monitors: 1,
+            status_pages: 1,
+            team_members: 2,
+            on_call_policies: 1,
+        }));
+        assert!(!is_legacy_checklist_complete(&LegacyChecklistCounts {
+            monitors: 1,
+            status_pages: 0,
+            team_members: 1,
+            on_call_policies: 0,
+        }));
+
+        // Legacy check mutation complete + already checked no-op
+        let (st1, _, ch1) = apply_welcome_checklist_mutation(
+            None,
+            &WelcomeChecklistMutation::ApplyLegacyCheck {
+                is_complete: true,
+                at_iso: "2026-12-18T10:00:00.000Z".into(),
+            },
+        );
+        assert!(ch1);
+        let (_, _, ch2) = apply_welcome_checklist_mutation(
+            Some(&st1),
+            &WelcomeChecklistMutation::ApplyLegacyCheck {
+                is_complete: true,
+                at_iso: "2026-12-18T10:01:00.000Z".into(),
+            },
+        );
+        assert!(!ch2);
+
+        // HTTP routes: pending invite gap + import goal + acknowledge test page + legacy complete project
+        let (app, store, owner, _member) = setup_app(false, PlanType::Growth)?;
+        store.set_project_welcome_checklist(
+            PROJECT_ID,
+            Some(json!(["import", "on_call"])),
+            Some(json!({"legacyCheckedAt": "2026-12-01T00:00:00Z"})),
+        );
+        store.set_finished_tool_import(PROJECT_ID, true);
+        store.set_policy_pages_someone(PROJECT_ID, true);
+        store.insert_team_member(crate::state::TeamMemberRecord {
+            id: "tm-pending-1".into(),
+            project_id: PROJECT_ID.into(),
+            team_id: "team-1".into(),
+            user_id: None,
+            email: "pending@example.com".into(),
+            name: "Pending".into(),
+            has_accepted_invitation: false,
+            has_signed_up: false,
+            invitation_email_sent: true,
+            invitation_token: "tok-p".into(),
+        });
+        let (status, body) = send_json(
+            &app,
+            Method::GET,
+            "/api/welcome-checklist",
+            Some(&owner),
+            Some(PROJECT_ID),
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        let team_step = body["steps"]
+            .as_array()
+            .and_then(|a| a.iter().find(|s| s["step"] == "team"))
+            .ok_or("team step")?;
+        assert_eq!(
+            team_step["gap"]["check"],
+            WELCOME_GAP_INVITATION_NOT_ACCEPTED
+        );
+
+        // Legacy-complete project auto-finishes on first GET
+        let (app2, store2, owner2, _) = setup_app(false, PlanType::Growth)?;
+        store2.set_project_welcome_checklist(PROJECT_ID, None, None);
+        store2.set_legacy_checklist_counts(
+            PROJECT_ID,
+            LegacyChecklistCounts {
+                monitors: 2,
+                status_pages: 1,
+                team_members: 3,
+                on_call_policies: 1,
+            },
+        );
+        let (st_leg, leg_body) = send_json(
+            &app2,
+            Method::GET,
+            "/api/welcome-checklist",
+            Some(&owner2),
+            Some(PROJECT_ID),
+            None,
+        )
+        .await?;
+        assert_eq!(st_leg, StatusCode::OK);
+        assert_eq!(leg_body["isFinished"], true);
+        Ok(())
+    }
 }
