@@ -1,3 +1,5 @@
+mod coverage;
+
 use super::*;
 use crate::config::AgentRuntimeConfig;
 use crate::framework::build_http_client;

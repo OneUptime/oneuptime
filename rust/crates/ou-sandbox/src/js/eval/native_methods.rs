@@ -446,6 +446,11 @@ impl Evaluator {
         depth: usize,
         callee: Callee<'_>,
     ) -> Result<JsValue, SandboxError> {
+        if matches!(method, "call" | "apply" | "bind" | "toString") {
+            return self
+                .call_bound_or_global_native_method(handle, method, args, depth, callee)
+                .await;
+        }
         match handle {
             NativeHandle::BuiltinFn(Builtin::String) => match method {
                 "fromCharCode" => {

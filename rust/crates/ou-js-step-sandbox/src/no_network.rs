@@ -197,39 +197,62 @@ mod linux {
     use std::path::Path;
     use std::process::Command;
 
+    pub(super) trait NoNetworkOps {
+        fn apply_filter(&self) -> bool;
+        fn socket_refused(&self, family: AddressFamily) -> bool;
+        fn exec_program(&self, program: &OsString, args: &[OsString]) -> u8;
+    }
+
+    struct RealNoNetworkOps;
+
+    impl NoNetworkOps for RealNoNetworkOps {
+        fn apply_filter(&self) -> bool {
+            keep_off_network()
+        }
+
+        fn socket_refused(&self, family: AddressFamily) -> bool {
+            matches!(
+                socket_with(family, SocketType::STREAM, SocketFlags::CLOEXEC, None),
+                Err(Errno::ACCESS)
+            )
+        }
+
+        fn exec_program(&self, program: &OsString, args: &[OsString]) -> u8 {
+            let _not_run = Command::new(program).args(args).exec();
+            exit::INTERNAL
+        }
+    }
+
     pub(super) fn main(args: Vec<OsString>) -> u8 {
+        main_with(args, &RealNoNetworkOps)
+    }
+
+    pub(super) fn main_with(args: Vec<OsString>, ops: &dyn NoNetworkOps) -> u8 {
         let Some(first) = args.get(1) else {
             return exit::USAGE;
         };
         if args.len() == 2 && first.to_str() == Some("check") {
-            return check();
+            return check_with(ops);
         }
         // A program by its full path only, never looked up on PATH.
         if !Path::new(first).is_absolute() {
             return exit::USAGE;
         }
-        if !keep_off_network() {
+        if !ops.apply_filter() {
             return exit::NO_FILTER;
         }
-        let _not_run = Command::new(first).args(&args[2..]).exec();
-        exit::INTERNAL
+        ops.exec_program(first, &args[2..])
     }
 
     /// Whether a socket is refused once the filter is set: an IPv4, an IPv6 and a Unix one. The
     /// check's own process is the one kept off the network, and it ends.
-    fn check() -> u8 {
-        if !keep_off_network() {
+    fn check_with(ops: &dyn NoNetworkOps) -> u8 {
+        if !ops.apply_filter() {
             return exit::NO_FILTER;
         }
-        let refused = |family: AddressFamily| {
-            matches!(
-                socket_with(family, SocketType::STREAM, SocketFlags::CLOEXEC, None),
-                Err(Errno::ACCESS)
-            )
-        };
-        if refused(AddressFamily::INET)
-            && refused(AddressFamily::INET6)
-            && refused(AddressFamily::UNIX)
+        if ops.socket_refused(AddressFamily::INET)
+            && ops.socket_refused(AddressFamily::INET6)
+            && ops.socket_refused(AddressFamily::UNIX)
         {
             0
         } else {
@@ -245,6 +268,9 @@ mod linux {
 ))]
 mod tests {
     use super::*;
+    use crate::exit;
+    use rustix::net::AddressFamily;
+    use std::process::Command;
 
     /// The filter is Node's, instruction for instruction: the architecture checked first, x32's
     /// calls killed (on x86_64), each refused call answered with its error, and the rest allowed.
@@ -272,7 +298,7 @@ mod tests {
             assert_eq!(
                 (program[4].code, program[4].k, program[4].jt, program[4].jf),
                 (
-                    code(libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K),
+                    code(libc::BPF_JMP | libc::BPF_JGE | BPF_K_U32),
                     0x4000_0000,
                     0,
                     1
@@ -305,5 +331,135 @@ mod tests {
             program.last().map(|last| (last.code, last.k)),
             Some((ret, libc::SECCOMP_RET_ALLOW))
         );
+    }
+
+    const BPF_K_U32: u32 = libc::BPF_K;
+
+    #[test]
+    fn no_network_main_usage_and_filter_failure_paths() {
+        struct FakeOps {
+            filter_ok: bool,
+            refuse_inet: bool,
+            refuse_inet6: bool,
+            refuse_unix: bool,
+        }
+
+        impl linux::NoNetworkOps for FakeOps {
+            fn apply_filter(&self) -> bool {
+                self.filter_ok
+            }
+
+            fn socket_refused(&self, family: AddressFamily) -> bool {
+                if family == AddressFamily::INET {
+                    self.refuse_inet
+                } else if family == AddressFamily::INET6 {
+                    self.refuse_inet6
+                } else {
+                    self.refuse_unix
+                }
+            }
+
+            fn exec_program(&self, _program: &OsString, _args: &[OsString]) -> u8 {
+                0
+            }
+        }
+
+        let all_ok = FakeOps {
+            filter_ok: true,
+            refuse_inet: true,
+            refuse_inet6: true,
+            refuse_unix: true,
+        };
+        assert_eq!(main(vec![OsString::from("prog")]), exit::USAGE);
+        assert_eq!(
+            main(vec![OsString::from("prog"), OsString::from("relative")]),
+            exit::USAGE
+        );
+        assert_eq!(
+            main(vec![
+                OsString::from("prog"),
+                OsString::from("check"),
+                OsString::from("extra"),
+            ]),
+            exit::USAGE
+        );
+        assert_eq!(
+            linux::main_with(
+                vec![OsString::from("prog"), OsString::from("check")],
+                &FakeOps {
+                    filter_ok: false,
+                    ..all_ok
+                }
+            ),
+            exit::NO_FILTER
+        );
+        assert_eq!(
+            linux::main_with(
+                vec![OsString::from("prog"), OsString::from("check")],
+                &FakeOps {
+                    refuse_unix: false,
+                    ..all_ok
+                }
+            ),
+            exit::NO_FILTER
+        );
+        assert_eq!(
+            linux::main_with(
+                vec![OsString::from("prog"), OsString::from("/bin/true")],
+                &FakeOps {
+                    filter_ok: false,
+                    ..all_ok
+                }
+            ),
+            exit::NO_FILTER
+        );
+        assert_eq!(
+            linux::main_with(
+                vec![OsString::from("prog"), OsString::from("/bin/true")],
+                &all_ok
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn no_network_live_seccomp_check_exec_and_missing_binary(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const CHILD_MODE: &str = "OU_JS_SANDBOX_NO_NET_MODE";
+
+        if let Ok(mode) = std::env::var(CHILD_MODE) {
+            let code = match mode.as_str() {
+                "check" => main(vec![OsString::from("no-net"), OsString::from("check")]),
+                "exec_true" => main(vec![OsString::from("no-net"), OsString::from("/bin/true")]),
+                "exec_missing" => main(vec![
+                    OsString::from("no-net"),
+                    OsString::from("/nonexistent-oneuptime-sandbox-binary"),
+                ]),
+                _ => exit::USAGE,
+            };
+            std::process::exit(i32::from(code));
+        }
+
+        let exe = std::env::current_exe()?;
+        for (mode, expected) in [
+            ("check", 0),
+            ("exec_true", 0),
+            ("exec_missing", i32::from(exit::INTERNAL)),
+        ] {
+            let status = Command::new(&exe)
+                .args([
+                    "--exact",
+                    "no_network::tests::no_network_live_seccomp_check_exec_and_missing_binary",
+                    "--test-threads=1",
+                ])
+                .env(CHILD_MODE, mode)
+                .status()?;
+            assert_eq!(
+                status.code(),
+                Some(expected),
+                "mode={mode} exited with {status}"
+            );
+        }
+        Ok(())
     }
 }

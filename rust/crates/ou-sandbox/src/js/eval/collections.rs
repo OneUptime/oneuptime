@@ -1069,4 +1069,149 @@ mod tests {
             "expected MemoryLimitExceeded, got {over_err:?}"
         );
     }
+
+    #[test]
+    fn buffer_namespace_methods_cover_all_encodings_inputs_and_errors() {
+        let host = Arc::new(HostRuntime::new(
+            5_000,
+            1_000_000,
+            16 * 1024 * 1024,
+            SsrfPolicy::default(),
+            None,
+            None,
+        ));
+        let _scope = crate::js::heap::track_on_this_thread(Arc::clone(&host.memory));
+        let evaluator = Evaluator::new(Arc::clone(&host));
+        let buf_expr = Expr::Ident("Buffer".to_string());
+        let call = |method: &str, args: Vec<JsValue>| {
+            evaluator.call_buffer_ns_method(method, args, Callee::Method(&buf_expr, method))
+        };
+
+        let expect_bytes = |method: &str, args: Vec<JsValue>, expected: &[u8]| {
+            let val = call(method, args).ok();
+            let got = match val {
+                Some(JsValue::Bytes(b)) => Some(b.to_vec()),
+                _ => None,
+            };
+            assert_eq!(got.as_deref(), Some(expected), "method={method}");
+        };
+
+        expect_bytes(
+            "from",
+            vec![JsValue::string("6869"), JsValue::string("hex")],
+            b"hi",
+        );
+        expect_bytes(
+            "from",
+            vec![JsValue::string("aGk="), JsValue::string("base64")],
+            b"hi",
+        );
+        expect_bytes(
+            "from",
+            vec![JsValue::string("aGk"), JsValue::string("base64url")],
+            b"hi",
+        );
+        expect_bytes(
+            "from",
+            vec![JsValue::string("A\u{e9}"), JsValue::string("latin1")],
+            &[0x41, 0xe9],
+        );
+        expect_bytes("from", vec![JsValue::bytes(vec![1, 2])], &[1, 2]);
+        expect_bytes(
+            "from",
+            vec![JsValue::array(vec![
+                JsValue::Number(65.0),
+                JsValue::Number(66.0),
+            ])],
+            b"AB",
+        );
+        let ab = JsValue::Native(NativeHandle::ArrayBuffer(Arc::new(Mutex::new(vec![9, 8]))));
+        expect_bytes("from", vec![ab.clone()], &[9, 8]);
+        let ta = JsValue::Native(NativeHandle::TypedArray(Arc::new(TypedArrayData {
+            kind: TypedArrayKind::Uint8,
+            buffer: Arc::new(Mutex::new(vec![10, 20, 30])),
+            byte_offset: 1,
+            length: 2,
+        })));
+        expect_bytes("from", vec![ta.clone()], &[20, 30]);
+        assert!(call("from", vec![JsValue::Number(1.0)]).is_err());
+
+        expect_bytes(
+            "alloc",
+            vec![JsValue::Number(3.0), JsValue::Number(65.0)],
+            b"AAA",
+        );
+        expect_bytes("allocUnsafe", vec![JsValue::Number(2.0)], &[0, 0]);
+        assert!(call("alloc", vec![JsValue::Number(-1.0)]).is_err());
+
+        expect_bytes(
+            "concat",
+            vec![JsValue::array(vec![
+                JsValue::bytes(vec![1]),
+                ta.clone(),
+                JsValue::Number(9.0),
+            ])],
+            &[1, 20, 30],
+        );
+        expect_bytes("concat", vec![JsValue::Undefined], &[]);
+
+        assert!(matches!(
+            call("isBuffer", vec![JsValue::bytes(vec![1])]),
+            Ok(JsValue::Bool(true))
+        ));
+        assert!(matches!(
+            call("isBuffer", vec![JsValue::Number(1.0)]),
+            Ok(JsValue::Bool(false))
+        ));
+        assert_eq!(
+            call("byteLength", vec![JsValue::string("abc")])
+                .ok()
+                .map(|v| v.to_number()),
+            Some(3.0)
+        );
+        assert_eq!(
+            call("byteLength", vec![JsValue::bytes(vec![1, 2])])
+                .ok()
+                .map(|v| v.to_number()),
+            Some(2.0)
+        );
+        assert_eq!(
+            call("byteLength", vec![ab.clone()])
+                .ok()
+                .map(|v| v.to_number()),
+            Some(2.0)
+        );
+        assert_eq!(
+            call("byteLength", vec![JsValue::Undefined])
+                .ok()
+                .map(|v| v.to_number()),
+            Some(0.0)
+        );
+
+        assert_eq!(
+            call("decode", vec![JsValue::bytes(b"hi".to_vec())])
+                .ok()
+                .map(|v| v.to_js_string()),
+            Some("hi".to_string())
+        );
+        assert_eq!(
+            call("decode", vec![ta, JsValue::string("latin1")])
+                .ok()
+                .map(|v| v.to_js_string()),
+            Some("\u{14}\u{1e}".to_string())
+        );
+        assert_eq!(
+            call("decode", vec![ab, JsValue::string("ascii")])
+                .ok()
+                .map(|v| v.to_js_string()),
+            Some("\t\u{8}".to_string())
+        );
+        assert_eq!(
+            call("decode", vec![JsValue::Undefined])
+                .ok()
+                .map(|v| v.to_js_string()),
+            Some(String::new())
+        );
+        assert!(call("noSuchMethod", vec![]).is_err());
+    }
 }

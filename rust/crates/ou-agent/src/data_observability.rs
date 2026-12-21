@@ -507,4 +507,175 @@ mod tests {
                 .is_err_and(|e| !e.contains("pw"))
         );
     }
+
+    #[test]
+    fn endpoint_tls_ca_checks_login_and_report_target_cover_all_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Endpoint parsing edge cases: bad chars, broken IPv6 brackets, bare IPv6, invalid host, bad port
+        assert!(parse_database_endpoint("db.local/path", DATABASE_ENDPOINT_ENV, 5432).is_err());
+        assert!(parse_database_endpoint("[::1", DATABASE_ENDPOINT_ENV, 5432).is_err());
+        assert!(parse_database_endpoint("[not-ipv6]:5432", DATABASE_ENDPOINT_ENV, 5432).is_err());
+        assert!(parse_database_endpoint("[::1]extra", DATABASE_ENDPOINT_ENV, 5432).is_err());
+        assert_eq!(
+            parse_database_endpoint("::1", DATABASE_ENDPOINT_ENV, 5432),
+            Ok(("::1".to_string(), 5432))
+        );
+        assert!(parse_database_endpoint("bad_host!:5432", DATABASE_ENDPOINT_ENV, 5432).is_err());
+        assert!(parse_database_endpoint("db.local:99999", DATABASE_ENDPOINT_ENV, 5432).is_err());
+
+        // Split host/port resolution & errors
+        assert_eq!(
+            resolve_endpoint(
+                &env(&[
+                    (DATABASE_ENDPOINT_HOST_ENV, "::1"),
+                    (DATABASE_ENDPOINT_PORT_ENV, "6432"),
+                ]),
+                5432
+            ),
+            Ok(("::1".to_string(), 6432))
+        );
+        assert_eq!(
+            resolve_endpoint(&env(&[(DATABASE_ENDPOINT_HOST_ENV, "db.local")]), 5432),
+            Ok(("db.local".to_string(), 5432))
+        );
+        assert!(resolve_endpoint(
+            &env(&[
+                (DATABASE_ENDPOINT_HOST_ENV, "db.local"),
+                (DATABASE_ENDPOINT_PORT_ENV, "notaport"),
+            ]),
+            5432
+        )
+        .is_err());
+        assert!(resolve_endpoint(&env(&[]), 5432).is_err());
+
+        // Missing system, bad switches, NoVerify TLS, Verify TLS with valid/missing/control-char/oversized CA
+        assert!(
+            !resolve_data_observability_settings(&env(&[
+                (DATA_OBSERVABILITY_ENV, "true"),
+                (DATABASE_USERNAME_ENV, "u"),
+            ]))
+            .is_on
+        );
+        assert!(
+            !resolve_data_observability_settings(&env(&[
+                (DATA_OBSERVABILITY_ENV, "true"),
+                (DATABASE_SYSTEM_ENV, "postgresql"),
+                (DATABASE_USERNAME_ENV, "u"),
+            ]))
+            .is_on
+        );
+        assert!(
+            !resolve_data_observability_settings(&env(&[
+                (DATA_OBSERVABILITY_ENV, "true"),
+                (DATABASE_SYSTEM_ENV, "postgresql"),
+                (DATABASE_ENDPOINT_ENV, "db.local:5432"),
+                (DATABASE_USERNAME_ENV, "u"),
+                (DATABASE_TLS_INSECURE_ENV, "maybe"),
+            ]))
+            .is_on
+        );
+        assert!(
+            !resolve_data_observability_settings(&env(&[
+                (DATA_OBSERVABILITY_ENV, "true"),
+                (DATABASE_SYSTEM_ENV, "postgresql"),
+                (DATABASE_ENDPOINT_ENV, "db.local:5432"),
+                (DATABASE_USERNAME_ENV, "u"),
+                (DATABASE_TLS_INSECURE_ENV, "false"),
+                (DATABASE_TLS_INSECURE_SKIP_VERIFY_ENV, "maybe"),
+            ]))
+            .is_on
+        );
+
+        let no_verify = resolve_data_observability_settings(&env(&[
+            (DATA_OBSERVABILITY_ENV, "true"),
+            (DATABASE_SYSTEM_ENV, "postgresql"),
+            (DATABASE_ENDPOINT_ENV, "db.local:5432"),
+            (DATABASE_USERNAME_ENV, "u"),
+            (DATABASE_TLS_INSECURE_ENV, "false"),
+            (DATABASE_TLS_INSECURE_SKIP_VERIFY_ENV, "true"),
+        ]));
+        assert!(no_verify.is_on);
+        assert_eq!(
+            no_verify.reader.as_ref().map(|r| r.tls),
+            Some(DatabaseTlsMode::NoVerify)
+        );
+        // Debug format redacts logins
+        assert!(format!("{:?}", no_verify.reader).contains("db.local"));
+
+        let dir = tempfile::tempdir()?;
+        let ca_file = dir.path().join("ca.pem");
+        std::fs::write(
+            &ca_file,
+            b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+        )?;
+        let ca_str = ca_file.display().to_string();
+        let verified = resolve_data_observability_settings(&env(&[
+            (DATA_OBSERVABILITY_ENV, "true"),
+            (DATABASE_SYSTEM_ENV, "postgresql"),
+            (DATABASE_ENDPOINT_ENV, "db.local:5432"),
+            (DATABASE_USERNAME_ENV, "u"),
+            (DATABASE_TLS_INSECURE_ENV, "false"),
+            (AI_DATABASE_CA_FILE_ENV, &ca_str),
+        ]));
+        assert!(verified.is_on);
+        assert!(verified
+            .reader
+            .as_ref()
+            .and_then(|r| r.ca_pem.as_ref())
+            .is_some());
+
+        // Checks password without username -> off
+        let bad_checks = resolve_data_observability_settings(&env(&[
+            (DATA_OBSERVABILITY_ENV, "true"),
+            (DATABASE_SYSTEM_ENV, "postgresql"),
+            (DATABASE_ENDPOINT_ENV, "db.local:5432"),
+            (DATABASE_USERNAME_ENV, "u"),
+            (DATA_OBSERVABILITY_CHECKS_PASSWORD_ENV, "pw-only"),
+        ]));
+        assert!(!bad_checks.is_on);
+
+        // Bad CA paths: control char, nonexistent, oversized
+        assert!(
+            !resolve_data_observability_settings(&env(&[
+                (DATA_OBSERVABILITY_ENV, "true"),
+                (DATABASE_SYSTEM_ENV, "postgresql"),
+                (DATABASE_ENDPOINT_ENV, "db.local:5432"),
+                (DATABASE_USERNAME_ENV, "u"),
+                (DATABASE_TLS_INSECURE_ENV, "false"),
+                (AI_DATABASE_CA_FILE_ENV, "bad\npath"),
+            ]))
+            .is_on
+        );
+        assert!(
+            !resolve_data_observability_settings(&env(&[
+                (DATA_OBSERVABILITY_ENV, "true"),
+                (DATABASE_SYSTEM_ENV, "postgresql"),
+                (DATABASE_ENDPOINT_ENV, "db.local:5432"),
+                (DATABASE_USERNAME_ENV, "u"),
+                (DATABASE_TLS_INSECURE_ENV, "false"),
+                (AI_DATABASE_CA_FILE_ENV, "/nonexistent/ca.pem"),
+            ]))
+            .is_on
+        );
+        let big_ca = dir.path().join("big.pem");
+        std::fs::write(&big_ca, vec![b'x'; (MAX_CA_FILE_BYTES as usize) + 16])?;
+        assert!(read_ca(&big_ca.display().to_string()).is_err());
+
+        // report_target: explicit server address/port override vs reader fallback
+        assert_eq!(
+            report_target(
+                &env(&[
+                    (DATABASE_SERVER_ADDRESS_ENV, "app-db.prod"),
+                    (DATABASE_SERVER_PORT_ENV, "6432"),
+                ]),
+                &verified
+            ),
+            (Some("app-db.prod".to_string()), Some(6432))
+        );
+        assert_eq!(
+            report_target(&env(&[]), &verified),
+            (Some("db.local".to_string()), Some(5432))
+        );
+        Ok(())
+    }
 }

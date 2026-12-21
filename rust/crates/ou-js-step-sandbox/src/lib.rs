@@ -66,3 +66,23 @@ pub fn exit_code_of(code: Option<i32>, signal: Option<i32>) -> Option<u8> {
     }
     signal.and_then(|signal| u8::try_from(128 + signal).ok())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_code_of_maps_codes_signals_and_out_of_range_values() {
+        assert_eq!(exit_code_of(Some(0), None), Some(0));
+        assert_eq!(exit_code_of(Some(42), None), Some(42));
+        assert_eq!(exit_code_of(Some(255), None), Some(255));
+        assert_eq!(exit_code_of(Some(7), Some(9)), Some(7));
+        assert_eq!(exit_code_of(Some(-1), None), None);
+        assert_eq!(exit_code_of(Some(256), None), None);
+        assert_eq!(exit_code_of(None, Some(9)), Some(137));
+        assert_eq!(exit_code_of(None, Some(15)), Some(143));
+        assert_eq!(exit_code_of(None, Some(128)), None);
+        assert_eq!(exit_code_of(None, Some(-200)), None);
+        assert_eq!(exit_code_of(None, None), None);
+    }
+}

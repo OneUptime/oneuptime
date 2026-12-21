@@ -2,6 +2,8 @@
 //! sends, what it changes, what it prints), and against scripted connections for MySQL, which CI
 //! has no server of, and for the executor's own limits.
 
+mod coverage;
+
 use super::drivers::{
     DatabaseConnectOptions, DatabaseDrivers, MongoConnection, RedisConnection, SqlConnection,
     SqlParam,

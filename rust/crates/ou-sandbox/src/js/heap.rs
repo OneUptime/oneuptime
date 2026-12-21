@@ -1057,4 +1057,40 @@ mod tests {
         obj.insert("b".to_string(), JsValue::Number(100.0));
         assert_eq!(obj.enumerable_keys_cloned(), vec!["0", "2", "10", "a", "b"]);
     }
+
+    #[test]
+    fn object_compaction_index_removal_shared_into_inner_and_cell_debug() {
+        let mut obj = JsObjectData::new();
+        obj.insert("0".to_string(), JsValue::Number(1.0));
+        obj.insert("0".to_string(), JsValue::Number(2.0));
+        for i in 0..40 {
+            obj.insert(format!("k{i}"), JsValue::Number(i as f64));
+        }
+        for i in 0..30 {
+            assert!(obj.remove(&format!("k{i}")));
+        }
+        assert!(obj.remove("0"));
+        assert!(!obj.remove("0"));
+        obj.insert("1".to_string(), JsValue::Number(7.0));
+        assert!(obj.all_own_keys_cloned().contains(&"1".to_string()));
+        assert_eq!(obj.enumerable_entries_cloned().len(), 11);
+        let dropped = obj.clear_all();
+        assert!(!dropped.is_empty());
+
+        let unique = Shared::new(String::from("solo"));
+        assert_eq!(unique.into_inner(), "solo");
+        let shared1 = Shared::new(String::from("duo"));
+        let shared2 = shared1.clone();
+        assert_eq!(shared1.into_inner(), "duo");
+        assert_eq!(shared2.as_str(), "duo");
+
+        let arr = SharedCell::new_array(JsArrayData::new(Vec::new()));
+        assert!(arr.is_empty());
+        let cell = SharedCell::new_object(JsObjectData::new());
+        assert!(cell.is_empty());
+        assert_eq!(cell.len(), 0);
+        assert!(format!("{cell:?}").contains("JsObjectData"));
+        let _guard = cell.lock();
+        assert_eq!(format!("{cell:?}"), "[Circular]");
+    }
 }

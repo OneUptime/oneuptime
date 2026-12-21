@@ -809,6 +809,9 @@ impl Evaluator {
                     self.call_builtin_fn(*b, call_args, depth).await
                 }
                 "bind" => Ok(JsValue::Native(NativeHandle::BuiltinFn(*b))),
+                "toString" => Ok(JsValue::string(
+                    JsValue::Native(handle.clone()).to_js_string(),
+                )),
                 _ => Err(callee.not_a_function()),
             },
             NativeHandle::GlobalThis(weak) => {

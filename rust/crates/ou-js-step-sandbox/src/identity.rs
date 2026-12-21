@@ -107,7 +107,11 @@ impl ProcessStatus {
 
 /// The processes here, by number, as `/proc` lists them.
 pub fn process_ids() -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
+    process_ids_in(std::path::Path::new("/proc"))
+}
+
+fn process_ids_in(proc_dir: &std::path::Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(proc_dir) else {
         return Vec::new();
     };
     entries
@@ -139,33 +143,71 @@ mod linux {
     use rustix::process::{Gid, Uid};
     use rustix::thread::{set_thread_groups, set_thread_res_gid, set_thread_res_uid};
 
+    pub(super) trait IdentitySyscalls {
+        fn clear_groups(&self) -> bool;
+        fn set_res_gid(&self, gid: Gid) -> bool;
+        fn set_res_uid(&self, uid: Uid) -> bool;
+        fn self_status(&self) -> Option<ProcessStatus>;
+    }
+
+    pub(super) struct RealIdentitySyscalls;
+
+    impl IdentitySyscalls for RealIdentitySyscalls {
+        fn clear_groups(&self) -> bool {
+            set_thread_groups(&[]).is_ok()
+        }
+
+        fn set_res_gid(&self, gid: Gid) -> bool {
+            set_thread_res_gid(gid, gid, gid).is_ok()
+        }
+
+        fn set_res_uid(&self, uid: Uid) -> bool {
+            set_thread_res_uid(uid, uid, uid).is_ok()
+        }
+
+        fn self_status(&self) -> Option<ProcessStatus> {
+            ProcessStatus::of("self")
+        }
+    }
+
+    pub(super) fn switch_identity_with(identity: u32, sys: &dyn IdentitySyscalls) -> bool {
+        let uid = Uid::from_raw(identity);
+        let gid = Gid::from_raw(identity);
+        sys.clear_groups()
+            && sys.set_res_gid(gid)
+            && sys.set_res_uid(uid)
+            && holds_only_with(identity, sys)
+    }
+
+    pub(super) fn holds_only_with(identity: u32, sys: &dyn IdentitySyscalls) -> bool {
+        sys.self_status()
+            .is_some_and(|status| status.is_only(identity))
+            && !sys.set_res_uid(Uid::ROOT)
+            && !sys.set_res_gid(Gid::ROOT)
+    }
+
     /// Makes this process `identity`'s for good (`switch_identity`): no supplementary group,
     /// then the group's real, effective and saved ids, then the user's, then the proof that each
     /// took and that root cannot be regained. Needs root; `false` without it.
     ///
     /// The ids are each thread's own on Linux: the launcher, which calls this, runs one thread.
     pub fn switch_identity(identity: u32) -> bool {
-        let uid = Uid::from_raw(identity);
-        let gid = Gid::from_raw(identity);
-        set_thread_groups(&[]).is_ok()
-            && set_thread_res_gid(gid, gid, gid).is_ok()
-            && set_thread_res_uid(uid, uid, uid).is_ok()
-            && holds_only(identity)
+        switch_identity_with(identity, &RealIdentitySyscalls)
     }
 
     /// Whether this process is `identity`'s and nothing else's, for good: each of its users and
     /// groups is `identity`, it is in no supplementary group, and it can become neither root
     /// nor root's group again.
     pub fn holds_only(identity: u32) -> bool {
-        ProcessStatus::of("self").is_some_and(|status| status.is_only(identity))
-            && set_thread_res_uid(Uid::ROOT, Uid::ROOT, Uid::ROOT).is_err()
-            && set_thread_res_gid(Gid::ROOT, Gid::ROOT, Gid::ROOT).is_err()
+        holds_only_with(identity, &RealIdentitySyscalls)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use rustix::process::{Gid, Uid};
 
     #[test]
     fn a_steps_user_is_written_as_digits_within_the_steps_users() {
@@ -178,6 +220,7 @@ mod tests {
             assert_eq!(parse_identity(refused), None, "{refused:?}");
         }
         assert!(is_sandbox_identity(SANDBOX_IDENTITY_MIN));
+        assert!(is_sandbox_identity(SANDBOX_IDENTITY_MAX));
         assert!(!is_sandbox_identity(65_532));
     }
 
@@ -196,10 +239,13 @@ mod tests {
             Some("0000000000000000")
         );
 
-        // A zombie runs nothing; a process of the Runner's user that holds a step's saved user
-        // is the step's too; one in a group of the Runner's is not the step's alone.
+        // A zombie or dead process runs nothing; a process of the Runner's user that holds a
+        // step's saved user is the step's too; one in a group of the Runner's is not the step's
+        // alone.
         let zombie = ProcessStatus::parse("State:\tZ (zombie)\nUid:\t61002\t61002\t61002\t61002\n");
         assert!(!zombie.is_live_process_of(61_002));
+        let dead = ProcessStatus::parse("State:\tX (dead)\nUid:\t61002\t61002\t61002\t61002\n");
+        assert!(!dead.is_live_process_of(61_002));
         let launcher = ProcessStatus::parse(
             "State:\tS (sleeping)\nUid:\t65532\t61002\t61002\t61002\nGid:\t65532\t65532\t65532\t65532\nGroups:\t65532\n",
         );
@@ -209,11 +255,165 @@ mod tests {
             "Uid:\t61002\t61002\t61002\t61002\nGid:\t61002\t61002\t61002\t61002\nGroups:\t65532\n",
         );
         assert!(!grouped.is_only(61_002));
+
+        // Malformed / sparse /proc status input degrades cleanly without panicking.
+        let malformed =
+            ProcessStatus::parse("no_colon_line\nUid:\tabc 61002\nNoNewPrivs:\t0\nSeccomp:\tnan\n");
+        assert_eq!(malformed.uids, vec![61_002]);
+        assert!(malformed.gids.is_empty());
+        assert!(!malformed.is_only(61_002));
+        assert_eq!(malformed.no_new_privs, Some(false));
+        assert_eq!(malformed.seccomp, None);
     }
 
     #[test]
-    fn this_process_is_read_from_proc() {
+    fn this_process_and_proc_listings_are_read_from_proc() {
         let me = ProcessStatus::of("self");
         assert!(me.as_ref().is_some_and(|me| me.uids.len() == 4), "{me:?}");
+        assert!(ProcessStatus::of("nonexistent-pid-999999999").is_none());
+
+        let my_pid = std::process::id().to_string();
+        let pids = process_ids();
+        assert!(pids.contains(&my_pid), "current pid missing from /proc");
+        assert!(process_ids_in(std::path::Path::new("/nonexistent-proc-dir")).is_empty());
+
+        if let Some(uid) = me.and_then(|status| status.uids.first().copied()) {
+            let live = live_processes_of_user(uid);
+            assert!(live.contains(&my_pid));
+            assert!(has_live_process_of_user(uid));
+        }
+        assert!(!has_live_process_of_user(SANDBOX_IDENTITY_MAX));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn switch_identity_and_holds_only_enforce_every_privilege_drop_check() {
+        struct FakeSys {
+            clear_groups_ok: bool,
+            set_gid_ok: bool,
+            set_uid_ok: bool,
+            regain_root_uid_ok: bool,
+            regain_root_gid_ok: bool,
+            status: Option<ProcessStatus>,
+        }
+
+        impl linux::IdentitySyscalls for FakeSys {
+            fn clear_groups(&self) -> bool {
+                self.clear_groups_ok
+            }
+
+            fn set_res_gid(&self, gid: Gid) -> bool {
+                if gid == Gid::ROOT {
+                    self.regain_root_gid_ok
+                } else {
+                    self.set_gid_ok
+                }
+            }
+
+            fn set_res_uid(&self, uid: Uid) -> bool {
+                if uid == Uid::ROOT {
+                    self.regain_root_uid_ok
+                } else {
+                    self.set_uid_ok
+                }
+            }
+
+            fn self_status(&self) -> Option<ProcessStatus> {
+                self.status.clone()
+            }
+        }
+
+        let clean_status = ProcessStatus {
+            uids: vec![61_000; 4],
+            gids: vec![61_000; 4],
+            groups: vec![],
+            state: Some('R'),
+            ..ProcessStatus::default()
+        };
+
+        let ok_sys = FakeSys {
+            clear_groups_ok: true,
+            set_gid_ok: true,
+            set_uid_ok: true,
+            regain_root_uid_ok: false,
+            regain_root_gid_ok: false,
+            status: Some(clean_status.clone()),
+        };
+        assert!(linux::switch_identity_with(61_000, &ok_sys));
+        assert!(linux::holds_only_with(61_000, &ok_sys));
+
+        // Any failure in clearing groups, setting gid/uid, or regaining root must fail.
+        assert!(!linux::switch_identity_with(
+            61_000,
+            &FakeSys {
+                clear_groups_ok: false,
+                ..ok_sys
+            }
+        ));
+        assert!(!linux::switch_identity_with(
+            61_000,
+            &FakeSys {
+                clear_groups_ok: true,
+                set_gid_ok: false,
+                set_uid_ok: true,
+                regain_root_uid_ok: false,
+                regain_root_gid_ok: false,
+                status: Some(clean_status.clone()),
+            }
+        ));
+        assert!(!linux::switch_identity_with(
+            61_000,
+            &FakeSys {
+                clear_groups_ok: true,
+                set_gid_ok: true,
+                set_uid_ok: false,
+                regain_root_uid_ok: false,
+                regain_root_gid_ok: false,
+                status: Some(clean_status.clone()),
+            }
+        ));
+        assert!(!linux::holds_only_with(
+            61_000,
+            &FakeSys {
+                clear_groups_ok: true,
+                set_gid_ok: true,
+                set_uid_ok: true,
+                regain_root_uid_ok: true,
+                regain_root_gid_ok: false,
+                status: Some(clean_status.clone()),
+            }
+        ));
+        assert!(!linux::holds_only_with(
+            61_000,
+            &FakeSys {
+                clear_groups_ok: true,
+                set_gid_ok: true,
+                set_uid_ok: true,
+                regain_root_uid_ok: false,
+                regain_root_gid_ok: true,
+                status: Some(clean_status),
+            }
+        ));
+        assert!(!linux::holds_only_with(
+            61_000,
+            &FakeSys {
+                clear_groups_ok: true,
+                set_gid_ok: true,
+                set_uid_ok: true,
+                regain_root_uid_ok: false,
+                regain_root_gid_ok: false,
+                status: None,
+            }
+        ));
+
+        // Real syscall path as unprivileged test runner must cleanly return false for sandbox UID
+        // and refuse switching to root UID/GID.
+        assert!(!switch_identity(SANDBOX_IDENTITY_MIN));
+        assert!(!holds_only(SANDBOX_IDENTITY_MIN));
+        let real = linux::RealIdentitySyscalls;
+        if rustix::process::getuid() != Uid::ROOT {
+            assert!(!linux::IdentitySyscalls::set_res_gid(&real, Gid::ROOT));
+            assert!(!linux::IdentitySyscalls::set_res_uid(&real, Uid::ROOT));
+        }
     }
 }
