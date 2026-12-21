@@ -63,6 +63,31 @@ fn db(error: sqlx::Error) -> DbError {
     DbError::Database(error.to_string())
 }
 
+/// Verifies the caller may update `store_id` in `call.project_id`, enforcing `DataStore`
+/// update permissions, label scope, owner scope, and blocks via `PgService`. Returns
+/// `STORE_NOT_FOUND` when the store does not exist or falls outside the caller's label/owner scope.
+async fn assert_updatable_store(call: &Call, store_id: Uuid) -> Result<(), DbError> {
+    let table = find_table("DataStore")
+        .ok_or_else(|| DbError::Database("DataStore is not in the schema.".to_string()))?;
+    let mut select = serde_json::Map::new();
+    select.insert("_id".to_string(), json!(true));
+    select.insert("projectId".to_string(), json!(true));
+    let row = call
+        .service
+        .find_one_updatable_by_id(table, store_id, &select, &call.props)
+        .await?;
+    let is_of_project = row
+        .as_ref()
+        .and_then(|row| row.get("projectId"))
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+        == Some(call.project_id);
+    if !is_of_project {
+        return Err(DbError::BadData(STORE_NOT_FOUND.to_string()));
+    }
+    Ok(())
+}
+
 route!(
     /// `POST /data-security/overview`.
     read_overview,
@@ -70,9 +95,15 @@ route!(
     |call| {
         // The reader's zone, which the page sends: the issue trend counts the reader's days.
         let timezone = call.body.get("timezone").and_then(Value::as_str);
-        overview(&call.pool, call.project_id, timezone)
-            .await
-            .map_err(db)
+        overview(
+            &call.service,
+            &call.pool,
+            call.project_id,
+            timezone,
+            &call.props,
+            &call.principal,
+        )
+        .await
     }
 );
 
@@ -140,6 +171,7 @@ route!(
         call.assert_may_use(TrialHeldBackFeature::DataSecurityScans)
             .await?;
         let id = call.path_id("Not found.")?;
+        assert_updatable_store(&call, id).await?;
         let facts = scan_facts(&call, id).await?;
         if let Some(refusal) = scan_now_refusal(&facts) {
             return Err(DbError::BadData(refusal));
@@ -167,6 +199,7 @@ route!(
     DS_OPERATE,
     |call| {
         let id = call.path_id("Not found.")?;
+        assert_updatable_store(&call, id).await?;
         let found = sqlx::query(
             r#"SELECT "cloudConnectionId", "provider", "cloudAccountNumber"
                FROM "DataStore"

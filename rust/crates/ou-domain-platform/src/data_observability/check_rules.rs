@@ -8,6 +8,10 @@
 //! service reads the record a caller sends.
 
 use crate::data_observability::js::{is_falsy, js_string, js_trim};
+use ou_database_agent::statements::{
+    has_balanced_parens, holds_write_word, strip_sql_comments_and_literals_for_dialect,
+    SqlReadOnlyDialect,
+};
 use ou_db_pg::data_check_health::DBT_TEST_CHECK_TYPE;
 use ou_sandbox::js::regexp::JsRegExp;
 use ou_sandbox::js::value::string_to_number;
@@ -94,6 +98,7 @@ pub const CUSTOM_SQL_NO_QUERY: &str = "Custom SQL needs a query.";
 pub const CUSTOM_SQL_TOO_LONG: &str = "Custom SQL is too long.";
 pub const CUSTOM_SQL_NOT_SINGLE_QUERY: &str = "Custom SQL must be a single query.";
 pub const CUSTOM_SQL_NOT_A_READ: &str = "Custom SQL must start with SELECT or WITH.";
+pub const CUSTOM_SQL_UNBALANCED_PARENS: &str = "Custom SQL has unbalanced parentheses.";
 pub const CUSTOM_SQL_WRITES: &str = "Custom SQL may only read.";
 pub const DATAVERSE_NO_WITH_MESSAGE: &str = "Dataverse's SQL has no WITH: write the query as one SELECT, with a subquery where it needs one.";
 pub const DATAVERSE_NO_REGEX_MESSAGE: &str = "Dataverse's SQL has no regular expressions: use an Invalid Percent check, or Custom SQL with LIKE.";
@@ -105,40 +110,9 @@ pub const MONGO_NOT_JSON: &str = "A MongoDB custom check is an aggregation pipel
 pub const MONGO_WRITES: &str =
     "The aggregation pipeline may only read: no $out, $merge, $function, $accumulator or $where.";
 
-/// Words a read never needs: each changes data, or runs something that could
-/// (`WRITE_WORDS`, besides any word that starts `xp_` or `sp_`).
-const WRITE_WORDS: [&str; 30] = [
-    "insert",
-    "update",
-    "delete",
-    "merge",
-    "drop",
-    "alter",
-    "create",
-    "truncate",
-    "grant",
-    "revoke",
-    "exec",
-    "execute",
-    "call",
-    "copy",
-    "into",
-    "commit",
-    "rollback",
-    "begin",
-    "set",
-    "do",
-    "savepoint",
-    "prepare",
-    "deallocate",
-    "outfile",
-    "dumpfile",
-    "openrowset",
-    "openquery",
-    "opendatasource",
-    "openxml",
-    "merge",
-];
+/// Maximum nesting depth allowed when validating a MongoDB aggregation pipeline. Any structure
+/// nested deeper than this fails closed so deeply nested forbidden operators cannot slip past.
+pub const MAX_MONGO_PIPELINE_DEPTH: usize = 50;
 
 /// Stages and operators a pipeline never needs: each writes, or runs code.
 const FORBIDDEN_PIPELINE_KEYS: [&str; 5] =
@@ -369,7 +343,8 @@ pub fn validate_data_check(
         if table.engine == "mongodb" {
             check_mongo_pipeline(&text)?;
         } else {
-            let sql = check_custom_sql(&text)?;
+            let dialect = SqlReadOnlyDialect::from_engine(table.engine);
+            let sql = check_custom_sql_for_dialect(&text, dialect)?;
             if table.engine == "dataverse" && starts_with_word(sql, "with") {
                 return Err(DATAVERSE_NO_WITH_MESSAGE.to_string());
             }
@@ -424,104 +399,19 @@ fn starts_with_word(text: &str, word: &str) -> bool {
     first.eq_ignore_ascii_case(word)
 }
 
-/// The words of `text`: its runs of letters, digits and underscores, in lower case.
-fn words_of(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.split(|c: char| !is_word_char(c))
-        .filter(|word| !word.is_empty())
-        .map(str::to_ascii_lowercase)
-}
-
-fn is_write_word(word: &str) -> bool {
-    WRITE_WORDS.contains(&word)
-        || ((word.starts_with("xp_") || word.starts_with("sp_")) && word.len() > 3)
-}
-
 /// Takes one `;` and the white space after it off the end of `text` (`/;\s*$/`).
 fn without_final_semicolon(text: &str) -> &str {
     let trimmed = text.trim_end_matches(crate::data_observability::js::is_js_white_space);
     trimmed.strip_suffix(';').unwrap_or(text)
 }
 
-/// `stripSqlCommentsAndLiterals`: the query with its comments and its quoted text blanked, so
-/// neither can hide a second statement or a word; refused where a quote or a comment could be
-/// read two ways.
-fn strip_sql_comments_and_literals(sql: &str) -> Result<String, String> {
-    let chars: Vec<char> = sql.chars().collect();
-    if chars
-        .windows(2)
-        .any(|pair| pair[0] == '\\' && (pair[1] == '\'' || pair[1] == '"'))
-    {
-        return Err(CUSTOM_SQL_WRITES.to_string());
-    }
-    let mut out = String::with_capacity(sql.len());
-    let len = chars.len();
-    let at = |i: usize| chars.get(i).copied();
-    let mut i = 0;
-    while i < len {
-        let ch = chars[i];
-        let next = at(i + 1);
-        if ch == '-' && next == Some('-') {
-            out.push(' ');
-            i += 2;
-            while i < len && chars[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if ch == '/' && next == Some('*') {
-            if at(i + 2) == Some('!') {
-                return Err(CUSTOM_SQL_WRITES.to_string());
-            }
-            out.push(' ');
-            i += 2;
-            let mut closed = false;
-            while i < len {
-                if chars[i] == '/' && at(i + 1) == Some('*') {
-                    return Err(CUSTOM_SQL_WRITES.to_string());
-                }
-                if chars[i] == '*' && at(i + 1) == Some('/') {
-                    i += 2;
-                    closed = true;
-                    break;
-                }
-                i += 1;
-            }
-            if !closed {
-                return Err(CUSTOM_SQL_WRITES.to_string());
-            }
-            continue;
-        }
-        if ch == '\'' || ch == '"' || ch == '`' {
-            out.push(ch);
-            out.push(ch);
-            i += 1;
-            let mut closed = false;
-            while i < len {
-                if chars[i] == ch && at(i + 1) == Some(ch) {
-                    i += 2;
-                    continue;
-                }
-                if chars[i] == ch {
-                    i += 1;
-                    closed = true;
-                    break;
-                }
-                i += 1;
-            }
-            if !closed {
-                return Err(CUSTOM_SQL_WRITES.to_string());
-            }
-            continue;
-        }
-        out.push(ch);
-        i += 1;
-    }
-    Ok(out)
-}
-
-/// `checkCustomSql`: a custom query is one SELECT (or WITH), with no second statement and none
-/// of the words that change data. Returns the query as it runs: trimmed, without a final `;`.
-pub fn check_custom_sql(value: &str) -> Result<&str, String> {
+/// Validates a custom read-only SQL query under `dialect`: one `SELECT` (or `WITH`) statement,
+/// no second statement, balanced parentheses, and none of the words that change data or run side
+/// effects. Returns the query as it runs: trimmed, without a final `;`.
+pub fn check_custom_sql_for_dialect(
+    value: &str,
+    dialect: SqlReadOnlyDialect,
+) -> Result<&str, String> {
     let sql = without_final_semicolon(js_trim(value));
     if sql.is_empty() {
         return Err(CUSTOM_SQL_NO_QUERY.to_string());
@@ -529,7 +419,7 @@ pub fn check_custom_sql(value: &str) -> Result<&str, String> {
     if sql.encode_utf16().count() > MAX_CUSTOM_SQL_LENGTH {
         return Err(CUSTOM_SQL_TOO_LONG.to_string());
     }
-    let stripped = strip_sql_comments_and_literals(sql)?;
+    let stripped = strip_sql_comments_and_literals_for_dialect(sql, dialect, CUSTOM_SQL_WRITES)?;
     let without_strings = without_final_semicolon(js_trim(&stripped));
     if without_strings.contains(';') {
         return Err(CUSTOM_SQL_NOT_SINGLE_QUERY.to_string());
@@ -537,20 +427,39 @@ pub fn check_custom_sql(value: &str) -> Result<&str, String> {
     if !(starts_with_word(without_strings, "select") || starts_with_word(without_strings, "with")) {
         return Err(CUSTOM_SQL_NOT_A_READ.to_string());
     }
-    if words_of(without_strings).any(|word| is_write_word(&word)) {
+    if !has_balanced_parens(without_strings) {
+        return Err(CUSTOM_SQL_UNBALANCED_PARENS.to_string());
+    }
+    if holds_write_word(without_strings) {
         return Err(CUSTOM_SQL_WRITES.to_string());
     }
     Ok(sql)
 }
 
-fn contains_forbidden(value: &Value, depth: usize) -> bool {
-    if depth > 50 {
-        return false;
+/// `checkCustomSql`: a custom query is one SELECT (or WITH), with no second statement, balanced
+/// parentheses, and none of the words that change data. Returns the query as it runs: trimmed,
+/// without a final `;`.
+pub fn check_custom_sql(value: &str) -> Result<&str, String> {
+    check_custom_sql_for_dialect(value, SqlReadOnlyDialect::Generic)
+}
+
+/// Whether `value` (at nesting `depth`) holds a forbidden MongoDB pipeline stage or operator
+/// (`$out`, `$merge`, `$function`, `$accumulator`, `$where`), or exceeds
+/// [`MAX_MONGO_PIPELINE_DEPTH`] (failing closed so deeply nested stages cannot slip past).
+pub fn contains_forbidden_mongo_key(value: &Value, depth: usize) -> bool {
+    if depth > MAX_MONGO_PIPELINE_DEPTH {
+        return true;
     }
     match value {
-        Value::Array(items) => items.iter().any(|item| contains_forbidden(item, depth + 1)),
+        Value::Array(items) => items
+            .iter()
+            .any(|item| contains_forbidden_mongo_key(item, depth + 1)),
         Value::Object(map) => map.iter().any(|(key, item)| {
-            FORBIDDEN_PIPELINE_KEYS.contains(&key.as_str()) || contains_forbidden(item, depth + 1)
+            let trimmed = key.trim();
+            FORBIDDEN_PIPELINE_KEYS
+                .iter()
+                .any(|forbidden| trimmed.eq_ignore_ascii_case(forbidden))
+                || contains_forbidden_mongo_key(item, depth + 1)
         }),
         _ => false,
     }
@@ -583,7 +492,10 @@ pub fn check_mongo_pipeline(text: &str) -> Result<Vec<Value>, String> {
             ))
         }
     };
-    if stages.iter().any(|stage| contains_forbidden(stage, 1)) {
+    if stages
+        .iter()
+        .any(|stage| contains_forbidden_mongo_key(stage, 1))
+    {
         return Err(MONGO_WRITES.to_string());
     }
     Ok(stages)
@@ -836,6 +748,48 @@ mod tests {
             Ok(())
         );
         assert_eq!(
+            judge(
+                json!({"checkType": "Custom SQL", "customSql": "select 1) as x union all select 2 -- "}),
+                "postgresql"
+            ),
+            Err(CUSTOM_SQL_UNBALANCED_PARENS.to_string())
+        );
+        // Dialect-specific smuggling payloads are caught by validate_data_check too.
+        assert!(judge(
+            json!({"checkType": "Custom SQL", "customSql": "SELECT 1 # '\n; DROP TABLE users; # '"}),
+            "mysql"
+        )
+        .is_err());
+        assert!(judge(
+            json!({"checkType": "Custom SQL", "customSql": "SELECT 1--1; DROP TABLE users"}),
+            "mysql"
+        )
+        .is_err());
+        assert!(judge(
+            json!({"checkType": "Custom SQL", "customSql": "SELECT $$ ' $$; DROP TABLE users; SELECT 'x'"}),
+            "postgresql"
+        )
+        .is_err());
+        assert!(judge(
+            json!({"checkType": "Custom SQL", "customSql": "SELECT [a'b] FROM t; DROP TABLE users; SELECT 'x'"}),
+            "sqlserver"
+        )
+        .is_err());
+        assert_eq!(
+            judge(
+                json!({"checkType": "Custom SQL", "customSql": "SELECT data #>> '{a}' FROM orders"}),
+                "postgresql"
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            judge(
+                json!({"checkType": "Custom SQL", "customSql": "SELECT COUNT(*) AS [value] FROM [dbo].[orders]"}),
+                "sqlserver"
+            ),
+            Ok(())
+        );
+        assert_eq!(
             judge(json!({"checkType": "Custom SQL"}), "postgresql"),
             Err(CUSTOM_SQL_NO_QUERY.to_string())
         );
@@ -869,6 +823,30 @@ mod tests {
                 json!({"checkType": "Failing Rows", "customSql": "[{\"$out\": \"x\"}]"}),
                 "mongodb"
             ),
+            Err(MONGO_WRITES.to_string())
+        );
+
+        // Fail closed past MAX_MONGO_PIPELINE_DEPTH (50): a 52-level nested forbidden operator
+        // (and any over-deep benign payload) is refused instead of slipping past.
+        for op in ["$out", "$merge", "$function", "$accumulator", "$where"] {
+            let mut nested = json!({ op: "evil" });
+            for _ in 0..52 {
+                nested = json!({ "a": nested });
+            }
+            let payload = Value::Array(vec![json!({ "$match": nested })]).to_string();
+            assert_eq!(
+                check_mongo_pipeline(&payload),
+                Err(MONGO_WRITES.to_string()),
+                "52-level nested {op} must be refused"
+            );
+        }
+        // Case and whitespace variants of forbidden keys are also refused.
+        assert_eq!(
+            check_mongo_pipeline(r#"[{"$OUT": "x"}]"#),
+            Err(MONGO_WRITES.to_string())
+        );
+        assert_eq!(
+            check_mongo_pipeline(r#"[{" $merge ": "x"}]"#),
             Err(MONGO_WRITES.to_string())
         );
     }

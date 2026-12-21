@@ -25,7 +25,7 @@ use crate::data_observability::overview::{issues, overview, quality, IssuesReque
 use crate::data_observability::product_badge::render_data_product_badge;
 use crate::data_observability::product_sync::sync_data_product;
 use crate::data_observability::read_scope::{
-    assert_can_change_check, assert_can_read_table, db, iso, query, table, ReadScope,
+    any_of, assert_can_change_check, assert_can_read_table, db, iso, query, row, table, ReadScope,
     CHECK_NOT_FOUND,
 };
 use crate::data_observability::reconciliation_sync::sync_data_reconciliation;
@@ -63,7 +63,7 @@ use ou_database_agent::js::is_js_uuid;
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::trial_features::TrialHeldBackFeature;
-use ou_db_pg::DbError;
+use ou_db_pg::{DbError, PgRow, UpdateBy};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -611,6 +611,63 @@ route!(
     }
 );
 
+/// Verifies the caller may update `product_id` within `project_id`: both the `DataProduct` row
+/// itself (enforcing table update permissions, blocks, and any labelled `monitorId` /
+/// `serviceLevelObjectiveId`) and every live `DataAsset` linked to the product through
+/// `DataProductDataAsset` (enforcing `DataAsset`'s `DataStoreLabel` and owner scope).
+async fn assert_can_change_product(call: &Call, product_id: Uuid) -> Result<(), DbError> {
+    const NOT_FOUND: &str = "Data product not found.";
+    let found = call
+        .service
+        .find_one_updatable_by_id(
+            table("DataProduct")?,
+            product_id,
+            &query([("_id", json!(true)), ("projectId", json!(true))]),
+            &call.props,
+        )
+        .await?;
+    let is_of_project =
+        found.as_ref().and_then(|rec| row::id(rec, "projectId")) == Some(call.project_id);
+    if !is_of_project {
+        return Err(DbError::BadData(NOT_FOUND.to_string()));
+    }
+    if call.props.is_root || call.props.is_master_admin {
+        return Ok(());
+    }
+    let asset_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT DISTINCT l."dataAssetId"
+           FROM "DataProductDataAsset" l
+           INNER JOIN "DataAsset" a ON a."_id" = l."dataAssetId"
+           WHERE l."dataProductId" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL"#,
+    )
+    .bind(product_id)
+    .bind(call.project_id)
+    .fetch_all(&call.pool)
+    .await
+    .map_err(db)?;
+    let asset_table = table("DataAsset")?;
+    for chunk in asset_ids.chunks(500) {
+        let update_query = query([
+            ("projectId", json!(call.project_id.to_string())),
+            ("_id", any_of(chunk.iter().copied())),
+        ]);
+        let mut update_by = UpdateBy::new(update_query, PgRow::new(), call.props.clone());
+        update_by.limit = u32::try_from(chunk.len()).unwrap_or(u32::MAX);
+        let updatable = call
+            .service
+            .find_rows_and_hold_update_to_them(
+                asset_table,
+                &mut update_by,
+                &query([("_id", json!(true))]),
+            )
+            .await?;
+        if updatable.len() < chunk.len() {
+            return Err(DbError::BadData(NOT_FOUND.to_string()));
+        }
+    }
+    Ok(())
+}
+
 route!(
     /// `POST /data-observability/reconciliations/:id/run-now`: both of its checks, at their
     /// stores' next collection, which is now.
@@ -620,24 +677,53 @@ route!(
         call.assert_may_use(TrialHeldBackFeature::DataChecks)
             .await?;
         let id = call.path_id("Not found.")?;
-        let sides: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
-            r#"SELECT "sourceDataCheckId", "targetDataCheckId" FROM "DataReconciliation"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(id)
-        .bind(call.project_id)
-        .fetch_optional(&call.pool)
-        .await
-        .map_err(db)?;
-        let Some(sides) = sides else {
+        let rec = call
+            .service
+            .find_one_updatable_by_id(
+                table("DataReconciliation")?,
+                id,
+                &query([
+                    ("_id", json!(true)),
+                    ("projectId", json!(true)),
+                    ("sourceDataAssetId", json!(true)),
+                    ("targetDataAssetId", json!(true)),
+                    ("sourceDataCheckId", json!(true)),
+                    ("targetDataCheckId", json!(true)),
+                ]),
+                &call.props,
+            )
+            .await?;
+        let Some(rec) = rec.filter(|rec| row::id(rec, "projectId") == Some(call.project_id)) else {
             return Err(DbError::BadData("Reconciliation not found.".to_string()));
         };
-        let (Some(source), Some(target)) = sides else {
+        for column in ["sourceDataAssetId", "targetDataAssetId"] {
+            if let Some(asset_id) = row::id(&rec, column) {
+                let asset = call
+                    .service
+                    .find_one_updatable_by_id(
+                        table("DataAsset")?,
+                        asset_id,
+                        &query([("_id", json!(true)), ("projectId", json!(true))]),
+                        &call.props,
+                    )
+                    .await?;
+                if asset.as_ref().and_then(|a| row::id(a, "projectId")) != Some(call.project_id) {
+                    return Err(DbError::BadData("Reconciliation not found.".to_string()));
+                }
+            }
+        }
+        let (Some(source), Some(target)) = (
+            row::id(&rec, "sourceDataCheckId"),
+            row::id(&rec, "targetDataCheckId"),
+        ) else {
             return Err(DbError::BadData(
                 "This reconciliation's checks are not set up yet: save it again to make them."
                     .to_string(),
             ));
         };
+        for check_id in [source, target] {
+            assert_can_change_check(&call.service, call.project_id, check_id, &call.props).await?;
+        }
         let stores: Vec<Uuid> = sqlx::query_scalar(
             r#"UPDATE "DataCheck" SET "nextRunAt" = $3, "updatedAt" = now()
                WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL
@@ -663,6 +749,7 @@ route!(
     DO_OPERATE,
     |call| {
         let id = call.path_id("Not found.")?;
+        assert_can_change_product(&call, id).await?;
         let token = Uuid::new_v4().to_string();
         let reset = sqlx::query(
             r#"UPDATE "DataProduct" SET "badgeToken" = $3, "updatedAt" = now()

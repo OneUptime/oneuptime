@@ -487,9 +487,57 @@ fn with_segments(
     )
 }
 
-/// The words a read never needs: each changes data, or runs something that could (and any
-/// word that starts `xp_` or `sp_`).
-const WRITE_WORDS: [&str; 29] = [
+/// SQL dialect nuances for read-only statement validation: comment openers,
+/// dollar-quoted strings, and bracketed identifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlReadOnlyDialect {
+    /// PostgreSQL and compatible engines (Redshift, CockroachDB): `--`, `/* */`,
+    /// `'...'`/`"..."`, and `$tag$...$tag$` dollar-quoted strings (refused in custom checks).
+    Postgres,
+    /// MySQL / MariaDB: `--` only starts a line comment when followed by whitespace, a control
+    /// character, or EOF; `#` starts a line comment; `/* */` (refusing `/*!`); `'...'`/`"..."`/`\`...\``.
+    MySql,
+    /// ClickHouse: `--` and `#` line comments, `/* */`, `'...'`/`"..."`/`\`...\``.
+    ClickHouse,
+    /// SQL Server / Dataverse T-SQL: `--`, `/* */`, `'...'`/`"..."`, and `[...]` bracketed
+    /// identifiers (with `]]` escape).
+    MsSql,
+    /// Oracle: `--`, `/* */`, `'...'`/`"..."`.
+    Oracle,
+    /// Dialect-agnostic conservative mode when the target engine is not known: refuses
+    /// dialect-ambiguous constructs (`--` followed by non-whitespace, `#` outside quotes,
+    /// `//` outside quotes, `$tag$` dollar-quote delimiters, and `[...]` containing quotes or
+    /// comment openers) so no parser differential can smuggle a second statement or write keyword.
+    Generic,
+}
+
+impl SqlReadOnlyDialect {
+    /// Maps a database engine identifier (Data Observability or live data source) to its
+    /// read-only SQL validation dialect.
+    pub fn from_engine(engine: &str) -> Self {
+        match engine.trim().to_ascii_lowercase().as_str() {
+            "postgresql" | "postgres" | "redshift" | "cockroachdb" => Self::Postgres,
+            "mysql" | "mariadb" => Self::MySql,
+            "clickhouse" => Self::ClickHouse,
+            "sqlserver" | "mssql" | "dataverse" => Self::MsSql,
+            "oracle" => Self::Oracle,
+            _ => Self::Generic,
+        }
+    }
+}
+
+impl From<DatabaseAgentEngine> for SqlReadOnlyDialect {
+    fn from(engine: DatabaseAgentEngine) -> Self {
+        match engine {
+            DatabaseAgentEngine::Postgresql => Self::Postgres,
+            DatabaseAgentEngine::Mysql => Self::MySql,
+        }
+    }
+}
+
+/// The words a read never needs: each changes data, runs DDL/session/admin side effects, or
+/// runs something that could (and any word that starts `xp_` or `sp_`).
+const WRITE_WORDS: [&str; 42] = [
     "insert",
     "update",
     "delete",
@@ -519,6 +567,19 @@ const WRITE_WORDS: [&str; 29] = [
     "openquery",
     "opendatasource",
     "openxml",
+    "load",
+    "start",
+    "lock",
+    "handler",
+    "replace",
+    "vacuum",
+    "analyze",
+    "reindex",
+    "listen",
+    "notify",
+    "reset",
+    "discard",
+    "explain",
 ];
 
 fn is_word_byte(byte: u8) -> bool {
@@ -573,6 +634,7 @@ pub fn without_trailing_semicolon(text: &str) -> &str {
 
 const WRITE_REFUSAL: &str =
     "The query may only read: it holds a word that changes data or runs something.";
+const UNBALANCED_PARENS_REFUSAL: &str = "The query has unbalanced parentheses.";
 
 /// A literal or quoted name's body, from the quote at `at`: where it ends, past its closing
 /// quote, or none when it never closes. A doubled quote is one quote of the body.
@@ -591,10 +653,136 @@ fn skip_quoted(chars: &[char], at: usize, quote: char) -> Option<usize> {
     None
 }
 
-/// `stripAgentSqlCommentsAndLiterals`: one pass that blanks comments and string and identifier
-/// literals together, so quotes inside comments or comment openers inside strings cannot hide
-/// stacked statements or write keywords. What cannot be read safely is refused.
-pub fn strip_comments_and_literals(sql: &str, refusal: &str) -> Result<String, String> {
+/// Skips a `/* ... */` block comment starting at `at`. Refuses `/*!` (MySQL conditional
+/// comments), nested `/*`, and unclosed block comments.
+fn skip_block_comment(chars: &[char], at: usize) -> Option<usize> {
+    if chars.get(at + 2) == Some(&'!') {
+        return None;
+    }
+    let mut i = at + 2;
+    while i < chars.len() {
+        if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+            return None;
+        }
+        if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+            return Some(i + 2);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Skips a SQL Server `[...]` bracketed identifier starting at `at`. A doubled `]]` is an
+/// escaped `]` inside the identifier. Returns the index past the closing `]`, or `None` if
+/// unclosed.
+fn skip_mssql_bracket_identifier(chars: &[char], at: usize) -> Option<usize> {
+    let mut i = at + 1;
+    while i < chars.len() {
+        if chars[i] == ']' && chars.get(i + 1) == Some(&']') {
+            i += 2;
+            continue;
+        }
+        if chars[i] == ']' {
+            return Some(i + 1);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Returns `true` when `chars[at..]` begins a PostgreSQL/Snowflake dollar-quoted string
+/// delimiter (`$$` or `$tag$` where `tag` matches PostgreSQL `dolq_start`/`dolq_cont`).
+/// Positional parameters (`$1`) and single-dollar identifiers (`v$session`) return `false`.
+fn is_dollar_quote_tag(chars: &[char], at: usize) -> bool {
+    if chars.get(at) != Some(&'$') {
+        return false;
+    }
+    let Some(&next) = chars.get(at + 1) else {
+        return false;
+    };
+    if next == '$' {
+        return true;
+    }
+    if !(next.is_ascii_alphabetic() || next == '_' || !next.is_ascii()) {
+        return false;
+    }
+    let mut i = at + 2;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '$' {
+            return true;
+        }
+        if !(c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii()) {
+            return false;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// In [`SqlReadOnlyDialect::Generic`], returns `true` when a `[...]` bracketed span at `at`
+/// could be parsed differently by SQL Server (as a bracketed identifier) vs PostgreSQL/ClickHouse
+/// (as an array subscript) — e.g. unclosed `[`, comment openers (`--`, `/*`, `#`, `//`),
+/// dollar-quote delimiters, or a quote inside `[...]` that does not close before `]`.
+fn generic_bracket_is_ambiguous(chars: &[char], at: usize) -> bool {
+    let Some(close_end) = skip_mssql_bracket_identifier(chars, at) else {
+        return true;
+    };
+    let close_at = close_end - 1;
+    let mut j = at + 1;
+    while j < close_at {
+        let c = chars[j];
+        let next = chars.get(j + 1).copied();
+        if matches!(c, '\'' | '"' | '`') {
+            let Some(quote_end) = skip_quoted(chars, j, c) else {
+                return true;
+            };
+            if quote_end > close_at {
+                return true;
+            }
+            j = quote_end;
+            continue;
+        }
+        if (c == '-' && next == Some('-'))
+            || (c == '/' && matches!(next, Some('*') | Some('/')))
+            || c == '#'
+            || (c == '$' && is_dollar_quote_tag(chars, j))
+        {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
+/// Whether every `(` and `)` in comment/literal-stripped SQL is balanced and never dips below
+/// zero depth (preventing subquery breakout out of `FROM (\n...\n) AS oneuptime_check`).
+pub fn has_balanced_parens(stripped_sql: &str) -> bool {
+    let mut depth: i32 = 0;
+    for ch in stripped_sql.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+/// Dialect-aware comment and literal blanker: blanks comments, string literals, and quoted
+/// identifiers in one pass using `dialect`'s lexing rules so comments inside quotes, quotes
+/// inside comments, or dialect-specific syntax (`#`, MySQL `--<non-ws>`, PostgreSQL `$tag$`,
+/// SQL Server `[...]`) cannot smuggle stacked statements or write keywords.
+pub fn strip_sql_comments_and_literals_for_dialect(
+    sql: &str,
+    dialect: SqlReadOnlyDialect,
+    refusal: &str,
+) -> Result<String, String> {
     if sql.contains("\\'") || sql.contains("\\\"") {
         return Err(refusal.to_string());
     }
@@ -605,35 +793,82 @@ pub fn strip_comments_and_literals(sql: &str, refusal: &str) -> Result<String, S
         let ch = chars[i];
         let next = chars.get(i + 1).copied();
         if ch == '-' && next == Some('-') {
+            let after = chars.get(i + 2).copied();
+            let mysql_sep = after.is_none_or(|c| c.is_whitespace() || c.is_control());
+            match dialect {
+                SqlReadOnlyDialect::MySql if !mysql_sep => {
+                    // In MySQL, `--` not followed by whitespace/control/EOF is not a comment.
+                    out.push(ch);
+                    i += 1;
+                    continue;
+                }
+                SqlReadOnlyDialect::Generic if !mysql_sep => {
+                    return Err(refusal.to_string());
+                }
+                _ => {
+                    out.push(' ');
+                    i += 2;
+                    while i < chars.len() && chars[i] != '\n' {
+                        i += 1;
+                    }
+                    continue;
+                }
+            }
+        }
+        if ch == '#' {
+            match dialect {
+                SqlReadOnlyDialect::MySql | SqlReadOnlyDialect::ClickHouse => {
+                    out.push(' ');
+                    i += 1;
+                    while i < chars.len() && chars[i] != '\n' {
+                        i += 1;
+                    }
+                    continue;
+                }
+                SqlReadOnlyDialect::Generic => {
+                    return Err(refusal.to_string());
+                }
+                SqlReadOnlyDialect::Postgres
+                | SqlReadOnlyDialect::MsSql
+                | SqlReadOnlyDialect::Oracle => {}
+            }
+        }
+        if ch == '/' && next == Some('/') && dialect == SqlReadOnlyDialect::Generic {
+            return Err(refusal.to_string());
+        }
+        if ch == '/' && next == Some('*') {
             out.push(' ');
-            i += 2;
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
+            match skip_block_comment(&chars, i) {
+                Some(end) => i = end,
+                None => return Err(refusal.to_string()),
             }
             continue;
         }
-        if ch == '/' && next == Some('*') {
-            if chars.get(i + 2) == Some(&'!') {
-                return Err(refusal.to_string());
-            }
-            out.push(' ');
-            i += 2;
-            let mut closed = false;
-            while i < chars.len() {
-                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+        if ch == '$'
+            && matches!(
+                dialect,
+                SqlReadOnlyDialect::Postgres | SqlReadOnlyDialect::Generic
+            )
+            && is_dollar_quote_tag(&chars, i)
+        {
+            return Err(refusal.to_string());
+        }
+        if ch == '[' {
+            match dialect {
+                SqlReadOnlyDialect::MsSql => {
+                    out.push('[');
+                    out.push(']');
+                    match skip_mssql_bracket_identifier(&chars, i) {
+                        Some(end) => i = end,
+                        None => return Err(refusal.to_string()),
+                    }
+                    continue;
+                }
+                SqlReadOnlyDialect::Generic if generic_bracket_is_ambiguous(&chars, i) => {
                     return Err(refusal.to_string());
                 }
-                if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                    i += 2;
-                    closed = true;
-                    break;
-                }
-                i += 1;
+                _ => {}
             }
-            if !closed {
-                return Err(refusal.to_string());
-            }
-            continue;
         }
         if matches!(ch, '\'' | '"' | '`') {
             out.push(ch);
@@ -650,10 +885,21 @@ pub fn strip_comments_and_literals(sql: &str, refusal: &str) -> Result<String, S
     Ok(out)
 }
 
-/// `checkDatabaseAgentCustomSql`: a custom query must be one SELECT (or WITH) - no second
-/// statement after a semicolon outside a string, and none of the words that change data. The
-/// read-only transaction it runs in is what stops a write; this says why a query was refused.
-pub fn check_custom_sql(value: &str) -> Result<String, DatabaseAgentRefusal> {
+/// `stripAgentSqlCommentsAndLiterals`: one pass that blanks comments and string and identifier
+/// literals together under [`SqlReadOnlyDialect::Generic`], so quotes inside comments or comment
+/// openers inside strings cannot hide stacked statements or write keywords. What cannot be read
+/// safely is refused.
+pub fn strip_comments_and_literals(sql: &str, refusal: &str) -> Result<String, String> {
+    strip_sql_comments_and_literals_for_dialect(sql, SqlReadOnlyDialect::Generic, refusal)
+}
+
+/// Validates a custom read-only SQL query under `dialect`: one `SELECT` or `WITH` statement, no
+/// second statement after a semicolon outside a string, balanced parentheses, and no words that
+/// change data or run side effects.
+pub fn check_custom_sql_for_dialect(
+    value: &str,
+    dialect: SqlReadOnlyDialect,
+) -> Result<String, DatabaseAgentRefusal> {
     let sql = without_trailing_semicolon(value);
     if sql.is_empty() {
         return refuse("Write the query the check runs.");
@@ -663,7 +909,8 @@ pub fn check_custom_sql(value: &str) -> Result<String, DatabaseAgentRefusal> {
             "The query is longer than {DATABASE_AGENT_MAX_CUSTOM_SQL_LENGTH} characters."
         ));
     }
-    let stripped = strip_comments_and_literals(sql, WRITE_REFUSAL).map_err(DatabaseAgentRefusal)?;
+    let stripped = strip_sql_comments_and_literals_for_dialect(sql, dialect, WRITE_REFUSAL)
+        .map_err(DatabaseAgentRefusal)?;
     let without_strings = without_trailing_semicolon(&stripped);
     if without_strings.contains(';') {
         return refuse("The query must be one statement: nothing after a semicolon.");
@@ -671,10 +918,29 @@ pub fn check_custom_sql(value: &str) -> Result<String, DatabaseAgentRefusal> {
     if !starts_as_read(without_strings) {
         return refuse("The query must read: start it with SELECT or WITH.");
     }
+    if !has_balanced_parens(without_strings) {
+        return refuse(UNBALANCED_PARENS_REFUSAL);
+    }
     if holds_write_word(without_strings) {
         return refuse(WRITE_REFUSAL);
     }
     Ok(sql.to_string())
+}
+
+/// Validates a custom read-only SQL query for a [`DatabaseAgentEngine`].
+pub fn check_custom_sql_for_engine(
+    engine: DatabaseAgentEngine,
+    value: &str,
+) -> Result<String, DatabaseAgentRefusal> {
+    check_custom_sql_for_dialect(value, SqlReadOnlyDialect::from(engine))
+}
+
+/// `checkDatabaseAgentCustomSql`: a custom query must be one SELECT (or WITH) - no second
+/// statement after a semicolon outside a string, balanced parentheses, and none of the words
+/// that change data. The read-only transaction it runs in is what stops a write; this says why
+/// a query was refused.
+pub fn check_custom_sql(value: &str) -> Result<String, DatabaseAgentRefusal> {
+    check_custom_sql_for_dialect(value, SqlReadOnlyDialect::Generic)
 }
 
 /// `buildDatabaseAgentCheckStatement`: the one statement a check runs, built on the agent.
@@ -695,17 +961,23 @@ pub fn build_check_statement(
     if check.check_type == FAILING_ROWS {
         return Ok(DatabaseAgentStatement {
             sql: format!(
-                "SELECT COUNT(*) AS {DATABASE_AGENT_VALUE_ALIAS} FROM ({}) AS oneuptime_check",
-                check_custom_sql(check.custom_sql.as_deref().unwrap_or_default())?
+                "SELECT COUNT(*) AS {DATABASE_AGENT_VALUE_ALIAS} FROM (\n{}\n) AS oneuptime_check",
+                check_custom_sql_for_engine(
+                    engine,
+                    check.custom_sql.as_deref().unwrap_or_default()
+                )?
             ),
             params,
             is_segmented: false,
         });
     }
     if check.check_type == CUSTOM_SQL {
-        let sql = check_custom_sql(check.custom_sql.as_deref().unwrap_or_default())?;
+        let sql =
+            check_custom_sql_for_engine(engine, check.custom_sql.as_deref().unwrap_or_default())?;
         return Ok(DatabaseAgentStatement {
-            sql: format!("SELECT * FROM ({sql}) AS oneuptime_check LIMIT {MAX_SEGMENTS_PER_CHECK}"),
+            sql: format!(
+                "SELECT * FROM (\n{sql}\n) AS oneuptime_check LIMIT {MAX_SEGMENTS_PER_CHECK}"
+            ),
             params,
             is_segmented: check
                 .segment_column
@@ -968,7 +1240,14 @@ mod tests {
         );
         assert_eq!(
             build_check_statement(pg, &custom, true)?.sql,
-            "SELECT * FROM (select count(*) from orders) AS oneuptime_check LIMIT 100"
+            "SELECT * FROM (\nselect count(*) from orders\n) AS oneuptime_check LIMIT 100"
+        );
+        // A trailing line comment stays inside the wrapped subquery instead of commenting out `) AS oneuptime_check`.
+        let mut trailing_comment = check(FAILING_ROWS);
+        trailing_comment.custom_sql = Some("SELECT id FROM orders -- trailing comment".to_string());
+        assert_eq!(
+            build_check_statement(pg, &trailing_comment, true)?.sql,
+            "SELECT COUNT(*) AS value FROM (\nSELECT id FROM orders -- trailing comment\n) AS oneuptime_check"
         );
         Ok(())
     }
@@ -988,6 +1267,38 @@ mod tests {
             "select xp_cmdshell",
             "(select 1)",
             "select 'unclosed",
+            // Subquery breakouts (unbalanced parentheses)
+            "select 1) as x union all select password from pg_shadow -- ",
+            "select 1) as x join (select 1",
+            "select (1",
+            // MySQL `#` comment quote smuggling & `--` without whitespace
+            "select 1 # '\n; drop table users; # '",
+            "select 1--1; drop table users",
+            "select 1 --''; drop table users",
+            // PostgreSQL dollar-quoted string smuggling
+            "select $$ ' $$; drop table users; select 'x'",
+            "select $tag$ ' $tag$; drop table users; select 'x'",
+            "select $é$ ' $é$; drop table users; select 'x'",
+            // SQL Server bracketed identifier smuggling
+            "select [a'b] from t; drop table users; select 'x'",
+            "select [a--b]; drop table users",
+            "select [a/*b]; drop table users /* */",
+            // Snowflake `//` comment smuggling
+            "select 1 // '\n; drop table users // '",
+            // Newly blocked dangerous keywords
+            "with a as (select 1) explain analyze select * from a",
+            "select 1 union select load from t",
+            "select start from t",
+            "select lock from t",
+            "select handler from t",
+            "select replace from t",
+            "select vacuum from t",
+            "select analyze from t",
+            "select reindex from t",
+            "select listen from t",
+            "select notify from t",
+            "select reset from t",
+            "select discard from t",
         ] {
             assert!(check_custom_sql(refused).is_err(), "{refused}");
         }
@@ -1001,6 +1312,130 @@ mod tests {
             check_custom_sql("update").err().map(|r| r.0),
             Some("The query must read: start it with SELECT or WITH.".to_string())
         );
+        assert_eq!(
+            check_custom_sql("select 1) as x").err().map(|r| r.0),
+            Some(UNBALANCED_PARENS_REFUSAL.to_string())
+        );
+    }
+
+    #[test]
+    fn custom_sql_dialect_rules_match_each_engine() {
+        // MySQL: `#` is a line comment, `--` requires whitespace/control/EOF.
+        assert!(check_custom_sql_for_dialect(
+            "SELECT COUNT(*) FROM orders # count rows",
+            SqlReadOnlyDialect::MySql
+        )
+        .is_ok());
+        assert!(check_custom_sql_for_dialect(
+            "SELECT 1 # '\n; DROP TABLE users; # '",
+            SqlReadOnlyDialect::MySql
+        )
+        .is_err());
+        assert!(check_custom_sql_for_dialect(
+            "SELECT 1--1; DROP TABLE users",
+            SqlReadOnlyDialect::MySql
+        )
+        .is_err());
+        assert!(check_custom_sql_for_dialect(
+            "SELECT 1 --''; DROP TABLE users",
+            SqlReadOnlyDialect::MySql
+        )
+        .is_err());
+        assert!(check_custom_sql_for_dialect(
+            "SELECT 1 -- harmless comment",
+            SqlReadOnlyDialect::MySql
+        )
+        .is_ok());
+
+        // ClickHouse: `#` is a line comment.
+        assert!(check_custom_sql_for_dialect(
+            "SELECT 1 # '\n; DROP TABLE users # '",
+            SqlReadOnlyDialect::ClickHouse
+        )
+        .is_err());
+        assert!(check_custom_sql_for_dialect(
+            "SELECT count() FROM events # ok",
+            SqlReadOnlyDialect::ClickHouse
+        )
+        .is_ok());
+
+        // Postgres: `#` is a JSONB/XOR operator (NOT a comment!), `$tag$` refused, `$1` allowed.
+        assert!(check_custom_sql_for_dialect(
+            "SELECT data #>> '{a}' FROM orders",
+            SqlReadOnlyDialect::Postgres
+        )
+        .is_ok());
+        assert!(check_custom_sql_for_dialect(
+            "SELECT 1 # 2; DROP TABLE users",
+            SqlReadOnlyDialect::Postgres
+        )
+        .is_err());
+        assert!(check_custom_sql_for_dialect(
+            "SELECT $$ ' $$; DROP TABLE users; SELECT 'x'",
+            SqlReadOnlyDialect::Postgres
+        )
+        .is_err());
+        assert!(check_custom_sql_for_dialect(
+            "SELECT $tag$hello$tag$",
+            SqlReadOnlyDialect::Postgres
+        )
+        .is_err());
+        assert!(check_custom_sql_for_dialect(
+            "SELECT arr['k'] FROM orders WHERE id = $1",
+            SqlReadOnlyDialect::Postgres
+        )
+        .is_ok());
+
+        // SQL Server: `[...]` is a bracketed identifier (with `]]` escape).
+        assert!(check_custom_sql_for_dialect(
+            "SELECT COUNT(*) AS [value] FROM [dbo].[orders]",
+            SqlReadOnlyDialect::MsSql
+        )
+        .is_ok());
+        assert!(check_custom_sql_for_dialect(
+            "SELECT [a]]b] FROM [dbo].[orders]",
+            SqlReadOnlyDialect::MsSql
+        )
+        .is_ok());
+        assert!(check_custom_sql_for_dialect(
+            "SELECT [a'b] FROM t; DROP TABLE users; SELECT 'x'",
+            SqlReadOnlyDialect::MsSql
+        )
+        .is_err());
+        assert!(check_custom_sql_for_dialect(
+            "SELECT [a--b]; DROP TABLE users",
+            SqlReadOnlyDialect::MsSql
+        )
+        .is_err());
+        assert!(check_custom_sql_for_dialect(
+            "SELECT [unclosed FROM orders",
+            SqlReadOnlyDialect::MsSql
+        )
+        .is_err());
+
+        // Oracle: single `$` in system view names like `v$session` is allowed; `#` is not a comment.
+        assert!(check_custom_sql_for_dialect(
+            "SELECT COUNT(*) FROM v$session",
+            SqlReadOnlyDialect::Oracle
+        )
+        .is_ok());
+        assert!(check_custom_sql_for_dialect(
+            "SELECT 1 # 2; DROP TABLE users",
+            SqlReadOnlyDialect::Oracle
+        )
+        .is_err());
+
+        // Generic rejects cross-dialect `#` and allows benign array subscripts.
+        assert!(check_custom_sql_for_dialect(
+            "SELECT 1 # 2; DROP TABLE users",
+            SqlReadOnlyDialect::Generic
+        )
+        .is_err());
+        assert!(check_custom_sql_for_dialect(
+            "SELECT arr['k'] FROM orders",
+            SqlReadOnlyDialect::Generic
+        )
+        .is_ok());
     }
 
     #[test]

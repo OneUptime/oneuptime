@@ -7,7 +7,9 @@
 
 use super::kinds::{DECLARED_KINDS, TELEMETRY_KINDS};
 use super::resolution::{is_verified_fix, resolved as resolution};
+use crate::state::CallerPrincipal;
 use chrono::NaiveDate;
+use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -16,6 +18,10 @@ use uuid::Uuid;
 const TREND_DAYS: i32 = 30;
 /// The open issues listed.
 const TOP_ISSUES: i64 = 5;
+/// The most rows paged through `PgService` when building a label/owner-scoped overview
+/// (matching Node's `limit: 10000` in `DataSecurityAPI.getOverview`).
+const MAX_SCOPED_ROWS: usize = 10_000;
+const SCOPE_PAGE_SIZE: u32 = 1_000;
 /// A store's sensitivities, most sensitive first.
 const SENSITIVITIES: [&str; 4] = ["Restricted", "Confidential", "Internal", "Public"];
 /// An issue's severities, worst first.
@@ -68,12 +74,140 @@ fn by_value(of: &[&str], counted: &[(String, i64)]) -> Value {
     })))
 }
 
-/// Everything Data Security's Overview shows.
+/// Which records of a table the caller of `POST /data-security/overview` may read.
+enum TableScope {
+    /// The caller's grants reach every record of this table in the project.
+    All,
+    /// Only records whose `_id` is in this set (empty when the caller cannot read the table
+    /// or no rows fall in their label/owner scope).
+    Ids(Vec<Uuid>),
+}
+
+impl TableScope {
+    fn as_sql_filter(&self) -> (bool, &[Uuid]) {
+        match self {
+            Self::All => (true, &[]),
+            Self::Ids(ids) => (false, ids.as_slice()),
+        }
+    }
+}
+
+struct OverviewScope {
+    stores: TableScope,
+    issues: TableScope,
+    findings: TableScope,
+}
+
+fn db(error: sqlx::Error) -> DbError {
+    DbError::Database(error.to_string())
+}
+
+async fn collect_readable_ids(
+    service: &PgService,
+    table_name: &str,
+    query: Map<String, Value>,
+    props: &InteractionProps,
+) -> Result<Vec<Uuid>, DbError> {
+    let table = find_table(table_name)
+        .ok_or_else(|| DbError::Database(format!("{table_name} is not in the schema.")))?;
+    let select = Map::from_iter([("_id".to_string(), json!(true))]);
+    let sort = Map::from_iter([("_id".to_string(), json!("ASC"))]);
+    let mut ids = Vec::new();
+    let mut skip: u64 = 0;
+    while ids.len() < MAX_SCOPED_ROWS {
+        let found = match service
+            .find_by(
+                table,
+                query.clone(),
+                Some(&select),
+                Some(&sort),
+                skip,
+                SCOPE_PAGE_SIZE,
+                props,
+                false,
+            )
+            .await
+        {
+            Ok(found) => found,
+            Err(DbError::NotAuthorized(_)) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let batch_len = found.rows.len();
+        for row in &found.rows {
+            if let Some(id) = row
+                .get("_id")
+                .and_then(Value::as_str)
+                .and_then(|id| Uuid::parse_str(id).ok())
+            {
+                ids.push(id);
+            }
+        }
+        if batch_len < SCOPE_PAGE_SIZE as usize {
+            break;
+        }
+        skip = skip.saturating_add(u64::from(SCOPE_PAGE_SIZE));
+    }
+    Ok(ids)
+}
+
+async fn resolve_overview_scope(
+    service: &PgService,
+    project_id: Uuid,
+    props: &InteractionProps,
+    principal: &CallerPrincipal,
+) -> Result<OverviewScope, DbError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(OverviewScope {
+            stores: TableScope::All,
+            issues: TableScope::All,
+            findings: TableScope::All,
+        });
+    }
+    let project_str = project_id.to_string();
+    let stores = if principal.reads_every_record_of("DataStore") {
+        TableScope::All
+    } else {
+        let query = Map::from_iter([
+            ("projectId".to_string(), json!(project_str)),
+            ("isArchived".to_string(), json!(false)),
+        ]);
+        TableScope::Ids(collect_readable_ids(service, "DataStore", query, props).await?)
+    };
+    let issues = if principal.reads_every_record_of("DataSecurityIssue") {
+        TableScope::All
+    } else {
+        let query = Map::from_iter([("projectId".to_string(), json!(project_str))]);
+        TableScope::Ids(collect_readable_ids(service, "DataSecurityIssue", query, props).await?)
+    };
+    let findings = if principal.reads_every_record_of("DataStoreFinding") {
+        TableScope::All
+    } else {
+        let query = Map::from_iter([
+            ("projectId".to_string(), json!(project_str)),
+            ("isSuppressed".to_string(), json!(false)),
+        ]);
+        TableScope::Ids(collect_readable_ids(service, "DataStoreFinding", query, props).await?)
+    };
+    Ok(OverviewScope {
+        stores,
+        issues,
+        findings,
+    })
+}
+
+/// Everything Data Security's Overview shows, scoped to what `props`/`principal` may read.
 pub async fn overview(
+    service: &PgService,
     pool: &PgPool,
     project_id: Uuid,
     timezone: Option<&str>,
-) -> Result<Value, sqlx::Error> {
+    props: &InteractionProps,
+    principal: &CallerPrincipal,
+) -> Result<Value, DbError> {
+    let scope = resolve_overview_scope(service, project_id, props, principal).await?;
+    let (all_stores, store_ids) = scope.stores.as_sql_filter();
+    let (all_issues, issue_ids) = scope.issues.as_sql_filter();
+    let (all_findings, finding_ids) = scope.findings.as_sql_filter();
     let timezone = known_timezone(pool, timezone).await;
     let declared: Vec<String> = DECLARED_KINDS.iter().map(|kind| kind.to_string()).collect();
     let telemetry: Vec<String> = TELEMETRY_KINDS
@@ -87,6 +221,7 @@ pub async fn overview(
              FROM "DataStore"
              WHERE "projectId" = $1 AND "isArchived" = false AND "deletedAt" IS NULL
                AND NOT ("kind" = ANY($2))
+               AND ($3 OR "_id" = ANY($4))
            )
            SELECT COUNT(*) AS "stores",
                   COUNT(*) FILTER (WHERE "configurationReadAt" IS NOT NULL OR "contentScannedAt" IS NOT NULL) AS "evaluated",
@@ -97,19 +232,26 @@ pub async fn overview(
     )
     .bind(project_id)
     .bind(&declared)
+    .bind(all_stores)
+    .bind(store_ids)
     .fetch_one(pool)
-    .await?;
+    .await
+    .map_err(db)?;
     let by_sensitivity: Vec<(String, i64)> = sqlx::query_as(
         r#"SELECT COALESCE("sensitivityOverride", "sensitivity", 'Public'), COUNT(*)
            FROM "DataStore"
            WHERE "projectId" = $1 AND "isArchived" = false AND "deletedAt" IS NULL
              AND NOT ("kind" = ANY($2))
+             AND ($3 OR "_id" = ANY($4))
            GROUP BY 1"#,
     )
     .bind(project_id)
     .bind(&declared)
+    .bind(all_stores)
+    .bind(store_ids)
     .fetch_all(pool)
-    .await?;
+    .await
+    .map_err(db)?;
     let by_category: Vec<(String, i64)> = sqlx::query_as(
         r#"SELECT "category", COUNT(*)
            FROM "DataStore" s, jsonb_array_elements_text(
@@ -117,35 +259,51 @@ pub async fn overview(
            ) AS "category"
            WHERE s."projectId" = $1 AND s."isArchived" = false AND s."deletedAt" IS NULL
              AND NOT (s."kind" = ANY($2))
+             AND ($3 OR s."_id" = ANY($4))
            GROUP BY 1"#,
     )
     .bind(project_id)
     .bind(&declared)
+    .bind(all_stores)
+    .bind(store_ids)
     .fetch_all(pool)
-    .await?;
+    .await
+    .map_err(db)?;
     let open_by_severity: Vec<(String, i64)> = sqlx::query_as(
         r#"SELECT "severity", COUNT(*) FROM "DataSecurityIssue"
            WHERE "projectId" = $1 AND "status" = 'Open' AND "severity" IS NOT NULL
              AND "deletedAt" IS NULL
+             AND ($2 OR "_id" = ANY($3))
            GROUP BY 1"#,
     )
     .bind(project_id)
+    .bind(all_issues)
+    .bind(issue_ids)
     .fetch_all(pool)
-    .await?;
+    .await
+    .map_err(db)?;
     let top_issues = sqlx::query(
         r#"SELECT i."_id", i."title", i."severity", i."riskScore", i."checkId", i."dataStoreId",
                   s."name" AS "storeName"
            FROM "DataSecurityIssue" i
-           LEFT JOIN "DataStore" s ON s."_id" = i."dataStoreId" AND s."deletedAt" IS NULL
+           LEFT JOIN "DataStore" s
+             ON s."_id" = i."dataStoreId" AND s."deletedAt" IS NULL
+             AND ($5 OR s."_id" = ANY($6))
            WHERE i."projectId" = $1 AND i."status" = 'Open' AND i."severity" IS NOT NULL
              AND i."deletedAt" IS NULL
+             AND ($3 OR i."_id" = ANY($4))
            ORDER BY COALESCE(i."riskScore", 0) DESC, i."firstDetectedAt" ASC NULLS LAST, i."_id" ASC
            LIMIT $2"#,
     )
     .bind(project_id)
     .bind(TOP_ISSUES)
+    .bind(all_issues)
+    .bind(issue_ids)
+    .bind(all_stores)
+    .bind(store_ids)
     .fetch_all(pool)
-    .await?
+    .await
+    .map_err(db)?
     .iter()
     .map(|issue| {
         let text = |column: &str| {
@@ -166,7 +324,8 @@ pub async fn overview(
             "dataStoreName": text("storeName")?,
         }))
     })
-    .collect::<Result<Vec<Value>, sqlx::Error>>()?;
+    .collect::<Result<Vec<Value>, sqlx::Error>>()
+    .map_err(db)?;
     // The last days of the reader's calendar, today's included, each a day of their zone: one the
     // clocks change on is one bar of 23 or 25 hours, never two bars or none.
     let trend: Vec<(NaiveDate, i64, i64, i64)> = sqlx::query_as(
@@ -178,34 +337,44 @@ pub async fn overview(
            SELECT d."day",
              (SELECT COUNT(*) FROM "DataSecurityIssue" i
               WHERE i."projectId" = $1 AND i."deletedAt" IS NULL
+                AND ($4 OR i."_id" = ANY($5))
                 AND (i."firstDetectedAt" AT TIME ZONE $2)::date = d."day"),
              (SELECT COUNT(*) FROM "DataSecurityIssue" i
               WHERE i."projectId" = $1 AND i."deletedAt" IS NULL
+                AND ($4 OR i."_id" = ANY($5))
                 AND (i."resolvedAt" AT TIME ZONE $2)::date = d."day"),
              (SELECT COUNT(*) FROM "DataSecurityIssue" i
               WHERE i."projectId" = $1 AND i."deletedAt" IS NULL AND i."status" = 'Resolved'
                 AND i."resolution" = 'ContainedAtIngest'
+                AND ($4 OR i."_id" = ANY($5))
                 AND (i."resolvedAt" AT TIME ZONE $2)::date = d."day")
            FROM "day" d ORDER BY d."day" ASC"#,
     )
     .bind(project_id)
     .bind(&timezone)
     .bind(TREND_DAYS)
+    .bind(all_issues)
+    .bind(issue_ids)
     .fetch_all(pool)
-    .await?;
+    .await
+    .map_err(db)?;
     // How the ones resolved in those days and still resolved were: fixed where they start, or only
     // contained.
     let resolved: Vec<(Option<String>, i64)> = sqlx::query_as(
         r#"SELECT "resolution", COUNT(*) FROM "DataSecurityIssue"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "status" = 'Resolved'
              AND ("resolvedAt" AT TIME ZONE $2)::date > (now() AT TIME ZONE $2)::date - $3
+             AND ($4 OR "_id" = ANY($5))
            GROUP BY 1"#,
     )
     .bind(project_id)
     .bind(&timezone)
     .bind(TREND_DAYS)
+    .bind(all_issues)
+    .bind(issue_ids)
     .fetch_all(pool)
-    .await?;
+    .await
+    .map_err(db)?;
     let count_resolved = |is_counted: fn(&str) -> bool| -> i64 {
         resolved
             .iter()
@@ -219,23 +388,31 @@ pub async fn overview(
            INNER JOIN "DataStore" s ON s."_id" = f."dataStoreId"
            WHERE f."projectId" = $1 AND f."isSuppressed" = false AND f."matchCount" > 0
              AND f."deletedAt" IS NULL AND s."isArchived" = false AND s."deletedAt" IS NULL
-             AND s."kind" = ANY($2)"#,
+             AND s."kind" = ANY($2)
+             AND ($3 OR s."_id" = ANY($4))
+             AND ($5 OR f."_id" = ANY($6))"#,
     )
     .bind(project_id)
     .bind(&telemetry)
+    .bind(all_stores)
+    .bind(store_ids)
+    .bind(all_findings)
+    .bind(finding_ids)
     .fetch_one(pool)
-    .await?;
+    .await
+    .map_err(db)?;
     let connections: (i64, i64) = sqlx::query_as(
         r#"SELECT COUNT(*), COUNT(*) FILTER (WHERE "config"->>'dataSecurity' IS DISTINCT FROM 'content')
            FROM "CloudConnection" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
     .fetch_one(pool)
-    .await?;
+    .await
+    .map_err(db)?;
     Ok(json!({
-        "storeCount": stores.try_get::<i64, _>("stores")?,
-        "evaluatedStoreCount": stores.try_get::<i64, _>("evaluated")?,
-        "contentScannedStoreCount": stores.try_get::<i64, _>("scanned")?,
+        "storeCount": stores.try_get::<i64, _>("stores").map_err(db)?,
+        "evaluatedStoreCount": stores.try_get::<i64, _>("evaluated").map_err(db)?,
+        "contentScannedStoreCount": stores.try_get::<i64, _>("scanned").map_err(db)?,
         "storesBySensitivity": by_value(&SENSITIVITIES, &by_sensitivity),
         "storesByCategory": CATEGORIES
             .iter()
@@ -244,7 +421,7 @@ pub async fn overview(
                 Some(json!({ "category": category, "storeCount": count }))
             })
             .collect::<Vec<_>>(),
-        "exposedSensitiveStoreCount": stores.try_get::<i64, _>("exposed")?,
+        "exposedSensitiveStoreCount": stores.try_get::<i64, _>("exposed").map_err(db)?,
         "openIssuesBySeverity": by_value(&SEVERITIES, &open_by_severity),
         "topIssues": top_issues,
         "issueTrend": trend

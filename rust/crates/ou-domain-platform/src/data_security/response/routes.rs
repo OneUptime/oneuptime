@@ -20,10 +20,6 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
-fn db(err: sqlx::Error) -> DbError {
-    DbError::Database(err.to_string())
-}
-
 async fn read_store_for_caller(call: &Call, store_id: Uuid) -> Result<(), DbError> {
     let table = find_table("DataStore")
         .ok_or_else(|| DbError::Database("DataStore is not in the schema.".to_string()))?;
@@ -37,6 +33,28 @@ async fn read_store_for_caller(call: &Call, store_id: Uuid) -> Result<(), DbErro
         .find_by(table, query, Some(&select), None, 0, 1, &call.props, false)
         .await?;
     if found.rows.is_empty() {
+        return Err(DbError::BadData("Data store not found.".to_string()));
+    }
+    Ok(())
+}
+
+async fn assert_updatable_store_for_caller(call: &Call, store_id: Uuid) -> Result<(), DbError> {
+    let table = find_table("DataStore")
+        .ok_or_else(|| DbError::Database("DataStore is not in the schema.".to_string()))?;
+    let mut select = serde_json::Map::new();
+    select.insert("_id".to_string(), json!(true));
+    select.insert("projectId".to_string(), json!(true));
+    let found = call
+        .service
+        .find_one_updatable_by_id(table, store_id, &select, &call.props)
+        .await?;
+    let is_of_project = found
+        .as_ref()
+        .and_then(|row| row.get("projectId"))
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+        == Some(call.project_id);
+    if !is_of_project {
         return Err(DbError::BadData("Data store not found.".to_string()));
     }
     Ok(())
@@ -64,17 +82,19 @@ async fn read_issue_of_store(
     }
     let issue_id =
         Uuid::parse_str(s).map_err(|_| DbError::BadData("Issue not found.".to_string()))?;
-    let found: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "DataSecurityIssue"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "dataStoreId" = $3 AND "deletedAt" IS NULL"#,
-    )
-    .bind(issue_id)
-    .bind(call.project_id)
-    .bind(store_id)
-    .fetch_optional(&call.pool)
-    .await
-    .map_err(db)?;
-    if found.is_none() {
+    let table = find_table("DataSecurityIssue")
+        .ok_or_else(|| DbError::Database("DataSecurityIssue is not in the schema.".to_string()))?;
+    let mut query = serde_json::Map::new();
+    query.insert("_id".to_string(), json!(issue_id.to_string()));
+    query.insert("projectId".to_string(), json!(call.project_id.to_string()));
+    query.insert("dataStoreId".to_string(), json!(store_id.to_string()));
+    let mut select = serde_json::Map::new();
+    select.insert("_id".to_string(), json!(true));
+    let found = call
+        .service
+        .find_by(table, query, Some(&select), None, 0, 1, &call.props, false)
+        .await?;
+    if found.rows.is_empty() {
         return Err(DbError::BadData("Issue not found.".to_string()));
     }
     Ok(Some(issue_id))
@@ -86,19 +106,7 @@ route!(
     DS_READ,
     |call| {
         let store_id = call.path_id("Not found.")?;
-        // Match DataSecurityAPI.readStore (root existence check under projectId).
-        let exists: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "DataStore"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(store_id)
-        .bind(call.project_id)
-        .fetch_optional(&call.pool)
-        .await
-        .map_err(db)?;
-        if exists.is_none() {
-            return Err(DbError::BadData("Data store not found.".to_string()));
-        }
+        read_store_for_caller(&call, store_id).await?;
         let availability = get_availability(&call.pool, call.project_id, store_id).await?;
         serde_json::to_value(&availability).map_err(|e| DbError::Database(e.to_string()))
     }
@@ -110,7 +118,7 @@ route!(
     DS_OPERATE,
     |call| {
         let store_id = call.path_id("Not found.")?;
-        read_store_for_caller(&call, store_id).await?;
+        assert_updatable_store_for_caller(&call, store_id).await?;
         let action = call
             .body
             .get("action")
