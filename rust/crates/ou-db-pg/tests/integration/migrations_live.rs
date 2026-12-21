@@ -432,12 +432,14 @@ async fn an_existing_database_must_hold_the_whole_baseline() -> TestResult {
     assert_eq!(plan.pending, vec![later.name.clone()]);
 
     // No DataMigrations table at all: from before data migrations were recorded.
+    // Both `AddDefaultGlobalConfig` and `UpdateGlobalConfigFromEnv` are run by
+    // this release itself, leaving only the unported baseline migration missing.
     sqlx::query("DROP TABLE public.\"DataMigrations\"")
         .execute(&pool)
         .await?;
     assert!(matches!(
         run_schema_migrations_with(&pool, &baseline, &[], options(4)).await,
-        Err(PgError::DataMigrationsBehind { missing }) if missing.len() == 2
+        Err(PgError::DataMigrationsBehind { missing }) if missing == ["CustomUnportedBaselineMigration"]
     ));
     Ok(())
 }
