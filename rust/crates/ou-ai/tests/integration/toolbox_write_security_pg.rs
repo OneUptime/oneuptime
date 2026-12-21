@@ -340,9 +340,9 @@ async fn seed_tenant(pool: &PgPool, tag: &str) -> Result<SeededTenant, Box<dyn s
     })
 }
 
-fn build_hooked_service(
-    pool: &PgPool,
-) -> Result<(Arc<PgService>, Arc<Mutex<Vec<String>>>), Box<dyn std::error::Error>> {
+type HookedService = (Arc<PgService>, Arc<Mutex<Vec<String>>>);
+
+fn build_hooked_service(pool: &PgPool) -> Result<HookedService, Box<dyn std::error::Error>> {
     let events = Arc::new(Mutex::new(Vec::new()));
     let mut hooks = PgHookRegistry::new();
     for table in [

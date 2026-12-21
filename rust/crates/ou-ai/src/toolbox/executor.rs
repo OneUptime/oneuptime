@@ -6,7 +6,7 @@ use crate::telemetry_read_scope::TelemetryScope;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -81,6 +81,13 @@ pub struct PgClickHouseToolExecutor {
         Option<Arc<dyn crate::incidents_tool_reads::IncidentsToolReader>>,
     /// What reads connected code repositories, when not the ones the server installed.
     pub(super) code_readers: Option<Arc<crate::code_task::RepositoryReaders>>,
+    /// What searches/reads OneUptime documentation (`search_docs`, `read_docs`), when not the
+    /// process-wide reader installed by `ou-app`.
+    pub(super) docs_tool_reader: Option<Arc<dyn crate::docs_tool_reads::DocsToolReader>>,
+    /// What writes code changes/pull requests (`open_code_pull_request`, `commit_code_to_branch`).
+    pub(super) code_writer: Option<Arc<dyn CodeWriteBackend>>,
+    /// What executes cloud remediation responses on Data Security stores (`respond_on_data_store`).
+    pub(super) data_store_responder: Option<Arc<dyn DataStoreResponseBackend>>,
     /// When executing on behalf of a viewer, authorizes parent infrastructure resource lookups
     /// through `PgService` under the viewer's `InteractionProps`.
     pub(super) viewer_resource_access:
@@ -126,6 +133,9 @@ impl PgClickHouseToolExecutor {
             cloud_live_reader: None,
             incidents_tool_reader: None,
             code_readers: None,
+            docs_tool_reader: None,
+            code_writer: None,
+            data_store_responder: None,
             viewer_resource_access: None,
             live_reads: Arc::default(),
             reads_company_ai_chats: false,
@@ -246,6 +256,33 @@ impl PgClickHouseToolExecutor {
         self
     }
 
+    /// Searches and reads OneUptime documentation through `reader` rather than the server's.
+    #[must_use]
+    pub fn with_docs_tool_reader(
+        mut self,
+        reader: Arc<dyn crate::docs_tool_reads::DocsToolReader>,
+    ) -> Self {
+        self.docs_tool_reader = Some(reader);
+        self
+    }
+
+    /// Writes code commits and pull requests through `writer` rather than the server's.
+    #[must_use]
+    pub fn with_code_writer(mut self, writer: Arc<dyn CodeWriteBackend>) -> Self {
+        self.code_writer = Some(writer);
+        self
+    }
+
+    /// Executes cloud Data Security store responses through `responder` rather than the server's.
+    #[must_use]
+    pub fn with_data_store_responder(
+        mut self,
+        responder: Arc<dyn DataStoreResponseBackend>,
+    ) -> Self {
+        self.data_store_responder = Some(responder);
+        self
+    }
+
     /// Authorizes parent infrastructure resource reads for `query_resource_telemetry` as `props`.
     #[must_use]
     pub fn with_viewer_resource_access(
@@ -299,18 +336,6 @@ impl PgClickHouseToolExecutor {
         if let Some(outcome) = self.dispatch_write_tool(tool_name, args).await {
             return outcome;
         }
-        if write_set.contains(tool_name) {
-            return Ok(json_outcome(
-                json!({
-                    "status": "approval_required",
-                    "tool": tool_name,
-                    "projectId": self.caller.project_id.to_string(),
-                    "arguments": args,
-                    "message": format!("Action '{tool_name}' validated and ready for confirmed execution.")
-                }),
-                1,
-            ));
-        }
         Err(format!("Unknown AI tool '{tool_name}'."))
     }
 
@@ -342,7 +367,7 @@ impl PgClickHouseToolExecutor {
             "query_cloud_accounts" => {
                 self.tool_simple_table_query(
                     "CloudAccount",
-                    &["_id", "name", "provider", "accountIdentifier"],
+                    &["_id", "name", "provider", "accountId"],
                     args,
                 )
                 .await
@@ -350,7 +375,13 @@ impl PgClickHouseToolExecutor {
             "query_cloud_resource" => {
                 self.tool_simple_table_query(
                     "CloudResource",
-                    &["_id", "name", "resourceType", "provider", "region"],
+                    &[
+                        "_id",
+                        "name",
+                        "cloudResourceType",
+                        "cloudProvider",
+                        "cloudRegion",
+                    ],
                     args,
                 )
                 .await
@@ -434,7 +465,14 @@ impl PgClickHouseToolExecutor {
             "query_security_cases" => {
                 self.tool_simple_table_query(
                     "SecurityCase",
-                    &["_id", "title", "status", "severity", "createdAt"],
+                    &[
+                        "_id",
+                        "title",
+                        "securityCaseStatusId",
+                        "securityCasePriorityId",
+                        "verdict",
+                        "createdAt",
+                    ],
                     args,
                 )
                 .await
@@ -474,7 +512,7 @@ impl PgClickHouseToolExecutor {
             "query_data_security_proposals" => {
                 self.tool_simple_table_query(
                     "DataSecurityAiProposal",
-                    &["_id", "title", "status", "proposalType"],
+                    &["_id", "title", "status", "kind"],
                     args,
                 )
                 .await
@@ -502,9 +540,9 @@ impl PgClickHouseToolExecutor {
             }
             "find_workflow_components" => self.tool_find_workflow_components(args).await,
             "check_workflow_draft" => Ok(Self::tool_check_workflow_draft(args)),
-            "draft_data_security_rule" => self.tool_draft_data_security_rule(args),
+            "draft_data_security_rule" => self.tool_draft_data_security_rule(args).await,
             "search_docs" | "read_docs" | "find_dashboard_page" => {
-                self.tool_help_navigation(tool_name, args)
+                self.tool_help_navigation(tool_name, args).await
             }
             _ => return None,
         })
@@ -571,6 +609,8 @@ impl PgClickHouseToolExecutor {
             "create_alert" => self.tool_create_alert(args).await,
             "acknowledge_alert" => self.tool_transition_alert(args, true).await,
             "resolve_alert" => self.tool_transition_alert(args, false).await,
+            "add_incident_affected_resources" => self.tool_add_affected_resources(args, true).await,
+            "add_alert_affected_resources" => self.tool_add_affected_resources(args, false).await,
             "create_incident_note" => self.tool_create_incident_note(args, false).await,
             "post_incident_status_update" => self.tool_create_incident_note(args, true).await,
             "create_alert_note" => self.tool_create_alert_note(args).await,
@@ -579,6 +619,20 @@ impl PgClickHouseToolExecutor {
             "run_runbook" => self.tool_run_runbook(args).await,
             "page_on_call_policy" => self.tool_page_on_call_policy(args).await,
             "add_security_case_note" => self.tool_add_security_case_note(args).await,
+            "run_security_playbook" => self.tool_run_security_playbook(args).await,
+            "scrub_data_security_finding" => self.tool_scrub_data_security_finding(args).await,
+            "judge_data_security_finding" => self.tool_judge_data_security_finding(args).await,
+            "change_data_security_issue" => self.tool_change_data_security_issue(args).await,
+            "set_data_store_owners" => self.tool_set_data_store_owners(args).await,
+            "save_data_security_rule" => self.tool_save_data_security_rule(args).await,
+            "respond_on_data_store" => self.tool_respond_on_data_store(args).await,
+            "fix_data_security_issue_with_ai" => {
+                self.tool_fix_data_security_issue_with_ai(args).await
+            }
+            "decide_data_security_proposal" => self.tool_decide_data_security_proposal(args).await,
+            "open_code_pull_request" => self.tool_open_code_pull_request(args).await,
+            "commit_code_to_branch" => self.tool_commit_code_to_branch(args).await,
+            "update_workflow" => self.tool_update_workflow(args).await,
             "invite_people" => {
                 self.run_setup_action(&crate::setup_actions::invite::InvitePeople, args)
                     .await
@@ -820,4 +874,31 @@ pub(super) fn ch_time_window(args: &Value, default_minutes: i64) -> (String, Str
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or(now);
     (start.to_rfc3339(), end.to_rfc3339())
+}
+
+#[cfg(test)]
+mod dispatch_coverage_tests {
+    use super::{ALL_AI_READ_TOOL_NAMES, ALL_AI_WRITE_TOOL_NAMES, RUN_ONLY_AI_TOOL_NAMES};
+
+    #[test]
+    fn every_catalog_tool_is_explicitly_dispatched_without_synthetic_fallback() {
+        let src = include_str!("executor.rs");
+        let missing: Vec<&str> = ALL_AI_READ_TOOL_NAMES
+            .iter()
+            .chain(ALL_AI_WRITE_TOOL_NAMES.iter())
+            .chain(RUN_ONLY_AI_TOOL_NAMES.iter())
+            .copied()
+            .filter(|name| !src.contains(&format!("\"{name}\"")))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "Catalog tools missing explicit dispatch in toolbox/executor.rs: {missing:?}"
+        );
+        // Split literal so this test file itself doesn't self-match if scanned.
+        let fake_status = concat!("approval_", "required");
+        assert!(
+            !src.contains(fake_status),
+            "toolbox/executor.rs must never return synthetic {fake_status} placeholders"
+        );
+    }
 }

@@ -428,25 +428,6 @@ impl PgClickHouseToolExecutor {
         })
     }
 
-    pub(super) async fn tool_roll_back_change(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let Some(change_id) = arg_str(args, "changeId") else {
-            return Err("changeId is required.".to_string());
-        };
-        let reason = arg_str(args, "reason").unwrap_or("Rollback requested by remediation.");
-        Ok(json_outcome(
-            json!({
-                "status": "planned",
-                "changeId": change_id,
-                "reason": reason,
-                "synthesizedCommand": format!("kubectl rollout undo --change-id={change_id}"),
-            }),
-            1,
-        ))
-    }
-
     // --- PG Write Helpers & Tools ---
 
     /// Returns the configured [`PgService`] and caller [`InteractionProps`] pinned to

@@ -1170,7 +1170,7 @@ fn is_in_cluster_for_cluster(
     !left.is_empty() && !right.is_empty() && left == right
 }
 
-async fn read_cluster_remediation_status(
+pub(crate) async fn read_cluster_remediation_status(
     pool: &PgPool,
     code_tasks: Option<&CodeTaskApiState>,
     project_id: Uuid,

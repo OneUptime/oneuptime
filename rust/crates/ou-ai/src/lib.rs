@@ -71,6 +71,7 @@ pub mod code_webhooks;
 mod command_switches;
 pub mod daily_limits;
 pub mod daily_usage;
+pub mod docs_tool_reads;
 pub(crate) mod evidence_for_viewer;
 pub mod external_mcp;
 pub mod external_mcp_tools;
