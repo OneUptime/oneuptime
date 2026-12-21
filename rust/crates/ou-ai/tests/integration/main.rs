@@ -9,6 +9,7 @@ mod ai_rules;
 mod ai_run_data_security_readers;
 mod ai_run_reads;
 mod ask_ai;
+mod ask_ai_operational_actions_live;
 mod ask_ai_viewer_scoping_live;
 mod audit_p1_remediation_and_investigation_pg;
 mod chat_ops_pg;

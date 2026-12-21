@@ -498,9 +498,18 @@ fn write_and_setup_tools() -> Vec<AiToolMetadata> {
             "remove": {"type": "array"}
         }), &["dataStoreId"]),
         write_tool("save_data_security_rule", "Save a drafted Data Security residency, label, or owner rule.", false, true, json!({
-            "kind": {"type": "string"},
+            "kind": {"type": "string", "enum": ["residency", "owner", "label"]},
             "name": {"type": "string"},
-            "description": {"type": "string"}
+            "description": {"type": "string"},
+            "dataCategories": {"type": "array", "items": {"type": "string"}},
+            "subjectCountries": {"type": "array", "items": {"type": "string"}},
+            "allowedRegions": {"type": "array", "items": {"type": "string"}},
+            "nameRegexPattern": {"type": "string"},
+            "descriptionRegexPattern": {"type": "string"},
+            "cloudTagPattern": {"type": "string"},
+            "matchLabels": {"type": "array", "items": {"type": "string"}},
+            "owners": {"type": "array", "items": {"type": "string"}},
+            "labelsToAdd": {"type": "array", "items": {"type": "string"}}
         }), &["kind", "name"]),
         write_tool("respond_on_data_store", "Execute a cloud remediation response action on a Data Security data store.", false, true, json!({
             "dataStoreId": {"type": "string"},

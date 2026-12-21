@@ -7,7 +7,8 @@ use crate::command_switches;
 use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_db_pg::on_call_run_feed::OnCallRunFeedNews;
 use ou_db_pg::{
-    find_table, DatabaseRequestType, DbError, InteractionProps, PgRow, PgService, RbacEngine,
+    find_table, CreateBy, DatabaseRequestType, DbError, InteractionProps, PgRow, PgService,
+    RbacEngine,
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -1300,23 +1301,24 @@ impl PgClickHouseToolExecutor {
                 Value::String(user_id.to_string()),
             );
         }
-        data.insert("status".to_string(), Value::String("Scheduled".to_string()));
-        data.insert(
-            "statusMessage".to_string(),
-            Value::String("Paged via OneUptime AI tool.".to_string()),
-        );
         data.insert(
             "userNotificationEventType".to_string(),
             Value::String(event_type.to_string()),
         );
 
+        let mut create_by = CreateBy::new(data, props.clone());
+        // `status` and `statusMessage` are `serverOwned: Always` (`create: []`), so supply
+        // their initial server-authored values via `server_set_columns` after caller RBAC checks.
+        create_by
+            .server_set_columns
+            .insert("status".to_string(), Value::String("Scheduled".to_string()));
+        create_by.server_set_columns.insert(
+            "statusMessage".to_string(),
+            Value::String("Paged via OneUptime AI tool.".to_string()),
+        );
+
         let created = service
-            .create(
-                pg_table("OnCallDutyPolicyExecutionLog")?,
-                data,
-                &props,
-                Vec::new(),
-            )
+            .create_with(pg_table("OnCallDutyPolicyExecutionLog")?, create_by)
             .await
             .map_err(|e| format_db_error("page_on_call_policy", e))?;
         let log_id = row_uuid(&created.record, "_id")
@@ -1402,6 +1404,7 @@ impl PgClickHouseToolExecutor {
             plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
             // An MCP client's agent draws no card: what a card offers is said in words.
             is_outside_chat: true,
+            run_feed: self.run_feed.clone(),
         })
     }
 
