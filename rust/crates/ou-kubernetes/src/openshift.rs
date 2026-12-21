@@ -320,3 +320,326 @@ pub fn openshift_inventory_state(kind: &str, object: &ParsedObject) -> Option<(S
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(text: &str) -> Value {
+        json!({ "stringValue": text })
+    }
+    fn kv(pairs: Vec<(&str, Value)>) -> Value {
+        json!({
+            "values": pairs
+                .into_iter()
+                .map(|(k, v)| json!({"key": k, "value": v}))
+                .collect::<Vec<_>>()
+        })
+    }
+    fn kvl(pairs: Vec<(&str, Value)>) -> Value {
+        json!({ "kvlistValue": kv(pairs) })
+    }
+    fn arr(items: Vec<Value>) -> Value {
+        json!({ "arrayValue": { "values": items } })
+    }
+    fn meta(name: &str) -> (&'static str, Value) {
+        (
+            "metadata",
+            kvl(vec![("name", s(name)), ("namespace", s("apps"))]),
+        )
+    }
+
+    #[test]
+    fn parses_all_openshift_kinds_and_unknown_returns_none() {
+        // Route
+        let route = kv(vec![
+            meta("web-route"),
+            (
+                "spec",
+                kvl(vec![
+                    ("host", s("app.example.com")),
+                    ("path", s("/api")),
+                    (
+                        "to",
+                        kvl(vec![
+                            ("kind", s("Service")),
+                            ("name", s("web-v1")),
+                            ("weight", json!({"intValue": "80"})),
+                        ]),
+                    ),
+                    (
+                        "alternateBackends",
+                        arr(vec![kvl(vec![
+                            ("kind", s("Service")),
+                            ("name", s("web-v2")),
+                        ])]),
+                    ),
+                    ("port", kvl(vec![("targetPort", s("8080"))])),
+                    (
+                        "tls",
+                        kvl(vec![
+                            ("termination", s("edge")),
+                            ("insecureEdgeTerminationPolicy", s("Redirect")),
+                        ]),
+                    ),
+                    ("wildcardPolicy", s("None")),
+                ]),
+            ),
+            (
+                "status",
+                kvl(vec![(
+                    "ingress",
+                    arr(vec![kvl(vec![
+                        ("host", s("app.example.com")),
+                        ("routerName", s("default")),
+                        ("routerCanonicalHostname", s("router.example.com")),
+                        (
+                            "conditions",
+                            arr(vec![kvl(vec![
+                                ("type", s("Admitted")),
+                                ("status", s("True")),
+                            ])]),
+                        ),
+                    ])]),
+                )]),
+            ),
+        ]);
+        let parsed_route = parse_openshift_object("Routes", &route);
+        assert!(parsed_route.is_some());
+        if let Some(p) = parsed_route {
+            let spec = p.spec.as_ref().unwrap_or(&Value::Null);
+            assert_eq!(spec["host"], json!("app.example.com"));
+            assert_eq!(spec["to"]["weight"], json!(80));
+            assert_eq!(spec["alternateBackends"][0]["weight"], Value::Null);
+            assert_eq!(
+                openshift_inventory_state("Route", &p),
+                Some(("Admitted".to_string(), true))
+            );
+        }
+
+        // DeploymentConfig with pod template security
+        let dc = kv(vec![
+            meta("api-dc"),
+            (
+                "spec",
+                kvl(vec![
+                    ("replicas", json!({"intValue": "3"})),
+                    ("strategy", kvl(vec![("type", s("Rolling"))])),
+                    ("selector", kvl(vec![("app", s("api"))])),
+                    (
+                        "triggers",
+                        arr(vec![
+                            kvl(vec![("type", s("ConfigChange"))]),
+                            kvl(vec![("type", s(""))]),
+                        ]),
+                    ),
+                    ("paused", json!({"boolValue": false})),
+                    (
+                        "template",
+                        kvl(vec![(
+                            "spec",
+                            kvl(vec![(
+                                "containers",
+                                arr(vec![kvl(vec![("name", s("api")), ("image", s("api:1"))])]),
+                            )]),
+                        )]),
+                    ),
+                ]),
+            ),
+            (
+                "status",
+                kvl(vec![
+                    ("latestVersion", json!({"intValue": "4"})),
+                    ("replicas", json!({"intValue": "3"})),
+                    ("readyReplicas", json!({"intValue": "3"})),
+                    ("availableReplicas", json!({"intValue": "3"})),
+                    ("unavailableReplicas", json!({"intValue": "0"})),
+                    ("updatedReplicas", json!({"intValue": "3"})),
+                    (
+                        "conditions",
+                        arr(vec![kvl(vec![
+                            ("type", s("Available")),
+                            ("status", s("True")),
+                        ])]),
+                    ),
+                ]),
+            ),
+        ]);
+        let parsed_dc = parse_openshift_object("deploymentconfigs", &dc);
+        assert!(parsed_dc.is_some());
+        if let Some(p) = parsed_dc {
+            assert!(p.spec.as_ref().and_then(|s| s.get("security")).is_some());
+            assert_eq!(
+                openshift_inventory_state("DeploymentConfig", &p),
+                Some(("Available".to_string(), true))
+            );
+        }
+
+        // ClusterOperator
+        let co = kv(vec![
+            meta("authentication"),
+            (
+                "status",
+                kvl(vec![
+                    (
+                        "versions",
+                        arr(vec![kvl(vec![
+                            ("name", s("operator")),
+                            ("version", s("4.16.1")),
+                        ])]),
+                    ),
+                    (
+                        "conditions",
+                        arr(vec![
+                            kvl(vec![("type", s("Available")), ("status", s("True"))]),
+                            kvl(vec![("type", s("Degraded")), ("status", s("False"))]),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]);
+        let parsed_co = parse_openshift_object("clusteroperators", &co);
+        assert!(parsed_co.is_some());
+        if let Some(p) = parsed_co {
+            assert_eq!(
+                openshift_inventory_state("ClusterOperator", &p),
+                Some(("Available".to_string(), true))
+            );
+        }
+
+        // ClusterVersion with > MAX_CLUSTER_VERSION_HISTORY entries + empty version filtered out
+        let mut history_items = vec![kvl(vec![("version", s("")), ("state", s("Partial"))])];
+        for i in 0..12 {
+            history_items.push(kvl(vec![
+                ("version", s(&format!("4.16.{i}"))),
+                ("state", s(if i == 1 { "Completed" } else { "Partial" })),
+                ("startedTime", s("2026-01-01T00:00:00Z")),
+                ("completionTime", s("2026-01-01T01:00:00Z")),
+            ]));
+        }
+        let cv = kv(vec![
+            meta("version"),
+            (
+                "spec",
+                kvl(vec![
+                    ("channel", s("stable-4.16")),
+                    ("clusterID", s("cid-1")),
+                    ("desiredUpdate", kvl(vec![("version", s("4.16.12"))])),
+                ]),
+            ),
+            (
+                "status",
+                kvl(vec![
+                    ("desired", kvl(vec![("version", s("4.16.12"))])),
+                    ("history", arr(history_items)),
+                    (
+                        "availableUpdates",
+                        arr(vec![kvl(vec![("version", s("4.16.13"))])]),
+                    ),
+                    (
+                        "conditions",
+                        arr(vec![
+                            kvl(vec![("type", s("Available")), ("status", s("True"))]),
+                            kvl(vec![("type", s("Failing")), ("status", s("False"))]),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]);
+        let parsed_cv = parse_openshift_object("clusterversions", &cv);
+        assert!(parsed_cv.is_some());
+        if let Some(p) = parsed_cv {
+            let status = p.status.as_ref().unwrap_or(&Value::Null);
+            assert_eq!(status["currentVersion"], json!("4.16.1"));
+            assert_eq!(
+                status["history"].as_array().map(Vec::len),
+                Some(MAX_CLUSTER_VERSION_HISTORY)
+            );
+            assert_eq!(status["availableUpdateCount"], json!(1));
+            assert_eq!(
+                openshift_inventory_state("ClusterVersion", &p),
+                Some(("Available".to_string(), true))
+            );
+            assert_eq!(openshift_inventory_state("Pod", &p), None);
+        }
+
+        assert!(parse_openshift_object("unknown", &cv).is_none());
+        assert!(parse_openshift_object("routes", &kv(vec![])).is_none());
+    }
+
+    #[test]
+    fn evaluates_all_openshift_state_machines() {
+        // ClusterOperator
+        assert_eq!(
+            cluster_operator_state(&[json!({"type": "Available", "status": "False"})]),
+            "Unavailable"
+        );
+        assert_eq!(
+            cluster_operator_state(&[
+                json!({"type": "Available", "status": "True"}),
+                json!({"type": "Degraded", "status": "True"}),
+            ]),
+            "Degraded"
+        );
+        assert_eq!(
+            cluster_operator_state(&[
+                json!({"type": "Available", "status": "True"}),
+                json!({"type": "Progressing", "status": "True"}),
+            ]),
+            "Progressing"
+        );
+        assert_eq!(
+            cluster_operator_state(&[json!({"type": "Available", "status": "True"})]),
+            "Available"
+        );
+        assert_eq!(cluster_operator_state(&[]), "Unknown");
+
+        // ClusterVersion
+        assert_eq!(
+            cluster_version_state(&[json!({"type": "Failing", "status": "True"})]),
+            "Failing"
+        );
+        assert_eq!(
+            cluster_version_state(&[json!({"type": "Progressing", "status": "True"})]),
+            "Updating"
+        );
+        assert_eq!(
+            cluster_version_state(&[json!({"type": "Available", "status": "True"})]),
+            "Available"
+        );
+        assert_eq!(cluster_version_state(&[]), "Unknown");
+
+        // Route
+        assert_eq!(
+            route_state(&[json!({"conditions": [{"type": "Admitted", "status": "True"}]})]),
+            "Admitted"
+        );
+        assert_eq!(
+            route_state(&[json!({"conditions": [{"type": "Admitted", "status": "False"}]})]),
+            "Rejected"
+        );
+        assert_eq!(route_state(&[json!({"conditions": []})]), "Pending");
+
+        // DeploymentConfig
+        assert_eq!(
+            deployment_config_state(&json!({"paused": true, "replicas": 2}), &json!({})),
+            "Paused"
+        );
+        assert_eq!(
+            deployment_config_state(&json!({"replicas": 0}), &json!({})),
+            "Scaled to zero"
+        );
+        assert_eq!(
+            deployment_config_state(&json!({"replicas": 3}), &json!({"availableReplicas": 3})),
+            "Available"
+        );
+        assert_eq!(
+            deployment_config_state(&json!({"replicas": 3}), &json!({"availableReplicas": 1})),
+            "Progressing"
+        );
+        assert_eq!(
+            deployment_config_state(&json!({"replicas": 3}), &json!({"availableReplicas": 0})),
+            "Unavailable"
+        );
+    }
+}

@@ -396,4 +396,70 @@ mod tests {
             "1 host, 2 Kubernetes nodes in 1 cluster, 3 services"
         );
     }
+
+    #[test]
+    fn covers_only_match_stack_names_host_forms_and_provider_ids() {
+        assert_eq!(only_match(vec![42]), Some(42));
+        assert_eq!(only_match::<i32>(vec![]), None);
+        assert_eq!(only_match(vec![1, 2]), None);
+
+        assert_eq!(stack_name_of_server(Some("-0")), None);
+        assert_eq!(stack_name_of_server(Some("cluster-node-abc")), None);
+        assert_eq!(stack_name_of_server(Some("-node-0")), None);
+        assert_eq!(stack_name_of_server(Some("cluster-other-0")), None);
+        assert_eq!(
+            stack_name_of_server(Some("my-k8s-master-0")).as_deref(),
+            Some("my-k8s")
+        );
+
+        assert!(is_host_name_match(Some("compute-1"), Some("compute-1")));
+        assert!(is_host_name_match(
+            Some("compute-1.local"),
+            Some("compute-1")
+        ));
+        assert!(!is_host_name_match(
+            Some("2001:db8::1"),
+            Some("2001:db8::2")
+        ));
+        assert!(!is_host_name_match(Some("localhost"), Some("localhost")));
+
+        assert_eq!(
+            host_name_forms(Some("localhost")),
+            HostNameForms {
+                names: Vec::new(),
+                any_domain_of: None,
+            }
+        );
+        assert_eq!(
+            host_name_forms(Some("10.0.0.5")),
+            HostNameForms {
+                names: vec!["10.0.0.5".to_string()],
+                any_domain_of: None,
+            }
+        );
+        assert_eq!(
+            host_name_forms(Some(".leading")),
+            HostNameForms {
+                names: vec![".leading".to_string()],
+                any_domain_of: None,
+            }
+        );
+
+        let uuid = "12345678-1234-4234-8234-1234567890ab";
+        assert!(is_instance_id(Some(uuid)));
+        assert!(!is_instance_id(Some("not-a-uuid")));
+        assert_eq!(
+            instance_id_of_provider_id(Some("openstack:///12345678-1234-4234-8234-1234567890AB"))
+                .as_deref(),
+            Some(uuid)
+        );
+        assert_eq!(
+            instance_id_of_provider_id(Some("openstack:///bad-id")),
+            None
+        );
+        assert_eq!(
+            instance_id_of_provider_id(Some(&"a".repeat(PROVIDER_ID_MAX_LENGTH + 1))),
+            None
+        );
+    }
 }

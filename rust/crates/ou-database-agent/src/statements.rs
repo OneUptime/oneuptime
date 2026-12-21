@@ -1465,4 +1465,178 @@ mod tests {
             Some(CUSTOM_SQL_OFF_REFUSAL)
         );
     }
+
+    #[test]
+    fn mysql_statements_all_check_types_refusals_and_freshness_are_covered(
+    ) -> Result<(), DatabaseAgentRefusal> {
+        let pg = DatabaseAgentEngine::Postgresql;
+        let my = DatabaseAgentEngine::Mysql;
+        assert!(mysql_tables_sql().contains("information_schema.TABLES"));
+        assert!(mysql_counters_sql().contains("performance_schema.table_io_waits_summary_by_table"));
+        assert!(mysql_columns_sql().contains("information_schema.COLUMNS"));
+        assert!(mysql_view_lineage_sql().contains("information_schema.VIEW_TABLE_USAGE"));
+        assert!(postgres_view_lineage_sql_default().contains("pg_catalog"));
+        assert!(quote_identifier(pg, "").is_err());
+        assert!(quote_identifier(pg, "a\0b").is_err());
+        assert_eq!(table_reference(pg, "", "orders")?, "\"orders\"");
+        assert_eq!(table_reference(my, "", "orders")?, "`orders`");
+        assert_eq!(js_number_text(f64::NAN), "NaN");
+        assert_eq!(js_number_text(f64::INFINITY), "Infinity");
+        assert_eq!(js_number_text(f64::NEG_INFINITY), "-Infinity");
+        assert_eq!(js_number_text(12.5), "12.5");
+
+        // All aggregate check types + MySQL format mismatch + invalid percent + orphan + segmented.
+        for ty in [
+            DUPLICATE_PERCENT,
+            DISTINCT_COUNT,
+            MINIMUM,
+            MAXIMUM,
+            AVERAGE,
+            SUM,
+        ] {
+            let built = build_check_statement(my, &check(ty), false)?;
+            assert!(built.sql.contains("`public`.`orders`"));
+        }
+        let mut fmt_my = check(FORMAT_MISMATCH_PERCENT);
+        fmt_my.pattern = Some("^[0-9]+$".to_string());
+        let built_fmt = build_check_statement(my, &fmt_my, false)?;
+        assert!(built_fmt.sql.contains("NOT REGEXP ?"));
+
+        // Refusals for missing column / empty accepted values / empty pattern / unknown type / orphan missing ref.
+        let mut no_col = check(NULL_PERCENT);
+        no_col.column_name = None;
+        assert!(build_check_statement(pg, &no_col, false).is_err());
+        assert!(build_check_statement(pg, &check(INVALID_PERCENT), false).is_err());
+        assert!(build_check_statement(pg, &check(FORMAT_MISMATCH_PERCENT), false).is_err());
+        assert!(build_check_statement(pg, &check("Not A Check"), false).is_err());
+        assert!(build_check_statement(pg, &check(ORPHAN_COUNT), false).is_err());
+
+        // Segmented orphan count + segmented custom sql.
+        let mut orphan = check(ORPHAN_COUNT);
+        orphan.column_name = Some("customer_id".to_string());
+        orphan.segment_column = Some("region".to_string());
+        orphan.reference_schema_name = Some("public".to_string());
+        orphan.reference_table_name = Some("customers".to_string());
+        orphan.reference_column_name = Some("id".to_string());
+        let built_orphan = build_check_statement(pg, &orphan, false)?;
+        assert!(built_orphan.is_segmented);
+        assert!(built_orphan.sql.contains("GROUP BY checked.\"region\""));
+
+        let mut custom = check(CUSTOM_SQL);
+        custom.custom_sql = Some("SELECT region, COUNT(*) FROM orders GROUP BY region".to_string());
+        custom.segment_column = Some("region".to_string());
+        assert!(build_check_statement(pg, &custom, true)?.is_segmented);
+
+        // Freshness statement and refusals.
+        assert!(
+            build_freshness_statement(my, "app", "orders", "updated_at")?
+                .contains("MAX(`updated_at`)")
+        );
+        let mut catalog = DatabaseAgentCatalog::new();
+        catalog.insert(
+            catalog_key("", "orders"),
+            Some(
+                ["customer_id".to_string(), "region".to_string()]
+                    .into_iter()
+                    .collect(),
+            ),
+        );
+        catalog.insert(
+            catalog_key("public", "customers"),
+            Some(["id".to_string()].into_iter().collect()),
+        );
+        let mut orphan_no_ref = check(ORPHAN_COUNT);
+        orphan_no_ref.schema_name = String::new();
+        orphan_no_ref.column_name = Some("customer_id".to_string());
+        assert!(check_refusal(&orphan_no_ref, &catalog, false).is_some());
+        orphan_no_ref.reference_schema_name = Some("public".to_string());
+        orphan_no_ref.reference_table_name = Some("missing_ref".to_string());
+        orphan_no_ref.reference_column_name = Some("id".to_string());
+        assert!(check_refusal(&orphan_no_ref, &catalog, false).is_some());
+        orphan_no_ref.reference_table_name = Some("customers".to_string());
+        orphan_no_ref.reference_column_name = Some("missing_col".to_string());
+        assert!(check_refusal(&orphan_no_ref, &catalog, false).is_some());
+        orphan_no_ref.reference_column_name = Some("id".to_string());
+        assert_eq!(check_refusal(&orphan_no_ref, &catalog, false), None);
+
+        let fresh_missing_table = DatabaseAgentFreshnessRead {
+            table_key: "nope".to_string(),
+            schema_name: String::new(),
+            table_name: "nope".to_string(),
+            column_name: "updated_at".to_string(),
+        };
+        assert!(freshness_refusal(&fresh_missing_table, &catalog).is_some());
+        let fresh_missing_col = DatabaseAgentFreshnessRead {
+            table_key: "orders".to_string(),
+            schema_name: String::new(),
+            table_name: "orders".to_string(),
+            column_name: "updated_at".to_string(),
+        };
+        assert!(freshness_refusal(&fresh_missing_col, &catalog).is_some());
+        let fresh_ok = DatabaseAgentFreshnessRead {
+            table_key: "orders".to_string(),
+            schema_name: String::new(),
+            table_name: "orders".to_string(),
+            column_name: "region".to_string(),
+        };
+        assert_eq!(freshness_refusal(&fresh_ok, &catalog), None);
+
+        // Extra SQL dialect lexing edge cases (doubled quotes, block comments, dollar tags, brackets, too-long query).
+        assert!(strip_comments_and_literals("SELECT 'it''s' /* ok */ FROM t", "refused").is_ok());
+        assert!(strip_comments_and_literals("SELECT /* unclosed", "refused").is_err());
+        assert!(strip_comments_and_literals("SELECT [unclosed FROM t", "refused").is_err());
+        assert!(strip_comments_and_literals("SELECT ['unclosed] FROM t", "refused").is_err());
+        assert!(strip_comments_and_literals("SELECT [a -- b] FROM t", "refused").is_err());
+        assert!(strip_comments_and_literals("SELECT [a $tag$ b] FROM t", "refused").is_err());
+        assert!(
+            check_custom_sql_for_dialect("SELECT $ FROM t", SqlReadOnlyDialect::Postgres).is_ok()
+        );
+        assert!(
+            check_custom_sql_for_dialect("SELECT $tag FROM t", SqlReadOnlyDialect::Postgres)
+                .is_ok()
+        );
+        assert!(
+            check_custom_sql_for_dialect("SELECT $a-b$ FROM t", SqlReadOnlyDialect::Postgres)
+                .is_ok()
+        );
+        let too_long = format!(
+            "SELECT '{}'",
+            "a".repeat(DATABASE_AGENT_MAX_CUSTOM_SQL_LENGTH + 1)
+        );
+        assert!(check_custom_sql(&too_long).is_err());
+
+        // Dialect mapping from engine strings and DatabaseAgentEngine.
+        assert_eq!(
+            SqlReadOnlyDialect::from_engine("postgresql"),
+            SqlReadOnlyDialect::Postgres
+        );
+        assert_eq!(
+            SqlReadOnlyDialect::from_engine("mariadb"),
+            SqlReadOnlyDialect::MySql
+        );
+        assert_eq!(
+            SqlReadOnlyDialect::from_engine("clickhouse"),
+            SqlReadOnlyDialect::ClickHouse
+        );
+        assert_eq!(
+            SqlReadOnlyDialect::from_engine("mssql"),
+            SqlReadOnlyDialect::MsSql
+        );
+        assert_eq!(
+            SqlReadOnlyDialect::from_engine("oracle"),
+            SqlReadOnlyDialect::Oracle
+        );
+        assert_eq!(
+            SqlReadOnlyDialect::from_engine("snowflake"),
+            SqlReadOnlyDialect::Generic
+        );
+        assert_eq!(
+            SqlReadOnlyDialect::from(DatabaseAgentEngine::Mysql),
+            SqlReadOnlyDialect::MySql
+        );
+        assert!(
+            strip_comments_and_literals("SELECT /* outer /* inner */ */ 1", "refused").is_err()
+        );
+        Ok(())
+    }
 }

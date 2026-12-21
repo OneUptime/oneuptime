@@ -1265,4 +1265,454 @@ mod tests {
         assert!(short.ends_with('…'));
         assert_eq!(shorten_kubernetes_message("  ok "), "ok");
     }
+
+    #[test]
+    fn parses_all_remaining_kubernetes_object_kinds_and_pod_edge_cases() {
+        let meta_kv = |name: &str| {
+            (
+                "metadata",
+                kvl(vec![
+                    ("name", s(name)),
+                    ("namespace", s("prod")),
+                    ("annotations", kvl(vec![("team", s("core"))])),
+                    ("finalizers", arr(vec![s("example.com/cleanup")])),
+                ]),
+            )
+        };
+        let pod_template = (
+            "template",
+            kvl(vec![
+                (
+                    "metadata",
+                    kvl(vec![("annotations", kvl(vec![("sec", s("1"))]))]),
+                ),
+                (
+                    "spec",
+                    kvl(vec![(
+                        "containers",
+                        arr(vec![kvl(vec![("name", s("web")), ("image", s("web:1"))])]),
+                    )]),
+                ),
+            ]),
+        );
+
+        // Pod edge cases: initContainers, volumeMounts, env configMapKeyRef/fieldRef/other/empty,
+        // emptyDir fallback volume, tolerations, status reason/message/startTime.
+        let rich_pod = kv(vec![
+            meta_kv("rich-pod"),
+            (
+                "spec",
+                kvl(vec![
+                    (
+                        "initContainers",
+                        arr(vec![kvl(vec![
+                            ("name", s("init")),
+                            ("image", s("busybox")),
+                            (
+                                "env",
+                                arr(vec![
+                                    kvl(vec![
+                                        ("name", s("CM")),
+                                        (
+                                            "valueFrom",
+                                            kvl(vec![(
+                                                "configMapKeyRef",
+                                                kvl(vec![("name", s("cfg")), ("key", s("k"))]),
+                                            )]),
+                                        ),
+                                    ]),
+                                    kvl(vec![
+                                        ("name", s("NODE")),
+                                        (
+                                            "valueFrom",
+                                            kvl(vec![(
+                                                "fieldRef",
+                                                kvl(vec![("fieldPath", s("spec.nodeName"))]),
+                                            )]),
+                                        ),
+                                    ]),
+                                    kvl(vec![("name", s("OTHER")), ("valueFrom", kvl(vec![]))]),
+                                    kvl(vec![("name", s("EMPTY"))]),
+                                ]),
+                            ),
+                            (
+                                "volumeMounts",
+                                arr(vec![kvl(vec![
+                                    ("name", s("tmp")),
+                                    ("mountPath", s("/tmp")),
+                                    ("readOnly", json!({"boolValue": true})),
+                                ])]),
+                            ),
+                        ])]),
+                    ),
+                    (
+                        "volumes",
+                        arr(vec![kvl(vec![
+                            ("name", s("tmp")),
+                            ("emptyDir", kvl(vec![])),
+                        ])]),
+                    ),
+                    (
+                        "tolerations",
+                        arr(vec![kvl(vec![
+                            ("key", s("dedicated")),
+                            ("operator", s("Equal")),
+                            ("value", s("gpu")),
+                            ("effect", s("NoSchedule")),
+                        ])]),
+                    ),
+                ]),
+            ),
+            (
+                "status",
+                kvl(vec![
+                    ("phase", s("Pending")),
+                    ("reason", s("Evicted")),
+                    ("message", s("disk pressure")),
+                    ("startTime", s("2026-01-01T00:00:00Z")),
+                ]),
+            ),
+        ]);
+        let parsed_pod = parse_pod_object(&rich_pod);
+        assert!(parsed_pod.is_some());
+        if let Some(p) = parsed_pod {
+            let spec = p.spec.unwrap_or_default();
+            assert_eq!(
+                spec["initContainers"][0]["env"][0]["value"],
+                json!("<ConfigMap: cfg/k>")
+            );
+            assert_eq!(
+                spec["initContainers"][0]["env"][1]["value"],
+                json!("<FieldRef: spec.nodeName>")
+            );
+            assert_eq!(
+                spec["initContainers"][0]["env"][2]["value"],
+                json!("<from valueFrom>")
+            );
+            assert_eq!(spec["initContainers"][0]["env"][3]["value"], json!(""));
+            assert_eq!(
+                spec["initContainers"][0]["volumeMounts"][0]["readOnly"],
+                json!(true)
+            );
+            assert_eq!(spec["volumes"][0]["source"], json!("emptyDir"));
+            assert_eq!(spec["tolerations"][0]["effect"], json!("NoSchedule"));
+            let status = p.status.unwrap_or_default();
+            assert_eq!(status["reason"], json!("Evicted"));
+            assert_eq!(status["message"], json!("disk pressure"));
+            assert_eq!(status["startTime"], json!("2026-01-01T00:00:00Z"));
+        }
+
+        // Node with addresses, taints, providerID
+        let node = kv(vec![
+            meta_kv("node-1"),
+            (
+                "spec",
+                kvl(vec![
+                    ("unschedulable", json!({"boolValue": true})),
+                    ("providerID", s("aws:///us-east-1a/i-123")),
+                    (
+                        "taints",
+                        arr(vec![kvl(vec![
+                            ("key", s("role")),
+                            ("value", s("edge")),
+                            ("effect", s("NoSchedule")),
+                        ])]),
+                    ),
+                ]),
+            ),
+            (
+                "status",
+                kvl(vec![(
+                    "addresses",
+                    arr(vec![kvl(vec![
+                        ("type", s("InternalIP")),
+                        ("address", s("10.0.0.1")),
+                    ])]),
+                )]),
+            ),
+        ]);
+        let parsed_node = parse_node_object(&node);
+        assert!(parsed_node
+            .as_ref()
+            .and_then(|n| n.spec.as_ref())
+            .is_some_and(|sp| {
+                sp["providerID"] == json!("aws:///us-east-1a/i-123")
+                    && sp["taints"][0]["key"] == json!("role")
+            }));
+
+        // StatefulSet, DaemonSet, ReplicaSet, Job, CronJob (list active + int active), Namespace
+        let sts = kv(vec![
+            meta_kv("db"),
+            (
+                "spec",
+                kvl(vec![
+                    ("replicas", json!({"intValue": "3"})),
+                    ("serviceName", s("db-headless")),
+                    ("podManagementPolicy", s("Parallel")),
+                    ("updateStrategy", kvl(vec![("type", s("RollingUpdate"))])),
+                    pod_template.clone(),
+                ]),
+            ),
+            (
+                "status",
+                kvl(vec![("readyReplicas", json!({"intValue": "3"}))]),
+            ),
+        ]);
+        assert!(parse_stateful_set_object(&sts).is_some());
+
+        let ds = kv(vec![
+            meta_kv("agent"),
+            (
+                "spec",
+                kvl(vec![
+                    ("updateStrategy", kvl(vec![("type", s("RollingUpdate"))])),
+                    pod_template.clone(),
+                ]),
+            ),
+            (
+                "status",
+                kvl(vec![("numberReady", json!({"intValue": "2"}))]),
+            ),
+        ]);
+        assert!(parse_daemon_set_object(&ds).is_some());
+
+        let rs = kv(vec![
+            meta_kv("web-rs"),
+            (
+                "spec",
+                kvl(vec![
+                    ("replicas", json!({"intValue": "2"})),
+                    (
+                        "selector",
+                        kvl(vec![("matchLabels", kvl(vec![("app", s("web"))]))]),
+                    ),
+                    pod_template.clone(),
+                ]),
+            ),
+            (
+                "status",
+                kvl(vec![("availableReplicas", json!({"intValue": "2"}))]),
+            ),
+        ]);
+        assert!(parse_replica_set_object(&rs).is_some());
+
+        let job = kv(vec![
+            meta_kv("migrate"),
+            (
+                "spec",
+                kvl(vec![
+                    ("completions", json!({"intValue": "1"})),
+                    pod_template.clone(),
+                ]),
+            ),
+            ("status", kvl(vec![("succeeded", json!({"intValue": "1"}))])),
+        ]);
+        assert!(parse_job_object(&job).is_some());
+
+        let cj = kv(vec![
+            meta_kv("nightly"),
+            (
+                "spec",
+                kvl(vec![
+                    ("schedule", s("0 2 * * *")),
+                    ("suspend", json!({"boolValue": false})),
+                    ("jobTemplate", kvl(vec![("spec", kvl(vec![pod_template]))])),
+                ]),
+            ),
+            (
+                "status",
+                kvl(vec![(
+                    "active",
+                    arr(vec![kvl(vec![("name", s("nightly-1"))])]),
+                )]),
+            ),
+        ]);
+        assert_eq!(
+            parse_cron_job_object(&cj)
+                .and_then(|p| p.status)
+                .map(|st| st["activeCount"].clone()),
+            Some(json!(1))
+        );
+        let cj_int = kv(vec![
+            meta_kv("nightly-2"),
+            ("status", kvl(vec![("active", json!({"intValue": "2"}))])),
+        ]);
+        assert_eq!(
+            parse_cron_job_object(&cj_int)
+                .and_then(|p| p.status)
+                .map(|st| st["activeCount"].clone()),
+            Some(json!(2))
+        );
+
+        let ns = kv(vec![
+            meta_kv("prod"),
+            (
+                "spec",
+                kvl(vec![("finalizers", arr(vec![s("kubernetes")]))]),
+            ),
+            ("status", kvl(vec![("phase", s("Active"))])),
+        ]);
+        assert!(parse_namespace_object(&ns).is_some());
+
+        // PVC (named + empty name) & PV (named + empty name)
+        let pvc = kv(vec![
+            meta_kv("data-pvc"),
+            (
+                "spec",
+                kvl(vec![
+                    ("accessModes", arr(vec![s("ReadWriteOnce")])),
+                    ("storageClassName", s("gp3")),
+                    ("volumeMode", s("Filesystem")),
+                    (
+                        "resources",
+                        kvl(vec![("requests", kvl(vec![("storage", s("10Gi"))]))]),
+                    ),
+                ]),
+            ),
+            (
+                "status",
+                kvl(vec![
+                    ("phase", s("Bound")),
+                    ("capacity", kvl(vec![("storage", s("10Gi"))])),
+                ]),
+            ),
+        ]);
+        assert!(parse_pvc_object(&pvc).is_some());
+        assert!(parse_pvc_object(&kv(vec![("metadata", kvl(vec![]))])).is_none());
+
+        let pv = kv(vec![
+            meta_kv("pv-1"),
+            (
+                "spec",
+                kvl(vec![
+                    ("capacity", kvl(vec![("storage", s("10Gi"))])),
+                    ("accessModes", arr(vec![s("ReadWriteOnce")])),
+                    (
+                        "claimRef",
+                        kvl(vec![("name", s("data-pvc")), ("namespace", s("prod"))]),
+                    ),
+                ]),
+            ),
+            ("status", kvl(vec![("phase", s("Bound"))])),
+        ]);
+        assert!(parse_pv_object(&pv).is_some());
+        assert!(parse_pv_object(&kv(vec![("metadata", kvl(vec![]))])).is_none());
+
+        // HPA, Service (hostname & ip ingress), VPA
+        let hpa = kv(vec![
+            meta_kv("web-hpa"),
+            (
+                "spec",
+                kvl(vec![
+                    ("minReplicas", json!({"intValue": "2"})),
+                    ("maxReplicas", json!({"intValue": "10"})),
+                    (
+                        "scaleTargetRef",
+                        kvl(vec![("kind", s("Deployment")), ("name", s("web"))]),
+                    ),
+                    (
+                        "metrics",
+                        arr(vec![kvl(vec![
+                            ("type", s("Resource")),
+                            (
+                                "resource",
+                                kvl(vec![
+                                    ("name", s("cpu")),
+                                    (
+                                        "target",
+                                        kvl(vec![
+                                            ("type", s("Utilization")),
+                                            ("averageUtilization", json!({"intValue": "80"})),
+                                        ]),
+                                    ),
+                                ]),
+                            ),
+                        ])]),
+                    ),
+                ]),
+            ),
+            (
+                "status",
+                kvl(vec![("currentReplicas", json!({"intValue": "3"}))]),
+            ),
+        ]);
+        assert!(parse_hpa_object(&hpa).is_some());
+
+        let svc = kv(vec![
+            meta_kv("web-svc"),
+            (
+                "spec",
+                kvl(vec![
+                    ("type", s("LoadBalancer")),
+                    ("selector", kvl(vec![("app", s("web"))])),
+                    (
+                        "ports",
+                        arr(vec![kvl(vec![
+                            ("name", s("http")),
+                            ("protocol", s("TCP")),
+                            ("port", json!({"intValue": "80"})),
+                            ("targetPort", s("8080")),
+                            ("nodePort", json!({"intValue": "30080"})),
+                        ])]),
+                    ),
+                ]),
+            ),
+            (
+                "status",
+                kvl(vec![(
+                    "loadBalancer",
+                    kvl(vec![(
+                        "ingress",
+                        arr(vec![
+                            kvl(vec![("hostname", s("lb.example.com"))]),
+                            kvl(vec![("ip", s("203.0.113.10"))]),
+                        ]),
+                    )]),
+                )]),
+            ),
+        ]);
+        let parsed_svc = parse_service_object(&svc);
+        assert_eq!(
+            parsed_svc
+                .and_then(|p| p.status)
+                .map(|st| st["loadBalancerIngress"].clone()),
+            Some(json!(["lb.example.com", "203.0.113.10"]))
+        );
+
+        let vpa = kv(vec![
+            meta_kv("web-vpa"),
+            (
+                "spec",
+                kvl(vec![
+                    (
+                        "targetRef",
+                        kvl(vec![("kind", s("Deployment")), ("name", s("web"))]),
+                    ),
+                    ("updatePolicy", kvl(vec![("updateMode", s("Auto"))])),
+                ]),
+            ),
+            (
+                "status",
+                kvl(vec![(
+                    "recommendation",
+                    kvl(vec![(
+                        "containerRecommendations",
+                        arr(vec![kvl(vec![
+                            ("containerName", s("web")),
+                            ("target", kvl(vec![("cpu", s("200m"))])),
+                            ("lowerBound", kvl(vec![("cpu", s("100m"))])),
+                            ("upperBound", kvl(vec![("cpu", s("500m"))])),
+                        ])]),
+                    )]),
+                )]),
+            ),
+        ]);
+        assert!(parse_vpa_object(&vpa).is_some());
+
+        // Snake-case kvlist_value and empty kvlist in extract_object_record_from_log_body
+        let snake_pull = json!({"kvlist_value": kv(vec![("kind", kvl(vec![]))])});
+        assert!(extract_object_record_from_log_body(&snake_pull.to_string()).is_some());
+        let empty_kv = json!({"kvlist_value": kv(vec![])});
+        assert!(extract_object_record_from_log_body(&empty_kv.to_string()).is_none());
+    }
 }

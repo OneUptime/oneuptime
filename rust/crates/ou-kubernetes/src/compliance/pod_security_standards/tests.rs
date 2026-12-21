@@ -728,6 +728,10 @@ mod host_probes_lifecycle_hooks {
             check(CONTROL, &probing_the_node(), options().version(V1_33))?,
             json!([])
         );
+        for level in [PodSecurityLevel::Baseline, PodSecurityLevel::Restricted] {
+            assert_eq!(PodSecurityLevel::parse(level.as_str()), Some(level));
+        }
+        assert_eq!(PodSecurityLevel::parse("Unknown"), None);
         assert_eq!(
             evaluate_pod_security(
                 &read(&probing_the_node())?,

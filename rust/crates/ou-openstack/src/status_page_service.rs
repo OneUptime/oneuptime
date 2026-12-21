@@ -107,3 +107,59 @@ pub fn describe_part_to_a_project(part: &NoticePart<'_>) -> &'static str {
     }
     kind_words(part.kind).unwrap_or("A part of the cloud")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part<'a>(kind: &'a str, name: Option<&'a str>, ext: Option<&'a str>) -> NoticePart<'a> {
+        NoticePart {
+            kind,
+            name,
+            external_id: ext,
+            region_name: Some("RegionOne"),
+        }
+    }
+
+    #[test]
+    fn maps_every_service_and_api_family_to_status_page_and_project_words() {
+        assert_eq!(
+            status_page_service_of_part(&part(
+                "Service",
+                Some("cinder-volume"),
+                Some("r1/volume/h1/cinder-volume")
+            )),
+            Some("Block Storage")
+        );
+        assert_eq!(
+            status_page_service_of_part(&part("Api", Some("image"), None)),
+            Some("Images")
+        );
+        for (api, words) in [
+            ("placement", "The Placement API"),
+            ("network", "The Networking API"),
+            ("volume", "The Block Storage API"),
+            ("image", "The Image API"),
+            ("identity", "The Identity API"),
+            ("orchestration", "The Orchestration API"),
+            ("container-infra", "The Kubernetes clusters API"),
+            ("baremetal", "The Bare Metal API"),
+            ("sharev2", "The Shared File Systems API"),
+            ("load-balancer", "The Load Balancing API"),
+            ("other", "An API"),
+        ] {
+            assert_eq!(
+                describe_part_to_a_project(&part("Api", Some(api), None)),
+                words
+            );
+        }
+        assert_eq!(
+            describe_part_to_a_project(&part(
+                "Service",
+                Some("cinder-volume"),
+                Some("r1/volume/h1/cinder-volume")
+            )),
+            "A block storage service"
+        );
+    }
+}

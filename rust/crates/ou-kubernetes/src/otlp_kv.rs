@@ -228,5 +228,34 @@ mod tests {
             count_array_values(kv_value(Some(&list), "items").as_ref()),
             4
         );
+        assert_eq!(kv_value(Some(&list), "name").and_then(|v| v.node()), None);
+        assert_eq!(
+            count_array_values(kv_value(Some(&list), "name").as_ref()),
+            0
+        );
+        assert_eq!(kv_nested_string(Some(&list), "missing", "k"), "");
+        assert_eq!(kv_nested_string(Some(&list), "labels", "app"), "web");
+        assert!(kv_string_list(Some(&list), "missing").is_empty());
+
+        let edge = kv(json!([
+            {"key": "falsy", "value": null},
+            {"key": "null_str", "value": {"stringValue": null}},
+            {"key": "num_str", "value": {"stringValue": 99}},
+            {"key": "snake_kv", "value": {"kvlist_value": {"values": [
+                {"key": "flag", "value": {"bool_value": false}},
+                {"key": "no_val"},
+                {"key": "", "value": {"stringValue": "ignored"}}
+            ]}}},
+            {"key": "snake_arr", "value": {"array_value": {"values": [
+                {"kvlist_value": {"values": [{"key": "x", "value": {"stringValue": "y"}}]}}
+            ]}}}
+        ]));
+        assert!(kv_value(Some(&edge), "falsy").is_none());
+        assert!(kv_value(Some(&edge), "null_str").is_none());
+        assert_eq!(kv_string(Some(&edge), "num_str"), "99");
+        let rec = kv_record(kv_node(Some(&edge), "snake_kv"));
+        assert_eq!(rec.get("flag"), Some(&json!("false")));
+        let snake_items = array_items(kv_node(Some(&edge), "snake_arr"));
+        assert_eq!(snake_items.len(), 1);
     }
 }

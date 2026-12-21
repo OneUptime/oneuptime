@@ -939,3 +939,52 @@ pub fn apply_usage_reading(
     }
     applied
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn usage_flavor_id_and_lenient_deserialization_cover_all_non_object_shapes() {
+        assert_eq!(
+            read_usage_flavor_id("RegionOne/m1.small", Some("RegionOne")),
+            "m1.small"
+        );
+        assert_eq!(read_usage_flavor_id("m1.small", None), "m1.small");
+        assert_eq!(
+            read_usage_flavor_id("RegionTwo/m1.small", Some("RegionOne")),
+            "RegionTwo/m1.small"
+        );
+
+        // Non-object JSON values deserialize cleanly to default UsageQuantities and LenientRecord.
+        for raw in ["[]", "true", "-5", "10", "2.5", "\"text\"", "null"] {
+            let parsed: Result<UsageQuantities, _> = serde_json::from_str(raw);
+            assert!(parsed.is_ok(), "failed UsageQuantities for {raw}");
+            let nested = format!(r#"{{"flavors": {raw}, "volumeGbHoursByType": {raw}}}"#);
+            let parsed_nested: Result<UsageQuantities, _> = serde_json::from_str(&nested);
+            assert!(
+                parsed_nested.is_ok(),
+                "failed nested LenientRecord for {raw}"
+            );
+        }
+
+        assert_eq!(
+            read_usage_quantities(&json!("not-an-object")),
+            UsageQuantities::default()
+        );
+        let from_val = read_usage_quantities(&json!({
+            "flavors": {
+                "r1/f1": { "regionName": "r1", "flavorId": "f1", "runningHours": 4.0, "shutOffHours": 1.0 }
+            },
+            "volumeGbHoursByType": { "ssd": 100.0 },
+            "floatingIpHours": 2.0,
+            "imageGbHours": 3.0,
+            "snapshotGbHours": 4.0
+        }));
+        assert_eq!(from_val.floating_ip_hours, 2.0);
+        assert_eq!(from_val.image_gb_hours, 3.0);
+        assert_eq!(from_val.snapshot_gb_hours, 4.0);
+        assert_eq!(from_val.volume_gb_hours_by_type.get("ssd"), Some(&100.0));
+    }
+}

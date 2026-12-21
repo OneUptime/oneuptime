@@ -459,14 +459,370 @@ fn mysql_cell(row: &MySqlRow, index: usize, type_name: &str) -> Cell {
 }
 
 #[cfg(test)]
+pub(crate) mod fake_mysql {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    pub(crate) const MYSQL_TYPE_TINY: u8 = 0x01;
+    pub(crate) const MYSQL_TYPE_LONG: u8 = 0x03;
+    pub(crate) const MYSQL_TYPE_FLOAT: u8 = 0x04;
+    pub(crate) const MYSQL_TYPE_DOUBLE: u8 = 0x05;
+    pub(crate) const MYSQL_TYPE_LONGLONG: u8 = 0x08;
+    pub(crate) const MYSQL_TYPE_DATE: u8 = 0x0a;
+    pub(crate) const MYSQL_TYPE_DATETIME: u8 = 0x0c;
+    pub(crate) const MYSQL_TYPE_NEWDECIMAL: u8 = 0xf6;
+    pub(crate) const MYSQL_TYPE_BLOB: u8 = 0xfc;
+    pub(crate) const MYSQL_TYPE_VAR_STRING: u8 = 0xfd;
+    pub(crate) const FLAG_UNSIGNED: u16 = 0x0020;
+
+    #[derive(Debug, Clone)]
+    pub(crate) struct FakeCol {
+        pub(crate) name: String,
+        pub(crate) col_type: u8,
+        pub(crate) flags: u16,
+        pub(crate) binary_charset: bool,
+    }
+
+    impl FakeCol {
+        pub(crate) fn text(name: &str) -> Self {
+            Self {
+                name: name.to_string(),
+                col_type: MYSQL_TYPE_VAR_STRING,
+                flags: 0,
+                binary_charset: false,
+            }
+        }
+
+        pub(crate) fn typed(name: &str, col_type: u8, flags: u16, binary_charset: bool) -> Self {
+            Self {
+                name: name.to_string(),
+                col_type,
+                flags,
+                binary_charset,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    pub(crate) enum FakeVal {
+        Null,
+        Text(Vec<u8>),
+        I64(i64),
+        U64(u64),
+        F32(f32),
+        F64(f64),
+        Date(u16, u8, u8),
+        DateTime(u16, u8, u8, u8, u8, u8),
+    }
+
+    #[derive(Debug, Clone)]
+    pub(crate) enum FakeReply {
+        Ok,
+        Err(u16, String),
+        Rows {
+            cols: Vec<FakeCol>,
+            rows: Vec<Vec<FakeVal>>,
+        },
+    }
+
+    type QueryHandler = Arc<dyn Fn(&str) -> FakeReply + Send + Sync>;
+
+    pub(crate) async fn spawn(
+        handler: impl Fn(&str) -> FakeReply + Send + Sync + 'static,
+    ) -> Result<u16, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let handler: QueryHandler = Arc::new(handler);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let h = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let _ = serve_conn(stream, h).await;
+                });
+            }
+        });
+        Ok(port)
+    }
+
+    fn put_lenenc_int(buf: &mut Vec<u8>, n: usize) {
+        if n < 251 {
+            buf.push(n as u8);
+        } else if n < 65536 {
+            buf.push(0xfc);
+            buf.extend_from_slice(&(n as u16).to_le_bytes());
+        } else {
+            buf.push(0xfd);
+            let b = (n as u32).to_le_bytes();
+            buf.extend_from_slice(&b[..3]);
+        }
+    }
+
+    fn put_lenenc_bytes(buf: &mut Vec<u8>, data: &[u8]) {
+        put_lenenc_int(buf, data.len());
+        buf.extend_from_slice(data);
+    }
+
+    async fn write_pkt(
+        stream: &mut TcpStream,
+        seq: &mut u8,
+        payload: &[u8],
+    ) -> std::io::Result<()> {
+        let len = payload.len();
+        let header = [
+            (len & 0xff) as u8,
+            ((len >> 8) & 0xff) as u8,
+            ((len >> 16) & 0xff) as u8,
+            *seq,
+        ];
+        *seq = seq.wrapping_add(1);
+        stream.write_all(&header).await?;
+        stream.write_all(payload).await
+    }
+
+    async fn read_pkt(stream: &mut TcpStream) -> std::io::Result<(u8, Vec<u8>)> {
+        let mut header = [0u8; 4];
+        stream.read_exact(&mut header).await?;
+        let len =
+            usize::from(header[0]) | (usize::from(header[1]) << 8) | (usize::from(header[2]) << 16);
+        let mut payload = vec![0u8; len];
+        stream.read_exact(&mut payload).await?;
+        Ok((header[3], payload))
+    }
+
+    fn col_def_packet(col: &FakeCol) -> Vec<u8> {
+        let mut p = Vec::new();
+        put_lenenc_bytes(&mut p, b"def");
+        put_lenenc_bytes(&mut p, b"");
+        put_lenenc_bytes(&mut p, b"");
+        put_lenenc_bytes(&mut p, b"");
+        put_lenenc_bytes(&mut p, col.name.as_bytes());
+        put_lenenc_bytes(&mut p, col.name.as_bytes());
+        p.push(0x0c);
+        let charset: u16 = if col.binary_charset { 63 } else { 45 };
+        p.extend_from_slice(&charset.to_le_bytes());
+        p.extend_from_slice(&255u32.to_le_bytes());
+        p.push(col.col_type);
+        p.extend_from_slice(&col.flags.to_le_bytes());
+        p.push(0);
+        p.extend_from_slice(&[0, 0]);
+        p
+    }
+
+    fn ok_pkt() -> Vec<u8> {
+        vec![0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]
+    }
+
+    fn eof_ok_pkt() -> Vec<u8> {
+        vec![0xfe, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]
+    }
+
+    fn err_pkt(code: u16, msg: &str) -> Vec<u8> {
+        let mut p = vec![0xff];
+        p.extend_from_slice(&code.to_le_bytes());
+        p.extend_from_slice(b"#42000");
+        p.extend_from_slice(msg.as_bytes());
+        p
+    }
+
+    fn encode_text_row(vals: &[FakeVal]) -> Vec<u8> {
+        let mut p = Vec::new();
+        for val in vals {
+            match val {
+                FakeVal::Null => p.push(0xfb),
+                FakeVal::Text(b) => put_lenenc_bytes(&mut p, b),
+                FakeVal::I64(n) => put_lenenc_bytes(&mut p, n.to_string().as_bytes()),
+                FakeVal::U64(n) => put_lenenc_bytes(&mut p, n.to_string().as_bytes()),
+                FakeVal::F32(n) => put_lenenc_bytes(&mut p, n.to_string().as_bytes()),
+                FakeVal::F64(n) => put_lenenc_bytes(&mut p, n.to_string().as_bytes()),
+                FakeVal::Date(y, m, d) => {
+                    put_lenenc_bytes(&mut p, format!("{y:04}-{m:02}-{d:02}").as_bytes());
+                }
+                FakeVal::DateTime(y, m, d, h, mi, s) => {
+                    put_lenenc_bytes(
+                        &mut p,
+                        format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}:{s:02}").as_bytes(),
+                    );
+                }
+            }
+        }
+        p
+    }
+
+    fn encode_binary_row(cols: &[FakeCol], vals: &[FakeVal]) -> Vec<u8> {
+        let mut p = vec![0x00];
+        let bitmap_len = (cols.len() + 9) / 8;
+        let mut bitmap = vec![0u8; bitmap_len];
+        for (i, val) in vals.iter().enumerate() {
+            if matches!(val, FakeVal::Null) {
+                let bit = i + 2;
+                bitmap[bit / 8] |= 1 << (bit % 8);
+            }
+        }
+        p.extend_from_slice(&bitmap);
+        for (col, val) in cols.iter().zip(vals.iter()) {
+            match val {
+                FakeVal::Null => {}
+                FakeVal::Text(b) => put_lenenc_bytes(&mut p, b),
+                FakeVal::I64(n) => match col.col_type {
+                    MYSQL_TYPE_TINY => p.push(*n as i8 as u8),
+                    MYSQL_TYPE_LONG => p.extend_from_slice(&(*n as i32).to_le_bytes()),
+                    _ => p.extend_from_slice(&n.to_le_bytes()),
+                },
+                FakeVal::U64(n) => match col.col_type {
+                    MYSQL_TYPE_TINY => p.push(*n as u8),
+                    MYSQL_TYPE_LONG => p.extend_from_slice(&(*n as u32).to_le_bytes()),
+                    _ => p.extend_from_slice(&n.to_le_bytes()),
+                },
+                FakeVal::F32(n) => p.extend_from_slice(&n.to_le_bytes()),
+                FakeVal::F64(n) => p.extend_from_slice(&n.to_le_bytes()),
+                FakeVal::Date(y, m, d) => {
+                    p.push(4);
+                    p.extend_from_slice(&y.to_le_bytes());
+                    p.push(*m);
+                    p.push(*d);
+                }
+                FakeVal::DateTime(y, m, d, h, mi, s) => {
+                    p.push(7);
+                    p.extend_from_slice(&y.to_le_bytes());
+                    p.push(*m);
+                    p.push(*d);
+                    p.push(*h);
+                    p.push(*mi);
+                    p.push(*s);
+                }
+            }
+        }
+        p
+    }
+
+    async fn send_reply(
+        stream: &mut TcpStream,
+        seq: &mut u8,
+        reply: FakeReply,
+        binary: bool,
+    ) -> std::io::Result<()> {
+        match reply {
+            FakeReply::Ok => write_pkt(stream, seq, &ok_pkt()).await,
+            FakeReply::Err(code, msg) => write_pkt(stream, seq, &err_pkt(code, &msg)).await,
+            FakeReply::Rows { cols, rows } => {
+                let mut count_pkt = Vec::new();
+                put_lenenc_int(&mut count_pkt, cols.len());
+                write_pkt(stream, seq, &count_pkt).await?;
+                for col in &cols {
+                    write_pkt(stream, seq, &col_def_packet(col)).await?;
+                }
+                for row in &rows {
+                    let encoded = if binary {
+                        encode_binary_row(&cols, row)
+                    } else {
+                        encode_text_row(row)
+                    };
+                    write_pkt(stream, seq, &encoded).await?;
+                }
+                write_pkt(stream, seq, &eof_ok_pkt()).await
+            }
+        }
+    }
+
+    async fn serve_conn(mut stream: TcpStream, handler: QueryHandler) -> std::io::Result<()> {
+        let mut hs = vec![0x0a];
+        hs.extend_from_slice(b"8.0.36-fake\0");
+        hs.extend_from_slice(&1u32.to_le_bytes());
+        hs.extend_from_slice(b"12345678\0");
+        // Lower capabilities: LONG_PASSWORD|FOUND_ROWS|LONG_FLAG|CONNECT_WITH_DB|PROTOCOL_41|TRANSACTIONS|SECURE_CONNECTION
+        hs.extend_from_slice(&0xa20fu16.to_le_bytes());
+        hs.push(45); // utf8mb4
+        hs.extend_from_slice(&0x0002u16.to_le_bytes());
+        // Upper capabilities: MULTI_RESULTS|PS_MULTI_RESULTS|PLUGIN_AUTH|DEPRECATE_EOF
+        hs.extend_from_slice(&0x010eu16.to_le_bytes());
+        hs.push(21);
+        hs.extend_from_slice(&[0u8; 10]);
+        hs.extend_from_slice(b"abcdefghijkl\0");
+        hs.extend_from_slice(b"mysql_native_password\0");
+
+        let mut seq = 0u8;
+        write_pkt(&mut stream, &mut seq, &hs).await?;
+        let (resp_seq, _) = read_pkt(&mut stream).await?;
+        seq = resp_seq.wrapping_add(1);
+        write_pkt(&mut stream, &mut seq, &ok_pkt()).await?;
+
+        let mut stmts: HashMap<u32, String> = HashMap::new();
+        let mut next_stmt_id = 1u32;
+
+        loop {
+            let Ok((cmd_seq, payload)) = read_pkt(&mut stream).await else {
+                break;
+            };
+            if payload.is_empty() {
+                break;
+            }
+            seq = cmd_seq.wrapping_add(1);
+            match payload[0] {
+                0x01 => break, // COM_QUIT
+                0x03 => {
+                    // COM_QUERY
+                    let sql = String::from_utf8_lossy(&payload[1..]).into_owned();
+                    let reply = handler(&sql);
+                    send_reply(&mut stream, &mut seq, reply, false).await?;
+                }
+                0x16 => {
+                    // COM_STMT_PREPARE
+                    let sql = String::from_utf8_lossy(&payload[1..]).into_owned();
+                    let num_params = sql.bytes().filter(|&b| b == b'?').count() as u16;
+                    let id = next_stmt_id;
+                    next_stmt_id += 1;
+                    stmts.insert(id, sql);
+                    let mut ok = vec![0x00];
+                    ok.extend_from_slice(&id.to_le_bytes());
+                    ok.extend_from_slice(&0u16.to_le_bytes());
+                    ok.extend_from_slice(&num_params.to_le_bytes());
+                    ok.push(0x00);
+                    ok.extend_from_slice(&0u16.to_le_bytes());
+                    write_pkt(&mut stream, &mut seq, &ok).await?;
+                    for _ in 0..num_params {
+                        write_pkt(&mut stream, &mut seq, &col_def_packet(&FakeCol::text("?")))
+                            .await?;
+                    }
+                }
+                0x17 => {
+                    // COM_STMT_EXECUTE
+                    if payload.len() >= 5 {
+                        let id =
+                            u32::from_le_bytes([payload[1], payload[2], payload[3], payload[4]]);
+                        let sql = stmts.get(&id).cloned().unwrap_or_default();
+                        let reply = handler(&sql);
+                        send_reply(&mut stream, &mut seq, reply, true).await?;
+                    }
+                }
+                0x19 => {} // COM_STMT_CLOSE (no response)
+                _ => {
+                    write_pkt(&mut stream, &mut seq, &ok_pkt()).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::fake_mysql::*;
     use super::*;
+    use sqlx::mysql::MySqlSslMode;
+    use std::str::FromStr;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[test]
     fn numerics_read_as_postgresql_prints_them() {
         // 123.4500: two digits (123, 4500), weight 0, positive, scale 4.
         let bytes = [0, 2, 0, 0, 0, 0, 0, 4, 0, 123, 0x11, 0x94];
         assert_eq!(pg_numeric_text(&bytes).as_deref(), Some("123.4500"));
+        // -10002.05: two digits (1, 2) at weight 1 + fraction, negative, scale 2.
+        let big_neg = [0, 3, 0, 1, 0x40, 0, 0, 2, 0, 1, 0, 2, 0x01, 0xf4];
+        assert_eq!(pg_numeric_text(&big_neg).as_deref(), Some("-10002.05"));
         // 0.25: one digit (2500) at weight -1, scale 2.
         let quarter = [0, 1, 0xff, 0xff, 0, 0, 0, 2, 0x09, 0xc4];
         assert_eq!(pg_numeric_text(&quarter).as_deref(), Some("0.25"));
@@ -474,5 +830,195 @@ mod tests {
             pg_numeric_text(&[0, 0, 0, 0, 0xc0, 0, 0, 0]).as_deref(),
             Some("NaN")
         );
+        assert_eq!(
+            pg_numeric_text(&[0, 0, 0, 0, 0xd0, 0, 0, 0]).as_deref(),
+            Some("Infinity")
+        );
+        assert_eq!(
+            pg_numeric_text(&[0, 0, 0, 0, 0xf0, 0, 0, 0]).as_deref(),
+            Some("-Infinity")
+        );
+        assert_eq!(pg_numeric_text(&[0, 1]), None);
+    }
+
+    #[tokio::test]
+    async fn debug_timeout_closed_session_and_live_pg_cells_are_handled() -> TestResult {
+        let mut closed = ReadOnlySession {
+            engine: DatabaseAgentEngine::Postgresql,
+            connection: None,
+        };
+        assert!(format!("{closed:?}").contains("is_open: false"));
+        assert!(closed.rows("SELECT 1", &[]).await.is_err());
+        closed.close().await;
+
+        let timed_out = within(Duration::from_millis(10), "Slow step", async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Ok::<(), sqlx::Error>(())
+        })
+        .await;
+        assert_eq!(
+            timed_out.err().map(|e| e.0),
+            Some("Slow step timed out.".to_string())
+        );
+
+        let Ok(pg_url) = std::env::var("OU_TEST_PG_URL") else {
+            if std::env::var("OU_TEST_REQUIRE_SERVICES").as_deref() == Ok("1") {
+                return Err("OU_TEST_PG_URL is required when OU_TEST_REQUIRE_SERVICES=1".into());
+            }
+            return Ok(());
+        };
+        let opts = PgConnectOptions::from_str(&pg_url)?;
+        let mut session = ReadOnlySession::open_postgres(opts).await?;
+        assert_eq!(session.engine(), DatabaseAgentEngine::Postgresql);
+        let rows = session
+            .rows(
+                "SELECT
+                    true AS b,
+                    12::int2 AS i2,
+                    34::int4 AS i4,
+                    56::int8 AS i8,
+                    78::oid AS oid_col,
+                    1.5::float4 AS f4,
+                    2.5::float8 AS f8,
+                    123.45::numeric AS num,
+                    '2026-06-15 12:00:00+00'::timestamptz AS tz,
+                    '2026-06-15 12:00:00'::timestamp AS ts,
+                    '2026-06-15'::date AS d,
+                    'hello'::text AS txt,
+                    decode('fffe', 'hex') AS raw_bin,
+                    NULL::text AS nil_col,
+                    $1::int8 AS p_int,
+                    $2::text AS p_txt",
+                &[Param::Int(99), Param::Text("bound".to_string())],
+            )
+            .await?;
+        assert_eq!(rows.len(), 1);
+        let r = &rows[0];
+        assert_eq!(r.get("b"), &Cell::Bool(true));
+        assert_eq!(r.get("i2"), &Cell::Int(12));
+        assert_eq!(r.get("i4"), &Cell::Int(34));
+        assert_eq!(r.get("i8"), &Cell::Int(56));
+        assert_eq!(r.get("oid_col"), &Cell::Int(78));
+        assert_eq!(r.get("f4"), &Cell::Float(1.5));
+        assert_eq!(r.get("f8"), &Cell::Float(2.5));
+        assert_eq!(r.get("num"), &Cell::Decimal("123.45".to_string()));
+        assert!(matches!(r.get("tz"), Cell::Time(_)));
+        assert!(matches!(r.get("ts"), Cell::Time(_)));
+        assert!(matches!(r.get("d"), Cell::Time(_)));
+        assert_eq!(r.get("txt"), &Cell::Text("hello".to_string()));
+        assert!(matches!(r.get("raw_bin"), Cell::Bytes(_)));
+        assert_eq!(r.get("nil_col"), &Cell::Null);
+        assert_eq!(r.get("p_int"), &Cell::Int(99));
+        assert_eq!(r.get("p_txt"), &Cell::Text("bound".to_string()));
+        session.close().await;
+
+        // Simple-query text wire format (PgValueFormat::Text) for OID and NUMERIC.
+        let mut raw_conn = PgConnectOptions::from_str(&pg_url)?.connect().await?;
+        let text_rows = sqlx::raw_sql("SELECT 78::oid AS oid_col, 123.45::numeric AS num_col")
+            .fetch_all(&mut raw_conn)
+            .await?;
+        let agent_row = pg_row_to_agent_row(&text_rows[0]);
+        assert_eq!(agent_row.get("oid_col"), &Cell::Int(78));
+        assert_eq!(
+            agent_row.get("num_col"),
+            &Cell::Decimal("123.45".to_string())
+        );
+        let _ = raw_conn.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fake_mysql_session_covers_mariadb_fallback_params_and_all_cell_types() -> TestResult {
+        let port = spawn(|sql| {
+            if sql.contains("MAX_EXECUTION_TIME") {
+                return FakeReply::Err(
+                    1193,
+                    "Unknown system variable 'MAX_EXECUTION_TIME'".to_string(),
+                );
+            }
+            if sql.contains("SELECT_ALL_TYPES") {
+                return FakeReply::Rows {
+                    cols: vec![
+                        FakeCol::typed("signed_i", MYSQL_TYPE_LONGLONG, 0, false),
+                        FakeCol::typed("u_fits", MYSQL_TYPE_LONG, FLAG_UNSIGNED, false),
+                        FakeCol::typed("u_big", MYSQL_TYPE_LONGLONG, FLAG_UNSIGNED, false),
+                        FakeCol::typed("f32_col", MYSQL_TYPE_FLOAT, 0, false),
+                        FakeCol::typed("f64_col", MYSQL_TYPE_DOUBLE, 0, false),
+                        FakeCol::typed("dec_col", MYSQL_TYPE_NEWDECIMAL, 0, false),
+                        FakeCol::typed("dt_col", MYSQL_TYPE_DATETIME, 0, false),
+                        FakeCol::typed("d_col", MYSQL_TYPE_DATE, 0, false),
+                        FakeCol::text("txt_col"),
+                        FakeCol::typed("bin_col", MYSQL_TYPE_BLOB, 0, true),
+                        FakeCol::text("nil_col"),
+                    ],
+                    rows: vec![vec![
+                        FakeVal::I64(-42),
+                        FakeVal::U64(123),
+                        FakeVal::U64(u64::MAX),
+                        FakeVal::F32(1.5),
+                        FakeVal::F64(2.25),
+                        FakeVal::Text(b"987.65".to_vec()),
+                        FakeVal::DateTime(2026, 6, 15, 10, 20, 30),
+                        FakeVal::Date(2026, 6, 15),
+                        FakeVal::Text(b"hello".to_vec()),
+                        FakeVal::Text(vec![0xff, 0xfe]),
+                        FakeVal::Null,
+                    ]],
+                };
+            }
+            FakeReply::Ok
+        })
+        .await?;
+
+        let opts = MySqlConnectOptions::new()
+            .host("127.0.0.1")
+            .port(port)
+            .username("root")
+            .password("")
+            .ssl_mode(MySqlSslMode::Disabled);
+        let mut session = ReadOnlySession::open_mysql(opts).await?;
+        assert_eq!(session.engine(), DatabaseAgentEngine::Mysql);
+
+        // Both text protocol (no params) and binary prepared protocol (with params).
+        for params in [vec![], vec![Param::Int(10), Param::Text("abc".to_string())]] {
+            let sql = if params.is_empty() {
+                "SELECT /* SELECT_ALL_TYPES */ 1"
+            } else {
+                "SELECT /* SELECT_ALL_TYPES */ ?, ?"
+            };
+            let rows = session.rows(sql, &params).await?;
+            assert_eq!(rows.len(), 1);
+            let r = &rows[0];
+            assert_eq!(r.get("signed_i"), &Cell::Int(-42));
+            assert_eq!(r.get("u_fits"), &Cell::Int(123));
+            assert_eq!(r.get("u_big"), &Cell::UInt(u64::MAX));
+            assert_eq!(r.get("f32_col"), &Cell::Float(1.5));
+            assert_eq!(r.get("f64_col"), &Cell::Float(2.25));
+            assert_eq!(r.get("dec_col"), &Cell::Decimal("987.65".to_string()));
+            assert!(matches!(r.get("dt_col"), Cell::Time(_)));
+            assert!(matches!(r.get("d_col"), Cell::Time(_)));
+            assert_eq!(r.get("txt_col"), &Cell::Text("hello".to_string()));
+            assert_eq!(r.get("bin_col"), &Cell::Bytes(vec![0xff, 0xfe]));
+            assert_eq!(r.get("nil_col"), &Cell::Null);
+        }
+        session.close().await;
+
+        // Setup failure closes connection cleanly and returns SessionError.
+        let fail_port = spawn(|sql| {
+            if sql.contains("SET SESSION TRANSACTION READ ONLY") {
+                FakeReply::Err(1045, "access denied on read-only setup".to_string())
+            } else {
+                FakeReply::Ok
+            }
+        })
+        .await?;
+        let fail_opts = MySqlConnectOptions::new()
+            .host("127.0.0.1")
+            .port(fail_port)
+            .username("root")
+            .password("")
+            .ssl_mode(MySqlSslMode::Disabled);
+        assert!(ReadOnlySession::open_mysql(fail_opts).await.is_err());
+        Ok(())
     }
 }

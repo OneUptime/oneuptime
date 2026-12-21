@@ -327,3 +327,17 @@ fn found_by_its_requirement_in_the_cis_framework_as_a_numbered_control_read_on_t
 fn the_apis_controls_keep_their_own_words_5_x_is_never_a_node_control() {
     assert_eq!(find_node_benchmark_control_info("5.1.10"), None);
 }
+
+#[test]
+fn catalog_const_builders_produce_valid_check_words() {
+    let f1 = set(FIX.kube_proxy_set, "metricsBindAddress: 127.0.0.1:10249");
+    assert_eq!(f1.words().template, FIX.kube_proxy_set);
+    let f2 = value_of(FIX.api_server_add, "false", "--profiling");
+    assert_eq!(f2.words().template, FIX.api_server_add);
+    let cp = control_plane_file("Title", PERMISSIONS_600, "/etc/kubernetes/admin.conf");
+    assert_eq!(cp.words().title, "Title");
+    let nf = node_file("NodeTitle", OWNED_BY_ROOT, "/var/lib/kubelet/config.yaml");
+    assert_eq!(nf.words().title, "NodeTitle");
+    let managed = managed_node_checks("/etc/k/kubeconfig", "/etc/k/config.yaml");
+    assert_eq!(managed.len(), 13);
+}

@@ -99,11 +99,17 @@ mod tests {
         assert_eq!(utf16_prefix("ab\u{1f600}c", 3), "ab");
         assert_eq!(js_number(Some(&json!("12"))), 12.0);
         assert_eq!(js_number(Some(&json!(""))), 0.0);
+        assert_eq!(js_number(Some(&json!(true))), 1.0);
+        assert_eq!(js_number(Some(&json!(false))), 0.0);
+        assert_eq!(js_number(Some(&json!(null))), 0.0);
         assert!(js_number(Some(&json!("inf"))).is_nan());
         assert!(js_number(None).is_nan());
         assert!(js_number(Some(&json!([1]))).is_nan());
         assert!(is_js_uuid("0B6B4FD3-4d3f-4f2e-9f43-6a1e2f3b4c5d"));
         assert!(!is_js_uuid("0b6b4fd3-4d3f-4f2e-9f43-6a1e2f3b4c5"));
+        assert_eq!(locale_compare("a\u{0001}b", "ab"), Ordering::Equal);
+        assert_eq!(locale_compare("z", "é"), Ordering::Less);
+        assert_eq!(locale_compare("É", "é"), Ordering::Greater);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use crate::usage::{round_usage, FlavorUsage, UsageQuantities};
 use ou_kubernetes::js_builtins::{
     math_round, serialize_number, serialize_optional_number, trim, value_to_number, JsRecord,
 };
-use serde::Serialize;
+use serde::{Deserializer as _, Serialize};
 use serde_json::Value;
 
 /// What a price list is in when it says nothing (`OPENSTACK_PRICE_LIST_DEFAULT_CURRENCY`).
@@ -199,7 +199,6 @@ pub fn read_price_list_text(text: &str) -> Option<PriceList> {
             Ok(None)
         }
     }
-    use serde::Deserializer as _;
     serde_json::Deserializer::from_str(text)
         .deserialize_any(Prices)
         .ok()
@@ -411,4 +410,35 @@ pub fn unpriced_summary(cost: &UsageCost) -> (bool, bool) {
         cost.amount.is_some() && cost.unpriced_line_count > 0,
         cost.amount.is_none(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn price_list_text_ignores_non_object_json_and_unpriced_summary_reports_partial_and_none() {
+        for raw in ["[]", "true", "-1", "42", "3.14", "\"usd\"", "null"] {
+            assert!(
+                read_price_list_text(raw).is_none(),
+                "expected None for {raw}"
+            );
+        }
+        assert_eq!(
+            unpriced_summary(&UsageCost {
+                amount: Some(12.5),
+                unpriced_line_count: 1,
+                lines: Vec::new(),
+            }),
+            (true, false)
+        );
+        assert_eq!(
+            unpriced_summary(&UsageCost {
+                amount: None,
+                unpriced_line_count: 2,
+                lines: Vec::new(),
+            }),
+            (false, true)
+        );
+    }
 }
