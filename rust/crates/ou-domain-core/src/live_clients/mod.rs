@@ -122,12 +122,12 @@ const RFC3986_UNRESERVED_PATH_SEG: &percent_encoding::AsciiSet =
         .remove(b'.')
         .remove(b'~');
 
-/// Normalizes a device management provider string (`esper`, `intune`, `workspace-one`, `soti`).
+/// Normalizes a device management provider string (`esper`, `intune`, `workspaceone`, `soti`).
 pub fn normalize_device_management_provider(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "esper" => Some("esper"),
         "intune" | "microsoft-intune" | "microsoft_intune" => Some("intune"),
-        "workspace-one" | "workspace_one" | "workspaceone" | "ws1" => Some("workspace-one"),
+        "workspace-one" | "workspace_one" | "workspaceone" | "ws1" => Some("workspaceone"),
         "soti" | "soti-mobicontrol" | "mobicontrol" => Some("soti"),
         _ => None,
     }

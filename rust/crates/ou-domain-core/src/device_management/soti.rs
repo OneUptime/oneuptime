@@ -17,6 +17,60 @@ use std::collections::HashSet;
 const PAGE_SIZE: usize = 500;
 const MAX_DEVICE_PAGES: usize = 200;
 const MAX_APP_PAGES: usize = 20;
+const SUMMARY_PATH: &str = "/devices/summary";
+
+fn parse_managed_device_count(value: Option<&Value>) -> Option<u64> {
+    let first = value?.as_array()?.first()?;
+    let buckets = object(Some(first)).get("Buckets")?.as_array()?;
+    let mut count: u64 = 0;
+    for bucket in buckets {
+        let row = object(Some(bucket));
+        let Some(n) = number(row.get("Count")).filter(|n| *n > 0.0) else {
+            continue;
+        };
+        let mode = compact(row.get("Value"));
+        if matches!(mode.as_str(), "" | "active" | "disabled") {
+            count += n.floor() as u64;
+        }
+    }
+    Some(count)
+}
+
+/// `SotiConnector.testConnection`: reads one device to verify access and best-effort queries
+/// `/devices/summary` for the managed device count.
+pub(crate) async fn probe_connection(api: &mut Api) -> Result<Option<u64>, Stop> {
+    let answer = api
+        .get(
+            "/devices",
+            &[("skip", "0"), ("take", "1")],
+            "device list request",
+        )
+        .await?;
+    if answer.status != 204 && !matches!(answer.json, Some(Value::Array(_))) {
+        return Err(Failure {
+            status: Some(answer.status),
+            ..Failure::new(
+                FailureKind::Other,
+                format!(
+                    "MobiControl answered the device list request with something that is not a list (HTTP {}).",
+                    answer.status
+                ),
+            )
+        }
+        .into());
+    }
+    let summary_request = serde_json::json!([{
+        "DevicePropertyName": "Mode",
+        "AggregationName": "Modes",
+        "Size": 10
+    }]);
+    let device_count = api
+        .post_json(SUMMARY_PATH, &summary_request, "device summary request")
+        .await
+        .ok()
+        .and_then(|summary| parse_managed_device_count(summary.json.as_ref()));
+    Ok(device_count)
+}
 
 /// The states of an app that is not on the device (`NOT_INSTALLED_APP_STATUSES`).
 const NOT_INSTALLED: [&str; 13] = [

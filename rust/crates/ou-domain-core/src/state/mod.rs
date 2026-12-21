@@ -106,6 +106,10 @@ pub struct CoreDomainConfig {
     pub free_plan_active_monitor_limit: u64,
     /// Whether billing is enabled on this installation.
     pub billing_enabled: bool,
+    /// Whether outbound data-source / MDM probes block private RFC1918 networks
+    /// (`DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`). OneUptime Cloud (`billing_enabled`) always blocks
+    /// them regardless of this switch.
+    pub data_source_block_private_addresses: bool,
     /// The server's version (`APP_VERSION`).
     pub server_version: String,
     /// The host the server is reached at (`HOST`): the WebAuthn relying
@@ -216,6 +220,10 @@ impl std::fmt::Debug for CoreDomainConfig {
                 &self.free_plan_active_monitor_limit,
             )
             .field("billing_enabled", &self.billing_enabled)
+            .field(
+                "data_source_block_private_addresses",
+                &self.data_source_block_private_addresses,
+            )
             .field("server_version", &self.server_version)
             .field("host", &self.host)
             .field("http_protocol", &self.http_protocol)
@@ -254,6 +262,7 @@ impl Default for CoreDomainConfig {
             verification_resend_cooldown_seconds: 60,
             free_plan_active_monitor_limit: 10,
             billing_enabled: true,
+            data_source_block_private_addresses: false,
             server_version: "18.7.0".to_string(),
             host: "localhost".to_string(),
             http_protocol: HttpProtocol::Http,
@@ -444,6 +453,11 @@ pub struct CoreDomainState {
     /// Server-side PostHog analytics, `MarketingEvent` queue dispatch, and
     /// Google Analytics Measurement Protocol (`#14695`, `#15568`).
     pub saas_analytics: Arc<crate::saas_analytics::SaasAnalytics>,
+    /// Optional override for the guarded HTTP transport used by
+    /// `POST /api/device-management-connection/test` (used by tests; production defaults to
+    /// `device_management::transport::Guarded`).
+    pub device_management_transport:
+        Option<Arc<dyn crate::device_management::transport::Transport>>,
 }
 
 impl std::fmt::Debug for CoreDomainState {
@@ -512,6 +526,7 @@ impl CoreDomainState {
             enterprise_features: Arc::new(CommunityEditionFeatures),
             product_feedback_limits: Arc::default(),
             saas_analytics: Arc::default(),
+            device_management_transport: None,
             clock,
             domain_verifier: Arc::new(InMemoryDomainVerifier::default()),
             custom_domains: None,
@@ -685,6 +700,7 @@ impl CoreDomainState {
             enterprise_features: Arc::new(CommunityEditionFeatures),
             product_feedback_limits: Arc::default(),
             saas_analytics: Arc::new(crate::saas_analytics::SaasAnalytics::from_env(env, false)),
+            device_management_transport: None,
         }
     }
 

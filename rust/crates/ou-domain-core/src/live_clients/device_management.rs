@@ -1,4 +1,19 @@
 use super::*;
+use crate::cloud_savings::cloud::FailureKind;
+use crate::device_management::api::{Api, Budget, Stop};
+use crate::device_management::device::Provider;
+use crate::device_management::transport::Transport;
+use crate::device_management::{esper, intune, settings, soti, workspace_one};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Budget for one `POST /api/device-management-connection/test` probe: a handful of read-only
+/// calls and short backoff so a rate-limited test reports promptly.
+const TEST_BUDGET: Budget = Budget {
+    max_requests: 8,
+    max_duration: Duration::from_secs(60),
+    longest_pause: Duration::from_secs(2),
+};
 
 struct DeviceManagementInputs {
     raw_provider: String,
@@ -40,8 +55,8 @@ async fn resolve_device_management_inputs(
     };
     let row = sqlx::query(
         r#"SELECT "provider", "config", "secrets"::text AS "secrets_text"
-                   FROM "DeviceManagementConnection"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+           FROM "DeviceManagementConnection"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
     .bind(cid)
     .bind(pid)
@@ -68,28 +83,40 @@ async fn resolve_device_management_inputs(
         Some(raw) => decrypt_secrets_text(raw, encryption_secret, previous_encryption_secret)?,
         None => Map::new(),
     };
-    let stored_tenant = str_field(&stored_cfg, "tenant");
-    let incoming_tenant = str_field(&incoming_cfg, "tenant");
-    if !incoming_tenant.is_empty()
-        && !stored_tenant.is_empty()
-        && !incoming_tenant.eq_ignore_ascii_case(stored_tenant)
-    {
-        return Ok(Err(json!({
-            "provider": stored_provider,
-            "status": "fail",
-            "failureKind": "settings",
-            "message": "A saved connection is tested with its own tenant. Create a new connection for another tenant.",
-            "tenant": stored_tenant,
-            "durationMs": 0,
-        })));
-    }
     let raw_provider = payload
         .get("provider")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .unwrap_or(stored_provider);
+        .unwrap_or(stored_provider.clone());
+    let stored_tenant_raw = str_field(&stored_cfg, "tenant");
+    let incoming_tenant_raw = str_field(&incoming_cfg, "tenant");
+    if !incoming_tenant_raw.is_empty() && !stored_tenant_raw.is_empty() {
+        let effective_provider =
+            normalize_device_management_provider(&stored_provider).unwrap_or("esper");
+        let stored_norm =
+            settings::tenant_of(effective_provider, Some(&Value::Object(stored_cfg.clone())));
+        let incoming_norm = settings::tenant_of(
+            effective_provider,
+            Some(&Value::Object(incoming_cfg.clone())),
+        );
+        let matches_stored = if !stored_norm.is_empty() && !incoming_norm.is_empty() {
+            stored_norm.eq_ignore_ascii_case(&incoming_norm)
+        } else {
+            stored_tenant_raw.eq_ignore_ascii_case(incoming_tenant_raw)
+        };
+        if !matches_stored {
+            return Ok(Err(json!({
+                "provider": effective_provider,
+                "status": "fail",
+                "failureKind": "settings",
+                "message": "A saved connection is tested with its own tenant. Create a new connection for another tenant.",
+                "tenant": if stored_norm.is_empty() { stored_tenant_raw } else { stored_norm.as_str() },
+                "durationMs": 0,
+            })));
+        }
+    }
     Ok(Ok(DeviceManagementInputs {
         raw_provider,
         cfg: merge_settings_map(&stored_cfg, &incoming_cfg),
@@ -97,526 +124,94 @@ async fn resolve_device_management_inputs(
     }))
 }
 
-struct DeviceManagementProbe<'a> {
-    http: &'a reqwest::Client,
-    cfg: &'a Map<String, Value>,
-    sec: &'a Map<String, Value>,
-    tenant: &'a str,
-    base_url_override: Option<&'a str>,
+fn failure_kind_str(kind: FailureKind) -> &'static str {
+    match kind {
+        FailureKind::Authentication => "authentication",
+        FailureKind::Permission => "permission",
+        FailureKind::Settings => "settings",
+        FailureKind::RateLimited => "rate-limited",
+        FailureKind::Unavailable => "unavailable",
+        FailureKind::Other => "other",
+    }
+}
+
+fn pass_result(
+    provider: Provider,
+    tenant: &str,
+    device_count: Option<u64>,
+    role: Option<String>,
     started: Instant,
-}
-
-async fn test_esper_connection(probe: &DeviceManagementProbe<'_>) -> Value {
-    let api_key = str_field(probe.sec, "apiKey");
-    if api_key.is_empty() {
-        return json!({
-            "provider": "esper",
-            "status": "fail",
-            "failureKind": "settings",
-            "message": "Esper API key is required.",
-            "tenant": probe.tenant,
-            "durationMs": 0,
-        });
-    }
-    let base = probe
-        .base_url_override
-        .map(|b| b.trim_end_matches('/').to_string())
-        .unwrap_or_else(|| format!("https://{}-api.esper.cloud/api", probe.tenant));
-    let url = format!("{base}/enterprise/");
-    match probe
-        .http
-        .get(&url)
-        .header("Authorization", format!("Bearer {api_key}"))
-        .send()
-        .await
-    {
-        Ok(resp) if resp.status().is_success() => {
-            let body: Value = resp.json().await.unwrap_or(Value::Null);
-            let count = body
-                .get("count")
-                .and_then(Value::as_u64)
-                .or_else(|| {
-                    body.get("results")
-                        .and_then(Value::as_array)
-                        .map(|a| a.len() as u64)
-                })
-                .unwrap_or(0);
-            json!({
-                "provider": "esper",
-                "status": "pass",
-                "message": format!("Connected to Esper tenant \"{}\".", probe.tenant),
-                "tenant": probe.tenant,
-                "deviceCount": count,
-                "durationMs": elapsed_ms(probe.started),
-            })
-        }
-        Ok(resp) => {
-            let code = resp.status().as_u16();
-            let kind = match code {
-                401 | 403 => "authentication",
-                429 => "rate-limited",
-                _ => "unavailable",
-            };
-            json!({
-                "provider": "esper",
-                "status": "fail",
-                "failureKind": kind,
-                "message": format!("Esper API returned HTTP {code}."),
-                "tenant": probe.tenant,
-                "durationMs": elapsed_ms(probe.started),
-            })
-        }
-        Err(e) => json!({
-            "provider": "esper",
-            "status": "fail",
-            "failureKind": "unavailable",
-            "message": format!("Could not reach Esper API: {}", scrub_secrets(&e.to_string(), &[api_key])),
-            "tenant": probe.tenant,
-            "durationMs": elapsed_ms(probe.started),
-        }),
-    }
-}
-
-async fn test_intune_connection(probe: &DeviceManagementProbe<'_>) -> Value {
-    let client_id = str_field(probe.cfg, "clientId");
-    let client_secret = str_field(probe.sec, "clientSecret");
-    if client_id.is_empty() || client_secret.is_empty() {
-        return json!({
-            "provider": "intune",
-            "status": "fail",
-            "failureKind": "settings",
-            "message": "Microsoft Intune client ID and client secret are required.",
-            "tenant": probe.tenant,
-            "durationMs": 0,
-        });
-    }
-    let is_usgov = str_field(probe.cfg, "cloud") == "usgov";
-    let (login, graph) = if is_usgov {
-        (
-            "https://login.microsoftonline.us",
-            "https://graph.microsoft.us",
-        )
-    } else {
-        (
-            "https://login.microsoftonline.com",
-            "https://graph.microsoft.com",
-        )
-    };
-    let token_url = match probe.base_url_override {
-        Some(base) => format!(
-            "{}/{}/oauth2/v2.0/token",
-            base.trim_end_matches('/'),
-            probe.tenant
+) -> Value {
+    let devices_word = |n: u64| if n == 1 { "device" } else { "devices" };
+    let message = match (provider, device_count) {
+        (Provider::Esper, Some(n)) => format!(
+            "Connected to the Esper tenant {tenant}: {n} {} to import, Android and Apple.",
+            devices_word(n)
         ),
-        None => format!("{login}/{}/oauth2/v2.0/token", probe.tenant),
-    };
-    let graph_base = probe
-        .base_url_override
-        .map(|b| b.trim_end_matches('/'))
-        .unwrap_or(graph);
-    let body = format!(
-        "grant_type=client_credentials&client_id={}&client_secret={}&scope={}",
-        percent_encoding::utf8_percent_encode(client_id, percent_encoding::NON_ALPHANUMERIC),
-        percent_encoding::utf8_percent_encode(client_secret, percent_encoding::NON_ALPHANUMERIC),
-        percent_encoding::utf8_percent_encode(
-            &format!("{graph}/.default"),
-            percent_encoding::NON_ALPHANUMERIC
+        (Provider::Esper, None) => format!("Connected to the Esper tenant {tenant}."),
+        (Provider::Intune, Some(n)) => format!(
+            "Connected to the Intune tenant {tenant}: {n} {} to import.",
+            devices_word(n)
         ),
-    );
-    let resp = match probe
-        .http
-        .post(&token_url)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(body)
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            return json!({
-                "provider": "intune",
-                "status": "fail",
-                "failureKind": "unavailable",
-                "message": format!("Could not reach Microsoft Entra ID: {}", scrub_secrets(&e.to_string(), &[client_secret])),
-                "tenant": probe.tenant,
-                "durationMs": elapsed_ms(probe.started),
-            });
+        (Provider::Intune, None) => format!("Connected to the Intune tenant {tenant}."),
+        (Provider::WorkspaceOne, Some(n)) => format!(
+            "Connected to {} at {tenant}: {n} {} to import.",
+            provider.title(),
+            devices_word(n)
+        ),
+        (Provider::WorkspaceOne, None) => {
+            format!("Connected to {} at {tenant}.", provider.title())
         }
+        (Provider::Soti, Some(n)) => format!(
+            "Connected to {} at {tenant}: {n} {} to import.",
+            provider.title(),
+            devices_word(n)
+        ),
+        (Provider::Soti, None) => format!("Connected to {} at {tenant}.", provider.title()),
     };
-    let code = resp.status().as_u16();
-    let tok: Value = resp.json().await.unwrap_or(Value::Null);
-    if !(200..300).contains(&code) {
-        return json!({
-            "provider": "intune",
-            "status": "fail",
-            "failureKind": if code == 429 { "rate-limited" } else { "authentication" },
-            "message": format!("Microsoft Entra ID rejected credentials (HTTP {code})."),
-            "tenant": probe.tenant,
-            "durationMs": elapsed_ms(probe.started),
-        });
+
+    let mut out = Map::new();
+    out.insert("provider".to_string(), json!(provider.as_str()));
+    out.insert("status".to_string(), json!("pass"));
+    out.insert("message".to_string(), json!(message));
+    out.insert("tenant".to_string(), json!(tenant));
+    if let Some(role) = role.filter(|r| !r.is_empty()) {
+        out.insert("role".to_string(), json!(role));
     }
-    let Some(access_token) = tok.get("access_token").and_then(Value::as_str) else {
-        return json!({
-            "provider": "intune",
-            "status": "fail",
-            "failureKind": "authentication",
-            "message": "Microsoft Entra ID did not return an access token.",
-            "tenant": probe.tenant,
-            "durationMs": elapsed_ms(probe.started),
-        });
-    };
-    let devices_url =
-        format!("{graph_base}/v1.0/deviceManagement/managedDevices?$top=1&$count=true");
-    match probe
-        .http
-        .get(&devices_url)
-        .header("Authorization", format!("Bearer {access_token}"))
-        .header("ConsistencyLevel", "eventual")
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => {
-            let body: Value = r.json().await.unwrap_or(Value::Null);
-            let count = body
-                .get("@odata.count")
-                .and_then(Value::as_u64)
-                .or_else(|| {
-                    body.get("value")
-                        .and_then(Value::as_array)
-                        .map(|a| a.len() as u64)
-                })
-                .unwrap_or(0);
-            json!({
-                "provider": "intune",
-                "status": "pass",
-                "message": format!("Connected to Microsoft Intune tenant \"{}\".", probe.tenant),
-                "tenant": probe.tenant,
-                "deviceCount": count,
-                "durationMs": elapsed_ms(probe.started),
-            })
-        }
-        Ok(r) => {
-            let gcode = r.status().as_u16();
-            json!({
-                "provider": "intune",
-                "status": "fail",
-                "failureKind": if gcode == 403 { "permission" } else if gcode == 401 { "authentication" } else { "unavailable" },
-                "message": format!("Microsoft Graph returned HTTP {gcode} reading managed devices."),
-                "tenant": probe.tenant,
-                "durationMs": elapsed_ms(probe.started),
-            })
-        }
-        Err(e) => json!({
-            "provider": "intune",
-            "status": "fail",
-            "failureKind": "unavailable",
-            "message": format!("Could not reach Microsoft Graph: {}", scrub_secrets(&e.to_string(), &[client_secret, access_token])),
-            "tenant": probe.tenant,
-            "durationMs": elapsed_ms(probe.started),
-        }),
+    if let Some(count) = device_count {
+        out.insert("deviceCount".to_string(), json!(count));
     }
+    out.insert("durationMs".to_string(), json!(elapsed_ms(started)));
+    Value::Object(out)
 }
 
-async fn test_workspace_one_connection(probe: &DeviceManagementProbe<'_>) -> Value {
-    let auth_method = str_field(probe.cfg, "authMethod");
-    let base = probe
-        .base_url_override
-        .map(|b| b.trim_end_matches('/').to_string())
-        .unwrap_or_else(|| format!("https://{}/API", probe.tenant));
-    if auth_method == "basic" {
-        let username = str_field(probe.cfg, "username");
-        let password = str_field(probe.sec, "password");
-        let api_key = str_field(probe.sec, "apiKey");
-        if username.is_empty() || password.is_empty() || api_key.is_empty() {
-            return json!({
-                "provider": "workspace-one",
-                "status": "fail",
-                "failureKind": "settings",
-                "message": "Workspace ONE basic sign-in requires username, password, and API key.",
-                "tenant": probe.tenant,
-                "durationMs": 0,
-            });
-        }
-        let url = format!("{base}/mdm/devices/search?pagesize=1");
-        return match probe
-            .http
-            .get(&url)
-            .basic_auth(username, Some(password))
-            .header("aw-tenant-code", api_key)
-            .header("Accept", "application/json")
-            .send()
-            .await
-        {
-            Ok(r) if r.status().is_success() => {
-                let body: Value = r.json().await.unwrap_or(Value::Null);
-                let count = body.get("Total").and_then(Value::as_u64).unwrap_or(0);
-                json!({
-                    "provider": "workspace-one",
-                    "status": "pass",
-                    "message": format!("Connected to Workspace ONE tenant \"{}\".", probe.tenant),
-                    "tenant": probe.tenant,
-                    "deviceCount": count,
-                    "durationMs": elapsed_ms(probe.started),
-                })
-            }
-            Ok(r) => {
-                let code = r.status().as_u16();
-                json!({
-                    "provider": "workspace-one",
-                    "status": "fail",
-                    "failureKind": if code == 401 || code == 403 { "authentication" } else { "unavailable" },
-                    "message": format!("Workspace ONE returned HTTP {code}."),
-                    "tenant": probe.tenant,
-                    "durationMs": elapsed_ms(probe.started),
-                })
-            }
-            Err(e) => json!({
-                "provider": "workspace-one",
-                "status": "fail",
-                "failureKind": "unavailable",
-                "message": format!("Could not reach Workspace ONE: {}", scrub_secrets(&e.to_string(), &[password, api_key])),
-                "tenant": probe.tenant,
-                "durationMs": elapsed_ms(probe.started),
-            }),
-        };
-    }
-
-    let client_id = str_field(probe.cfg, "clientId");
-    let client_secret = str_field(probe.sec, "clientSecret");
-    if client_id.is_empty() || client_secret.is_empty() {
-        return json!({
-            "provider": "workspace-one",
-            "status": "fail",
-            "failureKind": "settings",
-            "message": "Workspace ONE OAuth requires client ID and client secret.",
-            "tenant": probe.tenant,
-            "durationMs": 0,
-        });
-    }
-    let token_url = match probe.base_url_override {
-        Some(b) => format!("{}/connect/token", b.trim_end_matches('/')),
-        None => {
-            let region = str_field(probe.cfg, "region");
-            let host = match region {
-                "emea" => "emea.uemauth.vmwservices.com",
-                "apac" => "apac.uemauth.vmwservices.com",
-                _ => "na.uemauth.vmwservices.com",
-            };
-            format!("https://{host}/connect/token")
-        }
+fn stop_result(provider: Provider, tenant: &str, stop: Stop, started: Instant) -> Value {
+    let (kind, message) = match stop {
+        Stop::Failed(failure) => (failure.kind, failure.message),
+        Stop::BudgetSpent => (
+            FailureKind::RateLimited,
+            format!("{} asked OneUptime to slow down.", provider.title()),
+        ),
     };
-    let body = format!(
-        "grant_type=client_credentials&client_id={}&client_secret={}",
-        percent_encoding::utf8_percent_encode(client_id, percent_encoding::NON_ALPHANUMERIC),
-        percent_encoding::utf8_percent_encode(client_secret, percent_encoding::NON_ALPHANUMERIC),
-    );
-    let resp = match probe
-        .http
-        .post(&token_url)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(body)
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            return json!({
-                "provider": "workspace-one",
-                "status": "fail",
-                "failureKind": "unavailable",
-                "message": format!("Could not reach Workspace ONE OAuth: {}", scrub_secrets(&e.to_string(), &[client_secret])),
-                "tenant": probe.tenant,
-                "durationMs": elapsed_ms(probe.started),
-            });
-        }
-    };
-    if !resp.status().is_success() {
-        let code = resp.status().as_u16();
-        return json!({
-            "provider": "workspace-one",
-            "status": "fail",
-            "failureKind": if code == 401 || code == 403 || code == 400 { "authentication" } else { "unavailable" },
-            "message": format!("Workspace ONE OAuth returned HTTP {code}."),
-            "tenant": probe.tenant,
-            "durationMs": elapsed_ms(probe.started),
-        });
-    }
-    let tok: Value = resp.json().await.unwrap_or(Value::Null);
-    let Some(access_token) = tok.get("access_token").and_then(Value::as_str) else {
-        return json!({
-            "provider": "workspace-one",
-            "status": "fail",
-            "failureKind": "authentication",
-            "message": "Workspace ONE OAuth did not return an access token.",
-            "tenant": probe.tenant,
-            "durationMs": elapsed_ms(probe.started),
-        });
-    };
-    let url = format!("{base}/mdm/devices/search?pagesize=1");
-    match probe
-        .http
-        .get(&url)
-        .header("Authorization", format!("Bearer {access_token}"))
-        .header("Accept", "application/json")
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => {
-            let body: Value = r.json().await.unwrap_or(Value::Null);
-            let count = body.get("Total").and_then(Value::as_u64).unwrap_or(0);
-            json!({
-                "provider": "workspace-one",
-                "status": "pass",
-                "message": format!("Connected to Workspace ONE tenant \"{}\".", probe.tenant),
-                "tenant": probe.tenant,
-                "deviceCount": count,
-                "durationMs": elapsed_ms(probe.started),
-            })
-        }
-        Ok(r) => {
-            let code = r.status().as_u16();
-            json!({
-                "provider": "workspace-one",
-                "status": "fail",
-                "failureKind": if code == 401 || code == 403 { "permission" } else { "unavailable" },
-                "message": format!("Workspace ONE returned HTTP {code}."),
-                "tenant": probe.tenant,
-                "durationMs": elapsed_ms(probe.started),
-            })
-        }
-        Err(e) => json!({
-            "provider": "workspace-one",
-            "status": "fail",
-            "failureKind": "unavailable",
-            "message": format!("Could not reach Workspace ONE: {}", scrub_secrets(&e.to_string(), &[client_secret, access_token])),
-            "tenant": probe.tenant,
-            "durationMs": elapsed_ms(probe.started),
-        }),
-    }
+    json!({
+        "provider": provider.as_str(),
+        "status": "fail",
+        "failureKind": failure_kind_str(kind),
+        "message": message,
+        "tenant": tenant,
+        "durationMs": elapsed_ms(started),
+    })
 }
 
-async fn test_soti_connection(probe: &DeviceManagementProbe<'_>) -> Value {
-    let client_id = str_field(probe.cfg, "clientId");
-    let username = str_field(probe.cfg, "username");
-    let client_secret = str_field(probe.sec, "clientSecret");
-    let password = str_field(probe.sec, "password");
-    if client_id.is_empty()
-        || username.is_empty()
-        || client_secret.is_empty()
-        || password.is_empty()
-    {
-        return json!({
-            "provider": "soti",
-            "status": "fail",
-            "failureKind": "settings",
-            "message": "SOTI MobiControl requires client ID, client secret, username, and password.",
-            "tenant": probe.tenant,
-            "durationMs": 0,
-        });
-    }
-    let base = probe
-        .base_url_override
-        .map(|b| b.trim_end_matches('/').to_string())
-        .unwrap_or_else(|| format!("https://{}/MobiControl/api", probe.tenant));
-    let token_url = format!("{base}/token");
-    let form_body = format!(
-        "grant_type=password&username={}&password={}",
-        percent_encoding::utf8_percent_encode(username, percent_encoding::NON_ALPHANUMERIC),
-        percent_encoding::utf8_percent_encode(password, percent_encoding::NON_ALPHANUMERIC),
-    );
-    let resp = match probe
-        .http
-        .post(&token_url)
-        .basic_auth(client_id, Some(client_secret))
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(form_body)
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            return json!({
-                "provider": "soti",
-                "status": "fail",
-                "failureKind": "unavailable",
-                "message": format!("Could not reach SOTI MobiControl: {}", scrub_secrets(&e.to_string(), &[client_secret, password])),
-                "tenant": probe.tenant,
-                "durationMs": elapsed_ms(probe.started),
-            });
-        }
-    };
-    if !resp.status().is_success() {
-        let code = resp.status().as_u16();
-        return json!({
-            "provider": "soti",
-            "status": "fail",
-            "failureKind": if code == 400 || code == 401 || code == 403 { "authentication" } else { "unavailable" },
-            "message": format!("SOTI MobiControl rejected credentials (HTTP {code})."),
-            "tenant": probe.tenant,
-            "durationMs": elapsed_ms(probe.started),
-        });
-    }
-    let tok: Value = resp.json().await.unwrap_or(Value::Null);
-    let Some(access_token) = tok.get("access_token").and_then(Value::as_str) else {
-        return json!({
-            "provider": "soti",
-            "status": "fail",
-            "failureKind": "authentication",
-            "message": "SOTI MobiControl did not return an access token.",
-            "tenant": probe.tenant,
-            "durationMs": elapsed_ms(probe.started),
-        });
-    };
-    let devices_url = format!("{base}/devices?take=1");
-    match probe
-        .http
-        .get(&devices_url)
-        .header("Authorization", format!("Bearer {access_token}"))
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => {
-            let body: Value = r.json().await.unwrap_or(Value::Null);
-            let count = body.as_array().map(|a| a.len() as u64).unwrap_or(0);
-            json!({
-                "provider": "soti",
-                "status": "pass",
-                "message": format!("Connected to SOTI MobiControl tenant \"{}\".", probe.tenant),
-                "tenant": probe.tenant,
-                "deviceCount": count,
-                "durationMs": elapsed_ms(probe.started),
-            })
-        }
-        Ok(r) => {
-            let code = r.status().as_u16();
-            json!({
-                "provider": "soti",
-                "status": "fail",
-                "failureKind": if code == 401 || code == 403 { "permission" } else { "unavailable" },
-                "message": format!("SOTI MobiControl returned HTTP {code} reading devices."),
-                "tenant": probe.tenant,
-                "durationMs": elapsed_ms(probe.started),
-            })
-        }
-        Err(e) => json!({
-            "provider": "soti",
-            "status": "fail",
-            "failureKind": "unavailable",
-            "message": format!("Could not reach SOTI MobiControl: {}", scrub_secrets(&e.to_string(), &[client_secret, password, access_token])),
-            "tenant": probe.tenant,
-            "durationMs": elapsed_ms(probe.started),
-        }),
-    }
-}
-
-/// Tests a device management connection (`esper`, `intune`, `workspace-one`, `soti`).
+/// Tests a device management connection (`esper`, `intune`, `workspaceone`, `soti`) through
+/// `device_management::{settings, api}` and the supplied egress-guarded [`Transport`] (#16094).
 pub async fn test_device_management_connection(
     pool: Option<&PgPool>,
     project_id: &str,
     payload: &Value,
     encryption_secret: Option<&str>,
     previous_encryption_secret: Option<&str>,
-    base_url_override: Option<&str>,
+    transport: Arc<dyn Transport>,
 ) -> Result<Value, DomainError> {
     let started = Instant::now();
     let inputs = match resolve_device_management_inputs(
@@ -632,7 +227,11 @@ pub async fn test_device_management_connection(
         Err(early_response) => return Ok(early_response),
     };
 
-    let Some(provider) = normalize_device_management_provider(&inputs.raw_provider) else {
+    let provider_str = if inputs.raw_provider.trim().is_empty() {
+        "esper"
+    } else if let Some(normalized) = normalize_device_management_provider(&inputs.raw_provider) {
+        normalized
+    } else {
         return Ok(json!({
             "provider": inputs.raw_provider,
             "status": "fail",
@@ -643,56 +242,53 @@ pub async fn test_device_management_connection(
         }));
     };
 
-    let tenant = str_field(&inputs.cfg, "tenant").to_string();
-    if tenant.is_empty() {
-        return Ok(json!({
-            "provider": provider,
-            "status": "fail",
-            "failureKind": "settings",
-            "message": "Tenant is required.",
-            "tenant": "",
-            "durationMs": 0,
-        }));
-    }
-
-    let http = match build_http_client() {
-        Ok(c) => c,
-        Err(e) => {
+    let cfg_value = Value::Object(inputs.cfg);
+    let parsed_settings = match settings::read_settings(provider_str, Some(&cfg_value), &inputs.sec)
+    {
+        Ok(parsed) => parsed,
+        Err(message) => {
             return Ok(json!({
-                "provider": provider,
+                "provider": provider_str,
                 "status": "fail",
-                "failureKind": "unavailable",
-                "message": e,
-                "tenant": tenant,
-                "durationMs": elapsed_ms(started),
+                "failureKind": "settings",
+                "message": message,
+                "tenant": settings::tenant_of(provider_str, Some(&cfg_value)),
+                "durationMs": 0,
             }));
         }
     };
 
-    let probe = DeviceManagementProbe {
-        http: &http,
-        cfg: &inputs.cfg,
-        sec: &inputs.sec,
-        tenant: &tenant,
-        base_url_override,
-        started,
+    let provider = parsed_settings.provider;
+    let tenant = parsed_settings.tenant.clone();
+    let mut api = match Api::new(parsed_settings, transport, TEST_BUDGET) {
+        Ok(api) => api,
+        Err(failure) => {
+            return Ok(stop_result(
+                provider,
+                &tenant,
+                Stop::Failed(failure),
+                started,
+            ))
+        }
     };
 
-    let result = match provider {
-        "esper" => test_esper_connection(&probe).await,
-        "intune" => test_intune_connection(&probe).await,
-        "workspace-one" => test_workspace_one_connection(&probe).await,
-        "soti" => test_soti_connection(&probe).await,
-        _ => json!({
-            "provider": provider,
-            "status": "fail",
-            "failureKind": "settings",
-            "message": "Unsupported device management provider.",
-            "tenant": tenant,
-            "durationMs": 0,
-        }),
+    let outcome: Result<(Option<u64>, Option<String>), Stop> = match provider {
+        Provider::Esper => esper::probe_connection(&mut api).await,
+        Provider::Intune => intune::probe_connection(&mut api)
+            .await
+            .map(|count| (count, None)),
+        Provider::WorkspaceOne => workspace_one::probe_connection(&mut api)
+            .await
+            .map(|count| (count, None)),
+        Provider::Soti => soti::probe_connection(&mut api)
+            .await
+            .map(|count| (count, None)),
     };
-    Ok(result)
+
+    Ok(match outcome {
+        Ok((device_count, role)) => pass_result(provider, &tenant, device_count, role, started),
+        Err(stop) => stop_result(provider, &tenant, stop, started),
+    })
 }
 
 /// Verifies a `DeviceManagementConnection` exists & is enabled, then queues a named

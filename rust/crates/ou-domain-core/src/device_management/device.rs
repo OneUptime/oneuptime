@@ -31,7 +31,7 @@ impl Provider {
     pub fn read(text: &str) -> Self {
         match text {
             "intune" => Self::Intune,
-            "workspaceone" => Self::WorkspaceOne,
+            "workspaceone" | "workspace-one" => Self::WorkspaceOne,
             "soti" => Self::Soti,
             _ => Self::Esper,
         }

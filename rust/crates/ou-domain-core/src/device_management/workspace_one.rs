@@ -90,6 +90,40 @@ async fn read_pages(
     Ok((items, true))
 }
 
+/// `WorkspaceOneConnector.testConnection`: reads the first page of enrolled devices and counts
+/// importable devices when the whole list fits on that page.
+pub(crate) async fn probe_connection(api: &mut Api) -> Result<Option<u64>, Stop> {
+    let page_size = PAGE_SIZE.to_string();
+    let answer = api
+        .get(
+            "/mdm/devices/search",
+            &[("page", "0"), ("pagesize", page_size.as_str())],
+            "device list request",
+        )
+        .await?;
+    let Some((items, total)) = read_page(answer.status, answer.json.as_ref(), "Devices") else {
+        return Err(Failure {
+            status: Some(answer.status),
+            ..Failure::new(
+                FailureKind::Other,
+                format!(
+                    "Workspace ONE answered the device list request with something that is not a list (HTTP {}).",
+                    answer.status
+                ),
+            )
+        }
+        .into());
+    };
+    let is_whole_list = items.len() < PAGE_SIZE || total.is_some_and(|total| items.len() >= total);
+    let device_count = is_whole_list.then(|| {
+        items
+            .iter()
+            .filter(|item| parse_device(item).is_some())
+            .count() as u64
+    });
+    Ok(device_count)
+}
+
 /// `WorkspaceOneSession.readFleet`.
 pub async fn read_fleet(api: &mut Api) -> Result<FleetRead, Stop> {
     let (items, is_truncated) = read_pages(

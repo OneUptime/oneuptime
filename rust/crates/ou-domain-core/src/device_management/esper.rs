@@ -110,6 +110,43 @@ fn esper_time(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+/// `EsperConnector.testConnection`: verifies the API key's enterprise and reads the first page
+/// of devices to report the importable device count and role.
+pub(crate) async fn probe_connection(api: &mut Api) -> Result<(Option<u64>, Option<String>), Stop> {
+    let user = api.get("/user_info/", &[], "user info request").await?;
+    let profile = object(object(content(user.json.as_ref())).get("profile"));
+    let enterprise_id = short(profile.get("enterprise"));
+    if !is_id(&enterprise_id) {
+        return Err(Failure {
+            status: Some(user.status),
+            ..Failure::new(
+                FailureKind::Other,
+                "Esper answered, but did not say which enterprise the API key's user belongs to.",
+            )
+        }
+        .into());
+    }
+    let role = clean(short(profile.get("role")).as_str(), LONG_TEXT);
+
+    let devices = api
+        .get(
+            "/v2/devices/",
+            &[("platform", PLATFORMS), ("limit", "1")],
+            "device list request",
+        )
+        .await?;
+    let body = object(content(devices.json.as_ref()));
+    let device_count = number(body.get("count"))
+        .filter(|count| *count >= 0.0)
+        .map(|count| count.floor() as u64)
+        .or_else(|| {
+            body.get("results")
+                .and_then(Value::as_array)
+                .map(|items| items.len() as u64)
+        });
+    Ok((device_count, (!role.is_empty()).then_some(role)))
+}
+
 /// `EsperSession.readFleet`.
 pub async fn read_fleet(api: &mut Api, check_in_since: DateTime<Utc>) -> Result<FleetRead, Stop> {
     let user = api.get("/user_info/", &[], "user info request").await?;

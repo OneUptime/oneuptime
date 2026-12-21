@@ -651,13 +651,23 @@ pub(super) async fn device_management_connection_test(
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, false).await?;
     assert_can_operate_device_management(&props, &project_id)?;
+    let block_private_addresses =
+        state.config.billing_enabled || state.config.data_source_block_private_addresses;
+    let transport: Arc<dyn crate::device_management::transport::Transport> = state
+        .device_management_transport
+        .clone()
+        .unwrap_or_else(|| {
+            Arc::new(crate::device_management::transport::Guarded::new(
+                block_private_addresses,
+            ))
+        });
     let res = test_device_management_connection(
         state.store.pg_pool(),
         &project_id,
         &Value::Object(payload),
         Some(&state.config.encryption_secret),
         state.config.previous_encryption_secret.as_deref(),
-        None,
+        transport,
     )
     .await?;
     Ok(Json(res))

@@ -543,6 +543,48 @@ impl Api {
         .await
     }
 
+    /// A POST of JSON `body` to `path`.
+    pub async fn post_json(
+        &mut self,
+        path: &str,
+        body: &Value,
+        step: &str,
+    ) -> Result<Answer, Stop> {
+        let url = self.url_of(path, &[]);
+        self.ask(Ask {
+            method: Method::POST,
+            url,
+            body: Some(body.to_string()),
+            step,
+        })
+        .await
+    }
+
+    /// Pre-checks `url` against the transport's egress guard when the token endpoint lives on a
+    /// different host than the tenant API server (Workspace ONE OAuth), preventing outbound token
+    /// calls for disallowed tenant servers (#16094).
+    async fn check_target_allowed(&self, url: &str, step: &str) -> Result<(), Stop> {
+        let probe = self.request(Method::GET, url, Vec::new());
+        if let Err(unsent) = self.transport.check_allowed(&probe).await {
+            let message = match &unsent {
+                Unsent::Refused(reason) => format!(
+                    "OneUptime did not connect to the {} server for the {step}: {reason}",
+                    self.settings.provider.title()
+                ),
+                Unsent::Failed(reason) => format!(
+                    "{} {step} did not complete: {reason}",
+                    self.settings.provider.title()
+                ),
+            };
+            let kind = match unsent {
+                Unsent::Refused(_) => FailureKind::Settings,
+                Unsent::Failed(_) => FailureKind::Unavailable,
+            };
+            return Err(Failure::new(kind, self.redact(&message)).into());
+        }
+        Ok(())
+    }
+
     /// The address a next page is at, resolved against the API: `Err` when it is outside it.
     pub fn next_page(&self, next: &str, step: &str) -> Result<String, Failure> {
         let address = self
@@ -588,6 +630,9 @@ impl Api {
                     ),
                 )
                 .into());
+            }
+            if self.settings.provider == Provider::WorkspaceOne {
+                self.check_target_allowed(&url, step).await?;
             }
             let accept = match self.settings.provider {
                 Provider::WorkspaceOne => "application/json;version=1",

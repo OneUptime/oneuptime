@@ -1,6 +1,7 @@
 //! Live PostgreSQL + local HTTP server integration tests for `LiveControllerProber`,
 //! `LiveCloudConnectionClient`, and Device Management test / read-now (`#14036`, `#14467`, `#14407`).
 
+use async_trait::async_trait;
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::RsaKeyPair;
@@ -17,6 +18,9 @@ use ou_config::EnvSource;
 use ou_db_pg::{
     testing::fresh_pool, PlanType, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
+};
+use ou_domain_core::device_management::transport::{
+    Answer, Request as DmRequest, Transport, Unsent,
 };
 use ou_domain_core::live_clients::{
     CLOUD_CONNECTION_READ_QUEUE, CONNECTION_DISABLED_MESSAGE, DEVICE_MANAGEMENT_READ_QUEUE,
@@ -902,6 +906,251 @@ async fn wave3_ai_agents_and_ouca_keys_on_postgres() -> TestResult {
             .await?;
     let stored_keys = stored_keys.ok_or("aiAgentKeys was not persisted")?;
     assert_eq!(stored_keys["pending"].as_array().map(Vec::len), Some(1));
+
+    Ok(())
+}
+
+#[derive(Debug)]
+struct StaticEsperTransport;
+
+#[async_trait]
+impl Transport for StaticEsperTransport {
+    async fn send(&self, request: DmRequest) -> Result<Answer, Unsent> {
+        if request.url == "https://acme-api.esper.cloud/api/user_info/" {
+            Ok(Answer::new(
+                200,
+                json!({
+                    "profile": {
+                        "enterprise": "12345678-1234-1234-1234-1234567890ab",
+                        "role": "Admin"
+                    }
+                })
+                .to_string(),
+            ))
+        } else if request
+            .url
+            .starts_with("https://acme-api.esper.cloud/api/v2/devices/")
+        {
+            Ok(Answer::new(
+                200,
+                json!({ "count": 3, "results": [] }).to_string(),
+            ))
+        } else {
+            Err(Unsent::Failed(format!("unexpected URL: {}", request.url)))
+        }
+    }
+}
+
+/// Route-level live PostgreSQL integration test for #16094: `POST /api/device-management-connection/test`
+/// blocks SSRF / URL injection on Cloud and self-hosted (`DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`),
+/// and executes saved encrypted connections through `device_management::transport::Transport`.
+#[tokio::test]
+async fn device_management_connection_test_route_enforces_egress_and_uses_saved_secrets(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let owner_id = Uuid::new_v4();
+    let mdm_conn_id = Uuid::new_v4();
+    let enc_secret = "test-dm-route-encryption-secret";
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'MDM Co', 'mdm-co', 1)"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let encrypted_esper = ou_crypto::encrypt(r#"{"apiKey":"saved-esper-api-key-123"}"#, enc_secret);
+    sqlx::query(
+        r#"INSERT INTO "DeviceManagementConnection" ("_id", "projectId", "name", "provider", "config", "secrets", "isEnabled", "version")
+           VALUES ($1, $2, 'HQ Esper', 'esper', '{"tenant":"acme"}'::jsonb, $3, true, 1)"#,
+    )
+    .bind(mdm_conn_id)
+    .bind(project_id)
+    .bind(&encrypted_esper)
+    .execute(&pool)
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new("dm-route-secret"));
+    resolver.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    resolver.set_user_global_permissions(
+        owner_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project_id.to_string()],
+            global_permissions: vec!["User".to_string()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        owner_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+        },
+        Vec::new(),
+    );
+    let owner_jwt = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: owner_id.to_string(),
+        is_master_admin: false,
+        session_id: None,
+        exp: None,
+    })?;
+
+    let store = Arc::new(PgCoreStore::new(pool.clone())) as Arc<dyn CoreStore>;
+    let cache = Arc::new(LocalCacheBackend::new(1024));
+
+    // 1. Cloud (`billing_enabled: true`) refuses metadata, loopback, private IP, and Esper injection.
+    let cloud_cfg = CoreDomainConfig {
+        encryption_secret: enc_secret.to_string(),
+        billing_enabled: true,
+        data_source_block_private_addresses: false,
+        ..CoreDomainConfig::default()
+    };
+    let cloud_state = CoreDomainState::with_refusing_providers(
+        cloud_cfg,
+        Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
+        Arc::clone(&store),
+        Arc::clone(&cache),
+        &EnvSource::new(),
+    );
+    let cloud_app = build_router(Arc::new(cloud_state));
+
+    let (st, res) = send_json(
+        &cloud_app,
+        Method::POST,
+        "/api/device-management-connection/test",
+        &owner_jwt,
+        project_id,
+        Some(json!({
+            "provider": "esper",
+            "config": { "tenant": "169.254.169.254#" },
+            "secrets": { "apiKey": "esper-key-123456" },
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(res["status"], "fail");
+    assert_eq!(res["failureKind"], "settings");
+
+    let (st, res) = send_json(
+        &cloud_app,
+        Method::POST,
+        "/api/device-management-connection/test",
+        &owner_jwt,
+        project_id,
+        Some(json!({
+            "provider": "workspaceone",
+            "config": {
+                "tenant": "10.0.0.1",
+                "authMethod": "oauth",
+                "region": "na",
+                "clientId": "ws1-client",
+            },
+            "secrets": { "clientSecret": "ws1-secret-1234" },
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(res["status"], "fail");
+    assert_eq!(res["failureKind"], "settings");
+
+    // 2. Self-hosted with `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` blocks private IP too.
+    let self_hosted_env = EnvSource::from_pairs([
+        ("BILLING_ENABLED", "false"),
+        ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true"),
+    ]);
+    let self_hosted_cfg = CoreDomainConfig::for_server(
+        ou_domain_core::ServerSettings {
+            encryption_secret: enc_secret.to_string(),
+        },
+        &self_hosted_env,
+        &mut Vec::new(),
+    );
+    assert!(!self_hosted_cfg.billing_enabled);
+    assert!(self_hosted_cfg.data_source_block_private_addresses);
+    let self_hosted_state = CoreDomainState::with_refusing_providers(
+        self_hosted_cfg,
+        Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
+        Arc::clone(&store),
+        Arc::clone(&cache),
+        &self_hosted_env,
+    );
+    let self_hosted_app = build_router(Arc::new(self_hosted_state));
+    let (st, res) = send_json(
+        &self_hosted_app,
+        Method::POST,
+        "/api/device-management-connection/test",
+        &owner_jwt,
+        project_id,
+        Some(json!({
+            "provider": "soti",
+            "config": {
+                "tenant": "10.0.0.1",
+                "clientId": "soti-client",
+                "username": "soti-admin",
+            },
+            "secrets": {
+                "clientSecret": "soti-secret-1234",
+                "password": "soti-password-1234",
+            },
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(res["status"], "fail");
+    assert_eq!(res["failureKind"], "settings");
+
+    // 3. Saved encrypted connection passes through injected `Transport` and rejects tenant change.
+    let mut mock_state = CoreDomainState::with_refusing_providers(
+        CoreDomainConfig {
+            encryption_secret: enc_secret.to_string(),
+            ..CoreDomainConfig::default()
+        },
+        Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
+        Arc::clone(&store),
+        Arc::clone(&cache),
+        &EnvSource::new(),
+    );
+    mock_state.device_management_transport = Some(Arc::new(StaticEsperTransport));
+    let mock_app = build_router(Arc::new(mock_state));
+
+    let (st, pass) = send_json(
+        &mock_app,
+        Method::POST,
+        "/api/device-management-connection/test",
+        &owner_jwt,
+        project_id,
+        Some(json!({ "connectionId": mdm_conn_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{pass}");
+    assert_eq!(pass["status"], "pass");
+    assert_eq!(pass["provider"], "esper");
+    assert_eq!(pass["tenant"], "acme");
+    assert_eq!(pass["deviceCount"], 3);
+    assert_eq!(pass["role"], "Admin");
+
+    let (st, tenant_changed) = send_json(
+        &mock_app,
+        Method::POST,
+        "/api/device-management-connection/test",
+        &owner_jwt,
+        project_id,
+        Some(json!({
+            "connectionId": mdm_conn_id.to_string(),
+            "config": { "tenant": "other-tenant" },
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{tenant_changed}");
+    assert_eq!(tenant_changed["status"], "fail");
+    assert_eq!(tenant_changed["failureKind"], "settings");
 
     Ok(())
 }
