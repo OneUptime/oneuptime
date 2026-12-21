@@ -88,7 +88,8 @@ fn map_transport(err: reqwest::Error) -> ClusterKeyError {
 }
 
 /// Sends a single JSON `POST` to an internal OneUptime service endpoint, attaching
-/// the URI-encoded cluster key when provided and refusing redirects (`Policy::none()`).
+/// the URI-encoded cluster key when provided, refusing redirects (`Policy::none()`),
+/// and bypassing outbound environment proxies (`.no_proxy()`).
 pub async fn post_internal_with_cluster_key(
     endpoint: &str,
     cluster_key: Option<&str>,
@@ -102,6 +103,7 @@ pub async fn post_internal_with_cluster_key(
 
     let client = trusting_process_roots(reqwest::Client::builder())
         .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .timeout(timeout)
         .build()
         .map_err(map_transport)?;
@@ -167,11 +169,12 @@ impl InternalServiceClient {
 }
 
 /// Sends a single JSON `POST` with the URI-encoded cluster key to an internal
-/// OneUptime service endpoint, refusing redirects (`Policy::none()`) and
-/// shipped or blank keys, and hands back its answer whatever its status, for
-/// the caller to read as it comes: the ingress's certificates come one JSON
-/// object a line (`POST /api/ingress/certificates`). `connect_timeout` bounds
-/// the connection, `read_timeout` each wait for the answer's next bytes.
+/// OneUptime service endpoint, refusing redirects (`Policy::none()`), bypassing
+/// outbound environment proxies (`.no_proxy()`), and refusing shipped or blank
+/// keys, and hands back its answer whatever its status, for the caller to read as
+/// it comes: the ingress's certificates come one JSON object a line
+/// (`POST /api/ingress/certificates`). `connect_timeout` bounds the connection,
+/// `read_timeout` each wait for the answer's next bytes.
 pub async fn post_internal_with_cluster_key_for_answer(
     endpoint: &str,
     cluster_key: &str,
@@ -182,6 +185,7 @@ pub async fn post_internal_with_cluster_key_for_answer(
     let encoded_key = encode_cluster_key_header_value(cluster_key)?;
     let client = trusting_process_roots(reqwest::Client::builder())
         .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .connect_timeout(connect_timeout)
         .read_timeout(read_timeout)
         .build()

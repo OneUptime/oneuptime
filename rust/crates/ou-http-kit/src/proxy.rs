@@ -113,6 +113,7 @@ impl ProxyConfig {
     }
 
     fn matches_no_proxy(&self, host: &str, port: Option<u16>) -> bool {
+        let host = host.trim_end_matches('.');
         let ip_opt = host.parse::<IpAddr>().ok();
         for entry in &self.no_proxy {
             if entry == "*" {
@@ -125,16 +126,24 @@ impl ProxyConfig {
                     }
                 }
             }
-            let (entry_host, entry_port) = match entry.rsplit_once(':') {
-                Some((h, p)) if !h.contains(':') => (h, p.parse::<u16>().ok()),
-                _ => (entry.as_str(), None),
+            let Some((entry_host, entry_port)) = parse_no_proxy_entry(entry) else {
+                continue;
             };
             if let Some(ep) = entry_port {
                 if port != Some(ep) {
                     continue;
                 }
             }
-            let normalized = entry_host.trim_start_matches('*');
+            if let (Some(host_ip), Ok(entry_ip)) = (ip_opt, entry_host.parse::<IpAddr>()) {
+                if host_ip == entry_ip {
+                    return true;
+                }
+                continue;
+            }
+            let normalized = entry_host.trim_start_matches('*').trim_end_matches('.');
+            if normalized.is_empty() {
+                continue;
+            }
             if let Some(suffix) = normalized.strip_prefix('.') {
                 if host == suffix || host.ends_with(&format!(".{suffix}")) {
                     return true;
@@ -145,6 +154,35 @@ impl ProxyConfig {
         }
         false
     }
+}
+
+/// Parses one `NO_PROXY` token into `(host_pattern, optional_port)`, supporting bracketed
+/// IPv6 literals (`[::1]`, `[::1]:8080`), bare IPv6 literals (`::1`, `fd00::1`), and
+/// `host[:port]` entries while rejecting malformed/zero ports.
+fn parse_no_proxy_entry(entry: &str) -> Option<(&str, Option<u16>)> {
+    if let Some(rest) = entry.strip_prefix('[') {
+        let (ipv6, after) = rest.split_once(']')?;
+        if ipv6.parse::<IpAddr>().is_err() {
+            return None;
+        }
+        if after.is_empty() {
+            return Some((ipv6, None));
+        }
+        let port_str = after.strip_prefix(':')?;
+        let port = port_str.parse::<u16>().ok().filter(|&p| p > 0)?;
+        return Some((ipv6, Some(port)));
+    }
+    if entry.bytes().filter(|&b| b == b':').count() > 1 {
+        return entry.parse::<IpAddr>().ok().map(|_| (entry, None));
+    }
+    if let Some((host, port_str)) = entry.split_once(':') {
+        if host.is_empty() {
+            return None;
+        }
+        let port = port_str.parse::<u16>().ok().filter(|&p| p > 0)?;
+        return Some((host, Some(port)));
+    }
+    Some((entry, None))
 }
 
 /// Formats a sanitized proxy tunnel refusal error matching `ProxyTunnelRefusal.ts`

@@ -16,6 +16,7 @@ use crate::voice_sms::{
 use aws_lc_rs::{hmac, signature};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
+use ou_http_kit::is_within_timestamp_tolerance;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -648,7 +649,7 @@ pub fn verify_telnyx_webhook_signature(
     let Ok(ts) = ts_str.parse::<i64>() else {
         return false;
     };
-    if (now_epoch_secs - ts).abs() > TELNYX_MAX_SKEW_SECS {
+    if !is_within_timestamp_tolerance(now_epoch_secs, ts, TELNYX_MAX_SKEW_SECS) {
         return false;
     }
     let sig_b64 = signature_header.unwrap_or("").trim();
@@ -1040,6 +1041,7 @@ pub use handlers::{
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_lc_rs::signature::KeyPair;
     use ou_delivery_ledger::DeliveryConfig;
 
     /// A report that came in on the project's own account counts on it, as Node's
@@ -1061,5 +1063,61 @@ mod tests {
             handlers::config_of_accounts(&both, None),
             DeliveryConfig::Server
         );
+    }
+
+    #[test]
+    fn telnyx_webhook_timestamp_overflow_never_panics_or_bypasses_replay_window() {
+        let pkcs8 =
+            signature::Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new());
+        assert!(pkcs8.is_ok(), "failed to generate Ed25519 key");
+        let Ok(pkcs8) = pkcs8 else {
+            return;
+        };
+        let key_pair = signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref());
+        assert!(key_pair.is_ok(), "failed to parse Ed25519 key");
+        let Ok(key_pair) = key_pair else {
+            return;
+        };
+        let pub_b64 = STANDARD.encode(key_pair.public_key().as_ref());
+        let body = br#"{"data":{"event_type":"message.finalized"}}"#;
+        let now = 1_700_000_000_i64;
+
+        // Valid timestamp succeeds.
+        let valid_ts = now.to_string();
+        let mut msg = format!("{valid_ts}|").into_bytes();
+        msg.extend_from_slice(body);
+        let valid_sig = STANDARD.encode(key_pair.sign(&msg).as_ref());
+        assert!(verify_telnyx_webhook_signature(
+            &pub_b64,
+            Some(&valid_ts),
+            Some(&valid_sig),
+            body,
+            now
+        ));
+
+        // Extreme / wrapping timestamps must return false without panicking even with a valid signature.
+        for bad_ts in [
+            i64::MIN,
+            i64::MAX,
+            now.wrapping_sub(i64::MIN),
+            now.wrapping_add(i64::MIN),
+            now - TELNYX_MAX_SKEW_SECS - 1,
+            now + TELNYX_MAX_SKEW_SECS + 1,
+        ] {
+            let ts_str = bad_ts.to_string();
+            let mut bad_msg = format!("{ts_str}|").into_bytes();
+            bad_msg.extend_from_slice(body);
+            let bad_sig = STANDARD.encode(key_pair.sign(&bad_msg).as_ref());
+            assert!(
+                !verify_telnyx_webhook_signature(
+                    &pub_b64,
+                    Some(&ts_str),
+                    Some(&bad_sig),
+                    body,
+                    now
+                ),
+                "expected timestamp {bad_ts} to be rejected"
+            );
+        }
     }
 }
