@@ -1,7 +1,14 @@
+use super::generations::{
+    connect_pubsub_subscriber, register_listener, set_pubsub_subscribed, GenerationBumpListener,
+    CACHE_GENERATIONS_CHANNEL,
+};
 use super::local_backend::*;
 use super::valkey_backend::*;
 use super::*;
 use fred::prelude::*;
+use parking_lot::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -320,5 +327,242 @@ async fn increment_if_exists_and_set_if_changed_work_on_local_and_live_valkey() 
         let valkey = ValkeyCacheBackend::connect(&url).await?;
         exercise(&valkey, &format!("valkey-{}", Uuid::new_v4().simple())).await?;
     }
+    Ok(())
+}
+
+struct CountingGenerationListener {
+    ns: String,
+    bumps: Mutex<Vec<(String, String)>>,
+    clears: AtomicU64,
+}
+
+impl GenerationBumpListener for CountingGenerationListener {
+    fn namespace(&self) -> &str {
+        &self.ns
+    }
+
+    fn apply_remote_bump(&self, key: &str, token: &str) {
+        self.bumps.lock().push((key.to_string(), token.to_string()));
+    }
+
+    fn clear_shared(&self) {
+        self.clears.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn valkey_cache_generations_clears_caches_on_subscriber_reconnect() -> TestResult {
+    let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let other = ValkeyCacheBackend::connect(&url).await?;
+    let ns = format!("reconnect-ns-{}", Uuid::new_v4().simple());
+    let listener = Arc::new(CountingGenerationListener {
+        ns: ns.clone(),
+        bumps: Mutex::new(Vec::new()),
+        clears: AtomicU64::new(0),
+    });
+    register_listener(Arc::downgrade(&listener) as Weak<dyn GenerationBumpListener>);
+
+    // Capture the subscriber connection ID before subscribing so we kill only this test's socket.
+    let subscriber_id = connection_id(&valkey.subscriber).await?;
+    let handle = connect_pubsub_subscriber(Arc::clone(&valkey) as Arc<dyn PubSubBackend>)
+        .await?
+        .ok_or("pubsub subscriber disabled")?;
+    let clears_before_kill = listener.clears.load(Ordering::SeqCst);
+    assert!(clears_before_kill >= 1);
+
+    // Sever only this subscriber connection; fred reconnects and emits ResyncRequired.
+    close_connection(other.client(), subscriber_id).await?;
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while listener.clears.load(Ordering::SeqCst) <= clears_before_kill && Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        listener.clears.load(Ordering::SeqCst) > clears_before_kill,
+        "CacheGenerations did not clear shared caches after Valkey subscriber reconnect"
+    );
+
+    // Subsequent bump messages continue to arrive on the resubscribed channel.
+    let payload = format!(r#"["{ns}","proj-reconnect","tok-after"]"#);
+    while listener.bumps.lock().is_empty() && Instant::now() < deadline {
+        valkey
+            .publish(CACHE_GENERATIONS_CHANNEL, payload.clone())
+            .await?;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(listener
+        .bumps
+        .lock()
+        .iter()
+        .any(|(k, t)| k == "proj-reconnect" && t == "tok-after"));
+
+    handle.abort();
+    set_pubsub_subscribed(false);
+    Ok(())
+}
+
+#[tokio::test]
+async fn valkey_and_local_subscribe_events_emit_resync_required_on_lagged_burst() -> TestResult {
+    // 1. LocalCacheBackend: publish more than 256 broadcast + 256 mpsc messages without draining.
+    let local = LocalCacheBackend::new(64);
+    let mut local_events = local.subscribe_events("lag-local").await?;
+    for i in 0..700 {
+        local.publish("lag-local", format!("msg-{i}")).await?;
+    }
+    let mut saw_local_resync = false;
+    while let Ok(Some(event)) =
+        tokio::time::timeout(Duration::from_millis(100), local_events.recv()).await
+    {
+        if event == PubSubEvent::ResyncRequired {
+            saw_local_resync = true;
+            break;
+        }
+    }
+    assert!(
+        saw_local_resync,
+        "LocalCacheBackend::subscribe_events must emit ResyncRequired on broadcast lag"
+    );
+
+    // 2. ValkeyCacheBackend (when live Valkey is available).
+    if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
+        let valkey = ValkeyCacheBackend::connect(&url).await?;
+        let channel = format!("test-lag-{}", Uuid::new_v4().simple());
+        let mut events = valkey.subscribe_events(&channel).await?;
+        // Wait until subscription is active on Valkey.
+        let ready_deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < ready_deadline {
+            valkey.publish(&channel, "ready".to_string()).await?;
+            if let Ok(Some(PubSubEvent::Message(m))) =
+                tokio::time::timeout(Duration::from_millis(100), events.recv()).await
+            {
+                if m == "ready" {
+                    break;
+                }
+            }
+        }
+        for i in 0..450 {
+            valkey.publish(&channel, format!("burst-{i}")).await?;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut saw_valkey_resync = false;
+        while let Ok(Some(event)) =
+            tokio::time::timeout(Duration::from_millis(150), events.recv()).await
+        {
+            if event == PubSubEvent::ResyncRequired {
+                saw_valkey_resync = true;
+                break;
+            }
+        }
+        assert!(
+            saw_valkey_resync,
+            "ValkeyCacheBackend::subscribe_events must emit ResyncRequired on broadcast lag"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_cache_get_set_ttl_boundary_has_no_spurious_eviction() -> TestResult {
+    let cache = Arc::new(LocalCacheBackend::new(1024));
+    for round in 0..150_u32 {
+        let key = format!("toctou-key-{round}");
+        // Seed an immediately-expiring entry so readers enter the TTL eviction path.
+        cache
+            .set(&key, "stale".to_string(), Duration::from_nanos(1))
+            .await?;
+        tokio::time::sleep(Duration::from_micros(50)).await;
+
+        let barrier = Arc::new(tokio::sync::Barrier::new(9));
+        let mut readers = Vec::with_capacity(8);
+        for _ in 0..8 {
+            let cache = Arc::clone(&cache);
+            let barrier = Arc::clone(&barrier);
+            let key = key.clone();
+            readers.push(tokio::spawn(async move {
+                barrier.wait().await;
+                cache.get(&key).await
+            }));
+        }
+
+        let writer_cache = Arc::clone(&cache);
+        let writer_barrier = Arc::clone(&barrier);
+        let writer_key = key.clone();
+        let writer = tokio::spawn(async move {
+            writer_barrier.wait().await;
+            writer_cache
+                .set(&writer_key, "fresh".to_string(), Duration::from_secs(30))
+                .await
+        });
+
+        writer.await??;
+        for reader in readers {
+            let _ = reader.await??;
+        }
+
+        // After all racing expired readers and the writer have settled, the fresh 30s value
+        // MUST still be present (never spuriously invalidated by a racing expired reader!).
+        assert_eq!(
+            cache.get(&key).await?.as_deref(),
+            Some("fresh"),
+            "fresh write was spuriously evicted on round {round}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_cache_prunes_expired_locks_and_ephemeral_channels() -> TestResult {
+    let cache = LocalCacheBackend::new(256);
+
+    // 1. Acquire 10,000 ephemeral short-TTL locks and let them expire without calling release().
+    for i in 0..10_000_u32 {
+        let key = format!("ephemeral-lock-{i}");
+        let lease = cache.acquire(&key, Duration::from_nanos(1)).await?;
+        assert!(lease.is_some());
+        if i % 500 == 0 {
+            tokio::time::sleep(Duration::from_micros(100)).await;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    // Trigger one more lock check so any tail batch prunes as well.
+    let _ = cache
+        .acquire("ephemeral-lock-final", Duration::from_secs(1))
+        .await?;
+    let lock_count = cache.locks.lock().entries.len();
+    assert!(
+        lock_count < 256,
+        "expired local locks leaked: {lock_count} entries remained"
+    );
+
+    // 2. Publish to 10,000 ephemeral channels with no subscribers -> zero channel map growth.
+    for i in 0..10_000_u32 {
+        let reached = cache
+            .publish_counted(&format!("ephemeral-pub-{i}"), "hello".to_string())
+            .await?;
+        assert_eq!(reached, Some(0));
+    }
+    assert!(
+        cache.channels.lock().is_empty(),
+        "publish to unsubscribed channels leaked entries"
+    );
+
+    // 3. Subscribe and immediately drop 200 ephemeral channels -> forwarders exit and prune all.
+    for i in 0..200_u32 {
+        let rx = cache.subscribe(&format!("ephemeral-sub-{i}")).await?;
+        drop(rx);
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !cache.channels.lock().is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        cache.channels.lock().is_empty(),
+        "dropped subscribers leaked channel entries: {} remaining",
+        cache.channels.lock().len()
+    );
     Ok(())
 }

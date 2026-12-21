@@ -14,7 +14,7 @@ use ou_runtime::app_metrics::database::{self as db_metrics, DbPoolRole, DbSystem
 use paced_attempts::AttemptsInARow;
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -29,17 +29,64 @@ pub(crate) struct TimedEntry {
     pub(crate) expires_at: Instant,
 }
 
+const LOCK_PRUNE_MIN_THRESHOLD: usize = 64;
+
 #[derive(Debug, Clone)]
 pub(crate) struct LocalLockEntry {
     pub(crate) token: String,
     pub(crate) expires_at: Instant,
 }
 
+#[derive(Debug)]
+pub(crate) struct LocalLockTable {
+    pub(crate) entries: HashMap<String, LocalLockEntry>,
+    pub(crate) next_prune_at: usize,
+}
+
+impl LocalLockTable {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            next_prune_at: LOCK_PRUNE_MIN_THRESHOLD,
+        }
+    }
+
+    fn maybe_prune(&mut self, now: Instant) {
+        if self.entries.len() < self.next_prune_at {
+            return;
+        }
+        self.entries.retain(|_, entry| now < entry.expires_at);
+        let live = self.entries.len();
+        self.next_prune_at = live.saturating_mul(2).max(LOCK_PRUNE_MIN_THRESHOLD);
+        let target_cap = live.saturating_mul(4).max(LOCK_PRUNE_MIN_THRESHOLD);
+        if self.entries.capacity() > target_cap {
+            self.entries.shrink_to(target_cap);
+        }
+    }
+}
+
+fn prune_empty_channel(
+    channels: &Mutex<HashMap<String, broadcast::Sender<String>>>,
+    channel: &str,
+) {
+    let mut guard = channels.lock();
+    if guard
+        .get(channel)
+        .is_some_and(|sender| sender.receiver_count() == 0)
+    {
+        guard.remove(channel);
+        let target_cap = guard.len().saturating_mul(4).max(64);
+        if guard.capacity() > target_cap {
+            guard.shrink_to(target_cap);
+        }
+    }
+}
+
 /// Single-node in-process cache, lock manager, and broadcast pub/sub backend.
 #[derive(Clone)]
 pub struct LocalCacheBackend {
     pub(crate) cache: Cache<String, TimedEntry>,
-    pub(crate) locks: Arc<Mutex<HashMap<String, LocalLockEntry>>>,
+    pub(crate) locks: Arc<Mutex<LocalLockTable>>,
     pub(crate) channels: Arc<Mutex<HashMap<String, broadcast::Sender<String>>>>,
 }
 
@@ -110,7 +157,7 @@ impl LocalCacheBackend {
                     record_moka_eviction(CacheTier::MemoryTtl, cause);
                 })
                 .build(),
-            locks: Arc::new(Mutex::new(HashMap::new())),
+            locks: Arc::new(Mutex::new(LocalLockTable::new())),
             channels: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -128,14 +175,39 @@ impl CacheBackend for LocalCacheBackend {
             count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
             return Ok(None);
         };
-        if Instant::now() >= entry.expires_at {
-            self.cache.invalidate(key).await;
-            count_cache_eviction(CacheTier::MemoryTtl, EvictionReason::Ttl, 1);
-            count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
-            return Ok(None);
+        if Instant::now() < entry.expires_at {
+            count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Hit, 1);
+            return Ok(Some(entry.value));
         }
-        count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Hit, 1);
-        Ok(Some(entry.value))
+        // Re-check under moka's per-key lock so an expired read can never
+        // evict a fresher value written concurrently after the fast-path read.
+        let result = self
+            .cache
+            .entry_by_ref(key)
+            .and_compute_with(|held| {
+                let now = Instant::now();
+                let op = match held {
+                    Some(existing) if now >= existing.value().expires_at => Op::Remove,
+                    _ => Op::Nop,
+                };
+                std::future::ready(op)
+            })
+            .await;
+        match result {
+            CompResult::Removed(_) => {
+                count_cache_eviction(CacheTier::MemoryTtl, EvictionReason::Ttl, 1);
+                count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
+                Ok(None)
+            }
+            CompResult::Unchanged(fresh) => {
+                count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Hit, 1);
+                Ok(Some(fresh.into_value().value))
+            }
+            CompResult::StillNone(_) | CompResult::Inserted(_) | CompResult::ReplacedWith(_) => {
+                count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
+                Ok(None)
+            }
+        }
     }
 
     async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError> {
@@ -458,13 +530,14 @@ impl DistributedLock for LocalCacheBackend {
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<Option<LockLease>, CacheError> {
         let mut guard = self.locks.lock();
         let now = Instant::now();
-        if let Some(existing) = guard.get(key) {
+        guard.maybe_prune(now);
+        if let Some(existing) = guard.entries.get(key) {
             if now < existing.expires_at {
                 return Ok(None);
             }
         }
         let token = Uuid::new_v4().to_string();
-        guard.insert(
+        guard.entries.insert(
             key.to_string(),
             LocalLockEntry {
                 token: token.clone(),
@@ -480,13 +553,14 @@ impl DistributedLock for LocalCacheBackend {
     async fn release(&self, lease: &LockLease) -> Result<bool, CacheError> {
         let mut guard = self.locks.lock();
         let now = Instant::now();
-        if let Some(existing) = guard.get(&lease.key) {
+        guard.maybe_prune(now);
+        if let Some(existing) = guard.entries.get(&lease.key) {
             if now >= existing.expires_at {
-                guard.remove(&lease.key);
+                guard.entries.remove(&lease.key);
                 return Ok(false);
             }
             if existing.token == lease.token {
-                guard.remove(&lease.key);
+                guard.entries.remove(&lease.key);
                 return Ok(true);
             }
         }
@@ -496,9 +570,10 @@ impl DistributedLock for LocalCacheBackend {
     async fn extend(&self, lease: &LockLease, ttl: Duration) -> Result<bool, CacheError> {
         let mut guard = self.locks.lock();
         let now = Instant::now();
-        if let Some(existing) = guard.get_mut(&lease.key) {
+        guard.maybe_prune(now);
+        if let Some(existing) = guard.entries.get_mut(&lease.key) {
             if now >= existing.expires_at {
-                guard.remove(&lease.key);
+                guard.entries.remove(&lease.key);
                 return Ok(false);
             }
             if existing.token == lease.token {
@@ -527,13 +602,23 @@ impl PubSubBackend for LocalCacheBackend {
     ) -> Result<Option<u64>, CacheError> {
         let sender = {
             let mut guard = self.channels.lock();
-            guard
-                .entry(channel.to_string())
-                .or_insert_with(|| broadcast::channel(256).0)
-                .clone()
+            match guard.get(channel) {
+                Some(sender) if sender.receiver_count() > 0 => Some(sender.clone()),
+                Some(_) => {
+                    guard.remove(channel);
+                    None
+                }
+                None => None,
+            }
         };
-        // Sent to nobody when nobody subscribes.
+        let Some(sender) = sender else {
+            return Ok(Some(0));
+        };
+        // Sent to nobody when the last subscriber raced out.
         let reached = sender.send(payload).unwrap_or(0);
+        if reached == 0 {
+            prune_empty_channel(&self.channels, channel);
+        }
         Ok(Some(u64::try_from(reached).unwrap_or(u64::MAX)))
     }
 
@@ -548,12 +633,76 @@ impl PubSubBackend for LocalCacheBackend {
                 .or_insert_with(|| broadcast::channel(256).0)
                 .subscribe()
         };
+        let channels_weak: Weak<Mutex<HashMap<String, broadcast::Sender<String>>>> =
+            Arc::downgrade(&self.channels);
+        let channel_name = channel.to_string();
         let (tx, mpsc_rx) = tokio::sync::mpsc::channel(256);
         tokio::spawn(async move {
-            while let Some(msg) = next_message(&mut rx).await {
-                if tx.send(msg).await.is_err() {
-                    break;
+            loop {
+                tokio::select! {
+                    biased;
+                    () = tx.closed() => break,
+                    received = rx.recv() => {
+                        match received {
+                            Ok(msg) => {
+                                if tx.send(msg).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => {}
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
                 }
+            }
+            drop(rx);
+            if let Some(channels) = channels_weak.upgrade() {
+                prune_empty_channel(&channels, &channel_name);
+            }
+        });
+        Ok(mpsc_rx)
+    }
+
+    async fn subscribe_events(
+        &self,
+        channel: &str,
+    ) -> Result<tokio::sync::mpsc::Receiver<PubSubEvent>, CacheError> {
+        let mut rx = {
+            let mut guard = self.channels.lock();
+            guard
+                .entry(channel.to_string())
+                .or_insert_with(|| broadcast::channel(256).0)
+                .subscribe()
+        };
+        let channels_weak: Weak<Mutex<HashMap<String, broadcast::Sender<String>>>> =
+            Arc::downgrade(&self.channels);
+        let channel_name = channel.to_string();
+        let (tx, mpsc_rx) = tokio::sync::mpsc::channel(256);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = tx.closed() => break,
+                    received = rx.recv() => {
+                        match received {
+                            Ok(msg) => {
+                                if tx.send(PubSubEvent::Message(msg)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => {
+                                if tx.send(PubSubEvent::ResyncRequired).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                }
+            }
+            drop(rx);
+            if let Some(channels) = channels_weak.upgrade() {
+                prune_empty_channel(&channels, &channel_name);
             }
         });
         Ok(mpsc_rx)

@@ -395,16 +395,25 @@ async fn metrics_handler(State(state): State<RuntimeState>) -> Response {
 }
 
 /// Axum middleware that blocks non-probe traffic with `503 Service Unavailable`
-/// until `StartupGate::open()` is called.
+/// while the gate is starting or shutting down (until `StartupGate::open()` is
+/// called, and again once `StartupGate::begin_shutdown()` is called).
 pub async fn startup_gate_middleware(
     State(state): State<RuntimeState>,
     req: Request,
     next: Next,
 ) -> Response {
     state.record_request();
-    if state.gate.is_open() {
-        return next.run(req).await;
-    }
+    let is_shutting_down = match state.gate.state() {
+        GateState::Open => return next.run(req).await,
+        GateState::Starting { .. } => false,
+        GateState::ShuttingDown => true,
+    };
+
+    let status_phrase = if is_shutting_down {
+        "is shutting down"
+    } else {
+        "is starting"
+    };
 
     let wants_html = matches!(*req.method(), Method::GET | Method::HEAD)
         && req
@@ -416,7 +425,7 @@ pub async fn startup_gate_middleware(
     if wants_html {
         let escaped_name = escape_html(state.gate.product_name());
         let html = format!(
-            "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"5\"><title>{name} is starting</title></head><body><h1>{name} is starting</h1><p>Please try again in a few seconds.</p></body></html>",
+            "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"5\"><title>{name} {status_phrase}</title></head><body><h1>{name} {status_phrase}</h1><p>Please try again in a few seconds.</p></body></html>",
             name = escaped_name
         );
         let mut resp = (StatusCode::SERVICE_UNAVAILABLE, html).into_response();
@@ -430,7 +439,10 @@ pub async fn startup_gate_middleware(
             (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({
-                    "error": format!("{} is starting. Please try again in a few seconds.", state.gate.product_name())
+                    "error": format!(
+                        "{} {status_phrase}. Please try again in a few seconds.",
+                        state.gate.product_name()
+                    )
                 })),
             )
                 .into_response(),
@@ -1682,9 +1694,48 @@ mod tests {
 
         // Once the gate opens the same request reaches the application route.
         state.gate().open();
-        let home = app.oneshot(browser_get()?).await?;
+        let home = app.clone().oneshot(browser_get()?).await?;
         assert_eq!(home.status(), StatusCode::OK);
         assert_eq!(read_body(home).await, "home");
+
+        // During graceful shutdown the middleware reports shutting down rather than starting.
+        state.gate().begin_shutdown();
+        let shutting_down_html = app.clone().oneshot(browser_get()?).await?;
+        assert_eq!(shutting_down_html.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            shutting_down_html
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("5")
+        );
+        let shutdown_page = read_body(shutting_down_html).await;
+        assert!(shutdown_page.contains(
+            "<title>R&amp;D &lt;&quot;Ops&quot;&gt; &#39;Team&#39; is shutting down</title>"
+        ));
+        assert!(shutdown_page
+            .contains("<h1>R&amp;D &lt;&quot;Ops&quot;&gt; &#39;Team&#39; is shutting down</h1>"));
+        assert!(!shutdown_page.contains("is starting"));
+
+        let shutting_down_json = app
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header(header::ACCEPT, "application/json")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(shutting_down_json.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            shutting_down_json
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("5")
+        );
+        let shutdown_json = read_body(shutting_down_json).await;
+        assert!(shutdown_json.contains("is shutting down"));
+        assert!(!shutdown_json.contains("is starting"));
         Ok(())
     }
 

@@ -171,8 +171,18 @@ impl std::fmt::Debug for ProbeOpeningCredentials {
 /// Reads `probeKey` and `probeId` (in either order) from the opening bytes of a
 /// JSON object (`<= MAX_REPORT_OPENING_BYTES`) without parsing the full payload.
 pub fn parse_probe_report_opening(bytes: &[u8]) -> Option<ProbeOpeningCredentials> {
+    let truncated = bytes.len() > MAX_REPORT_OPENING_BYTES;
     let slice = &bytes[..bytes.len().min(MAX_REPORT_OPENING_BYTES)];
-    let text = std::str::from_utf8(slice).ok()?;
+    let text = match std::str::from_utf8(slice) {
+        Ok(text) => text,
+        // A valid multi-byte UTF-8 character may straddle MAX_REPORT_OPENING_BYTES;
+        // trim back to the last complete character boundary (at most 3 bytes), while
+        // still rejecting invalid UTF-8 bytes or truncated input below the limit.
+        Err(err) if truncated && err.error_len().is_none() => {
+            std::str::from_utf8(&slice[..err.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
     let mut reader = OpeningJsonReader::new(text);
 
     if !reader.read_char('{') {

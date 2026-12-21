@@ -15,8 +15,8 @@ use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::postgres::PgListener;
-use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap};
+use sqlx::{PgConnection, PgPool, Row};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 use thiserror::Error;
 
@@ -335,26 +335,34 @@ const CLAIM_NEXT_SQL: &str = r#"WITH next_job AS (
              j."priority", j."idempotency_key", j."created_at", j."available_at", j."processed_at""#;
 
 /// Dead-letters queue `$1`'s running jobs whose lease lapsed with no
-/// attempt left, with what each kept of its earlier attempts. It reads
+/// attempt left, with what each kept of its earlier attempts (including
+/// `"processed_by"` captured from `"locked_by"` before clearing it). It reads
 /// `idx_ou_jobs_running`.
-const RECLAIM_EXHAUSTED_SQL: &str = r#"WITH expired AS (
-       UPDATE "ou_jobs"
-       SET "status" = 'dead_letter',
-           "locked_by" = NULL,
-           "lease_expires_at" = NULL,
-           "last_error" = COALESCE("last_error", 'worker lease expired'),
-           "updated_at" = NOW()
+const RECLAIM_EXHAUSTED_SQL: &str = r#"WITH target AS (
+       SELECT "id", "locked_by" AS "processed_by"
+       FROM "ou_jobs"
        WHERE "queue" = $1
          AND "status" = 'running'
          AND "lease_expires_at" < NOW()
          AND "attempts" >= "max_attempts"
-       RETURNING "id", "queue", "payload", "attempts", "last_error",
-                 "created_at", "processed_at", "stack_trace", "logs"
+       FOR UPDATE
+   ),
+   expired AS (
+       UPDATE "ou_jobs" j
+       SET "status" = 'dead_letter',
+           "locked_by" = NULL,
+           "lease_expires_at" = NULL,
+           "last_error" = COALESCE(j."last_error", 'worker lease expired'),
+           "updated_at" = NOW()
+       FROM target t
+       WHERE j."id" = t."id"
+       RETURNING j."id", j."queue", j."payload", j."attempts", j."last_error",
+                 j."created_at", j."processed_at", t."processed_by", j."stack_trace", j."logs"
    )
    INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error",
-                                      "created_at", "processed_at", "stack_trace", "logs")
+                                      "created_at", "processed_at", "processed_by", "stack_trace", "logs")
    SELECT "id", "queue", "payload", "attempts", "last_error",
-          "created_at", "processed_at", "stack_trace", "logs"
+          "created_at", "processed_at", "processed_by", "stack_trace", "logs"
    FROM expired"#;
 
 /// The columns a job keeps of its failed attempts, beside those
@@ -649,124 +657,65 @@ impl PgJobQueue {
         Ok(id)
     }
 
-    /// Inserts `jobs` in one statement, as BullMQ's `addBulk` added them in one round trip, and
+    /// Inserts `jobs` in bulk, as BullMQ's `addBulk` added them in one round trip, and
     /// wakes the workers of each queue that took one (`NOTIFY ou_jobs_available`). A job whose
     /// `idempotency_key` an active job of its queue already holds is left out, as [`Self::enqueue`]
-    /// leaves it; a job with `waiting_dedup_key` deduplicates against waiting jobs only (keeping
-    /// the last payload when updated). Answers how many were inserted; each is counted in
-    /// `queue.enqueue.count` by how it went.
+    /// leaves it; a job with `waiting_dedup_key` (and no `idempotency_key`) deduplicates against
+    /// waiting jobs only, keeping the latest payload together with the highest `priority` and
+    /// earliest `delay`, even when mixed with non-deduped jobs in the same batch. Answers how
+    /// many new rows were inserted; each input job is counted in `queue.enqueue.count` by how it
+    /// went.
     pub async fn enqueue_many(&self, jobs: &[EnqueueJob]) -> Result<u64, JobError> {
         if jobs.is_empty() {
             return Ok(0);
         }
-        let has_waiting_dedup = jobs
-            .iter()
-            .any(|job| job.waiting_dedup_key.is_some() && job.idempotency_key.is_none());
-        let all_waiting_dedup = has_waiting_dedup
-            && jobs
-                .iter()
-                .all(|job| job.waiting_dedup_key.is_some() && job.idempotency_key.is_none());
 
-        // Collapse intra-batch duplicate `waiting_dedup_key` entries keeping the last payload
-        // (and earliest delay / highest priority) so a single bulk upsert never affects the same
-        // row twice.
-        let effective_jobs: Vec<&EnqueueJob> = if all_waiting_dedup {
-            let mut last_by_key: HashMap<(&str, &str), usize> = HashMap::new();
-            for (idx, job) in jobs.iter().enumerate() {
-                if let Some(key) = job.waiting_dedup_key.as_deref() {
-                    last_by_key.insert((job.queue.as_str(), key), idx);
+        let mut waiting_dedup_refs: Vec<&EnqueueJob> = Vec::new();
+        let mut regular_refs: Vec<&EnqueueJob> = Vec::new();
+        for job in jobs {
+            if job.waiting_dedup_key.is_some() && job.idempotency_key.is_none() {
+                waiting_dedup_refs.push(job);
+            } else {
+                regular_refs.push(job);
+            }
+        }
+
+        let waiting_dedup = collapse_waiting_dedup_jobs(&waiting_dedup_refs);
+        let batch_result: Result<(Vec<String>, BTreeSet<String>), sqlx::Error> = async {
+            let mut tx = self.pool.begin().await?;
+            let mut inserted = Vec::new();
+            let mut notify_queues: BTreeSet<String> = BTreeSet::new();
+
+            if !waiting_dedup.is_empty() {
+                let rows = insert_waiting_dedup_batch(&mut tx, &waiting_dedup).await?;
+                for (queue, was_inserted) in rows {
+                    notify_queues.insert(queue.clone());
+                    if was_inserted {
+                        inserted.push(queue);
+                    }
                 }
             }
-            jobs.iter()
-                .enumerate()
-                .filter(|(idx, job)| {
-                    job.waiting_dedup_key
-                        .as_deref()
-                        .is_none_or(|key| last_by_key.get(&(job.queue.as_str(), key)) == Some(idx))
-                })
-                .map(|(_, job)| job)
-                .collect()
-        } else {
-            jobs.iter().collect()
-        };
+            if !regular_refs.is_empty() {
+                let rows = insert_regular_batch(&mut tx, &regular_refs).await?;
+                for queue in rows {
+                    notify_queues.insert(queue.clone());
+                    inserted.push(queue);
+                }
+            }
+            for queue in &notify_queues {
+                sqlx::query("SELECT pg_notify($1, $2)")
+                    .bind(JOBS_NOTIFY_CHANNEL)
+                    .bind(queue)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            Ok((inserted, notify_queues))
+        }
+        .await;
 
-        let queues: Vec<String> = effective_jobs.iter().map(|job| job.queue.clone()).collect();
-        let payloads: Vec<Value> = effective_jobs
-            .iter()
-            .map(|job| job.payload.clone())
-            .collect();
-        let priorities: Vec<i32> = effective_jobs.iter().map(|job| job.priority).collect();
-        let max_attempts: Vec<i32> = effective_jobs
-            .iter()
-            .map(|job| job.max_attempts.max(1))
-            .collect();
-        let keys: Vec<Option<String>> = effective_jobs
-            .iter()
-            .map(|job| job.idempotency_key.clone())
-            .collect();
-        let waiting_keys: Vec<Option<String>> = effective_jobs
-            .iter()
-            .map(|job| job.waiting_dedup_key.clone())
-            .collect();
-        let delays: Vec<f64> = effective_jobs
-            .iter()
-            .map(|job| job.delay.as_secs_f64())
-            .collect();
-
-        let inserted = if all_waiting_dedup {
-            sqlx::query_as::<_, (String, bool)>(
-                r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "available_at")
-                   SELECT "queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key",
-                          NOW() + make_interval(secs => "delay")
-                   FROM unnest($1::text[], $2::jsonb[], $3::int4[], $4::int4[], $5::text[], $6::text[], $7::float8[])
-                     WITH ORDINALITY AS "job"("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "delay", "at")
-                   ORDER BY "at"
-                   ON CONFLICT ("queue", "waiting_dedup_key")
-                   WHERE "waiting_dedup_key" IS NOT NULL AND "status" = 'queued'
-                   DO UPDATE SET
-                       "payload" = EXCLUDED."payload",
-                       "priority" = GREATEST("ou_jobs"."priority", EXCLUDED."priority"),
-                       "available_at" = LEAST("ou_jobs"."available_at", EXCLUDED."available_at"),
-                       "updated_at" = NOW()
-                   RETURNING "queue", (xmax = 0) AS "was_inserted""#,
-            )
-            .bind(&queues)
-            .bind(&payloads)
-            .bind(&priorities)
-            .bind(&max_attempts)
-            .bind(&keys)
-            .bind(&waiting_keys)
-            .bind(&delays)
-            .fetch_all(&self.pool)
-            .await
-            .map(|rows| {
-                rows.into_iter()
-                    .filter_map(|(q, was_inserted)| was_inserted.then_some(q))
-                    .collect::<Vec<String>>()
-            })
-        } else {
-            sqlx::query_scalar::<_, String>(
-                r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "available_at")
-                   SELECT "queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key",
-                          NOW() + make_interval(secs => "delay")
-                   FROM unnest($1::text[], $2::jsonb[], $3::int4[], $4::int4[], $5::text[], $6::text[], $7::float8[])
-                     WITH ORDINALITY AS "job"("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "delay", "at")
-                   ORDER BY "at"
-                   ON CONFLICT DO NOTHING
-                   RETURNING "queue""#,
-            )
-            .bind(&queues)
-            .bind(&payloads)
-            .bind(&priorities)
-            .bind(&max_attempts)
-            .bind(&keys)
-            .bind(&waiting_keys)
-            .bind(&delays)
-            .fetch_all(&self.pool)
-            .await
-        };
-        let inserted = match inserted {
-            Ok(inserted) => inserted,
+        let (inserted, _notify_queues) = match batch_result {
+            Ok(outcome) => outcome,
             Err(error) => {
                 for job in jobs {
                     count_enqueue(&job.queue, Enqueued::Error);
@@ -774,6 +723,7 @@ impl PgJobQueue {
                 return Err(error.into());
             }
         };
+
         // How many each queue took, and so how many of its jobs were left out.
         let mut taken: BTreeMap<String, u64> = BTreeMap::new();
         for queue in &inserted {
@@ -791,22 +741,6 @@ impl PgJobQueue {
             for _ in took..count {
                 count_enqueue(queue, Enqueued::Deduplicated);
             }
-        }
-        let notify_queues: Vec<&str> = if all_waiting_dedup {
-            let mut set = std::collections::BTreeSet::new();
-            for job in jobs {
-                set.insert(job.queue.as_str());
-            }
-            set.into_iter().collect()
-        } else {
-            taken.keys().map(String::as_str).collect()
-        };
-        for queue in notify_queues {
-            sqlx::query("SELECT pg_notify($1, $2)")
-                .bind(JOBS_NOTIFY_CHANNEL)
-                .bind(queue)
-                .execute(&self.pool)
-                .await?;
         }
         Ok(u64::try_from(inserted.len()).unwrap_or(u64::MAX))
     }
@@ -1091,7 +1025,10 @@ impl PgJobQueue {
     }
 
     /// Reclaims jobs whose worker crashed and let `lease_expires_at` elapse:
-    /// re-queues jobs with remaining attempts and dead-letters exhausted ones.
+    /// dead-letters exhausted ones (preserving `processed_by`), retires
+    /// superseded `waiting_dedup_key` runs, re-queues jobs with remaining
+    /// attempts, and wakes idle workers via `NOTIFY ou_jobs_available` whenever
+    /// any job becomes claimable again.
     pub async fn reclaim_expired_leases(&self, queue: &str) -> Result<u64, JobError> {
         let mut tx = self.pool.begin().await?;
         let dead = sqlx::query(RECLAIM_EXHAUSTED_SQL)
@@ -1109,10 +1046,16 @@ impl PgJobQueue {
             .execute(&mut *tx)
             .await?
             .rows_affected();
-        let _ = superseded;
+        if requeued > 0 || superseded > 0 {
+            sqlx::query("SELECT pg_notify($1, $2)")
+                .bind(JOBS_NOTIFY_CHANNEL)
+                .bind(queue)
+                .execute(&mut *tx)
+                .await?;
+        }
 
         tx.commit().await?;
-        Ok(dead + requeued)
+        Ok(dead + superseded + requeued)
     }
 
     /// Acquires or renews a distributed cron leader lease for `job_name` in `ou_cron_leases`.
@@ -1307,6 +1250,127 @@ impl PgJobQueue {
 
         Ok(snapshots)
     }
+}
+
+/// Collapses duplicate `(queue, waiting_dedup_key)` jobs within a single batch so
+/// a bulk `ON CONFLICT ... DO UPDATE` never attempts to update the same row twice.
+/// Keeps the latest payload while retaining the highest `priority`, highest
+/// `max_attempts`, and earliest `delay` (matching the SQL `DO UPDATE` clause).
+fn collapse_waiting_dedup_jobs<'a>(jobs: &[&'a EnqueueJob]) -> Vec<EnqueueJob> {
+    let mut index_by_key: HashMap<(&'a str, &'a str), usize> = HashMap::new();
+    let mut collapsed: Vec<EnqueueJob> = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        let Some(key) = job.waiting_dedup_key.as_deref() else {
+            collapsed.push((*job).clone());
+            continue;
+        };
+        if let Some(&pos) = index_by_key.get(&(job.queue.as_str(), key)) {
+            let existing = &mut collapsed[pos];
+            existing.payload = job.payload.clone();
+            existing.priority = existing.priority.max(job.priority);
+            existing.delay = existing.delay.min(job.delay);
+            existing.max_attempts = existing.max_attempts.max(job.max_attempts);
+        } else {
+            let pos = collapsed.len();
+            index_by_key.insert((job.queue.as_str(), key), pos);
+            collapsed.push((*job).clone());
+        }
+    }
+    collapsed
+}
+
+struct BulkJobColumns {
+    queues: Vec<String>,
+    payloads: Vec<Value>,
+    priorities: Vec<i32>,
+    max_attempts: Vec<i32>,
+    keys: Vec<Option<String>>,
+    waiting_keys: Vec<Option<String>>,
+    delays: Vec<f64>,
+}
+
+fn build_bulk_columns<'a, I>(jobs: I) -> BulkJobColumns
+where
+    I: IntoIterator<Item = &'a EnqueueJob>,
+{
+    let mut cols = BulkJobColumns {
+        queues: Vec::new(),
+        payloads: Vec::new(),
+        priorities: Vec::new(),
+        max_attempts: Vec::new(),
+        keys: Vec::new(),
+        waiting_keys: Vec::new(),
+        delays: Vec::new(),
+    };
+    for job in jobs {
+        cols.queues.push(job.queue.clone());
+        cols.payloads.push(job.payload.clone());
+        cols.priorities.push(job.priority);
+        cols.max_attempts.push(job.max_attempts.max(1));
+        cols.keys.push(job.idempotency_key.clone());
+        cols.waiting_keys.push(job.waiting_dedup_key.clone());
+        cols.delays.push(job.delay.as_secs_f64());
+    }
+    cols
+}
+
+async fn insert_waiting_dedup_batch(
+    conn: &mut PgConnection,
+    jobs: &[EnqueueJob],
+) -> Result<Vec<(String, bool)>, sqlx::Error> {
+    let cols = build_bulk_columns(jobs.iter());
+    sqlx::query_as::<_, (String, bool)>(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "available_at")
+           SELECT "queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key",
+                  NOW() + make_interval(secs => "delay")
+           FROM unnest($1::text[], $2::jsonb[], $3::int4[], $4::int4[], $5::text[], $6::text[], $7::float8[])
+             WITH ORDINALITY AS "job"("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "delay", "at")
+           ORDER BY "at"
+           ON CONFLICT ("queue", "waiting_dedup_key")
+           WHERE "waiting_dedup_key" IS NOT NULL AND "status" = 'queued'
+           DO UPDATE SET
+               "payload" = EXCLUDED."payload",
+               "priority" = GREATEST("ou_jobs"."priority", EXCLUDED."priority"),
+               "max_attempts" = GREATEST("ou_jobs"."max_attempts", EXCLUDED."max_attempts"),
+               "available_at" = LEAST("ou_jobs"."available_at", EXCLUDED."available_at"),
+               "updated_at" = NOW()
+           RETURNING "queue", (xmax = 0) AS "was_inserted""#,
+    )
+    .bind(&cols.queues)
+    .bind(&cols.payloads)
+    .bind(&cols.priorities)
+    .bind(&cols.max_attempts)
+    .bind(&cols.keys)
+    .bind(&cols.waiting_keys)
+    .bind(&cols.delays)
+    .fetch_all(conn)
+    .await
+}
+
+async fn insert_regular_batch(
+    conn: &mut PgConnection,
+    jobs: &[&EnqueueJob],
+) -> Result<Vec<String>, sqlx::Error> {
+    let cols = build_bulk_columns(jobs.iter().copied());
+    sqlx::query_scalar::<_, String>(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "available_at")
+           SELECT "queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key",
+                  NOW() + make_interval(secs => "delay")
+           FROM unnest($1::text[], $2::jsonb[], $3::int4[], $4::int4[], $5::text[], $6::text[], $7::float8[])
+             WITH ORDINALITY AS "job"("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "delay", "at")
+           ORDER BY "at"
+           ON CONFLICT DO NOTHING
+           RETURNING "queue""#,
+    )
+    .bind(&cols.queues)
+    .bind(&cols.payloads)
+    .bind(&cols.priorities)
+    .bind(&cols.max_attempts)
+    .bind(&cols.keys)
+    .bind(&cols.waiting_keys)
+    .bind(&cols.delays)
+    .fetch_all(conn)
+    .await
 }
 
 /// The pool a listener takes its connection from: `pool`, or, where its
@@ -1755,6 +1819,7 @@ mod tests {
             Some("worker lease expired")
         );
         assert_eq!(lapsed[0].logs, vec!["[+0ms] Started"]);
+        assert_eq!(lapsed[0].processed_by.as_deref(), Some("worker-c"));
         assert!(lapsed[0].processed_at.is_some() && lapsed[0].created_at.is_some());
         Ok(())
     }
@@ -2171,6 +2236,159 @@ mod tests {
         ];
         assert_eq!(seqs, vec![11, 99]);
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn enqueue_many_mixed_batch_updates_waiting_dedup_and_preserves_priority_and_delay(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let queue = PgJobQueue::new(pool);
+        queue.ensure_schema().await?;
+
+        // Seed an existing waiting deduped job with a long delay and low priority.
+        let mut seeded = EnqueueJob::new("MixedQueue", json!({ "version": 1 }));
+        seeded.waiting_dedup_key = Some("dedup-existing".to_string());
+        seeded.priority = 1;
+        seeded.delay = Duration::from_secs(600);
+        let seeded_id = queue.enqueue(&seeded).await?.ok_or("seeded")?;
+
+        // Send a mixed batch containing:
+        // - an update to the existing waiting_dedup_key (bringing delay down to 0 and priority up)
+        // - two intra-batch duplicates on a new waiting_dedup_key where the first has higher
+        //   priority and zero delay, and the second has the newer payload with lower priority and
+        //   a 600s delay
+        // - a regular (non-deduped) job
+        let mut update_existing = EnqueueJob::new("MixedQueue", json!({ "version": 2 }));
+        update_existing.waiting_dedup_key = Some("dedup-existing".to_string());
+        update_existing.priority = 5;
+        update_existing.delay = Duration::ZERO;
+
+        let mut dup_first = EnqueueJob::new("MixedQueue", json!({ "version": 10 }));
+        dup_first.waiting_dedup_key = Some("dedup-intra".to_string());
+        dup_first.priority = 20;
+        dup_first.delay = Duration::ZERO;
+
+        let mut dup_second = EnqueueJob::new("MixedQueue", json!({ "version": 11 }));
+        dup_second.waiting_dedup_key = Some("dedup-intra".to_string());
+        dup_second.priority = 2;
+        dup_second.delay = Duration::from_secs(600);
+
+        let regular = EnqueueJob::new("MixedQueue", json!({ "kind": "regular" }));
+
+        let mut listener = queue.listen().await?;
+        let inserted = queue
+            .enqueue_many(&[update_existing, dup_first, dup_second, regular])
+            .await?;
+        // Two brand-new rows (dedup-intra + regular); dedup-existing updated in place.
+        assert_eq!(inserted, 2);
+
+        let notice = tokio::time::timeout(Duration::from_secs(5), listener.recv()).await??;
+        assert_eq!(notice.payload(), "MixedQueue");
+
+        // Highest priority (20) and earliest delay (0s) won for dedup-intra, with latest payload (11).
+        let first_claimed = queue
+            .claim_next("MixedQueue", "worker-1", Duration::from_secs(30))
+            .await?
+            .ok_or("first claimed")?;
+        assert_eq!(first_claimed.priority, 20);
+        assert_eq!(first_claimed.payload["version"], 11);
+
+        // Next highest priority (5) is the updated existing row (not dropped by DO NOTHING!).
+        let second_claimed = queue
+            .claim_next("MixedQueue", "worker-1", Duration::from_secs(30))
+            .await?
+            .ok_or("second claimed")?;
+        assert_eq!(second_claimed.id, seeded_id);
+        assert_eq!(second_claimed.priority, 5);
+        assert_eq!(second_claimed.payload["version"], 2);
+
+        // Finally the regular job (priority 0).
+        let third_claimed = queue
+            .claim_next("MixedQueue", "worker-1", Duration::from_secs(30))
+            .await?
+            .ok_or("third claimed")?;
+        assert_eq!(third_claimed.payload["kind"], "regular");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reclaim_expired_leases_notifies_waiters_and_counts_superseded(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+
+        // 1. Re-queued expired lease triggers LISTEN ou_jobs_available.
+        let mut requeue_job = EnqueueJob::new("ReclaimNotify", json!({ "step": "retry" }));
+        requeue_job.max_attempts = 3;
+        let id = queue.enqueue(&requeue_job).await?.ok_or("enqueue")?;
+        let claimed = queue
+            .claim_next("ReclaimNotify", "dead-worker", Duration::from_secs(30))
+            .await?
+            .ok_or("claim")?;
+        assert_eq!(claimed.id, id);
+        sqlx::query(
+            r#"UPDATE "ou_jobs" SET "lease_expires_at" = NOW() - INTERVAL '5 seconds' WHERE "id" = $1"#,
+        )
+        .bind(id)
+        .execute(&pool)
+        .await?;
+
+        let mut listener = queue.listen().await?;
+        assert_eq!(queue.reclaim_expired_leases("ReclaimNotify").await?, 1);
+        let notice = tokio::time::timeout(Duration::from_secs(5), listener.recv()).await??;
+        assert_eq!(notice.payload(), "ReclaimNotify");
+
+        // 2. Superseded running waiting_dedup_key job is counted and wakes idle workers
+        //    so the waiting follow-up can run immediately.
+        let mut running_dedup = EnqueueJob::new("SupersededNotify", json!({ "seq": 1 }));
+        running_dedup.waiting_dedup_key = Some("dedup-reclaim".to_string());
+        running_dedup.max_attempts = 3;
+        let running_id = queue
+            .enqueue(&running_dedup)
+            .await?
+            .ok_or("running dedup")?;
+        queue
+            .claim_next(
+                "SupersededNotify",
+                "crashed-worker",
+                Duration::from_secs(30),
+            )
+            .await?
+            .ok_or("claim running dedup")?;
+
+        let mut waiting_followup = EnqueueJob::new("SupersededNotify", json!({ "seq": 2 }));
+        waiting_followup.waiting_dedup_key = Some("dedup-reclaim".to_string());
+        let followup_id = queue
+            .enqueue(&waiting_followup)
+            .await?
+            .ok_or("waiting followup")?;
+        assert_ne!(followup_id, running_id);
+
+        sqlx::query(
+            r#"UPDATE "ou_jobs" SET "lease_expires_at" = NOW() - INTERVAL '5 seconds' WHERE "id" = $1"#,
+        )
+        .bind(running_id)
+        .execute(&pool)
+        .await?;
+
+        assert_eq!(queue.reclaim_expired_leases("SupersededNotify").await?, 1);
+        let notice = tokio::time::timeout(Duration::from_secs(5), listener.recv()).await??;
+        assert_eq!(notice.payload(), "SupersededNotify");
+
+        let followup = queue
+            .claim_next(
+                "SupersededNotify",
+                "healthy-worker",
+                Duration::from_secs(30),
+            )
+            .await?
+            .ok_or("claim followup")?;
+        assert_eq!(followup.id, followup_id);
+        assert_eq!(followup.payload["seq"], 2);
         Ok(())
     }
 }

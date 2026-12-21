@@ -3203,3 +3203,39 @@ fn compressed_report(report: &[u8]) -> Result<Vec<u8>, std::io::Error> {
     gz.write_all(report)?;
     gz.finish()
 }
+
+#[test]
+fn parse_probe_report_opening_handles_multibyte_utf8_crossing_4096_boundary() {
+    let prefix = r#"{"probeId":"probe-utf8","probeKey":"key-utf8","detail":""#;
+    // Place a 3-byte UTF-8 character ('€' = [0xE2, 0x82, 0xAC]) straddling byte 4096 at both
+    // split offsets (4095..4098 and 4094..4097).
+    for boundary_start in [4094usize, 4095usize] {
+        let mut payload = Vec::with_capacity(4200);
+        payload.extend_from_slice(prefix.as_bytes());
+        let pad_len = boundary_start - payload.len();
+        payload.extend(std::iter::repeat_n(b'a', pad_len));
+        payload.extend_from_slice("€".as_bytes());
+        payload.extend_from_slice(br#"","tail":"ok"}"#);
+        assert!(payload.len() > 4096);
+
+        let creds = parse_probe_report_opening(&payload);
+        assert_eq!(
+            creds
+                .as_ref()
+                .map(|c| (c.probe_id.as_str(), c.probe_key.as_str())),
+            Some(("probe-utf8", "key-utf8")),
+            "failed when 3-byte UTF-8 char started at byte {boundary_start}"
+        );
+    }
+
+    // Invalid UTF-8 bytes earlier in the opening are still rejected.
+    let mut invalid = prefix.as_bytes().to_vec();
+    invalid.extend_from_slice(&[0xFF, 0xFE]);
+    invalid.extend(std::iter::repeat_n(b'a', 4100));
+    assert!(parse_probe_report_opening(&invalid).is_none());
+
+    // A short payload (<= 4096 bytes) ending with a truncated multi-byte UTF-8 sequence is rejected.
+    let mut truncated_short = prefix.as_bytes().to_vec();
+    truncated_short.extend_from_slice(&[0xE2, 0x82]);
+    assert!(parse_probe_report_opening(&truncated_short).is_none());
+}
