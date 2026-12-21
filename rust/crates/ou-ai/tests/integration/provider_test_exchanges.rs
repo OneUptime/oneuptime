@@ -124,7 +124,7 @@ impl Fixture {
             .with_llm_provider_store(Arc::clone(&providers) as Arc<dyn LlmProviderStore>),
         );
         Ok(Self {
-            app: pipelines::build_pipelines_router(state),
+            app: pipelines::build_test_pipelines_router_without_auth(state),
             port,
             fake,
             providers,
@@ -172,7 +172,7 @@ impl Fixture {
     ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
         let request = Request::builder()
             .method(Method::POST)
-            .uri("/llm-provider/test")
+            .uri("/api/llm-provider/test")
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(
                 json!({ "llmProviderId": provider.to_string() }).to_string(),

@@ -10,6 +10,7 @@
 pub mod memory;
 pub mod pg;
 pub mod pipelines;
+#[cfg(any(test, feature = "testkit"))]
 pub mod pipelines_memory;
 pub mod pipelines_pg;
 
@@ -25,6 +26,7 @@ pub use pipelines::{
     SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,
     CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
 };
+#[cfg(any(test, feature = "testkit"))]
 pub use pipelines_memory::InMemoryAiPipelinesStore;
 pub use pipelines_pg::PgAiPipelinesStore;
 

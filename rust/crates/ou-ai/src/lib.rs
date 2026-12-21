@@ -293,6 +293,8 @@ pub use run_queue::{
     process_queued_runs, queued_run_must_wait, settle_stale_runs, QueuedAiRun, QueueingSkip,
 };
 pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm, ProjectLlmRelay};
+#[cfg(any(test, feature = "testkit"))]
+pub use store::InMemoryAiPipelinesStore;
 pub use store::{
     AiAgentRecord, AiInsightAction, AiInsightHighlightRow, AiInsightRecord, AiPipelineStore,
     AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput,
@@ -300,8 +302,8 @@ pub use store::{
     AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource,
     CodeFixExceptionDetails, CodeFixRepositoryRecord, CompleteInvestigationInput,
     ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
-    InMemoryAiPipelinesStore, PgAiPipelinesStore, PullRequestRecord, SecurityCaseAiActionRecord,
-    SecurityCaseEvidenceRecord, UpsertConversationInput,
+    PgAiPipelinesStore, PullRequestRecord, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
+    UpsertConversationInput,
 };
 pub use telemetry::{
     build_gen_ai_metric_record, cut_text, normalize_metric_model, normalize_metric_token_counts,

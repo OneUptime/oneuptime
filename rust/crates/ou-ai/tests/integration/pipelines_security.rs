@@ -164,7 +164,6 @@ impl ExternalMcpServerStore for SavedMcpServers {
 
 struct SecurityFixture {
     app: axum::Router,
-    full_app: axum::Router,
     store: Arc<InMemoryAiPipelinesStore>,
     /// The saved MCP servers Test connection names.
     mcp_servers: Arc<SavedMcpServers>,
@@ -418,10 +417,8 @@ fn build_fixture() -> SecurityFixture {
     state.register_project(project_b.clone(), 10_000);
 
     let app = build_app_pipelines_router(Arc::clone(&state));
-    let full_app = pipelines::build_pipelines_router(state);
     SecurityFixture {
         app,
-        full_app,
         store,
         mcp_servers,
         mcp_server_a,
@@ -1487,10 +1484,6 @@ async fn an_approval_is_recorded_only_on_its_own_projects_message() -> TestResul
 async fn security_case_triage_and_response_enforce_tenant_isolation() -> TestResult {
     let f = build_fixture();
     let owner_a = [("apikey", f.owner_a_key.as_str())];
-    let viewer_bearer = format!("Bearer {}", f.viewer_user_jwt);
-    let viewer_jwt = [("authorization", viewer_bearer.as_str())];
-    let zero_bearer = format!("Bearer {}", f.zero_project_user_jwt);
-    let zero_jwt = [("authorization", zero_bearer.as_str())];
 
     // Seed an existing SecurityCase owned by Project B.
     let case_b_id = Uuid::new_v4().to_string();
@@ -1498,15 +1491,15 @@ async fn security_case_triage_and_response_enforce_tenant_isolation() -> TestRes
         .record_security_case_triage(&case_b_id, &f.project_b, "Project B original triage", None)
         .await?;
 
-    // Project A owner CANNOT overwrite Project B's security case via triage or response routes.
+    // Security-case AI routes are owned by `ou-domain-platform`, never by `ou-ai`'s pipeline router.
     for uri in [
-        format!("/security-case/{case_b_id}/ai-triage"),
-        format!("/security-case/{case_b_id}/ai-triage/start"),
-        format!("/security-case/{case_b_id}/ai-response"),
-        format!("/security-case/{case_b_id}/ai-response/start"),
+        format!("/api/security-case/{case_b_id}/ai-triage"),
+        format!("/api/security-case/{case_b_id}/ai-triage/start"),
+        format!("/api/security-case/{case_b_id}/ai-response"),
+        format!("/api/security-case/{case_b_id}/ai-response/start"),
     ] {
         let (st, resp) = send(
-            &f.full_app,
+            &f.app,
             Method::POST,
             &uri,
             &owner_a,
@@ -1515,8 +1508,8 @@ async fn security_case_triage_and_response_enforce_tenant_isolation() -> TestRes
         .await?;
         assert_eq!(
             st,
-            StatusCode::FORBIDDEN,
-            "Project A must get 403 on Project B security case {uri}: {resp}"
+            StatusCode::NOT_FOUND,
+            "ou-ai pipeline router must not serve legacy stub {uri}: {resp}"
         );
     }
 
@@ -1532,38 +1525,6 @@ async fn security_case_triage_and_response_enforce_tenant_isolation() -> TestRes
         .await?
         .ok_or("missing case_b")?;
     assert_eq!(intact.triage_summary, "Project B original triage");
-
-    // Viewer & zero-project JWTs calling missing security-case write actions are rejected.
-    for uri in [
-        "/security-case/missing-case/ai-response/take-over",
-        "/security-case/missing-case/ai-response/page-now",
-        "/security-case/missing-case/ai-response/actions/act-1/approve",
-    ] {
-        for headers in [&viewer_jwt, &zero_jwt] {
-            let (st, resp) = send(&f.full_app, Method::POST, uri, headers, None).await?;
-            assert_eq!(
-                st,
-                StatusCode::BAD_REQUEST,
-                "unprivileged JWT without project header on {uri} must get 400: {resp}"
-            );
-        }
-        let (st_forbidden, resp_forbidden) = send(
-            &f.full_app,
-            Method::POST,
-            uri,
-            &[
-                ("authorization", viewer_bearer.as_str()),
-                ("projectid", f.project_a.as_str()),
-            ],
-            None,
-        )
-        .await?;
-        assert_eq!(
-            st_forbidden,
-            StatusCode::FORBIDDEN,
-            "viewer JWT with project header on {uri} must get 403: {resp_forbidden}"
-        );
-    }
 
     Ok(())
 }

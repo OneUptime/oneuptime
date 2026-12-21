@@ -341,52 +341,55 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     disabled.enable_ai = false;
     state.billing.upsert_project(disabled);
 
-    let app = pipelines::build_pipelines_router(Arc::clone(&state));
+    let app = pipelines::build_test_pipelines_router_without_auth(Arc::clone(&state));
 
-    // Kill switch returns 400 AI_DISABLED_MESSAGE
+    // Kill switch returns 400 AI_DISABLED_MESSAGE on real pipeline routes (e.g. code-fix LLM completion).
+    let off_run_id = Uuid::new_v4().to_string();
+    let mut off_run = AiRunRecord::new(
+        off_run_id.clone(),
+        "proj-off".to_string(),
+        "CodeFix",
+        "Running",
+    );
+    off_run.code_fix_task_type = Some("FixException".to_string());
+    state.pipeline_store.create_run(off_run).await?;
     let (st, body) = send_json(
         &app,
         Method::POST,
-        "/incident/generate-postmortem-from-ai/inc-1",
-        Some(json!({"projectId": "proj-off"})),
+        "/api/ai-agent-data/llm-completion",
+        Some(json!({"taskId": off_run_id, "prompt": "fix"})),
     )
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(body["message"], json!(AI_DISABLED_MESSAGE));
 
-    // 1. Ask AI's providers (its other routes are covered by tests/ask_ai.rs, on PostgreSQL,
-    //    with a signed-in person).
-    assert_eq!(
-        send_json(&app, Method::POST, "/ai-chat/providers", Some(json!({})))
-            .await?
-            .0,
-        StatusCode::OK
-    );
-
-    // 2. SRE Investigations. The investigation card and its buttons read and queue the runs
-    // the investigation runner writes in PostgreSQL, as the signed-in person asking
-    // (`tests/investigation_card.rs`): on this harness, with no one signed in, each says so.
+    // 1. SRE Investigations. The investigation card and its buttons read and queue the runs
+    //    the investigation runner writes in PostgreSQL, as the signed-in person asking
+    //    (`tests/investigation_card.rs`): on this harness, with no one signed in, each says so.
     for (path, body) in [
         (
-            "/ai-investigation/investigate-now",
+            "/api/ai-investigation/investigate-now",
             json!({"subjectType": "incident", "subjectId": "inc-1"}),
         ),
         (
-            "/ai-investigation/try-again",
+            "/api/ai-investigation/try-again",
             json!({"subjectType": "alert", "subjectId": "al-1"}),
         ),
-        ("/ai-investigation/incident", json!({"incidentId": "inc-1"})),
-        ("/ai-investigation/alert", json!({"alertId": "al-1"})),
         (
-            "/ai-investigation/evidence",
+            "/api/ai-investigation/incident",
+            json!({"incidentId": "inc-1"}),
+        ),
+        ("/api/ai-investigation/alert", json!({"alertId": "al-1"})),
+        (
+            "/api/ai-investigation/evidence",
             json!({"subjectType": "incident", "subjectId": "inc-1", "investigationRunId": "r", "citationId": "C1"}),
         ),
         (
-            "/ai-investigation/verdict",
+            "/api/ai-investigation/verdict",
             json!({"subjectType": "incident", "subjectId": "inc-1", "investigationRunId": "r", "verdict": "Confirmed"}),
         ),
         (
-            "/ai-investigation/conversation",
+            "/api/ai-investigation/conversation",
             json!({"subjectType": "incident", "subjectId": "inc-1"}),
         ),
     ] {
@@ -414,14 +417,14 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     // queued for a signed-in person only, and ask no model.
     let asked_before = model.asked();
     for path in [
-        "/ai-investigation/code-fix-suggestion",
-        "/ai-investigation/create-fix-task",
-        "/ai-investigation/performance-fix-suggestion",
-        "/ai-investigation/create-performance-fix-task",
-        "/ai-investigation/telemetry-improvement-suggestion",
-        "/ai-investigation/create-telemetry-improvement-task",
-        "/ai-investigation/profile-fix-suggestion",
-        "/ai-investigation/create-profile-fix-task",
+        "/api/ai-investigation/code-fix-suggestion",
+        "/api/ai-investigation/create-fix-task",
+        "/api/ai-investigation/performance-fix-suggestion",
+        "/api/ai-investigation/create-performance-fix-task",
+        "/api/ai-investigation/telemetry-improvement-suggestion",
+        "/api/ai-investigation/create-telemetry-improvement-task",
+        "/api/ai-investigation/profile-fix-suggestion",
+        "/api/ai-investigation/create-profile-fix-task",
     ] {
         let (status, answer) = send_json(
             &app,
@@ -449,7 +452,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         send_json(
             &app,
             Method::POST,
-            "/ai-first-responder/page-now",
+            "/api/ai-first-responder/page-now",
             Some(json!({"projectId": "proj-1", "incidentId": "inc-1"}))
         )
         .await?
@@ -461,73 +464,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     let degraded = ConfidenceSignal::classify("rca", 5, true);
     assert_eq!(degraded.level, ConfidenceLevel::ClassificationFailed);
 
-    // 3. Postmortems & Notes
-    let (st, pm) = send_json(
-        &app,
-        Method::POST,
-        "/incident/generate-postmortem-from-ai/inc-1",
-        Some(json!({"projectId": "proj-1"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert!(pm.get("extractedMemories").is_none(), "{pm}");
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/incident/generate-note-from-ai/inc-1",
-            Some(json!({"projectId": "proj-1"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/incident-episode/generate-postmortem-from-ai/ep-1",
-            Some(json!({"projectId": "proj-1"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/alert/generate-note-from-ai/al-1",
-            Some(json!({"projectId": "proj-1"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/scheduled-maintenance/generate-note-from-ai/sm-1",
-            Some(json!({"projectId": "proj-1"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/incident-video-call/call-1/call-summary",
-            Some(json!({"projectId": "proj-1"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-
-    // 4. AI Insights & Telemetry Exceptions
+    // 2. AI Insights & Telemetry Exceptions
     let seen_at = chrono::Utc::now();
     state
         .pipeline_store
@@ -558,7 +495,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     let (st, verdict) = send_json(
         &app,
         Method::POST,
-        "/ai-insight/verdict",
+        "/api/ai-insight/verdict",
         Some(json!({"insightId": "ins-1", "verdict": "Confirmed"})),
     )
     .await?;
@@ -576,7 +513,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     let (st, triage) = send_json(
         &app,
         Method::POST,
-        "/ai-insight/triage-run",
+        "/api/ai-insight/triage-run",
         Some(json!({"projectId": "proj-1", "insightId": "ins-1"})),
     )
     .await?;
@@ -616,7 +553,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         send_json(
             &app,
             Method::POST,
-            "/auto-remediation/approve",
+            "/api/auto-remediation/approve",
             Some(json!({"projectId": "proj-1"}))
         )
         .await?
@@ -627,7 +564,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         send_json(
             &app,
             Method::POST,
-            "/auto-remediation/approve",
+            "/api/auto-remediation/approve",
             Some(json!({"projectId": "proj-1", "suggestionId": "sug-1"}))
         )
         .await?
@@ -637,104 +574,16 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     // A cluster's AI access is core's to answer, signed in, as Node's
     // KubernetesClusterAiAccessAPI answers it: not these routes'.
     for path in [
-        "/kubernetes-cluster/ai-access/status",
-        "/kubernetes-cluster/ai-access/test",
-        "/kubernetes-cluster/ai-access/reset-agent",
+        "/api/kubernetes-cluster/ai-access/status",
+        "/api/kubernetes-cluster/ai-access/test",
+        "/api/kubernetes-cluster/ai-access/reset-agent",
     ] {
         let (status, _) =
             send_json(&app, Method::POST, path, Some(json!({"clusterId": "c1"}))).await?;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
 
-    // 6. Security AI (postsOnlyWhereTheSubjectIsRead = true)
-    let (st, sec_triage) = send_json(
-        &app,
-        Method::POST,
-        "/security-case/case-1/ai-triage/start",
-        Some(json!({"projectId": "proj-1"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(sec_triage["postsOnlyWhereTheSubjectIsRead"], json!(true));
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/security-case/case-1/ai-triage/evidence",
-            Some(json!({}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/security-case/case-1/ai-response/start",
-            Some(json!({"projectId": "proj-1"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/security-case/case-1/ai-response/take-over",
-            Some(json!({}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/security-case/case-1/ai-response/page-now",
-            Some(json!({}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/security-case/case-1/ai-response/actions/act-1/approve",
-            Some(json!({}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/security-case/case-1/ai-response/actions/act-1/bogus",
-            Some(json!({}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/detection-rule/draft-with-ai",
-            Some(json!({"projectId": "proj-1", "description": "Detect brute force SSH"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-
-    // 7. Code-Fix Server APIs & AutoMergeEligibilityGate
+    // 4. Code-Fix Server APIs & AutoMergeEligibilityGate
     assert_eq!(
         send_json(
             &app,
@@ -884,46 +733,13 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     let ineligible = AutoMergeEligibilityGate::evaluate(false, false, 20, true);
     assert!(!ineligible.eligible && ineligible.blockers.len() == 4);
 
-    // 8. Billing, Usage & LLM Provider / External MCP Server config APIs
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai/recharge",
-            Some(json!({"projectId": "proj-1", "amountUsdCents": 1000}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai/daily-usage",
-            Some(json!({"projectId": "proj-1"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/llm-provider/global-llms",
-            Some(json!({}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
+    // 5. LLM Provider / External MCP Server config APIs
     // The provider test asks a saved provider, never one described in the body.
     assert_eq!(
         send_json(
             &app,
             Method::POST,
-            "/llm-provider/test",
+            "/api/llm-provider/test",
             Some(json!({"projectId": "proj-1", "llmType": "OpenAI", "apiKey": "k"}))
         )
         .await?
@@ -936,7 +752,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         send_json(
             &app,
             Method::POST,
-            "/external-mcp-server/test",
+            "/api/external-mcp-server/test",
             Some(json!({"projectId": "proj-1", "url": "https://mcp.example.com/mcp"}))
         )
         .await?
@@ -947,7 +763,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         send_json(
             &app,
             Method::POST,
-            "/external-mcp-server/discover",
+            "/api/external-mcp-server/discover",
             Some(
                 json!({"projectId": "proj-1", "url": "https://mcp.example.com/mcp", "name": "Ext"})
             )

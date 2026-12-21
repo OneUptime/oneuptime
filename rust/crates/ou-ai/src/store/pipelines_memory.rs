@@ -17,14 +17,15 @@ use crate::pipelines::{
     SecurityCaseAiRecord,
 };
 use crate::store::pipelines::{
-    truncate_chars, AiAgentRecord, AiInsightAction, AiInsightHighlightRow, AiInsightRecord,
-    AiPipelineStore, AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput,
-    ApprovalDecisionInput, ApprovalDecisionRecord, AutoRemediationDecisionRecord,
-    AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
-    CodeFixAgentSource, CodeFixClaimer, CodeFixExceptionDetails, CodeFixRepositoryRecord,
-    CodeFixRunEnd, CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
-    CreateConversationMessageInput, PullRequestRecord, SecurityCaseAiActionRecord,
-    SecurityCaseEvidenceRecord, UpsertConversationInput,
+    apply_tool_action_decision, truncate_chars, AiAgentRecord, AiInsightAction,
+    AiInsightHighlightRow, AiInsightRecord, AiPipelineStore, AiRunEventRecord, AiRunRecord,
+    AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput, ApprovalDecisionRecord,
+    AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
+    AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource, CodeFixClaimer,
+    CodeFixExceptionDetails, CodeFixRepositoryRecord, CodeFixRunEnd, CompleteInvestigationInput,
+    ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
+    PullRequestRecord, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
+    UpsertConversationInput,
 };
 
 #[derive(Debug, Default)]
@@ -1848,39 +1849,4 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
     ) -> Result<Vec<GlobalLlmEntry>, DbError> {
         Ok(self.tables.read().global_llms.clone())
     }
-}
-
-/// Applies an approval/denial status update to a message's `toolActions` JSONB array.
-pub(crate) fn apply_tool_action_decision(
-    existing: Option<Value>,
-    approval_id: &str,
-    status: &str,
-    tool_name: Option<&str>,
-) -> Value {
-    let mut actions = match existing {
-        Some(Value::Array(items)) => items,
-        _ => Vec::new(),
-    };
-    let mut updated = false;
-    for item in &mut actions {
-        if let Some(obj) = item.as_object_mut() {
-            let matches_id = obj
-                .get("id")
-                .or_else(|| obj.get("approvalId"))
-                .and_then(Value::as_str)
-                == Some(approval_id);
-            if matches_id {
-                obj.insert("status".to_string(), Value::String(status.to_string()));
-                updated = true;
-            }
-        }
-    }
-    if !updated {
-        actions.push(json!({
-            "id": approval_id,
-            "toolName": tool_name,
-            "status": status,
-        }));
-    }
-    Value::Array(actions)
 }

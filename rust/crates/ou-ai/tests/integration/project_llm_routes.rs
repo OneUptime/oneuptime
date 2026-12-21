@@ -113,7 +113,7 @@ fn fixture(project_llm: RecordingProjectLlm) -> Fixture {
     let project_id = Uuid::new_v4().to_string();
     state.register_project(&project_id, 5_000);
     Fixture {
-        app: pipelines::build_pipelines_router(Arc::clone(&state)),
+        app: pipelines::build_test_pipelines_router_without_auth(Arc::clone(&state)),
         state,
         project_llm,
         fallback,
@@ -142,34 +142,6 @@ async fn post(
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     ))
-}
-
-#[tokio::test]
-async fn generated_text_comes_from_the_projects_provider() -> TestResult {
-    let f = fixture(RecordingProjectLlm::default());
-
-    let (status, reply) = post(
-        &f.app,
-        "/incident-video-call/call-1/call-summary",
-        json!({ "projectId": f.project_id }),
-    )
-    .await?;
-
-    assert_eq!(status, StatusCode::OK, "{reply}");
-    assert_eq!(
-        reply["summary"],
-        json!("Written by the project's provider.")
-    );
-    assert_eq!(f.fallback.calls.load(Ordering::SeqCst), 0);
-    let seen = f.project_llm.seen.lock();
-    assert_eq!(seen.len(), 1);
-    let call = &seen[0];
-    assert_eq!(call.project_id.to_string(), f.project_id);
-    assert_eq!(call.feature, AI_INCIDENT_CALL_SUMMARY_FEATURE);
-    // An interactive call: one attempt, the person waiting gets an answer or an error.
-    assert_eq!(call.request_retries, Some(0));
-    assert!(call.incident_id.is_none() && call.alert_id.is_none());
-    Ok(())
 }
 
 #[tokio::test]
@@ -257,7 +229,7 @@ async fn the_insight_triage_panel_reads_and_never_calls_the_model() -> TestResul
     for _ in 0..3 {
         let (status, reply) = post(
             &f.app,
-            "/ai-insight/triage-run",
+            "/api/ai-insight/triage-run",
             json!({ "projectId": f.project_id, "insightId": insight_id }),
         )
         .await?;
@@ -276,7 +248,7 @@ async fn the_insight_triage_panel_reads_and_never_calls_the_model() -> TestResul
     // Another project's insight, or none, is not found.
     let (status, _) = post(
         &f.app,
-        "/ai-insight/triage-run",
+        "/api/ai-insight/triage-run",
         json!({ "projectId": f.project_id, "insightId": Uuid::new_v4().to_string() }),
     )
     .await?;

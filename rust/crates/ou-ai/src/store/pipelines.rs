@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::code_fix::run_outcome::CodeTaskOutcomeRead;
 use crate::pipelines::{
@@ -1156,9 +1156,9 @@ impl fmt::Debug for CodeFixRepositoryRecord {
 
 /// Async persistence backend for all `ou_ai::pipelines` operations.
 ///
-/// Implemented in memory ([`super::InMemoryAiPipelinesStore`]) for unit tests
-/// and on PostgreSQL ([`super::PgAiPipelinesStore`]) over Node's schema for
-/// production deployments.
+/// Implemented on PostgreSQL ([`super::PgAiPipelinesStore`]) over Node's schema for
+/// production deployments, and in memory (`InMemoryAiPipelinesStore`, gated behind
+/// `#[cfg(any(test, feature = "testkit"))]`) for unit tests.
 #[async_trait]
 pub trait AiPipelineStore: Send + Sync + fmt::Debug {
     // --- Conversations & Messages ---
@@ -1711,6 +1711,41 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
     fn encryption_keys(&self) -> Option<(&str, Option<&str>)> {
         None
     }
+}
+
+/// Applies an approval/denial status update to a message's `toolActions` JSONB array.
+pub(crate) fn apply_tool_action_decision(
+    existing: Option<Value>,
+    approval_id: &str,
+    status: &str,
+    tool_name: Option<&str>,
+) -> Value {
+    let mut actions = match existing {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    let mut updated = false;
+    for item in &mut actions {
+        if let Some(obj) = item.as_object_mut() {
+            let matches_id = obj
+                .get("id")
+                .or_else(|| obj.get("approvalId"))
+                .and_then(Value::as_str)
+                == Some(approval_id);
+            if matches_id {
+                obj.insert("status".to_string(), Value::String(status.to_string()));
+                updated = true;
+            }
+        }
+    }
+    if !updated {
+        actions.push(json!({
+            "id": approval_id,
+            "toolName": tool_name,
+            "status": status,
+        }));
+    }
+    Value::Array(actions)
 }
 
 #[cfg(test)]
