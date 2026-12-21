@@ -7,6 +7,15 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use chrono::TimeZone;
+use ou_admin::instance_capacity::{
+    evaluate_clickhouse_disk, evaluate_pgbouncer, evaluate_postgres, evaluate_postgres_disk,
+    evaluate_probes, evaluate_queues, evaluate_valkey, CapacityForecast, CapacityResult,
+    CapacityValkey, ClickhouseDiskReading, ClickhouseDiskSettings, ForecastBasis, Growth,
+    PgBouncerReading, PostgresDiskReading, PostgresReading, PostgresVolumeSource, ProbeReading,
+    QueueJobsRunBy, QueueReading, ValkeyReading,
+};
+use ou_cache::CacheBackend;
+use ou_config::setup::InstallKind;
 use ou_config::EnvSource;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -711,4 +720,831 @@ async fn live_mock_pgbouncer_evaluates_waiting_clients_and_localizes_warning(
     assert_eq!(de_mail.vars["healthPageButtonText"], "Kapazität ansehen");
 
     Ok(())
+}
+
+#[test]
+fn words_render_all_checks_install_kinds_forecasts_settings_and_emails() {
+    let now = Utc
+        .with_ymd_and_hms(2026, 10, 15, 14, 30, 0)
+        .single()
+        .unwrap_or_else(Utc::now);
+
+    // 1. All parse_byte_quantity units & error cases + parse_valkey_info_memory + forecast edge cases.
+    for (raw, expected) in [
+        ("10B", Some(10)),
+        ("2Ki", Some(2048)),
+        ("2KiB", Some(2048)),
+        ("1Ti", Some(1024_u64.pow(4))),
+        ("3K", Some(3_000)),
+        ("4M", Some(4_000_000)),
+        ("5T", Some(5_000_000_000_000)),
+        ("10XB", None),
+        ("-5Gi", None),
+        ("abcGi", None),
+    ] {
+        assert_eq!(parse_byte_quantity(raw), expected, "raw={raw}");
+    }
+    assert_eq!(parse_valkey_info_memory("no_memory_lines\n"), None);
+    assert_eq!(parse_valkey_info_memory("used_memory:42\n"), Some((42, 0)));
+    assert_eq!(forecast_days_until_full(&[], 10.0, 0.0), None);
+    assert_eq!(forecast_days_until_full(&[], 100.0, 100.0), Some(0.0));
+    assert_eq!(
+        forecast_days_until_full(
+            &[(now, 10.0), (now + ChronoDuration::days(1), 20.0)],
+            20.0,
+            100.0
+        ),
+        None
+    );
+    let declining = vec![
+        (now, 50.0),
+        (now + ChronoDuration::days(1), 40.0),
+        (now + ChronoDuration::days(2), 30.0),
+        (now + ChronoDuration::days(3), 20.0),
+    ];
+    assert_eq!(forecast_days_until_full(&declining, 20.0, 100.0), None);
+    let slow = vec![
+        (now, 10.0),
+        (now + ChronoDuration::days(1), 10.01),
+        (now + ChronoDuration::days(2), 10.02),
+        (now + ChronoDuration::days(3), 10.03),
+    ];
+    assert_eq!(forecast_days_until_full(&slow, 10.03, 1000.0), None);
+    let even_changes = vec![
+        (now, 10.0),
+        (now + ChronoDuration::hours(2), 12.0),
+        (now + ChronoDuration::days(1), 22.0),
+        (now + ChronoDuration::days(2), 42.0),
+        (now + ChronoDuration::days(3), 52.0),
+        (now + ChronoDuration::days(4), 62.0),
+    ];
+    assert!(forecast_days_until_full(&even_changes, 62.0, 100.0).is_some());
+
+    let qv = evaluate_valkey_memory_reading("Queue Valkey", 80, 100, 85.0, false);
+    assert_eq!(qv.kind, CapacityCheckKind::ValkeyMemory);
+    for kind in CapacityCheckKind::ALL {
+        assert!(!kind.check_slug().is_empty());
+        assert!(!kind.event_type().is_empty());
+        assert!(!kind.title().is_empty());
+        assert!(!kind.default_remediation().is_empty());
+    }
+
+    // 2. Build real CapacityResult values across all 6 checks, all Forecast Growth variants,
+    // all InstallKinds, and all QueueJobsRunBy variants using ou_admin::instance_capacity::evaluate_*!
+    let full_forecast = CapacityForecast {
+        growth: Growth::Full,
+        per_day: None,
+        basis: Some(ForecastBasis::Samples),
+        full_at: Some(now.to_rfc3339()),
+        settles_at: None,
+    };
+    let days_forecast_soon = CapacityForecast {
+        growth: Growth::Days(0.4),
+        per_day: Some(1_000_000_000.0),
+        basis: Some(ForecastBasis::Samples),
+        full_at: Some((now + ChronoDuration::hours(10)).to_rfc3339()),
+        settles_at: None,
+    };
+    let days_forecast_weeks = CapacityForecast {
+        growth: Growth::Days(12.0),
+        per_day: Some(500_000_000.0),
+        basis: Some(ForecastBasis::Partitions),
+        full_at: Some((now + ChronoDuration::days(12)).to_rfc3339()),
+        settles_at: None,
+    };
+    let not_growing_with_settle = CapacityForecast {
+        growth: Growth::NotGrowing,
+        per_day: None,
+        basis: Some(ForecastBasis::Partitions),
+        full_at: None,
+        settles_at: Some(Some(50_000_000_000.0)),
+    };
+    let not_growing_plain = CapacityForecast {
+        growth: Growth::NotGrowing,
+        per_day: None,
+        basis: Some(ForecastBasis::Samples),
+        full_at: None,
+        settles_at: None,
+    };
+    let not_enough_history = CapacityForecast {
+        growth: Growth::NotEnoughHistory,
+        per_day: None,
+        basis: None,
+        full_at: None,
+        settles_at: None,
+    };
+
+    let ch_cfg = Some(ClickhouseDiskSettings {
+        is_notification_on: true,
+        near_limit_percent: 80.0,
+    });
+    let mut q_app = evaluate_queues(
+        &[
+            QueueReading {
+                queue: "Telemetry".to_string(),
+                oldest_waiting_ms: Some(900_000.0),
+            },
+            QueueReading {
+                queue: "Worker".to_string(),
+                oldest_waiting_ms: Some(700_000.0),
+            },
+        ],
+        false,
+        false,
+    );
+    q_app.queue_jobs_run_by = Some(QueueJobsRunBy::App);
+    let mut q_workers = evaluate_queues(
+        &[QueueReading {
+            queue: "Worker".to_string(),
+            oldest_waiting_ms: Some(7_200_000.0),
+        }],
+        true,
+        false,
+    );
+    q_workers.queue_jobs_run_by = Some(QueueJobsRunBy::Workers);
+    let mut q_crit = evaluate_queues(
+        &[QueueReading {
+            queue: "WorkerCritical".to_string(),
+            oldest_waiting_ms: Some(300_000.0),
+        }],
+        false,
+        false,
+    );
+    q_crit.queue_jobs_run_by = Some(QueueJobsRunBy::CriticalWorkers);
+
+    let cases: Vec<CapacityResult> = vec![
+        evaluate_valkey(
+            &[
+                ValkeyReading {
+                    instance: CapacityValkey::Valkey,
+                    used_bytes: Some(512.0 * 1024.0 * 1024.0),
+                    max_bytes: Some(0.0),
+                },
+                ValkeyReading {
+                    instance: CapacityValkey::QueueValkey,
+                    used_bytes: Some(128.0 * 1024.0 * 1024.0),
+                    max_bytes: Some(1024.0 * 1024.0 * 1024.0),
+                },
+            ],
+            85.0,
+            false,
+        ),
+        evaluate_valkey(
+            &[ValkeyReading {
+                instance: CapacityValkey::QueueValkey,
+                used_bytes: Some(900.0 * 1024.0 * 1024.0),
+                max_bytes: Some(1024.0 * 1024.0 * 1024.0),
+            }],
+            85.0,
+            false,
+        ),
+        evaluate_valkey(&[], 85.0, false),
+        q_app,
+        q_workers,
+        q_crit,
+        evaluate_queues(
+            &[QueueReading {
+                queue: "Worker".to_string(),
+                oldest_waiting_ms: Some(0.0),
+            }],
+            false,
+            false,
+        ),
+        evaluate_postgres(
+            Some(PostgresReading {
+                in_use: 82.0,
+                max: 100.0,
+            }),
+            false,
+        ),
+        evaluate_postgres(
+            Some(PostgresReading {
+                in_use: 20.0,
+                max: 100.0,
+            }),
+            false,
+        ),
+        evaluate_postgres(None, false),
+        evaluate_pgbouncer(
+            Some(&PgBouncerReading {
+                clients_waiting: vec![0.0, 0.0],
+                max_wait_ms: 0.0,
+                server_connections: Some(8.0),
+                pool_size: Some(20.0),
+            }),
+            false,
+        ),
+        evaluate_pgbouncer(
+            Some(&PgBouncerReading {
+                clients_waiting: vec![4.0, 5.0],
+                max_wait_ms: 12_000.0,
+                server_connections: Some(20.0),
+                pool_size: None,
+            }),
+            false,
+        ),
+        evaluate_pgbouncer(None, false),
+        evaluate_postgres_disk(
+            Some(PostgresDiskReading {
+                total_bytes: Some(100.0 * 1024.0_f64.powi(3)),
+                used_bytes: Some(85.0 * 1024.0_f64.powi(3)),
+                source: Some(PostgresVolumeSource::Chart),
+            }),
+            false,
+        ),
+        evaluate_postgres_disk(
+            Some(PostgresDiskReading {
+                total_bytes: Some(100.0 * 1024.0_f64.powi(3)),
+                used_bytes: Some(85.0 * 1024.0_f64.powi(3)),
+                source: Some(PostgresVolumeSource::Cnpg),
+            }),
+            false,
+        ),
+        evaluate_postgres_disk(
+            Some(PostgresDiskReading {
+                total_bytes: Some(100.0 * 1024.0_f64.powi(3)),
+                used_bytes: Some(85.0 * 1024.0_f64.powi(3)),
+                source: Some(PostgresVolumeSource::External),
+            }),
+            false,
+        ),
+        evaluate_postgres_disk(
+            Some(PostgresDiskReading {
+                total_bytes: None,
+                used_bytes: None,
+                source: None,
+            }),
+            false,
+        ),
+        evaluate_postgres_disk(None, false),
+        evaluate_clickhouse_disk(
+            Some(&[
+                ClickhouseDiskReading {
+                    host: "ch-1".to_string(),
+                    disk_name: "default".to_string(),
+                    used_bytes: 90.0 * 1024.0_f64.powi(3),
+                    total_bytes: 100.0 * 1024.0_f64.powi(3),
+                    forecast: Some(full_forecast),
+                },
+                ClickhouseDiskReading {
+                    host: "ch-2".to_string(),
+                    disk_name: "default".to_string(),
+                    used_bytes: 40.0 * 1024.0_f64.powi(3),
+                    total_bytes: 100.0 * 1024.0_f64.powi(3),
+                    forecast: None,
+                },
+            ]),
+            ch_cfg,
+            Some(InstallKind::Kubernetes),
+            false,
+        ),
+        evaluate_clickhouse_disk(
+            Some(&[ClickhouseDiskReading {
+                host: "ch-1".to_string(),
+                disk_name: "default".to_string(),
+                used_bytes: 85.0 * 1024.0_f64.powi(3),
+                total_bytes: 100.0 * 1024.0_f64.powi(3),
+                forecast: Some(days_forecast_soon),
+            }]),
+            ch_cfg,
+            Some(InstallKind::DockerCompose),
+            false,
+        ),
+        evaluate_clickhouse_disk(
+            Some(&[ClickhouseDiskReading {
+                host: "ch-1".to_string(),
+                disk_name: "default".to_string(),
+                used_bytes: 82.0 * 1024.0_f64.powi(3),
+                total_bytes: 100.0 * 1024.0_f64.powi(3),
+                forecast: Some(days_forecast_weeks),
+            }]),
+            ch_cfg,
+            None,
+            false,
+        ),
+        evaluate_clickhouse_disk(
+            Some(&[ClickhouseDiskReading {
+                host: "ch-1".to_string(),
+                disk_name: "default".to_string(),
+                used_bytes: 81.0 * 1024.0_f64.powi(3),
+                total_bytes: 100.0 * 1024.0_f64.powi(3),
+                forecast: Some(not_growing_with_settle),
+            }]),
+            ch_cfg,
+            Some(InstallKind::DockerCompose),
+            false,
+        ),
+        evaluate_clickhouse_disk(
+            Some(&[ClickhouseDiskReading {
+                host: "ch-1".to_string(),
+                disk_name: "default".to_string(),
+                used_bytes: 81.0 * 1024.0_f64.powi(3),
+                total_bytes: 100.0 * 1024.0_f64.powi(3),
+                forecast: Some(not_growing_plain),
+            }]),
+            ch_cfg,
+            Some(InstallKind::DockerCompose),
+            false,
+        ),
+        evaluate_clickhouse_disk(
+            Some(&[ClickhouseDiskReading {
+                host: "ch-1".to_string(),
+                disk_name: "default".to_string(),
+                used_bytes: 81.0 * 1024.0_f64.powi(3),
+                total_bytes: 100.0 * 1024.0_f64.powi(3),
+                forecast: Some(not_enough_history),
+            }]),
+            ch_cfg,
+            Some(InstallKind::DockerCompose),
+            false,
+        ),
+        evaluate_clickhouse_disk(None, ch_cfg, None, false),
+        evaluate_probes(
+            Some(&[
+                ProbeReading {
+                    probe_id: "p-1".to_string(),
+                    probe_name: "US-East".to_string(),
+                    monitors: 40.0,
+                    late: 12.0,
+                },
+                ProbeReading {
+                    probe_id: "p-2".to_string(),
+                    probe_name: "EU-West".to_string(),
+                    monitors: 20.0,
+                    late: 0.0,
+                },
+            ]),
+            Some(true),
+            false,
+        ),
+        evaluate_probes(Some(&[]), Some(true), false),
+        evaluate_probes(Some(&[]), Some(false), false),
+        evaluate_probes(None, None, false),
+    ];
+
+    for mut case in cases {
+        for install in [
+            Some(InstallKind::DockerCompose),
+            Some(InstallKind::Kubernetes),
+            Some(InstallKind::DockerComposeQuickstart),
+            None,
+        ] {
+            case.install_kind = install;
+            let w_plain = words::render_capacity_words(&case, now, "en", false);
+            assert!(!w_plain.measure.is_empty());
+            let w_html = words::render_capacity_words(&case, now, "en", true);
+            assert!(!w_html.setting.is_empty());
+            let _ = words::render_capacity_warning_email(
+                &case,
+                "status.example.com",
+                "https://status.example.com",
+                now,
+                "en",
+            );
+            let _ = words::render_capacity_warning_email(&case, "", "", now, "de");
+            let _ = words::render_capacity_resolved_email(
+                &case,
+                "status.example.com",
+                "https://status.example.com",
+                Some(3_700_000.0),
+                now,
+                "en",
+            );
+            let _ = words::render_capacity_resolved_email(&case, "", "", None, now, "fr");
+            let _ = words::breach_log_words(&case, words::log_templates::PENDING, None);
+            let _ = words::resolved_log_words(&case);
+            let _ = evaluation_from_result(case.clone(), true, now);
+        }
+    }
+}
+
+#[tokio::test]
+async fn live_pg_ch_valkey_capacity_readers_lease_told_elsewhere_cooldown_and_disabled(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some(valkey_url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let Some(ch_url) = ou_testkit::service_url(ou_testkit::CLICKHOUSE_URL_VAR)? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ou_cache::ValkeyCacheBackend::connect(&valkey_url).await?);
+    let ch = ou_db_ch::ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new(&ch_url))?;
+    let pg_service = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    ));
+    let queue = ou_jobs::PgJobQueue::new(pool.clone());
+    queue.ensure_schema().await?;
+
+    let env = EnvSource::from_pairs([
+        ("POSTGRES_VOLUME_SIZE_BYTES", "100Gi"),
+        ("HOST", "cap.example.com"),
+    ]);
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::clone(&pg_service),
+        Arc::clone(&valkey) as Arc<dyn CacheBackend>,
+    )
+    .with_valkey(Arc::clone(&valkey))
+    .with_clickhouse(ch)
+    .with_env(Arc::new(env));
+    let settings = ou_admin::HealthSettings::from_env(&deps.env, false);
+    let now = Utc::now();
+
+    // 1. Live Valkey memory reader + Postgres disk reader + ClickHouse disk reader (with sample history!).
+    let (vk_eval, vk_samples) = read_valkey_memory_capacity(&deps, &settings, now, false).await;
+    assert_eq!(vk_eval.kind, CapacityCheckKind::ValkeyMemory);
+    assert_eq!(vk_samples.len(), 1);
+
+    let (pgd_eval, pgd_samples) = read_postgres_disk_capacity(&deps, &settings, now, false).await;
+    assert_eq!(pgd_eval.kind, CapacityCheckKind::PostgresDisk);
+    assert_eq!(pgd_samples.len(), 1);
+
+    let (ch_eval, ch_samples) = read_clickhouse_disk_capacity(&deps, &settings, now, false).await;
+    assert_eq!(ch_eval.kind, CapacityCheckKind::ClickHouseDisk);
+    assert!(!ch_samples.is_empty());
+    let scope = ch_samples[0].scope.clone();
+    for day in 1..=4_i64 {
+        sqlx::query(
+            r#"INSERT INTO "InstanceCapacitySample"
+               ("_id", "version", "check", "scope", "value", "limit", "sampledAt")
+               VALUES ($1, 1, 'clickhouse-disk', $2, $3::float8::numeric, $4::float8::numeric, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(&scope)
+        .bind((day as f64) * 1_000_000_000.0)
+        .bind(100_000_000_000.0_f64)
+        .bind(now - ChronoDuration::days(5 - day))
+        .execute(&pool)
+        .await?;
+    }
+    let (ch_eval2, _) = read_clickhouse_disk_capacity(&deps, &settings, now, false).await;
+    assert_eq!(ch_eval2.kind, CapacityCheckKind::ClickHouseDisk);
+
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "clickhouseCapacityNotificationEnabled", "createdAt", "updatedAt")
+           VALUES ($1, 1, FALSE, NOW(), NOW())
+           ON CONFLICT ("_id") DO UPDATE SET "clickhouseCapacityNotificationEnabled" = FALSE"#,
+    )
+    .bind(GLOBAL_CONFIG_ID)
+    .execute(&pool)
+    .await?;
+    let (ch_disabled, _) = read_clickhouse_disk_capacity(&deps, &settings, now, false).await;
+    assert!(!ch_disabled.is_enabled);
+
+    // 2. Notification state machine: disabled-while-open, unknown hold, cooldown hold, told_elsewhere, failed delivery (0 admins), not-applicable resolution!
+    let dispatcher = ChannelDispatcher::from_executor_deps(&deps);
+    let active_log = LatestHealthLog {
+        status: "NotificationActive".to_string(),
+        created_at: now - ChronoDuration::minutes(30),
+        next_check_at: None,
+        metadata: json!({ "notifiedAsCritical": false }),
+    };
+    assert!(
+        apply_health_notification_state_machine(
+            &deps,
+            &dispatcher,
+            &ch_disabled,
+            Some(&active_log),
+            false,
+            now
+        )
+        .await?
+    );
+    assert!(
+        !apply_health_notification_state_machine(
+            &deps,
+            &dispatcher,
+            &ch_disabled,
+            None,
+            false,
+            now
+        )
+        .await?
+    );
+
+    let unknown_eval = evaluation_from_result(evaluate_valkey(&[], 85.0, false), true, now);
+    assert!(
+        !apply_health_notification_state_machine(
+            &deps,
+            &dispatcher,
+            &unknown_eval,
+            None,
+            false,
+            now
+        )
+        .await?
+    );
+
+    let near_eval = evaluate_valkey_memory_reading("Valkey", 90, 100, 85.0, false);
+    let cooldown_log = LatestHealthLog {
+        status: "Failed".to_string(),
+        created_at: now - ChronoDuration::minutes(5),
+        next_check_at: Some(now + ChronoDuration::minutes(30)),
+        metadata: json!({}),
+    };
+    assert!(
+        !apply_health_notification_state_machine(
+            &deps,
+            &dispatcher,
+            &near_eval,
+            Some(&cooldown_log),
+            false,
+            now
+        )
+        .await?
+    );
+    assert!(
+        apply_health_notification_state_machine(&deps, &dispatcher, &near_eval, None, true, now)
+            .await?
+    );
+    assert!(
+        apply_health_notification_state_machine(&deps, &dispatcher, &near_eval, None, false, now)
+            .await?
+    );
+    let na_eval = evaluation_from_result(
+        evaluate_postgres_disk(
+            Some(PostgresDiskReading {
+                total_bytes: None,
+                used_bytes: None,
+                source: None,
+            }),
+            false,
+        ),
+        true,
+        now,
+    );
+    assert!(
+        apply_health_notification_state_machine(
+            &deps,
+            &dispatcher,
+            &na_eval,
+            Some(&active_log),
+            false,
+            now
+        )
+        .await?
+    );
+
+    // 3. Distributed lease skip on both Valkey and LocalCacheBackend + passed deadline early return.
+    let expired = JobDeadline::none();
+    expired.end(crate::execution::DeadlineReason::Shutdown("test".into()));
+    assert_eq!(
+        evaluate_instance_capacity(&deps, &expired)
+            .await?
+            .checks_evaluated,
+        0
+    );
+
+    let local_cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(64));
+    local_cache
+        .set(
+            INSTANCE_CAPACITY_LEASE_KEY,
+            "other-worker".to_string(),
+            Duration::from_secs(60),
+        )
+        .await?;
+    let local_deps = ExecutorDeps::new(pool.clone(), Arc::clone(&pg_service), local_cache);
+    assert!(
+        evaluate_instance_capacity(&local_deps, &JobDeadline::none())
+            .await?
+            .skipped_lease
+    );
+
+    let _ = valkey.delete(INSTANCE_CAPACITY_LEASE_KEY).await;
+    let run_ok = evaluate_instance_capacity(&deps, &JobDeadline::none()).await?;
+    assert_eq!(run_ok.checks_evaluated, 6);
+
+    // 4. ClickHouse disk capacity reader branches: disabled, missing CH, history samples -> forecast!
+    let hs = ou_admin::HealthSettings::default();
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "clickhouseCapacityNotificationEnabled" = FALSE
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .execute(&pool)
+    .await?;
+    let (dis_eval, dis_samples) = read_clickhouse_disk_capacity(&deps, &hs, now, false).await;
+    assert!(!dis_eval.is_enabled);
+    assert!(dis_samples.is_empty());
+
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "clickhouseCapacityNotificationEnabled" = TRUE
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .execute(&pool)
+    .await?;
+    let no_ch_deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::clone(&pg_service),
+        Arc::clone(&deps.cache),
+    );
+    let (_noch_eval, noch_samples) =
+        read_clickhouse_disk_capacity(&no_ch_deps, &hs, now, false).await;
+    assert!(noch_samples.is_empty());
+
+    // Read live CH once to discover exact host:disk scope, then seed InstanceCapacitySample history points for it!
+    let (_live_ch_eval, live_ch_samples) =
+        read_clickhouse_disk_capacity(&deps, &hs, now, false).await;
+    assert!(!live_ch_samples.is_empty());
+    let real_scope = live_ch_samples[0].scope.clone();
+    let real_limit = live_ch_samples[0].limit.unwrap_or(100_000_000_000.0);
+    for day in 1..=5_i64 {
+        crate::test_helpers::seed_row(
+            &pool,
+            "",
+            "InstanceCapacitySample",
+            json!({
+                "check": "clickhouse-disk",
+                "scope": real_scope,
+                "value": real_limit * (0.2 + 0.1 * (day as f64)),
+                "limit": real_limit,
+                "sampledAt": (now - ChronoDuration::days(6 - day)).to_rfc3339()
+            }),
+        )
+        .await?;
+    }
+    let (_forecast_eval, forecast_samples) =
+        read_clickhouse_disk_capacity(&deps, &hs, now, false).await;
+    assert!(!forecast_samples.is_empty());
+
+    // Unreachable ClickHouse + empty mock ClickHouse server + unreachable PG history reader!
+    let bad_ch_deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::clone(&pg_service),
+        Arc::clone(&deps.cache),
+    )
+    .with_clickhouse(crate::test_helpers::unreachable_ch_client()?);
+    let (_err_eval, err_samples) =
+        read_clickhouse_disk_capacity(&bad_ch_deps, &hs, now, true).await;
+    assert!(err_samples.is_empty());
+
+    let empty_ch_app =
+        axum::Router::new().fallback(|| async { (axum::http::StatusCode::OK, "{\"data\":[]}") });
+    let empty_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let empty_addr = empty_listener.local_addr()?;
+    let empty_srv = tokio::spawn(async move {
+        let _ = axum::serve(empty_listener, empty_ch_app).await;
+    });
+    let empty_ch = ou_db_ch::ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new(format!(
+        "http://{empty_addr}"
+    )))?;
+    let empty_ch_deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::clone(&pg_service),
+        Arc::clone(&deps.cache),
+    )
+    .with_clickhouse(empty_ch);
+    let (_empty_eval, empty_samples) =
+        read_clickhouse_disk_capacity(&empty_ch_deps, &hs, now, false).await;
+    assert!(empty_samples.is_empty());
+    empty_srv.abort();
+
+    let _ = valkey.delete(INSTANCE_CAPACITY_LEASE_KEY).await;
+    let _ = valkey.delete(OWN_CHECK_INSTANCE_CAPACITY_KEY).await;
+
+    // Expired deadline skips all 6 readers & state machine cleanly; read_latest_health_log returns None for unknown type.
+    let expired_dl = JobDeadline::none();
+    expired_dl.end(crate::execution::DeadlineReason::Timeout("expired".into()));
+    let exp_sum = evaluate_instance_capacity(&deps, &expired_dl).await?;
+    assert_eq!(exp_sum.checks_evaluated, 0);
+    assert!(read_latest_health_log(&pool, "NoSuchCapacityEventType")
+        .await?
+        .is_none());
+    let _ = valkey.delete(INSTANCE_CAPACITY_LEASE_KEY).await;
+    Ok(())
+}
+
+#[test]
+fn capacity_words_cover_all_forecast_growths_subjects_durations_and_telemetry_writer_install_kinds()
+{
+    let tr = ou_i18n::ServerTranslator::plain(Some("en"));
+    let now = Utc::now();
+
+    // format_capacity_duration (>= 48h days branch) & format_forecast_days (<1 day & NaN)
+    assert!(words::format_capacity_duration(3.0 * 86_400_000.0, &tr, true).contains("3"));
+    assert_eq!(
+        words::format_forecast_days(0.4, &tr, false),
+        "less than a day"
+    );
+    assert_eq!(
+        words::format_forecast_days(f64::NAN, &tr, false),
+        "less than a day"
+    );
+
+    // PgBouncer waiting < 1s -> "none of them yet for a second"
+    let pgb_short = evaluate_pgbouncer(
+        Some(&PgBouncerReading {
+            clients_waiting: vec![2.0],
+            max_wait_ms: 200.0,
+            server_connections: Some(10.0),
+            pool_size: Some(20.0),
+        }),
+        false,
+    );
+    assert!(words::capacity_subject(&pgb_short, "", &tr, false).contains("PgBouncer"));
+    assert!(words::render_capacity_words(&pgb_short, now, "en", false)
+        .measure
+        .contains("none of them yet for a second"));
+
+    // Critical postgres_disk & clickhouse_disk subjects
+    let pg_disk_crit = evaluate_postgres_disk(
+        Some(PostgresDiskReading {
+            used_bytes: Some(96.0 * 1024.0_f64.powi(3)),
+            total_bytes: Some(100.0 * 1024.0_f64.powi(3)),
+            source: Some(PostgresVolumeSource::Chart),
+        }),
+        false,
+    );
+    assert!(words::capacity_subject(&pg_disk_crit, "srv", &tr, false).contains("almost full"));
+
+    let ch_disk_crit = evaluate_clickhouse_disk(
+        Some(&[ClickhouseDiskReading {
+            host: "ch-1".into(),
+            disk_name: "default".into(),
+            used_bytes: 96.0 * 1024.0_f64.powi(3),
+            total_bytes: 100.0 * 1024.0_f64.powi(3),
+            forecast: Some(CapacityForecast {
+                basis: Some(ForecastBasis::Samples),
+                growth: Growth::Full,
+                per_day: None,
+                full_at: None,
+                settles_at: None,
+            }),
+        }]),
+        Some(ClickhouseDiskSettings {
+            is_notification_on: true,
+            near_limit_percent: 80.0,
+        }),
+        Some(InstallKind::DockerCompose),
+        false,
+    );
+    assert!(words::capacity_subject(&ch_disk_crit, "srv", &tr, false).contains("almost full"));
+
+    // Non-disk forecasts (Full, NotGrowing, NotEnoughHistory, Days without full_at)
+    for (growth, expected) in [
+        (Growth::Full, "It is at its limit."),
+        (Growth::NotGrowing, "It is not growing."),
+        (Growth::NotEnoughHistory, "not enough history"),
+        (Growth::Days(5.0), "reaches its limit in about"),
+    ] {
+        let mut r = evaluate_postgres(
+            Some(PostgresReading {
+                in_use: 85.0,
+                max: 100.0,
+            }),
+            false,
+        );
+        r.forecast = Some(CapacityForecast {
+            basis: Some(ForecastBasis::Samples),
+            growth,
+            per_day: Some(10.0),
+            full_at: None,
+            settles_at: None,
+        });
+        let w = words::render_capacity_words(&r, now, "en", false);
+        assert!(
+            w.forecast.as_deref().is_some_and(|s| s.contains(expected)),
+            "expected {expected}, got {:?}",
+            w.forecast
+        );
+    }
+
+    // Probe with empty name falls back to probe_id; generic fallback when all detail options are None
+    let probe_empty = evaluate_probes(
+        Some(&[ProbeReading {
+            probe_id: "probe-uuid-1".into(),
+            probe_name: String::new(),
+            monitors: 20.0,
+            late: 11.0,
+        }]),
+        Some(true),
+        false,
+    );
+    assert!(words::capacity_subject(&probe_empty, "", &tr, false).contains("probe-uuid-1"));
+    let generic = evaluate_postgres(None, false);
+    assert!(words::capacity_subject(&generic, "", &tr, false).contains("near one of its limits"));
+
+    // CapacitySetting::TelemetryWriters across all 4 install kinds
+    for kind in [
+        Some(InstallKind::DockerCompose),
+        Some(InstallKind::Kubernetes),
+        Some(InstallKind::DockerComposeQuickstart),
+        None,
+    ] {
+        let mut r = evaluate_queues(
+            &[QueueReading {
+                queue: "Telemetry".into(),
+                oldest_waiting_ms: Some(120_000.0),
+            }],
+            false,
+            false,
+        );
+        r.install_kind = kind;
+        r.setting = ou_admin::instance_capacity::CapacitySetting::TelemetryWriters;
+        let w = words::render_capacity_words(&r, now, "en", false);
+        assert!(w.setting.contains("telemetry writers"));
+    }
 }

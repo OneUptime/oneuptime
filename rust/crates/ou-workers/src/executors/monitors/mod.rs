@@ -784,6 +784,7 @@ pub(super) async fn load_monitor_template_for_worker(
     }))
 }
 
+#[derive(Clone)]
 struct LoadedMonitorForTemplate {
     monitor_id: Uuid,
     monitor_id_str: String,

@@ -603,4 +603,48 @@ mod tests {
         );
         assert!(root().is_root);
     }
+
+    #[tokio::test]
+    async fn executor_deps_builders_debug_read_stored_value_and_cache_bumps_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        let mut env = EnvSource::new();
+        env.set("ENCRYPTION_SECRET", "primary-sec");
+        env.set("HTTP_PROTOCOL", "https");
+        env.set("HOST", "app.oneuptime.test/");
+        let base = crate::test_helpers::test_deps(pool.clone())
+            .with_env(env)
+            .with_branding(Arc::new(OneUptimeBranding))
+            .with_billing_enabled(true)
+            .with_enterprise_edition(true)
+            .with_enterprise_features(Arc::new(CommunityEditionFeatures))
+            .with_trial_gate(Arc::new(NothingHeldBack))
+            .with_workspace_messaging(Arc::new(NotPortedWorkspaceMessaging))
+            .with_workspace_bot_posts(WorkspaceBotPosts::new(
+                pool.clone(),
+                Arc::new(PgService::new(
+                    Arc::new(ou_db_pg::SqlxPgExecutor::new(pool, None)),
+                    ou_db_pg::PgServiceConfig::default(),
+                )),
+            ));
+        assert!(format!("{base:?}").contains("ExecutorDeps"));
+        assert_eq!(base.public_base_url(), "https://app.oneuptime.test");
+        assert_eq!(base.read_stored_value("plain").as_deref(), Some("plain"));
+        assert!(base.branding.product_name().await.is_none());
+        let _mail = base.effective_mail_service();
+
+        // Deduplicated bump_cache_generations succeeds cleanly in LocalCacheBackend.
+        bump_cache_generations(
+            &base,
+            "ns-test",
+            "desc",
+            &["k1".to_string(), "k1".to_string(), "k2".to_string()],
+            Duration::from_secs(60),
+        )
+        .await;
+        assert!(base.cache.get("ns-test-k1").await?.is_some());
+        assert!(base.cache.get("ns-test-k2").await?.is_some());
+        Ok(())
+    }
 }

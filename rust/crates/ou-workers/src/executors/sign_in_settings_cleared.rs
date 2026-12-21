@@ -1108,4 +1108,249 @@ mod tests {
                 .join(" \u{b7} ")
         );
     }
+
+    #[tokio::test]
+    async fn live_pg_notify_and_send_sign_in_settings_cleared_email_cover_all_flows(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+
+        let pg_service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache: Arc<dyn ou_cache::CacheBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(128));
+        let (mail_service, _sent) = crate::test_helpers::capture_mail_service(&pool, false);
+        let env = Arc::new(ou_config::EnvSource::from_pairs([
+            ("HOST", "status.example.com"),
+            ("HTTP_PROTOCOL", "https"),
+            ("ENCRYPTION_SECRET", "test-secret"),
+        ]));
+        let deps = ExecutorDeps::new(pool.clone(), Arc::clone(&pg_service), Arc::clone(&cache))
+            .with_env(env)
+            .with_mail_service(mail_service);
+
+        let project_id = Uuid::new_v4();
+        let member_id = Uuid::new_v4();
+        let master_id = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "Project",
+            json!({
+                "_id": project_id,
+                "name": "Acme Corp",
+                "slug": "acme-corp",
+                "requireSsoForLogin": true,
+                "manageSignInWithSso": true,
+            }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "User",
+            json!({
+                "_id": member_id,
+                "email": "alice@acme.test",
+                "name": "Alice",
+                "slug": "alice-acme",
+                "timezone": "America/New_York",
+                "clockFormat": "12-hour",
+                "language": "de",
+                "isMasterAdmin": false,
+            }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "User",
+            json!({
+                "_id": master_id,
+                "email": "boss@acme.test",
+                "name": "Boss",
+                "slug": "boss-acme",
+                "isMasterAdmin": true,
+            }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "Team",
+            json!({ "_id": team_id, "projectId": project_id, "name": "Ops", "slug": "ops" }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "TeamMember",
+            json!({
+                "_id": Uuid::new_v4(),
+                "projectId": project_id,
+                "teamId": team_id,
+                "userId": member_id,
+                "hasAcceptedInvitation": true,
+            }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "ProjectSSO",
+            json!({
+                "_id": Uuid::new_v4(),
+                "projectId": project_id,
+                "name": "Okta SSO",
+                "description": "Okta SSO",
+                "signOnURL": "https://okta.example.com/sso",
+                "issuerURL": "https://okta.example.com",
+                "publicCertificate": "cert",
+                "signatureMethod": "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256",
+                "digestMethod": "http://www.w3.org/2001/04/xmlenc#sha256",
+                "isEnabled": true,
+            }),
+        )
+        .await?;
+
+        // 1. notify() skips empty-cleared emails and queues non-empty ones with idempotency key.
+        let empty_job = SignInSettingsClearedEmail {
+            user_id: member_id,
+            cleared_by: SignInSettingsClearedBy::ServerAdmin,
+            cleared_at: Utc::now(),
+            cleared: LocalSignInSettings::default(),
+        };
+        notify(&pool, &[empty_job]).await;
+        let owner_job = SignInSettingsClearedEmail {
+            user_id: member_id,
+            cleared_by: SignInSettingsClearedBy::ProjectOwner { project_id },
+            cleared_at: Utc::now(),
+            cleared: LocalSignInSettings {
+                has_password: true,
+                ..LocalSignInSettings::default()
+            },
+        };
+        notify(&pool, &[owner_job]).await;
+        let queued: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "ou_jobs""#)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(queued, 1);
+
+        // 2. read_sign_in_now: Project SSO for member, ForgotPassword for master admin, Server SSO when GlobalConfig requires it!
+        assert!(matches!(
+            read_sign_in_now(&deps, member_id).await,
+            SignInNow::SingleSignOn { .. }
+        ));
+        assert_eq!(
+            read_sign_in_now(&deps, master_id).await,
+            SignInNow::ForgotPassword
+        );
+        assert_eq!(
+            read_sign_in_now(&deps, Uuid::new_v4()).await,
+            SignInNow::Unknown
+        );
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" ("_id", "version", "requireSsoForLogin", "createdAt", "updatedAt")
+               VALUES ($1, 1, TRUE, NOW(), NOW())
+               ON CONFLICT ("_id") DO UPDATE SET "requireSsoForLogin" = TRUE"#,
+        )
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+        assert!(matches!(
+            read_sign_in_now(&deps, member_id).await,
+            SignInNow::SingleSignOn { .. }
+        ));
+
+        // 3. send_sign_in_settings_cleared_email: invalid payload -> Ok(0); empty cleared -> Ok(0);
+        // missing user -> Ok(0); valid user -> Sent (Ok(1)) + cached dedupe -> Ok(0)!
+        let mk_ctx = |payload: Value| {
+            WorkerJobContext::new(
+                SIGN_IN_SETTINGS_CLEARED_EMAIL_JOB,
+                QueueName::Worker,
+                payload,
+                crate::execution::JobDeadline::none(),
+            )
+        };
+        assert_eq!(
+            send_sign_in_settings_cleared_email(&deps, &mk_ctx(json!({ "bad": true }))).await?,
+            0
+        );
+        assert_eq!(
+            send_sign_in_settings_cleared_email(
+                &deps,
+                &mk_ctx(json!({ "data": empty_job.to_job_data() }))
+            )
+            .await?,
+            0
+        );
+        let nobody_job = SignInSettingsClearedEmail {
+            user_id: Uuid::new_v4(),
+            ..owner_job
+        };
+        assert_eq!(
+            send_sign_in_settings_cleared_email(
+                &deps,
+                &mk_ctx(json!({ "data": nobody_job.to_job_data() }))
+            )
+            .await?,
+            0
+        );
+        assert_eq!(
+            send_sign_in_settings_cleared_email(
+                &deps,
+                &mk_ctx(json!({ "data": owner_job.to_job_data() }))
+            )
+            .await?,
+            1
+        );
+        // Second call hits cache dedupe!
+        assert_eq!(
+            send_sign_in_settings_cleared_email(
+                &deps,
+                &mk_ctx(json!({ "data": owner_job.to_job_data() }))
+            )
+            .await?,
+            0
+        );
+
+        // 4. Mail service unconfigured -> NotSent -> Err on final attempt.
+        let no_mail_deps = ExecutorDeps::new(
+            pool.clone(),
+            pg_service,
+            Arc::new(ou_cache::LocalCacheBackend::new(64)),
+        );
+        let master_job = SignInSettingsClearedEmail {
+            user_id: master_id,
+            cleared_by: SignInSettingsClearedBy::ServerAdmin,
+            cleared_at: Utc::now(),
+            cleared: owner_job.cleared,
+        };
+        let mut final_ctx = mk_ctx(json!({ "data": master_job.to_job_data() }));
+        final_ctx.attempt = 6;
+        final_ctx.max_attempts = 6;
+        assert!(
+            send_sign_in_settings_cleared_email(&no_mail_deps, &final_ctx)
+                .await
+                .is_err()
+        );
+
+        // read_names truncation and dedupe.
+        let long = "X".repeat(150);
+        let kept = read_names(&[
+            long,
+            "  ".to_string(),
+            "Alpha".to_string(),
+            "alpha".to_string(),
+        ]);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].len(), MAX_SSO_PROVIDER_NAME_LENGTH);
+        Ok(())
+    }
 }

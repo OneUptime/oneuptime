@@ -611,7 +611,7 @@ pub async fn linked_resources(pool: &PgPool, project: Uuid, monitor_id: &str) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{is_read_together, parse_pg_uuid};
+    use super::*;
     use crate::monitor_resources::refs::series_refs;
     use serde_json::{json, Map, Value};
     use uuid::Uuid;
@@ -683,5 +683,208 @@ mod tests {
             "Docker",
         );
         assert!(is_read_together(&docker_dropped));
+    }
+
+    #[tokio::test]
+    async fn live_pg_resolves_configured_series_manual_and_network_device_resources(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "Project",
+            json!({ "_id": project_id, "name": "ResProj", "slug": "resproj" }),
+        )
+        .await?;
+
+        let host_id = Uuid::new_v4();
+        let svc_id = Uuid::new_v4();
+        let dev_id = Uuid::new_v4();
+        let db_id = Uuid::new_v4();
+        let mon_id = Uuid::new_v4();
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "Host",
+            json!({ "_id": host_id, "projectId": project_id, "name": "Web 01", "slug": "web-01", "hostIdentifier": "web-01.prod" }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "Service",
+            json!({ "_id": svc_id, "projectId": project_id, "name": "Checkout API", "slug": "checkout-api" }),
+        )
+        .await?;
+        let mon_status_id = Uuid::new_v4();
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "MonitorStatus",
+            json!({ "_id": mon_status_id, "projectId": project_id, "name": "Up", "slug": "up", "color": "#22c55e", "priority": 1 }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "NetworkDevice",
+            json!({ "_id": dev_id, "projectId": project_id, "name": "Core Switch", "slug": "core-switch", "hostname": "10.0.0.1" }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "DatabaseServer",
+            json!({ "_id": db_id, "projectId": project_id, "name": "Orders PG", "slug": "orders-pg", "dbSystem": "postgresql", "databaseIdentifier": "pg|orders.example.com:5432" }),
+        )
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "DatabaseServerEndpoint" ("_id", "version", "projectId", "databaseServerId", "endpoint", "isPrimary", "source", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'orders.example.com:5432', TRUE, 'user', NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(db_id)
+        .execute(&pool)
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "Monitor",
+            json!({ "_id": mon_id, "projectId": project_id, "name": "Core Mon", "slug": "core-mon", "monitorType": "Host", "currentMonitorStatusId": mon_status_id }),
+        )
+        .await?;
+        sqlx::query(r#"INSERT INTO "MonitorHost" ("monitorId", "hostId") VALUES ($1, $2)"#)
+            .bind(mon_id)
+            .bind(host_id)
+            .execute(&pool)
+            .await?;
+
+        // 1. resolve_many_series with batchable (by-id, by-name) + non-batchable (bad uuid, NUL byte in name)!
+        let s1 = labels(json!({
+            "host.name": "web-01.prod",
+            "service.name": "Checkout API",
+        }));
+        let s2 = labels(json!({ "oneuptime.service.id": svc_id.to_string() }));
+        let s3 = labels(json!({
+            "oneuptime.host.id": "not-a-valid-uuid",
+            "service.name": "Checkout API"
+        }));
+        let s_nul = labels(json!({
+            "host.name": "bad\0name",
+        }));
+        let many =
+            resolve_many_series(&pool, project_id, &[&s1, &s2, &s3, &s_nul], "Metrics").await?;
+        assert_eq!(many.len(), 4);
+        assert!(many[0]
+            .as_ref()
+            .is_some_and(|r| r.ids(ResourceKind::Host).contains(&host_id.to_string())));
+        assert!(many[1]
+            .as_ref()
+            .is_some_and(|r| r.ids(ResourceKind::Service).contains(&svc_id.to_string())));
+        assert!(many[2].is_none());
+        assert!(many[3].is_none());
+        assert!(resolve_many_series(&pool, project_id, &[], "Metrics")
+            .await?
+            .is_empty());
+
+        // 2. series_resources directly + configured_resources database endpoint lookup!
+        let one = series_resources(&pool, project_id, &s1, "Metrics").await?;
+        assert!(one.ids(ResourceKind::Host).contains(&host_id.to_string()));
+        assert!(series_resources(&pool, project_id, &Map::new(), "Metrics")
+            .await?
+            .is_empty());
+
+        let trace_db_steps = json!({
+            "_type": "MonitorSteps",
+            "value": { "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": { "traceMonitor": { "attributes": {
+                    "server.address": "orders.example.com",
+                    "server.port": "5432",
+                    "db.system": "postgresql"
+                } } }
+            }] }
+        });
+        let db_cfg = configured_resources(
+            &pool,
+            project_id,
+            &mon_id.to_string(),
+            "Traces",
+            Some(&trace_db_steps),
+        )
+        .await;
+        assert!(db_cfg
+            .ids(ResourceKind::DatabaseServer)
+            .contains(&db_id.to_string()));
+
+        // 3. configured_resources (Host step with renamed resourceId).
+        let host_steps = json!({
+            "_type": "MonitorSteps",
+            "value": { "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": { "hostMonitor": { "hostIdentifier": "old-name", "resourceId": host_id.to_string() } }
+            }] }
+        });
+        let cfg = configured_resources(
+            &pool,
+            project_id,
+            &mon_id.to_string(),
+            "Host",
+            Some(&host_steps),
+        )
+        .await;
+        assert!(cfg.ids(ResourceKind::Host).contains(&host_id.to_string()));
+
+        // 4. linked_by_hand, network_devices_reported_on, and linked_resources.
+        sqlx::query(r#"UPDATE "Monitor" SET "networkDeviceId" = $2 WHERE "_id" = $1"#)
+            .bind(mon_id)
+            .bind(dev_id)
+            .execute(&pool)
+            .await?;
+        let manual = linked_by_hand(&pool, project_id, mon_id).await?;
+        assert!(manual
+            .ids(ResourceKind::Host)
+            .contains(&host_id.to_string()));
+
+        let reported = network_devices_reported_on(&pool, project_id, mon_id).await?;
+        assert!(reported.contains(&dev_id.to_string()));
+
+        let linked = linked_resources(&pool, project_id, &mon_id.to_string()).await;
+        assert!(linked
+            .ids(ResourceKind::Host)
+            .contains(&host_id.to_string()));
+        assert!(linked
+            .ids(ResourceKind::NetworkDevice)
+            .contains(&dev_id.to_string()));
+        assert!(linked_resources(&pool, project_id, "not-a-uuid")
+            .await
+            .is_empty());
+
+        // 5. Unreachable pool falls back gracefully (never panics or crashes caller).
+        let bad_pool = crate::test_helpers::unreachable_pg_pool()?;
+        assert!(series_resources(&bad_pool, project_id, &s1, "Metrics")
+            .await
+            .is_err());
+        assert!(linked_by_hand(&bad_pool, project_id, mon_id).await.is_err());
+        assert!(linked_resources(&bad_pool, project_id, &mon_id.to_string())
+            .await
+            .is_empty());
+        assert!(network_devices_reported_on(&bad_pool, project_id, mon_id)
+            .await
+            .is_err());
+        assert!(configured_resources(
+            &bad_pool,
+            project_id,
+            &mon_id.to_string(),
+            "Host",
+            Some(&host_steps)
+        )
+        .await
+        .is_empty());
+        Ok(())
     }
 }

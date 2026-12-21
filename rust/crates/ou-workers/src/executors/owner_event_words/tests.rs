@@ -72,3 +72,74 @@ fn a_batch_is_ordered_by_when_its_rows_were_made_then_by_id() {
     in_batch_order(&mut members);
     assert_eq!(members[0].id, b);
 }
+
+#[tokio::test]
+async fn live_pg_owner_event_words_helpers_cover_declared_by_identified_at_and_unhandled_kind(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = crate::test_helpers::test_deps(pool.clone());
+    let pid = Uuid::new_v4();
+    let pid_str = pid.to_string();
+    crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "Project",
+        serde_json::json!({ "_id": pid, "name": "OEW", "slug": "oew" }),
+    )
+    .await?;
+
+    // Unhandled kind in prepare() returns Ok(None).
+    let notice = Notice::of(
+        OwnerNotificationKind::IncidentOwnerAdded,
+        pid,
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    assert!(prepare(&deps, &notice).await?.is_none());
+
+    // declared_by: user (name + email) -> probe name -> "OneUptime" fallback!
+    let uid = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        "",
+        "User",
+        serde_json::json!({ "_id": uid, "name": "Jane Doe", "email": "jane@example.com" }),
+    )
+    .await?;
+    let probe_id = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "Probe",
+        serde_json::json!({
+            "_id": probe_id,
+            "name": "EU Probe",
+            "key": "k-oew",
+            "probeVersion": "1.0.0",
+            "isGlobalProbe": false,
+            "shouldAutoEnableProbeOnNewMonitors": false
+        }),
+    )
+    .await?;
+    assert_eq!(
+        declared_by(&pool, Some(uid), Some(probe_id)).await,
+        "Jane Doe (jane@example.com)"
+    );
+    assert_eq!(declared_by(&pool, None, Some(probe_id)).await, "EU Probe");
+    assert_eq!(declared_by(&pool, None, None).await, "OneUptime");
+
+    // identified_at falls back to created_at when no timeline rows exist.
+    let now = Utc::now();
+    assert_eq!(
+        identified_at(
+            &pool,
+            "IncidentStateTimeline",
+            "incidentId",
+            Uuid::new_v4(),
+            Some(now)
+        )
+        .await,
+        now
+    );
+    Ok(())
+}

@@ -341,6 +341,11 @@ impl ServerAlertTests for NotServedServerAlertTests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::executors::server_alert_destinations::{
+        DestinationKind, DestinationRegion, ServerAlertDestination,
+    };
+    use crate::test_helpers::{capture_mail_service, test_deps};
+    use uuid::Uuid;
 
     #[test]
     fn a_number_is_taken_as_typed_or_as_its_digits() {
@@ -359,6 +364,7 @@ mod tests {
         assert_eq!(read_phone("07911 123456").as_deref(), Some("07911123456"));
         assert_eq!(read_phone("call me"), None);
         assert_eq!(read_phone("+1 23"), None);
+        assert_eq!(read_phone(&"1".repeat(35)), None);
         assert_eq!(read_phone(""), None);
     }
 
@@ -385,5 +391,105 @@ mod tests {
                 {"channel": "masterAdmins", "took": true, "said": null},
             ]})
         );
+    }
+
+    #[tokio::test]
+    async fn live_pg_server_alert_tests_covers_channels_refusals_and_not_served(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dummy_dest = ServerAlertDestination {
+            id: "d1".into(),
+            kind: DestinationKind::Webhook,
+            name: "Hook".into(),
+            url: "http://127.0.0.1:1/hook".into(),
+            secret: String::new(),
+            key: String::new(),
+            region: DestinationRegion::Us,
+            project_id: String::new(),
+            on_call_policy_id: String::new(),
+            added_at: String::new(),
+        };
+        let not_served = NotServedServerAlertTests;
+        assert_eq!(
+            not_served.read_answer().await,
+            json!({ "reach": Value::Null, "told": Value::Null })
+        );
+        assert_eq!(
+            not_served.send_test(None).await,
+            Err(SERVER_ALERT_TESTS_NOT_SERVED.to_string())
+        );
+        let ns_dest = not_served.send_destination_test(&dummy_dest).await;
+        assert!(!ns_dest.took);
+        assert_eq!(ns_dest.said.as_deref(), Some(SERVER_ALERT_TESTS_NOT_SERVED));
+
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let (mail_svc, sent) = capture_mail_service(&pool, false);
+        let deps = test_deps(pool.clone()).with_mail_service(mail_svc);
+
+        // Configure invalid SMS + invalid admin email + push enabled in GlobalConfig
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" ("_id", "serverAlertPhoneNumber", "isServerAlertPushOn", "adminNotificationEmail", "version")
+               VALUES ($1, 'not-a-phone', TRUE, 'not-an-email', 1)
+               ON CONFLICT ("_id") DO UPDATE
+               SET "serverAlertPhoneNumber" = 'not-a-phone',
+                   "isServerAlertPushOn" = TRUE,
+                   "adminNotificationEmail" = 'not-an-email'"#,
+        )
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+
+        let live = LiveServerAlertTests::new(deps.clone())
+            .with_destination_sender(ServerAlertDestinationSender::new(&deps));
+        let answer = live.read_answer().await;
+        assert!(answer.is_object());
+
+        // Missing requester email -> MasterAdmins refused with NO_OWN_EMAIL; SMS/Email refused too!
+        let r1 = live.send_test(None).await?;
+        assert!(r1
+            .iter()
+            .any(|r| r.channel == ServerAlertChannel::Push && !r.took));
+        assert!(r1.iter().any(
+            |r| r.channel == ServerAlertChannel::Sms && r.said.as_deref() == Some(NOT_A_NUMBER)
+        ));
+        assert!(r1
+            .iter()
+            .any(|r| r.channel == ServerAlertChannel::Email
+                && r.said.as_deref() == Some(NOT_AN_EMAIL)));
+        assert!(r1
+            .iter()
+            .any(|r| r.channel == ServerAlertChannel::MasterAdmins
+                && r.said.as_deref() == Some(NO_OWN_EMAIL)));
+
+        // Valid SMS + valid admin email + valid requester email -> exercises send_sms & send_email paths!
+        sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "serverAlertPhoneNumber" = '+14155551234',
+                   "adminNotificationEmail" = 'admin@example.com'
+               WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+        let r2 = live.send_test(Some("owner@example.com")).await?;
+        assert!(r2
+            .iter()
+            .any(|r| r.channel == ServerAlertChannel::Email && r.took));
+        assert!(r2
+            .iter()
+            .any(|r| r.channel == ServerAlertChannel::MasterAdmins && r.took));
+        assert_eq!(sent.lock().await.len(), 2);
+
+        // Destination test delegates cleanly (SSRF-blocked loopback returns took=false).
+        let d_res = live.send_destination_test(&dummy_dest).await;
+        assert!(!d_res.took);
+
+        // Broken pool exercises send_test error mapping.
+        let bad_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(100))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        let bad_live = LiveServerAlertTests::new(test_deps(bad_pool));
+        assert!(bad_live.send_test(None).await.is_err());
+
+        Ok(())
     }
 }

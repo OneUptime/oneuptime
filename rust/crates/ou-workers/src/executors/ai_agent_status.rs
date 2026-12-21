@@ -468,6 +468,12 @@ pub async fn update_ai_agent_connection_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_helpers::{capture_mail_service, seed_row};
+    use chrono::Duration as ChronoDuration;
+    use ou_cache::{CacheBackend, LocalCacheBackend};
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use serde_json::json;
+    use std::sync::Arc;
 
     #[test]
     fn only_a_change_from_a_status_it_had_is_told() {
@@ -494,5 +500,132 @@ mod tests {
             notice_words(AiAgentConnectionStatus::Connected, "Build agent").1,
             "[AI Agent Connected] Build agent"
         );
+    }
+
+    #[tokio::test]
+    async fn live_pg_ai_agent_connection_status_flips_and_notifies_owners(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let (mail_svc, _sent) = capture_mail_service(&pool, false);
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let deps = ExecutorDeps::new(
+            pool.clone(),
+            pg_service,
+            Arc::new(LocalCacheBackend::new(64)) as Arc<dyn CacheBackend>,
+        )
+        .with_mail_service(mail_svc);
+
+        let pid = Uuid::new_v4();
+        let pid_str = pid.to_string();
+        seed_row(
+            &pool,
+            &pid_str,
+            "Project",
+            json!({ "_id": pid, "name": "AIP", "slug": "aip" }),
+        )
+        .await?;
+        let owner_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "User",
+            json!({ "_id": owner_id, "email": "aiown@example.com", "name": "AI Owner" }),
+        )
+        .await?;
+        let team_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "Team",
+            json!({ "_id": team_id, "name": "AITeam", "slug": "aiteam" }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "TeamMember",
+            json!({ "teamId": team_id, "userId": owner_id, "hasAcceptedInvitation": true }),
+        )
+        .await?;
+
+        let now = Utc::now();
+        let silent_agent = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "AIAgent",
+            json!({
+                "_id": silent_agent,
+                "name": "SilentBot",
+                "description": "Goes quiet",
+                "key": "ak-1",
+                "aiAgentVersion": "1.0.0",
+                "connectionStatus": "connected",
+                "lastAlive": (now - ChronoDuration::minutes(15)).to_rfc3339()
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "AIAgentOwnerUser",
+            json!({ "aiAgentId": silent_agent, "userId": owner_id }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "AIAgentOwnerTeam",
+            json!({ "aiAgentId": silent_agent, "teamId": team_id }),
+        )
+        .await?;
+
+        let fresh_agent = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "AIAgent",
+            json!({
+                "_id": fresh_agent,
+                "name": "FreshBot",
+                "key": "ak-2",
+                "aiAgentVersion": "1.0.0",
+                "connectionStatus": "disconnected",
+                "lastAlive": (now - ChronoDuration::seconds(10)).to_rfc3339()
+            }),
+        )
+        .await?;
+
+        let run = update_ai_agent_connection_status(&deps, &JobDeadline::none()).await?;
+        assert_eq!(run.disconnected, 1);
+        assert_eq!(run.connected, 1);
+        assert_eq!(run.failed, 0);
+
+        // Agent with NULL previous connectionStatus flips silently without emailing owners; expired deadline is a no-op!
+        let init_agent = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "AIAgent",
+            json!({
+                "_id": init_agent,
+                "name": "InitBot",
+                "key": "ak-3",
+                "aiAgentVersion": "1.0.0",
+                "lastAlive": (now - ChronoDuration::minutes(20)).to_rfc3339()
+            }),
+        )
+        .await?;
+        let expired = JobDeadline::none();
+        expired.end(crate::execution::DeadlineReason::Timeout("expired".into()));
+        let exp_run = update_ai_agent_connection_status(&deps, &expired).await?;
+        assert_eq!(exp_run.moved(), 0);
+        let init_run = update_ai_agent_connection_status(&deps, &JobDeadline::none()).await?;
+        assert_eq!(init_run.disconnected, 1);
+        assert_eq!(init_run.told, 0);
+        Ok(())
     }
 }

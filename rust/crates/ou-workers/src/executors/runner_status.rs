@@ -776,3 +776,178 @@ pub async fn update_runner_live_status(
     }
     Ok(run)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_helpers::{capture_mail_service, seed_row};
+    use ou_cache::{CacheBackend, LocalCacheBackend};
+    use ou_config::EnvSource;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn live_pg_runner_live_status_covers_all_transitions_and_products_off(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let (mail_svc, _sent) = capture_mail_service(&pool, false);
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let cache = Arc::new(LocalCacheBackend::new(128));
+        let deps = ExecutorDeps::new(
+            pool.clone(),
+            Arc::clone(&pg_service),
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+        )
+        .with_mail_service(mail_svc);
+
+        // 1. SERVER_PRODUCTS=monitors turns off Runbooks & Code -> is_runner_work_off = true!
+        let mut off_env = EnvSource::new();
+        off_env.set("SERVER_PRODUCTS", "monitors");
+        let off_deps = deps.clone().with_env(off_env);
+        let off_run = update_runner_live_status(&off_deps, &JobDeadline::none()).await?;
+        assert!(off_run.is_runner_work_off);
+
+        // 2. Seed Project, owner User, owner Team, and Runners across all 4 passes:
+        //    - silent connected global Runner (marked disconnected + WentOffline)
+        //    - silent connected project Runner (marked disconnected + WentOffline + notifies owner)
+        //    - marked-offline project Runner that heartbeated recently (BackOnline + notifies owner)
+        //    - marked-offline global Runner that heartbeated then went silent again (StillOffline)
+        let pid = Uuid::new_v4();
+        let pid_str = pid.to_string();
+        seed_row(
+            &pool,
+            &pid_str,
+            "Project",
+            json!({ "_id": pid, "name": "RunProj", "slug": "runproj" }),
+        )
+        .await?;
+        let owner_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "User",
+            json!({ "_id": owner_id, "email": "runown@example.com", "name": "Run Owner" }),
+        )
+        .await?;
+        let team_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "Team",
+            json!({ "_id": team_id, "name": "RunOps", "slug": "runops" }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "TeamMember",
+            json!({ "teamId": team_id, "userId": owner_id, "hasAcceptedInvitation": true }),
+        )
+        .await?;
+
+        let now = Utc::now();
+        let global_silent = Uuid::new_v4();
+        seed_row(
+            &pool,
+            "",
+            "Runner",
+            json!({
+                "_id": global_silent,
+                "projectId": null,
+                "name": "Global-1",
+                "key": "rk-g1",
+                "isGlobalRunner": true,
+                "connectionStatus": "connected",
+                "lastAlive": (now - ChronoDuration::minutes(20)).to_rfc3339()
+            }),
+        )
+        .await?;
+        let proj_silent = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "Runner",
+            json!({
+                "_id": proj_silent,
+                "name": "Proj-Silent",
+                "description": "Edge runner",
+                "key": "rk-p1",
+                "isGlobalRunner": false,
+                "connectionStatus": "connected",
+                "lastAlive": (now - ChronoDuration::minutes(15)).to_rfc3339()
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "RunnerOwnerUser",
+            json!({ "runnerId": proj_silent, "userId": owner_id }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "RunnerOwnerTeam",
+            json!({ "runnerId": proj_silent, "teamId": team_id }),
+        )
+        .await?;
+
+        let proj_back = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "Runner",
+            json!({
+                "_id": proj_back,
+                "name": "Proj-Back",
+                "key": "rk-p2",
+                "isGlobalRunner": false,
+                "connectionStatus": "connected",
+                "lastAlive": (now - ChronoDuration::seconds(30)).to_rfc3339(),
+                "markedOfflineAt": (now - ChronoDuration::minutes(20)).to_rfc3339()
+            }),
+        )
+        .await?;
+        let global_still = Uuid::new_v4();
+        seed_row(
+            &pool,
+            "",
+            "Runner",
+            json!({
+                "_id": global_still,
+                "projectId": null,
+                "name": "Global-Still",
+                "key": "rk-g2",
+                "isGlobalRunner": true,
+                "connectionStatus": "disconnected",
+                "lastAlive": (now - ChronoDuration::minutes(10)).to_rfc3339(),
+                "markedOfflineAt": (now - ChronoDuration::minutes(25)).to_rfc3339()
+            }),
+        )
+        .await?;
+
+        // Prime downtime grace key so can_mark_offline = true!
+        cache
+            .set(
+                &format!("{RUNNER_DOWNTIME_GRACE_NAMESPACE}-ticked-recently"),
+                "1".to_string(),
+                std::time::Duration::from_secs(600),
+            )
+            .await?;
+
+        let run = update_runner_live_status(&deps, &JobDeadline::none()).await?;
+        assert!(run.can_mark_offline);
+        assert_eq!(run.marked_disconnected, 2);
+        assert_eq!(run.went_offline, 2);
+        assert_eq!(run.still_offline, 1);
+        assert_eq!(run.back_online, 1);
+        assert!(run.moved() >= 6);
+        Ok(())
+    }
+}

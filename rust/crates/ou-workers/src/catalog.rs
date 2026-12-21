@@ -1209,8 +1209,9 @@ pub fn register_catalog(
 #[cfg(test)]
 mod tests {
     use super::{
-        find_job_spec, register_catalog, DomainExecutorRegistry, InMemoryDomainExecutor, JobKind,
-        INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS, INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS,
+        find_job_spec, register_catalog, DomainExecutorRegistry, DomainJobExecutor,
+        InMemoryDomainExecutor, JobDomain, JobKind, INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS,
+        INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS,
     };
     use crate::cron::JobDictionary;
     use crate::queues::read_worker_queues;
@@ -1307,5 +1308,28 @@ mod tests {
                 assert_eq!(dict.timeout_ms(name), node_ms, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn registry_job_overrides_and_shadowed_domain_jobs_detect_shadowing() {
+        let mut reg = DomainExecutorRegistry::new(Arc::new(InMemoryDomainExecutor::new()));
+        let exec: Arc<dyn DomainJobExecutor> = Arc::new(InMemoryDomainExecutor::new());
+        reg.register_domain(JobDomain::Monitor, Arc::clone(&exec));
+        reg.register_job("Monitor:TrimAgedStoredChecks", Arc::clone(&exec));
+        reg.register_job(
+            "ScheduledMaintenance:ChangeStateToOngoing",
+            Arc::clone(&exec),
+        );
+        assert_eq!(
+            reg.job_overrides(),
+            vec![
+                "Monitor:TrimAgedStoredChecks",
+                "ScheduledMaintenance:ChangeStateToOngoing"
+            ]
+        );
+        assert_eq!(
+            reg.shadowed_domain_jobs(),
+            vec!["Monitor:TrimAgedStoredChecks"]
+        );
     }
 }

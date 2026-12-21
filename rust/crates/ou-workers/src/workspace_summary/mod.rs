@@ -701,4 +701,138 @@ mod tests {
             json!({ "channelName": "dev", "isPosted": false, "reason": SEND_FAILED_REASON })
         );
     }
+
+    #[tokio::test]
+    async fn live_pg_workspace_summary_sender_covers_not_found_invalid_slack_and_teams_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let pid = Uuid::new_v4();
+        let pid_str = pid.to_string();
+        crate::test_helpers::seed_row(
+            &pool,
+            &pid_str,
+            "Project",
+            json!({ "_id": pid, "name": "WS", "slug": "ws" }),
+        )
+        .await?;
+
+        let pg_service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let posts = WorkspaceBotPosts::new(pool.clone(), Arc::clone(&pg_service));
+        let sender =
+            SummarySender::new(pool.clone(), pg_service, posts, "https://ou.test/dashboard");
+        let now = Utc::now();
+
+        // 1. Missing summary -> NotFound.
+        assert!(matches!(
+            sender.send_summary(Uuid::new_v4(), None, false, now).await,
+            Err(SummarySendError::NotFound)
+        ));
+
+        let recurring = json!({
+            "_type": "Recurring",
+            "value": {
+                "intervalType": "Day",
+                "intervalCount": { "_type": "PositiveNumber", "value": 1 }
+            }
+        });
+
+        // 2. Empty channelNames -> NotSendable + writes failure log row on scheduled send!
+        let bad_chan_id = Uuid::new_v4();
+        crate::test_helpers::seed_row(
+            &pool,
+            &pid_str,
+            "WorkspaceNotificationSummary",
+            json!({
+                "_id": bad_chan_id,
+                "name": "NoChan",
+                "workspaceType": "Slack",
+                "summaryType": "Incident",
+                "recurringInterval": recurring,
+                "channelNames": [],
+                "summaryItems": ["Total Count"]
+            }),
+        )
+        .await?;
+        assert!(matches!(
+            sender.send_summary(bad_chan_id, None, false, now).await,
+            Err(SummarySendError::NotSendable(_))
+        ));
+
+        // 3. Unsupported workspaceType -> NotSendable.
+        let bad_ws_id = Uuid::new_v4();
+        crate::test_helpers::seed_row(
+            &pool,
+            &pid_str,
+            "WorkspaceNotificationSummary",
+            json!({
+                "_id": bad_ws_id,
+                "name": "BadWS",
+                "workspaceType": "CarrierPigeon",
+                "summaryType": "Incident",
+                "recurringInterval": recurring,
+                "channelNames": ["ops"],
+                "summaryItems": ["Total Count"]
+            }),
+        )
+        .await?;
+        assert!(matches!(
+            sender.send_summary(bad_ws_id, None, true, now).await,
+            Err(SummarySendError::NotSendable(_))
+        ));
+
+        // 4. Slack summary with unconfigured auth -> test returns TestNotPosted, scheduled logs failure & returns Ok!
+        let slack_sum_id = Uuid::new_v4();
+        crate::test_helpers::seed_row(
+            &pool,
+            &pid_str,
+            "WorkspaceNotificationSummary",
+            json!({
+                "_id": slack_sum_id,
+                "name": "Weekly Ops",
+                "workspaceType": "Slack",
+                "summaryType": "Incident",
+                "recurringInterval": recurring,
+                "channelNames": ["#ops"],
+                "summaryItems": ["Total Count"],
+                "numberOfDaysOfData": 7
+            }),
+        )
+        .await?;
+        assert!(matches!(
+            sender
+                .send_summary(slack_sum_id, Some(Uuid::new_v4()), true, now)
+                .await,
+            Err(SummarySendError::TestNotPosted { .. })
+        ));
+        let sched_res = sender.send_summary(slack_sum_id, None, false, now).await?;
+        assert_eq!(sched_res.len(), 1);
+        assert!(!sched_res[0].is_posted);
+
+        // 5. Microsoft Teams summary exercises teams_team_of error path!
+        let teams_sum_id = Uuid::new_v4();
+        crate::test_helpers::seed_row(
+            &pool,
+            &pid_str,
+            "WorkspaceNotificationSummary",
+            json!({
+                "_id": teams_sum_id,
+                "name": "Teams Ops",
+                "workspaceType": "MicrosoftTeams",
+                "teamName": "MissingTeam",
+                "summaryType": "Alert",
+                "recurringInterval": recurring,
+                "channelNames": ["General"],
+                "summaryItems": ["Total Count"],
+                "numberOfDaysOfData": 7
+            }),
+        )
+        .await?;
+        let teams_res = sender.send_summary(teams_sum_id, None, false, now).await?;
+        assert_eq!(teams_res.len(), 1);
+        assert!(!teams_res[0].is_posted);
+        Ok(())
+    }
 }

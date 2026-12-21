@@ -271,5 +271,43 @@ mod tests {
         assert_eq!(sql.monitor_destination, "db.acme.com:5432/app");
         let none = monitor_destination_info(None, None);
         assert_eq!(none, MonitorDestinationInfo::default());
+
+        // Non-default NTP port, empty SNMP host, DNS without hostname, Database type, raw/non-wrapped values
+        let ntp_alt = monitor_destination_info(
+            Some("NTP"),
+            Some(&steps(json!({
+                "monitorDestination": "ntp.internal",
+                "monitorDestinationPort": 1123
+            }))),
+        );
+        assert_eq!(ntp_alt.monitor_destination, "ntp.internal:1123");
+
+        let snmp_empty = monitor_destination_info(
+            Some("Network Device"),
+            Some(&steps(
+                json!({"snmpMonitor": {"hostname": "", "port": 1161}}),
+            )),
+        );
+        assert_eq!(snmp_empty.monitor_destination, "");
+
+        let dns_no_host = monitor_destination_info(
+            Some("DNS"),
+            Some(&steps(json!({"dnsMonitor": {"queryName": "acme.com"}}))),
+        );
+        assert_eq!(dns_no_host.monitor_destination, "acme.com");
+
+        let db = monitor_destination_info(
+            Some("Database"),
+            Some(&steps(json!({
+                "databaseMonitor": {"host": "pg.internal", "databaseName": "main"}
+            }))),
+        );
+        assert_eq!(db.monitor_destination, "pg.internal/main");
+
+        let non_scalar = monitor_destination_info(
+            Some("API"),
+            Some(&json!({"monitorStepsInstanceArray": [{"monitorDestination": true}]})),
+        );
+        assert_eq!(non_scalar.monitor_destination, "");
     }
 }

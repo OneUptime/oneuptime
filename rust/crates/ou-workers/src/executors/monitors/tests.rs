@@ -136,3 +136,1333 @@ fn worker_template_step_sync_preserves_targets_and_do_not_sync_fields() {
         worker_extract_removed_auto_resolve(Some(&with_criteria), Some(&cleared));
     assert_eq!(rem_inc.get("crit-1"), Some(&vec!["inc-tpl-1".to_string()]));
 }
+
+#[test]
+fn template_sync_helpers_cover_url_rewrite_do_not_sync_paths_and_edge_cases() {
+    // Container unwrapping (value, data, raw).
+    let v_wrap = json!({ "value": { "a": 1 } });
+    let d_wrap = json!({ "data": { "a": 2 } });
+    let raw = json!({ "a": 3 });
+    assert_eq!(
+        worker_unwrap_container(&v_wrap).and_then(|m| m.get("a")),
+        Some(&json!(1))
+    );
+    assert_eq!(
+        worker_unwrap_container(&d_wrap).and_then(|m| m.get("a")),
+        Some(&json!(2))
+    );
+    assert_eq!(
+        worker_unwrap_container(&raw).and_then(|m| m.get("a")),
+        Some(&json!(3))
+    );
+
+    // All 8 sync path expansions.
+    assert!(!worker_expand_sync_paths("requestBody").is_empty());
+    assert!(!worker_expand_sync_paths("requestHeaders").is_empty());
+    assert!(!worker_expand_sync_paths("requestType").is_empty());
+    assert!(!worker_expand_sync_paths("monitorDestination").is_empty());
+    assert!(!worker_expand_sync_paths("monitorDestinationPort").is_empty());
+    assert!(!worker_expand_sync_paths("monitorCriteria").is_empty());
+    assert!(!worker_expand_sync_paths("customCode").is_empty());
+    assert_eq!(worker_expand_sync_paths("customField"), vec!["customField"]);
+
+    // URL host replacement (auth, IPv6, port, query, errors).
+    assert_eq!(
+        worker_replace_url_host("https://user:pw@tpl.example:8443/p?x=1#f", "10.0.0.1").as_deref(),
+        Ok("https://user:pw@10.0.0.1:8443/p?x=1#f")
+    );
+    assert_eq!(
+        worker_replace_url_host("http://old.example/path", "::1").as_deref(),
+        Ok("http://[::1]/path")
+    );
+    assert!(worker_replace_url_host("not-a-url", "10.0.0.1").is_err());
+    assert!(worker_replace_url_host("https:///no-host", "10.0.0.1").is_err());
+
+    // doNotSyncFields preserves current monitor's headers/body/criteria and errors on step count mismatch.
+    let tpl_api = json!({
+        "monitorStepsInstanceArray": [{
+            "id": "step-1",
+            "monitorDestination": "https://template.example/v2",
+            "requestHeaders": { "X-Tpl": "1" },
+            "requestBody": "{\"tpl\":true}",
+            "doNotSyncFields": ["requestHeaders", "requestBody"]
+        }]
+    });
+    let cur_api = json!({
+        "monitorStepsInstanceArray": [{
+            "id": "step-1",
+            "monitorDestination": "https://real.example/v1",
+            "requestHeaders": { "X-Custom": "keep" },
+            "requestBody": "{\"keep\":true}"
+        }]
+    });
+    let synced_api =
+        worker_build_synced_steps("API", &tpl_api, Some(&cur_api), None).unwrap_or_default();
+    assert_eq!(
+        synced_api["monitorStepsInstanceArray"][0]["requestHeaders"]["X-Custom"],
+        "keep"
+    );
+    assert_eq!(
+        synced_api["monitorStepsInstanceArray"][0]["requestBody"],
+        "{\"keep\":true}"
+    );
+    // Step count mismatch with doNotSyncFields fails!
+    let two_steps = json!({
+        "monitorStepsInstanceArray": [
+            { "id": "s1" },
+            { "id": "s2" }
+        ]
+    });
+    assert!(worker_build_synced_steps("API", &tpl_api, Some(&two_steps), None).is_err());
+
+    // Network device multi-step / missing device / auto_dev_id provenance.
+    let tpl_nd = json!({
+        "monitorStepsInstanceArray": [{
+            "id": "s1",
+            "networkDeviceMonitor": { "networkDeviceId": "tpl-dev", "snmpVersion": "v3" }
+        }]
+    });
+    let synced_auto =
+        worker_build_synced_steps("Network Device", &tpl_nd, None, Some("auto-dev-7"))
+            .unwrap_or_default();
+    assert_eq!(
+        synced_auto["monitorStepsInstanceArray"][0]["networkDeviceMonitor"]["networkDeviceId"],
+        "auto-dev-7"
+    );
+    // Multi-device monitor fails cleanly.
+    let multi_nd = json!({
+        "monitorStepsInstanceArray": [
+            { "id": "s1", "networkDeviceMonitor": { "networkDeviceId": "dev-a" } },
+            { "id": "s2", "networkDeviceMonitor": { "networkDeviceId": "dev-b" } }
+        ]
+    });
+    assert!(worker_build_synced_steps("Network Device", &tpl_nd, Some(&multi_nd), None).is_err());
+    // Missing network device fails cleanly.
+    assert!(worker_build_synced_steps("Network Device", &tpl_nd, None, None).is_err());
+
+    // Ping / Port destination preservation.
+    let tpl_ping = json!({
+        "monitorStepsInstanceArray": [{
+            "id": "s1",
+            "monitorDestination": "1.1.1.1",
+            "monitorDestinationPort": 443
+        }]
+    });
+    let cur_ping = json!({
+        "monitorStepsInstanceArray": [{
+            "id": "s1",
+            "monitorDestination": "10.20.30.40",
+            "monitorDestinationPort": 8443
+        }]
+    });
+    let synced_ping = worker_build_synced_steps("Port", &tpl_ping, Some(&cur_ping), Some("dev-1"))
+        .unwrap_or_default();
+    assert_eq!(
+        synced_ping["monitorStepsInstanceArray"][0]["monitorDestination"],
+        "10.20.30.40"
+    );
+    assert_eq!(
+        synced_ping["monitorStepsInstanceArray"][0]["monitorDestinationPort"],
+        443
+    );
+
+    // Receiving silence cutoff with loss periods + open gap + max extension cap.
+    let base = DateTime::parse_from_rfc3339("2026-04-15T12:00:00Z")
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now());
+    let loss = vec![(base - ChronoDuration::minutes(2), base)];
+    let cutoff_loss = compute_receiving_silence_cutoff_from_periods(&[], &loss, 3, base);
+    assert_eq!(cutoff_loss, base - ChronoDuration::minutes(5));
+    let open_gap = vec![(
+        base - ChronoDuration::minutes(30),
+        base - ChronoDuration::minutes(10),
+    )];
+    let cutoff_open = compute_receiving_silence_cutoff_from_periods(&open_gap, &[], 3, base);
+    assert!(cutoff_open < base - ChronoDuration::minutes(10));
+}
+
+#[tokio::test]
+async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pg_service = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    ));
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(128));
+    let deps = ExecutorDeps::new(pool.clone(), pg_service, cache);
+    let queue = PgJobQueue::new(pool.clone());
+    queue.ensure_schema().await?;
+
+    let project_id = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "Project",
+        json!({ "_id": project_id, "name": "MonProj", "slug": "monproj" }),
+    )
+    .await?;
+
+    let label_id = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "Label",
+        json!({ "_id": label_id, "projectId": project_id, "name": "Prod", "slug": "prod", "color": "#ff0000" }),
+    )
+    .await?;
+
+    // Seed MonitorStatus + Incident/Alert resolved states so monitors & criteria resolution work!
+    let mon_status_id = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "MonitorStatus",
+        json!({ "_id": mon_status_id, "projectId": project_id, "name": "Operational", "slug": "operational", "color": "#22c55e", "priority": 1 }),
+    )
+    .await?;
+    let inc_open_state = Uuid::new_v4();
+    let inc_resolved_state = Uuid::new_v4();
+    let alert_open_state = Uuid::new_v4();
+    let alert_resolved_state = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "IncidentState",
+        json!({ "_id": inc_open_state, "projectId": project_id, "name": "Created", "slug": "created", "color": "#ef4444", "order": 1, "isCreatedState": true }),
+    )
+    .await?;
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "IncidentState",
+        json!({ "_id": inc_resolved_state, "projectId": project_id, "name": "Resolved", "slug": "resolved", "color": "#22c55e", "order": 2, "isResolvedState": true }),
+    )
+    .await?;
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "AlertState",
+        json!({ "_id": alert_open_state, "projectId": project_id, "name": "Created", "color": "#ef4444", "order": 1, "isCreatedState": true }),
+    )
+    .await?;
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "AlertState",
+        json!({ "_id": alert_resolved_state, "projectId": project_id, "name": "Resolved", "color": "#22c55e", "order": 2, "isResolvedState": true }),
+    )
+    .await?;
+
+    // Seed a Website MonitorTemplate + label + two monitors (Website + mismatched Ping) + open Incident & Alert.
+    let tpl_id = Uuid::new_v4();
+    let tpl_steps = json!({
+        "monitorStepsInstanceArray": [{
+            "id": "s1",
+            "monitorDestination": { "_type": "URL", "value": "https://tpl.example/health" },
+            "monitorCriteria": { "monitorCriteriaInstanceArray": [] }
+        }]
+    });
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "MonitorTemplate",
+        json!({
+            "_id": tpl_id,
+            "projectId": project_id,
+            "templateName": "Web Health",
+            "slug": "web-health",
+            "monitorType": "Website",
+            "monitorSteps": tpl_steps,
+            "monitoringInterval": "*/5 * * * *",
+            "minimumProbeAgreement": 2,
+            "customFields": { "tier": "gold" },
+        }),
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorTemplateLabel" ("monitorTemplateId", "labelId") VALUES ($1, $2)"#,
+    )
+    .bind(tpl_id)
+    .bind(label_id)
+    .execute(&pool)
+    .await?;
+
+    let web_mon_id = Uuid::new_v4();
+    let ping_mon_id = Uuid::new_v4();
+    let old_steps = json!({
+        "monitorStepsInstanceArray": [{
+            "id": "s1",
+            "monitorDestination": { "_type": "URL", "value": "https://prod.example/old" },
+            "monitorCriteria": {
+                "monitorCriteriaInstanceArray": [{
+                    "id": "crit-old",
+                    "incidents": [{ "id": "inc-tpl-old", "autoResolveIncident": true }],
+                    "alerts": [{ "id": "alert-tpl-old", "autoResolveAlert": true }]
+                }]
+            }
+        }]
+    });
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "Monitor",
+        json!({
+            "_id": web_mon_id,
+            "projectId": project_id,
+            "name": "Prod Web",
+            "slug": "prod-web",
+            "monitorType": "Website",
+            "currentMonitorStatusId": mon_status_id,
+            "monitorSteps": old_steps,
+        }),
+    )
+    .await?;
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "Monitor",
+        json!({
+            "_id": ping_mon_id,
+            "projectId": project_id,
+            "name": "Prod Ping",
+            "slug": "prod-ping",
+            "monitorType": "Ping",
+            "currentMonitorStatusId": mon_status_id,
+        }),
+    )
+    .await?;
+
+    let inc_sev_id = Uuid::new_v4();
+    let alert_sev_id = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "IncidentSeverity",
+        json!({
+            "_id": inc_sev_id,
+            "projectId": project_id,
+            "name": "Critical",
+            "slug": "critical",
+            "color": "#ef4444",
+            "order": 1,
+            "isArchived": false,
+        }),
+    )
+    .await?;
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "AlertSeverity",
+        json!({
+            "_id": alert_sev_id,
+            "projectId": project_id,
+            "name": "Critical",
+            "slug": "critical",
+            "color": "#ef4444",
+            "order": 1,
+            "isArchived": false,
+        }),
+    )
+    .await?;
+
+    let inc_id = Uuid::new_v4();
+    let alert_id = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "Incident",
+        json!({
+            "_id": inc_id,
+            "projectId": project_id,
+            "title": "Old Criteria Down",
+            "currentIncidentStateId": inc_open_state,
+            "incidentSeverityId": inc_sev_id,
+            "createdCriteriaId": "crit-old",
+            "createdIncidentTemplateId": "inc-tpl-old",
+        }),
+    )
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+        .bind(inc_id)
+        .bind(web_mon_id)
+        .execute(&pool)
+        .await?;
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "Alert",
+        json!({
+            "_id": alert_id,
+            "projectId": project_id,
+            "title": "Old Alert",
+            "monitorId": web_mon_id,
+            "currentAlertStateId": alert_open_state,
+            "alertSeverityId": alert_sev_id,
+            "createdCriteriaId": "crit-old",
+        }),
+    )
+    .await?;
+
+    // 1. Link change with applyTemplateSettings=true + invalid monitorId + missing monitorId + type-mismatch monitor!
+    let link_change_id = Uuid::new_v4();
+    let missing_mon_id = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "MonitorTemplateChange",
+        json!({
+            "_id": link_change_id,
+            "projectId": project_id,
+            "monitorTemplateId": tpl_id,
+            "monitorTemplateName": "Web Health",
+            "status": "Queued",
+            "settings": { "kind": "link", "applyTemplateSettings": true },
+            "monitorIds": [web_mon_id.to_string(), ping_mon_id.to_string(), missing_mon_id.to_string(), "bad-uuid"],
+            "progress": {},
+            "results": [],
+            "resumeCount": 0,
+        }),
+    )
+    .await?;
+
+    let ctx = WorkerJobContext::new(
+        RUN_TEMPLATE_CHANGES_JOB_NAME,
+        QueueName::Worker,
+        json!({ "data": { "projectId": project_id.to_string(), "monitorTemplateChangeId": link_change_id.to_string() } }),
+        JobDeadline::none(),
+    );
+    let processed = run_template_changes(&deps, &ctx).await?;
+    assert_eq!(processed, 1);
+
+    let (status, progress): (String, Value) = sqlx::query_as(
+        r#"SELECT "status", "progress" FROM "MonitorTemplateChange" WHERE "_id" = $1"#,
+    )
+    .bind(link_change_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(status, "Completed");
+    assert_eq!(progress["changed"], 1);
+    assert_eq!(progress["skipped"], 1);
+    assert_eq!(progress["failed"], 2);
+    assert_eq!(progress["resolvedIncidents"], 1);
+    assert_eq!(progress["resolvedAlerts"], 1);
+
+    // 2. Unlink change with clearTemplateSettings=true and deleteTemplateWhenDone=true!
+    let unlink_change_id = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "MonitorTemplateChange",
+        json!({
+            "_id": unlink_change_id,
+            "projectId": project_id,
+            "monitorTemplateId": tpl_id,
+            "monitorTemplateName": "Web Health",
+            "status": "Queued",
+            "settings": { "kind": "unlink", "clearTemplateSettings": true, "deleteTemplateWhenDone": true },
+            "monitorIds": [web_mon_id.to_string(), ping_mon_id.to_string()],
+            "progress": {},
+            "results": [],
+            "resumeCount": 0,
+        }),
+    )
+    .await?;
+    assert!(execute_single_template_change(&deps, unlink_change_id, &JobDeadline::none()).await?);
+    let tpl_deleted: Option<DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "deletedAt" FROM "MonitorTemplate" WHERE "_id" = $1"#)
+            .bind(tpl_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(tpl_deleted.is_some());
+
+    // 3. Link change targeting now-deleted template -> Failed!
+    let missing_tpl_change = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "MonitorTemplateChange",
+        json!({
+            "_id": missing_tpl_change,
+            "projectId": project_id,
+            "monitorTemplateId": tpl_id,
+            "status": "Queued",
+            "settings": { "kind": "link" },
+            "monitorIds": [web_mon_id.to_string()],
+            "progress": {},
+            "results": [],
+            "resumeCount": 0,
+        }),
+    )
+    .await?;
+    assert!(execute_single_template_change(&deps, missing_tpl_change, &JobDeadline::none()).await?);
+    let failed_st: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "MonitorTemplateChange" WHERE "_id" = $1"#)
+            .bind(missing_tpl_change)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(failed_st, "Failed");
+
+    // 4. Stop-requested change -> Stopped!
+    let stopped_change = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "MonitorTemplateChange",
+        json!({
+            "_id": stopped_change,
+            "projectId": project_id,
+            "status": "Queued",
+            "stopRequestedAt": Utc::now().to_rfc3339(),
+            "settings": { "kind": "unlink" },
+            "monitorIds": [web_mon_id.to_string()],
+            "progress": {},
+            "results": [],
+            "resumeCount": 0,
+        }),
+    )
+    .await?;
+    assert!(execute_single_template_change(&deps, stopped_change, &JobDeadline::none()).await?);
+    let stopped_st: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "MonitorTemplateChange" WHERE "_id" = $1"#)
+            .bind(stopped_change)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stopped_st, "Stopped");
+
+    // 5. Sweep stale template changes: stale Running (< max resumes -> bumped & enqueued),
+    // stale Running (>= max resumes -> Failed), and stale Queued (> 6h -> Failed)!
+    let stale_running_ok = Uuid::new_v4();
+    let stale_running_max = Uuid::new_v4();
+    let stale_queued_old = Uuid::new_v4();
+    for (cid, st, resumes, created_ago_hrs, updated_ago_mins) in [
+        (stale_running_ok, "Running", 1_i32, 1_i64, 10_i64),
+        (
+            stale_running_max,
+            "Running",
+            MAX_TEMPLATE_CHANGE_RESUMES,
+            1_i64,
+            10_i64,
+        ),
+        (stale_queued_old, "Queued", 0_i32, 8_i64, 10_i64),
+    ] {
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "MonitorTemplateChange",
+            json!({
+                "_id": cid,
+                "projectId": project_id,
+                "status": st,
+                "settings": { "kind": "link" },
+                "progress": {},
+                "results": [],
+                "resumeCount": resumes,
+                "monitorIds": [web_mon_id.to_string()],
+            }),
+        )
+        .await?;
+        sqlx::query(
+            r#"UPDATE "MonitorTemplateChange"
+               SET "createdAt" = NOW() - make_interval(hours => $2::int),
+                   "updatedAt" = NOW() - make_interval(mins => $3::int)
+               WHERE "_id" = $1"#,
+        )
+        .bind(cid)
+        .bind(created_ago_hrs as i32)
+        .bind(updated_ago_mins as i32)
+        .execute(&pool)
+        .await?;
+    }
+    let swept = sweep_template_changes(&deps, &JobDeadline::none()).await?;
+    assert_eq!(swept, 1);
+
+    // 6. Probe:UpdateConnectionStatus flips connected <-> disconnected, notifies owner, and enqueues CheckProbeStatus!
+    let owner_id = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "User",
+        json!({ "_id": owner_id, "email": "probe-owner@example.com", "name": "Owner", "slug": "probe-owner" }),
+    )
+    .await?;
+    let stale_probe = Uuid::new_v4();
+    let fresh_probe = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "Probe",
+        json!({
+            "_id": stale_probe,
+            "projectId": project_id,
+            "key": "k-stale",
+            "name": "Edge-1",
+            "slug": "edge-1",
+            "probeVersion": "18.8.0",
+            "connectionStatus": "connected",
+            "lastAlive": (Utc::now() - ChronoDuration::minutes(15)).to_rfc3339(),
+        }),
+    )
+    .await?;
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "Probe",
+        json!({
+            "_id": fresh_probe,
+            "projectId": project_id,
+            "key": "k-fresh",
+            "name": "Edge-2",
+            "slug": "edge-2",
+            "probeVersion": "18.8.0",
+            "connectionStatus": "disconnected",
+            "lastAlive": Utc::now().to_rfc3339(),
+        }),
+    )
+    .await?;
+    crate::test_helpers::seed_row(
+        &pool,
+        &project_id.to_string(),
+        "ProbeOwnerUser",
+        json!({ "_id": Uuid::new_v4(), "projectId": project_id, "probeId": stale_probe, "userId": owner_id }),
+    )
+    .await?;
+    let flipped = update_probe_connection_status(&deps, &JobDeadline::none()).await?;
+    assert_eq!(flipped, 2);
+
+    // 7. MonitorsExecutor dispatch errors for ou_monitor-owned and unknown jobs.
+    let exec = MonitorsExecutor::new(deps.clone());
+    if let Some(spec) = crate::catalog::find_job_spec("Probe:UpdateBehind", false) {
+        let err_ctx = WorkerJobContext::new(spec.name, spec.queue, json!({}), JobDeadline::none());
+        assert!(exec.execute(spec, &err_ctx).await.is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn template_sync_remaining_paths_errors_and_criteria_diff() {
+    // Remaining worker_expand_sync_paths arms.
+    assert_eq!(worker_expand_sync_paths("tlsClientAuthentication").len(), 3);
+    assert_eq!(worker_expand_sync_paths("dnsMonitor.resolver").len(), 2);
+    assert_eq!(worker_expand_sync_paths("sqlMonitor.connection").len(), 9);
+    assert_eq!(
+        worker_expand_sync_paths("databaseMonitor.connection").len(),
+        9
+    );
+    assert_eq!(
+        worker_expand_sync_paths("externalStatusPageMonitor.components").len(),
+        3
+    );
+    assert_eq!(
+        worker_expand_sync_paths("kubernetesMonitor.resources").len(),
+        2
+    );
+    assert_eq!(
+        worker_expand_sync_paths("storageArrayMonitor.arrayIdentifier").len(),
+        2
+    );
+
+    // worker_preserve_path nested creation & removal when missing from source.
+    let mut target = json!({ "a": 1, "dropMe": 2 });
+    let source = json!({ "nested": { "k": "v" } });
+    if let (Some(t), Some(s)) = (target.as_object_mut(), source.as_object()) {
+        worker_preserve_path(t, s, &["dropMe"]);
+        worker_preserve_path(t, s, &["nested", "k"]);
+        worker_preserve_path(t, s, &["missing", "deep"]);
+        assert!(t.get("dropMe").is_none());
+        assert_eq!(t["nested"]["k"], "v");
+        assert!(t.get("missing").is_none());
+    }
+
+    // worker_replace_url_host edge errors & IPv6 brackets.
+    assert!(worker_replace_url_host("ftp://host/x", "10.0.0.1").is_err());
+    assert!(worker_replace_url_host("https://{{host}}/x", "10.0.0.1").is_err());
+    assert!(worker_replace_url_host("https://[]/x", "10.0.0.1").is_err());
+    assert!(worker_replace_url_host("https://a.example/x", "  ").is_err());
+    assert_eq!(
+        worker_replace_url_host("https://[::1]:8443/x", "[2001:db8::1]").as_deref(),
+        Ok("https://[2001:db8::1]:8443/x")
+    );
+    assert_eq!(
+        worker_read_url_from_step(&json!({ "monitorDestination": "no-scheme" })),
+        None
+    );
+    assert_eq!(
+        worker_read_url_host("https://[::1]:443/a").as_deref(),
+        Some("::1")
+    );
+    assert_eq!(worker_read_url_host("https://{{v}}/a"), None);
+    assert_eq!(worker_read_url_host("https:///a"), None);
+
+    // worker_unwrap_container_mut value/data wrappers & worker_build_synced_steps error paths.
+    let mut wrapped_val = json!({ "value": { "monitorStepsInstanceArray": [{ "id": "s1" }] } });
+    assert!(worker_unwrap_container_mut(&mut wrapped_val).is_some());
+    let mut wrapped_data = json!({ "data": { "monitorStepsInstanceArray": [{ "id": "s1" }] } });
+    assert!(worker_unwrap_container_mut(&mut wrapped_data).is_some());
+
+    // Single-step template matching single-step monitor with different ID, plus duplicate ID failure.
+    let single_tpl = json!({
+        "monitorStepsInstanceArray": [{
+            "id": "tpl-1",
+            "requestBody": "tpl",
+            "doNotSyncFields": ["requestBody"]
+        }]
+    });
+    let single_cur = json!({
+        "monitorStepsInstanceArray": [{
+            "id": "cur-1",
+            "requestBody": "keep-me"
+        }]
+    });
+    let merged = worker_build_synced_steps("API", &single_tpl, Some(&single_cur), None);
+    assert_eq!(
+        merged
+            .ok()
+            .and_then(|v| v["monitorStepsInstanceArray"][0]["requestBody"]
+                .as_str()
+                .map(str::to_string))
+            .as_deref(),
+        Some("keep-me")
+    );
+    let dup_tpl = json!({
+        "monitorStepsInstanceArray": [
+            { "id": "dup", "doNotSyncFields": ["requestBody"] },
+            { "id": "dup" }
+        ]
+    });
+    assert!(worker_build_synced_steps("API", &dup_tpl, Some(&single_cur), None).is_err());
+
+    // Network Device empty steps / missing networkDeviceMonitor object errors.
+    let empty_nd = json!({ "monitorStepsInstanceArray": [] });
+    assert!(worker_build_synced_steps("Network Device", &empty_nd, None, Some("dev-1")).is_err());
+    let bad_nd = json!({ "monitorStepsInstanceArray": [{ "id": "s1" }] });
+    assert!(worker_build_synced_steps("Network Device", &bad_nd, None, Some("dev-1")).is_err());
+
+    // Device-provisioned Website with string destination & missing host error; Ping with missing dest & object dest.
+    let str_web_tpl = json!({ "monitorStepsInstanceArray": [{ "id": "s1", "monitorDestination": "https://tpl.example/a" }] });
+    let no_host_cur =
+        json!({ "monitorStepsInstanceArray": [{ "id": "s1", "monitorDestination": "not-a-url" }] });
+    assert!(
+        worker_build_synced_steps("Website", &str_web_tpl, Some(&no_host_cur), Some("dev-1"))
+            .is_err()
+    );
+    let str_web_cur = json!({ "monitorStepsInstanceArray": [{ "id": "s1", "monitorDestination": "http://10.0.0.9/old" }] });
+    let synced_str_web =
+        worker_build_synced_steps("Website", &str_web_tpl, Some(&str_web_cur), Some("dev-1"));
+    assert_eq!(
+        synced_str_web
+            .ok()
+            .and_then(|v| v["monitorStepsInstanceArray"][0]["monitorDestination"]
+                .as_str()
+                .map(str::to_string))
+            .as_deref(),
+        Some("https://10.0.0.9/a")
+    );
+    let ping_tpl =
+        json!({ "monitorStepsInstanceArray": [{ "id": "s1", "monitorDestination": "1.1.1.1" }] });
+    let ping_empty_cur =
+        json!({ "monitorStepsInstanceArray": [{ "id": "s1", "monitorDestination": "  " }] });
+    assert!(
+        worker_build_synced_steps("Ping", &ping_tpl, Some(&ping_empty_cur), Some("dev-1")).is_err()
+    );
+    let ping_obj_cur = json!({ "monitorStepsInstanceArray": [{ "id": "s1", "monitorDestination": { "value": "10.9.8.7" } }] });
+    let synced_ping =
+        worker_build_synced_steps("Ping", &ping_tpl, Some(&ping_obj_cur), Some("dev-1"));
+    assert_eq!(
+        synced_ping
+            .ok()
+            .and_then(
+                |v| v["monitorStepsInstanceArray"][0]["monitorDestination"]["value"]
+                    .as_str()
+                    .map(str::to_string)
+            )
+            .as_deref(),
+        Some("10.9.8.7")
+    );
+
+    // Custom fields blank template returns None; clear criteria inserts monitorCriteria when missing.
+    assert_eq!(
+        worker_overlay_custom_fields(None, Some(&json!({ "a": null, "b": " ", "c": [] }))),
+        None
+    );
+    let no_crit = json!({ "monitorStepsInstanceArray": [{ "id": "s1" }] });
+    let cleared = worker_clear_monitor_criteria(&no_crit);
+    assert_eq!(
+        cleared["monitorStepsInstanceArray"][0]["monitorCriteria"]["value"]
+            ["monitorCriteriaInstanceArray"],
+        json!([])
+    );
+
+    // Criteria kept with incident template removed / alert removed / autoResolve false ignored.
+    let before = json!({
+        "monitorStepsInstanceArray": [{
+            "id": "s1",
+            "monitorCriteria": {
+                "monitorCriteriaInstanceArray": [{
+                    "id": "c1",
+                    "incidents": [
+                        { "id": "i-keep", "autoResolveIncident": true },
+                        { "id": "i-drop", "autoResolveIncident": true },
+                        { "id": "", "autoResolveIncident": true },
+                        { "id": "i-noauto", "autoResolveIncident": false }
+                    ],
+                    "alerts": [
+                        { "id": "a-drop", "autoResolveAlert": true },
+                        { "id": "a-noauto", "autoResolveAlert": false }
+                    ]
+                }]
+            }
+        }]
+    });
+    let after = json!({
+        "monitorStepsInstanceArray": [{
+            "id": "s1",
+            "monitorCriteria": {
+                "monitorCriteriaInstanceArray": [{
+                    "id": "c1",
+                    "incidents": [{ "id": "i-keep" }],
+                    "alerts": []
+                }]
+            }
+        }]
+    });
+    let (ri, ra) = worker_extract_removed_auto_resolve(Some(&before), Some(&after));
+    assert_eq!(ri.get("c1"), Some(&vec!["i-drop".to_string()]));
+    assert_eq!(ra.get("c1"), Some(&vec!["a-drop".to_string()]));
+}
+
+#[tokio::test]
+async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_auto_import_rules(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pid = Uuid::new_v4();
+    let pid_str = pid.to_string();
+    crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "Project",
+        json!({ "_id": pid, "name": "M2", "slug": "m2" }),
+    )
+    .await?;
+    let st_id = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "MonitorStatus",
+        json!({ "_id": st_id, "name": "Up", "slug": "up", "color": "#22c55e", "priority": 1 }),
+    )
+    .await?;
+    let tpl_a = Uuid::new_v4();
+    let tpl_b = Uuid::new_v4();
+    for (tid, name, slug, mtype) in [
+        (tpl_a, "Tpl A", "tpl-a", "Network Device"),
+        (tpl_b, "Tpl B", "tpl-b", "Website"),
+    ] {
+        crate::test_helpers::seed_row(
+            &pool,
+            &pid_str,
+            "MonitorTemplate",
+            json!({
+                "_id": tid,
+                "templateName": name,
+                "slug": slug,
+                "monitorType": mtype,
+                "monitorSteps": { "monitorStepsInstanceArray": [{ "id": "s1", "networkDeviceMonitor": { "networkDeviceId": "x" } }] }
+            }),
+        )
+        .await?;
+    }
+
+    let mon_a = Uuid::new_v4();
+    let mon_unlinked = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "Monitor",
+        json!({ "_id": mon_a, "name": "ND Mon", "slug": "nd-mon", "monitorType": "Network Device", "currentMonitorStatusId": st_id, "monitorTemplateId": tpl_a }),
+    )
+    .await?;
+    crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "Monitor",
+        json!({ "_id": mon_unlinked, "name": "Free Mon", "slug": "free-mon", "monitorType": "Website", "currentMonitorStatusId": st_id }),
+    )
+    .await?;
+
+    let loaded_a = LoadedTemplate {
+        id: tpl_a,
+        name: "Tpl A".into(),
+        monitor_type: "Network Device".into(),
+        monitor_steps: Some(
+            json!({ "monitorStepsInstanceArray": [{ "id": "s1", "networkDeviceMonitor": { "networkDeviceId": "x" } }] }),
+        ),
+        monitoring_interval: None,
+        minimum_probe_agreement: None,
+        custom_fields: None,
+        label_ids: Vec::new(),
+    };
+    // 1. Link with template=None -> failed; already linked with apply=false -> unchanged; apply=true with no ND binding -> failed.
+    let (r_none, _, _) = process_single_monitor_in_template_change(
+        &pool,
+        pid,
+        &mon_a.to_string(),
+        "link",
+        Some(tpl_a),
+        None,
+        "",
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(r_none["outcome"], "failed");
+    let (r_unch, _, _) = process_single_monitor_in_template_change(
+        &pool,
+        pid,
+        &mon_a.to_string(),
+        "link",
+        Some(tpl_a),
+        Some(&loaded_a),
+        "Tpl A",
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(r_unch["outcome"], "unchanged");
+    let (r_nd_fail, _, _) = process_single_monitor_in_template_change(
+        &pool,
+        pid,
+        &mon_a.to_string(),
+        "link",
+        Some(tpl_a),
+        Some(&loaded_a),
+        "Tpl A",
+        true,
+        false,
+    )
+    .await;
+    assert_eq!(r_nd_fail["outcome"], "failed");
+
+    // 2. Unlink: different template -> skipped; not linked -> unchanged; empty template_name fallback lookup.
+    let (r_diff, _, _) = process_single_monitor_in_template_change(
+        &pool,
+        pid,
+        &mon_a.to_string(),
+        "unlink",
+        Some(tpl_b),
+        None,
+        "",
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(r_diff["outcome"], "skipped");
+    let (r_un_unch, _, _) = process_single_monitor_in_template_change(
+        &pool,
+        pid,
+        &mon_unlinked.to_string(),
+        "unlink",
+        Some(tpl_a),
+        None,
+        "",
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(r_un_unch["outcome"], "unchanged");
+    let (r_un_ok, _, _) = process_single_monitor_in_template_change(
+        &pool,
+        pid,
+        &mon_a.to_string(),
+        "unlink",
+        Some(tpl_a),
+        None,
+        "",
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(r_un_ok["outcome"], "changed");
+
+    // 3. try_delete_unlinked_template blocked by remaining monitor, then NetworkDeviceAutoImportRule, then succeeds.
+    let rule_id = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "NetworkDeviceAutoImportRule",
+        json!({ "_id": rule_id, "name": "Rule 1", "monitorTemplateId": tpl_a }),
+    )
+    .await?;
+    assert!(!try_delete_unlinked_template(&pool, pid, tpl_a).await);
+
+    // 4. try_point_auto_import_rule: missing rule, already pointing, monitors still left on old tpl, 0 monitors left -> repointed, cleared template -> None+msg.
+    let (p_miss, msg_miss) = try_point_auto_import_rule(&pool, pid, Uuid::new_v4(), tpl_b).await;
+    assert!(p_miss.is_none() && msg_miss.is_some());
+    assert_eq!(
+        try_point_auto_import_rule(&pool, pid, rule_id, tpl_a).await,
+        (Some(true), None)
+    );
+    // Re-point rule_id from tpl_a -> tpl_b when 0 auto-provisioned monitors remain on tpl_a!
+    assert_eq!(
+        try_point_auto_import_rule(&pool, pid, rule_id, tpl_b).await,
+        (Some(true), None)
+    );
+    // Now tpl_a has no monitors, policies, or rules -> delete succeeds!
+    assert!(try_delete_unlinked_template(&pool, pid, tpl_a).await);
+    // Clear rule's monitorTemplateId -> returns (None, Some(...)).
+    sqlx::query(
+        r#"UPDATE "NetworkDeviceAutoImportRule" SET "monitorTemplateId" = NULL WHERE "_id" = $1"#,
+    )
+    .bind(rule_id)
+    .execute(&pool)
+    .await?;
+    let (p_clr, msg_clr) = try_point_auto_import_rule(&pool, pid, rule_id, tpl_b).await;
+    assert!(p_clr.is_none() && msg_clr.is_some());
+
+    // 5. execute_single_template_change with expired deadline leaves status Running for sweep resume.
+    let pg_service = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    ));
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        pg_service,
+        Arc::new(LocalCacheBackend::new(32)),
+    );
+    let dl_change = Uuid::new_v4();
+    crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "MonitorTemplateChange",
+        json!({
+            "_id": dl_change,
+            "projectId": pid,
+            "monitorTemplateId": tpl_b,
+            "status": "Queued",
+            "settings": { "kind": "link" },
+            "monitorIds": [mon_unlinked.to_string()],
+            "progress": {},
+            "results": [],
+            "resumeCount": 0,
+        }),
+    )
+    .await?;
+    let expired = JobDeadline::with_timeout(std::time::Duration::from_secs(60));
+    expired.end(crate::execution::DeadlineReason::Timeout("expired".into()));
+    assert!(execute_single_template_change(&deps, dl_change, &expired).await?);
+    let st_running: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "MonitorTemplateChange" WHERE "_id" = $1"#)
+            .bind(dl_change)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(st_running, "Running");
+    assert_eq!(update_probe_connection_status(&deps, &expired).await?, 0);
+
+    // 6. probe_status: receiving silence cutoff with gaps, open gap, loss periods, earliest_ms cap;
+    //    can_mark_disconnected_in_cache grace/cooldown/failing-cache; notify_probe_owners edge cases.
+    let now = Utc::now();
+    let p1 = (
+        now - ChronoDuration::minutes(90),
+        now - ChronoDuration::minutes(70),
+    );
+    let p2 = (
+        now - ChronoDuration::minutes(50),
+        now - ChronoDuration::minutes(20),
+    );
+    let loss = (
+        now - ChronoDuration::minutes(35),
+        now - ChronoDuration::minutes(25),
+    );
+    let cutoff = compute_receiving_silence_cutoff_from_periods(&[p1, p2], &[loss], 15, now);
+    assert!(cutoff < now - ChronoDuration::minutes(15));
+    // Huge loss triggers earliest_ms cap!
+    let huge_loss = (now - ChronoDuration::hours(24), now);
+    let capped = compute_receiving_silence_cutoff_from_periods(&[], &[huge_loss], 5, now);
+    assert!(capped <= now - ChronoDuration::minutes(5));
+    // Short silence with receiving time before gap breaks out early!
+    let old_gap = (
+        now - ChronoDuration::minutes(60),
+        now - ChronoDuration::minutes(40),
+    );
+    let early_break = compute_receiving_silence_cutoff_from_periods(&[], &[old_gap], 5, now);
+    assert_eq!(
+        early_break.timestamp_millis(),
+        (now - ChronoDuration::minutes(5)).timestamp_millis()
+    );
+
+    // can_mark_disconnected_in_cache: first call starts grace (returns false), second call during grace returns false!
+    let grace_cache = LocalCacheBackend::new(32);
+    assert!(!can_mark_disconnected_in_cache(&grace_cache, "probe-test-ns", 60).await);
+    assert!(!can_mark_disconnected_in_cache(&grace_cache, "probe-test-ns", 60).await);
+    assert!(!can_mark_probes_disconnected_in_cache(&grace_cache, 60).await);
+
+    // Failing cache fails open (returns true).
+    #[derive(Debug)]
+    struct BrokenCache;
+    #[async_trait::async_trait]
+    impl ou_cache::CacheBackend for BrokenCache {
+        async fn get(&self, _key: &str) -> Result<Option<String>, ou_cache::CacheError> {
+            Err(ou_cache::CacheError::Backend("down".into()))
+        }
+        async fn set(
+            &self,
+            _key: &str,
+            _value: String,
+            _ttl: std::time::Duration,
+        ) -> Result<(), ou_cache::CacheError> {
+            Err(ou_cache::CacheError::Backend("down".into()))
+        }
+        async fn delete(&self, _key: &str) -> Result<(), ou_cache::CacheError> {
+            Err(ou_cache::CacheError::Backend("down".into()))
+        }
+    }
+    assert!(can_mark_disconnected_in_cache(&BrokenCache, "probe-err-ns", 60).await);
+
+    // notify_probe_owners_on_status_change: no project_id, global+billing_enabled, no owners, and empty name/desc
+    let no_proj = ProbeFlipCandidate {
+        id: Uuid::new_v4(),
+        project_id: None,
+        name: String::new(),
+        description: String::new(),
+        previous_status: Some("connected".into()),
+        last_alive: None,
+        is_global_probe: false,
+        new_status: "disconnected",
+    };
+    notify_probe_owners_on_status_change(&deps, &no_proj, now).await;
+
+    let mut deps_billing = deps.clone();
+    deps_billing.billing_enabled = true;
+    let global_probe = ProbeFlipCandidate {
+        id: Uuid::new_v4(),
+        project_id: Some(pid),
+        name: String::new(),
+        description: String::new(),
+        previous_status: Some("connected".into()),
+        last_alive: None,
+        is_global_probe: true,
+        new_status: "disconnected",
+    };
+    notify_probe_owners_on_status_change(&deps_billing, &global_probe, now).await;
+    // Non-billing with empty owners returns cleanly
+    notify_probe_owners_on_status_change(&deps, &global_probe, now).await;
+
+    // Seed InstanceReceivingPeriod + InstanceIngestLossPeriod and verify read_probe_stale_cutoff reads both tables!
+    crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "InstanceReceivingPeriod",
+        json!({
+            "startedAt": (now - ChronoDuration::minutes(30)).to_rfc3339(),
+            "lastReceivingAt": (now - ChronoDuration::minutes(10)).to_rfc3339()
+        }),
+    )
+    .await?;
+    crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "InstanceIngestLossPeriod",
+        json!({
+            "startedAt": (now - ChronoDuration::minutes(8)).to_rfc3339(),
+            "lastLostAt": (now - ChronoDuration::minutes(4)).to_rfc3339()
+        }),
+    )
+    .await?;
+    let live_cutoff = read_probe_stale_cutoff(&pool, now).await;
+    assert!(live_cutoff < now);
+
+    // 7. apply_unlink_template_from_monitor: skipped (different tpl), unchanged (none), changed with clear_template_settings=true & empty template_name!
+    let mon_linked_id = Uuid::new_v4();
+    let crit_steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [{
+                                "_type": "MonitorCriteriaInstance",
+                                "value": {
+                                    "id": "crit-1",
+                                    "name": "Down",
+                                    "createIncidents": true,
+                                    "createAlerts": true
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        }
+    });
+    crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "Monitor",
+        json!({
+            "_id": mon_linked_id,
+            "name": "LinkedMon",
+            "slug": "linked-mon",
+            "monitorType": "API",
+            "currentMonitorStatusId": st_id,
+            "monitorTemplateId": tpl_b,
+            "monitorSteps": crit_steps
+        }),
+    )
+    .await?;
+    let loaded_mon = LoadedMonitorForTemplate {
+        monitor_id: mon_linked_id,
+        monitor_id_str: mon_linked_id.to_string(),
+        monitor_name: "LinkedMon".to_string(),
+        monitor_type: "API".to_string(),
+        current_template_id: Some(tpl_b),
+        current_steps: Some(crit_steps),
+        current_interval: None,
+        current_agreement: None,
+        current_custom_fields: None,
+        auto_dev_id: None,
+    };
+    let (res_skip, _, _) = apply_unlink_template_from_monitor(
+        &pool,
+        pid,
+        loaded_mon.clone(),
+        Some(Uuid::new_v4()),
+        "",
+        false,
+    )
+    .await;
+    assert_eq!(res_skip["outcome"], json!("skipped"));
+    let mut unlinked_mon = loaded_mon.clone();
+    unlinked_mon.current_template_id = None;
+    let (res_unch, _, _) =
+        apply_unlink_template_from_monitor(&pool, pid, unlinked_mon, Some(tpl_b), "", false).await;
+    assert_eq!(res_unch["outcome"], json!("unchanged"));
+    let (res_clr, _, _) =
+        apply_unlink_template_from_monitor(&pool, pid, loaded_mon, Some(tpl_b), "", true).await;
+    assert_eq!(res_clr["outcome"], json!("changed"));
+
+    // Resolve removed criteria on ClearedOnUnlink with an open Incident + open Alert matching createdCriteriaId!
+    let inc_sev = crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "IncidentSeverity",
+        json!({ "name": "Sev1", "color": "#dc2626", "order": 1 }),
+    )
+    .await?;
+    let inc_open = crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "IncidentState",
+        json!({ "name": "Open", "color": "#f59e0b", "order": 1, "isResolvedState": false }),
+    )
+    .await?;
+    let _inc_res = crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "IncidentState",
+        json!({ "name": "Resolved", "color": "#10b981", "order": 2, "isResolvedState": true }),
+    )
+    .await?;
+    let alrt_sev = crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "AlertSeverity",
+        json!({ "name": "High", "color": "#dc2626", "order": 1 }),
+    )
+    .await?;
+    let alrt_open = crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "AlertState",
+        json!({ "name": "Firing", "color": "#f59e0b", "order": 1, "isResolvedState": false }),
+    )
+    .await?;
+    let _alrt_res = crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "AlertState",
+        json!({ "name": "Resolved", "color": "#10b981", "order": 2, "isResolvedState": true }),
+    )
+    .await?;
+    let open_inc_id = Uuid::parse_str(
+        &crate::test_helpers::seed_row(
+            &pool,
+            &pid_str,
+            "Incident",
+            json!({
+                "title": "Auto Inc",
+                "incidentNumber": 1,
+                "incidentSeverityId": inc_sev,
+                "currentIncidentStateId": inc_open,
+                "createdCriteriaId": "crit-auto",
+                "createdIncidentTemplateId": "inc-tpl-1"
+            }),
+        )
+        .await?,
+    )?;
+    sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+        .bind(open_inc_id)
+        .bind(mon_linked_id)
+        .execute(&pool)
+        .await?;
+    let _open_alrt_id = crate::test_helpers::seed_row(
+        &pool,
+        &pid_str,
+        "Alert",
+        json!({
+            "title": "Auto Alert",
+            "alertNumber": 1,
+            "monitorId": mon_linked_id,
+            "alertSeverityId": alrt_sev,
+            "currentAlertStateId": alrt_open,
+            "createdCriteriaId": "crit-auto"
+        }),
+    )
+    .await?;
+    let before_auto = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [{
+                                "_type": "MonitorCriteriaInstance",
+                                "value": {
+                                    "id": "crit-auto",
+                                    "name": "Down",
+                                    "incidents": [{ "id": "inc-tpl-1", "autoResolveIncident": true }],
+                                    "alerts": [{ "id": "alrt-tpl-1", "autoResolveAlert": true }]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        }
+    });
+    let (ri, ra) = resolve_removed_criteria_in_worker(
+        &pool,
+        pid,
+        mon_linked_id,
+        "LinkedMon",
+        "Template B",
+        WorkerCriteriaReplacedBecause::ClearedOnUnlink,
+        Some(&before_auto),
+        None,
+    )
+    .await;
+    assert_eq!(ri, 1);
+    assert_eq!(ra, 1);
+    Ok(())
+}

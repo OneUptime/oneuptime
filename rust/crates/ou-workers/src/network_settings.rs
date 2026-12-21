@@ -264,3 +264,380 @@ impl NetworkSettingsSource for HealthNetworkSettings {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_helpers::{seed_row, CaptureMailTransports};
+    use ou_config::EnvSource;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_notifications::email_settings::{
+        EmailServerType, ServerEmailEnvironmentReading, ServerEmailSettings,
+    };
+    use ou_notifications::email_store::PgEmailStore;
+    use ou_notifications::email_templates::EmailRenderSettings;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn llm_default_urls_and_teams_origins_cover_all_clouds_and_providers() {
+        assert_eq!(
+            llm_default_base_url("OpenAI"),
+            Some("https://api.openai.com/v1")
+        );
+        assert_eq!(
+            llm_default_base_url("Groq"),
+            Some("https://api.groq.com/openai/v1")
+        );
+        assert_eq!(
+            llm_default_base_url("Mistral"),
+            Some("https://api.mistral.ai/v1")
+        );
+        assert_eq!(
+            llm_default_base_url("Anthropic"),
+            Some("https://api.anthropic.com/v1")
+        );
+        assert_eq!(llm_default_base_url("Ollama"), None);
+        assert_eq!(llm_default_base_url("Unknown"), None);
+
+        // Teams origins without client id -> empty.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nothing");
+        let Ok(pool) = pool else {
+            return;
+        };
+        let pg = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let mail = Arc::new(MailService::new(
+            Arc::new(PgEmailStore::new(pg)),
+            Arc::new(CaptureMailTransports::default()),
+            ServerEmailEnvironmentReading::default(),
+            EmailRenderSettings::default(),
+            "http://localhost".to_string(),
+        ));
+
+        let reader_none = HealthNetworkSettings::new(
+            pool.clone(),
+            Arc::new(EnvSource::new()),
+            Some(Arc::clone(&mail)),
+            false,
+        );
+        assert!(reader_none.microsoft_teams_origins().is_empty());
+
+        for (cloud, expected_len) in [
+            ("commercial", 2),
+            ("gcc", 2),
+            ("gcc-high", 2),
+            ("dod", 2),
+            ("invalid-cloud", 0),
+        ] {
+            let env = EnvSource::from_pairs([
+                ("MICROSOFT_TEAMS_APP_CLIENT_ID", "client-id"),
+                ("MICROSOFT_TEAMS_CLOUD", cloud),
+            ]);
+            let reader = HealthNetworkSettings::new(
+                pool.clone(),
+                Arc::new(env),
+                Some(Arc::clone(&mail)),
+                false,
+            );
+            assert_eq!(
+                reader.microsoft_teams_origins().len(),
+                expected_len,
+                "cloud={cloud}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn live_pg_health_network_settings_reads_email_llm_acme_license_and_push(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pg = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+
+        // Seed GlobalConfig with license key, AcmeCertificate, LlmProvider rows (custom + default), and UserPush.
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &project_id.to_string(),
+            "Project",
+            json!({ "_id": project_id, "name": "NetCfg", "slug": "netcfg" }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &project_id.to_string(),
+            "User",
+            json!({
+                "_id": user_id,
+                "email": "push@example.com",
+                "name": "Push User",
+                "slug": format!("push-{}", user_id.simple()),
+            }),
+        )
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" ("_id", "version", "enterpriseLicenseKey", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'ENT-KEY-123', NOW(), NOW())
+               ON CONFLICT ("_id") DO UPDATE SET "enterpriseLicenseKey" = 'ENT-KEY-123'"#,
+        )
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+        let now_str = chrono::Utc::now().to_rfc3339();
+        seed_row(
+            &pool,
+            &project_id.to_string(),
+            "AcmeCertificate",
+            json!({
+                "_id": Uuid::new_v4(),
+                "domain": "status.example.com",
+                "certificate": "CERT",
+                "certificateKey": "KEY",
+                "issuedAt": now_str,
+                "expiresAt": now_str,
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &project_id.to_string(),
+            "LlmProvider",
+            json!({
+                "_id": Uuid::new_v4(),
+                "projectId": project_id,
+                "name": "OpenAI",
+                "slug": "openai-default",
+                "llmType": "OpenAI",
+                "isGlobalLlm": true,
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &project_id.to_string(),
+            "LlmProvider",
+            json!({
+                "_id": Uuid::new_v4(),
+                "projectId": project_id,
+                "name": "Custom Ollama",
+                "slug": "custom-ollama",
+                "llmType": "Ollama",
+                "baseUrl": "https://ollama.internal:11434",
+                "isGlobalLlm": true,
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &project_id.to_string(),
+            "UserPush",
+            json!({
+                "_id": Uuid::new_v4(),
+                "projectId": project_id,
+                "userId": user_id,
+                "deviceToken": "ExponentPushToken[abc]",
+                "deviceType": "ios",
+                "deviceName": "iPhone",
+                "isVerified": true,
+            }),
+        )
+        .await?;
+
+        // Configure valid Sendgrid columns in GlobalConfig so `states.email.set_up_problem` is None
+        // and `self.email().await` executes for every `EmailServerType` variant below!
+        sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "emailServerType" = 'Sendgrid',
+                   "sendgridApiKey" = 'SG.test',
+                   "sendgridFromEmail" = 'a@example.com',
+                   "sendgridFromName" = 'Ops'
+               WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+        )
+        .execute(&pool)
+        .await?;
+
+        // Test each mail server type translation + enterprise license + push url!
+        for (server_type, settings, env_pairs, enterprise) in [
+            (
+                EmailServerType::Sendgrid,
+                ServerEmailSettings {
+                    email_server_type: Some("Sendgrid".to_string()),
+                    sendgrid_api_key: Some("SG.test".to_string()),
+                    sendgrid_from_email: Some("a@example.com".to_string()),
+                    sendgrid_from_name: Some("Ops".to_string()),
+                    ..ServerEmailSettings::default()
+                },
+                vec![
+                    ("SLACK_APP_CLIENT_ID", "slack-1"),
+                    ("MICROSOFT_TEAMS_APP_CLIENT_ID", "teams-1"),
+                    ("EXPO_ACCESS_TOKEN", "expo-tok"),
+                    ("EMAIL_SERVER_TYPE", "Sendgrid"),
+                    ("EMAIL_SENDGRID_API_KEY", "SG.test"),
+                    ("EMAIL_SENDGRID_FROM_EMAIL", "a@example.com"),
+                ],
+                true,
+            ),
+            (
+                EmailServerType::CustomSmtp,
+                ServerEmailSettings {
+                    email_server_type: Some("Custom SMTP".to_string()),
+                    smtp_host: Some("smtp.example.com".to_string()),
+                    smtp_port: Some(587),
+                    smtp_username: Some("user".to_string()),
+                    smtp_password: Some("pass".to_string()),
+                    smtp_from_email: Some("a@example.com".to_string()),
+                    smtp_from_name: Some("Ops".to_string()),
+                    ..ServerEmailSettings::default()
+                },
+                vec![
+                    ("BILLING_ENABLED", "true"),
+                    ("DISABLE_UPDATE_CHECK", "true"),
+                    ("EMAIL_SERVER_TYPE", "Custom SMTP"),
+                    ("EMAIL_SMTP_HOST", "smtp.example.com"),
+                    ("EMAIL_SMTP_PORT", "587"),
+                    ("EMAIL_SMTP_EMAIL", "a@example.com"),
+                ],
+                false,
+            ),
+            (
+                EmailServerType::AmazonSes,
+                ServerEmailSettings {
+                    email_server_type: Some("Amazon SES".to_string()),
+                    amazon_ses_region: Some("us-east-1".to_string()),
+                    amazon_ses_access_key_id: Some("AKIA".to_string()),
+                    amazon_ses_secret_access_key: Some("SEC".to_string()),
+                    amazon_ses_from_email: Some("a@example.com".to_string()),
+                    amazon_ses_from_name: Some("Ops".to_string()),
+                    ..ServerEmailSettings::default()
+                },
+                vec![
+                    ("EMAIL_SERVER_TYPE", "Amazon SES"),
+                    ("EMAIL_AMAZON_SES_REGION", "us-east-1"),
+                    ("EMAIL_AMAZON_SES_ACCESS_KEY_ID", "AKIA"),
+                    ("EMAIL_AMAZON_SES_SECRET_ACCESS_KEY", "SEC"),
+                    ("EMAIL_AMAZON_SES_FROM_EMAIL", "a@example.com"),
+                ],
+                false,
+            ),
+            (
+                EmailServerType::Mailgun,
+                ServerEmailSettings {
+                    email_server_type: Some("Mailgun".to_string()),
+                    mailgun_api_key: Some("key".to_string()),
+                    mailgun_domain: Some("mg.example.com".to_string()),
+                    mailgun_region: Some("EU".to_string()),
+                    mailgun_from_email: Some("a@example.com".to_string()),
+                    mailgun_from_name: Some("Ops".to_string()),
+                    ..ServerEmailSettings::default()
+                },
+                vec![
+                    ("EMAIL_SERVER_TYPE", "Mailgun"),
+                    ("EMAIL_MAILGUN_API_KEY", "key"),
+                    ("EMAIL_MAILGUN_DOMAIN", "mg.example.com"),
+                    ("EMAIL_MAILGUN_FROM_EMAIL", "a@example.com"),
+                ],
+                false,
+            ),
+            (
+                EmailServerType::Postmark,
+                ServerEmailSettings {
+                    email_server_type: Some("Postmark".to_string()),
+                    postmark_server_token: Some("pm-tok".to_string()),
+                    postmark_from_email: Some("a@example.com".to_string()),
+                    postmark_from_name: Some("Ops".to_string()),
+                    ..ServerEmailSettings::default()
+                },
+                vec![
+                    ("EMAIL_SERVER_TYPE", "Postmark"),
+                    ("EMAIL_POSTMARK_SERVER_TOKEN", "pm-tok"),
+                    ("EMAIL_POSTMARK_FROM_EMAIL", "a@example.com"),
+                ],
+                false,
+            ),
+            (
+                EmailServerType::Resend,
+                ServerEmailSettings {
+                    email_server_type: Some("Resend".to_string()),
+                    resend_api_key: Some("re_tok".to_string()),
+                    resend_from_email: Some("a@example.com".to_string()),
+                    resend_from_name: Some("Ops".to_string()),
+                    ..ServerEmailSettings::default()
+                },
+                vec![
+                    ("EMAIL_SERVER_TYPE", "Resend"),
+                    ("EMAIL_RESEND_API_KEY", "re_tok"),
+                    ("EMAIL_RESEND_FROM_EMAIL", "a@example.com"),
+                ],
+                false,
+            ),
+            (
+                EmailServerType::CustomSmtp,
+                ServerEmailSettings {
+                    email_server_type: Some("Custom SMTP".to_string()),
+                    smtp_transport_type: Some("Microsoft Graph".to_string()),
+                    smtp_auth_type: Some("OAuth".to_string()),
+                    smtp_client_id: Some("cid".to_string()),
+                    smtp_client_secret: Some("csec".to_string()),
+                    smtp_token_url: Some(
+                        "https://login.microsoftonline.com/t/oauth2/v2.0/token".to_string(),
+                    ),
+                    smtp_scope: Some("https://graph.microsoft.com/.default".to_string()),
+                    smtp_from_email: Some("a@example.com".to_string()),
+                    smtp_from_name: Some("Ops".to_string()),
+                    ..ServerEmailSettings::default()
+                },
+                vec![],
+                false,
+            ),
+        ] {
+            let env = EnvSource::from_pairs(env_pairs);
+            let mail = Arc::new(MailService::new(
+                Arc::new(PgEmailStore::new(Arc::clone(&pg))),
+                Arc::new(CaptureMailTransports::default()),
+                ServerEmailEnvironmentReading {
+                    is_set: true,
+                    server_type: Some(server_type),
+                    settings: Some(settings),
+                    problems: Vec::new(),
+                    ignored: Vec::new(),
+                },
+                EmailRenderSettings::default(),
+                "http://localhost".to_string(),
+            ));
+            let reader =
+                HealthNetworkSettings::new(pool.clone(), Arc::new(env), Some(mail), enterprise);
+            let out = reader.read().await?;
+            assert!(
+                out.email.is_some(),
+                "expected email settings for {server_type:?}"
+            );
+            assert!(out.orders_certificates);
+            assert!(out
+                .llm_base_urls
+                .contains(&"https://api.openai.com/v1".to_string()));
+            assert!(out
+                .llm_base_urls
+                .contains(&"https://ollama.internal:11434".to_string()));
+            assert!(out.push_url.is_some());
+            if enterprise {
+                assert!(out.license_server_url.is_some());
+                assert!(out.check_in_url.is_some());
+                assert!(out.is_slack_set_up);
+                assert_eq!(out.microsoft_teams_origins.len(), 2);
+                assert!(out.update_check_url.is_some());
+            } else {
+                assert!(out.license_server_url.is_none());
+            }
+        }
+        Ok(())
+    }
+}

@@ -462,3 +462,97 @@ pub async fn keep_current_state_consistent(
         ),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::execution::JobDeadline;
+    use crate::queues::QueueName;
+    use crate::test_helpers::seed_row;
+    use chrono::Duration as ChronoDuration;
+    use ou_cache::{CacheBackend, LocalCacheBackend};
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn live_pg_keep_current_state_consistent_repairs_open_rows_and_restores_missing_timelines(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let deps = ExecutorDeps::new(
+            pool.clone(),
+            pg_service,
+            Arc::new(LocalCacheBackend::new(32)) as Arc<dyn CacheBackend>,
+        );
+
+        let pid = Uuid::new_v4();
+        let pid_str = pid.to_string();
+        seed_row(
+            &pool,
+            &pid_str,
+            "Project",
+            json!({ "_id": pid, "name": "MST", "slug": "mst" }),
+        )
+        .await?;
+        let st_up = Uuid::new_v4();
+        let st_down = Uuid::new_v4();
+        seed_row(&pool, &pid_str, "MonitorStatus", json!({ "_id": st_up, "name": "Operational", "slug": "op", "color": "#22c55e", "priority": 1 })).await?;
+        seed_row(&pool, &pid_str, "MonitorStatus", json!({ "_id": st_down, "name": "Offline", "slug": "off", "color": "#ef4444", "priority": 2 })).await?;
+
+        let now = Utc::now();
+        // Monitor 1: has TWO open MonitorStatusTimeline rows (`endsAt IS NULL`) -> stale earlier row repaired & status refreshed!
+        let mon_stale = Uuid::new_v4();
+        seed_row(&pool, &pid_str, "Monitor", json!({ "_id": mon_stale, "name": "M1", "slug": "m1", "monitorType": "API", "currentMonitorStatusId": st_up })).await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "MonitorStatusTimeline",
+            json!({
+                "monitorId": mon_stale, "monitorStatusId": st_up,
+                "startsAt": (now - ChronoDuration::hours(2)).to_rfc3339(), "endsAt": null
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "MonitorStatusTimeline",
+            json!({
+                "monitorId": mon_stale, "monitorStatusId": st_down,
+                "startsAt": (now - ChronoDuration::minutes(10)).to_rfc3339(), "endsAt": null
+            }),
+        )
+        .await?;
+
+        // Monitor 2: has ZERO MonitorStatusTimeline rows and created >60m ago -> missing timeline restored!
+        let mon_missing = Uuid::new_v4();
+        seed_row(&pool, &pid_str, "Monitor", json!({
+            "_id": mon_missing, "name": "M2", "slug": "m2", "monitorType": "API",
+            "currentMonitorStatusId": st_up, "createdAt": (now - ChronoDuration::hours(2)).to_rfc3339()
+        })).await?;
+
+        let ctx = WorkerJobContext::new(JOB, QueueName::Worker, json!({}), JobDeadline::none());
+        let res = keep_current_state_consistent(&deps, &ctx).await?;
+        assert_eq!(res.records_processed, 2);
+
+        let cur_st: Uuid = sqlx::query_scalar(
+            r#"SELECT "currentMonitorStatusId" FROM "Monitor" WHERE "_id" = $1"#,
+        )
+        .bind(mon_stale)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(cur_st, st_down);
+        let restored_cnt: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "MonitorStatusTimeline" WHERE "monitorId" = $1"#,
+        )
+        .bind(mon_missing)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(restored_cnt, 1);
+        Ok(())
+    }
+}

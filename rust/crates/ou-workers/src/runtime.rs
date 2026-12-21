@@ -1421,3 +1421,124 @@ pub fn build_metrics_router(provider: Arc<dyn QueueBacklogProvider>) -> Router {
         .route("/metrics/queue-size", get(handle_queue_size))
         .with_state(provider)
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::execution::{BootError, JobDeadline};
+    use axum::body::Body;
+    use axum::http::Request;
+    use ou_cache::LocalCacheBackend;
+    use tower::ServiceExt;
+
+    #[derive(Debug)]
+    struct FailingBacklogProvider;
+
+    #[async_trait]
+    impl QueueBacklogProvider for FailingBacklogProvider {
+        async fn backlog_size(&self) -> Result<u64, WorkerError> {
+            Err(WorkerError::Queue("db unavailable".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn worker_config_debug_boot_gate_raw_jobs_and_metrics_error_router(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. WorkerConfig Debug redacts non-empty queue_dashboard_secret and prints empty when unset.
+        let env_empty = EnvSource::new();
+        let cfg_empty = WorkerConfig::from_env(&env_empty);
+        assert!(format!("{cfg_empty:?}").contains("queue_dashboard_secret: \"\""));
+        let mut env_sec = EnvSource::new();
+        env_sec.set("QUEUE_DASHBOARD_SECRET", "super-secret-xyz");
+        let cfg_sec = WorkerConfig::from_env(&env_sec);
+        let dbg_sec = format!("{cfg_sec:?}");
+        assert!(dbg_sec.contains("[REDACTED]"));
+        assert!(!dbg_sec.contains("super-secret-xyz"));
+
+        // 2. open_boot_gate error & success paths (also covers execution::BootCoordinator::open_after_external_migrations).
+        let rt_fatal = WorkerRuntime::in_memory(cfg_empty.clone());
+        assert!(matches!(
+            rt_fatal.open_boot_gate(false, true),
+            Err(WorkerError::Boot(BootError::PostgresNotConnected))
+        ));
+        assert!(matches!(
+            rt_fatal.open_boot_gate(true, false),
+            Err(WorkerError::Boot(BootError::ClickHouseNotConnected))
+        ));
+        // Before gate opens, claim_job & process_next_raw_job refuse with BootGateClosed.
+        assert!(matches!(
+            rt_fatal
+                .claim_job(QueueName::Worker, Duration::from_secs(10))
+                .await,
+            Err(WorkerError::BootGateClosed)
+        ));
+        assert!(matches!(
+            rt_fatal
+                .process_next_raw_job("raw-q", QueueName::Worker, "fallback")
+                .await,
+            Err(WorkerError::BootGateClosed)
+        ));
+        let ok_status = rt_fatal.open_boot_gate(true, true)?;
+        assert!(ok_status.workers_gate_open);
+        assert!(rt_fatal
+            .process_next_raw_job("raw-q", QueueName::Worker, "fallback")
+            .await?
+            .is_none());
+
+        // Non-fatal ClickHouse opens boot gate even when clickhouse_connected == false!
+        let mut cfg_nf = cfg_empty.clone();
+        cfg_nf.clickhouse_connect_non_fatal = true;
+        cfg_nf.disable_queue_workers = true;
+        let rt_dis = WorkerRuntime::in_memory(cfg_nf);
+        let nf_status = rt_dis.open_boot_gate(true, false)?;
+        assert!(nf_status.workers_gate_open);
+        assert!(!nf_status.clickhouse_ready);
+        // With disable_queue_workers = true, claim_job & process_next_raw_job return Ok(None).
+        assert!(rt_dis
+            .claim_job(QueueName::Worker, Duration::from_secs(10))
+            .await?
+            .is_none());
+        assert!(rt_dis
+            .process_next_raw_job("raw-q", QueueName::Worker, "fallback")
+            .await?
+            .is_none());
+
+        // 3. start_server_alerts_standby registers BasicCron (or skips if not_ported).
+        let check_store = Arc::new(crate::cron::CacheServerAlertsCheckStore::new(Arc::new(
+            LocalCacheBackend::new(16),
+        )));
+        rt_fatal.start_server_alerts_standby(check_store, Utc::now(), || async { Ok(()) })?;
+
+        // 4. resolve_claimed_job_handler fallback branches (explicit/missing + schedule-claimed vs non-schedule-claimed).
+        let (n1, h1) =
+            rt_fatal.resolve_claimed_job_handler(QueueName::Worker, &json!({}), Some("fb-job"));
+        assert_eq!(n1, "fb-job");
+        assert!(h1.is_none());
+        let (n2, h2) = rt_fatal.resolve_claimed_job_handler(QueueName::Telemetry, &json!({}), None);
+        assert_eq!(n2, "unknown");
+        assert!(h2.is_none());
+        let (n3, h3) = rt_fatal.resolve_claimed_job_handler(QueueName::Worker, &json!({}), None);
+        assert_eq!(n3, "unknown");
+        assert!(h3.is_none());
+        let (n4, h4) = rt_fatal.resolve_claimed_job_handler(
+            QueueName::Worker,
+            &json!({"jobName": "Missing"}),
+            Some("fb-job"),
+        );
+        assert_eq!(n4, "Missing");
+        assert!(h4.is_none());
+
+        // 5. build_metrics_router returns 500 JSON when QueueBacklogProvider fails!
+        let app = build_metrics_router(Arc::new(FailingBacklogProvider));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics/queue-size")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let _ = JobDeadline::none();
+        Ok(())
+    }
+}

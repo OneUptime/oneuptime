@@ -3,10 +3,15 @@ use super::event_payload::*;
 use super::reports::*;
 use super::rollups::*;
 use super::*;
-use crate::execution::JobDeadline;
+use crate::execution::{DeadlineReason, JobDeadline};
 use crate::executors::incident_custom_fields::IncidentCustomField;
 use crate::executors::support::ExecutorDeps;
+use crate::test_helpers::{capture_mail_service, seed_row, test_deps};
+use axum::http::StatusCode;
+use axum::routing::post;
+use axum::{Json, Router};
 use chrono::{Datelike, Duration as ChronoDuration, TimeZone, Timelike};
+use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_i18n::ServerTranslator;
 use ou_notifications::email_settings::EmailServer;
@@ -14,6 +19,7 @@ use ou_notifications::email_templates::render_email_template;
 use serde_json::json;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
+use tokio::net::TcpListener;
 use tokio::sync::Mutex as TokioMutex;
 
 #[test]
@@ -2734,4 +2740,1469 @@ async fn project_send_slots_cap_one_project_while_letting_other_projects_proceed
         verify_slots(&distributed).await?;
     }
     Ok(())
+}
+
+#[test]
+fn localized_copy_all_job_kinds_report_periods_and_pure_helpers() {
+    let now = Utc.with_ymd_and_hms(2026, 7, 15, 14, 30, 0).single();
+    let Some(now) = now else {
+        return;
+    };
+    let page = page_dated_in(&json!(["UTC"]));
+    let payload = EventNotificationPayload {
+        project_id: page.project_id,
+        title: "Database Maintenance".to_string(),
+        description_markdown: "**Details**".to_string(),
+        summary_markdown: "Summary".to_string(),
+        details_path: "/incidents/1".to_string(),
+        incident_number: "INC-9".to_string(),
+        severity_name: Some("Critical".to_string()),
+        severity_color: Some("#ef4444".to_string()),
+        state_name: Some("Resolved".to_string()),
+        state_color: Some("#10b981".to_string()),
+        note_markdown: Some("Note body".to_string()),
+        postmortem_markdown: Some("Postmortem body".to_string()),
+        posted_at: Some(now),
+        starts_at: Some(now),
+        ends_at: Some(now + ChronoDuration::hours(2)),
+        incident_labels: vec!["db".to_string()],
+        incident_custom_fields: IncidentCustomFields::default(),
+        monitor_ids: Vec::new(),
+        incident_reaches: None,
+        explicit_page_ids: None,
+        already_notified_pages: HashSet::new(),
+        incident_id: Some(Uuid::new_v4()),
+        episode_id: Some(Uuid::new_v4()),
+        scheduled_maintenance_id: Some(Uuid::new_v4()),
+        announcement_id: Some(Uuid::new_v4()),
+    };
+    let translator = ServerTranslator::plain(Some("en"));
+    let all_kinds = [
+        SubscriberNotificationJobKind::IncidentCreated,
+        SubscriberNotificationJobKind::IncidentPostmortemPublished,
+        SubscriberNotificationJobKind::IncidentNoteCreated,
+        SubscriberNotificationJobKind::IncidentNoteUpdated,
+        SubscriberNotificationJobKind::IncidentStateChanged,
+        SubscriberNotificationJobKind::EpisodeCreated,
+        SubscriberNotificationJobKind::EpisodeNoteCreated,
+        SubscriberNotificationJobKind::EpisodeNoteUpdated,
+        SubscriberNotificationJobKind::EpisodeStateChanged,
+        SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
+        SubscriberNotificationJobKind::ScheduledMaintenanceNoteCreated,
+        SubscriberNotificationJobKind::ScheduledMaintenanceNoteUpdated,
+        SubscriberNotificationJobKind::ScheduledMaintenanceStateChanged,
+        SubscriberNotificationJobKind::AnnouncementCreated,
+        SubscriberNotificationJobKind::AnnouncementUpdated,
+    ];
+    for kind in all_kinds {
+        for (res, is_rem) in [(&[][..], false), (&["API".to_string()][..], true)] {
+            let (ev, pv) = build_event_template_vars(
+                kind,
+                &page,
+                &payload,
+                res,
+                "Acme Status",
+                "https://status.acme.test/d",
+                "https://status.acme.test/u",
+                &translator,
+            );
+            assert!(ev.contains_key("statusPageName"));
+            assert!(pv.contains_key("statusPageName"));
+            let copy = build_localized_default_copy(
+                kind,
+                &page,
+                &payload,
+                res,
+                "https://status.acme.test/d",
+                "https://status.acme.test/u",
+                &translator,
+                is_rem,
+            );
+            assert!(!copy.email_subject.is_empty());
+            assert!(!copy.sms_body.is_empty());
+            assert!(!copy.slack_text.is_empty());
+        }
+    }
+
+    // Report periods: Rolling 1 day + PreviousCalendarPeriod for Hour, Day, Week, Month, Year, multi-unit, unknown
+    let roll1 = resolve_status_page_report_period(Some("Rolling"), None, Some(1), Some("UTC"), now);
+    assert_eq!(roll1.texts(&translator).period_name, "the last day");
+    for (itype, icount) in [
+        ("Hour", 1),
+        ("Day", 1),
+        ("Week", 1),
+        ("Month", 1),
+        ("Year", 1),
+        ("Month", 2),
+        ("UnknownUnit", 1),
+    ] {
+        let interval = json!({ "intervalType": itype, "intervalCount": icount });
+        let p = resolve_status_page_report_period(
+            Some("PreviousCalendarPeriod"),
+            Some(&interval),
+            None,
+            Some("America/New_York"),
+            now,
+        );
+        let texts = p.texts(&translator);
+        assert!(!texts.period_name.is_empty());
+        let next = compute_next_report_date(
+            now - ChronoDuration::days(1),
+            Some(&interval),
+            Some("America/New_York"),
+            now,
+        );
+        assert!(next > now);
+        let _ = parse_recurring_duration(&interval);
+    }
+    let min_interval = json!({ "intervalType": "Minute", "intervalCount": 5 });
+    assert_eq!(
+        parse_recurring_duration(&min_interval),
+        ChronoDuration::try_minutes(5)
+    );
+    assert!(parse_recurring_duration(&json!({"intervalType": "Bogus"})).is_none());
+
+    // Precision, merge_time_intervals_secs, round_uptime_percent, TestReportRefusal messages
+    assert_eq!(precision_decimals(Some("99% (No Decimal)")), 0);
+    assert_eq!(precision_decimals(Some("99.9% (One Decimal)")), 1);
+    assert_eq!(precision_decimals(Some("99.999% (Three Decimal)")), 3);
+    assert_eq!(precision_decimals(None), 2);
+    assert!(round_uptime_percent(0.0, 0.0, 2).is_none());
+    assert_eq!(merge_time_intervals_secs(&[]), 0.0);
+    assert_eq!(merge_time_intervals_secs(&[(now, now)]), 0.0);
+    assert_eq!(
+        merge_time_intervals_secs(&[
+            (now, now + ChronoDuration::seconds(60)),
+            (
+                now + ChronoDuration::seconds(30),
+                now + ChronoDuration::seconds(90)
+            ),
+            (
+                now + ChronoDuration::seconds(200),
+                now + ChronoDuration::seconds(260)
+            ),
+        ]),
+        150.0
+    );
+    assert!(TestReportRefusal::ProjectBlocked
+        .message()
+        .contains("blocked"));
+    assert!(TestReportRefusal::Archived.message().contains("archived"));
+    assert!(TestReportRefusal::Gone
+        .message()
+        .contains("no longer exists"));
+
+    // Cyclic StatusPageGroup tree promotion in ComputedStatusPageReport::to_template_vars
+    let g1 = Uuid::new_v4();
+    let g2 = Uuid::new_v4();
+    let cyclic = ComputedStatusPageReport {
+        total_resources: 1,
+        total_incidents: 0,
+        has_uptime: false,
+        average_uptime_percent: "—".to_string(),
+        total_downtime_minutes: None,
+        has_groups: true,
+        resources: vec![ReportResourceData {
+            display_name: "API".to_string(),
+            status_page_group_id: Some(g1),
+            monitor_ids: Vec::new(),
+            uptime_percent: None,
+            uptime_percent_as_string: "—".to_string(),
+            downtime_secs: 0.0,
+            downtime_minutes: None,
+            total_incident_count: 0,
+            not_monitored_key: Some("Not monitored"),
+        }],
+        groups: vec![
+            ReportGroupRow {
+                id: g1,
+                name: "Group A".to_string(),
+                parent_id: Some(g2),
+            },
+            ReportGroupRow {
+                id: g2,
+                name: "Group B".to_string(),
+                parent_id: Some(g1),
+            },
+        ],
+        group_metrics: HashMap::new(),
+    };
+    let tv = cyclic.to_template_vars(&page, &roll1, &translator);
+    assert!(tv.contains_key("report"));
+}
+
+#[tokio::test]
+async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let now = Utc::now();
+
+    let app = Router::new()
+        .route(
+            "/sub-hook-ok",
+            post(|| async { (StatusCode::OK, Json(json!({"ok": true}))) }),
+        )
+        .route(
+            "/sub-hook-fail",
+            post(|| async { (StatusCode::BAD_REQUEST, "nope") }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let proj_id = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            "",
+            "Project",
+            json!({
+                "name": "SubAllProj",
+                "enableSmsNotifications": true,
+                "smsOrCallCurrentBalanceInUSDCents": 100
+            }),
+        )
+        .await?,
+    )?;
+    let pid_str = proj_id.to_string();
+    let user_id = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            "",
+            "User",
+            json!({ "email": "rollup@example.com", "name": "Rollup User" }),
+        )
+        .await?,
+    )?;
+    let team_id = seed_row(&pool, &pid_str, "Team", json!({ "name": "Ops" })).await?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "TeamMember",
+        json!({ "teamId": team_id, "userId": user_id, "hasAcceptedInvitation": true }),
+    )
+    .await?;
+
+    let mon_status = seed_row(
+        &pool,
+        &pid_str,
+        "MonitorStatus",
+        json!({ "name": "Operational", "color": "#10b981", "priority": 1 }),
+    )
+    .await?;
+    let mon_id = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            &pid_str,
+            "Monitor",
+            json!({ "name": "Core API", "monitorType": "API", "currentMonitorStatusId": mon_status }),
+        )
+        .await?,
+    )?;
+    let inc_sev = seed_row(
+        &pool,
+        &pid_str,
+        "IncidentSeverity",
+        json!({ "name": "Sev1", "color": "#dc2626", "order": 1 }),
+    )
+    .await?;
+    let inc_state = seed_row(
+        &pool,
+        &pid_str,
+        "IncidentState",
+        json!({ "name": "Investigating", "color": "#f59e0b", "order": 1 }),
+    )
+    .await?;
+    let sm_state = seed_row(
+        &pool,
+        &pid_str,
+        "ScheduledMaintenanceState",
+        json!({ "name": "Scheduled", "color": "#2563eb", "order": 1 }),
+    )
+    .await?;
+
+    let smtp_cfg_id = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            &pid_str,
+            "ProjectSMTPConfig",
+            json!({
+                "name": "CustomSMTP",
+                "hostname": "smtp.example.com",
+                "port": 587,
+                "username": "u",
+                "password": "p",
+                "fromEmail": "status@example.com",
+                "fromName": "Status"
+            }),
+        )
+        .await?,
+    )?;
+    // StatusPage + Resource + Private/AllowedDomains + Subscribers (Email, SMS, Webhook ok/fail, invalid Slack/Teams, missing unsubscribe token)
+    let page_id = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            &pid_str,
+            "StatusPage",
+            json!({
+                "name": "Main Status",
+                "isPublicStatusPage": true,
+                "sendSubscriberNotifications": true,
+                "enableEmailSubscribers": true,
+                "enableSmsSubscribers": true,
+                "enableWebhookSubscribers": true,
+                "enableSlackSubscribers": true,
+                "enableMicrosoftTeamsSubscribers": true,
+                "smtpConfigId": smtp_cfg_id,
+                "isReportEnabled": true,
+                "reportDataInDays": 7,
+                "sendNextReportBy": (now - ChronoDuration::minutes(5)).to_rfc3339(),
+                "reportRecurringInterval": { "intervalType": "Day", "intervalCount": 1 }
+            }),
+        )
+        .await?,
+    )?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "StatusPageResource",
+        json!({
+            "statusPageId": page_id,
+            "monitorId": mon_id,
+            "displayName": "Core API",
+            "order": 1
+        }),
+    )
+    .await?;
+
+    // Subscribers: team-added webhook ok, non-team invalid Slack/Teams, email without unsubscribeToken (triggers minting!)
+    seed_row(
+        &pool,
+        &pid_str,
+        "StatusPageSubscriber",
+        json!({
+            "statusPageId": page_id,
+            "subscriberEmail": "sub1@example.com",
+            "subscriberWebhook": format!("http://{addr}/sub-hook-ok"),
+            "slackIncomingWebhookUrl": "https://not-slack.invalid/hook",
+            "microsoftTeamsIncomingWebhookUrl": "https://not-teams.invalid/hook",
+            "isAddedByTeam": true,
+            "isSubscribedToAllResources": true,
+            "isSubscribedToAllEventTypes": true,
+            "isSubscriptionConfirmed": true
+        }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "StatusPageSubscriber",
+        json!({
+            "statusPageId": page_id,
+            "subscriberEmail": "sub1@example.com",
+            "subscriberPhone": "+15550001234",
+            "isAddedByTeam": false,
+            "isSubscribedToAllResources": true,
+            "isSubscribedToAllEventTypes": true,
+            "isSubscriptionConfirmed": true
+        }),
+    )
+    .await?;
+
+    // Custom templates for Email, Slack, Teams & SMS linked to page
+    for (method, body, subj) in [
+        (
+            "Email",
+            "Custom Email: {{incidentTitle}} — {{incidentDescription}}",
+            Some("Custom Subject: {{incidentTitle}}"),
+        ),
+        ("SMS", "Custom SMS: {{incidentTitle}}", None),
+        ("Slack", "Custom Slack: **{{incidentTitle}}**", None),
+        ("Microsoft Teams", "Custom Teams: {{incidentTitle}}", None),
+    ] {
+        let tpl_id = seed_row(
+            &pool,
+            &pid_str,
+            "StatusPageSubscriberNotificationTemplate",
+            json!({
+                "templateName": format!("Tpl-{method}"),
+                "eventType": "Subscriber Incident Created",
+                "notificationMethod": method,
+                "emailSubject": subj,
+                "templateBody": body
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "StatusPageSubscriberNotificationTemplateStatusPage",
+            json!({
+                "statusPageId": page_id,
+                "statusPageSubscriberNotificationTemplateId": tpl_id
+            }),
+        )
+        .await?;
+    }
+
+    let (mail_svc, sent_emails) = capture_mail_service(&pool, false);
+    let mut env = EnvSource::new();
+    env.set("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true");
+    let mut deps = test_deps(pool.clone()).with_mail_service(Arc::clone(&mail_svc));
+    deps.env = Arc::new(env);
+    let deadline = JobDeadline::with_timeout(std::time::Duration::from_secs(30));
+
+    // 1. Private-user limited page query_subscribers_batch + allowed_email_domains filter
+    let priv_page_id = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            &pid_str,
+            "StatusPage",
+            json!({
+                "name": "Private Status",
+                "isPublicStatusPage": false,
+                "limitSubscribersToPrivateUsers": true,
+                "allowedSubscriberEmailDomains": "acme.com"
+            }),
+        )
+        .await?,
+    )?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "StatusPagePrivateUser",
+        json!({ "statusPageId": priv_page_id, "email": "ok@acme.com" }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "StatusPagePrivateUser",
+        json!({ "statusPageId": priv_page_id, "email": "nope@other.com" }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "StatusPageSubscriber",
+        json!({
+            "statusPageId": priv_page_id,
+            "subscriberEmail": "ok@acme.com",
+            "isSubscriptionConfirmed": true,
+            "isAddedByTeam": false
+        }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "StatusPageSubscriber",
+        json!({
+            "statusPageId": priv_page_id,
+            "subscriberEmail": "nope@other.com",
+            "isSubscriptionConfirmed": true,
+            "isAddedByTeam": false
+        }),
+    )
+    .await?;
+    let priv_pages =
+        load_status_pages(&pool, "https://ou.test", proj_id, &[priv_page_id], "").await?;
+    let batch = query_subscribers_batch(&deps, &priv_pages[0], None).await?;
+    assert_eq!(batch.subscribers.len(), 1);
+    assert_eq!(batch.subscribers[0].email.as_deref(), Some("ok@acme.com"));
+
+    // 2. Incident: created, postmortem (published & unpublished skip), note created/updated (with InProgress/Pending coordination), state change
+    let inc_id = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            &pid_str,
+            "Incident",
+            json!({
+                "title": "API Slowdown",
+                "description": "High latency",
+                "incidentNumber": 1,
+                "incidentSeverityId": inc_sev,
+                "currentIncidentStateId": inc_state,
+                "isVisibleOnStatusPage": true,
+                "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated": true,
+                "subscriberNotificationStatusOnIncidentCreated": "Pending",
+                "showPostmortemOnStatusPage": true,
+                "postmortemNote": "Root cause fixed.",
+                "notifySubscribersOnPostmortemPublished": true,
+                "subscriberNotificationStatusOnPostmortemPublished": "Pending"
+            }),
+        )
+        .await?,
+    )?;
+    sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+        .bind(inc_id)
+        .bind(mon_id)
+        .execute(&pool)
+        .await?;
+
+    // Unpublished postmortem incident -> check_wait_vs_skip returns Skipped
+    let unpub_inc_id = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            &pid_str,
+            "Incident",
+            json!({
+                "title": "No PM",
+                "incidentNumber": 2,
+                "incidentSeverityId": inc_sev,
+                "currentIncidentStateId": inc_state,
+                "isVisibleOnStatusPage": true,
+                "showPostmortemOnStatusPage": false,
+                "notifySubscribersOnPostmortemPublished": true,
+                "subscriberNotificationStatusOnPostmortemPublished": "Pending"
+            }),
+        )
+        .await?,
+    )?;
+
+    assert_eq!(
+        run_subscriber_notification_job(
+            &deps,
+            &deadline,
+            SubscriberNotificationJobKind::IncidentCreated
+        )
+        .await?,
+        2
+    );
+    assert_eq!(
+        run_subscriber_notification_job(
+            &deps,
+            &deadline,
+            SubscriberNotificationJobKind::IncidentPostmortemPublished
+        )
+        .await?,
+        2
+    );
+    let unpub_pm_st: String = sqlx::query_scalar(
+        r#"SELECT "subscriberNotificationStatusOnPostmortemPublished" FROM "Incident" WHERE "_id" = $1"#,
+    )
+    .bind(unpub_inc_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(unpub_pm_st, "Skipped");
+
+    // IncidentPublicNote: createStatus = InProgress (leaves Pending), createStatus = Pending (Skips update), normal note created + state change
+    seed_row(
+        &pool,
+        &pid_str,
+        "IncidentPublicNote",
+        json!({
+            "incidentId": inc_id,
+            "note": "Investigating now",
+            "isPublished": true,
+            "shouldStatusPageSubscribersBeNotifiedOnNoteCreated": true,
+            "subscriberNotificationStatusOnNoteCreated": "InProgress",
+            "subscriberNotificationStatusOnNoteUpdated": "Pending"
+        }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "IncidentPublicNote",
+        json!({
+            "incidentId": inc_id,
+            "note": "Pending create note",
+            "isPublished": true,
+            "shouldStatusPageSubscribersBeNotifiedOnNoteCreated": true,
+            "subscriberNotificationStatusOnNoteCreated": "Pending",
+            "subscriberNotificationStatusOnNoteUpdated": "Pending"
+        }),
+    )
+    .await?;
+    assert_eq!(
+        run_subscriber_notification_job(
+            &deps,
+            &deadline,
+            SubscriberNotificationJobKind::IncidentNoteUpdated
+        )
+        .await?,
+        1
+    );
+    assert_eq!(
+        run_subscriber_notification_job(
+            &deps,
+            &deadline,
+            SubscriberNotificationJobKind::IncidentNoteCreated
+        )
+        .await?,
+        1
+    );
+
+    seed_row(
+        &pool,
+        &pid_str,
+        "IncidentStateTimeline",
+        json!({
+            "incidentId": inc_id,
+            "incidentStateId": inc_state,
+            "shouldStatusPageSubscribersBeNotified": true,
+            "subscriberNotificationStatus": "Pending"
+        }),
+    )
+    .await?;
+    assert_eq!(
+        run_subscriber_notification_job(
+            &deps,
+            &deadline,
+            SubscriberNotificationJobKind::IncidentStateChanged
+        )
+        .await?,
+        1
+    );
+
+    // 3. Episode note & state change
+    let ep_id = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            &pid_str,
+            "IncidentEpisode",
+            json!({
+                "title": "Edge Outage",
+                "isVisibleOnStatusPage": true,
+                "incidentSeverityId": inc_sev,
+                "currentIncidentStateId": inc_state
+            }),
+        )
+        .await?,
+    )?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "IncidentEpisodeMember",
+        json!({
+            "incidentEpisodeId": ep_id,
+            "incidentId": inc_id,
+            "addedBy": "manual",
+            "isFirstMembership": true,
+            "isOwnerNotifiedOfIncidentAdded": true
+        }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "IncidentEpisodePublicNote",
+        json!({
+            "incidentEpisodeId": ep_id,
+            "note": "Episode update",
+            "isPublished": true,
+            "shouldStatusPageSubscribersBeNotifiedOnNoteCreated": true,
+            "subscriberNotificationStatusOnNoteCreated": "Pending"
+        }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "IncidentEpisodeStateTimeline",
+        json!({
+            "incidentEpisodeId": ep_id,
+            "incidentStateId": inc_state,
+            "shouldStatusPageSubscribersBeNotified": true,
+            "subscriberNotificationStatus": "Pending"
+        }),
+    )
+    .await?;
+    assert_eq!(
+        run_subscriber_notification_job(
+            &deps,
+            &deadline,
+            SubscriberNotificationJobKind::EpisodeNoteCreated
+        )
+        .await?,
+        1
+    );
+    assert_eq!(
+        run_subscriber_notification_job(
+            &deps,
+            &deadline,
+            SubscriberNotificationJobKind::EpisodeStateChanged
+        )
+        .await?,
+        1
+    );
+
+    // 4. ScheduledMaintenance: future publishOnStatusPageAt (waits!), disabled shouldNotify (skipped), note + state timeline + reminder
+    let future_sm = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            &pid_str,
+            "ScheduledMaintenance",
+            json!({
+                "title": "Future Maint",
+                "startsAt": now + ChronoDuration::hours(5),
+                "endsAt": now + ChronoDuration::hours(6),
+                "isVisibleOnStatusPage": true,
+                "publishOnStatusPageAt": now + ChronoDuration::hours(1),
+                "shouldStatusPageSubscribersBeNotifiedOnEventCreated": true,
+                "subscriberNotificationStatusOnEventScheduled": "Pending",
+                "currentScheduledMaintenanceStateId": sm_state
+            }),
+        )
+        .await?,
+    )?;
+    let _ = future_sm;
+    let active_sm = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            &pid_str,
+            "ScheduledMaintenance",
+            json!({
+                "title": "Active Maint",
+                "startsAt": now + ChronoDuration::hours(2),
+                "endsAt": now + ChronoDuration::hours(3),
+                "isVisibleOnStatusPage": true,
+                "shouldStatusPageSubscribersBeNotifiedOnEventCreated": false,
+                "subscriberNotificationStatusOnEventScheduled": "Pending",
+                "nextSubscriberNotificationBeforeTheEventAt": now - ChronoDuration::minutes(5),
+                "sendSubscriberNotificationsOnBeforeTheEvent": [{ "intervalType": "Hour", "intervalCount": 1 }],
+                "currentScheduledMaintenanceStateId": sm_state
+            }),
+        )
+        .await?,
+    )?;
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceStatusPage" ("scheduledMaintenanceId", "statusPageId") VALUES ($1, $2)"#,
+    )
+    .bind(active_sm)
+    .bind(page_id)
+    .execute(&pool)
+    .await?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "ScheduledMaintenancePublicNote",
+        json!({
+            "scheduledMaintenanceId": active_sm,
+            "note": "Starting soon",
+            "isPublished": true,
+            "shouldStatusPageSubscribersBeNotifiedOnNoteCreated": true,
+            "subscriberNotificationStatusOnNoteCreated": "Pending"
+        }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "ScheduledMaintenanceStateTimeline",
+        json!({
+            "scheduledMaintenanceId": active_sm,
+            "scheduledMaintenanceStateId": sm_state,
+            "shouldStatusPageSubscribersBeNotified": true,
+            "subscriberNotificationStatus": "Pending"
+        }),
+    )
+    .await?;
+    assert_eq!(
+        run_subscriber_notification_job(
+            &deps,
+            &deadline,
+            SubscriberNotificationJobKind::ScheduledMaintenanceCreated
+        )
+        .await?,
+        0
+    );
+    assert_eq!(
+        run_subscriber_notification_job(
+            &deps,
+            &deadline,
+            SubscriberNotificationJobKind::ScheduledMaintenanceNoteCreated
+        )
+        .await?,
+        1
+    );
+    assert_eq!(
+        run_subscriber_notification_job(
+            &deps,
+            &deadline,
+            SubscriberNotificationJobKind::ScheduledMaintenanceStateChanged
+        )
+        .await?,
+        1
+    );
+    assert_eq!(
+        send_scheduled_maintenance_subscriber_reminders(&deps, &deadline).await?,
+        1
+    );
+
+    // 5. Announcements: future showAnnouncementAt (waits), 0 pages (Skipped), disabled shouldNotify (Skipped)
+    seed_row(
+        &pool,
+        &pid_str,
+        "StatusPageAnnouncement",
+        json!({
+            "title": "Future Ann",
+            "description": "Later",
+            "showAnnouncementAt": now + ChronoDuration::hours(2),
+            "shouldStatusPageSubscribersBeNotified": true,
+            "subscriberNotificationStatus": "Pending"
+        }),
+    )
+    .await?;
+    let no_page_ann = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            &pid_str,
+            "StatusPageAnnouncement",
+            json!({
+                "title": "Orphan Ann",
+                "description": "No pages",
+                "showAnnouncementAt": now - ChronoDuration::minutes(1),
+                "shouldStatusPageSubscribersBeNotified": true,
+                "subscriberNotificationStatus": "Pending"
+            }),
+        )
+        .await?,
+    )?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "StatusPageAnnouncement",
+        json!({
+            "title": "Disabled Ann",
+            "description": "Off",
+            "showAnnouncementAt": now - ChronoDuration::minutes(1),
+            "shouldStatusPageSubscribersBeNotified": false,
+            "subscriberNotificationStatus": "Pending"
+        }),
+    )
+    .await?;
+    assert_eq!(
+        run_subscriber_notification_job(
+            &deps,
+            &deadline,
+            SubscriberNotificationJobKind::AnnouncementCreated
+        )
+        .await?,
+        1
+    );
+    let ann_st: String = sqlx::query_scalar(
+        r#"SELECT "subscriberNotificationStatus" FROM "StatusPageAnnouncement" WHERE "_id" = $1"#,
+    )
+    .bind(no_page_ann)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(ann_st, "Skipped");
+
+    // 6. Test status page report: Ok + ProjectBlocked / Archived / Gone refusals
+    let ok_rep = build_test_status_page_report(
+        &pool,
+        &mail_svc,
+        "https://ou.test",
+        proj_id,
+        page_id,
+        "tester@example.com",
+        now,
+    )
+    .await?;
+    assert!(ok_rep.is_ok());
+
+    let arch_page = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            &pid_str,
+            "StatusPage",
+            json!({ "name": "Arch", "isArchived": true }),
+        )
+        .await?,
+    )?;
+    assert_eq!(
+        build_test_status_page_report(
+            &pool,
+            &mail_svc,
+            "https://ou.test",
+            proj_id,
+            arch_page,
+            "t@example.com",
+            now
+        )
+        .await?
+        .err(),
+        Some(TestReportRefusal::Archived)
+    );
+    assert_eq!(
+        build_test_status_page_report(
+            &pool,
+            &mail_svc,
+            "https://ou.test",
+            proj_id,
+            Uuid::new_v4(),
+            "t@example.com",
+            now
+        )
+        .await?
+        .err(),
+        Some(TestReportRefusal::Gone)
+    );
+    let blk_proj = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            "",
+            "Project",
+            json!({ "name": "BlkRep", "isBlocked": true }),
+        )
+        .await?,
+    )?;
+    let blk_page = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            &blk_proj.to_string(),
+            "StatusPage",
+            json!({ "name": "BlkPage" }),
+        )
+        .await?,
+    )?;
+    assert_eq!(
+        build_test_status_page_report(
+            &pool,
+            &mail_svc,
+            "https://ou.test",
+            blk_proj,
+            blk_page,
+            "t@example.com",
+            now
+        )
+        .await?
+        .err(),
+        Some(TestReportRefusal::ProjectBlocked)
+    );
+
+    // 7. send_unsigned_subscriber_webhook failure path (400 + invalid URL)
+    let allow_ssrf = ou_http_kit::ssrf::SsrfPolicy {
+        allow_private_networks: true,
+        ..ou_http_kit::ssrf::SsrfPolicy::default()
+    };
+    assert!(
+        !send_unsigned_subscriber_webhook(
+            &format!("http://{addr}/sub-hook-fail"),
+            &json!({}),
+            &allow_ssrf
+        )
+        .await
+    );
+    assert!(!send_unsigned_subscriber_webhook("not-a-url", &json!({}), &allow_ssrf).await);
+
+    // 8. Email rollups: unverified/non-member Skip + disabled-event Skip + legacy Pending batch flush + passed deadline
+    let expired_dl = JobDeadline::none();
+    expired_dl.end(DeadlineReason::Timeout("expired".to_string()));
+    assert_eq!(flush_due_email_rollups(&deps, &expired_dl).await?, 0);
+
+    // Unverified email -> batch Skipped
+    seed_row(
+        &pool,
+        &pid_str,
+        "UserNotificationEmailRollupItem",
+        json!({
+            "userId": user_id,
+            "toEmail": "rollup-unver@example.com",
+            "rollupCategory": "incidents",
+            "eventType": "Incident Created",
+            "subject": "Inc #1",
+            "createdAt": now - ChronoDuration::minutes(15)
+        }),
+    )
+    .await?;
+    assert_eq!(flush_due_email_rollups(&deps, &deadline).await?, 1);
+
+    // Verify email but disable the eventType -> batch Skipped
+    seed_row(
+        &pool,
+        &pid_str,
+        "UserEmail",
+        json!({ "userId": user_id, "email": "rollup@example.com", "verificationCode": "1", "isVerified": true }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "UserNotificationSetting",
+        json!({ "userId": user_id, "eventType": "Other Event", "alertByEmail": true }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "UserNotificationEmailRollupItem",
+        json!({
+            "userId": user_id,
+            "toEmail": "rollup@example.com",
+            "rollupCategory": "alerts",
+            "eventType": "Disabled Event",
+            "subject": "Alrt #1",
+            "createdAt": now - ChronoDuration::minutes(15)
+        }),
+    )
+    .await?;
+    assert_eq!(flush_due_email_rollups(&deps, &deadline).await?, 1);
+
+    // Pre-existing legacy Pending batch -> flushed to Sent!
+    let legacy_batch_id = seed_row(
+        &pool,
+        &pid_str,
+        "UserNotificationEmailRollupBatch",
+        json!({
+            "userId": user_id,
+            "toEmail": "rollup-legacy@example.com",
+            "status": "Pending",
+            "itemCount": 3,
+            "claimedAt": now - ChronoDuration::minutes(5),
+            "claimEpochStartsAt": now - ChronoDuration::minutes(15)
+        }),
+    )
+    .await?;
+    let emails_before = sent_emails.lock().await.len();
+    assert_eq!(flush_due_email_rollups(&deps, &deadline).await?, 1);
+    assert_eq!(sent_emails.lock().await.len(), emails_before + 1);
+    let legacy_st: String = sqlx::query_scalar(
+        r#"SELECT "status" FROM "UserNotificationEmailRollupBatch" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&legacy_batch_id)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(legacy_st, "Sent");
+
+    // 7. send_unsigned_subscriber_webhook live HTTP 200 OK & 400 retry-exhausted paths
+    let loopback_ssrf = ou_http_kit::SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: ou_http_kit::AllowlistEntry::parse("127.0.0.1")
+            .into_iter()
+            .collect(),
+        ..ou_http_kit::SsrfPolicy::default()
+    };
+    assert!(
+        send_unsigned_subscriber_webhook(
+            &format!("http://{addr}/sub-hook-ok"),
+            &json!({"ok": true}),
+            &loopback_ssrf
+        )
+        .await
+    );
+    assert!(
+        !send_unsigned_subscriber_webhook(
+            &format!("http://{addr}/sub-hook-fail"),
+            &json!({"ok": false}),
+            &loopback_ssrf
+        )
+        .await
+    );
+
+    // 8. Scoped incidents report (onlyShowScopedIncidents = true) + StatusPageReport:SendReports
+    sqlx::query(r#"UPDATE "StatusPage" SET "onlyShowScopedIncidents" = TRUE WHERE "_id" = $1"#)
+        .bind(page_id)
+        .execute(&pool)
+        .await?;
+    let scoped_rep = build_test_status_page_report(
+        &pool,
+        &mail_svc,
+        "https://ou.test",
+        proj_id,
+        page_id,
+        "t@example.com",
+        now,
+    )
+    .await?;
+    assert!(scoped_rep.is_ok());
+
+    // Run the full StatusPage:SendReportToSubscribers cron job against the due status page!
+    let rep_sent = send_status_page_reports(&deps, &deadline).await?;
+    assert_eq!(rep_sent, 1);
+    assert_eq!(send_status_page_reports(&deps, &expired_dl).await?, 0);
+
+    // 9. event_payload helpers: format_delivery_settlement, check_wait_vs_skip, custom footer/logo/domain URL, blocked project
+    let (st_unreached, msg_unreached) = format_delivery_settlement(&Ok(DeliveryReport {
+        pages_attempted: 1,
+        total_sent: 2,
+        total_failed: 1,
+        unreached: 3,
+    }));
+    assert_eq!(st_unreached, "Failed");
+    assert!(msg_unreached.contains("3 subscriber(s) were not reached"));
+    assert_eq!(
+        format_delivery_settlement(&Ok(DeliveryReport {
+            pages_attempted: 1,
+            total_sent: 0,
+            total_failed: 0,
+            unreached: 0,
+        }))
+        .0,
+        "Skipped"
+    );
+    assert_eq!(
+        format_delivery_settlement(&Ok(DeliveryReport {
+            pages_attempted: 0,
+            total_sent: 0,
+            total_failed: 0,
+            unreached: 0,
+        }))
+        .0,
+        "Skipped"
+    );
+    assert_eq!(
+        format_delivery_settlement(&Err("boom".to_string())).0,
+        "Failed"
+    );
+
+    let fut_sm = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            &pid_str,
+            "ScheduledMaintenance",
+            json!({
+                "title": "Future SM",
+                "currentScheduledMaintenanceStateId": sm_state,
+                "startsAt": now + ChronoDuration::hours(2),
+                "endsAt": now + ChronoDuration::hours(3),
+                "publishOnStatusPageAt": now + ChronoDuration::hours(1)
+            }),
+        )
+        .await?,
+    )?;
+    assert!(
+        check_wait_vs_skip(
+            &pool,
+            SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
+            fut_sm,
+            now
+        )
+        .await
+        .0
+    );
+    assert!(
+        !check_wait_vs_skip(
+            &pool,
+            SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
+            Uuid::new_v4(),
+            now
+        )
+        .await
+        .0
+    );
+    let fut_ann = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            &pid_str,
+            "StatusPageAnnouncement",
+            json!({
+                "title": "Future Ann",
+                "description": "soon",
+                "showAnnouncementAt": now + ChronoDuration::hours(1)
+            }),
+        )
+        .await?,
+    )?;
+    assert!(
+        check_wait_vs_skip(
+            &pool,
+            SubscriberNotificationJobKind::AnnouncementCreated,
+            fut_ann,
+            now
+        )
+        .await
+        .0
+    );
+    assert!(
+        !check_wait_vs_skip(
+            &pool,
+            SubscriberNotificationJobKind::AnnouncementCreated,
+            Uuid::new_v4(),
+            now
+        )
+        .await
+        .0
+    );
+    assert!(
+        !check_wait_vs_skip(
+            &pool,
+            SubscriberNotificationJobKind::IncidentPostmortemPublished,
+            Uuid::new_v4(),
+            now
+        )
+        .await
+        .0
+    );
+    assert!(
+        !check_wait_vs_skip(
+            &pool,
+            SubscriberNotificationJobKind::IncidentCreated,
+            Uuid::new_v4(),
+            now
+        )
+        .await
+        .0
+    );
+
+    // StatusPageDomain + custom footer + logoFileId + empty/blocked project load_status_pages
+    let dom_id = Uuid::parse_str(
+        &seed_row(
+            &pool,
+            &pid_str,
+            "Domain",
+            json!({ "domain": "acme.test", "domainVerificationText": "verify-123", "isVerified": true }),
+        )
+        .await?,
+    )?;
+    seed_row(
+        &pool,
+        &pid_str,
+        "StatusPageDomain",
+        json!({
+            "statusPageId": page_id,
+            "domainId": dom_id,
+            "subdomain": "status",
+            "fullDomain": "status.acme.test",
+            "cnameVerificationToken": "cname-tok-1",
+            "isSslProvisioned": true,
+            "isCnameVerified": true
+        }),
+    )
+    .await?;
+    let logo_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "File" ("_id", "version", "file", "name", "fileType", "slug", "isPublic", "projectId")
+           VALUES ($1, 1, $2, 'logo.png', 'image/png', 'logo-png', TRUE, $3)"#,
+    )
+    .bind(logo_id)
+    .bind(b"png".as_slice())
+    .bind(proj_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "StatusPage"
+           SET "logoFileId" = $2,
+               "enableCustomSubscriberEmailNotificationFooterText" = TRUE,
+               "subscriberEmailNotificationFooterText" = 'Custom Footer Text'
+           WHERE "_id" = $1"#,
+    )
+    .bind(page_id)
+    .bind(logo_id)
+    .execute(&pool)
+    .await?;
+    let loaded_pages = load_status_pages(&pool, "https://ou.test", proj_id, &[page_id], "").await?;
+    assert_eq!(loaded_pages.len(), 1);
+    assert_eq!(loaded_pages[0].url, "https://status.acme.test");
+    assert_eq!(loaded_pages[0].footer_text, "Custom Footer Text");
+    assert!(loaded_pages[0]
+        .logo_url
+        .ends_with(&format!("/status-page-api/logo/{page_id}")));
+    assert!(
+        load_status_pages(&pool, "https://ou.test", proj_id, &[], "")
+            .await?
+            .is_empty()
+    );
+
+    server.abort();
+    Ok(())
+}
+
+#[test]
+fn report_schedule_date_math_covers_dst_gaps_all_intervals_and_overflow_guards() {
+    let ny: ou_tz::Tz = "America/New_York".parse().unwrap_or(ou_tz::UTC);
+    let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 6, 15, 12, 0, 0)
+        .single()
+        .unwrap_or_else(Utc::now);
+
+    // 1. add_calendar_days_tz: negative days, overflow (i64::MAX / i64::MIN), spring-forward gap (2026-03-07 02:30 + 1 day in NY)
+    let ny_pre_dst = chrono::TimeZone::with_ymd_and_hms(&ny, 2026, 3, 7, 2, 30, 0)
+        .earliest()
+        .unwrap_or_else(|| now.with_timezone(&ny));
+    let jumped = add_calendar_days_tz(ny_pre_dst, 1);
+    assert!(jumped > ny_pre_dst);
+    let back = add_calendar_days_tz(ny_pre_dst, -3);
+    assert!(back < ny_pre_dst);
+    let _ = add_calendar_days_tz(ny_pre_dst, i64::MAX);
+    let _ = add_calendar_days_tz(ny_pre_dst, i64::MIN);
+
+    // 2. add_months_tz: spring-forward gap (2026-02-08 02:30 + 1 month in NY) & overflow (i32::MAX / i32::MIN)
+    let ny_feb = chrono::TimeZone::with_ymd_and_hms(&ny, 2026, 2, 8, 2, 30, 0)
+        .earliest()
+        .unwrap_or_else(|| now.with_timezone(&ny));
+    let mar_jumped = add_months_tz(ny_feb, 1);
+    assert!(mar_jumped > ny_feb);
+    let _ = add_months_tz(ny_feb, i32::MAX);
+    let _ = add_months_tz(ny_feb, i32::MIN);
+
+    // 3. compute_next_report_date across Hour, Day, Week, Month, Year, unknown, future anchor, and >2000-step cap
+    let past = now - ChronoDuration::hours(5);
+    for unit in ["Hour", "Day", "Week", "Month", "Year", "Custom"] {
+        let interval = json!({
+            "_type": "Recurring",
+            "value": { "intervalType": unit, "intervalCount": { "_type": "PositiveNumber", "value": 1 } }
+        });
+        let next = compute_next_report_date(past, Some(&interval), Some("America/New_York"), now);
+        assert!(next > now, "unit={unit}");
+    }
+    let future = now + ChronoDuration::days(2);
+    assert_eq!(compute_next_report_date(future, None, None, now), future);
+    let ancient = now - ChronoDuration::days(365);
+    let hour_iv = json!({ "intervalType": "Hour", "intervalCount": 1 });
+    assert!(compute_next_report_date(ancient, Some(&hour_iv), None, now) > now);
+    assert!(compute_initial_next_report_date(None, Some(&hour_iv), None, now) > now);
+    assert!(compute_initial_next_report_date(Some(past), Some(&hour_iv), None, now) > now);
+}
+
+#[tokio::test]
+async fn subscriber_mod_helpers_cover_colors_markdown_templates_domains_and_slots() {
+    // contrast_text_color: 3-char hex, dark/light, invalid length, invalid chars, non-ASCII
+    assert_eq!(contrast_text_color("#fff"), "#000000");
+    assert_eq!(contrast_text_color("#000"), "#ffffff");
+    assert_eq!(contrast_text_color("#zzz"), "#ffffff");
+    assert_eq!(contrast_text_color("#12345z"), "#ffffff");
+    assert_eq!(contrast_text_color("#1234"), "#ffffff");
+    assert_eq!(contrast_text_color("#éééééé"), "#ffffff");
+
+    // markdown_to_slack_mrkdwn: code fence, ATX headings, inline code, strike, mailto, unsafe scheme
+    let md = "# Heading **Bold**\n```rust\n**keep**\n```\nUse `**code**` and ~~old~~ [mail](mailto:a@b.com) [bad](javascript:alert(1))";
+    let slack = markdown_to_slack_mrkdwn(md);
+    assert!(slack.contains("*Heading *Bold**"));
+    assert!(slack.contains("**keep**"));
+    assert!(slack.contains("`**code**`"));
+    assert!(slack.contains("~old~"));
+    assert!(slack.contains("<mailto:a@b.com|mail>"));
+    assert!(!slack.contains("<javascript:"));
+
+    // variable_text / compile_plain_template: Null, Bool, Number, nested path, Object ignored
+    let mut vars = Map::new();
+    vars.insert("empty".into(), Value::Null);
+    vars.insert("flag".into(), json!(true));
+    vars.insert("count".into(), json!(42));
+    vars.insert("obj".into(), json!({ "nested": "ok" }));
+    assert_eq!(
+        compile_plain_template(
+            "{{empty}}|{{flag}}|{{count}}|{{obj.nested}}|{{obj}}|{{missing}}",
+            &vars
+        ),
+        "|true|42|ok|{{obj}}|{{missing}}"
+    );
+
+    // parse_subscriber_timezones & email_matches_allowed_domains & normalize_phone_key
+    let tzs = parse_subscriber_timezones(Some(&json!([
+        "UTC",
+        { "value": "America/New_York" },
+        "UTC",
+        "Not/A_Zone"
+    ])));
+    assert_eq!(tzs, vec!["UTC".to_string(), "America/New_York".to_string()]);
+    assert!(email_matches_allowed_domains("a@b.com", &[]));
+    assert!(!email_matches_allowed_domains(
+        "no-at-sign",
+        &["b.com".into()]
+    ));
+    assert!(email_matches_allowed_domains(
+        "a@sub.b.com",
+        &["b.com".into()]
+    ));
+    assert_eq!(normalize_phone_key(" +1 (415) 555-1234 "), "+14155551234");
+    assert!(is_valid_hex64(&mint_unsubscribe_token()));
+
+    // max_concurrent_sends_per_project_from_env warning path
+    let mut bad_env = ou_config::EnvSource::new();
+    bad_env.set(
+        SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT_ENV,
+        "not-a-number",
+    );
+    assert_eq!(
+        max_concurrent_sends_per_project_from_env(&bad_env),
+        DEFAULT_MAX_CONCURRENT_SENDS_PER_PROJECT
+    );
+
+    // take_project_slot Busy + release_project_slot(None) against live Valkey!
+    if let Ok(vk_url) = std::env::var("OU_TEST_VALKEY_URL") {
+        if let Ok(vk) = ou_cache::ValkeyCacheBackend::connect(&vk_url).await {
+            let sem = ou_cache::redis_semaphore::Semaphore::new(vk.client().clone());
+            let pid = Uuid::new_v4();
+            let p1 = take_project_slot(&sem, "TestJob", pid, 1).await;
+            assert!(matches!(p1, ProjectSlotOutcome::Acquired(Some(_))));
+            let p2 = take_project_slot(&sem, "TestJob", pid, 1).await;
+            assert!(matches!(p2, ProjectSlotOutcome::Busy));
+            release_project_slot(&sem, None, "TestJob", pid).await;
+            if let ProjectSlotOutcome::Acquired(held) = p1 {
+                release_project_slot(&sem, held, "TestJob", pid).await;
+            }
+        }
+    }
+
+    // build_subscriber_webhook_payload for AnnouncementCreated & ScheduledMaintenanceNoteCreated
+    let dummy_page = LoadedStatusPage {
+        id: Uuid::new_v4(),
+        project_id: Uuid::new_v4(),
+        name: "Acme Status".into(),
+        is_public: true,
+        url: "https://status.acme.test".into(),
+        logo_url: String::new(),
+        footer_text: "Footer".into(),
+        default_language: "en".into(),
+        smtp_config_id: None,
+        call_sms_config_id: None,
+        send_subscriber_notifications: true,
+        allow_choose_resources: false,
+        allow_choose_event_types: false,
+        limit_to_private_users: false,
+        allowed_email_domains: Vec::new(),
+        subscriber_timezones: Vec::new(),
+        only_show_scoped_incidents: false,
+    };
+    let ann_payload = EventNotificationPayload {
+        project_id: dummy_page.project_id,
+        title: "Planned Upgrade".into(),
+        description_markdown: "Upgrading storage".into(),
+        summary_markdown: "Upgrading storage".into(),
+        details_path: "/announcements/1".into(),
+        incident_number: String::new(),
+        severity_name: None,
+        severity_color: None,
+        state_name: None,
+        state_color: None,
+        note_markdown: None,
+        postmortem_markdown: None,
+        posted_at: None,
+        starts_at: None,
+        ends_at: None,
+        incident_labels: Vec::new(),
+        incident_custom_fields: IncidentCustomFields::default(),
+        monitor_ids: Vec::new(),
+        incident_reaches: None,
+        explicit_page_ids: None,
+        already_notified_pages: HashSet::new(),
+        incident_id: None,
+        episode_id: None,
+        scheduled_maintenance_id: None,
+        announcement_id: Some(Uuid::new_v4()),
+    };
+    let ann_wh = build_subscriber_webhook_payload(
+        SubscriberNotificationJobKind::AnnouncementCreated,
+        &dummy_page,
+        &ann_payload,
+        "API, DB",
+        "https://status.acme.test/announcements/1",
+        "https://status.acme.test/unsub",
+    );
+    assert_eq!(
+        ann_wh["data"]["announcementTitle"],
+        json!("Planned Upgrade")
+    );
+    assert_eq!(ann_wh["data"]["resourcesAffected"], json!("API, DB"));
+
+    let mut sm_payload = ann_payload;
+    sm_payload.announcement_id = None;
+    sm_payload.scheduled_maintenance_id = Some(Uuid::new_v4());
+    sm_payload.state_name = Some("Ongoing".into());
+    sm_payload.note_markdown = Some("Halfway done".into());
+    sm_payload.starts_at = Some(Utc::now());
+    sm_payload.ends_at = Some(Utc::now() + ChronoDuration::hours(1));
+    let sm_wh = build_subscriber_webhook_payload(
+        SubscriberNotificationJobKind::ScheduledMaintenanceNoteCreated,
+        &dummy_page,
+        &sm_payload,
+        "API",
+        "https://status.acme.test/sm/1",
+        "https://status.acme.test/unsub",
+    );
+    assert_eq!(sm_wh["data"]["note"], json!("Halfway done"));
 }

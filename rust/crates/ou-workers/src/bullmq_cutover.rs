@@ -373,6 +373,20 @@ mod tests {
         assert_eq!(mixed_report.queues[0].waiting, 1);
         assert_eq!(mixed_report.queues[0].delayed, 1);
         assert_eq!(mixed_report.total_pending, 2);
+
+        // Exercise WRONGTYPE LLEN/ZCARD fallback + standard inspect/warn functions.
+        let wt_wait = format!("{prefix}:Worker:wait");
+        let wt_delayed = format!("{prefix}:Worker:delayed");
+        let _: () = client
+            .set(&wt_wait, "not-a-list", None, None, false)
+            .await?;
+        let _: () = client
+            .set(&wt_delayed, "not-a-zset", None, None, false)
+            .await?;
+        let wt_rep = inspect_bullmq_queues_with_prefix(client, &prefix, &["Worker"]).await;
+        assert_eq!(wt_rep.total_pending, 0);
+        let _: i64 = client.del(vec![wt_wait, wt_delayed]).await?;
+        let _ = warn_on_legacy_bullmq_backlog(&valkey).await;
         Ok(())
     }
 }

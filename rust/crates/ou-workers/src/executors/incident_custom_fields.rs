@@ -513,4 +513,55 @@ mod tests {
         );
         assert_eq!(webhook.as_object().map(Map::len), Some(5));
     }
+
+    #[tokio::test]
+    async fn live_pg_incident_custom_fields_load_reads_project_fields_and_fallbacks(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let pid_str = pid.to_string();
+        crate::test_helpers::seed_row(
+            &pool,
+            &pid_str,
+            "Project",
+            json!({ "_id": pid, "name": "CF", "slug": "cf" }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &pid_str,
+            "IncidentCustomField",
+            json!({
+                "name": "Customer Impact",
+                "variableKey": "customerImpact",
+                "customFieldType": "Text",
+                "includeInSubscriberNotifications": true
+            }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &pid_str,
+            "IncidentCustomField",
+            json!({
+                "name": "Ticket",
+                "variableKey": "  ",
+                "customFieldType": "Number",
+                "includeInSubscriberNotifications": false
+            }),
+        )
+        .await?;
+        let stored = json!({
+            "customerImpact": "Degraded login",
+            "LegacyField": "kept"
+        });
+        let loaded = IncidentCustomFields::load(&pool, pid, Some(&stored)).await?;
+        let rows = loaded.email_rows(&["UTC".to_string()]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["title"], "Customer Impact");
+        assert_eq!(rows[0]["plainText"], "Degraded login");
+        Ok(())
+    }
 }

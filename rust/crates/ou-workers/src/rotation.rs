@@ -149,7 +149,24 @@ impl<'a> RotationRun<'a> {
 mod tests {
     use super::*;
     use crate::execution::DeadlineReason;
-    use ou_cache::LocalCacheBackend;
+    use async_trait::async_trait;
+    use ou_cache::{CacheError, LocalCacheBackend};
+
+    #[derive(Debug)]
+    struct FailingCache;
+
+    #[async_trait]
+    impl CacheBackend for FailingCache {
+        async fn get(&self, _key: &str) -> Result<Option<String>, CacheError> {
+            Err(CacheError::Backend("cache down".into()))
+        }
+        async fn set(&self, _key: &str, _value: String, _ttl: Duration) -> Result<(), CacheError> {
+            Err(CacheError::Backend("cache down".into()))
+        }
+        async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+            Err(CacheError::Backend("cache down".into()))
+        }
+    }
 
     fn keys(entries: &[(String, u32)]) -> Vec<&str> {
         entries.iter().map(|(key, _)| key.as_str()).collect()
@@ -185,6 +202,7 @@ mod tests {
     async fn a_run_keeps_its_place_and_stops_at_its_deadline() {
         let cache = LocalCacheBackend::new(10);
         let mut run = RotationRun::new(&cache, "Cloud:Test");
+        assert!(format!("{run:?}").contains("Cloud:Test"));
         assert!(run.begin("k1", &JobDeadline::none()).await);
         assert!(run.begin("k2", &JobDeadline::none()).await);
         assert_eq!(
@@ -201,5 +219,13 @@ mod tests {
             Some("k2")
         );
         run.finish(3);
+
+        // Failing cache degrades gracefully: read_cursor returns None and begin still proceeds.
+        let bad = FailingCache;
+        assert_eq!(read_cursor(&bad, "Cloud:Test").await, None);
+        let mut bad_run = RotationRun::new(&bad, "Cloud:Test");
+        assert!(bad_run.begin("k1", &JobDeadline::none()).await);
+        assert!(bad_run.begin("k2", &JobDeadline::none()).await);
+        bad_run.finish(2);
     }
 }

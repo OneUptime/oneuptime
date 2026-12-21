@@ -1793,10 +1793,12 @@ async fn remove_expired_unowned_certificates(
 mod tests {
     use super::*;
     use crate::catalog::find_job_spec;
-    use crate::execution::JobDeadline;
+    use crate::execution::{DeadlineReason, JobDeadline};
+    use crate::test_helpers::seed_row;
     use ou_cache::LocalCacheBackend;
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use std::sync::Arc;
+    use std::time::Duration;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -2054,6 +2056,445 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         assert!(ipv6_exists, "bracketed IPv6 HOST certificate must be kept");
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_runbooks_workflows_presented_keys_and_domain_crate_refusals() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let deps = test_deps(&pool);
+        let now = Utc::now();
+        let project_id = insert_project(&pool, "PlatformSuite", false, false).await?;
+        let pid_str = project_id.to_string();
+
+        // 1. All domain-crate-owned jobs return explicit refusal errors when not overridden
+        for job_name in [
+            "AIChat:TimeoutStuckRuns",
+            "AIAgent:SyncPullRequestStates",
+            "AIAgent:FindPullRequestsToReviewInProduction",
+            "AIAgent:ReportGitHubRunOutcomes",
+            "AIAgent:VerifyFixesInProduction",
+            "AI:EvaluateAdaptiveAutonomy",
+            "AIInsight:ScanForInsights",
+            "AutoRemediation:SettleStrandedSuggestions",
+            "VideoCall:KeepVideoCallSignInsAlive",
+        ] {
+            let res = run_spec(&deps, job_name).await;
+            assert!(
+                res.is_err(),
+                "{job_name} should refuse without domain crate"
+            );
+        }
+
+        // 2. PresentedKeys:ProtectAtRest encrypts plaintext Probe.key, hashes ProjectSCIM.bearerToken,
+        //    writes TelemetryIngestionKey.secretKeyHash, and repairs a poisoned lookup hash!
+        let probe_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "Probe",
+                json!({
+                    "name": "PlainProbe",
+                    "key": "plain-probe-secret-key",
+                    "probeVersion": "1.0.0",
+                    "isGlobalProbe": false,
+                    "shouldAutoEnableProbeOnNewMonitors": false
+                }),
+            )
+            .await?,
+        )?;
+        let scim_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "ProjectSCIM",
+                json!({ "name": "Scim1", "bearerToken": "plain-scim-token" }),
+            )
+            .await?,
+        )?;
+        let tik_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "TelemetryIngestionKey",
+                json!({
+                    "name": "Ingest1",
+                    "secretKey": "ABCD-1234",
+                    "keyType": "All",
+                    "isEnabled": true,
+                    "allowedOrigins": []
+                }),
+            )
+            .await?,
+        )?;
+        let tik_poison_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "TelemetryIngestionKey",
+                json!({
+                    "name": "IngestPoison",
+                    "secretKey": encrypt("EFGH-5678", &deps.env.encryption_secret_or_default()),
+                    "secretKeyHash": "bad-poisoned-hash",
+                    "keyType": "All",
+                    "isEnabled": true,
+                    "allowedOrigins": []
+                }),
+            )
+            .await?,
+        )?;
+        let pk_res = run_spec(&deps, "PresentedKeys:ProtectAtRest").await?;
+        assert!(pk_res.records_processed >= 4);
+        let enc_probe_key: String =
+            sqlx::query_scalar(r#"SELECT "key" FROM "Probe" WHERE "_id" = $1"#)
+                .bind(probe_id)
+                .fetch_one(&pool)
+                .await?;
+        assert!(enc_probe_key.starts_with(ENCRYPTED_VALUE_PREFIX));
+        let hashed_scim: String =
+            sqlx::query_scalar(r#"SELECT "bearerToken" FROM "ProjectSCIM" WHERE "_id" = $1"#)
+                .bind(scim_id)
+                .fetch_one(&pool)
+                .await?;
+        assert!(hashed_scim.starts_with(STORED_HASH_PREFIX));
+        let repaired_hash: Option<String> = sqlx::query_scalar(
+            r#"SELECT "secretKeyHash" FROM "TelemetryIngestionKey" WHERE "_id" = $1"#,
+        )
+        .bind(tik_poison_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_ne!(repaired_hash.as_deref(), Some("bad-poisoned-hash"));
+        let _ = tik_id;
+        // Second run hits DataMigrations marker early-return
+        let pk_res2 = run_spec(&deps, "PresentedKeys:ProtectAtRest").await?;
+        assert_eq!(pk_res2.records_processed, 0);
+
+        // 3. Workflow:TimeoutJobs marks Running WorkflowLog older than 10m as Timeout
+        let wf_id = seed_row(
+            &pool,
+            &pid_str,
+            "Workflow",
+            json!({
+                "name": "SlowWf",
+                "graphRevision": 1,
+                "isArchived": false,
+                "isWebhookSigningSecretSet": false,
+                "runAs": "System"
+            }),
+        )
+        .await?;
+        let wfl_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "WorkflowLog",
+                json!({
+                    "workflowId": wf_id,
+                    "workflowStatus": "Running",
+                    "logs": "started",
+                    "startedAt": now - ChronoDuration::minutes(20),
+                    "canRunAgain": false,
+                    "isTestRun": false
+                }),
+            )
+            .await?,
+        )?;
+        let wf_res = run_spec(&deps, "Workflow:TimeoutJobs").await?;
+        assert_eq!(wf_res.records_processed, 1);
+        let wfl_st: String =
+            sqlx::query_scalar(r#"SELECT "workflowStatus" FROM "WorkflowLog" WHERE "_id" = $1"#)
+                .bind(wfl_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(wfl_st, "Timeout");
+
+        // 4. Runbook:StartScheduledRuns: unplanned -> plans; due + missed Skip; due -> starts;
+        //    due + active + RunAfter -> stamps scheduleQueuedRunAt; then drains waiting once active finishes!
+        PgJobQueue::new(pool.clone()).ensure_schema().await?;
+        let steps_json = json!([
+            { "id": "step-1", "title": "Check Disk", "type": "script", "order": 1 }
+        ]);
+        let rb_unplanned = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "Runbook",
+                json!({
+                    "name": "UnplannedRB",
+                    "isEnabled": true,
+                    "isScheduleEnabled": true,
+                    "scheduleCron": "*/5 * * * *",
+                    "scheduleTimezone": "UTC",
+                    "steps": steps_json
+                }),
+            )
+            .await?,
+        )?;
+        let rb_due = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "Runbook",
+                json!({
+                    "name": "DueRB",
+                    "isEnabled": true,
+                    "isScheduleEnabled": true,
+                    "scheduleCron": "*/5 * * * *",
+                    "scheduleTimezone": "UTC",
+                    "scheduleNextRunAt": now - ChronoDuration::minutes(1),
+                    "scheduleOverlapPolicy": "RunAfter",
+                    "steps": steps_json
+                }),
+            )
+            .await?,
+        )?;
+        let rb_missed_skip = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "Runbook",
+                json!({
+                    "name": "MissedSkipRB",
+                    "isEnabled": true,
+                    "isScheduleEnabled": true,
+                    "scheduleCron": "*/5 * * * *",
+                    "scheduleNextRunAt": now - ChronoDuration::hours(2),
+                    "scheduleMissedRunPolicy": "Skip",
+                    "steps": steps_json
+                }),
+            )
+            .await?,
+        )?;
+        let _ = (rb_unplanned, rb_missed_skip);
+        let sched_res = run_spec(&deps, "Runbook:StartScheduledRuns").await?;
+        assert!(sched_res.records_processed >= 2);
+
+        // Make rb_due due again while its previous execution is still active -> stamps scheduleQueuedRunAt
+        sqlx::query(r#"UPDATE "Runbook" SET "scheduleNextRunAt" = $2 WHERE "_id" = $1"#)
+            .bind(rb_due)
+            .bind(now - ChronoDuration::seconds(30))
+            .execute(&pool)
+            .await?;
+        let _ = run_spec(&deps, "Runbook:StartScheduledRuns").await?;
+        let queued_at: Option<DateTime<Utc>> =
+            sqlx::query_scalar(r#"SELECT "scheduleQueuedRunAt" FROM "Runbook" WHERE "_id" = $1"#)
+                .bind(rb_due)
+                .fetch_one(&pool)
+                .await?;
+        assert!(queued_at.is_some());
+
+        // Complete the active execution -> next StartScheduledRuns drains the waiting RunAfter run!
+        sqlx::query(
+            r#"UPDATE "RunbookExecution" SET "status" = 'Succeeded' WHERE "runbookId" = $1"#,
+        )
+        .bind(rb_due)
+        .execute(&pool)
+        .await?;
+        let drain_res = run_spec(&deps, "Runbook:StartScheduledRuns").await?;
+        assert_eq!(drain_res.records_processed, 1);
+
+        // 5. Runbook:RequeueLostScheduledRuns: requeues once, and fails an over-limit lost run
+        let lost_requeue = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "RunbookExecution",
+                json!({
+                    "runbookId": rb_due,
+                    "runbookNameSnapshot": "DueRB",
+                    "status": "Scheduled",
+                    "requeueCount": 0,
+                    "createdAt": now - ChronoDuration::minutes(20)
+                }),
+            )
+            .await?,
+        )?;
+        let lost_fail = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "RunbookExecution",
+                json!({
+                    "runbookId": rb_due,
+                    "runbookNameSnapshot": "DueRB",
+                    "status": "Scheduled",
+                    "requeueCount": 5,
+                    "createdAt": now - ChronoDuration::hours(2)
+                }),
+            )
+            .await?,
+        )?;
+        let req_res = run_spec(&deps, "Runbook:RequeueLostScheduledRuns").await?;
+        assert_eq!(req_res.records_processed, 2);
+        let fail_st: String =
+            sqlx::query_scalar(r#"SELECT "status" FROM "RunbookExecution" WHERE "_id" = $1"#)
+                .bind(lost_fail)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(fail_st, "Failed");
+        let _ = lost_requeue;
+
+        // 6. Runbook:TimeoutStuckExecutions: fails stuck execution, cancels its RunnerJob, and times out expired RunnerJobs
+        let stuck_exec = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "RunbookExecution",
+                json!({
+                    "runbookId": rb_due,
+                    "runbookNameSnapshot": "DueRB",
+                    "status": "Running",
+                    "requeueCount": 0,
+                    "stuckAfter": now - ChronoDuration::minutes(5),
+                    "stepExecutions": [
+                        { "step": { "title": "Restart Nginx" }, "status": "Running" },
+                        { "step": { "title": "Done Step" }, "status": "Succeeded" }
+                    ]
+                }),
+            )
+            .await?,
+        )?;
+        let linked_job = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "RunnerJob",
+                json!({
+                    "runbookExecutionId": stuck_exec,
+                    "status": "Running",
+                    "origin": "Runbook",
+                    "runsOnGlobalRunner": true,
+                    "script": "echo hi",
+                    "stepId": "step-1",
+                    "stepType": "script",
+                    "timeoutInMs": 60000,
+                    "claimDeadlineAt": now + ChronoDuration::minutes(5)
+                }),
+            )
+            .await?,
+        )?;
+        let expired_job = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "RunnerJob",
+                json!({
+                    "status": "Pending",
+                    "origin": "Runbook",
+                    "runsOnGlobalRunner": true,
+                    "script": "echo late",
+                    "stepId": "step-2",
+                    "stepType": "script",
+                    "timeoutInMs": 60000,
+                    "claimDeadlineAt": now - ChronoDuration::minutes(5)
+                }),
+            )
+            .await?,
+        )?;
+        let to_res = run_spec(&deps, "Runbook:TimeoutStuckExecutions").await?;
+        assert_eq!(to_res.records_processed, 2);
+        let linked_st: String =
+            sqlx::query_scalar(r#"SELECT "status" FROM "RunnerJob" WHERE "_id" = $1"#)
+                .bind(linked_job)
+                .fetch_one(&pool)
+                .await?;
+        let exp_job_st: String =
+            sqlx::query_scalar(r#"SELECT "status" FROM "RunnerJob" WHERE "_id" = $1"#)
+                .bind(expired_job)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(linked_st, "Cancelled");
+        assert_eq!(exp_job_st, "TimedOut");
+
+        // Undecryptable ciphertext in TelemetryIngestionKey exercises repair_target_lookup_hashes error path!
+        let bad_key_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "TelemetryIngestionKey",
+                json!({
+                    "name": "BadEnc",
+                    "secretKey": format!("{ENCRYPTED_VALUE_PREFIX}corrupted-not-decryptable"),
+                    "secretKeyHash": "stale"
+                }),
+            )
+            .await?,
+        )?;
+        let target_tik = PRESENTED_KEY_TARGETS
+            .iter()
+            .copied()
+            .find(|t| t.table == "TelemetryIngestionKey");
+        if let Some(t) = target_tik {
+            let (_rep, had_err, cut) = repair_target_lookup_hashes(
+                &pool,
+                t,
+                "test-secret",
+                Some("old-secret"),
+                &JobDeadline::none(),
+            )
+            .await;
+            assert!(had_err);
+            assert!(!cut);
+        }
+        let _ = bad_key_id;
+
+        // Dropping ou_jobs before start_scheduled_runbook_execution triggers enqueue failure -> marks RunbookExecution Failed!
+        sqlx::query(r#"DROP TABLE IF EXISTS "ou_jobs""#)
+            .execute(&pool)
+            .await?;
+        let enq_ok = start_scheduled_runbook_execution(
+            &pool,
+            project_id,
+            rb_due,
+            "DueRB",
+            None,
+            json!({ "isCatchUp": true }),
+            now,
+        )
+        .await?;
+        assert!(!enq_ok);
+
+        // Passed deadline guard on helper functions + step failure & cron edge cases
+        let expired_dl = JobDeadline::none();
+        expired_dl.end(DeadlineReason::Timeout("expired".to_string()));
+        assert_eq!(self_heartbeat(&deps, &expired_dl).await?, 0);
+        assert_eq!(start_scheduled_runbooks(&deps, &expired_dl).await?, 0);
+        assert_eq!(
+            requeue_lost_scheduled_runbooks(&deps, &expired_dl).await?,
+            0
+        );
+        assert_eq!(
+            timeout_stuck_runbook_executions(&deps, &expired_dl).await?,
+            0
+        );
+        assert_eq!(
+            remove_expired_unowned_certificates(&deps, &expired_dl).await?,
+            0
+        );
+        if let Some(t) = target_tik {
+            assert!(
+                protect_target_in_place(&pool, t, "sec", &expired_dl)
+                    .await
+                    .2
+            );
+            assert!(
+                repair_target_lookup_hashes(&pool, t, "sec", None, &expired_dl)
+                    .await
+                    .2
+            );
+        }
+        let (none_steps, def_reason) = fail_running_step_executions(None, now);
+        assert!(none_steps.is_none() && def_reason.contains("stopped making progress"));
+        let (_, untitled_reason) =
+            fail_running_step_executions(Some(json!([{ "status": "Running" }, "non-object"])), now);
+        assert!(untitled_reason.contains("stopped making progress"));
+        assert!(compute_next_runbook_run(None, None, now).is_none());
+        assert!(compute_next_runbook_run(Some("not-a-cron"), None, now).is_none());
+        assert!(
+            compute_next_runbook_run(Some("*/5 * * * *"), Some("America/New_York"), now).is_some()
+        );
+        let _ = Duration::from_secs(1);
 
         Ok(())
     }

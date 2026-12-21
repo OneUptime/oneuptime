@@ -1353,3 +1353,488 @@ async fn send_postmortem_mention_notifications(
     }
     Ok(processed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::find_job_spec;
+    use crate::execution::DeadlineReason;
+    use crate::test_helpers::{capture_mail_service, seed_row, test_deps};
+    use chrono::Duration as ChronoDuration;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[test]
+    fn clip_excerpt_and_uuid_array_helpers_handle_edge_cases() {
+        assert_eq!(clip_excerpt("  hello   world  ", 20), "hello world");
+        assert_eq!(clip_excerpt("one two three four", 7), "one two...");
+        let id = Uuid::new_v4();
+        assert_eq!(
+            parse_uuid_array_json(Some(&json!([id.to_string(), "not-a-uuid"]))),
+            vec![id]
+        );
+        assert!(parse_uuid_array_json(None).is_empty());
+    }
+
+    #[tokio::test]
+    async fn live_resolved_retention_and_postmortem_mentions_with_private_filtering(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let now = Utc::now();
+        let (mail_svc, sent_emails) = capture_mail_service(&pool, false);
+        let deps = test_deps(pool.clone()).with_mail_service(mail_svc);
+        let deadline = JobDeadline::with_timeout(Duration::from_secs(30));
+
+        let proj_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                "",
+                "Project",
+                json!({
+                    "name": "IncRetProj",
+                    "incidentRetentionInDays": 7,
+                    "alertRetentionInDays": 7,
+                    "keepIncidentsWithCompletedPostmortem": false
+                }),
+            )
+            .await?,
+        )?;
+        let pid_str = proj_id.to_string();
+
+        let inc_sev = seed_row(
+            &pool,
+            &pid_str,
+            "IncidentSeverity",
+            json!({ "name": "Sev1", "color": "#dc2626", "order": 1 }),
+        )
+        .await?;
+        let inc_resolved = seed_row(
+            &pool,
+            &pid_str,
+            "IncidentState",
+            json!({ "name": "Resolved", "color": "#10b981", "order": 2, "isResolvedState": true }),
+        )
+        .await?;
+        let inc_open = seed_row(
+            &pool,
+            &pid_str,
+            "IncidentState",
+            json!({ "name": "Open", "color": "#f59e0b", "order": 1, "isResolvedState": false }),
+        )
+        .await?;
+        let alrt_sev = seed_row(
+            &pool,
+            &pid_str,
+            "AlertSeverity",
+            json!({ "name": "High", "color": "#dc2626", "order": 1 }),
+        )
+        .await?;
+        let alrt_resolved = seed_row(
+            &pool,
+            &pid_str,
+            "AlertState",
+            json!({ "name": "Resolved", "color": "#10b981", "order": 2, "isResolvedState": true }),
+        )
+        .await?;
+
+        // Seed an old resolved incident inside a surviving episode (resolvedAt = old_at,
+        // kept alive because it also has a recent incident, so its incidentCount refreshes 2 -> 1!)
+        // plus an empty old resolved episode (deleted!).
+        let old_at = now - ChronoDuration::days(30);
+        let old_inc = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "Incident",
+                json!({
+                    "title": "Old Resolved Inc",
+                    "incidentNumber": 1,
+                    "incidentSeverityId": inc_sev,
+                    "currentIncidentStateId": inc_resolved,
+                    "updatedAt": old_at,
+                    "createdAt": old_at
+                }),
+            )
+            .await?,
+        )?;
+        let recent_inc = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "Incident",
+                json!({
+                    "title": "Recent Open Inc",
+                    "incidentNumber": 2,
+                    "incidentSeverityId": inc_sev,
+                    "currentIncidentStateId": inc_open
+                }),
+            )
+            .await?,
+        )?;
+        let open_ep = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "IncidentEpisode",
+                json!({
+                    "title": "Surviving Ep",
+                    "episodeNumber": 1,
+                    "incidentSeverityId": inc_sev,
+                    "currentIncidentStateId": inc_open,
+                    "resolvedAt": old_at,
+                    "incidentCount": 2
+                }),
+            )
+            .await?,
+        )?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "IncidentEpisodeMember",
+            json!({
+                "incidentEpisodeId": open_ep,
+                "incidentId": old_inc,
+                "addedBy": "manual",
+                "isFirstMembership": true,
+                "isOwnerNotifiedOfIncidentAdded": true
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "IncidentEpisodeMember",
+            json!({
+                "incidentEpisodeId": open_ep,
+                "incidentId": recent_inc,
+                "addedBy": "manual",
+                "isFirstMembership": false,
+                "isOwnerNotifiedOfIncidentAdded": true
+            }),
+        )
+        .await?;
+        let old_res_ep = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "IncidentEpisode",
+                json!({
+                    "title": "Old Resolved Ep",
+                    "episodeNumber": 2,
+                    "incidentSeverityId": inc_sev,
+                    "currentIncidentStateId": inc_resolved,
+                    "resolvedAt": old_at,
+                    "updatedAt": old_at,
+                    "createdAt": old_at
+                }),
+            )
+            .await?,
+        )?;
+        let old_alert = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "Alert",
+                json!({
+                    "title": "Old Resolved Alert",
+                    "alertNumber": 1,
+                    "alertSeverityId": alrt_sev,
+                    "currentAlertStateId": alrt_resolved,
+                    "updatedAt": old_at,
+                    "createdAt": old_at
+                }),
+            )
+            .await?,
+        )?;
+        // Seed state timelines at old_at so retention knows when each record/episode was resolved
+        seed_row(
+            &pool,
+            &pid_str,
+            "IncidentStateTimeline",
+            json!({
+                "incidentId": old_inc,
+                "incidentStateId": inc_resolved,
+                "startsAt": old_at,
+                "createdAt": old_at
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "IncidentEpisodeStateTimeline",
+            json!({
+                "incidentEpisodeId": old_res_ep,
+                "incidentStateId": inc_resolved,
+                "startsAt": old_at,
+                "createdAt": old_at
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "AlertStateTimeline",
+            json!({
+                "alertId": old_alert,
+                "alertStateId": alrt_resolved,
+                "startsAt": old_at,
+                "createdAt": old_at
+            }),
+        )
+        .await?;
+
+        // Pre-seed retention cursor to exercise 2-leg wraparound!
+        deps.cache
+            .set(
+                "resolved-record-retention-cursor:incident",
+                proj_id.to_string(),
+                Duration::from_secs(60),
+            )
+            .await
+            .ok();
+
+        let del_inc = delete_resolved_incidents(&deps, &deadline).await?;
+        assert!(
+            del_inc >= 2,
+            "expected old incident + old resolved episode deleted, got {del_inc}"
+        );
+        let del_alrt = delete_resolved_alerts(&deps, &deadline).await?;
+        assert!(del_alrt >= 1);
+
+        // Surviving episode count refreshed from 2 -> 1
+        let ep_count: i32 =
+            sqlx::query_scalar(r#"SELECT "incidentCount" FROM "IncidentEpisode" WHERE "_id" = $1"#)
+                .bind(open_ep)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(ep_count, 1);
+
+        // 2. Postmortem mentions: private incident filters to owner/member only, plus comment mention job & WorkerPostmortemMentionNotifier
+        let author = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                "",
+                "User",
+                json!({ "email": "auth@example.com", "name": "Author" }),
+            )
+            .await?,
+        )?;
+        let owner = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                "",
+                "User",
+                json!({ "email": "own@example.com", "name": "Owner" }),
+            )
+            .await?,
+        )?;
+        let non_owner = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                "",
+                "User",
+                json!({ "email": "other@example.com", "name": "Other" }),
+            )
+            .await?,
+        )?;
+        let team_id = seed_row(&pool, &pid_str, "Team", json!({ "name": "Eng" })).await?;
+        for uid in [author, owner, non_owner] {
+            seed_row(
+                &pool,
+                &pid_str,
+                "TeamMember",
+                json!({ "teamId": team_id, "userId": uid, "hasAcceptedInvitation": true }),
+            )
+            .await?;
+        }
+        seed_row(
+            &pool,
+            &pid_str,
+            "UserEmail",
+            json!({ "userId": owner, "email": "own@example.com", "verificationCode": "1", "isVerified": true }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "UserEmail",
+            json!({ "userId": non_owner, "email": "other@example.com", "verificationCode": "1", "isVerified": true }),
+        )
+        .await?;
+
+        let priv_inc = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "Incident",
+                json!({
+                    "title": "Private Sec Incident",
+                    "incidentNumber": 99,
+                    "isPrivate": true,
+                    "incidentSeverityId": inc_sev,
+                    "currentIncidentStateId": inc_open
+                }),
+            )
+            .await?,
+        )?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "IncidentOwnerUser",
+            json!({ "incidentId": priv_inc, "userId": owner }),
+        )
+        .await?;
+
+        // Mention both owner and non_owner via WorkerPostmortemMentionNotifier -> only owner receives email!
+        let notifier = WorkerPostmortemMentionNotifier::new(deps.clone());
+        notifier
+            .notify(&PostmortemMentionDispatch {
+                project_id: pid_str.clone(),
+                incident_id: priv_inc.to_string(),
+                mentioned_by_user_id: Some(author.to_string()),
+                user_ids: vec![author.to_string(), owner.to_string(), non_owner.to_string()],
+                context_text: "Please review this private postmortem section.".to_string(),
+            })
+            .await
+            .map_err(|e| format!("notify err: {e}"))?;
+        // Invalid UUIDs are cleanly ignored
+        notifier
+            .notify(&PostmortemMentionDispatch {
+                project_id: "not-uuid".to_string(),
+                incident_id: priv_inc.to_string(),
+                mentioned_by_user_id: None,
+                user_ids: Vec::new(),
+                context_text: String::new(),
+            })
+            .await
+            .map_err(|e| format!("notify err: {e}"))?;
+        assert_eq!(sent_emails.lock().await.len(), 1);
+
+        // IncidentPostmortemComment mention job
+        seed_row(
+            &pool,
+            &pid_str,
+            "IncidentPostmortemComment",
+            json!({
+                "incidentId": priv_inc,
+                "createdByUserId": author,
+                "note": "Check timeline @owner",
+                "mentionedUserIds": [owner.to_string(), author.to_string()],
+                "notifiedUserIds": [],
+                "isMentionNotificationPending": true,
+                "isResolved": false
+            }),
+        )
+        .await?;
+        let comment_spec = find_job_spec("PostmortemComment:SendMentionNotifications", false)
+            .ok_or("comment mention spec missing")?;
+        let exec = IncidentsExecutor::new(deps.clone());
+        let ctx = WorkerJobContext::new(
+            comment_spec.name,
+            comment_spec.queue,
+            json!({}),
+            deadline.clone(),
+        );
+        let res = exec.execute(comment_spec, &ctx).await?;
+        assert_eq!(res.records_processed, 1);
+        assert_eq!(sent_emails.lock().await.len(), 2);
+
+        // Additional mention delivery branches: empty mentions, missing incident, prefix + no author + empty excerpt + public incident
+        deliver_postmortem_mention_notifications(&deps, proj_id, priv_inc, None, &[], "").await?;
+        deliver_postmortem_mention_notifications(
+            &deps,
+            proj_id,
+            Uuid::new_v4(),
+            None,
+            &[owner],
+            "",
+        )
+        .await?;
+        let pub_inc = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "Incident",
+                json!({
+                    "title": "Public Inc",
+                    "incidentNumber": 100,
+                    "incidentNumberWithPrefix": "INC-100",
+                    "isPrivate": false,
+                    "incidentSeverityId": inc_sev,
+                    "currentIncidentStateId": inc_open
+                }),
+            )
+            .await?,
+        )?;
+        deliver_postmortem_mention_notifications(&deps, proj_id, pub_inc, None, &[owner], "")
+            .await?;
+        assert_eq!(sent_emails.lock().await.len(), 3);
+
+        // Server-wide max retention + project without resolved states + keep_completed=false + chosen_pm_ids
+        let proj_no_states = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                "",
+                "Project",
+                json!({
+                    "name": "NoStates",
+                    "slug": "no-states",
+                    "keepIncidentsWithCompletedPostmortem": false
+                }),
+            )
+            .await?,
+        )?;
+        let _ = proj_no_states;
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" ("_id", "maxIncidentRetentionInDays", "maxAlertRetentionInDays", "version")
+               VALUES ($1, 14, 14, 1)
+               ON CONFLICT ("_id") DO UPDATE SET "maxIncidentRetentionInDays" = 14, "maxAlertRetentionInDays" = 14"#,
+        )
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+        let chosen_id = Uuid::new_v4();
+        assert!(
+            kept_postmortem_status_ids_for_project(&pool, proj_id, false, &[])
+                .await?
+                .is_empty()
+        );
+        assert_eq!(
+            kept_postmortem_status_ids_for_project(&pool, proj_id, true, &[chosen_id]).await?,
+            vec![chosen_id]
+        );
+        assert_eq!(delete_resolved_incidents(&deps, &deadline).await?, 0);
+        assert_eq!(delete_resolved_alerts(&deps, &deadline).await?, 0);
+
+        // PostmortemDocument:Settle (empty run) + expired deadline guards across all jobs
+        let settle_spec =
+            find_job_spec("PostmortemDocument:Settle", false).ok_or("settle spec missing")?;
+        let c = WorkerJobContext::new(settle_spec.name, settle_spec.queue, json!({}), deadline);
+        assert_eq!(exec.execute(settle_spec, &c).await?.records_processed, 0);
+
+        let expired = JobDeadline::none();
+        expired.end(DeadlineReason::Timeout("expired".into()));
+        assert_eq!(delete_resolved_incidents(&deps, &expired).await?, 0);
+        assert_eq!(delete_resolved_alerts(&deps, &expired).await?, 0);
+        assert_eq!(settle_postmortem_documents(&deps, &expired).await?, 0);
+        assert_eq!(
+            send_postmortem_mention_notifications(&deps, &expired).await?,
+            0
+        );
+
+        // Domain-crate-owned incident jobs return refusal error when executed here
+        for refused_name in [
+            "AlertEpisode:AutoResolve",
+            "IncidentEpisode:AutoResolve",
+            "AlertIncidentRule:DeclareIncidentsWhenWaitIsUp",
+            "IncidentSla:CheckSlaBreaches",
+        ] {
+            let sp = find_job_spec(refused_name, false).ok_or("refused spec missing")?;
+            let c = WorkerJobContext::new(sp.name, sp.queue, json!({}), JobDeadline::none());
+            assert!(exec.execute(sp, &c).await.is_err());
+        }
+
+        Ok(())
+    }
+}

@@ -376,3 +376,179 @@ pub async fn refresh_due_clusters(
     }
     Ok((result, first_error))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::execution::DeadlineReason;
+    use crate::test_helpers::seed_row;
+    use chrono::Duration as ChronoDuration;
+    use serde_json::json;
+    use std::time::Duration as StdDuration;
+
+    #[tokio::test]
+    async fn live_pg_kubernetes_compliance_reads_inventory_settings_stores_and_refreshes_due(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let pid_str = pid.to_string();
+        seed_row(
+            &pool,
+            &pid_str,
+            "Project",
+            json!({ "_id": pid, "name": "K8s", "slug": "k8s" }),
+        )
+        .await?;
+        let user_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "User",
+            json!({ "_id": user_id, "email": "k8s@example.com", "name": "K8s Admin" }),
+        )
+        .await?;
+
+        let cluster_id = Uuid::new_v4();
+        let now = Utc::now();
+        seed_row(
+            &pool,
+            &pid_str,
+            "KubernetesCluster",
+            json!({
+                "_id": cluster_id,
+                "name": "prod-eks",
+                "slug": "prod-eks",
+                "clusterIdentifier": "prod-eks-1",
+                "provider": "eks",
+                "complianceSummaryDueAt": (now - ChronoDuration::minutes(10)).to_rfc3339()
+            }),
+        )
+        .await?;
+
+        // Seed KubernetesResource rows (Pod, Deployment, Namespace, Node, NetworkPolicy)
+        // so `row_json` exercises JSONB, BOOL, INT, TIMESTAMPTZ, UUID, TEXT columns!
+        for (kind, name, ns, spec) in [
+            (
+                "Pod",
+                "api-0",
+                Some("default"),
+                json!({ "containers": [{ "name": "api", "image": "app:1.0" }] }),
+            ),
+            (
+                "Deployment",
+                "api",
+                Some("default"),
+                json!({ "replicas": 2 }),
+            ),
+            ("Namespace", "default", None, json!({})),
+            (
+                "Node",
+                "node-1",
+                None,
+                json!({ "kubeletVersion": "v1.31.0" }),
+            ),
+            ("NetworkPolicy", "deny-all", Some("default"), json!({})),
+        ] {
+            seed_row(
+                &pool,
+                &pid_str,
+                "KubernetesResource",
+                json!({
+                    "kubernetesClusterId": cluster_id,
+                    "kind": kind,
+                    "name": name,
+                    "namespaceKey": ns.unwrap_or(""),
+                    "uid": format!("uid-{kind}-{name}"),
+                    "spec": spec,
+                    "lastSeenAt": now.to_rfc3339()
+                }),
+            )
+            .await?;
+        }
+
+        // Seed both enabled and disabled DataSecurityComplianceSetting rows.
+        seed_row(
+            &pool,
+            &pid_str,
+            "DataSecurityComplianceSetting",
+            json!({
+                "resourceType": "KubernetesCluster",
+                "resourceId": cluster_id,
+                "framework": "cis",
+                "requirement": "5.2.6",
+                "namespace": "default",
+                "objectName": "api-0",
+                "isEnabled": true
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "DataSecurityComplianceSetting",
+            json!({
+                "resourceType": "KubernetesCluster",
+                "resourceId": cluster_id,
+                "framework": "cis",
+                "requirement": "5.2.8",
+                "namespace": "default",
+                "objectKind": "Pod",
+                "objectName": "api-0",
+                "isEnabled": false,
+                "note": "accepted risk",
+                "turnedOffAt": now.to_rfc3339(),
+                "turnedOffByUserId": user_id
+            }),
+        )
+        .await?;
+
+        // 1. Expired deadline leaves cluster in `left` without refreshing.
+        let expired = JobDeadline::with_timeout(StdDuration::from_secs(60));
+        expired.end(DeadlineReason::Timeout("expired".into()));
+        let (cut_res, cut_err) = refresh_due_clusters(&pool, now, &expired).await?;
+        assert_eq!(cut_res.refreshed, 0);
+        assert_eq!(cut_res.left, 1);
+        assert!(cut_err.is_none());
+
+        // 2. Live refresh scores the cluster and persists its summary.
+        let (res, err) = refresh_due_clusters(&pool, now, &JobDeadline::none()).await?;
+        assert_eq!(res.refreshed, 1);
+        assert_eq!(res.failed, 0);
+        assert!(err.is_none());
+
+        // 3. store_summary_quietly works cleanly for existing & missing clusters.
+        let compliance = read_compliance(
+            &pool,
+            pid,
+            cluster_id,
+            KubernetesComplianceCluster {
+                id: cluster_id.to_string(),
+                name: "prod-eks".into(),
+                provider: Some("eks".into()),
+            },
+            now,
+        )
+        .await?;
+        let mark = read_change_mark(&pool, cluster_id).await?;
+        store_summary_quietly(&pool, cluster_id, &compliance, now, mark.as_deref()).await;
+
+        // 4. row_json handles INT2/INT4/INT8/BOOL/UUID/TIMESTAMPTZ/JSONB/TEXT directly.
+        let synthetic_row = sqlx::query(
+            r#"SELECT 1::int2 AS i2, 2::int4 AS i4, 3::int8 AS i8, true AS b,
+                      NOW() AS ts, $1::uuid AS u, '{"a":1}'::jsonb AS j, 'txt'::text AS t"#,
+        )
+        .bind(cluster_id)
+        .fetch_one(&pool)
+        .await?;
+        let mapped = row_json(&synthetic_row)?;
+        assert_eq!(mapped["i2"], 1);
+        assert_eq!(mapped["i4"], 2);
+        assert_eq!(mapped["i8"], 3);
+        assert_eq!(mapped["b"], true);
+        assert_eq!(mapped["j"]["a"], 1);
+        assert_eq!(mapped["t"], "txt");
+        Ok(())
+    }
+}

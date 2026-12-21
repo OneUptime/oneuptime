@@ -41,6 +41,8 @@ pub mod rotation;
 pub mod run_history;
 pub mod scheduled_job_records;
 pub mod self_heartbeat;
+#[cfg(test)]
+pub(crate) mod test_helpers;
 pub mod update_check;
 pub mod user_notifications;
 pub mod workspace_summary;

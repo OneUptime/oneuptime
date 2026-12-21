@@ -614,3 +614,190 @@ impl RecordCreatedFollowUpConsumer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::execution::JobDeadline;
+    use crate::queues::QueueName;
+    use crate::test_helpers::seed_row;
+    use ou_cache::{CacheBackend, LocalCacheBackend};
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_jobs::PgJobQueue;
+
+    #[tokio::test]
+    async fn live_pg_record_created_state_change_and_episode_members_follow_up(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Pure helper branches.
+        let wrapped =
+            json!({ "jobName": "RecordCreatedFollowUp", "data": { "recordType": "Incident" } });
+        assert_eq!(unwrap_data(&wrapped)["recordType"], "Incident");
+        assert!(timeline_of(WorkspaceEventType::Incident).is_some());
+        assert!(timeline_of(WorkspaceEventType::Alert).is_some());
+        assert!(timeline_of(WorkspaceEventType::IncidentEpisode).is_some());
+        assert!(timeline_of(WorkspaceEventType::AlertEpisode).is_some());
+        assert!(timeline_of(WorkspaceEventType::ScheduledMaintenance).is_none());
+        assert_eq!(
+            number_column(WorkspaceEventType::ScheduledMaintenance),
+            Some("scheduledMaintenanceNumber")
+        );
+        let mut named_row = Map::new();
+        named_row.insert("name".into(), json!("API Monitor"));
+        assert!(matches!(
+            name_source(WorkspaceEventType::Monitor, &named_row),
+            WorkspaceChannelNameSource::Named { ref name } if name == "API Monitor"
+        ));
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        PgJobQueue::new(pool.clone()).ensure_schema().await?;
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let deps = ExecutorDeps::new(
+            pool.clone(),
+            pg_service,
+            Arc::new(LocalCacheBackend::new(64)) as Arc<dyn CacheBackend>,
+        );
+
+        let pid = Uuid::new_v4();
+        let pid_str = pid.to_string();
+        seed_row(
+            &pool,
+            &pid_str,
+            "Project",
+            json!({ "_id": pid, "name": "FU", "slug": "fu" }),
+        )
+        .await?;
+        let inc_sev = Uuid::new_v4();
+        seed_row(&pool, &pid_str, "IncidentSeverity", json!({ "_id": inc_sev, "name": "Sev1", "slug": "sev1", "color": "#ef4444", "order": 1 })).await?;
+        let inc_st = Uuid::new_v4();
+        seed_row(&pool, &pid_str, "IncidentState", json!({ "_id": inc_st, "name": "Created", "slug": "created", "color": "#ef4444", "order": 1, "isCreatedState": true })).await?;
+        let alert_sev = Uuid::new_v4();
+        seed_row(&pool, &pid_str, "AlertSeverity", json!({ "_id": alert_sev, "name": "Sev1", "slug": "sev1", "color": "#ef4444", "order": 1 })).await?;
+        let alert_st = Uuid::new_v4();
+        seed_row(&pool, &pid_str, "AlertState", json!({ "_id": alert_st, "name": "Created", "color": "#ef4444", "order": 1, "isCreatedState": true })).await?;
+
+        let inc_id = Uuid::new_v4();
+        seed_row(&pool, &pid_str, "Incident", json!({ "_id": inc_id, "title": "Inc 1", "incidentNumber": 1, "incidentSeverityId": inc_sev, "currentIncidentStateId": inc_st })).await?;
+        let alert_id = Uuid::new_v4();
+        seed_row(&pool, &pid_str, "Alert", json!({ "_id": alert_id, "title": "Alert 1", "alertNumber": 1, "alertSeverityId": alert_sev, "currentAlertStateId": alert_st })).await?;
+        let ep_id = Uuid::new_v4();
+        seed_row(&pool, &pid_str, "IncidentEpisode", json!({ "_id": ep_id, "title": "Ep 1", "episodeNumber": 1, "incidentSeverityId": inc_sev, "currentIncidentStateId": inc_st })).await?;
+        let aep_id = Uuid::new_v4();
+        seed_row(&pool, &pid_str, "AlertEpisode", json!({ "_id": aep_id, "title": "AEp 1", "episodeNumber": 1, "alertSeverityId": alert_sev, "currentAlertStateId": alert_st })).await?;
+
+        let created_consumer =
+            RecordCreatedFollowUpConsumer::new(deps.clone(), FollowUpHandlerKind::RecordCreated);
+        // Invalid / missing IDs are no-ops.
+        created_consumer
+            .run(WorkerJobContext::new(
+                RECORD_CREATED_FOLLOW_UP_JOB,
+                QueueName::RecordCreatedFollowUp,
+                json!({}),
+                JobDeadline::none(),
+            ))
+            .await?;
+        created_consumer
+            .run(WorkerJobContext::new(
+                RECORD_CREATED_FOLLOW_UP_JOB,
+                QueueName::RecordCreatedFollowUp,
+                json!({ "recordType": "Incident", "recordId": Uuid::new_v4() }),
+                JobDeadline::none(),
+            ))
+            .await?;
+
+        // Run follow-up for Incident, Alert, IncidentEpisode, AlertEpisode -> backfills missing first state timeline rows!
+        for (rtype, rid) in [
+            ("Incident", inc_id),
+            ("Alert", alert_id),
+            ("IncidentEpisode", ep_id),
+            ("AlertEpisode", aep_id),
+        ] {
+            created_consumer
+                .run(WorkerJobContext::new(
+                    RECORD_CREATED_FOLLOW_UP_JOB,
+                    QueueName::RecordCreatedFollowUp,
+                    json!({ "jobName": RECORD_CREATED_FOLLOW_UP_JOB, "data": { "recordType": rtype, "recordId": rid } }),
+                    JobDeadline::none(),
+                ))
+                .await?;
+        }
+        let inc_tl_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "IncidentStateTimeline" WHERE "incidentId" = $1"#,
+        )
+        .bind(inc_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(inc_tl_count, 1);
+        let alert_tl_count: i64 =
+            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AlertStateTimeline" WHERE "alertId" = $1"#)
+                .bind(alert_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(alert_tl_count, 1);
+
+        // Quiet + already posted run skips channel opening & Created card cleanly.
+        created_consumer
+            .run(WorkerJobContext::new(
+                RECORD_CREATED_FOLLOW_UP_JOB,
+                QueueName::RecordCreatedFollowUp,
+                json!({ "recordType": "Incident", "recordId": inc_id, "isQuiet": true, "isCreatedPosted": true }),
+                JobDeadline::none(),
+            ))
+            .await?;
+
+        // RecordStateChange consumer (missing + valid Incident).
+        let sc_consumer = RecordCreatedFollowUpConsumer::new(
+            deps.clone(),
+            FollowUpHandlerKind::RecordStateChange,
+        );
+        sc_consumer
+            .run(WorkerJobContext::new(
+                RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
+                QueueName::RecordCreatedFollowUp,
+                json!({}),
+                JobDeadline::none(),
+            ))
+            .await?;
+        sc_consumer
+            .run(WorkerJobContext::new(
+                RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
+                QueueName::RecordCreatedFollowUp,
+                json!({ "recordType": "Incident", "recordId": inc_id }),
+                JobDeadline::none(),
+            ))
+            .await?;
+
+        // EpisodeMembersAdded consumer (IncidentEpisode + AlertEpisode + missing).
+        let ep_consumer =
+            RecordCreatedFollowUpConsumer::new(deps, FollowUpHandlerKind::EpisodeMembersAdded);
+        ep_consumer
+            .run(WorkerJobContext::new(
+                EPISODE_MEMBERS_ADDED_POST_JOB,
+                QueueName::RecordCreatedFollowUp,
+                json!({}),
+                JobDeadline::none(),
+            ))
+            .await?;
+        ep_consumer
+            .run(WorkerJobContext::new(
+                EPISODE_MEMBERS_ADDED_POST_JOB,
+                QueueName::RecordCreatedFollowUp,
+                json!({ "memberType": "Incident", "episodeId": ep_id, "recordIds": [inc_id.to_string(), inc_id.to_string()] }),
+                JobDeadline::none(),
+            ))
+            .await?;
+        ep_consumer
+            .run(WorkerJobContext::new(
+                EPISODE_MEMBERS_ADDED_POST_JOB,
+                QueueName::RecordCreatedFollowUp,
+                json!({ "memberType": "Alert", "alertEpisodeId": aep_id, "recordIds": [alert_id.to_string()] }),
+                JobDeadline::none(),
+            ))
+            .await?;
+        Ok(())
+    }
+}

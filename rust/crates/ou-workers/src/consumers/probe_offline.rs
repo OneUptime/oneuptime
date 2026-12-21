@@ -433,8 +433,14 @@ pub async fn handle_probe_offline_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::execution::JobDeadline;
+    use crate::queues::QueueName;
+    use crate::test_helpers::{capture_mail_service, seed_row};
+    use ou_cache::{CacheBackend, LocalCacheBackend};
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_notifications::email_templates::render_email_template;
     use serde_json::json;
+    use std::sync::Arc;
 
     #[test]
     fn read_checks_and_needs_email_skip_ping_only_reports() {
@@ -507,6 +513,152 @@ mod tests {
         assert!(rendered.contains("probe-us-east-1.internal"));
         assert!(rendered.contains("This is a global probe."));
         assert!(rendered.contains(GLOBAL_PROBE_OFFLINE_EMAIL_REASON));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_pg_probe_offline_consumer_notifies_global_admin_and_project_owners(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let (mail_svc, sent) = capture_mail_service(&pool, false);
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let deps = ExecutorDeps::new(
+            pool.clone(),
+            pg_service,
+            Arc::new(LocalCacheBackend::new(32)) as Arc<dyn CacheBackend>,
+        )
+        .with_mail_service(mail_svc);
+
+        let consumer = ProbeOfflineReportConsumer::new(deps.clone());
+        let mk_ctx = |payload: Value| {
+            WorkerJobContext::new(
+                "probe-offline-report",
+                QueueName::MonitorIngest,
+                payload,
+                JobDeadline::none(),
+            )
+        };
+
+        // 1. Billing enabled skips; missing probeId skips; healthy report skips; missing probe row skips.
+        let mut cloud_deps = deps.clone();
+        cloud_deps.billing_enabled = true;
+        handle_probe_offline_report(&cloud_deps, &json!({})).await?;
+        consumer.run(mk_ctx(json!({}))).await?;
+        consumer
+            .run(mk_ctx(json!({
+                "probeId": Uuid::new_v4(),
+                "statusReport": { "isWebsiteCheckOffline": false, "isPortCheckOffline": false, "isPingCheckOffline": true }
+            })))
+            .await?;
+        consumer
+            .run(mk_ctx(json!({
+                "jobName": "probe-offline-report",
+                "data": {
+                    "probeId": Uuid::new_v4(),
+                    "statusReport": { "isWebsiteCheckOffline": true, "isPortCheckOffline": true }
+                }
+            })))
+            .await?;
+        assert!(sent.lock().await.is_empty());
+
+        // 2. Global probe notifies GlobalConfig.adminNotificationEmail.
+        sqlx::query(
+            r#"UPDATE "GlobalConfig" SET "adminNotificationEmail" = 'admin@example.com'
+               WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+        )
+        .execute(&pool)
+        .await?;
+        let global_probe = Uuid::new_v4();
+        seed_row(
+            &pool,
+            "",
+            "Probe",
+            json!({
+                "_id": global_probe,
+                "projectId": null,
+                "name": "Global-EU",
+                "description": "EU edge",
+                "key": "k-gl",
+                "probeVersion": "18.8.0",
+                "isGlobalProbe": true
+            }),
+        )
+        .await?;
+        consumer
+            .run(mk_ctx(json!({
+                "probeId": global_probe,
+                "hostname": "eu-probe.internal",
+                "statusReport": { "isWebsiteCheckOffline": true, "isPortCheckOffline": true }
+            })))
+            .await?;
+        assert_eq!(sent.lock().await.len(), 1);
+
+        // 3. Project probe notifies project owners.
+        let pid = Uuid::new_v4();
+        let pid_str = pid.to_string();
+        seed_row(
+            &pool,
+            &pid_str,
+            "Project",
+            json!({ "_id": pid, "name": "P", "slug": "p" }),
+        )
+        .await?;
+        let owner_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "User",
+            json!({ "_id": owner_id, "email": "owner@example.com", "name": "Owner" }),
+        )
+        .await?;
+        let team_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "Team",
+            json!({ "_id": team_id, "name": "Owners", "slug": "owners" }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "TeamPermission",
+            json!({ "teamId": team_id, "permission": "ProjectOwner", "isBlockPermission": false }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "TeamMember",
+            json!({ "teamId": team_id, "userId": owner_id, "hasAcceptedInvitation": true }),
+        )
+        .await?;
+        let proj_probe = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "Probe",
+            json!({
+                "_id": proj_probe,
+                "name": "Priv-1",
+                "key": "k-pr",
+                "probeVersion": "18.8.0",
+                "isGlobalProbe": false
+            }),
+        )
+        .await?;
+        consumer
+            .run(mk_ctx(json!({
+                "probeId": proj_probe,
+                "statusReport": { "isWebsiteCheckOffline": true, "isPortCheckOffline": false }
+            })))
+            .await?;
+        assert_eq!(sent.lock().await.len(), 2);
         Ok(())
     }
 }

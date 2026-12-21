@@ -915,7 +915,12 @@ pub async fn notify_owners_of_security_advisories(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update_check::advisory::Severity;
+    use crate::test_helpers::{capture_mail_service, seed_row};
+    use crate::update_check::advisory::{SecurityAdvisory, Severity, Vulnerability};
+    use ou_cache::{CacheBackend, LocalCacheBackend};
+    use ou_config::EnvSource;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
 
     fn affecting(id: &str, severity: Severity, fixed_in: Option<&str>) -> AffectingAdvisory {
         AffectingAdvisory {
@@ -1098,5 +1103,222 @@ mod tests {
             now
         ));
         assert!(has_passed(Some(DateTime::<Utc>::MAX_UTC), hours, now));
+    }
+
+    #[tokio::test]
+    async fn live_pg_notify_owners_of_security_advisories_covers_empty_fail_and_record(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let adv = SecurityAdvisory {
+            ghsa_id: "GHSA-1111-2222-3333".into(),
+            cve_id: Some("CVE-2026-9999".into()),
+            summary: "Important security fix".into(),
+            severity: Severity::High,
+            url: Some(
+                "https://github.com/OneUptime/oneuptime/security/advisories/GHSA-1111-2222-3333"
+                    .into(),
+            ),
+            published_at: Some("2026-12-01T00:00:00.000Z".into()),
+            vulnerabilities: vec![Vulnerability {
+                vulnerable_version_range: Some("< 18.9.0".into()),
+                patched_versions: Some("18.9.0".into()),
+            }],
+        };
+        let notice = OwnersNotice {
+            current_version: "18.8.0",
+            latest_version: Some("18.9.0"),
+            is_stable_channel: false,
+            advisories: std::slice::from_ref(&adv),
+            emailed: None,
+            admin_notification_email: None,
+        };
+
+        // 1. No master admins & no admin_notification_email -> returns without sending.
+        let mut env = EnvSource::new();
+        env.set("HOST", "status.example.com");
+        env.set("HTTP_PROTOCOL", "https");
+        let base_deps = ExecutorDeps::new(
+            pool.clone(),
+            Arc::clone(&pg_service),
+            Arc::new(LocalCacheBackend::new(32)) as Arc<dyn CacheBackend>,
+        )
+        .with_env(env);
+        let none_out = notify_owners_of_security_advisories(&base_deps, &notice).await?;
+        assert_eq!(none_out.attempted, 0);
+        assert!(!none_out.recorded);
+
+        // 2. Add master admin + failing mail transport -> attempted=1, succeeded=0, recorded=false!
+        seed_row(
+            &pool,
+            "",
+            "User",
+            json!({ "email": "sec-admin@example.com", "name": "Sec", "isMasterAdmin": true, "isDisabled": false, "isBlocked": false }),
+        )
+        .await?;
+        let (fail_mail, _) = capture_mail_service(&pool, true);
+        let fail_deps = base_deps.clone().with_mail_service(fail_mail);
+        let fail_out = notify_owners_of_security_advisories(&fail_deps, &notice).await?;
+        assert_eq!(fail_out.attempted, 1);
+        assert_eq!(fail_out.succeeded, 0);
+        assert!(!fail_out.recorded);
+
+        // 3. Working mail transport -> emails master admin + adminNotificationEmail and stamps GlobalConfig.securityAdvisoriesEmailed!
+        let (ok_mail, sent) = capture_mail_service(&pool, false);
+        let ok_deps = base_deps.with_mail_service(ok_mail);
+        let notice_with_admin = OwnersNotice {
+            admin_notification_email: Some("ops@example.com"),
+            ..notice
+        };
+        let ok_out = notify_owners_of_security_advisories(&ok_deps, &notice_with_admin).await?;
+        assert_eq!(ok_out.attempted, 2);
+        assert_eq!(ok_out.succeeded, 2);
+        assert!(ok_out.recorded);
+        assert_eq!(sent.lock().await.len(), 2);
+
+        let stored_emailed: Value = sqlx::query_scalar(
+            r#"SELECT "securityAdvisoriesEmailed" FROM "GlobalConfig" WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(stored_emailed.get("GHSA-1111-2222-3333").is_some());
+
+        // 4. Re-running with stored `emailed` skips already-told advisory!
+        let again = notify_owners_of_security_advisories(
+            &ok_deps,
+            &OwnersNotice {
+                emailed: Some(&stored_emailed),
+                ..notice_with_admin
+            },
+        )
+        .await?;
+        assert_eq!(again.attempted, 0);
+
+        // 5. Full check_for_updates against local mock GitHub server (Release + Stable + Failure + Disabled + Billing)!
+        let app = axum::Router::new()
+            .route(
+                "/repo/releases/latest",
+                axum::routing::get(|| async {
+                    axum::Json(json!({
+                        "tag_name": "v18.9.0",
+                        "published_at": "2026-12-10T00:00:00Z"
+                    }))
+                }),
+            )
+            .route(
+                "/repo/releases",
+                axum::routing::get(|| async {
+                    let marker = crate::update_check::releases::STABLE_RELEASE_LABEL;
+                    axum::Json(json!([
+                        { "tag_name": "v18.9.0", "draft": false, "prerelease": false, "published_at": "2026-12-10T00:00:00Z", "body": marker },
+                        { "tag_name": "v18.8.0", "draft": false, "prerelease": false, "published_at": "2026-11-10T00:00:00Z", "body": "old" }
+                    ]))
+                }),
+            )
+            .route(
+                "/repo/security-advisories",
+                axum::routing::get(|| async {
+                    axum::Json(json!([{
+                        "ghsa_id": "GHSA-9999-8888-7777",
+                        "cve_id": "CVE-2026-7777",
+                        "summary": "Live check vuln",
+                        "severity": "high",
+                        "html_url": "https://github.com/OneUptime/oneuptime/security/advisories/GHSA-9999-8888-7777",
+                        "published_at": "2026-12-01T00:00:00Z",
+                        "state": "published",
+                        "withdrawn_at": null,
+                        "vulnerabilities": [{"vulnerable_version_range": "< 18.9.0", "patched_versions": "18.9.0"}]
+                    }]))
+                }),
+            )
+            .route(
+                "/fail/releases/latest",
+                axum::routing::get(|| async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+
+        // a) Disabled returns 0 immediately.
+        let mut dis_env = EnvSource::new();
+        dis_env.set("DISABLE_UPDATE_CHECK", "true");
+        assert_eq!(
+            check_for_updates(&ok_deps.clone().with_env(dis_env), &JobDeadline::none()).await?,
+            0
+        );
+
+        // b) Live Release channel check writes latestReleaseVersion, newerReleases, advisories, and notifies!
+        let mut rel_env = EnvSource::new();
+        rel_env.set("APP_VERSION", "18.8.0");
+        rel_env.set(
+            "LATEST_RELEASE_CHECK_URL",
+            format!("{base}/repo/releases/latest"),
+        );
+        rel_env.set(
+            "SECURITY_ADVISORIES_CHECK_URL",
+            format!("{base}/repo/security-advisories"),
+        );
+        let rel_deps = ok_deps.clone().with_env(rel_env);
+        let ran = check_for_updates(&rel_deps, &JobDeadline::none()).await?;
+        assert!(ran >= 1);
+
+        // c) Switching to Stable channel triggers re-check and writes latestReleaseChannel = "stable"!
+        sqlx::query(
+            r#"UPDATE "GlobalConfig" SET "updateCheckLastAttemptAt" = NOW() - INTERVAL '1 hour'
+               WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+        )
+        .execute(&pool)
+        .await?;
+        let mut st_env = EnvSource::new();
+        st_env.set("APP_VERSION", "18.8.0");
+        st_env.set("UPDATE_CHANNEL", "stable");
+        st_env.set(
+            "LATEST_RELEASE_CHECK_URL",
+            format!("{base}/repo/releases/latest"),
+        );
+        st_env.set(
+            "SECURITY_ADVISORIES_CHECK_URL",
+            format!("{base}/repo/security-advisories"),
+        );
+        let st_deps = ok_deps.clone().with_env(st_env);
+        let _ = check_for_updates(&st_deps, &JobDeadline::none()).await?;
+
+        // d) Failure records updateCheckLastFailure!
+        sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "updateCheckLastAttemptAt" = NOW() - INTERVAL '1 hour',
+                   "latestReleaseCheckedAt" = NOW() - INTERVAL '2 days'
+               WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+        )
+        .execute(&pool)
+        .await?;
+        let mut fail_env = EnvSource::new();
+        fail_env.set("APP_VERSION", "18.8.0");
+        fail_env.set(
+            "LATEST_RELEASE_CHECK_URL",
+            format!("{base}/fail/releases/latest"),
+        );
+        fail_env.set(
+            "SECURITY_ADVISORIES_CHECK_URL",
+            format!("{base}/fail/releases/latest"),
+        );
+        let _ = check_for_updates(&ok_deps.with_env(fail_env), &JobDeadline::none()).await?;
+        let last_fail: Option<String> = sqlx::query_scalar(
+            r#"SELECT "updateCheckLastFailure" FROM "GlobalConfig" WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(last_fail.is_some());
+
+        srv.abort();
+        Ok(())
     }
 }

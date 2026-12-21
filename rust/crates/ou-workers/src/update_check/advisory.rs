@@ -1067,4 +1067,258 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn severity_json_sorting_status_and_edge_cases_match_node() {
+        // Severity parse / as_str / label across every variant
+        for (raw, expected, s, label) in [
+            (Some("CRITICAL"), Severity::Critical, "critical", "Critical"),
+            (Some("high"), Severity::High, "high", "High"),
+            (Some("moderate"), Severity::Medium, "medium", "Medium"),
+            (Some("medium"), Severity::Medium, "medium", "Medium"),
+            (Some("low"), Severity::Low, "low", "Low"),
+            (Some("weird"), Severity::Unknown, "unknown", "Unrated"),
+            (None, Severity::Unknown, "unknown", "Unrated"),
+        ] {
+            let parsed = Severity::parse(raw);
+            assert_eq!(parsed, expected);
+            assert_eq!(parsed.as_str(), s);
+            assert_eq!(parsed.label(), label);
+        }
+
+        // Guardrails on CVE, URL, date, version text lengths and None inputs
+        assert_eq!(parse_cve_id(None), None);
+        assert_eq!(parse_cve_id(Some(&"CVE-2026-".repeat(5))), None);
+        assert_eq!(parse_url(None), None);
+        assert_eq!(
+            parse_url(Some(&format!("https://github.com/{}", "a".repeat(600)))),
+            None
+        );
+        assert_eq!(parse_date_millis(&"2".repeat(65)), None);
+        assert_eq!(parse_date(None), None);
+        assert_eq!(parse_version_text(None), None);
+        assert_eq!(parse_version_text(Some(&"1".repeat(300))), None);
+        assert_eq!(
+            parse_version_text(Some("<= 1.2.3")).as_deref(),
+            Some("<= 1.2.3")
+        );
+        assert_eq!(parse_text(None, 10), None);
+
+        // SecurityAdvisory::from_json / from_json_array / to_json
+        assert_eq!(SecurityAdvisory::from_json(&json!("not-object")), None);
+        assert_eq!(
+            SecurityAdvisory::from_json(&json!({ "ghsaId": "bad" })),
+            None
+        );
+        let many_vulns: Vec<Value> = (0..25)
+            .map(|i| json!({ "vulnerableVersionRange": format!("< 1.0.{i}"), "patchedVersions": format!("1.0.{i}") }))
+            .collect();
+        let adv_json = json!({
+            "ghsaId": "ghsa-1111-2222-3333",
+            "cveId": "cve-2026-99999",
+            "severity": "moderate",
+            "url": "https://github.com/OneUptime/oneuptime/security/advisories/GHSA-1111-2222-3333",
+            "publishedAt": "2026-10-02T00:00:00Z",
+            "vulnerabilities": many_vulns
+        });
+        let parsed = SecurityAdvisory::from_json(&adv_json);
+        assert!(parsed.is_some());
+        if let Some(a) = parsed {
+            assert_eq!(a.ghsa_id, "GHSA-1111-2222-3333");
+            assert_eq!(a.summary, "ghsa-1111-2222-3333");
+            assert_eq!(a.vulnerabilities.len(), MAX_VULNERABILITIES_PER_ADVISORY);
+            let roundtrip = a.to_json();
+            assert_eq!(roundtrip["ghsaId"], json!("GHSA-1111-2222-3333"));
+        }
+        assert!(SecurityAdvisory::from_json_array(None).is_empty());
+        assert!(SecurityAdvisory::from_json_array(Some(&json!({}))).is_empty());
+        let deduped = SecurityAdvisory::from_json_array(Some(&json!([adv_json, adv_json])));
+        assert_eq!(deduped.len(), 1);
+
+        // evaluate_vulnerability & evaluate_advisory edge cases
+        let bad_ver = evaluate_vulnerability(
+            "not-a-version",
+            &Vulnerability {
+                vulnerable_version_range: Some("< 2.0.0".into()),
+                patched_versions: Some("2.0.0".into()),
+            },
+        );
+        assert_eq!(bad_ver.is_affected, None);
+
+        let empty_adv = SecurityAdvisory {
+            ghsa_id: "GHSA-aaaa-bbbb-0099".into(),
+            cve_id: None,
+            summary: "Empty".into(),
+            severity: Severity::Low,
+            url: None,
+            published_at: None,
+            vulnerabilities: Vec::new(),
+        };
+        assert_eq!(evaluate_advisory("10.0.0", &empty_adv).is_affected, None);
+
+        // Multi-vulnerability advisory: one unaffected, one unknown, one affected without fix -> fixed_in None
+        let mixed_adv = SecurityAdvisory {
+            ghsa_id: "GHSA-aaaa-bbbb-0098".into(),
+            cve_id: None,
+            summary: "Mixed".into(),
+            severity: Severity::High,
+            url: None,
+            published_at: None,
+            vulnerabilities: vec![
+                Vulnerability {
+                    vulnerable_version_range: Some("< 5.0.0".into()),
+                    patched_versions: Some("5.0.0".into()),
+                },
+                Vulnerability {
+                    vulnerable_version_range: Some("unparseable".into()),
+                    patched_versions: None,
+                },
+                Vulnerability {
+                    vulnerable_version_range: Some("<= 12.0.0".into()),
+                    patched_versions: None,
+                },
+            ],
+        };
+        let mixed_v = evaluate_advisory("10.0.0", &mixed_adv);
+        assert_eq!(mixed_v.is_affected, Some(true));
+        assert_eq!(mixed_v.fixed_in, None);
+        // On a version not hit by the 3rd vulnerability, the 2nd unknown turns verdict to None
+        assert_eq!(evaluate_advisory("15.0.0", &mixed_adv).is_affected, None);
+
+        // Fallback to lowest patched version when running major has no matching major fix
+        let other_major = advisory("All versions", Some("12.0.0"));
+        assert_eq!(
+            evaluate_advisory("10.0.0", &other_major).is_affected,
+            Some(true)
+        );
+
+        // affecting_advisories: invalid version -> empty; tie-breaking & duplicate ranges
+        assert!(affecting_advisories("bad", std::slice::from_ref(&other_major)).is_empty());
+        let mut a1 = advisory("< 15.0.0", Some("15.0.0"));
+        a1.ghsa_id = "GHSA-aaaa-bbbb-0010".into();
+        a1.severity = Severity::High;
+        a1.published_at = Some("2026-10-01T00:00:00.000Z".into());
+        a1.vulnerabilities.push(Vulnerability {
+            vulnerable_version_range: None,
+            patched_versions: None,
+        });
+        a1.vulnerabilities.push(Vulnerability {
+            vulnerable_version_range: Some("< 15.0.0".into()),
+            patched_versions: Some("15.0.0".into()),
+        });
+        let mut a2 = advisory("< 15.0.0", Some("15.0.0"));
+        a2.ghsa_id = "GHSA-aaaa-bbbb-0009".into();
+        a2.severity = Severity::High;
+        a2.published_at = Some("2026-10-01T00:00:00.000Z".into());
+        let mut a3 = advisory("< 15.0.0", Some("15.0.0"));
+        a3.ghsa_id = "GHSA-aaaa-bbbb-0011".into();
+        a3.severity = Severity::Critical;
+        let aff = affecting_advisories("14.0.0", &[a1, a2, a3]);
+        assert_eq!(aff.len(), 3);
+        assert_eq!(aff[0].ghsa_id, "GHSA-aaaa-bbbb-0011");
+        assert_eq!(aff[1].ghsa_id, "GHSA-aaaa-bbbb-0009");
+        assert_eq!(aff[2].ghsa_id, "GHSA-aaaa-bbbb-0010");
+        assert_eq!(aff[2].affected_versions.as_deref(), Some("< 15.0.0"));
+        assert_eq!(aff[0].to_json()["severity"], json!("critical"));
+
+        // recommended_version: invalid current & candidate from exclusive_upper_bound
+        assert_eq!(recommended_version("bad", Some("15.0.0"), &[], false), None);
+        let bound_only = advisory("< 14.0.72", None);
+        assert_eq!(
+            recommended_version("14.0.60", None, &[bound_only], false).as_deref(),
+            Some("14.0.72")
+        );
+
+        // UpdateState::as_str & build_update_status + UpdateStatus::to_json across all 5 states
+        assert_eq!(UpdateState::SecurityUpdate.as_str(), "security-update");
+        assert_eq!(UpdateState::SecurityAdvisory.as_str(), "security-advisory");
+        assert_eq!(UpdateState::UpdateAvailable.as_str(), "update-available");
+        assert_eq!(UpdateState::UpToDate.as_str(), "up-to-date");
+        assert_eq!(UpdateState::Unknown.as_str(), "unknown");
+
+        let now = Utc::now();
+        let stored_with_adv = StoredUpdateCheck {
+            latest_release_version: Some("15.0.0".into()),
+            latest_release_published_at: Some(now),
+            latest_release_checked_at: Some(now),
+            latest_release_channel: Some("stable".into()),
+            security_advisories: Some(json!([advisory("< 14.5.0", Some("14.5.0")).to_json()])),
+            security_advisories_checked_at: Some(now),
+            security_advisories_emailed: None,
+            update_check_last_attempt_at: Some(now),
+            update_check_last_failure: Some("rate-limited".into()),
+            newer_releases: Some(json!({
+                "sinceVersion": "14.0.0",
+                "checkedUpToVersion": "15.0.0",
+                "areAllReleasesRead": true,
+                "firstNewerReleasePublishedAt": iso_of(now),
+                "breakingChanges": [{ "version": "15.0.0", "changes": ["Breaking DB change"] }]
+            })),
+            admin_notification_email: None,
+        };
+        let sec_upd = build_update_status(&UpdateStatusInput {
+            current_version: "14.0.0",
+            is_update_check_disabled: false,
+            is_self_hosted: true,
+            channel: ReleaseChannel::Stable,
+            stored: Some(&stored_with_adv),
+        });
+        assert_eq!(sec_upd.state, UpdateState::SecurityUpdate);
+        assert!(sec_upd.is_major_upgrade);
+        assert!(sec_upd.is_stable_channel);
+        let j = sec_upd.to_json();
+        assert_eq!(j["state"], json!("security-update"));
+        assert_eq!(j["channel"], json!("stable"));
+
+        let no_fix_stored = StoredUpdateCheck {
+            security_advisories: Some(json!([advisory("<= 14.0.0", None).to_json()])),
+            ..StoredUpdateCheck::default()
+        };
+        let sec_adv = build_update_status(&UpdateStatusInput {
+            current_version: "14.0.0",
+            is_update_check_disabled: false,
+            is_self_hosted: true,
+            channel: ReleaseChannel::Release,
+            stored: Some(&no_fix_stored),
+        });
+        assert_eq!(sec_adv.state, UpdateState::SecurityAdvisory);
+
+        let avail = build_update_status(&UpdateStatusInput {
+            current_version: "14.6.0",
+            is_update_check_disabled: false,
+            is_self_hosted: true,
+            channel: ReleaseChannel::Stable,
+            stored: Some(&stored_with_adv),
+        });
+        assert_eq!(avail.state, UpdateState::UpdateAvailable);
+
+        let up_to_date = build_update_status(&UpdateStatusInput {
+            current_version: "15.0.0",
+            is_update_check_disabled: false,
+            is_self_hosted: true,
+            channel: ReleaseChannel::Stable,
+            stored: Some(&stored_with_adv),
+        });
+        assert_eq!(up_to_date.state, UpdateState::UpToDate);
+
+        let unknown_empty = build_update_status(&UpdateStatusInput {
+            current_version: "15.0.0",
+            is_update_check_disabled: false,
+            is_self_hosted: true,
+            channel: ReleaseChannel::Release,
+            stored: None,
+        });
+        assert_eq!(unknown_empty.state, UpdateState::Unknown);
+
+        let unknown_cloud = build_update_status(&UpdateStatusInput {
+            current_version: "not-semver",
+            is_update_check_disabled: true,
+            is_self_hosted: false,
+            channel: ReleaseChannel::Release,
+            stored: Some(&stored_with_adv),
+        });
+        assert_eq!(unknown_cloud.state, UpdateState::Unknown);
+        assert!(unknown_cloud.advisories.is_empty());
+        assert!(unknown_cloud.to_json().get("channel").is_none());
+    }
 }

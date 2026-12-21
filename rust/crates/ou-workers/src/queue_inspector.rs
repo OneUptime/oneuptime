@@ -773,9 +773,7 @@ mod tests {
     #[tokio::test]
     async fn queue_inspector_enforces_constant_time_secret_lists_retries_discards_and_promotes(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-            return Ok(());
-        };
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
         let queue = ou_jobs::PgJobQueue::new(pool.clone());
         queue.ensure_schema().await?;
 
@@ -898,9 +896,7 @@ mod tests {
     #[tokio::test]
     async fn queue_inspector_exposes_raw_queues_and_emits_pg_notify_on_dead_letter_retry(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-            return Ok(());
-        };
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
         let queue = ou_jobs::PgJobQueue::new(pool.clone());
         queue.ensure_schema().await?;
 
@@ -1009,6 +1005,191 @@ mod tests {
         assert_eq!(notif.channel(), ou_jobs::JOBS_NOTIFY_CHANNEL);
         assert_eq!(notif.payload(), raw_queue);
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn queue_inspector_covers_all_statuses_discard_errors_leases_and_debug_redaction(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let queue = ou_jobs::PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+
+        // Debug redacts secret & dynamic raw queue registration works.
+        let state = QueueInspectorState::new(pool.clone(), "tok-1".to_string());
+        let dbg = format!("{state:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("tok-1"));
+        register_inspector_raw_queue("test-registered-raw-q");
+        assert!(is_known_queue("test-registered-raw-q"));
+
+        // Seed queued, delayed, running, completed jobs, a dead letter, and an active worker lease!
+        sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "available_at")
+               VALUES
+                 ('Worker', '{"n":1}'::jsonb, 'queued', NOW() - interval '1 minute'),
+                 ('Worker', '{"n":2}'::jsonb, 'queued', NOW() + interval '10 minutes'),
+                 ('Worker', '{"n":3}'::jsonb, 'running', NOW()),
+                 ('Worker', '{"n":4}'::jsonb, 'completed', NOW())"#,
+        )
+        .execute(&pool)
+        .await?;
+        let dlq_id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error")
+               VALUES (777, 'Worker', '{"n":5}'::jsonb, 3, 'err')
+               RETURNING "id""#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ou_cron_leases" ("job_name", "owner_id", "lease_expires_at")
+               VALUES ('queue-worker:Worker:pod-1', 'pod-1', NOW() + interval '5 minutes')"#,
+        )
+        .execute(&pool)
+        .await?;
+
+        let app = build_queue_inspector_router(pool.clone(), "sec-xyz".to_string());
+
+        // All valid statuses + invalid status (400) + unknown queue (404) + wrong secret (404).
+        for st in [
+            "queued",
+            "delayed",
+            "running",
+            "completed",
+            "failed",
+            "dead_letter",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/worker/inspect/queue/sec-xyz/api/queues/Worker/jobs?status={st}&limit=10&offset=0"))
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(resp.status(), StatusCode::OK, "status={st}");
+        }
+        let bad_st = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/worker/inspect/queue/sec-xyz/api/queues/Worker/jobs?status=bogus")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(bad_st.status(), StatusCode::BAD_REQUEST);
+
+        for (method, uri) in [
+            ("GET", "/worker/inspect/queue/bad/api/queues"),
+            ("GET", "/worker/inspect/queue/bad/api/queues/Worker/jobs"),
+            (
+                "GET",
+                "/worker/inspect/queue/sec-xyz/api/queues/no-such-q/jobs",
+            ),
+            (
+                "POST",
+                "/worker/inspect/queue/bad/api/queues/Worker/dead-letters/1/retry",
+            ),
+            (
+                "POST",
+                "/worker/inspect/queue/sec-xyz/api/queues/no-such-q/dead-letters/1/retry",
+            ),
+            (
+                "POST",
+                "/worker/inspect/queue/sec-xyz/api/queues/Worker/dead-letters/999999/retry",
+            ),
+            (
+                "POST",
+                "/worker/inspect/queue/bad/api/queues/Worker/dead-letters/1/discard",
+            ),
+            (
+                "POST",
+                "/worker/inspect/queue/sec-xyz/api/queues/no-such-q/dead-letters/1/discard",
+            ),
+            (
+                "POST",
+                "/worker/inspect/queue/sec-xyz/api/queues/Worker/dead-letters/999999/discard",
+            ),
+            (
+                "POST",
+                "/worker/inspect/queue/bad/api/queues/Worker/jobs/1/promote",
+            ),
+            (
+                "POST",
+                "/worker/inspect/queue/sec-xyz/api/queues/no-such-q/jobs/1/promote",
+            ),
+            (
+                "POST",
+                "/worker/inspect/queue/sec-xyz/api/queues/Worker/jobs/999999/promote",
+            ),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{method} {uri}");
+        }
+
+        // Discard existing dead-letter -> 200 OK!
+        let disc = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/worker/inspect/queue/sec-xyz/api/queues/Worker/dead-letters/{dlq_id}/discard"))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(disc.status(), StatusCode::OK);
+
+        // Unreachable DB -> 500 across endpoints!
+        let bad_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(150))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        let bad_app = build_queue_inspector_router(bad_pool, "sec-xyz".to_string());
+        for (method, uri) in [
+            ("GET", "/worker/inspect/queue/sec-xyz/api/queues"),
+            (
+                "GET",
+                "/worker/inspect/queue/sec-xyz/api/queues/Worker/jobs?status=queued",
+            ),
+            (
+                "GET",
+                "/worker/inspect/queue/sec-xyz/api/queues/Worker/jobs?status=dead_letter",
+            ),
+            (
+                "POST",
+                "/worker/inspect/queue/sec-xyz/api/queues/Worker/dead-letters/1/retry",
+            ),
+            (
+                "POST",
+                "/worker/inspect/queue/sec-xyz/api/queues/Worker/dead-letters/1/discard",
+            ),
+            (
+                "POST",
+                "/worker/inspect/queue/sec-xyz/api/queues/Worker/jobs/1/promote",
+            ),
+        ] {
+            let resp = bad_app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(
+                resp.status(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{method} {uri}"
+            );
+        }
         Ok(())
     }
 }
