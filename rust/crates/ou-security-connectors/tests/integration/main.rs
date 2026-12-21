@@ -7,6 +7,8 @@ mod google_account;
 mod alert_closing;
 mod aws_security_hub;
 mod cloudflare;
+mod connectors_remediation_edges;
+mod containment_edges;
 mod crowdsec;
 mod crowdsec_tls;
 mod crowdstrike_falcon;

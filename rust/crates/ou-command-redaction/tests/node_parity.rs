@@ -1,7 +1,10 @@
 //! The port says what Node's output redactors said of every text their tests fed them
 //! (fixtures written by Scripts/RustCodegen/GenerateOutputRedactionFixtures.js).
 
-use ou_command_redaction::{redact_kubectl_output, redact_resource_command_output_with_count};
+use ou_command_redaction::{
+    redact_kubectl_output, redact_resource_command_output,
+    redact_resource_command_output_with_count,
+};
 use ou_resource_policy::AiResourceType;
 use serde::Deserialize;
 
@@ -89,4 +92,262 @@ fn resource_command_output_is_redacted_as_node_redacted_it() -> TestResult {
     }
     report("resource", cases.len(), &mismatches);
     Ok(())
+}
+
+#[test]
+fn generic_json_and_resource_redactors_cover_unicode_escapes_numbers_describe_and_tables() {
+    // 1. JSON parser & serializer edge cases in json.rs / resource.rs:
+    //    escaped chars (\", \\, \/, \b, \f, \n, \r, \t, \uXXXX, surrogate pair \uD83D\uDE00,
+    //    control char \u0007), scientific notation numbers (1e+5, -2.5E-3, 0.25), booleans, nulls, nested arrays.
+    let json_output = concat!(
+        r#"{"kind":"Secret","metadata":{"name":"app-sec","annotations":{"kubectl.kubernetes.io/last-applied-configuration":"{\"secret\":\"hidden\"}"}},"#,
+        r#""data":{"api_key":"c2VjcmV0X3ZhbHVl","note":"line1\nline2\t\"q\"\\\/slash\b\f\r\u0007\u0041\uD83D\uDE00"},"#,
+        r#""stats":{"sciPos":1e+5,"sciNeg":-2.5E-3,"frac":0.25,"flag":true,"empty":null,"arr":[1,2,{"password":"nested_secret_value"}]}}"#
+    );
+    let r_json =
+        redact_resource_command_output_with_count(AiResourceType::Host, "curl", json_output);
+    assert!(r_json.redaction_count >= 2);
+    assert!(!r_json.text.contains("c2VjcmV0X3ZhbHVl"));
+    assert!(!r_json.text.contains("nested_secret_value"));
+    assert!(!r_json.text.contains("hidden"));
+
+    // 2. kubectl describe ConfigMap & Secret sections with ====, ----, BinaryData, inline tokens, and multiline block scalars
+    let describe_output = concat!(
+        "Name:         app-config\n",
+        "Namespace:    prod\n",
+        "Data\n",
+        "====\n",
+        "app.yaml:\n",
+        "----\n",
+        "host: db.internal\n",
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sigvalue1234567890\n",
+        "db_password: |\n",
+        "  line-one-secret\n",
+        "  line-two-secret\n",
+        "api_secret:\n",
+        "----\n",
+        "super-secret-cm-value\n",
+        "BinaryData\n",
+        "====\n",
+        "tls.key: 1024 bytes\n",
+        "Events:  <none>\n"
+    );
+    let r_desc = redact_kubectl_output(describe_output);
+    assert!(r_desc.redaction_count >= 3);
+    assert!(!r_desc.text.contains("line-one-secret"));
+    assert!(!r_desc.text.contains("super-secret-cm-value"));
+    assert!(!r_desc.text.contains("sigvalue1234567890"));
+
+    // 3. Docker/Podman/Host env inspect & tabular output + unicode escape in key/value + short password flags
+    let docker_env = concat!(
+        "[\n",
+        "  {\n",
+        "    \"Config\": {\n",
+        "      \"Env\": [\n",
+        "        \"PATH=/usr/bin\",\n",
+        "        \"DB_PASSWORD=my\\u005fsecret\\u0021\",\n",
+        "        \"AUTH_TOKEN=tok_abc_987654321\"\n",
+        "      ],\n",
+        "      \"Cmd\": [\"redis-cli\", \"-a\", \"redisSecret1\", \"ping\"],\n",
+        "      \"Entrypoint\": [\"mysql\", \"-pMySqlPass2\", \"-e\", \"select 1\"]\n",
+        "    }\n",
+        "  }\n",
+        "]\n"
+    );
+    let r_docker =
+        redact_resource_command_output_with_count(AiResourceType::DockerHost, "docker", docker_env);
+    assert!(r_docker.redaction_count >= 4);
+    assert!(!r_docker.text.contains("tok_abc_987654321"));
+    assert!(!r_docker.text.contains("redisSecret1"));
+    assert!(!r_docker.text.contains("MySqlPass2"));
+
+    // 4. Proxmox tabular CLI output with credential columns & PEM private key truncation + ps process flags
+    let pem_and_table = concat!(
+        "+----------+----------------------------------+\n",
+        "| key      | value                            |\n",
+        "+----------+----------------------------------+\n",
+        "| id       | 12345                            |\n",
+        "| cipassword | proxmox_ci_secret_999          |\n",
+        "| password | my_pve_password_888              |\n",
+        "+----------+----------------------------------+\n",
+        "-----BEGIN RSA PRIVATE KEY-----\n",
+        "MIIEowIBAAKCAQEA0123456789abcdef\n"
+    );
+    let r_pve = redact_resource_command_output_with_count(
+        AiResourceType::ProxmoxCluster,
+        "pvesh",
+        pem_and_table,
+    );
+    assert!(r_pve.redaction_count >= 3, "got: {:?}", r_pve);
+    assert!(!r_pve.text.contains("proxmox_ci_secret_999"));
+    assert!(!r_pve.text.contains("my_pve_password_888"));
+    assert!(!r_pve.text.contains("MIIEowIBAAKCAQEA"));
+
+    let ps_out = redact_resource_command_output_with_count(
+        AiResourceType::Host,
+        "ps",
+        "root 101 0.0 0.1 curl -u admin:curlSecret7 --proxy-user p:proxySecret8 https://api.example\n",
+    );
+    assert!(!ps_out.text.contains("curlSecret7"));
+    assert!(!ps_out.text.contains("proxySecret8"));
+
+    // 5. Systemd / ps / env / cloud CLI flags with escaped quotes and YAML list items
+    let cli_yaml = concat!(
+        "containers:\n",
+        "- name: app\n",
+        "  args:\n",
+        "  - --client-secret\n",
+        "  - superClientSecret42\n",
+        "  - --db-password=inlineDbPass99\n",
+        "  env:\n",
+        "  - name: SMTP_PASS\n",
+        "    value: mailPass777\n",
+        "  - name: NORMAL_VAR\n",
+        "    value: https://admin:urlPass555@db.example.com:5432/prod\n"
+    );
+    let r_cli = redact_kubectl_output(cli_yaml);
+    assert!(r_cli.redaction_count >= 4);
+    assert!(!r_cli.text.contains("superClientSecret42"));
+    assert!(!r_cli.text.contains("inlineDbPass99"));
+    assert!(!r_cli.text.contains("mailPass777"));
+    assert!(!r_cli.text.contains("urlPass555"));
+
+    // 6. journalctl JSON lines: exercise every JSON token, numeric format, object key order,
+    //    repeated keys, unicode escapes/surrogates, control chars, and invalid JSON fallbacks.
+    let journal_lines = concat!(
+        r#"{"2":"two","0":"zero","10":"ten","flag":true,"off":false,"empty":null,"arr":[],"obj":{},"#,
+        r#""nums":[0,-0,42,3.14,0.000123,1e-8,1e25,-1.5e+25,5e-10],"#,
+        r#""dup":"first","dup":"second","esc":"a\"b\\c\/d\be\ff\ng\rh\ti\u0001\u0041\uD83D\uDE00","#,
+        r#""MESSAGE":"Authorization: Bearer journalSecretToken999","_CMDLINE":"curl --token journalCmdSecret123","SYSLOG_IDENTIFIER":"app"}"#,
+        "\n",
+        r#"{"MESSAGE":"plain","bad_surrogate":"\uD800\u0041","token":"rawToken888"}"#,
+        "\n",
+        r#"{"MESSAGE":"trailing"} extra"#,
+        "\n",
+        r#"{"MESSAGE":"bad_num":1.}"#,
+        "\n",
+        r#"{"MESSAGE":"bad_exp":1e+}"#,
+        "\n",
+        r#"{"MESSAGE":"bad_esc":"\q"}"#,
+        "\n",
+        r#"{"MESSAGE":"bad_ctrl":"a"#,
+        "\x01",
+        "\"}\n",
+        r#"{"MESSAGE": [1, 2, ]}"#,
+        "\n",
+        r#"{123: "non-string-key"}"#,
+        "\n",
+        r#"{"a" "missing-colon"}"#,
+        "\n",
+        r#"{"a": 1 "missing-comma"}"#,
+        "\n",
+        r#"{"a": tru}"#,
+        "\n",
+        r#"{"a": fals}"#,
+        "\n",
+        r#"{"a": nul}"#,
+        "\n"
+    );
+    let r_j = redact_resource_command_output_with_count(
+        AiResourceType::Host,
+        "journalctl",
+        journal_lines,
+    );
+    assert!(r_j.redaction_count >= 2);
+    assert!(!r_j.text.contains("journalSecretToken999"));
+    assert!(!r_j.text.contains("rawToken888"));
+    assert!(r_j
+        .text
+        .contains("\"0\":\"zero\",\"2\":\"two\",\"10\":\"ten\""));
+
+    // Deeply nested JSON (>512 depth) triggers parser depth guard cleanly without panicking.
+    let deep = format!("{}{}", "[".repeat(520), "]".repeat(520));
+    let r_deep =
+        redact_resource_command_output_with_count(AiResourceType::Host, "journalctl", &deep);
+    assert_eq!(r_deep.redaction_count, 0);
+
+    // 7. Ceph keyring, govc, OpenStack, Xen Orchestra, and Docker/Podman inspect JSON hooks
+    let ceph = "[client.admin]\n\tkey = AQB1234567890abcdef1234567890abcdef==\n";
+    let r_ceph =
+        redact_resource_command_output_with_count(AiResourceType::CephCluster, "ceph", ceph);
+    assert!(r_ceph.redaction_count >= 1);
+    assert!(!r_ceph.text.contains("AQB1234567890"));
+
+    let govc = "GOVC_PASSWORD=vsphereSecret123\nSessionTicket: ticketSecret456\n";
+    let r_govc = redact_resource_command_output_with_count(AiResourceType::Host, "govc", govc);
+    assert!(!r_govc.text.contains("vsphereSecret123"));
+
+    let xo = r#"{"password":"xoSecret111","authenticationToken":"xoTok222","ssh_key":"sshKey333"}"#;
+    let r_xo = redact_resource_command_output_with_count(AiResourceType::Host, "xo-cli", xo);
+    assert!(!r_xo.text.contains("xoSecret111"));
+    assert!(!r_xo.text.contains("xoTok222"));
+
+    let db_via_res = redact_resource_command_output(
+        AiResourceType::DatabaseServer,
+        "db",
+        "SELECT * FROM t WHERE email = 'secret@db.test'",
+    );
+    assert!(!db_via_res.contains("secret@db.test"));
+
+    let os_cli = "export OS_PASSWORD=osPass123\n| token | osTok456 |\n";
+    let r_os = redact_resource_command_output_with_count(
+        AiResourceType::OpenStackCloud,
+        "openstack",
+        os_cli,
+    );
+    assert!(!r_os.text.contains("osPass123"));
+
+    // 8. Kubectl YAML block-scalar env value, ConfigMap non-key inline line, BinaryData describe,
+    //    escaped \u003d in docker inspect JSON, and Ceph status data shield restoration.
+    let yaml_edges = concat!(
+        "apiVersion: v1\n",
+        "kind: Pod\n",
+        "spec:\n",
+        "  containers:\n",
+        "  - name: app\n",
+        "    env:\n",
+        "    - name: API_SECRET_KEY\n",
+        "      value: |\n",
+        "        multilineSecretLine1\n",
+        "        multilineSecretLine2\n",
+        "---\n",
+        "kind: ConfigMap\n",
+        "data:\n",
+        "  - Bearer configMapInlineToken1234567890\n",
+        "  note: normal\n",
+    );
+    let r_yaml = redact_kubectl_output(yaml_edges);
+    assert!(!r_yaml.text.contains("multilineSecretLine1"));
+    assert!(!r_yaml.text.contains("multilineSecretLine2"));
+    assert!(!r_yaml.text.contains("configMapInlineToken1234567890"));
+
+    let docker_escaped = concat!(
+        "[{\"Config\":{\"Env\":[\"DB_PASSWORD=dockerUniSecret99\",",
+        "\"NORMAL=ok\"]},\"Raw\":\"{\\\"Env\\\":[\\\"API_TOKEN=nestedUniSecret88\\u0021\\\"]}\"}]"
+    );
+    let r_doc = redact_resource_command_output_with_count(
+        AiResourceType::DockerHost,
+        "docker",
+        docker_escaped,
+    );
+    assert!(!r_doc.text.contains("dockerUniSecret99"));
+    assert!(!r_doc.text.contains("nestedUniSecret88"));
+
+    let ceph_status = concat!(
+        "  cluster:\n",
+        "    id:     11111111-2222-3333-4444-555555555555\n",
+        "    health: HEALTH_OK\n",
+        "  services:\n",
+        "    mon: 3 daemons\n",
+        "  data:\n",
+        "    pools:   4 pools, 128 pgs\n",
+        "    objects: 12.3k objects, 45 GiB\n",
+        "    usage:   135 GiB used, 865 GiB / 1 TiB avail\n",
+        "  io:\n",
+        "    client:  1.2 MiB/s rd\n",
+    );
+    let r_ceph_status =
+        redact_resource_command_output_with_count(AiResourceType::CephCluster, "ceph", ceph_status);
+    assert!(r_ceph_status.text.contains("4 pools, 128 pgs"));
+    assert!(r_ceph_status.text.contains("12.3k objects"));
 }
