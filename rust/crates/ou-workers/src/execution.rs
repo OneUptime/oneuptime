@@ -16,7 +16,7 @@ use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::{watch, Notify};
@@ -94,18 +94,21 @@ struct JobDeadlineInner {
     ends_at: Option<DateTime<Utc>>,
     reason: Mutex<Option<DeadlineReason>>,
     notify: Notify,
-    children: Mutex<Vec<Arc<JobDeadlineInner>>>,
+    children: Mutex<Vec<Weak<JobDeadlineInner>>>,
 }
 
 impl JobDeadlineInner {
     fn end(&self, reason: DeadlineReason) {
-        let children = {
+        let children: Vec<Arc<JobDeadlineInner>> = {
             let mut guard = self.reason.lock();
             if guard.is_some() {
                 return;
             }
             *guard = Some(reason.clone());
-            self.children.lock().clone()
+            std::mem::take(&mut *self.children.lock())
+                .into_iter()
+                .filter_map(|child| child.upgrade())
+                .collect()
         };
         self.notify.notify_waiters();
         for child in children {
@@ -166,7 +169,9 @@ impl JobDeadline {
             if let Some(reason) = guard.clone() {
                 Some(reason)
             } else {
-                parent.inner.children.lock().push(Arc::clone(&child.inner));
+                let mut children = parent.inner.children.lock();
+                children.retain(|weak| weak.strong_count() > 0);
+                children.push(Arc::downgrade(&child.inner));
                 None
             }
         };
@@ -184,6 +189,11 @@ impl JobDeadline {
     /// Returns `true` once the deadline has been ended (timeout, lost lease, or shutdown).
     pub fn has_passed(&self) -> bool {
         self.inner.reason.lock().is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tracked_children_len(&self) -> usize {
+        self.inner.children.lock().len()
     }
 
     /// Returns why the deadline ended, or `None` if still active.
@@ -1859,5 +1869,30 @@ impl BootCoordinator {
             startup_migrations_failed: failed,
             workers_gate_open: true,
         })
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[test]
+    fn child_deadlines_do_not_leak_after_drop_and_live_children_cancel() {
+        let parent = JobDeadline::none();
+        for _ in 0..1_000 {
+            let child = JobDeadline::child(&parent, None);
+            assert!(!child.has_passed());
+        }
+        let live_child = JobDeadline::child(&parent, None);
+        // Pruned on every insert: only the live child remains tracked (no unbounded Arc leak).
+        assert_eq!(parent.tracked_children_len(), 1);
+
+        parent.end(DeadlineReason::LeaseLost("renew failed".to_string()));
+        assert!(live_child.has_passed());
+        assert_eq!(
+            live_child.reason(),
+            Some(DeadlineReason::LeaseLost("renew failed".to_string()))
+        );
+        assert_eq!(parent.tracked_children_len(), 0);
     }
 }

@@ -172,6 +172,24 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
         retention: &QueueRetention,
     ) -> Result<u64, WorkerError>;
 
+    /// Takes back stalled running jobs on raw `ou_jobs.queue` partition `raw_queue`.
+    async fn reclaim_raw_stalled(
+        &self,
+        _raw_queue: &str,
+        _max_stalled_count: u32,
+    ) -> Result<Vec<StalledJob>, WorkerError> {
+        Ok(Vec::new())
+    }
+
+    /// Trims finished and dead-letter rows on raw `ou_jobs.queue` partition `raw_queue`.
+    async fn trim_raw_finished(
+        &self,
+        _raw_queue: &str,
+        _retention: &QueueRetention,
+    ) -> Result<u64, WorkerError> {
+        Ok(0)
+    }
+
     /// The names of the queues jobs are queued on from now on, as they are
     /// queued; `None` where the backend cannot say.
     async fn job_wakeups(&self)
@@ -437,6 +455,22 @@ impl WorkerQueueBackend for PgQueueBackend {
         retention: &QueueRetention,
     ) -> Result<u64, WorkerError> {
         pg_queue::trim_finished(&self.pool, queue, retention).await
+    }
+
+    async fn reclaim_raw_stalled(
+        &self,
+        raw_queue: &str,
+        max_stalled_count: u32,
+    ) -> Result<Vec<StalledJob>, WorkerError> {
+        pg_queue::reclaim_stalled_for_name(&self.pool, raw_queue, max_stalled_count).await
+    }
+
+    async fn trim_raw_finished(
+        &self,
+        raw_queue: &str,
+        retention: &QueueRetention,
+    ) -> Result<u64, WorkerError> {
+        pg_queue::trim_finished_for_name(&self.pool, raw_queue, retention).await
     }
 
     async fn job_wakeups(
@@ -951,11 +985,28 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
         queue: QueueName,
         max_stalled_count: u32,
     ) -> Result<Vec<StalledJob>, WorkerError> {
+        self.reclaim_raw_stalled(queue.as_str(), max_stalled_count)
+            .await
+    }
+
+    async fn trim_finished(
+        &self,
+        queue: QueueName,
+        retention: &QueueRetention,
+    ) -> Result<u64, WorkerError> {
+        self.trim_raw_finished(queue.as_str(), retention).await
+    }
+
+    async fn reclaim_raw_stalled(
+        &self,
+        raw_queue: &str,
+        max_stalled_count: u32,
+    ) -> Result<Vec<StalledJob>, WorkerError> {
         let now = Utc::now();
         let mut guard = self.jobs.lock();
         let mut stalled = BTreeMap::new();
         let lapsed = guard.values_mut().filter(|row| {
-            row.queue == queue.as_str()
+            row.queue == raw_queue
                 && row.status == InMemoryJobStatus::Running
                 && row.lease_expires_at.is_some_and(|at| at < now)
         });
@@ -984,9 +1035,9 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
         Ok(stalled.into_values().collect())
     }
 
-    async fn trim_finished(
+    async fn trim_raw_finished(
         &self,
-        queue: QueueName,
+        raw_queue: &str,
         retention: &QueueRetention,
     ) -> Result<u64, WorkerError> {
         let mut guard = self.jobs.lock();
@@ -997,7 +1048,7 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
         ] {
             let mut ids: Vec<i64> = guard
                 .values()
-                .filter(|j| j.queue == queue.as_str() && j.status == status)
+                .filter(|j| j.queue == raw_queue && j.status == status)
                 .map(|j| j.id)
                 .collect();
             ids.sort_unstable_by(|a, b| b.cmp(a));

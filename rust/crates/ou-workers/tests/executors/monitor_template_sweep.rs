@@ -4,12 +4,16 @@
 
 use crate::fixtures::{deps, run_job, TestResult};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_workers::catalog::find_job_spec;
+use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use ou_workers::{register_executors, ExecutorDeps, WorkerRuntime};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 const JOB: &str = "MonitorTemplate:SweepTemplateChanges";
+const RUN_JOB: &str = "MonitorTemplate:RunTemplateChanges";
 
 async fn project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
     sqlx::query_scalar(
@@ -166,5 +170,196 @@ async fn a_change_that_cannot_go_on_fails_saying_what_was_kept() -> TestResult {
         Some("The change waited too long to start. Nothing was changed: start it again.")
     );
     assert_eq!(waited.progress["notReached"], 3);
+    Ok(())
+}
+
+async fn run_template_change_job(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    change_id: Uuid,
+) -> Result<u64, ou_workers::cron::HandlerError> {
+    let (_stub, mut registry) = WorkerRuntime::default_in_memory_executors();
+    register_executors(&mut registry, deps);
+    let Some(spec) = find_job_spec(RUN_JOB, false) else {
+        return Err(ou_workers::cron::HandlerError::Failed(
+            "catalog missing MonitorTemplate:RunTemplateChanges".to_string(),
+        ));
+    };
+    let ctx = WorkerJobContext::new(
+        RUN_JOB,
+        spec.queue,
+        json!({
+            "jobName": RUN_JOB,
+            "data": {
+                "projectId": project_id.to_string(),
+                "monitorTemplateChangeId": change_id.to_string(),
+            }
+        }),
+        JobDeadline::none(),
+    );
+    let res = registry.resolve(spec).execute(spec, &ctx).await?;
+    Ok(res.records_processed)
+}
+
+async fn insert_template_and_monitor(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<(Uuid, Uuid), sqlx::Error> {
+    let status_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, "isOperationalState", priority)
+           VALUES (1, $1, 'Operational', $2, '#00ff00', true, 1) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(format!("op-{}", Uuid::new_v4().simple()))
+    .fetch_one(pool)
+    .await?;
+
+    let template_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorTemplate" (version, "projectId", "templateName", slug, "monitorType", "monitoringInterval")
+           VALUES (1, $1, 'API Template', $2, 'Website', '* * * * *') RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(format!("tpl-{}", Uuid::new_v4().simple()))
+    .fetch_one(pool)
+    .await?;
+
+    let monitor_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Monitor" (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+           VALUES (1, $1, 'Checkout', $2, 'Website', $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(format!("mon-{}", Uuid::new_v4().simple()))
+    .bind(status_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((template_id, monitor_id))
+}
+
+/// Concurrent `MonitorTemplate:RunTemplateChanges` runs for the same change ID
+/// are serialized by the PostgreSQL advisory lock and `status` guard so exactly
+/// ONE worker claims and executes the rollout, while an active `Running` row
+/// with `resumeCount = 0` is never double-claimed (#16143).
+#[tokio::test]
+async fn concurrent_template_change_runs_claim_and_execute_only_once() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps_a, _) = deps(&pool, Vec::new());
+    let (deps_b, _) = deps(&pool, Vec::new());
+    let project_id = project(&pool).await?;
+    let (template_id, monitor_id) = insert_template_and_monitor(&pool, project_id).await?;
+
+    let change_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorTemplateChange"
+             (version, "projectId", "monitorTemplateId", "monitorTemplateName", status,
+              settings, "monitorIds", results, progress, "resumeCount")
+           VALUES (1, $1, $2, 'API Template', 'Queued', $3, $4, $5, $6, 0) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(template_id)
+    .bind(json!({ "kind": "link", "applyTemplateSettings": true }))
+    .bind(json!([monitor_id.to_string()]))
+    .bind(json!({ "lines": [], "processedCount": 0 }))
+    .bind(json!({ "total": 1, "processed": 0, "changed": 0, "notReached": 0 }))
+    .fetch_one(&pool)
+    .await?;
+
+    let (res_a, res_b) = tokio::join!(
+        run_template_change_job(&deps_a, project_id, change_id),
+        run_template_change_job(&deps_b, project_id, change_id),
+    );
+    let count_a = res_a?;
+    let count_b = res_b?;
+    assert_eq!(
+        count_a + count_b,
+        1,
+        "exactly one concurrent runner may claim the change (got {count_a} + {count_b})"
+    );
+
+    let done = read(&pool, change_id).await?;
+    assert_eq!(done.status, "Completed");
+    assert_eq!(done.progress["changed"], 1);
+    assert_eq!(
+        done.results["lines"].as_array().map(Vec::len),
+        Some(1),
+        "monitor must appear exactly once in results"
+    );
+
+    // An active Running row with resumeCount = 0 must NOT be claimed by a duplicate delivery.
+    let active_running_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorTemplateChange"
+             (version, "projectId", "monitorTemplateId", status, settings, "monitorIds", results, progress, "resumeCount")
+           VALUES (1, $1, $2, 'Running', $3, $4, $5, $6, 0) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(template_id)
+    .bind(json!({ "kind": "link" }))
+    .bind(json!([monitor_id.to_string()]))
+    .bind(json!({ "lines": [], "processedCount": 0 }))
+    .bind(json!({ "total": 1, "processed": 0, "changed": 0, "notReached": 0 }))
+    .fetch_one(&pool)
+    .await?;
+
+    let duplicate_count = run_template_change_job(&deps_a, project_id, active_running_id).await?;
+    assert_eq!(duplicate_count, 0);
+    assert_eq!(read(&pool, active_running_id).await?.status, "Running");
+
+    Ok(())
+}
+
+/// `load_monitor_template_for_worker` propagates database errors when reading
+/// `"MonitorTemplateLabel"` instead of silently swallowing them to `Vec::new()`
+/// and wiping every monitor's labels (#16143).
+#[tokio::test]
+async fn template_change_propagates_monitor_template_label_db_error() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, _) = deps(&pool, Vec::new());
+    let project_id = project(&pool).await?;
+    let (template_id, monitor_id) = insert_template_and_monitor(&pool, project_id).await?;
+
+    let change_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorTemplateChange"
+             (version, "projectId", "monitorTemplateId", status, settings, "monitorIds", results, progress, "resumeCount")
+           VALUES (1, $1, $2, 'Queued', $3, $4, $5, $6, 0) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(template_id)
+    .bind(json!({ "kind": "link", "applyTemplateSettings": true }))
+    .bind(json!([monitor_id.to_string()]))
+    .bind(json!({ "lines": [], "processedCount": 0 }))
+    .bind(json!({ "total": 1, "processed": 0, "changed": 0, "notReached": 0 }))
+    .fetch_one(&pool)
+    .await?;
+
+    // Drop MonitorTemplateLabel in this disposable test DB to simulate a real query failure.
+    sqlx::query(r#"DROP TABLE "MonitorTemplateLabel""#)
+        .execute(&pool)
+        .await?;
+
+    let Err(err) = run_template_change_job(&deps, project_id, change_id).await else {
+        return Err("label table query error must fail the job rather than wiping labels".into());
+    };
+    assert!(
+        err.to_string().contains("MonitorTemplateLabel"),
+        "expected MonitorTemplateLabel DB error, got: {err}"
+    );
+    Ok(())
+}
+
+/// Terminal `"Completed"` and `"Cancelled"` template changes are never overwritten
+/// back to `"Failed"` by the sweep (#16143).
+#[tokio::test]
+async fn sweep_never_overwrites_completed_or_cancelled_changes() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, _) = deps(&pool, Vec::new());
+    let project_id = project(&pool).await?;
+    let (completed_id, _) = change(&pool, project_id, "Completed", 3, 3, 20, 400).await?;
+    let (cancelled_id, _) = change(&pool, project_id, "Cancelled", 3, 1, 20, 400).await?;
+
+    let _ = run_job(&deps, JOB, JobDeadline::none()).await?;
+    assert_eq!(read(&pool, completed_id).await?.status, "Completed");
+    assert_eq!(read(&pool, cancelled_id).await?.status, "Cancelled");
     Ok(())
 }

@@ -902,3 +902,188 @@ async fn the_driver_reports_the_queues_sizes_and_nothing_when_it_cannot_read_the
     );
     Ok(())
 }
+
+/// Raw queues worked via `also_work_raw_queue` (such as the 18 probe ingest queues)
+/// automatically reclaim stalled jobs whose leases expired AND trim old completed
+/// rows on the driver's housekeeping loop (#16141).
+#[tokio::test]
+async fn raw_queue_reclaims_stalled_jobs_and_trims_finished_rows() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(
+        &pool,
+        config("worker-raw", &[("WORKER_QUEUES", "MonitorIngest")]),
+    );
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+
+    let raw_queue = "probe-host-collection";
+    let handler_name = "Test:RawHostCollection";
+    let probe = Probe::new();
+    runtime
+        .dictionary()
+        .register_handler(handler_name, Some(30_000), probe.handler());
+    runtime.also_work_raw_queue(raw_queue, QueueName::MonitorIngest, handler_name);
+
+    // Seed 1 stalled 'running' job (lease expired 10 minutes ago) and 1 old 'completed' job (48h ago).
+    let stalled_id: i64 = sqlx::query_scalar(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "available_at", "locked_by", "lease_expires_at", "attempts", "max_attempts")
+           VALUES ($1, '{"probeId":"p-stalled"}'::jsonb, 'running', NOW() - interval '10 minutes', 'dead-worker', NOW() - interval '5 minutes', 1, 3)
+           RETURNING "id""#,
+    )
+    .bind(raw_queue)
+    .fetch_one(&pool)
+    .await?;
+
+    // Seed 60 completed rows (> MonitorIngest's keep_completed_count = 50) so the oldest is trimmed.
+    let mut oldest_completed_id: i64 = 0;
+    for i in 0..60_i32 {
+        let id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "available_at", "updated_at")
+               VALUES ($1, '{"probeId":"p-old"}'::jsonb, 'completed', NOW() - make_interval(mins => $2), NOW() - make_interval(mins => $2))
+               RETURNING "id""#,
+        )
+        .bind(raw_queue)
+        .bind(120_i32 - i)
+        .fetch_one(&pool)
+        .await?;
+        if i == 0 {
+            oldest_completed_id = id;
+        }
+    }
+
+    let driving = drive(&runtime, quick());
+
+    // Stalled row is reclaimed to 'queued', then claimed and completed by our raw queue handler.
+    eventually(
+        "reclaim and complete stalled raw queue job",
+        Duration::from_secs(10),
+        || async {
+            let status: String =
+                sqlx::query_scalar(r#"SELECT "status" FROM "ou_jobs" WHERE "id" = $1"#)
+                    .bind(stalled_id)
+                    .fetch_one(&pool)
+                    .await?;
+            Ok(status == "completed")
+        },
+    )
+    .await?;
+    assert_eq!(probe.runs(), 1);
+
+    // Excess completed rows beyond keep_completed_count (50) are trimmed by the raw queue housekeeping loop.
+    eventually(
+        "trim excess completed raw queue jobs",
+        Duration::from_secs(10),
+        || async {
+            let exists: Option<i64> =
+                sqlx::query_scalar(r#"SELECT "id" FROM "ou_jobs" WHERE "id" = $1"#)
+                    .bind(oldest_completed_id)
+                    .fetch_optional(&pool)
+                    .await?;
+            let count: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM "ou_jobs" WHERE "queue" = $1 AND "status" = 'completed'"#,
+            )
+            .bind(raw_queue)
+            .fetch_one(&pool)
+            .await?;
+            Ok(exists.is_none() && count <= 50)
+        },
+    )
+    .await?;
+
+    driving.stop(Duration::from_secs(10)).await?;
+    Ok(())
+}
+
+/// When a non-cron one-off job loses its lease (`renew_lease` returns `Ok(false)`),
+/// the driver immediately cancels the job's cooperative deadline with
+/// `DeadlineReason::LeaseLost`, stops renewing, and does NOT ack/nack the lost row (#16143).
+#[tokio::test]
+async fn non_cron_job_is_cancelled_on_lease_loss_and_skips_ack() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-lease-a", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+    let started_tx = Arc::new(Mutex::new(Some(started_tx)));
+    let captured_deadline: Arc<Mutex<Option<ou_workers::execution::JobDeadline>>> =
+        Arc::new(Mutex::new(None));
+    let captured_deadline_cb = Arc::clone(&captured_deadline);
+    let dropped_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dropped_flag_cb = Arc::clone(&dropped_flag);
+
+    struct DropFlag(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    let handler: Arc<dyn WorkerJobHandler> = FnJobHandler::new("Test:LeaseLost", move |ctx| {
+        let started_tx = Arc::clone(&started_tx);
+        let captured_deadline_cb = Arc::clone(&captured_deadline_cb);
+        let dropped_flag_cb = Arc::clone(&dropped_flag_cb);
+        async move {
+            let _drop_guard = DropFlag(dropped_flag_cb);
+            *captured_deadline_cb.lock() = Some(ctx.deadline.clone());
+            if let Some(tx) = started_tx.lock().take() {
+                let _ = tx.send(());
+            }
+            std::future::pending::<()>().await;
+            Ok(())
+        }
+    });
+    runtime
+        .dictionary()
+        .register_handler("Test:LeaseLost", Some(30_000), handler);
+
+    let id = queue_job(&pool, "Test:LeaseLost", 1).await?;
+
+    let mut settings = quick();
+    settings.lock_duration = Some(Duration::from_millis(600));
+    let driving = drive(&runtime, settings);
+
+    // Wait until the handler is actively running on worker-lease-a.
+    tokio::time::timeout(Duration::from_secs(5), started_rx)
+        .await
+        .map_err(|_| "handler never started")??;
+
+    // Simulate another worker taking over the lease while worker-lease-a is still running.
+    sqlx::query(
+        r#"UPDATE "ou_jobs"
+           SET "locked_by" = 'worker-lease-b', "lease_expires_at" = NOW() + interval '5 minutes'
+           WHERE "id" = $1"#,
+    )
+    .bind(id)
+    .execute(&pool)
+    .await?;
+
+    // Next renewal tick (~200ms) detects lease loss, ends the deadline with LeaseLost,
+    // and cancels (drops) the running non-cron handler future immediately.
+    eventually(
+        "cancel handler on lease loss",
+        Duration::from_secs(5),
+        || async {
+            let reason = captured_deadline.lock().as_ref().and_then(|d| d.reason());
+            Ok(dropped_flag.load(std::sync::atomic::Ordering::SeqCst)
+                && matches!(
+                    reason,
+                    Some(ou_workers::execution::DeadlineReason::LeaseLost(_))
+                ))
+        },
+    )
+    .await?;
+
+    // Give the driver a moment to finish handling the cancelled job, then verify it did NOT ack/fail it.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let row = sqlx::query(r#"SELECT "status", "locked_by" FROM "ou_jobs" WHERE "id" = $1"#)
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(row.try_get::<String, _>("status")?, "running");
+    assert_eq!(
+        row.try_get::<Option<String>, _>("locked_by")?.as_deref(),
+        Some("worker-lease-b")
+    );
+
+    driving.stop(Duration::from_secs(10)).await?;
+    Ok(())
+}
