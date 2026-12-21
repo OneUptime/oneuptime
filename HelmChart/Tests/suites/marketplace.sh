@@ -484,11 +484,9 @@ EOF
     assert_present "google-cloud: the build stage is the one a dry run builds" "$DOCKERFILE" " AS build"
     assert_present "google-cloud: the deployer ships the chart" "$DOCKERFILE" "ADD chart/oneuptime /tmp/chart"
     assert_present "google-cloud: the deployer ships the tester" "$DOCKERFILE" "COPY --from=build /tmp/test/oneuptime.tar.gz /data-test/chart/"
-    # deployer_helm 13.0.18's kubectl is built with Go 1.26.10, which Google's scan refuses
-    # (CVE-2026-97040): the deployer runs a pinned kubectl, checked against its sha256, instead.
-    assert_present "google-cloud: the deployer replaces deployer_helm's kubectl" "$DOCKERFILE" "COPY --from=build /tmp/kubectl /opt/kubectl/v1.37/kubectl"
-    assert_present "google-cloud: the deployer's kubectl is checked against its sha256" "$DOCKERFILE" 'echo "${KUBECTL_SHA256}  /tmp/kubectl" | sha256sum -c -'
-    assert_present "google-cloud: the build stops if deployer_helm's kubectl moved" "$DOCKERFILE" 'test "$(readlink -f /opt/kubectl/default)" = /opt/kubectl/v1.37'
+    # Google's rebuilt deployer_helm:latest now ships kubectl v1.38.0 (Go 1.27.5) under
+    # /opt/kubectl/default, so the deployer no longer pins or overwrites /opt/kubectl/v1.37.
+    assert_absent "google-cloud: the deployer uses deployer_helm's own kubectl" "$DOCKERFILE" "/opt/kubectl/v1.37"
 else
     fail "google-cloud: builds"
 fi
