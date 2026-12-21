@@ -460,14 +460,14 @@ pub async fn inspect_database(conn: &mut PgConnection) -> Result<DatabaseState, 
     })
 }
 
-/// Returns the historical `18.x` + post-`18.7.0` bridge migrations still
-/// missing from a migrated database in `state` when **every** missing baseline
-/// TypeORM migration is covered by the bridge (any `18.0.0`..`18.7.6` database
-/// upgrading directly to the Rust server).
+/// Returns the historical TypeORM bridge migrations still missing from a
+/// migrated database in `state` when **every** missing baseline TypeORM
+/// migration is covered by the bridge (every post-initial TypeORM migration
+/// through `18.7.6` plus the post-`18.7.0` migrations).
 ///
 /// Returns an empty vector when the database is empty/interrupted/foreign,
-/// already holds the full baseline, or is missing any earlier (pre-`18.0.0`)
-/// TypeORM migration that this bridge does not cover.
+/// already holds the full baseline, or is missing `InitialMigration1717605043663`
+/// (which is only created on an empty database).
 pub fn pending_bridge_migrations(
     state: &DatabaseState,
     baseline: &Baseline,
@@ -1213,27 +1213,36 @@ mod tests {
             vec!["AddEnterpriseLicenseCustomerAccess1809353779000"]
         );
 
-        // Pre-18.0.0 database (missing a pre-18.0.0 migration) is still refused.
-        let mut typeorm_pre_18 = typeorm_18_0_0;
-        let pre_18_name = embedded
-            .typeorm_migrations()
-            .iter()
-            .rev()
-            .find(|m| m.timestamp < 1_809_187_821_478)
-            .map(|m| m.name.clone())
-            .unwrap_or_default();
-        assert!(typeorm_pre_18.remove(&pre_18_name));
-        let state_pre_18 = DatabaseState::Migrated {
-            typeorm_migrations: typeorm_pre_18,
+        // Pre-18.0.0 database (all the way back to InitialMigration1717605043663)
+        // has ALL 1,389 post-initial TypeORM schema migrations bridged cleanly!
+        let only_initial: BTreeSet<String> = ["InitialMigration1717605043663".to_string()]
+            .into_iter()
+            .collect();
+        let state_from_initial = DatabaseState::Migrated {
+            typeorm_migrations: only_initial,
+            data_migrations: data_18_0_0.clone(),
+        };
+        let (_, pending_all) = decide_with_bridge(&state_from_initial, embedded)?;
+        assert_eq!(pending_all.len(), 1_389);
+        assert_eq!(pending_all[0].name, "MigrationName1717678334852");
+        assert_eq!(
+            pending_all[pending_all.len() - 1].name,
+            "AddEnterpriseLicenseCustomerAccess1809353779000"
+        );
+
+        // A database with an empty `migrations` table (missing InitialMigration1717605043663)
+        // is refused rather than silently re-running initial schema creation.
+        let state_missing_initial = DatabaseState::Migrated {
+            typeorm_migrations: BTreeSet::new(),
             data_migrations: data_18_0_0,
         };
-        assert!(pending_bridge_migrations(&state_pre_18, embedded).is_empty());
+        assert!(pending_bridge_migrations(&state_missing_initial, embedded).is_empty());
         assert!(matches!(
-            decide_with_bridge(&state_pre_18, embedded),
+            decide_with_bridge(&state_missing_initial, embedded),
             Err(PgError::BehindBaseline {
-                missing: 158,
+                missing: 1_390,
                 first_missing
-            }) if first_missing == pre_18_name
+            }) if first_missing == "InitialMigration1717605043663"
         ));
         Ok(())
     }

@@ -35,6 +35,7 @@ sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+unicode-normalization.workspace = true
 url = { workspace = true, optional = true }
 uuid.workspace = true
 

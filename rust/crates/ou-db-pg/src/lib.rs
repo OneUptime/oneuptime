@@ -7,6 +7,7 @@ pub mod access_changes;
 pub mod ai_run_privacy;
 pub mod baseline;
 pub mod bridge_18x;
+pub(crate) mod bridge_custom;
 pub mod create_scope;
 pub mod creator_owner;
 pub mod data_check_health;
@@ -72,6 +73,7 @@ pub use baseline::{
     DATA_MIGRATIONS_RUN_BY_THIS_RELEASE, DEFAULT_CHUNK_STATEMENTS,
 };
 pub use bridge_18x::{all_bridge_migrations, BridgeMigration, BridgeStep};
+pub use bridge_custom::BridgeSqlParam;
 pub use create_scope::PendingRecord;
 pub use hooks::{
     CarryForward, CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext,
