@@ -582,7 +582,7 @@ async fn teams_send_posts_an_adaptive_card_to_the_conversation() -> TestResult {
     let request = teams.single_request()?;
     assert_eq!(
         request.path,
-        "/v3/conversations/19:incident-room@thread.tacv2/activities"
+        "/v3/conversations/19%3Aincident-room%40thread.tacv2/activities"
     );
     assert_eq!(
         request.header("authorization"),

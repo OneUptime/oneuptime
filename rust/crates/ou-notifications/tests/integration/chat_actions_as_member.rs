@@ -1141,7 +1141,7 @@ fn teams_replies(connector: &FakeProvider) -> Result<Vec<Value>, Box<dyn std::er
         assert_eq!(request.method, "POST");
         assert_eq!(
             request.path,
-            format!("/v3/conversations/{TEAMS_CONVERSATION}/activities")
+            "/v3/conversations/19%3Aincidents%40thread.tacv2%3Bmessageid%3D1700000000000/activities"
         );
         cards.push(request.json()?["attachments"][0]["content"].clone());
     }

@@ -945,18 +945,17 @@ pub async fn handle_plivo_answer_webhook(
     let proj_tokens =
         collect_project_secrets(&state, log.project_id.as_deref(), "Plivo", &["authToken"]).await;
     let tokens = merge_unique(&state.alt_callback_secrets.plivo_auth_tokens, proj_tokens);
-    if !tokens.is_empty() {
-        let sig = header_str(&headers, "x-plivo-signature-v3").unwrap_or("");
-        let nonce = header_str(&headers, "x-plivo-signature-v3-nonce").unwrap_or("");
-        let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
-        let form_body = parse_form_params(&body);
-        let sig_ok = tokens.iter().any(|auth_tok| {
+    let sig = header_str(&headers, "x-plivo-signature-v3").unwrap_or("");
+    let nonce = header_str(&headers, "x-plivo-signature-v3-nonce").unwrap_or("");
+    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
+    let form_body = parse_form_params(&body);
+    let sig_ok = !tokens.is_empty()
+        && tokens.iter().any(|auth_tok| {
             urls.iter()
                 .any(|url| verify_plivo_v3_signature(auth_tok, url, &form_body, nonce, sig))
         });
-        if !sig_ok {
-            return json_error(StatusCode::FORBIDDEN, "invalid plivo signature");
-        }
+    if !sig_ok {
+        return json_error(StatusCode::FORBIDDEN, "invalid plivo signature");
     }
 
     let xml = match store.find_call_log_call_data(&log.id).await {

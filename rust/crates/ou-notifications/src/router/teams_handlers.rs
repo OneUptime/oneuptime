@@ -776,55 +776,6 @@ async fn handle_teams_conversation_update(
     }
 }
 
-async fn handle_teams_message_reaction(
-    state: &NotificationRouterState,
-    pool: &PgPool,
-    service: &PgService,
-    workspace: ChatWorkspace<'_>,
-    teams_user_id: &str,
-    conversation_id: &str,
-    activity: &Value,
-) {
-    let added = activity
-        .get("reactionsAdded")
-        .and_then(Value::as_array)
-        .is_some_and(|arr| {
-            arr.iter().any(|r| {
-                let kind = r.get("type").and_then(Value::as_str).unwrap_or("");
-                matches!(kind, "📌" | "pushpin" | "megaphone" | "📣")
-            })
-        });
-    let reply_id = activity
-        .get("replyToId")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if added && !reply_id.is_empty() && !conversation_id.is_empty() {
-        let note_text = activity
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or("Saved Teams reaction note")
-            .to_owned();
-        let saved = save_reaction_note(
-            state,
-            pool,
-            service,
-            workspace,
-            teams_user_id,
-            conversation_id,
-            reply_id,
-            false,
-            |_| async move { Some(note_text) },
-        )
-        .await;
-        if let Err(refusal) = saved {
-            tracing::debug!(
-                refusal = %refusal.text(workspace),
-                "A Microsoft Teams reaction was not saved as a note."
-            );
-        }
-    }
-}
-
 /// `POST /api/microsoft-bot/messages`
 pub(crate) async fn handle_microsoft_bot_messages(
     State(state): State<Arc<NotificationRouterState>>,
@@ -1036,16 +987,15 @@ pub(crate) async fn handle_microsoft_bot_messages(
             .await;
         }
         "messageReaction" => {
-            handle_teams_message_reaction(
-                &state,
-                pool,
-                service,
-                workspace,
-                teams_user_id,
+            // Bot Framework `messageReaction` activities only fire for the bot's own messages
+            // and never carry the reacted message body. Matching Node (`ReactionNoteSync.ts`),
+            // Teams reaction notes are synced exclusively via `MicrosoftTeamsReactionNotes`
+            // using Microsoft Graph (with full message text, public/private emoji mapping,
+            // private-record downgrade, and unified `{channel_id}:{message_id}` dedup keys).
+            tracing::debug!(
                 conversation_id,
-                &activity,
-            )
-            .await;
+                "Acknowledged Microsoft Teams messageReaction activity; synced via MicrosoftTeamsReactionNotes."
+            );
         }
         _ => {}
     }

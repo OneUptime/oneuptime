@@ -1,9 +1,54 @@
 use super::*;
 
+/// Maximum cached Entra ID OAuth tokens kept per [`MicrosoftTeamsClient`] instance.
+const MAX_TOKEN_CACHE_ENTRIES: usize = 2_048;
+/// Maximum per-tenant refresh mutexes kept per [`MicrosoftTeamsClient`] instance.
+const MAX_REFRESH_LOCK_ENTRIES: usize = 2_048;
+
 #[derive(Debug, Clone)]
 pub(super) struct CachedToken {
     pub(super) access_token: String,
     pub(super) expires_at: Instant,
+}
+
+fn encode_uri_segment(segment: &str) -> String {
+    utf8_percent_encode(segment.trim(), URI_COMPONENT).to_string()
+}
+
+fn prune_token_cache_map(cache: &mut HashMap<String, CachedToken>, now: Instant) {
+    let cutoff = now + Duration::from_secs(TOKEN_REFRESH_BUFFER_SECS);
+    cache.retain(|_, entry| entry.expires_at > cutoff);
+    while cache.len() >= MAX_TOKEN_CACHE_ENTRIES {
+        let Some(oldest_key) = cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.expires_at)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        cache.remove(&oldest_key);
+    }
+}
+
+fn prune_refresh_locks_map(
+    locks: &mut HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    active_tokens: &HashMap<String, CachedToken>,
+) {
+    locks.retain(|key, lock| {
+        active_tokens.contains_key(key) || Arc::strong_count(lock) > 1 || lock.try_lock().is_err()
+    });
+    if locks.len() >= MAX_REFRESH_LOCK_ENTRIES {
+        let excess = locks.len() - MAX_REFRESH_LOCK_ENTRIES + 1;
+        let removable: Vec<String> = locks
+            .iter()
+            .filter(|(_, lock)| Arc::strong_count(lock) == 1 && lock.try_lock().is_ok())
+            .take(excess)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in removable {
+            locks.remove(&key);
+        }
+    }
 }
 
 /// Outcome of posting a proactive Adaptive Card activity to Microsoft Teams.
@@ -230,20 +275,56 @@ impl MicrosoftTeamsClient {
     }
 
     pub(super) fn cached_valid_token(&self, cache_key: &str) -> Option<String> {
-        let guard = self.token_cache.lock();
-        guard.get(cache_key).and_then(|entry| {
-            (entry.expires_at > Instant::now() + Duration::from_secs(TOKEN_REFRESH_BUFFER_SECS))
-                .then(|| entry.access_token.clone())
-        })
+        let now = Instant::now();
+        let cutoff = now + Duration::from_secs(TOKEN_REFRESH_BUFFER_SECS);
+        let mut guard = self.token_cache.lock();
+        if let Some(entry) = guard.get(cache_key) {
+            if entry.expires_at > cutoff {
+                return Some(entry.access_token.clone());
+            }
+            guard.remove(cache_key);
+        }
+        None
     }
 
     pub(super) fn single_flight_lock(&self, cache_key: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.token_refresh_locks.lock();
+        if !locks.contains_key(cache_key) && locks.len() >= MAX_REFRESH_LOCK_ENTRIES {
+            let tokens = self.token_cache.lock();
+            prune_refresh_locks_map(&mut locks, &tokens);
+        }
         Arc::clone(
             locks
                 .entry(cache_key.to_owned())
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
         )
+    }
+
+    pub(super) fn store_cached_token(
+        &self,
+        cache_key: String,
+        access_token: String,
+        expires_at: Instant,
+    ) {
+        let now = Instant::now();
+        let cache_len = {
+            let mut cache = self.token_cache.lock();
+            prune_token_cache_map(&mut cache, now);
+            cache.insert(
+                cache_key,
+                CachedToken {
+                    access_token,
+                    expires_at,
+                },
+            );
+            cache.len()
+        };
+        // Strict lock order: always `token_refresh_locks` before `token_cache`.
+        let mut locks = self.token_refresh_locks.lock();
+        if locks.len() > cache_len && locks.len() >= MAX_REFRESH_LOCK_ENTRIES / 2 {
+            let cache = self.token_cache.lock();
+            prune_refresh_locks_map(&mut locks, &cache);
+        }
     }
 
     /// A token for `scope` with these credentials: one kept from an earlier
@@ -392,12 +473,10 @@ impl MicrosoftTeamsClient {
             .get("expires_in")
             .and_then(Value::as_u64)
             .unwrap_or(3_600);
-        self.token_cache.lock().insert(
+        self.store_cached_token(
             cache_key,
-            CachedToken {
-                access_token: token.clone(),
-                expires_at: Instant::now() + Duration::from_secs(expires_in),
-            },
+            token.clone(),
+            Instant::now() + Duration::from_secs(expires_in),
         );
         Ok(token)
     }
@@ -513,8 +592,8 @@ impl MicrosoftTeamsClient {
         let url = format!(
             "{}/v3/conversations/{}/activities/{}",
             service_url.trim_end_matches('/'),
-            conversation_id.trim(),
-            activity_id.trim()
+            encode_uri_segment(conversation_id),
+            encode_uri_segment(activity_id)
         );
         let response = self
             .client
@@ -594,8 +673,8 @@ impl MicrosoftTeamsClient {
             .put(format!(
                 "{}/v3/conversations/{}/activities/{}",
                 service_url.trim_end_matches('/'),
-                conversation_id.trim(),
-                activity_id.trim()
+                encode_uri_segment(conversation_id),
+                encode_uri_segment(activity_id)
             ))
             .bearer_auth(bot_token)
             .json(&payload)
@@ -671,7 +750,7 @@ impl MicrosoftTeamsClient {
         let url = format!(
             "{}/v3/conversations/{}/activities",
             service_url.trim_end_matches('/'),
-            conversation_id.trim()
+            encode_uri_segment(conversation_id)
         );
         let mut attempt = 0usize;
         let resp = loop {
@@ -954,8 +1033,8 @@ impl MicrosoftTeamsClient {
             .put(format!(
                 "{}/v3/conversations/{}/activities/{}",
                 service_url.trim_end_matches('/'),
-                conversation_id.trim(),
-                activity_id.trim()
+                encode_uri_segment(conversation_id),
+                encode_uri_segment(activity_id)
             ))
             .bearer_auth(bot_token)
             .json(&activity)
@@ -1021,7 +1100,10 @@ impl MicrosoftTeamsClient {
         description: Option<&str>,
     ) -> Result<(String, String), TeamsError> {
         let graph = self.cloud.hosts().graph_origin.trim_end_matches('/');
-        let url = format!("{graph}/v1.0/teams/{}/channels", team_id.trim());
+        let url = format!(
+            "{graph}/v1.0/teams/{}/channels",
+            encode_uri_segment(team_id)
+        );
         let body = json!({
             "displayName": display_name,
             "description": description.unwrap_or(""),
@@ -1068,7 +1150,10 @@ impl MicrosoftTeamsClient {
         team_id: &str,
     ) -> Result<Vec<(String, String)>, TeamsError> {
         let graph = self.cloud.hosts().graph_origin.trim_end_matches('/');
-        let url = format!("{graph}/v1.0/teams/{}/channels", team_id.trim());
+        let url = format!(
+            "{graph}/v1.0/teams/{}/channels",
+            encode_uri_segment(team_id)
+        );
         let resp = self
             .client
             .get(&url)
@@ -1119,8 +1204,8 @@ impl MicrosoftTeamsClient {
         let mut url = format!(
             "{}/v1.0/teams/{}/channels/{}/messages?$top={}",
             self.cloud.hosts().graph_origin.trim_end_matches('/'),
-            team_id.trim(),
-            channel_id.trim(),
+            encode_uri_segment(team_id),
+            encode_uri_segment(channel_id),
             limit.clamp(1, 50)
         );
         let mut messages: Vec<ChannelMessage> = Vec::new();
@@ -1203,9 +1288,9 @@ impl MicrosoftTeamsClient {
         limit: usize,
     ) -> Result<Vec<Value>, TeamsError> {
         let origin = self.graph_origin();
-        let team = team_id.trim();
-        let channel = channel_id.trim();
-        let root = root_message_id.trim();
+        let team = encode_uri_segment(team_id);
+        let channel = encode_uri_segment(channel_id);
+        let root = encode_uri_segment(root_message_id);
         let replies_url = format!(
             "{origin}/v1.0/teams/{team}/channels/{channel}/messages/{root}/replies?$top={}",
             limit.clamp(1, 50)
@@ -1235,8 +1320,8 @@ impl MicrosoftTeamsClient {
         let graph = self.cloud.hosts().graph_origin.trim_end_matches('/');
         let url = format!(
             "{graph}/v1.0/teams/{}/channels/{}/archive",
-            team_id.trim(),
-            channel_id.trim()
+            encode_uri_segment(team_id),
+            encode_uri_segment(channel_id)
         );
         let resp = self
             .client
@@ -1319,6 +1404,147 @@ impl MicrosoftTeamsClient {
                 message: text,
             });
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod cache_and_encoding_tests {
+    use super::*;
+    use axum::extract::Request;
+    use axum::routing::any;
+    use axum::Router;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn token_cache_and_refresh_locks_evict_expired_and_stay_bounded() {
+        let client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+        let now = Instant::now();
+
+        // Insert expired entries and verify lookup removes them.
+        client.token_cache.lock().insert(
+            "expired-tenant".to_owned(),
+            CachedToken {
+                access_token: "stale".to_owned(),
+                expires_at: now + Duration::from_secs(10), // within 300s refresh buffer
+            },
+        );
+        assert_eq!(client.cached_valid_token("expired-tenant"), None);
+        assert!(
+            !client.token_cache.lock().contains_key("expired-tenant"),
+            "expired entry should be evicted on lookup"
+        );
+
+        // Exceed MAX_TOKEN_CACHE_ENTRIES and MAX_REFRESH_LOCK_ENTRIES.
+        for i in 0..(MAX_TOKEN_CACHE_ENTRIES + 50) {
+            let key = format!("tenant-{i}:client:scope");
+            let _lock = client.single_flight_lock(&key);
+            drop(_lock);
+            client.store_cached_token(
+                key,
+                format!("tok-{i}"),
+                now + Duration::from_secs(3_600 + i as u64),
+            );
+        }
+
+        assert!(
+            client.token_cache.lock().len() <= MAX_TOKEN_CACHE_ENTRIES,
+            "token_cache exceeded cap: {}",
+            client.token_cache.lock().len()
+        );
+        assert!(
+            client.token_refresh_locks.lock().len() <= MAX_REFRESH_LOCK_ENTRIES,
+            "token_refresh_locks exceeded cap: {}",
+            client.token_refresh_locks.lock().len()
+        );
+        // Earliest entries should have been evicted while newest remain cached.
+        assert_eq!(
+            client.cached_valid_token(&format!(
+                "tenant-{}:client:scope",
+                MAX_TOKEN_CACHE_ENTRIES + 49
+            )),
+            Some(format!("tok-{}", MAX_TOKEN_CACHE_ENTRIES + 49))
+        );
+    }
+
+    #[tokio::test]
+    async fn activity_endpoints_percent_encode_special_conversation_and_activity_ids(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let recorded = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let recorded_clone = Arc::clone(&recorded);
+        let app = Router::new().fallback(any(move |req: Request| {
+            let recorded = Arc::clone(&recorded_clone);
+            async move {
+                recorded
+                    .lock()
+                    .push((req.method().to_string(), req.uri().to_string()));
+                axum::Json(json!({ "id": "act-new" }))
+            }
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+        let conv = "19:a/b;c=d@thread.tacv2";
+        let act = "act/1;x=2:y";
+        let enc_conv = "19%3Aa%2Fb%3Bc%3Dd%40thread.tacv2";
+        let enc_act = "act%2F1%3Bx%3D2%3Ay";
+
+        client
+            .send_activity(
+                &base,
+                conv,
+                "bot-tok",
+                &json!({ "type": "message", "text": "hi" }),
+            )
+            .await?;
+        client
+            .update_activity(
+                &base,
+                conv,
+                act,
+                "bot-tok",
+                &json!({ "type": "message", "text": "updated" }),
+            )
+            .await?;
+        client
+            .update_card(
+                &base,
+                conv,
+                act,
+                "bot-tok",
+                &json!({ "type": "AdaptiveCard" }),
+                None,
+            )
+            .await?;
+        client.delete_activity(&base, conv, act, "bot-tok").await?;
+
+        server.abort();
+        let calls = recorded.lock().clone();
+        assert_eq!(
+            calls,
+            vec![
+                (
+                    "POST".to_owned(),
+                    format!("/v3/conversations/{enc_conv}/activities")
+                ),
+                (
+                    "PUT".to_owned(),
+                    format!("/v3/conversations/{enc_conv}/activities/{enc_act}")
+                ),
+                (
+                    "PUT".to_owned(),
+                    format!("/v3/conversations/{enc_conv}/activities/{enc_act}")
+                ),
+                (
+                    "DELETE".to_owned(),
+                    format!("/v3/conversations/{enc_conv}/activities/{enc_act}")
+                ),
+            ]
+        );
         Ok(())
     }
 }

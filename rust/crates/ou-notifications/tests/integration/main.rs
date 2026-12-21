@@ -14,6 +14,7 @@ mod account_mailer;
 mod admin_email_users;
 mod alt_provider_dispatch_and_callbacks;
 mod alternative_telephony;
+mod audit_p1_16128;
 mod aws_credentials;
 mod blocked_projects;
 mod call_and_sms_gateway;

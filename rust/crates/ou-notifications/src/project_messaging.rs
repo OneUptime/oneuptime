@@ -285,7 +285,7 @@ pub async fn check_project_channel_gate_with_notice(
                 )
                 .await;
                 if !sent_any {
-                    let _ = sqlx::query(
+                    if let Err(err) = sqlx::query(
                         r#"UPDATE "Project"
                            SET "notEnabledSmsOrCallNotificationSentToOwners" = FALSE,
                                "updatedAt" = NOW()
@@ -293,7 +293,14 @@ pub async fn check_project_channel_gate_with_notice(
                     )
                     .bind(project_id)
                     .execute(pool)
-                    .await;
+                    .await
+                    {
+                        tracing::warn!(
+                            error = %err,
+                            %project_id,
+                            "Failed resetting notEnabledSmsOrCallNotificationSentToOwners flag after unsent owner notice"
+                        );
+                    }
                 }
             }
         }
@@ -356,7 +363,7 @@ pub async fn check_project_channel_gate_with_notice(
                     )
                     .await;
                     if !sent_any {
-                        let _ = sqlx::query(
+                        if let Err(err) = sqlx::query(
                             r#"UPDATE "Project"
                                SET "lowCallAndSMSBalanceNotificationSentToOwners" = FALSE,
                                    "updatedAt" = NOW()
@@ -364,7 +371,14 @@ pub async fn check_project_channel_gate_with_notice(
                         )
                         .bind(project_id)
                         .execute(pool)
-                        .await;
+                        .await
+                        {
+                            tracing::warn!(
+                                error = %err,
+                                %project_id,
+                                "Failed resetting lowCallAndSMSBalanceNotificationSentToOwners flag after unsent owner notice"
+                            );
+                        }
                     }
                 }
             }

@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
+use ou_cache::AtomicCacheBackend;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -66,35 +67,107 @@ fn sns_cert_cache() -> &'static RwLock<HashMap<String, String>> {
 
 /// 2-day deduplication window for verified email delivery/bounce/complaint events (`#14452` F4).
 const EMAIL_EVENT_DEDUPE_TTL_SECS: i64 = 2 * 24 * 60 * 60;
+/// Maximum entries kept in the process-local fallback dedupe map (single-node / unit tests).
+const MAX_LOCAL_EMAIL_DEDUPE_ENTRIES: usize = 10_000;
+/// Maximum byte length allowed for an Amazon SNS signing certificate PEM response (64 KiB).
+const MAX_SNS_CERT_BYTES: usize = 64 * 1024;
 
 fn email_event_dedupe_cache() -> &'static RwLock<HashMap<String, i64>> {
     static CACHE: OnceLock<RwLock<HashMap<String, i64>>> = OnceLock::new();
     CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn claim_email_event_dedupe(provider: &str, ev: &ParsedEmailEvent) -> bool {
-    if ev.message_ids.is_empty() {
-        return true;
-    }
-    let key = format!(
+fn email_event_local_cache_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn email_event_dedupe_key(provider: &str, ev: &ParsedEmailEvent) -> String {
+    let raw = format!(
         "{provider}:{:?}:{}:{}",
         ev.kind,
         ev.message_ids.join(","),
         ev.recipient.as_deref().unwrap_or("")
     );
+    format!(
+        "email-event-dedupe:{}",
+        ou_crypto::sha256_hex(raw.as_bytes())
+    )
+}
+
+fn claim_email_event_dedupe_local(key: &str) -> bool {
     let now = Utc::now().timestamp();
     if let Ok(mut guard) = email_event_dedupe_cache().write() {
-        if guard.len() > 10_000 {
+        if guard.len() >= MAX_LOCAL_EMAIL_DEDUPE_ENTRIES {
             guard.retain(|_, seen_at| now - *seen_at < EMAIL_EVENT_DEDUPE_TTL_SECS);
+            if guard.len() >= MAX_LOCAL_EMAIL_DEDUPE_ENTRIES {
+                // Still full within the 48h window: evict the oldest half to bound memory.
+                let mut entries: Vec<(String, i64)> =
+                    guard.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                entries.sort_by_key(|(_, ts)| *ts);
+                let drop_count = guard.len() / 2;
+                for (old_key, _) in entries.into_iter().take(drop_count) {
+                    guard.remove(&old_key);
+                }
+            }
         }
-        if let Some(&seen_at) = guard.get(&key) {
+        if let Some(&seen_at) = guard.get(key) {
             if now - seen_at < EMAIL_EVENT_DEDUPE_TTL_SECS {
                 return false;
             }
         }
-        guard.insert(key, now);
+        guard.insert(key.to_owned(), now);
     }
     true
+}
+
+async fn claim_email_event_dedupe(
+    state: &NotificationRouterState,
+    provider: &str,
+    ev: &ParsedEmailEvent,
+) -> bool {
+    if ev.message_ids.is_empty() {
+        return true;
+    }
+    let key = email_event_dedupe_key(provider, ev);
+    let ttl = Duration::from_secs(u64::try_from(EMAIL_EVENT_DEDUPE_TTL_SECS).unwrap_or(172_800));
+    if let Some(cache) = &state.cache {
+        if let Some(valkey) = cache.as_valkey() {
+            match valkey.set_if_absent(&key, "1".to_owned(), ttl).await {
+                Ok(claimed) => return claimed,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        provider,
+                        "Valkey email event dedupe failed; falling back to bounded local cache"
+                    );
+                }
+            }
+        } else {
+            let _guard = email_event_local_cache_lock().lock().await;
+            match cache.get(&key).await {
+                Ok(Some(_)) => return false,
+                Ok(None) => match cache.set(&key, "1".to_owned(), ttl).await {
+                    Ok(()) => return true,
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            provider,
+                            "CacheBackend email event dedupe set failed; falling back to local cache"
+                        );
+                    }
+                },
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        provider,
+                        "CacheBackend email event dedupe get failed; falling back to local cache"
+                    );
+                }
+            }
+        }
+    }
+    claim_email_event_dedupe_local(&key)
 }
 
 /// Validates that an AWS SNS `SigningCertURL` points to an official AWS SNS `.pem` URL
@@ -106,6 +179,53 @@ pub fn is_valid_aws_sns_cert_url(raw_url: &str) -> bool {
     reqwest::Url::parse(raw_url.trim())
         .map(|u| u.path().to_ascii_lowercase().ends_with(".pem"))
         .unwrap_or(false)
+}
+
+async fn read_bounded_sns_cert_response(mut resp: reqwest::Response) -> Result<String, String> {
+    if !resp.status().is_success() {
+        return Err(format!("sns signing cert returned HTTP {}", resp.status()));
+    }
+    if resp
+        .content_length()
+        .is_some_and(|len| len > MAX_SNS_CERT_BYTES as u64)
+    {
+        return Err(format!(
+            "sns signing cert exceeds {MAX_SNS_CERT_BYTES} byte limit"
+        ));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("failed to read sns signing cert body: {e}"))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_SNS_CERT_BYTES {
+            return Err(format!(
+                "sns signing cert exceeds {MAX_SNS_CERT_BYTES} byte limit"
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let pem = String::from_utf8(bytes)
+        .map_err(|e| format!("sns signing cert body was not valid UTF-8: {e}"))?;
+    if !pem.contains("BEGIN CERTIFICATE") {
+        return Err("sns signing cert did not contain PEM certificate".to_owned());
+    }
+    Ok(pem)
+}
+
+async fn fetch_sns_cert_unvalidated(cert_url: &str) -> Result<String, String> {
+    let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|e| format!("failed to build sns cert client: {e}"))?;
+    let resp = client
+        .get(cert_url)
+        .send()
+        .await
+        .map_err(|e| format!("failed to fetch sns signing cert: {e}"))?;
+    read_bounded_sns_cert_response(resp).await
 }
 
 async fn fetch_or_cached_sns_cert(
@@ -123,26 +243,7 @@ async fn fetch_or_cached_sns_cert(
     if !is_valid_aws_sns_cert_url(cert_url) {
         return Err("certificate url is not a valid amazon sns pem url".to_owned());
     }
-    let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| format!("failed to build sns cert client: {e}"))?;
-    let resp = client
-        .get(cert_url)
-        .send()
-        .await
-        .map_err(|e| format!("failed to fetch sns signing cert: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("sns signing cert returned HTTP {}", resp.status()));
-    }
-    let pem = resp
-        .text()
-        .await
-        .map_err(|e| format!("failed to read sns signing cert body: {e}"))?;
-    if !pem.contains("BEGIN CERTIFICATE") {
-        return Err("sns signing cert did not contain PEM certificate".to_owned());
-    }
+    let pem = fetch_sns_cert_unvalidated(cert_url).await?;
     if let Ok(mut guard) = sns_cert_cache().write() {
         if guard.len() > 64 {
             guard.clear();
@@ -522,15 +623,19 @@ pub(super) async fn handle_email_events(
                     sns_subscribe_url = Some(url.to_owned());
                 }
             }
-            let fetched_cert =
-                if let Some(cert_url) = message.get("SigningCertURL").and_then(Value::as_str) {
-                    match fetch_or_cached_sns_cert(cert_url, &secrets.sns_cert_pem_by_url).await {
-                        Ok(pem) => Some((cert_url.to_owned(), pem)),
-                        Err(_) => None,
+            let fetched_cert = if let Some(cert_url) =
+                message.get("SigningCertURL").and_then(Value::as_str)
+            {
+                match fetch_or_cached_sns_cert(cert_url, &secrets.sns_cert_pem_by_url).await {
+                    Ok(pem) => Some((cert_url.to_owned(), pem)),
+                    Err(err) => {
+                        tracing::warn!(error = %err, "Failed fetching Amazon SNS signing certificate");
+                        None
                     }
-                } else {
-                    None
-                };
+                }
+            } else {
+                None
+            };
             verify_amazon_sns_event(&message, &secrets.sns_allowed_topic_arns, |cert_url| {
                 if let Some((ref u, ref pem)) = fetched_cert {
                     if u == cert_url {
@@ -555,17 +660,19 @@ pub(super) async fn handle_email_events(
     }
 
     if let Some(sub_url) = sns_subscribe_url.as_deref() {
-        if alt_callbacks::is_valid_aws_sns_subscribe_url(sub_url) {
-            let _ = alt_callbacks::confirm_aws_sns_subscription(sub_url).await;
+        if alt_callbacks::is_valid_aws_sns_subscribe_url(sub_url)
+            && !alt_callbacks::confirm_aws_sns_subscription(sub_url).await
+        {
+            tracing::warn!("Failed confirming Amazon SNS subscription");
         }
     }
 
     if let Some(store) = &state.data_store {
         for ev in parse_verified_email_events(&provider, &body) {
-            if !claim_email_event_dedupe(&provider, &ev) {
+            if !claim_email_event_dedupe(&state, &provider, &ev).await {
                 continue;
             }
-            let _ = store
+            if let Err(err) = store
                 .record_email_delivery_event(
                     &provider,
                     ev.kind,
@@ -574,7 +681,14 @@ pub(super) async fn handle_email_events(
                     ev.detail.as_deref(),
                     ev.code.as_deref(),
                 )
-                .await;
+                .await
+            {
+                tracing::warn!(
+                    error = %err,
+                    provider = %provider,
+                    "Failed recording verified email delivery event"
+                );
+            }
         }
     }
 
@@ -583,4 +697,94 @@ pub(super) async fn handle_email_events(
         Json(json!({ "accepted": true, "provider": provider })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod sns_cert_and_dedupe_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::header;
+    use axum::routing::get;
+    use axum::Router;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn sns_cert_fetch_caps_body_size_and_disables_redirects(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route(
+                "/oversized.pem",
+                get(|| async {
+                    format!(
+                        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+                        "A".repeat(MAX_SNS_CERT_BYTES + 1_024)
+                    )
+                }),
+            )
+            .route(
+                "/redirect.pem",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(header::LOCATION, "/valid.pem")],
+                        Body::empty(),
+                    )
+                }),
+            )
+            .route(
+                "/valid.pem",
+                get(|| async { "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n" }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // Raw chunked HTTP/1.1 server (no Content-Length) returning > 64 KiB across two chunks.
+        let chunked_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let chunked_base = format!("http://{}", chunked_listener.local_addr()?);
+        let chunked_server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = chunked_listener.accept().await {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf).await;
+                let c1 = format!("-----BEGIN CERTIFICATE-----\n{}", "B".repeat(40_000));
+                let c2 = format!("{}\n-----END CERTIFICATE-----\n", "C".repeat(40_000));
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/plain\r\n\r\n{:x}\r\n{c1}\r\n{:x}\r\n{c2}\r\n0\r\n\r\n",
+                    c1.len(),
+                    c2.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let oversized = fetch_sns_cert_unvalidated(&format!("{base}/oversized.pem")).await;
+        assert!(
+            oversized.is_err_and(|e| e.contains("byte limit")),
+            "oversized Content-Length SNS cert must be rejected"
+        );
+
+        let oversized_chunked =
+            fetch_sns_cert_unvalidated(&format!("{chunked_base}/oversized-chunked.pem")).await;
+        assert!(
+            oversized_chunked.is_err_and(|e| e.contains("byte limit")),
+            "oversized chunked SNS cert must be rejected"
+        );
+
+        let redirected = fetch_sns_cert_unvalidated(&format!("{base}/redirect.pem")).await;
+        assert!(
+            redirected.is_err_and(|e| e.contains("302")),
+            "redirecting SNS cert URL must not be followed"
+        );
+
+        let valid = fetch_sns_cert_unvalidated(&format!("{base}/valid.pem")).await?;
+        assert!(valid.contains("BEGIN CERTIFICATE"));
+
+        server.abort();
+        chunked_server.abort();
+        Ok(())
+    }
 }
