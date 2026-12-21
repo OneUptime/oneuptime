@@ -797,4 +797,54 @@ mod incoming_email_and_lookback_tests {
         assert!(serialized.contains("[REDACTED]"));
         assert_eq!(out["from"], "alerts@vendor.example");
     }
+
+    #[test]
+    fn telemetry_helper_branches_cover_zero_counts_attributes_and_timestamps() {
+        for (ft, val, expected) in [
+            ("Less Than", json!(5), true),
+            ("Less Than Or Equal To", json!(0), true),
+            ("Equal To", json!(0), true),
+            ("Not Equal To", json!(1), true),
+            ("Is Empty", json!(null), true),
+            ("Greater Than", json!(1), false),
+        ] {
+            let step_val = json!({
+                "monitorCriteria": {
+                    "value": {
+                        "monitorCriteriaInstanceArray": [{
+                            "value": {
+                                "filters": [{ "filterType": ft, "value": val }]
+                            }
+                        }]
+                    }
+                }
+            });
+            let step = step_val.as_object().cloned().unwrap_or_default();
+            assert_eq!(step_criteria_can_match_zero(&step), expected, "{ft}");
+        }
+
+        let mut clauses = Vec::new();
+        push_attribute_clauses(
+            &mut clauses,
+            Some(&json!({
+                "s": "str",
+                "n": 42,
+                "b": true,
+                "null": null,
+                "arr": [1, 2],
+                "   ": "ignored"
+            })),
+        );
+        assert_eq!(clauses.len(), 4);
+
+        assert!(parse_optional_timestamp(Some(&json!("2026-06-15T12:00:00Z"))).is_some());
+        assert!(parse_optional_timestamp(Some(&json!(1_700_000_000_000_i64))).is_some());
+        assert!(
+            parse_optional_timestamp(Some(&json!({ "value": "2026-06-15T12:00:00Z" }))).is_some()
+        );
+        assert!(parse_optional_timestamp(Some(&json!(true))).is_none());
+        assert!(is_unknown_column_error(&EvaluationError::Locked(
+            "UNKNOWN_IDENTIFIER: foo".to_string()
+        )));
+    }
 }

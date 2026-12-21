@@ -532,9 +532,9 @@ impl IncomingEmailIngestJob {
 
         sqlx::query(
             r#"INSERT INTO "WorkflowLog"
-                   ("_id", "projectId", "workflowId", "workflowStatus", "isTestRun",
+                   ("_id", "version", "projectId", "workflowId", "workflowStatus", "isTestRun",
                     "canRunAgain", "triggerValues", "logs", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, 'Scheduled', false, $4, $5, $6, $7, $7)"#,
+               VALUES ($1, 1, $2, $3, 'Scheduled', false, $4, $5, $6, $7, $7)"#,
         )
         .bind(log_id)
         .bind(wf.project_id)

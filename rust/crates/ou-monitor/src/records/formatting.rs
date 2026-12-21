@@ -314,3 +314,91 @@ pub(super) fn parse_message_id_tokens(raw: &str) -> Vec<String> {
     }
     tokens
 }
+
+#[cfg(test)]
+mod formatting_unit_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn nested_json_injection_owner_merge_and_email_headers_cover_all_branches() {
+        let mut entries = vec![("a".to_string(), Json::String("scalar".to_string()))];
+        upsert_nested_json_path(&mut entries, &[], Json::Null);
+        upsert_nested_json_path(
+            &mut entries,
+            &["a", "b", "c"],
+            Json::String("v".to_string()),
+        );
+        upsert_nested_json_path(&mut entries, &["x", "y"], Json::Number(7.0));
+        assert!(entries.len() == 2);
+
+        let mut non_obj = Json::Null;
+        inject_series_labels_into_storage_map(&mut non_obj, "Metrics", &Map::new());
+        inject_flat_map_into_storage_map(&mut non_obj, &Map::new());
+
+        let mut map = Json::Object(Vec::new());
+        inject_series_labels_into_storage_map(&mut map, "Metrics", &Map::new());
+        let mut labels = Map::new();
+        labels.insert("resource.host.name".to_string(), json!("web-1"));
+        labels.insert("null_label".to_string(), Value::Null);
+        labels.insert("count".to_string(), json!(3));
+        inject_series_labels_into_storage_map(&mut map, "Metrics", &labels);
+        let mut ctx = Map::new();
+        ctx.insert("customKey".to_string(), json!("customVal"));
+        inject_flat_map_into_storage_map(&mut map, &ctx);
+
+        let u1 = Uuid::new_v4();
+        let u2 = Uuid::new_v4();
+        let merged = merge_owner_ids(
+            vec![json!({"_type": "ObjectID", "value": u1.to_string()})],
+            &[u1, u2],
+        );
+        assert_eq!(merged.len(), 2);
+
+        let stripped = strip_screenshots_from_state_log(json!({
+            "syntheticMonitorResponse": [{ "screenshots": ["img"], "ok": true }]
+        }));
+        assert!(stripped["syntheticMonitorResponse"][0]
+            .get("screenshots")
+            .is_none());
+
+        assert!(is_auto_reply_email(Some(
+            &json!({ "X-Auto-Response-Suppress": "All" })
+        )));
+        assert!(is_auto_reply_email(Some(&json!({ "Return-Path": "<>" }))));
+        assert!(is_auto_reply_email(Some(&json!({ "Precedence": "junk" }))));
+        assert!(!is_auto_reply_email(Some(
+            &json!({ "X-Auto-Response-Suppress": "None" })
+        )));
+        assert!(!is_auto_reply_email(None));
+
+        assert_eq!(
+            header_value_ci(&json!({ "References": ["<a@x>", "<b@x>"] }), "references").as_deref(),
+            Some("<a@x> <b@x>")
+        );
+        assert!(header_value_ci(&json!({ "References": 42 }), "references").is_none());
+        assert_eq!(
+            header_value_ci(
+                &json!([
+                    "skip-non-obj",
+                    { "name": "In-Reply-To", "value": "<r1@x>" },
+                    { "key": "Message-Id", "value": "<m1@x>" }
+                ]),
+                "message-id"
+            )
+            .as_deref(),
+            Some("<m1@x>")
+        );
+        assert!(header_value_ci(&json!(123), "message-id").is_none());
+
+        assert_eq!(parse_message_id_tokens("unclosed <abc@x"), vec!["abc@x"]);
+        assert_eq!(
+            parse_message_id_tokens("plain1@x, <plain2@x>"),
+            vec!["plain2@x"]
+        );
+        assert_eq!(
+            parse_message_id_tokens("bare@x.com, other@y.com"),
+            vec!["bare@x.com", "other@y.com"]
+        );
+    }
+}

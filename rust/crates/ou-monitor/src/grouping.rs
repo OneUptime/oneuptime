@@ -633,3 +633,56 @@ fn is_recovered_value(found: Option<&Value>, grouping: &Map<String, Value>) -> b
         _ => truthy(found),
     }
 }
+
+#[cfg(test)]
+mod grouping_unit_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bracket_index_scalar_types_and_missing_key_recovery_cover_edge_branches() {
+        let mut crit = Map::new();
+        crit.insert("id".to_string(), json!("c1"));
+        crit.insert(
+            "incidentGrouping".to_string(),
+            json!({
+                "groupByJSONPath": "items[0].id",
+                "recoveryPath": "status",
+                "recoveryValue": "ok"
+            }),
+        );
+        // Numeric, bool, and null scalar keys via array index segment `[0]`
+        let _ = decide_for_matched_criteria(
+            &json!({ "requestBody": { "items": [{ "id": 42 }], "status": "firing" } }),
+            &crit,
+            false,
+        );
+        let _ = decide_for_matched_criteria(
+            &json!({ "requestBody": { "items": [{ "id": true }], "status": "firing" } }),
+            &crit,
+            false,
+        );
+        let _ = decide_for_matched_criteria(
+            &json!({ "requestBody": { "items": [{ "id": null }], "status": "ok" } }),
+            &crit,
+            false,
+        );
+        let _ = decide_for_matched_criteria(
+            &json!({ "requestBody": { "items": [{ "id": null }], "status": "firing" } }),
+            &crit,
+            false,
+        );
+        // Unconfigured / empty groupByJSONPath -> WholeMonitor { root_cause_note: None }
+        let mut empty_grp = Map::new();
+        empty_grp.insert(
+            "incidentGrouping".to_string(),
+            json!({ "groupByJSONPath": "  " }),
+        );
+        assert_eq!(
+            decide_for_matched_criteria(&json!({}), &empty_grp, false),
+            GroupingDecision::WholeMonitor {
+                root_cause_note: None
+            }
+        );
+    }
+}

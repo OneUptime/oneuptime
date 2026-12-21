@@ -310,3 +310,306 @@ fn maps_each_checked_type_as_node_maps_it() {
     assert!(has(&manual, &identity));
     assert!(!has(&manual, &["isOnline"]));
 }
+
+#[test]
+fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
+    // 1. to_title_line: whitespace collapsing + UTF-16 truncation + high-surrogate boundary
+    assert_eq!(to_title_line("  hello\t\n  world  "), "hello world");
+    let long = "a".repeat(200);
+    let cut = to_title_line(&long);
+    assert_eq!(cut.len(), 150);
+    assert!(cut.ends_with("..."));
+    // Place a 2-unit emoji right across index 146..148 so end steps back before surrogate pair
+    let emoji_edge = format!("{}\u{1F600}tail", "a".repeat(146));
+    let cut_emoji = to_title_line(&emoji_edge);
+    assert!(cut_emoji.ends_with("...") && !cut_emoji.contains('\u{FFFD}'));
+
+    // 2. title_storage_map for Incoming Email, Exceptions, non-object maps, and other types
+    let email_map = Json::from(&json!({
+        "emailSubject": format!("  {}\nline2  ", "s".repeat(180)),
+        "emailFrom": "a@example.com",
+        "emailBody": 123
+    }));
+    let email_titled = title_storage_map("Incoming Email", &email_map);
+    assert!(email_titled
+        .own("emailSubject")
+        .and_then(|v| match v {
+            Json::String(s) => Some(s.ends_with("...")),
+            _ => None,
+        })
+        .unwrap_or(false));
+    assert_eq!(title_storage_map("Incoming Email", &Json::Null), Json::Null);
+
+    let exc_map = Json::from(&json!({
+        "exceptions": [
+            {"message": "e".repeat(180), "url": "https://example.com/very/long/url", "count": 5},
+            "not-an-object"
+        ],
+        "other": "keep"
+    }));
+    let exc_titled = title_storage_map("Exceptions", &exc_map);
+    assert_eq!(title_storage_map("Exceptions", &Json::Null), Json::Null);
+    assert!(exc_titled.own("exceptions").is_some());
+    assert_eq!(title_storage_map("Website", &email_map), email_map);
+
+    // 3. build_series_debug_commands across K8s pod+container, K8s node, Podman/Docker container, host+disk
+    let as_map = |v: serde_json::Value| v.as_object().cloned().unwrap_or_default();
+    assert!(build_series_debug_commands(
+        "Kubernetes",
+        &as_map(json!({
+            "k8s.namespace.name": "prod",
+            "k8s.pod.name": "web-0",
+            "k8s.container.name": "app"
+        }))
+    )
+    .contains("-c app"));
+    assert!(
+        build_series_debug_commands("Kubernetes", &as_map(json!({"k8s.node.name": "node-1"})))
+            .contains("kubectl top node node-1")
+    );
+    assert!(
+        build_series_debug_commands("Podman", &as_map(json!({"container.name": "api"})))
+            .contains("podman inspect api")
+    );
+    assert!(
+        build_series_debug_commands("Docker", &as_map(json!({"container.id": "c1"})))
+            .contains("docker logs")
+    );
+    assert!(build_series_debug_commands(
+        "Server",
+        &as_map(json!({"host.name": "h1", "diskPath": "/var"}))
+    )
+    .contains("df -h /var"));
+
+    // 4. `{{#each}}` nested loops, scalar items (`{{this}}`), `@index`, malformed/unclosed tags, budget cap
+    let monitor = MonitorIdentity {
+        id: "m1".to_string(),
+        name: Some("M".to_string()),
+        description: Some("D".to_string()),
+        slug: Some("m".to_string()),
+        monitor_type: "Incoming Request".to_string(),
+    };
+    let req_check = json!({
+        "requestBody": r#"{"groups":[{"name":"g1","tags":["t1","t2"]}],"nums":[10,20]}"#,
+        "requestHeaders": {"x-a": "1"},
+        "requestMethod": "POST",
+        "incomingRequestReceivedAt": "2026-01-01T00:00:00Z"
+    });
+    let sm = storage_map(&monitor, &req_check);
+    let tpl = "{{#each requestBody.groups}}{{@index}}:{{name}}({{#each tags}}{{this}},{{/each}}){{/each}}|{{#each requestBody.nums}}{{this}};{{/each}}|{{#eachno_ws x}}{{/each}}|{{#each unclosed\n}}|{{#each missing}}x{{/each}}|{{#each requestBody.nums}}unclosed|{{no_close";
+    let rendered = match replace_in_place(tpl, &sm) {
+        Replaced::Text(s) => s,
+        Replaced::Whole(v) => write_text(&v),
+    };
+    assert!(rendered.contains("0:g1(t1,t2,)"), "{rendered}");
+    assert!(rendered.contains("10;20;"), "{rendered}");
+    assert_eq!(
+        merge_object_scopes(&Json::Null, &Json::from(&json!({"a": 1}))),
+        Json::from(&json!({"a": 1}))
+    );
+    assert!(is_loop_control_tag("#each items"));
+    assert!(is_loop_control_tag("/each"));
+    assert!(is_loop_control_tag("@index"));
+    assert!(!is_loop_control_tag("#eachx"));
+    assert_eq!(
+        replace_placeholders_in_text("{{unclosed", false, &|_| None),
+        "{{unclosed"
+    );
+
+    // 5. storage_map_before_check + all remaining storage_map monitor types
+    let before = storage_map_before_check(&monitor);
+    assert_eq!(
+        before.own("monitorSlug"),
+        Some(Json::String("m".to_string()))
+    );
+
+    let mk = |mt: &str, check: serde_json::Value| {
+        let m = MonitorIdentity {
+            id: "id".to_string(),
+            name: Some("Mon".to_string()),
+            description: None,
+            slug: None,
+            monitor_type: mt.to_string(),
+        };
+        storage_map(&m, &check)
+    };
+
+    // Incoming Email (onlyCheckForIncomingEmailReceivedAt=true with empty fields, and with date)
+    let em_empty = mk(
+        "Incoming Email",
+        json!({"onlyCheckForIncomingEmailReceivedAt": true, "emailReceivedAt": "2026-01-01T00:00:00Z"}),
+    );
+    assert_eq!(
+        em_empty.own("emailReceivedAt"),
+        Some(Json::String(String::new()))
+    );
+    let em_bad_date = mk(
+        "Incoming Email",
+        json!({"emailSubject": "Hi", "emailReceivedAt": {"_type": "DateTime", "value": "bad"}}),
+    );
+    assert_eq!(
+        em_bad_date.own("emailReceivedAt"),
+        Some(Json::String(String::new()))
+    );
+
+    // Custom JavaScript Code & Synthetic Monitor (camelCase executionTimeInMs + logMessages)
+    let cc = mk(
+        "Custom JavaScript Code",
+        json!({
+            "customCodeMonitorResponse": {"executionTimeInMs": 42, "logMessages": ["ok"]}
+        }),
+    );
+    assert_eq!(cc.own("executionTimeInMs"), Some(Json::Number(42.0)));
+    let syn = mk(
+        "Synthetic Monitor",
+        json!({
+            "syntheticMonitorResponse": [{"executionTimeInMs": 99, "logMessages": ["step1"], "browserType": "Chrome"}]
+        }),
+    );
+    assert!(syn.own("syntheticResponses").is_some());
+
+    // External Status Page (single component, multi component, componentStatuses)
+    let esp1 = mk(
+        "External Status Page",
+        json!({
+            "externalStatusPageResponse": {
+                "componentName": "API",
+                "componentNames": ["API", "Web"],
+                "componentStatuses": [{"name": "API", "status": "degraded", "description": "slow", "groupName": "Core"}]
+            }
+        }),
+    );
+    assert_eq!(
+        esp1.own("componentName"),
+        Some(Json::String("API".to_string()))
+    );
+    let esp2 = mk(
+        "External Status Page",
+        json!({
+            "externalStatusPageResponse": {
+                "componentNames": ["Auth", "Billing"]
+            }
+        }),
+    );
+    assert_eq!(
+        esp2.own("componentName"),
+        Some(Json::String("Auth, Billing".to_string()))
+    );
+    let esp3 = mk(
+        "External Status Page",
+        json!({
+            "externalStatusPageResponse": {
+                "componentName": "Solo"
+            }
+        }),
+    );
+    assert_eq!(
+        esp3.own("componentNames"),
+        Some(Json::Array(vec![Json::String("Solo".to_string())]))
+    );
+
+    // Exceptions
+    let exc = mk(
+        "Exceptions",
+        json!({"exceptionCount": 3, "exceptions": [{"message": "boom"}]}),
+    );
+    assert_eq!(exc.own("exceptionCount"), Some(Json::Number(3.0)));
+
+    // Network Device: tables (skip empty key, columns, isHealthy=false, status=down), systemInfo overwrite, SNMP traps (rising + falling RMON, interface OID, non-string value)
+    let nd = mk(
+        "Network Device",
+        json!({
+            "isOnline": true,
+            "snmpResponse": {
+                "tables": [
+                    {"key": ""},
+                    {"key": "bgp", "rows": [
+                        {"name": "peer1", "key": "10.0.0.1", "status": "down", "columns": {"asn": 65001}},
+                        {"name": "peer2", "isHealthy": false, "status": "ok"}
+                    ]}
+                ],
+                "systemInfo": {"sysName": "sw-1", "sysLocation": "dc1"}
+            },
+            "snmpTrapResponse": {
+                "oid": "1.3.6.1.2.1.16.0.1",
+                "sourceIp": "10.0.0.2",
+                "varbinds": [
+                    {"oid": "1.3.6.1.2.1.2.2.1.2.1", "value": "eth0"},
+                    {"oid": "1.3.6.1.2.1.16.3.1.1.3.1", "value": "ifInErrors"},
+                    {"oid": "1.3.6.1.2.1.16.3.1.1.5.1", "value": 999},
+                    {"oid": "1.3.6.1.2.1.16.3.1.1.7.1", "value": 500}
+                ]
+            }
+        }),
+    );
+    assert_eq!(
+        nd.own("trapAlarmDirection"),
+        Some(Json::String("rising".to_string()))
+    );
+    assert_eq!(
+        nd.own("trapInterface"),
+        Some(Json::String("eth0".to_string()))
+    );
+    let nd_fall = mk(
+        "Network Device",
+        json!({
+            "snmpTrapResponse": {"trapOid": "1.3.6.1.2.1.16.0.2", "varbinds": []}
+        }),
+    );
+    assert_eq!(
+        nd_fall.own("trapAlarmDirection"),
+        Some(Json::String("falling".to_string()))
+    );
+
+    // Probe Status: 0 probes, 1 behind (monitors+devices / devices only / monitors only), 2 connected + 1/2 behind, 1 connected, 2 connected, 1/2 disconnected, fallback counts
+    for (payload, expect) in [
+        (json!({"probes": []}), "watches no probe"),
+        (
+            json!({"probes": [{"probeName": "P1", "isConnected": true, "isBehind": true, "behindOn": ["MonitorChecks", "DevicePolls"], "lastAliveAt": "2026-01-01T00:00:00Z"}]}),
+            "monitors and network devices",
+        ),
+        (
+            json!({"probes": [{"probeName": "P1", "isConnected": true, "isBehind": true, "behindOn": ["DevicePolls"]}]}),
+            "network devices are polled",
+        ),
+        (
+            json!({"probes": [{"probeName": "P1", "isConnected": true, "isBehind": true, "behindOn": ["MonitorChecks"]}]}),
+            "monitors are checked",
+        ),
+        (
+            json!({"probes": [{"probeName": "P1", "isConnected": true, "isBehind": true}, {"probeName": "P2", "isConnected": true}]}),
+            "All 2 probes are connected; 1 is behind",
+        ),
+        (
+            json!({"probes": [{"probeName": "P1", "isConnected": true, "isBehind": true}, {"probeName": "P2", "isConnected": true, "isBehind": true}]}),
+            "2 are behind",
+        ),
+        (
+            json!({"probes": [{"probeName": "P1", "isConnected": true}]}),
+            "P1 is connected.",
+        ),
+        (
+            json!({"probes": [{"probeName": "P1", "isConnected": true}, {"probeName": "P2", "isConnected": true}]}),
+            "All 2 probes are connected.",
+        ),
+        (
+            json!({"probes": [{"probeName": "P1", "isConnected": false}]}),
+            "P1 is disconnected.",
+        ),
+        (
+            json!({"probes": [{"probeName": "P1", "isConnected": false}, {"probeName": "P2", "isConnected": true}]}),
+            "1 of 2 probes is disconnected",
+        ),
+        (
+            json!({"probes": [], "connectedProbesCount": 2, "disconnectedProbesCount": 0, "probesBehindCount": 0}),
+            "All 2 probes are connected.",
+        ),
+    ] {
+        let ps = mk("Probe Status", payload);
+        let summary = match ps.own("probeStatusSummary") {
+            Some(Json::String(s)) => s,
+            other => format!("{other:?}"),
+        };
+        assert!(summary.contains(expect), "{expect} vs {summary}");
+    }
+}

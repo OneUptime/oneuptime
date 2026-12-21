@@ -2042,4 +2042,52 @@ mod tests {
         .await;
         assert!(recovered.is_none());
     }
+
+    #[test]
+    fn metric_names_numeric_compare_and_rounding_cover_remaining_arms() {
+        for co in [
+            check_on::PORT_DNS_LOOKUP_TIME,
+            check_on::PORT_TCP_CONNECT_TIME,
+            extra_check_on::LOAD_AVERAGE_1M,
+            extra_check_on::LOAD_AVERAGE_5M,
+            extra_check_on::LOAD_AVERAGE_15M,
+        ] {
+            let mut m = Map::new();
+            m.insert("checkOn".to_string(), json!(co));
+            assert!(metric_name_for_filter(&m).is_some(), "{co}");
+        }
+        assert!(compare_numeric_op(
+            5.0,
+            5.0,
+            filter_type::LESS_THAN_OR_EQUAL_TO
+        ));
+        assert!(compare_numeric_op(5.0, 5.0, filter_type::EQUAL_TO));
+        assert!(compare_numeric_op(5.0, 6.0, filter_type::NOT_EQUAL_TO));
+        assert!(compare_numeric_op(
+            5.0,
+            5.0,
+            filter_type::GREATER_THAN_OR_EQUAL_TO
+        ));
+        assert!(!compare_numeric_op(5.0, 5.0, "UnknownOp"));
+        assert_eq!(format_value(12.3456), "12.35");
+        assert_eq!(format_value(12.0), "12");
+        assert!(compare_over_time_scalar(
+            "M",
+            Some(5.0),
+            Some(5.0),
+            filter_type::LESS_THAN_OR_EQUAL_TO,
+            "All Values",
+            5
+        )
+        .is_some());
+        assert!(compare_over_time_scalar(
+            "M",
+            Some(5.0),
+            Some(5.0),
+            filter_type::GREATER_THAN_OR_EQUAL_TO,
+            "Any Value",
+            5
+        )
+        .is_some());
+    }
 }

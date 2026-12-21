@@ -542,4 +542,29 @@ mod tests {
         assert_eq!(caught_up.checks, Some(LateWork::default()));
         Ok(())
     }
+
+    #[tokio::test]
+    async fn write_behind_status_and_read_oldest_due_at_report_errors_on_closed_pool() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/nonexistent");
+        if let Ok(pool) = pool {
+            pool.close().await;
+            let report = CronRunReport::new();
+            let updates = vec![LateWorkUpdate {
+                probe_id: Uuid::new_v4(),
+                checks: Some(LateWork::default()),
+                device_polls: None,
+                is_flip: false,
+            }];
+            let written = write_late_work(&pool, &updates, "update", &report).await;
+            assert!(written.is_empty());
+
+            let report2 = CronRunReport::new();
+            let read_res =
+                read_oldest_due_at("checks", async { Err(sqlx::Error::PoolClosed) }, &report2)
+                    .await;
+            assert!(read_res.is_none());
+        }
+    }
 }

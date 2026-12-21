@@ -1067,3 +1067,51 @@ fn evaluate_metric_formulas(
     }
     Ok(parsed_formulas)
 }
+
+#[cfg(test)]
+mod metric_queries_unit_tests {
+    use super::*;
+    use crate::metric_eval::LearnedBaseline;
+
+    #[test]
+    fn convert_baseline_group_points_and_formula_eval_cover_helpers() {
+        let mut bl = LearnedBaseline {
+            sample_count: 10,
+            mean: 1_048_576.0,
+            stddev: 1024.0,
+            median: Some(1_048_576.0),
+            mad: Some(512.0),
+            min: Some(0.0),
+            max: Some(2_097_152.0),
+            earlier_weeks: 2,
+            is_learning: false,
+            is_flat_history: false,
+            level_variance: 100.0,
+        };
+        convert_baseline_for_legend(&mut bl, Some("bytes"), "MB");
+        assert!(bl.mean > 0.0);
+
+        let pts = vec![MetricPoint {
+            timestamp: Utc::now().to_rfc3339(),
+            value: 10.0,
+            attributes: BTreeMap::from([("host".to_string(), "h1".to_string())]),
+        }];
+        let grouped = group_points_by_fingerprint(&pts);
+        assert_eq!(grouped.len(), 1);
+
+        let mut results = Vec::new();
+        let mut named = vec![NamedMetricSeries {
+            alias: "a".to_string(),
+            points: pts,
+            is_grouped: true,
+        }];
+        let formulas = vec![json!({
+            "metricAliasData": { "metricVariable": "f1" },
+            "metricFormulaData": { "metricFormula": "$a * 2" }
+        })];
+        let parsed =
+            evaluate_metric_formulas(Some(&formulas), true, true, &mut results, &mut named);
+        assert!(parsed.is_ok());
+        assert_eq!(results.len(), 1);
+    }
+}

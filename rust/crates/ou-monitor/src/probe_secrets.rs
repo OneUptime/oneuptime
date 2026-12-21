@@ -1253,4 +1253,39 @@ mod tests {
             assert_eq!(read_totp_secret(text), None, "{text}");
         }
     }
+
+    #[test]
+    fn secret_cache_invalidates_project_expires_and_evicts_at_cap() {
+        let cache = MonitorSecretCache::new();
+        let proj = Uuid::new_v4();
+        let mon = Uuid::new_v4();
+        let now = Instant::now();
+        let sec = DecryptedMonitorSecret {
+            id: Uuid::new_v4(),
+            project_id: proj,
+            name: "K".to_string(),
+            secret_value: "v".to_string(),
+            secret_type: secret_type::TEXT.to_string(),
+            monitor_access: "All Monitors".to_string(),
+        };
+        cache.insert(mon, vec![sec.clone()], now);
+        cache.invalidate_project(proj);
+        assert!(cache.get(mon, now).is_none());
+
+        cache
+            .by_monitor
+            .lock()
+            .insert(mon, (now - Duration::from_secs(1), vec![sec]));
+        assert!(cache.get(mon, now).is_none());
+
+        {
+            let mut g = cache.by_monitor.lock();
+            let future = now + Duration::from_secs(60);
+            for _ in 0..MAX_CACHE_ENTRIES {
+                g.insert(Uuid::new_v4(), (future, Vec::new()));
+            }
+        }
+        cache.insert(Uuid::new_v4(), Vec::new(), now);
+        assert_eq!(cache.by_monitor.lock().len(), 1);
+    }
 }

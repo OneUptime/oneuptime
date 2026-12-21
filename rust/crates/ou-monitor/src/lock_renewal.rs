@@ -303,4 +303,40 @@ mod tests {
         guard.release().await;
         Ok(())
     }
+
+    #[tokio::test]
+    async fn debug_formatting_and_renewer_error_path_mark_lock_lost() -> TestResult {
+        #[derive(Debug)]
+        struct ErrorRenewer;
+        #[async_trait]
+        impl LockLeaseRenewer for ErrorRenewer {
+            async fn renew(&self, _lease: &LockLease, _ttl: Duration) -> Result<bool, String> {
+                Err("redis down".to_string())
+            }
+        }
+
+        let lock: Arc<dyn DistributedLock> = Arc::new(LocalCacheBackend::new(100));
+        let dist = DistributedLockRenewer::new(Arc::clone(&lock));
+        let _ = format!("{dist:?}");
+        if let Ok(cfg) = fred::prelude::Config::from_url("redis://127.0.0.1:1") {
+            let vk = ValkeyLockRenewer::new(fred::clients::Client::new(cfg, None, None, None));
+            let _ = format!("{vk:?}");
+        }
+        let lease = lock
+            .acquire("mutex:err-test", Duration::from_millis(200))
+            .await?
+            .ok_or("acquire")?;
+        let guard = EvaluationLockGuard::start(
+            Arc::clone(&lock),
+            lease,
+            Duration::from_millis(200),
+            Duration::from_millis(30),
+            Some(Arc::new(ErrorRenewer)),
+        );
+        let _ = format!("{guard:?}");
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        assert!(guard.is_lost());
+        guard.release().await;
+        Ok(())
+    }
 }

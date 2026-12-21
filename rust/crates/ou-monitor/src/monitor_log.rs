@@ -633,5 +633,76 @@ mod fence_tests {
                 .should_persist(monitor_id, probe_id, "step-1", &fp_err)
                 .await
         );
+        disabled
+            .refresh(monitor_id, probe_id, "step-1", &fp_err)
+            .await;
+
+        // Failing cache backend fails open (returns true on should_persist, ignores error on refresh).
+        struct FailingCache;
+
+        #[async_trait::async_trait]
+        impl ou_cache::CacheBackend for FailingCache {
+            async fn get(&self, _key: &str) -> Result<Option<String>, ou_cache::CacheError> {
+                Err(ou_cache::CacheError::Backend("down".to_string()))
+            }
+
+            async fn set(
+                &self,
+                _key: &str,
+                _value: String,
+                _ttl: Duration,
+            ) -> Result<(), ou_cache::CacheError> {
+                Err(ou_cache::CacheError::Backend("down".to_string()))
+            }
+
+            async fn delete(&self, _key: &str) -> Result<(), ou_cache::CacheError> {
+                Err(ou_cache::CacheError::Backend("down".to_string()))
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl AtomicCacheBackend for FailingCache {
+            async fn set_if_absent(
+                &self,
+                _key: &str,
+                _value: String,
+                _ttl: Duration,
+            ) -> Result<bool, ou_cache::CacheError> {
+                Err(ou_cache::CacheError::Backend("down".to_string()))
+            }
+
+            async fn take(&self, _key: &str) -> Result<Option<String>, ou_cache::CacheError> {
+                Err(ou_cache::CacheError::Backend("down".to_string()))
+            }
+
+            async fn delete_if_value(
+                &self,
+                _key: &str,
+                _expected: &str,
+            ) -> Result<bool, ou_cache::CacheError> {
+                Err(ou_cache::CacheError::Backend("down".to_string()))
+            }
+
+            async fn set_if_changed(
+                &self,
+                _key: &str,
+                _value: String,
+                _ttl: Duration,
+            ) -> Result<bool, ou_cache::CacheError> {
+                Err(ou_cache::CacheError::Backend("down".to_string()))
+            }
+        }
+
+        let failing = Arc::new(FailingCache);
+        let fail_fence =
+            ProbeLastLogWriteFence::new(failing.clone(), failing, Duration::from_secs(60));
+        assert!(
+            fail_fence
+                .should_persist(monitor_id, probe_id, "step-1", &fp_err)
+                .await
+        );
+        fail_fence
+            .refresh(monitor_id, probe_id, "step-1", &fp_err)
+            .await;
     }
 }
