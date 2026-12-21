@@ -2642,3 +2642,1307 @@ async fn a_recording_is_played_only_by_those_who_may_view_recordings(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn logs_traces_metrics_profiles_replay_and_product_analytics_cover_all_branches(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|req| {
+        if req.contains("MutableMetricItem") && req.contains("attributeKey") {
+            return (200, ndjson(&[json!({"attributeKey": "monitor.region"})]));
+        }
+        if req.contains("MutableMetricItem") && req.contains("attributeValue") {
+            return (200, ndjson(&[json!({"attributeValue": "us-east-1"})]));
+        }
+        if req.contains("MutableMetricItem") && req.contains("AS count") {
+            return (
+                200,
+                ndjson(&[json!({"value": "us-east-1", "count": 4})]),
+            );
+        }
+        if req.contains("RumProductAnalyticsEventV1") && req.contains("pkey") {
+            return (
+                200,
+                ndjson(&[
+                    json!({"pkey": "u1", "kind": "session", "name": "", "tsMs": 1_700_000_000_000i64}),
+                    json!({"pkey": "u1", "kind": "custom", "name": "checkout", "tsMs": 1_700_000_060_000i64}),
+                    json!({"pkey": "u1", "kind": "custom", "name": "purchase", "tsMs": 1_700_000_120_000i64}),
+                    json!({"pkey": "u2", "kind": "session", "name": "", "tsMs": 1_700_000_000_000i64}),
+                    json!({"pkey": "u2", "kind": "custom", "name": "checkout", "tsMs": 1_700_099_000_000i64}),
+                ]),
+            );
+        }
+        if req.contains("ProfileSampleItemV3") && req.contains("traceId") {
+            return (
+                200,
+                ndjson(&[json!({"traceId": "trace-1", "sampleCount": 7})]),
+            );
+        }
+        if req.contains("ProfileSampleItemV3") && req.contains("stacktraceHash") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "stacktrace": ["main@main.rs:1", "hot_fn@app.rs:42"],
+                    "stacktraceHash": "",
+                    "value": 250,
+                    "frameTypes": ["native", "native"],
+                    "labels": {"env": "prod"},
+                    "projectId": TEST_TENANT_ID
+                })]),
+            );
+        }
+        if req.contains("RumSessionV1") {
+            return (
+                200,
+                concat!(
+                    r#"{"sessionId":"sess-1","rumApplicationId":"11111111-1111-1111-1111-111111111111","#,
+                    r#""sStartTime":"2026-05-01 10:00:00.000000000","sEndTime":"2026-05-01 10:05:00.000000000","#,
+                    r#""sStartTimeUnixMs":1777629600000,"sEndTimeUnixMs":1777629900000,"sDurationMs":300000,"#,
+                    r#""sChunkCount":2,"sEventCount":50,"sPayloadBytes":4096,"sErrorCount":1,"sRageClickCount":1,"#,
+                    r#""sDeadClickCount":0,"sErrorClickCount":0,"sRefreshRageCount":0,"sCustomSignalFrustrationCount":0,"#,
+                    r#""sHasError":true,"sIsFinalized":true,"sSealedReason":"","sEntryUrl":"https://app.example.com/home","#,
+                    r#""sExitUrl":"https://app.example.com/checkout","sRoutes":["https://app.example.com/home","https://app.example.com/checkout"],"#,
+                    r#""sTraceIds":["trace-1"],"sCustomSignalNames":["slow_api"],"sTriggerReason":"error","#,
+                    r#""sBrowserName":"Chrome","sOsName":"Linux","sDeviceType":"desktop","sCountryCode":"US","#,
+                    r#""sVisitorId":"vis-1","sIdentifiedUserKey":"uk-1","sIdentifiedUserLabel":"alice@example.com","#,
+                    r#""sTags":{"tier":"pro"},"sSortValue":1777629600000.0,"entryUrl":"https://app.example.com/home","#,
+                    r#""exitUrl":"https://app.example.com/checkout","routes":["https://app.example.com/home","https://app.example.com/checkout"],"#,
+                    r#""startTimeUnixMs":1777629600000,"endTimeUnixMs":1777629900000,"identifiedUserKey":"uk-1","#,
+                    r#""identifiedUserLabel":"alice@example.com","visitorId":"vis-1","chunkCount":2}"#,
+                    "\n"
+                )
+                .to_string(),
+            );
+        }
+        (
+            200,
+            ndjson(&[json!({
+                "value": "ERROR",
+                "g_0": "ERROR",
+                "g_1": "GET",
+                "count": 12,
+                "metricValue": 45.2,
+                "errorCount": 2,
+                "avgDurationMs": 12.5,
+                "p50DurationMs": 10.0,
+                "p90DurationMs": 20.0,
+                "p95DurationMs": 25.0,
+                "p99DurationMs": 30.0,
+                "minDurationMs": 1.0,
+                "maxDurationMs": 50.0,
+                "profileCount": 4,
+                "time": "2026-05-01 10:00:00",
+                "bucket": "2026-05-01 10:00:00"
+            })]),
+        )
+    })
+    .await?;
+
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+    let now = Utc::now();
+    let start = (now - ChronoDuration::hours(1)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let end = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let app_id = "11111111-1111-1111-1111-111111111111";
+
+    // 1. Logs analytics: toplist, table, timeseries across aggregations & attribute groupBy
+    for (chart, agg) in [
+        ("toplist", "count"),
+        ("toplist", "unique"),
+        ("table", "avg"),
+        ("table", "p50"),
+        ("table", "p90"),
+        ("table", "p95"),
+        ("table", "p99"),
+        ("timeseries", "min"),
+        ("timeseries", "max"),
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/logs/analytics",
+            &hdrs,
+            Some(json!({
+                "startTime": start,
+                "endTime": end,
+                "chartType": chart,
+                "aggregation": agg,
+                "aggregationField": "attributes.latency_ms",
+                "groupBy": ["severityText", "attributes.http.method"]
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "logs analytics {chart}/{agg}: {body}");
+    }
+
+    // 2. Traces analytics: toplist & table across metrics and all tableSort columns
+    for metric in [
+        "errorCount",
+        "avgDuration",
+        "minDuration",
+        "maxDuration",
+        "p50Duration",
+        "p90Duration",
+        "p95Duration",
+        "p99Duration",
+        "count",
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/traces/analytics",
+            &hdrs,
+            Some(json!({
+                "startTime": start,
+                "endTime": end,
+                "chartType": "toplist",
+                "metric": metric,
+                "groupBy": ["name"]
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "traces toplist {metric}: {body}");
+    }
+    for (col, dir) in [
+        ("errorCount", "asc"),
+        ("avg", "desc"),
+        ("p50", "desc"),
+        ("p90", "desc"),
+        ("p95", "desc"),
+        ("p99", "desc"),
+        ("min", "asc"),
+        ("max", "desc"),
+        ("group", "asc"),
+        ("count", "desc"),
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/traces/analytics",
+            &hdrs,
+            Some(json!({
+                "startTime": start,
+                "endTime": end,
+                "chartType": "table",
+                "groupBy": ["name", "attributes.http.route"],
+                "tableSort": { "column": col, "direction": dir }
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "traces table {col}: {body}");
+    }
+
+    // 3. MutableMetricItem attributes, attribute-values (with searchText), and facets
+    for (path, payload) in [
+        (
+            "/telemetry/metrics/get-attributes",
+            json!({ "startTime": start, "endTime": end, "metricName": "oneuptime.monitor.status" }),
+        ),
+        (
+            "/telemetry/metrics/get-attribute-values",
+            json!({
+                "startTime": start,
+                "endTime": end,
+                "metricName": "oneuptime.monitor.status",
+                "attributeKey": "monitor.region",
+                "searchText": "us-east"
+            }),
+        ),
+        (
+            "/telemetry/metrics/get-attribute-values",
+            json!({
+                "startTime": start,
+                "endTime": end,
+                "metricName": "http.server.duration",
+                "attributeKey": "http.method",
+                "searchText": "GET"
+            }),
+        ),
+        (
+            "/telemetry/metrics/facets",
+            json!({
+                "startTime": start,
+                "endTime": end,
+                "metricNames": ["oneuptime.monitor.status"],
+                "facetKeys": ["metricPointType", "monitor.region"],
+                "attributes": { "monitor.region": "us-east-1" },
+                "facetSearchText": { "monitor.region": "us" }
+            }),
+        ),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
+        assert_eq!(st, StatusCode::OK, "{path}: {body}");
+    }
+
+    // 4. Profiles: service-hot-spots, monitor-preview (with functionName), trace-presence (singular, plural, empty)
+    let (st_hs, body_hs) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/profiles/service-hot-spots",
+        &hdrs,
+        Some(json!({
+            "serviceIds": ["svc-1", "svc-2"],
+            "startTime": start,
+            "endTime": end
+        })),
+    )
+    .await?;
+    assert_eq!(st_hs, StatusCode::OK, "hot-spots: {body_hs}");
+    let too_many_svcs: Vec<String> = (0..55).map(|i| format!("svc-{i}")).collect();
+    let (st_hs_err, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/profiles/service-hot-spots",
+        &hdrs,
+        Some(json!({ "serviceIds": too_many_svcs })),
+    )
+    .await?;
+    assert_eq!(st_hs_err, StatusCode::BAD_REQUEST);
+
+    let (st_mp, body_mp) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/profiles/monitor-preview",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "functionName": "hot_fn"
+        })),
+    )
+    .await?;
+    assert_eq!(st_mp, StatusCode::OK, "monitor-preview: {body_mp}");
+
+    for payload in [
+        json!({ "traceId": "trace-1", "spanIds": ["sp-1"], "startTime": start, "endTime": end }),
+        json!({ "traceIds": ["trace-1", "trace-2"] }),
+        json!({}),
+    ] {
+        let (st_tp, body_tp) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/profiles/trace-presence",
+            &hdrs,
+            Some(payload),
+        )
+        .await?;
+        assert_eq!(st_tp, StatusCode::OK, "trace-presence: {body_tp}");
+    }
+
+    // 5. Session Replay list (ALL filter clauses, cursors, search validation) + user-flow scopes (Session, Visitor, User)
+    let full_filters = json!({
+        "hasError": true,
+        "hasFrustration": true,
+        "isFinalized": true,
+        "hasIdentifiedUser": true,
+        "hasTraces": true,
+        "isPlayable": true,
+        "triggerReasons": ["error"],
+        "browserNames": ["Chrome"],
+        "osNames": ["Linux"],
+        "deviceTypes": ["desktop"],
+        "countryCodes": ["US"],
+        "identifiedUserRef": "alice@example.com",
+        "identifiedUserKey": "uk-1",
+        "visitorId": "vis-1",
+        "route": "/checkout",
+        "customSignalName": "slow_api",
+        "minDurationMs": 1000,
+        "urlPrefix": "/home",
+        "tags": { "tier": "pro" },
+        "search": "checkout"
+    });
+    for (sort_by, cursor) in [
+        (
+            "startTime",
+            json!({ "sessionId": "sess-9", "startTimeUnixMs": 1_777_629_600_000i64 }),
+        ),
+        (
+            "durationMs",
+            json!({ "sessionId": "sess-9", "sortBy": "durationMs", "sortValue": 300_000 }),
+        ),
+        (
+            "errorCount",
+            json!({ "sessionId": "sess-9", "sortBy": "errorCount", "sortValue": 2 }),
+        ),
+        (
+            "frustration",
+            json!({ "sessionId": "sess-9", "sortBy": "frustration", "sortValue": 2 }),
+        ),
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/list",
+            &hdrs,
+            Some(json!({
+                "rumApplicationId": app_id,
+                "startTime": start,
+                "endTime": end,
+                "sortBy": sort_by,
+                "cursor": cursor,
+                "filters": full_filters
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "replay list {sort_by}: {body}");
+    }
+    // Invalid cursor mismatch & search > max window days -> 400
+    let (st_bad_cur, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/list",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": start,
+            "endTime": end,
+            "sortBy": "durationMs",
+            "cursor": { "sessionId": "s", "sortBy": "errorCount", "sortValue": 1 }
+        })),
+    )
+    .await?;
+    assert_eq!(st_bad_cur, StatusCode::BAD_REQUEST);
+    let long_start = (now - ChronoDuration::days(60)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let (st_bad_search, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/list",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": long_start,
+            "endTime": end,
+            "filters": { "search": "checkout" }
+        })),
+    )
+    .await?;
+    assert_eq!(st_bad_search, StatusCode::BAD_REQUEST);
+
+    // User flow across Session, Visitor, User scopes
+    for scope_body in [
+        json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "sessionId": "sess-1" }),
+        json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "visitorId": "vis-1" }),
+        json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "identifiedUserKey": "uk-1" }),
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/user-flow",
+            &hdrs,
+            Some(scope_body),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "user-flow: {body}");
+    }
+
+    // 6. Product Analytics funnel (mixed string & object & session steps, multi-person, empty steps 400)
+    let (st_f, body_f) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/funnel",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": start,
+            "endTime": end,
+            "windowMs": 86_400_000,
+            "steps": [
+                { "kind": "session" },
+                "checkout",
+                { "kind": "custom", "name": "purchase" }
+            ]
+        })),
+    )
+    .await?;
+    assert_eq!(st_f, StatusCode::OK, "pa funnel: {body_f}");
+    let (st_f_empty, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/funnel",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": start,
+            "endTime": end,
+            "steps": []
+        })),
+    )
+    .await?;
+    assert_eq!(st_f_empty, StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+#[tokio::test]
+async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_branches(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+    let app_id = "22222222-2222-2222-2222-222222222222";
+    let start = "2026-06-01T00:00:00.000Z";
+    let end = "2026-06-01T12:00:00.000Z";
+
+    // 1. MutableMetricItem attributes, attribute-values (with searchText), and facets (column + attribute)
+    mock.set_responder(|req| {
+        if req.contains("AS attributeKey") {
+            (200, ndjson(&[json!({ "attributeKey": "env" })]))
+        } else if req.contains("AS attributeValue") {
+            (200, ndjson(&[json!({ "attributeValue": "prod" })]))
+        } else if req.contains("AS value, count() AS count") {
+            (200, ndjson(&[json!({ "value": "prod", "count": 5 })]))
+        } else {
+            (
+                200,
+                ndjson(&[json!({ "totalLogs": 100, "matchingLogs": 25 })]),
+            )
+        }
+    });
+    let (st_ma, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/metrics/get-attributes",
+        &hdrs,
+        Some(
+            json!({ "startTime": start, "endTime": end, "metricName": "oneuptime.incident.count" }),
+        ),
+    )
+    .await?;
+    assert_eq!(st_ma, StatusCode::OK);
+    let (st_mv, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/metrics/get-attribute-values",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "metricName": "oneuptime.incident.count",
+            "attributeKey": "env",
+            "searchText": "pr"
+        })),
+    )
+    .await?;
+    assert_eq!(st_mv, StatusCode::OK);
+    let (st_mf, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/metrics/facets",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "metricNames": ["oneuptime.incident.count"],
+            "facetKeys": ["metricPointType", "env"],
+            "attributes": { "region": "us-east" }
+        })),
+    )
+    .await?;
+    assert_eq!(st_mf, StatusCode::OK);
+
+    // 2. Logs drop-filter-estimate covering EVERY filterQuery operator & column alias
+    let (st_df, body_df) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/logs/drop-filter-estimate",
+        &hdrs,
+        Some(json!({
+            "startTime": start,
+            "endTime": end,
+            "filterQuery": "severity=ERROR AND severityNumber!=10 AND body CONTAINS 'timeout' AND message NOT CONTAINS 'ok' AND traceId ILIKE 'abc%' AND spanId LIKE 'def%' AND serviceId MATCHES '^123' AND attributes['http.method']=GET AND attributes.env:prod AND bareword"
+        })),
+    )
+    .await?;
+    assert_eq!(st_df, StatusCode::OK, "drop-filter: {body_df}");
+
+    // 3. Session replay chunks with oversized payload triggering omitted-chunks header + multi-app 400 + 404
+    let huge_chunk = "x".repeat(5 * 1024 * 1024);
+    let huge_clone = huge_chunk.clone();
+    mock.set_responder(move |req| {
+        if req.contains("FROM") && req.contains("RumSessionV1") {
+            (200, ndjson(&[json!({ "rumApplicationId": app_id })]))
+        } else {
+            (
+                200,
+                ndjson(&[
+                    json!({ "chunkIndex": 0, "payload": huge_clone }),
+                    json!({ "chunkIndex": 1, "payload": huge_clone }),
+                ]),
+            )
+        }
+    });
+    let (st_ch, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/chunks",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "sessionId": "sess-1",
+            "tabId": "tab-1",
+            "chunkIndexes": [0, 1]
+        })),
+    )
+    .await?;
+    assert_eq!(st_ch, StatusCode::OK);
+
+    // Multi-app conflict without rumApplicationId -> 400
+    mock.set_responder(|_| {
+        (
+            200,
+            ndjson(&[
+                json!({ "rumApplicationId": "22222222-2222-2222-2222-222222222222" }),
+                json!({ "rumApplicationId": "33333333-3333-3333-3333-333333333333" }),
+            ]),
+        )
+    });
+    let (st_multi, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/chunks",
+        &hdrs,
+        Some(json!({ "sessionId": "sess-1", "tabId": "tab-1", "chunkIndexes": [0] })),
+    )
+    .await?;
+    assert_eq!(st_multi, StatusCode::BAD_REQUEST);
+
+    // Not found -> 404
+    mock.set_responder(|_| (200, String::new()));
+    let (st_nf, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/chunks",
+        &hdrs,
+        Some(json!({ "sessionId": "missing", "tabId": "tab-1", "chunkIndexes": [0] })),
+    )
+    .await?;
+    assert_eq!(st_nf, StatusCode::NOT_FOUND);
+
+    // 4. User-flow: identifiedUserRef (valid + >512 bad data) + chunkless header/entryUrl fallback
+    mock.set_responder(|req| {
+        if req.contains("RumSessionChunkV1") {
+            (200, String::new())
+        } else {
+            (
+                200,
+                ndjson(&[
+                    json!({
+                        "flowSessionId": "s-hdr",
+                        "flowIdentifiedUserKey": "uk-1",
+                        "flowVisitorId": "vis-1",
+                        "flowIdentifiedUserLabel": "alice@example.com",
+                        "flowHeaderRoutes": ["/a", "/b", "/b", "/c"],
+                        "flowEntryUrl": "/entry",
+                        "flowDurationMs": 5000,
+                        "flowErrorCount": 1,
+                        "flowFrustrationCount": 0,
+                        "flowIsFinalized": true,
+                        "flowChunkCount": 1,
+                        "flowSealedReason": "",
+                        "flowStartUnixMs": 1_700_000_000_000i64,
+                        "flowDeviceType": "desktop",
+                        "flowBrowserName": "Chrome",
+                        "flowCountryCode": "US"
+                    }),
+                    json!({
+                        "flowSessionId": "s-entry",
+                        "flowIdentifiedUserKey": "",
+                        "flowVisitorId": "vis-2",
+                        "flowIdentifiedUserLabel": "",
+                        "flowHeaderRoutes": [],
+                        "flowEntryUrl": "/landing",
+                        "flowDurationMs": 1000,
+                        "flowErrorCount": 0,
+                        "flowFrustrationCount": 0,
+                        "flowIsFinalized": true,
+                        "flowChunkCount": 0,
+                        "flowSealedReason": "recording-lost",
+                        "flowStartUnixMs": 1_700_000_010_000i64,
+                        "flowDeviceType": "mobile",
+                        "flowBrowserName": "Safari",
+                        "flowCountryCode": "GB"
+                    }),
+                ]),
+            )
+        }
+    });
+    let (st_uf_ref, body_uf_ref) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/user-flow",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": start,
+            "endTime": end,
+            "filters": { "identifiedUserRef": "alice@example.com" }
+        })),
+    )
+    .await?;
+    assert_eq!(st_uf_ref, StatusCode::OK, "user-flow ref: {body_uf_ref}");
+    let long_ref = "u".repeat(600);
+    let (st_uf_bad, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/user-flow",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": start,
+            "endTime": end,
+            "filters": { "identifiedUserRef": long_ref }
+        })),
+    )
+    .await?;
+    assert_eq!(st_uf_bad, StatusCode::BAD_REQUEST);
+
+    // 5. Product Analytics retention (cohort computation + startEvent/returnEvent + all segment filter fields)
+    mock.set_responder(|req| {
+        if req.contains("AS paUserKey") {
+            (
+                200,
+                ndjson(&[json!({ "paUserKey": "uk-1", "paLabelText": "Alice" })]),
+            )
+        } else if req.contains("GROUP BY pkey, periodKey") {
+            (
+                200,
+                ndjson(&[
+                    json!({ "pkey": "u:uk-1", "periodKey": "2026-06-01", "kind": "custom", "name": "signup" }),
+                    json!({ "pkey": "u:uk-1", "periodKey": "2026-06-02", "kind": "custom", "name": "purchase" }),
+                    json!({ "pkey": "v:vis-2", "periodKey": "2026-06-01", "kind": "custom", "name": "signup" }),
+                    json!({ "pkey": "v:vis-2", "periodKey": "2026-06-03", "kind": "custom", "name": "purchase" }),
+                ]),
+            )
+        } else {
+            (
+                200,
+                ndjson(&[json!({
+                    "personKey": "u:uk-1",
+                    "identifiedUserKey": "uk-1",
+                    "visitorId": "vis-1",
+                    "events": 5,
+                    "sessions": 2,
+                    "firstSeen": "2026-06-01 01:00:00",
+                    "lastSeen": "2026-06-01 05:00:00",
+                    "lastPage": "/home",
+                    "deviceType": "desktop",
+                    "browserName": "Chrome",
+                    "countryCode": "US"
+                })]),
+            )
+        }
+    });
+    let (st_ret, body_ret) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/retention",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": "2026-06-01T00:00:00.000Z",
+            "endTime": "2026-06-05T00:00:00.000Z",
+            "period": "day",
+            "timeZone": "UTC",
+            "startEvent": { "kind": "custom", "name": "signup" },
+            "returnEvent": { "kind": "custom", "name": "purchase" },
+            "filters": [
+                { "field": "deviceType", "value": "desktop" },
+                { "field": "browser", "value": "Chrome" },
+                { "field": "operatingSystem", "value": "Linux" },
+                { "field": "country", "value": "US" },
+                { "field": "appVersion", "value": "1.0.0" }
+            ]
+        })),
+    )
+    .await?;
+    assert_eq!(st_ret, StatusCode::OK, "pa retention: {body_ret}");
+    let ret_json: Value = serde_json::from_str(&body_ret)?;
+    assert_eq!(ret_json["cohorts"].as_array().map(Vec::len), Some(1));
+
+    // Remaining field_ref_column_expr fields (page, entryPage, property, userProperty) + unsupported field 400
+    let (st_ret2, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/retention",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": start,
+            "endTime": end,
+            "filters": [
+                { "field": "page", "value": "/home" },
+                { "field": "entryPage", "value": "/" },
+                { "field": "property", "key": "plan", "value": "pro" },
+                { "field": "userProperty", "key": "tier", "value": "enterprise" }
+            ]
+        })),
+    )
+    .await?;
+    assert_eq!(st_ret2, StatusCode::OK);
+    let (st_ret_bad, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/retention",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": start,
+            "endTime": end,
+            "filters": [{ "field": "bogusField", "value": "x" }]
+        })),
+    )
+    .await?;
+    assert_eq!(st_ret_bad, StatusCode::BAD_REQUEST);
+
+    // Product analytics people (triggers fetch_identified_user_labels)
+    let (st_ppl, body_ppl) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/people",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": start,
+            "endTime": end,
+            "search": "alice"
+        })),
+    )
+    .await?;
+    assert_eq!(st_ppl, StatusCode::OK, "pa people: {body_ppl}");
+
+    // Product analytics summary, trend, breakdown, event-names, event-trend, event-breakdown, event-properties, person
+    for (path, payload) in [
+        (
+            "/telemetry/rum/product-analytics/summary",
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end }),
+        ),
+        (
+            "/telemetry/rum/product-analytics/trend",
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "granularity": "hour" }),
+        ),
+        (
+            "/telemetry/rum/product-analytics/breakdown",
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "by": { "field": "browser" } }),
+        ),
+        (
+            "/telemetry/rum/product-analytics/event-names",
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end }),
+        ),
+        (
+            "/telemetry/rum/product-analytics/event-trend",
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "event": { "kind": "custom", "name": "signup" } }),
+        ),
+        (
+            "/telemetry/rum/product-analytics/event-breakdown",
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "event": { "kind": "custom", "name": "signup" }, "by": { "field": "property", "key": "plan" } }),
+        ),
+        (
+            "/telemetry/rum/product-analytics/event-properties",
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "event": { "kind": "custom", "name": "signup" } }),
+        ),
+        (
+            "/telemetry/rum/product-analytics/person",
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "personKey": "u:uk-1" }),
+        ),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
+        assert_eq!(st, StatusCode::OK, "{path}: {body}");
+    }
+
+    // 6. Session replay users (start>end 400, bad cursor 400, valid cursor + multi-app + has_more)
+    mock.set_responder(|_| {
+        (
+            200,
+            ndjson(&[
+                json!({
+                    "uGroupKey": "u:uk-1",
+                    "uKind": "identified",
+                    "uIdentifiedUserKey": "uk-1",
+                    "uVisitorId": "vis-1",
+                    "uSessionCount": 3,
+                    "uLiveSessionCount": 1,
+                    "uFirstSeenUnixMs": 1_700_000_000_000i64,
+                    "uLastSeenUnixMs": 1_700_000_050_000i64,
+                    "uTotalDurationMs": 9000,
+                    "uErrorCount": 1,
+                    "uFrustrationCount": 2,
+                    "uErrorSessionCount": 1,
+                    "uPageCount": 5,
+                    "uLastSessionId": "s1",
+                    "uLastEntryUrl": "/home",
+                    "uBrowserName": "Chrome",
+                    "uBrowserVersion": "120",
+                    "uOsName": "Linux",
+                    "uDeviceType": "desktop",
+                    "uCountryCode": "US",
+                    "uLabel": "Alice",
+                    "uTraits": {}
+                }),
+                json!({
+                    "uGroupKey": "v:vis-2",
+                    "uKind": "visitor",
+                    "uIdentifiedUserKey": "",
+                    "uVisitorId": "vis-2",
+                    "uSessionCount": 1,
+                    "uLiveSessionCount": 0,
+                    "uFirstSeenUnixMs": 1_700_000_000_000i64,
+                    "uLastSeenUnixMs": 1_700_000_010_000i64,
+                    "uTotalDurationMs": 2000,
+                    "uErrorCount": 0,
+                    "uFrustrationCount": 0,
+                    "uErrorSessionCount": 0,
+                    "uPageCount": 1,
+                    "uLastSessionId": "s2",
+                    "uLastEntryUrl": "/about",
+                    "uBrowserName": "Safari",
+                    "uBrowserVersion": "17",
+                    "uOsName": "iOS",
+                    "uDeviceType": "mobile",
+                    "uCountryCode": "GB",
+                    "uLabel": "",
+                    "uTraits": {}
+                }),
+            ]),
+        )
+    });
+    let app_id_2 = "33333333-3333-3333-3333-333333333333";
+    let (st_u_ok, b_u_ok) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/users",
+        &hdrs,
+        Some(json!({
+            "rumApplicationIds": [app_id, app_id_2],
+            "startTime": start,
+            "endTime": end,
+            "limit": 1,
+            "cursor": { "lastSeenUnixMs": 1_700_000_090_000i64, "groupKey": "z" }
+        })),
+    )
+    .await?;
+    assert_eq!(st_u_ok, StatusCode::OK, "replay users: {b_u_ok}");
+    for bad_users in [
+        json!({ "startTime": end, "endTime": start }),
+        json!({ "startTime": start, "endTime": end, "cursor": "bad" }),
+        json!({ "startTime": start, "endTime": end, "cursor": { "groupKey": "x" } }),
+        json!({ "startTime": start, "endTime": end, "cursor": { "lastSeenUnixMs": 100 } }),
+    ] {
+        let (st, _) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/users",
+            &hdrs,
+            Some(bad_users),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+
+    // Session replay summaries & resolve (empty, valid, >200 batch 400, too-long id 400)
+    let too_many_sids: Vec<String> = (0..205).map(|i| format!("s-{i}")).collect();
+    for (path, too_long_status) in [
+        (
+            "/telemetry/rum/session-replay/summaries",
+            StatusCode::BAD_REQUEST,
+        ),
+        ("/telemetry/rum/session-replay/resolve", StatusCode::OK),
+    ] {
+        let (st_e, _) = send_json(
+            &router,
+            Method::POST,
+            path,
+            &hdrs,
+            Some(json!({ "sessionIds": [] })),
+        )
+        .await?;
+        assert_eq!(st_e, StatusCode::OK);
+        let (st_v, _) = send_json(
+            &router,
+            Method::POST,
+            path,
+            &hdrs,
+            Some(json!({ "rumApplicationIds": [app_id, app_id_2], "sessionIds": ["s1", "s2"] })),
+        )
+        .await?;
+        assert_eq!(st_v, StatusCode::OK);
+        let (st_tm, _) = send_json(
+            &router,
+            Method::POST,
+            path,
+            &hdrs,
+            Some(json!({ "sessionIds": too_many_sids })),
+        )
+        .await?;
+        assert_eq!(st_tm, StatusCode::BAD_REQUEST);
+        let (st_tl, _) = send_json(
+            &router,
+            Method::POST,
+            path,
+            &hdrs,
+            Some(json!({ "sessionIds": ["x".repeat(150)] })),
+        )
+        .await?;
+        assert_eq!(st_tl, too_long_status);
+    }
+
+    // 7. LLM metric-usage & usage (with dimension + populated rows)
+    mock.set_responder(move |req| {
+        if req.contains("MetricItemV3") {
+            (
+                200,
+                ndjson(&[json!({
+                    "grp": "gpt-4o",
+                    "inputTokens": 500.0,
+                    "outputTokens": 200.0,
+                    "costUsd": 0.12,
+                    "costPoints": 3,
+                    "tokenPoints": 5
+                })]),
+            )
+        } else {
+            (
+                200,
+                ndjson(&[json!({
+                    "grp": "openai",
+                    "serviceId": app_id,
+                    "calls": 10,
+                    "erroredCalls": 1,
+                    "inputTokens": 500,
+                    "outputTokens": 200,
+                    "totalTokens": 700,
+                    "costUsd": 0.12
+                })]),
+            )
+        }
+    });
+    for (path, dim) in [
+        ("/telemetry/llm/metric-usage", "model"),
+        ("/telemetry/llm/metric-usage", "none"),
+        ("/telemetry/llm/usage", "provider"),
+        ("/telemetry/llm/usage", "none"),
+    ] {
+        let (st, body) = send_json(
+            &router,
+            Method::POST,
+            path,
+            &hdrs,
+            Some(json!({ "startTime": start, "endTime": end, "dimension": dim })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{path} {dim}: {body}");
+    }
+
+    // 8. Profiles endpoints (flamegraph, function-list, diff-flamegraph, function-focus, breakdown, function-comparison, profile-types, service-activity)
+    mock.set_responder(move |_| {
+        (
+            200,
+            ndjson(&[json!({
+                "profileType": "cpu",
+                "unit": "nanoseconds",
+                "periodType": "cpu",
+                "stacktrace": ["main@main.rs:10", "work@work.rs:20"],
+                "frameTypes": ["app", "app"],
+                "totalValue": 500,
+                "sampleCount": 10,
+                "primaryEntityId": app_id,
+                "bucket": "2026-06-01 00:00:00",
+                "cnt": 5
+            })]),
+        )
+    });
+    for (path, payload) in [
+        (
+            "/telemetry/profiles/flamegraph",
+            json!({ "startTime": start, "endTime": end, "profileType": "cpu" }),
+        ),
+        (
+            "/telemetry/profiles/function-list",
+            json!({ "startTime": start, "endTime": end, "profileType": "cpu", "searchText": "work" }),
+        ),
+        (
+            "/telemetry/profiles/diff-flamegraph",
+            json!({
+                "baselineStartTime": start,
+                "baselineEndTime": end,
+                "comparisonStartTime": start,
+                "comparisonEndTime": end,
+                "profileType": "cpu"
+            }),
+        ),
+        (
+            "/telemetry/profiles/function-focus",
+            json!({ "startTime": start, "endTime": end, "functionName": "work" }),
+        ),
+        (
+            "/telemetry/profiles/breakdown",
+            json!({ "startTime": start, "endTime": end, "groupBy": "service" }),
+        ),
+        (
+            "/telemetry/profiles/function-comparison",
+            json!({
+                "baselineStartTime": start,
+                "baselineEndTime": end,
+                "comparisonStartTime": start,
+                "comparisonEndTime": end
+            }),
+        ),
+        (
+            "/telemetry/profiles/profile-types",
+            json!({ "startTime": start, "endTime": end }),
+        ),
+        (
+            "/telemetry/profiles/service-activity",
+            json!({ "startTime": start, "endTime": end }),
+        ),
+        (
+            "/telemetry/exceptions/histogram",
+            json!({ "startTime": start, "endTime": end }),
+        ),
+        (
+            "/telemetry/exceptions/facets",
+            json!({ "startTime": start, "endTime": end }),
+        ),
+        (
+            "/telemetry/exceptions/session-count",
+            json!({ "startTime": start, "endTime": end }),
+        ),
+        (
+            "/telemetry/exceptions/monitor-preview",
+            json!({ "startTime": start, "endTime": end }),
+        ),
+        (
+            "/telemetry/exceptions/monitor-preview/list",
+            json!({ "startTime": start, "endTime": end }),
+        ),
+        (
+            "/telemetry/metrics/has-exemplars",
+            json!({ "startTime": start, "endTime": end, "metricNames": ["http.duration"] }),
+        ),
+        (
+            "/telemetry/metrics/for-trace",
+            json!({ "startTime": start, "endTime": end, "traceId": "0123456789abcdef0123456789abcdef" }),
+        ),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
+        assert_eq!(st, StatusCode::OK, "{path}: {body}");
+    }
+
+    // 9. Validation & edge branches: replay chunks/user-flow/for-exception/target/ingest-status,
+    // product-analytics breakdown/people/funnel, LLM conversations start>end
+    for (path, payload, expected) in [
+        (
+            "/telemetry/rum/session-replay/chunks",
+            json!({ "sessionId": "s1", "tabId": "t1", "chunkIndexes": [-1] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry/rum/session-replay/chunks",
+            json!({ "sessionId": "s1", "tabId": "t1", "chunkIndexes": [0, 1, 2, 3, 4, 5, 6, 7, 8] }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry/rum/session-replay/user-flow",
+            json!({ "rumApplicationIds": [app_id, app_id_2], "startTime": end, "endTime": start }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry/rum/session-replay/for-exception",
+            json!({ "fingerprint": "fp-1", "primaryEntityType": "BogusType", "primaryEntityId": app_id }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry/rum/session-replay/for-exception",
+            json!({ "fingerprint": "fp-1", "primaryEntityType": "Service" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry/rum/session-replay/target",
+            json!({ "rumApplicationId": app_id, "userRef": "x".repeat(600) }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry/rum/product-analytics/breakdown",
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "dimension": "appVersion" }),
+            StatusCode::OK,
+        ),
+        (
+            "/telemetry/rum/product-analytics/breakdown",
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "dimension": "entryPage" }),
+            StatusCode::OK,
+        ),
+        (
+            "/telemetry/rum/product-analytics/breakdown",
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "dimension": "page" }),
+            StatusCode::OK,
+        ),
+        (
+            "/telemetry/rum/product-analytics/breakdown",
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "dimension": "bogus" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry/rum/product-analytics/people",
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "cursor": start }),
+            StatusCode::OK,
+        ),
+        (
+            "/telemetry/rum/product-analytics/people",
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "search": "a".repeat(200) }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry/rum/product-analytics/funnel",
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/telemetry/llm/conversations",
+            json!({ "startTime": end, "endTime": start }),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
+        assert_eq!(st, expected, "{path}: {body}");
+    }
+
+    // Multi-app user-flow + ingest-status with recorderCapabilities
+    mock.set_responder(|_| {
+        (
+            200,
+            ndjson(&[json!({
+                "flowSessionId": "s-multi",
+                "flowStartUnixMs": 1_700_000_000_000i64,
+                "recorderCapabilities": "dom,network,console",
+                "sessionCount": 3,
+                "hasError": 1
+            })]),
+        )
+    });
+    let (st_ufm, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/user-flow",
+        &hdrs,
+        Some(
+            json!({ "rumApplicationIds": [app_id, app_id_2], "startTime": start, "endTime": end }),
+        ),
+    )
+    .await?;
+    assert_eq!(st_ufm, StatusCode::OK);
+    let (st_is, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/ingest-status",
+        &hdrs,
+        Some(json!({ "rumApplicationId": app_id })),
+    )
+    .await?;
+    assert_eq!(st_is, StatusCode::OK);
+
+    // 10. Product analytics people filters (new, returning, signed-in, anonymous, dormant, all)
+    for flt in [
+        "new",
+        "returning",
+        "signed-in",
+        "anonymous",
+        "dormant",
+        "all",
+    ] {
+        let (st, b) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/product-analytics/people",
+            &hdrs,
+            Some(json!({
+                "rumApplicationId": app_id,
+                "startTime": start,
+                "endTime": end,
+                "filter": flt
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "pa people filter={flt}: {b}");
+    }
+
+    // Profiles: breakdownBy=profileType, diff-flamegraph without baselineEndTime,
+    // function-comparison with new & gone functions, service-hot-spots with empty functions
+    mock.set_responder(|req| {
+        if req.contains("GROUP BY primaryEntityId") {
+            (200, ndjson(&[json!({ "primaryEntityId": "22222222-2222-2222-2222-222222222222", "totalValue": 100, "sampleCount": 5 })]))
+        } else {
+            (
+                200,
+                ndjson(&[
+                    json!({ "value": "cpu", "totalValue": 50, "sampleCount": 3, "functionName": "fn_a", "fileName": "a.rs", "lineNumber": 1, "selfValue": 20 }),
+                    json!({ "value": "heap", "totalValue": 30, "sampleCount": 2, "functionName": "fn_b", "fileName": "b.rs", "lineNumber": 2, "selfValue": 15 }),
+                ]),
+            )
+        }
+    });
+    for (path, payload) in [
+        (
+            "/telemetry/profiles/breakdown",
+            json!({ "startTime": start, "endTime": end, "breakdownBy": "profileType" }),
+        ),
+        (
+            "/telemetry/profiles/diff-flamegraph",
+            json!({ "endTime": end, "profileType": "cpu" }),
+        ),
+        (
+            "/telemetry/profiles/service-hot-spots",
+            json!({ "startTime": start, "endTime": end }),
+        ),
+        (
+            "/telemetry/traces/analytics",
+            json!({ "startTime": start, "endTime": end, "groupBy": ["statusCode"], "metric": "count" }),
+        ),
+    ] {
+        let (st, b) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
+        assert_eq!(st, StatusCode::OK, "{path}: {b}");
+    }
+
+    // Session replay list with limit=1 returning 2 rows -> builds nextCursor (startTime & durationMs)
+    mock.set_responder(|_| {
+        (
+            200,
+            ndjson(&[
+                json!({ "sessionId": "s1", "sRumApplicationId": "22222222-2222-2222-2222-222222222222", "sStartTime": "2026-06-01 00:00:00.000", "sDurationMs": 5000 }),
+                json!({ "sessionId": "s2", "sRumApplicationId": "22222222-2222-2222-2222-222222222222", "sStartTime": "2026-06-01 00:01:00.000", "sDurationMs": 4000 }),
+            ]),
+        )
+    });
+    for sb in ["startTime", "durationMs"] {
+        let (st, b) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/list",
+            &hdrs,
+            Some(json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "limit": 1, "sortBy": sb })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "list cursor {sb}: {b}");
+    }
+
+    // AuditLog get-list with minimal select (triggers added_audit_cols strip!)
+    mock.set_responder(|_| {
+        (
+            200,
+            ndjson(&[json!({
+                "_id": "11111111-1111-1111-1111-111111111111",
+                "projectId": TEST_TENANT_ID,
+                "resourceType": "Monitor",
+                "changes": []
+            })]),
+        )
+    });
+    let (st_al, b_al) = send_json(
+        &router,
+        Method::POST,
+        "/audit-log/get-list",
+        &hdrs,
+        Some(json!({ "query": {}, "select": { "_id": true }, "limit": 10, "skip": 0 })),
+    )
+    .await?;
+    assert_eq!(st_al, StatusCode::OK, "audit-log minimal select: {b_al}");
+
+    Ok(())
+}

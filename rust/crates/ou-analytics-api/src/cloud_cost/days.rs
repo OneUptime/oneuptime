@@ -320,5 +320,14 @@ mod tests {
             window("2026-11-01", "2026-11-30").end_at(),
             at("2026-11-30T23:59:59.999Z")
         );
+        for (raw, p) in [
+            ("LastWeek", ReportPeriod::LastWeek),
+            ("LastMonth", ReportPeriod::LastMonth),
+            ("MonthToDate", ReportPeriod::MonthToDate),
+        ] {
+            assert_eq!(ReportPeriod::parse(raw), Some(p));
+            assert_eq!(p.as_str(), raw);
+        }
+        assert_eq!(ReportPeriod::parse("Nope"), None);
     }
 }

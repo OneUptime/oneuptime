@@ -1287,3 +1287,202 @@ pub(super) async fn read_people(
     }
     records
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+    use std::collections::HashMap;
+
+    fn owner_props(pid: &str) -> InteractionProps {
+        InteractionProps {
+            tenant_id: Some(pid.to_string()),
+            user_id: Some("22222222-2222-2222-2222-222222222222".to_string()),
+            user_tenant_access_permission: HashMap::from([(
+                pid.to_string(),
+                UserTenantAccessPermission {
+                    permissions: vec![UserPermission::allow("ProjectOwner")],
+                    is_sso_sign_in_awaited: false,
+                },
+            )]),
+            ..InteractionProps::default()
+        }
+    }
+
+    fn member_props(pid: &str, perms: &[&str]) -> InteractionProps {
+        InteractionProps {
+            tenant_id: Some(pid.to_string()),
+            user_id: Some("22222222-2222-2222-2222-222222222222".to_string()),
+            user_tenant_access_permission: HashMap::from([(
+                pid.to_string(),
+                UserTenantAccessPermission {
+                    permissions: perms.iter().map(|p| UserPermission::allow(*p)).collect(),
+                    is_sso_sign_in_awaited: false,
+                },
+            )]),
+            ..InteractionProps::default()
+        }
+    }
+
+    #[test]
+    fn reader_reads_and_related_name_helpers_cover_all_branches() {
+        let pid = "11111111-1111-1111-1111-111111111111";
+
+        // Owner/admin bypass & unknown resourceType
+        let mut owner_reads = ReaderReads::new(owner_props(pid), None);
+        if let Some(mon) = find_pg_table("Monitor") {
+            owner_reads.ensure_table_read(mon);
+            assert!(owner_reads.reads_every_record_as_owner_or_admin(mon));
+            assert!(owner_reads.is_name_shown("Monitor"));
+        }
+        if let Some(tm) = find_pg_table("TeamMember") {
+            owner_reads.ensure_table_read(tm);
+            let _ = owner_reads.is_name_shown("TeamMember");
+        }
+        assert!(owner_reads.reads_every_entry_of_type_in_full("AuditLog", true));
+        assert!(owner_reads.reads_every_entry_of_type_in_full("UnknownResourceType", false));
+        assert!(owner_reads.reads_every_entry_of_type_in_full("Monitor", true));
+
+        let unknown_entry: Map<String, Value> = json!({
+            "resourceType": "UnknownCustomModel"
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        assert!(owner_reads.get_entry_read(&unknown_entry).is_record_shown);
+
+        // Non-owner reader: cannot see unknown resourceType, checks hold_related_names
+        let mut limited = ReaderReads::new(member_props(pid, &["ReadMonitor"]), None);
+        assert!(!limited.get_entry_read(&unknown_entry).is_record_shown);
+        if let Some(mon) = find_pg_table("Monitor") {
+            limited.ensure_table_read(mon);
+            assert!(!limited.reads_every_record_as_owner_or_admin(mon));
+            let ch_non_rel: Map<String, Value> = json!({
+                "field": "name",
+                "oldValue": "a",
+                "newValue": "b"
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+            assert_eq!(
+                limited.hold_related_names(mon, &ch_non_rel)["field"],
+                "name"
+            );
+            let ch_rel: Map<String, Value> = json!({
+                "field": "labels",
+                "oldValue": [{ "_id": pid, "name": "Prod" }],
+                "newValue": [{ "_id": pid, "name": "Staging" }]
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+            let held = limited.hold_related_names(mon, &ch_rel);
+            assert!(held.is_object());
+        }
+        assert!(!limited.reads_every_entry_of_type_in_full("Monitor", true));
+
+        // get_types_read_in_full multi-tenant (empty & populated)
+        let mut mt_empty = InteractionProps {
+            is_multi_tenant_request: true,
+            ..InteractionProps::default()
+        };
+        assert!(get_types_read_in_full(&["Monitor".to_string()], false, &mt_empty).is_empty());
+        mt_empty.user_tenant_access_permission.insert(
+            pid.to_string(),
+            owner_props(pid).user_tenant_access_permission[pid].clone(),
+        );
+        let mt_res = get_types_read_in_full(
+            &["Monitor".to_string(), "AuditLog".to_string()],
+            true,
+            &mt_empty,
+        );
+        assert!(mt_res.contains(&"AuditLog".to_string()));
+
+        // Value parsing helpers
+        assert_eq!(read_id_of_value(&json!("  ABC ")).as_deref(), Some("abc"));
+        assert_eq!(
+            read_id_of_value(&json!({ "value": "DEF" })).as_deref(),
+            Some("def")
+        );
+        assert_eq!(
+            read_id_of_value(&json!({ "_id": "GHI" })).as_deref(),
+            Some("ghi")
+        );
+        assert!(read_id_of_value(&json!("[object Object]")).is_none());
+        assert!(read_id_of_value(&json!("   ")).is_none());
+
+        let entry_with_changes: Map<String, Value> = json!({
+            "changes": [
+                { "field": "name" },
+                { "field": "name" },
+                { "field": "description" },
+                { "field": "" }
+            ]
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        assert_eq!(
+            changed_fields_of(&entry_with_changes),
+            vec!["name", "description"]
+        );
+        assert!(changed_fields_of(&Map::new()).is_empty());
+
+        assert_eq!(value_text(Some(&json!(" hi "))), "hi");
+        assert_eq!(value_text(Some(&json!(42))), "42");
+        assert_eq!(value_text(Some(&json!(true))), "true");
+        assert_eq!(value_text(Some(&json!({ "value": "nested" }))), "nested");
+        assert_eq!(value_text(Some(&json!("[object Object]"))), "");
+        assert_eq!(value_text(None), "");
+
+        assert_eq!(RelatedRecordState::Named.as_str(), "Named");
+        assert_eq!(RelatedRecordState::Deleted.as_str(), "Deleted");
+        assert_eq!(RelatedRecordState::Hidden.as_str(), "Hidden");
+        assert_eq!(RelatedRecordEntry::named("X".into()).to_json()["name"], "X");
+        assert_eq!(RelatedRecordEntry::deleted().to_json()["state"], "Deleted");
+        assert_eq!(RelatedRecordEntry::hidden().to_json()["state"], "Hidden");
+
+        assert_eq!(
+            read_audit_log_record_ids(&json!([pid, { "_id": pid }, "not-a-uuid"])),
+            vec![pid.to_string()]
+        );
+        assert_eq!(
+            read_audit_log_recorded_name(&json!([{ "_id": pid, "name": " Prod " }]), pid)
+                .as_deref(),
+            Some("Prod")
+        );
+        assert!(read_audit_log_recorded_name(&json!({ "_id": pid }), pid).is_none());
+
+        // hold_related_names when caller CANNOT read the related table (withholds names!)
+        let mut no_perm_reader = ReaderReads::new(member_props(pid, &[]), None);
+        if let Some(tm) = find_pg_table("TeamMember") {
+            no_perm_reader.ensure_table_read(tm);
+            for rel in tm.relations() {
+                let ch_rel: Map<String, Value> = json!({
+                    "field": rel.property_name,
+                    "oldValue": [{ "_id": pid, "name": "SecretName" }],
+                    "newValue": [{ "_id": pid, "name": "SecretName2" }]
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+                let _ = no_perm_reader.hold_related_names(tm, &ch_rel);
+            }
+        }
+
+        // Multi-table resourceType candidate narrowing & common shown_columns intersection
+        if let (Some(t1), Some(t2)) = (find_pg_table("Monitor"), find_pg_table("Incident")) {
+            owner_reads.ensure_table_read(t1);
+            owner_reads.ensure_table_read(t2);
+            let e_mon: Map<String, Value> = json!({
+                "resourceType": "Monitor",
+                "changes": [{ "field": "name" }]
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+            assert!(owner_reads.get_entry_read(&e_mon).is_record_shown);
+        }
+    }
+}

@@ -410,8 +410,31 @@ mod tests {
         assert_eq!(Basis::Billed.column("eur"), "cost");
         assert_eq!(Basis::Amortized.column("EUR"), "amortizedCost");
         assert_eq!(Basis::Net.column(" usd "), "netCostInUsd");
+        assert_eq!(Basis::Billed.column("USD"), "costInUsd");
+        assert_eq!(Basis::Amortized.column("USD"), "amortizedCostInUsd");
+        assert_eq!(Basis::Net.column("EUR"), "netCost");
+        assert_eq!(Basis::parse("billed"), Some(Basis::Billed));
+        assert_eq!(Basis::parse("amortized"), Some(Basis::Amortized));
+        assert_eq!(Basis::parse("net"), Some(Basis::Net));
+        assert_eq!(Basis::read(Some("net")), Some(Basis::Net));
+        assert_eq!(Basis::read(None), None);
+        assert_eq!(Basis::Billed.as_str(), "billed");
+        assert_eq!(Basis::Amortized.as_str(), "amortized");
+        assert_eq!(Basis::Net.as_str(), "net");
         assert_eq!(Basis::parse("gross"), None);
         assert_eq!(json_number(Some(&Value::String("12.5".into()))), 12.5);
+        assert_eq!(json_number(Some(&json!(42))), 42.0);
+        assert_eq!(json_number(Some(&Value::String("NaN".into()))), 0.0);
         assert_eq!(json_number(None), 0.0);
+        assert_eq!(json_text(Some(&json!("abc"))), "abc");
+        assert_eq!(json_text(Some(&Value::Null)), "");
+        assert_eq!(json_text(Some(&json!(7))), "7");
+        let cs = CostSum {
+            keys: BTreeMap::from([("service".into(), "EC2".into())]),
+            day: None,
+            value: 1.0,
+        };
+        assert_eq!(cs.key("service"), "EC2");
+        assert_eq!(cs.key("missing"), "");
     }
 }

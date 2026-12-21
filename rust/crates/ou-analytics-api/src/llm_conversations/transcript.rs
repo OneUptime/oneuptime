@@ -1485,3 +1485,653 @@ pub fn build_transcript(calls_input: &[LlmConversationCall]) -> LlmTranscript {
         content_recorded,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn log_rec(
+        trace_id: &str,
+        span_id: &str,
+        time_ns: &str,
+        obs_ns: &str,
+        attrs: Value,
+        body: &str,
+    ) -> LlmLogEventRecord {
+        LlmLogEventRecord {
+            trace_id: trace_id.to_string(),
+            span_id: span_id.to_string(),
+            time_unix_nano: time_ns.to_string(),
+            observed_time_unix_nano: obs_ns.to_string(),
+            row_offset: "0".to_string(),
+            attributes: attrs.as_object().cloned().unwrap_or_default(),
+            body: body.to_string(),
+        }
+    }
+
+    #[test]
+    fn log_event_helpers_otlp_any_value_and_windows_cover_all_branches() {
+        // is_empty_log_value, to_nano_digits, compare_nano_digits, log_event_time_ms
+        assert!(is_empty_log_value(&Value::Null));
+        assert!(is_empty_log_value(&json!(" [] ")));
+        assert!(is_empty_log_value(&json!("null")));
+        assert!(is_empty_log_value(&json!([])));
+        assert!(!is_empty_log_value(&json!("hello")));
+        assert!(!is_empty_log_value(&json!(5)));
+
+        assert_eq!(to_nano_digits("000"), "");
+        assert_eq!(to_nano_digits("abc"), "");
+        assert_eq!(to_nano_digits("0017000000000000000"), "17000000000000000");
+        assert_eq!(compare_nano_digits("", ""), std::cmp::Ordering::Equal);
+        assert_eq!(compare_nano_digits("", "1"), std::cmp::Ordering::Greater);
+        assert_eq!(compare_nano_digits("1", ""), std::cmp::Ordering::Less);
+        assert_eq!(compare_nano_digits("9", "10"), std::cmp::Ordering::Less);
+
+        let r_obs = log_rec("t1", "s1", "", "1700000000000000000", json!({}), "");
+        assert_eq!(log_event_time_ms(&r_obs), Some(1_700_000_000_000));
+        let r_small = log_rec("t1", "s1", "500", "900", json!({}), "");
+        assert_eq!(log_event_time_ms(&r_small), Some(0));
+        let r_none = log_rec("t1", "s1", "", "", json!({}), "");
+        assert_eq!(log_event_time_ms(&r_none), None);
+
+        // read_otlp_any_value across every OTLP AnyValue variant + depth limit
+        assert!(read_otlp_any_value(&json!({}), 33).is_none());
+        assert_eq!(read_otlp_any_value(&json!("raw"), 0), Some(json!("raw")));
+        assert_eq!(
+            read_otlp_any_value(&json!({ "stringValue": "hi" }), 0),
+            Some(json!("hi"))
+        );
+        assert_eq!(
+            read_otlp_any_value(&json!({ "boolValue": "true" }), 0),
+            Some(json!(true))
+        );
+        assert_eq!(
+            read_otlp_any_value(&json!({ "intValue": 7 }), 0),
+            Some(json!(7))
+        );
+        assert_eq!(
+            read_otlp_any_value(&json!({ "intValue": "42" }), 0),
+            Some(json!(42))
+        );
+        assert_eq!(
+            read_otlp_any_value(&json!({ "intValue": "not-int" }), 0),
+            Some(json!("not-int"))
+        );
+        assert_eq!(
+            read_otlp_any_value(&json!({ "doubleValue": "1.5" }), 0),
+            Some(json!(1.5))
+        );
+        assert_eq!(
+            read_otlp_any_value(&json!({ "doubleValue": "nan" }), 0),
+            None
+        );
+        assert_eq!(
+            read_otlp_any_value(
+                &json!({
+                    "kvlistValue": {
+                        "values": [
+                            "skip",
+                            { "key": "", "value": { "stringValue": "skip" } },
+                            {
+                                "key": "items",
+                                "value": {
+                                    "arrayValue": {
+                                        "values": [{ "bytesValue": "QUJD" }]
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }),
+                0
+            ),
+            Some(json!({ "items": ["QUJD"] }))
+        );
+        assert!(read_log_body("").is_none());
+        assert_eq!(read_log_body("plain text"), Some(json!("plain text")));
+        assert_eq!(read_log_body("{bad json"), Some(json!("{bad json")));
+        assert_eq!(read_log_body(r#""quoted""#), Some(json!("quoted")));
+        assert_eq!(
+            read_log_body(r#"{"stringValue":"from-otlp"}"#),
+            Some(json!("from-otlp"))
+        );
+        assert!(is_otlp_any_value(&json!({ "value": 1 })));
+
+        // log_records_to_events + read_log_events_content + title_from_log_records + merge_call_content
+        let records = vec![
+            log_rec(
+                "t1",
+                "s1",
+                "1700000001000000000",
+                "1700000001000000000",
+                json!({ "event.name": "gen_ai.user.message" }),
+                r#"{"content":"   Hello   from   logs!   "}"#,
+            ),
+            log_rec(
+                "t1",
+                "s1",
+                "1700000002000000000",
+                "1700000002000000000",
+                json!({ "event.name": "gen_ai.choice", "index": "1" }),
+                r#"{"message":{"role":"assistant","content":"Choice 1"}}"#,
+            ),
+            log_rec(
+                "t1",
+                "s1",
+                "1700000003000000000",
+                "1700000003000000000",
+                json!({ "gen_ai.input.messages": [{ "role": "user", "content": "Det Q" }] }),
+                r#"{"gen_ai.system_instructions":"Det sys"}"#,
+            ),
+            log_rec(
+                "t1",
+                "s1",
+                "1700000004000000000",
+                "1700000004000000000",
+                json!({ "event.name": "gen_ai.user.message" }),
+                "plain scalar body",
+            ),
+        ];
+        let content = read_log_events_content(&records);
+        assert!(!content.input.is_empty());
+        assert!(!content.output.is_empty());
+        assert_eq!(title_from_log_records(&records), "Det Q");
+        assert!(call_lacks_content(&LlmCallContent::default()));
+        let merged = merge_call_content(LlmCallContent::default(), content.clone());
+        assert_eq!(merged.system_instructions, "Det sys");
+
+        assert!(part_says_something(&LlmMessagePart {
+            part_type: LlmMessagePartType::ToolCall,
+            arguments: Some("{\"k\":1}".to_string()),
+            ..LlmMessagePart::text("")
+        }));
+        assert!(part_says_something(&LlmMessagePart {
+            part_type: LlmMessagePartType::Media,
+            mime_type: Some("image/png".to_string()),
+            ..LlmMessagePart::text("")
+        }));
+
+        // assign_log_records_to_calls (by span_id, single model call in trace, multiple calls by timestamp) + get_log_event_windows compaction
+        let calls = vec![
+            LlmLogEventCall {
+                span_id: "s1".to_string(),
+                trace_id: "t1".to_string(),
+                start_ms: 1_700_000_000_000,
+                end_ms: 1_700_000_005_000,
+                is_model_call: true,
+            },
+            LlmLogEventCall {
+                span_id: "s2".to_string(),
+                trace_id: "t1".to_string(),
+                start_ms: 1_700_000_010_000,
+                end_ms: 1_700_000_015_000,
+                is_model_call: true,
+            },
+            LlmLogEventCall {
+                span_id: "s3".to_string(),
+                trace_id: "t2".to_string(),
+                start_ms: 1_700_001_000_000,
+                end_ms: 1_700_001_005_000,
+                is_model_call: true,
+            },
+            LlmLogEventCall {
+                span_id: "s4".to_string(),
+                trace_id: "t3".to_string(),
+                start_ms: 1_700_002_000_000,
+                end_ms: 1_700_002_005_000,
+                is_model_call: true,
+            },
+        ];
+        let loose_recs = vec![
+            log_rec(
+                "t1",
+                "",
+                "1700000002000000000",
+                "",
+                json!({ "event.name": "gen_ai.user.message" }),
+                "during s1",
+            ),
+            log_rec(
+                "t2",
+                "",
+                "1700001001000000000",
+                "",
+                json!({ "event.name": "gen_ai.user.message" }),
+                "sole call in t2",
+            ),
+            log_rec(
+                "",
+                "",
+                "",
+                "",
+                json!({ "event.name": "gen_ai.user.message" }),
+                "unmatched",
+            ),
+        ];
+        let assigned = assign_log_records_to_calls(&calls, &loose_recs);
+        assert_eq!(assigned.get("s1").map(Vec::len), Some(1));
+        assert_eq!(assigned.get("s3").map(Vec::len), Some(1));
+
+        let windows = get_log_event_windows(&calls, 2);
+        assert_eq!(windows.len(), 2);
+        assert_eq!(first_line_title("  short  title  ", 30), "short title");
+        assert!(first_line_title("a very long conversation title indeed", 12).ends_with('…'));
+    }
+
+    #[test]
+    fn build_transcript_covers_instructions_tool_runs_failures_and_dedup() {
+        let agent_call = LlmConversationCall {
+            trace_id: "tr1".to_string(),
+            span_id: "sp-agent".to_string(),
+            parent_span_id: String::new(),
+            kind: LlmCallKind::Agent,
+            name: "agent".to_string(),
+            model: "gpt-4o".to_string(),
+            provider: "openai".to_string(),
+            agent_name: "helper".to_string(),
+            service_id: "svc-1".to_string(),
+            status_is_error: false,
+            tool_name: String::new(),
+            user_label: "user-1".to_string(),
+            start_ms: 1000,
+            end_ms: 5000,
+            input_tokens: 100,
+            output_tokens: 50,
+            cost_usd: 0.02,
+            status_message: String::new(),
+            issues: Vec::new(),
+            content: LlmCallContent {
+                system_instructions: "Initial system prompt".to_string(),
+                ..LlmCallContent::default()
+            },
+        };
+        let model_call_1 = LlmConversationCall {
+            trace_id: "tr1".to_string(),
+            span_id: "sp-m1".to_string(),
+            parent_span_id: "sp-agent".to_string(),
+            kind: LlmCallKind::Answer,
+            name: "chat 1".to_string(),
+            model: "gpt-4o".to_string(),
+            provider: "openai".to_string(),
+            agent_name: String::new(),
+            service_id: "svc-1".to_string(),
+            status_is_error: false,
+            tool_name: String::new(),
+            user_label: "user-1".to_string(),
+            start_ms: 1100,
+            end_ms: 2000,
+            input_tokens: 40,
+            output_tokens: 20,
+            cost_usd: 0.01,
+            status_message: String::new(),
+            issues: Vec::new(),
+            content: LlmCallContent {
+                system_instructions: "Updated system prompt".to_string(),
+                input: vec![
+                    LlmMessage {
+                        role: "system".to_string(),
+                        name: String::new(),
+                        parts: vec![LlmMessagePart::text("Another system msg")],
+                        finish_reason: String::new(),
+                    },
+                    LlmMessage {
+                        role: "user".to_string(),
+                        name: String::new(),
+                        parts: vec![
+                            LlmMessagePart::text("Check weather"),
+                            LlmMessagePart {
+                                part_type: LlmMessagePartType::Media,
+                                modality: Some("image".to_string()),
+                                uri: Some("https://img/1.png".to_string()),
+                                ..LlmMessagePart::text("")
+                            },
+                        ],
+                        finish_reason: String::new(),
+                    },
+                ],
+                output: vec![LlmMessage {
+                    role: "assistant".to_string(),
+                    name: String::new(),
+                    parts: vec![
+                        LlmMessagePart::reasoning("need tool"),
+                        LlmMessagePart {
+                            part_type: LlmMessagePartType::ToolCall,
+                            tool_call_id: Some("call-1".to_string()),
+                            tool_name: Some("weather".to_string()),
+                            arguments: Some("{\"city\":\"NYC\"}".to_string()),
+                            ..LlmMessagePart::text("")
+                        },
+                    ],
+                    finish_reason: "tool_calls".to_string(),
+                }],
+                finish_reasons: vec!["tool_calls".to_string()],
+                ..LlmCallContent::default()
+            },
+        };
+        let tool_call_ok = LlmConversationCall {
+            trace_id: "tr1".to_string(),
+            span_id: "sp-tool-ok".to_string(),
+            parent_span_id: "sp-agent".to_string(),
+            kind: LlmCallKind::Tool,
+            name: "weather".to_string(),
+            model: String::new(),
+            provider: String::new(),
+            agent_name: String::new(),
+            service_id: "svc-1".to_string(),
+            status_is_error: false,
+            tool_name: "weather".to_string(),
+            user_label: String::new(),
+            start_ms: 2100,
+            end_ms: 2500,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd: 0.0,
+            status_message: String::new(),
+            issues: Vec::new(),
+            content: LlmCallContent {
+                tool: Some(LlmToolRun {
+                    id: "call-1".to_string(),
+                    name: "weather".to_string(),
+                    arguments: "{\"city\":\"NYC\"}".to_string(),
+                    result: "Sunny 22C".to_string(),
+                }),
+                ..LlmCallContent::default()
+            },
+        };
+        let tool_call_fail = LlmConversationCall {
+            trace_id: "tr1".to_string(),
+            span_id: "sp-tool-fail".to_string(),
+            parent_span_id: "sp-agent".to_string(),
+            kind: LlmCallKind::Tool,
+            name: "backup".to_string(),
+            model: String::new(),
+            provider: String::new(),
+            agent_name: String::new(),
+            service_id: "svc-1".to_string(),
+            status_is_error: false,
+            tool_name: "weather".to_string(),
+            user_label: String::new(),
+            start_ms: 2600,
+            end_ms: 2900,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd: 0.0,
+            status_message: "tool timeout".to_string(),
+            issues: vec![LlmAnswerIssue::Failed],
+            content: LlmCallContent {
+                tool: Some(LlmToolRun {
+                    id: "call-2".to_string(),
+                    name: String::new(),
+                    arguments: "{}".to_string(),
+                    result: String::new(),
+                }),
+                ..LlmCallContent::default()
+            },
+        };
+        let model_call_2 = LlmConversationCall {
+            trace_id: "tr1".to_string(),
+            span_id: "sp-m2".to_string(),
+            parent_span_id: "sp-agent".to_string(),
+            kind: LlmCallKind::Answer,
+            name: "chat 2".to_string(),
+            model: "gpt-4o".to_string(),
+            provider: "openai".to_string(),
+            agent_name: String::new(),
+            service_id: "svc-1".to_string(),
+            status_is_error: false,
+            tool_name: String::new(),
+            user_label: "user-1".to_string(),
+            start_ms: 3000,
+            end_ms: 4000,
+            input_tokens: 60,
+            output_tokens: 30,
+            cost_usd: 0.01,
+            status_message: String::new(),
+            issues: Vec::new(),
+            content: LlmCallContent {
+                input: vec![
+                    LlmMessage {
+                        role: "tool".to_string(),
+                        name: String::new(),
+                        parts: vec![LlmMessagePart::text("plain tool output")],
+                        finish_reason: String::new(),
+                    },
+                    LlmMessage {
+                        role: "tool".to_string(),
+                        name: String::new(),
+                        parts: vec![LlmMessagePart {
+                            part_type: LlmMessagePartType::ToolResult,
+                            text: "resolved result".to_string(),
+                            tool_call_id: Some("call-3".to_string()),
+                            tool_name: None,
+                            ..LlmMessagePart::text("")
+                        }],
+                        finish_reason: String::new(),
+                    },
+                ],
+                output: vec![LlmMessage {
+                    role: "assistant".to_string(),
+                    name: String::new(),
+                    parts: vec![
+                        LlmMessagePart::text("It is sunny 22C in NYC."),
+                        LlmMessagePart::other("meta"),
+                    ],
+                    finish_reason: "stop".to_string(),
+                }],
+                finish_reasons: vec!["stop".to_string()],
+                ..LlmCallContent::default()
+            },
+        };
+
+        let transcript = build_transcript(&[
+            agent_call,
+            model_call_1,
+            tool_call_ok,
+            tool_call_fail,
+            model_call_2,
+        ]);
+        assert_eq!(transcript.instructions, "Updated system prompt");
+        assert!(transcript
+            .steps
+            .iter()
+            .any(|s| s.step_type == LlmTranscriptStepType::Instructions));
+        assert!(transcript
+            .steps
+            .iter()
+            .any(|s| s.step_type == LlmTranscriptStepType::ToolCall));
+        assert!(transcript
+            .steps
+            .iter()
+            .any(|s| s.step_type == LlmTranscriptStepType::ToolResult));
+        assert!(transcript
+            .steps
+            .iter()
+            .any(|s| s.step_type == LlmTranscriptStepType::Failure));
+        assert!(transcript
+            .steps
+            .iter()
+            .any(|s| s.step_type == LlmTranscriptStepType::AssistantMessage));
+        assert_eq!(transcript.input_tokens, 100);
+        assert_eq!(transcript.output_tokens, 50);
+
+        // Edge call kinds & failure/empty/silent branches in build_transcript
+        let failed_wrapper = LlmConversationCall {
+            span_id: "wrap-fail".into(),
+            trace_id: "trace-edge".into(),
+            parent_span_id: String::new(),
+            name: "agent".into(),
+            start_ms: 100,
+            end_ms: 500,
+            status_is_error: true,
+            status_message: "agent crashed".into(),
+            kind: LlmCallKind::Agent,
+            model: "gpt-4o".into(),
+            provider: "openai".into(),
+            agent_name: "agent".into(),
+            tool_name: String::new(),
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd: 0.0,
+            issues: vec![LlmAnswerIssue::Failed],
+            user_label: String::new(),
+            service_id: "svc-1".into(),
+            content: LlmCallContent::default(),
+        };
+        let ok_child_embed = LlmConversationCall {
+            span_id: "emb-1".into(),
+            trace_id: "trace-edge".into(),
+            parent_span_id: "wrap-fail".into(),
+            name: "embed".into(),
+            start_ms: 120,
+            end_ms: 150,
+            status_is_error: false,
+            status_message: String::new(),
+            kind: LlmCallKind::Embedding,
+            model: "text-embedding-3".into(),
+            provider: "openai".into(),
+            agent_name: String::new(),
+            tool_name: String::new(),
+            input_tokens: 5,
+            output_tokens: 0,
+            cost_usd: 0.0,
+            issues: Vec::new(),
+            user_label: String::new(),
+            service_id: "svc-1".into(),
+            content: LlmCallContent::default(),
+        };
+        let failed_retrieval = LlmConversationCall {
+            span_id: "ret-1".into(),
+            trace_id: "trace-edge".into(),
+            parent_span_id: String::new(),
+            name: "retrieve".into(),
+            start_ms: 160,
+            end_ms: 190,
+            status_is_error: true,
+            status_message: "vector db down".into(),
+            kind: LlmCallKind::Retrieval,
+            model: String::new(),
+            provider: String::new(),
+            agent_name: String::new(),
+            tool_name: String::new(),
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd: 0.0,
+            issues: vec![LlmAnswerIssue::Failed],
+            user_label: String::new(),
+            service_id: "svc-1".into(),
+            content: LlmCallContent::default(),
+        };
+        let empty_parts_answer = LlmConversationCall {
+            span_id: "ans-empty".into(),
+            trace_id: "trace-edge".into(),
+            parent_span_id: String::new(),
+            name: "chat".into(),
+            start_ms: 200,
+            end_ms: 250,
+            status_is_error: false,
+            status_message: String::new(),
+            kind: LlmCallKind::Answer,
+            model: "gpt-4o".into(),
+            provider: "openai".into(),
+            agent_name: String::new(),
+            tool_name: String::new(),
+            input_tokens: 10,
+            output_tokens: 0,
+            cost_usd: 0.0,
+            issues: Vec::new(),
+            user_label: String::new(),
+            service_id: "svc-1".into(),
+            content: LlmCallContent {
+                output: vec![LlmMessage {
+                    role: "assistant".into(),
+                    name: String::new(),
+                    parts: Vec::new(),
+                    finish_reason: String::new(),
+                }],
+                ..LlmCallContent::default()
+            },
+        };
+        let silent_answer = LlmConversationCall {
+            span_id: "ans-silent".into(),
+            trace_id: "trace-edge".into(),
+            parent_span_id: String::new(),
+            name: "chat".into(),
+            start_ms: 260,
+            end_ms: 300,
+            status_is_error: false,
+            status_message: String::new(),
+            kind: LlmCallKind::Answer,
+            model: "gpt-4o".into(),
+            provider: "openai".into(),
+            agent_name: String::new(),
+            tool_name: String::new(),
+            input_tokens: 10,
+            output_tokens: 0,
+            cost_usd: 0.0,
+            issues: Vec::new(),
+            user_label: String::new(),
+            service_id: "svc-1".into(),
+            content: LlmCallContent::default(),
+        };
+        let failed_non_text_answer = LlmConversationCall {
+            span_id: "ans-fail-tool".into(),
+            trace_id: "trace-edge".into(),
+            parent_span_id: String::new(),
+            name: "chat".into(),
+            start_ms: 310,
+            end_ms: 360,
+            status_is_error: true,
+            status_message: "tool error".into(),
+            kind: LlmCallKind::Answer,
+            model: "gpt-4o".into(),
+            provider: "openai".into(),
+            agent_name: String::new(),
+            tool_name: String::new(),
+            input_tokens: 10,
+            output_tokens: 0,
+            cost_usd: 0.0,
+            issues: vec![LlmAnswerIssue::Failed],
+            user_label: String::new(),
+            service_id: "svc-1".into(),
+            content: LlmCallContent {
+                output: vec![LlmMessage {
+                    role: String::new(),
+                    name: String::new(),
+                    parts: vec![LlmMessagePart {
+                        part_type: LlmMessagePartType::ToolCall,
+                        tool_call_id: Some("tc-9".into()),
+                        tool_name: Some("search".into()),
+                        arguments: Some("{}".into()),
+                        ..LlmMessagePart::text("")
+                    }],
+                    finish_reason: String::new(),
+                }],
+                ..LlmCallContent::default()
+            },
+        };
+        let edge_tx = build_transcript(&[
+            failed_wrapper,
+            ok_child_embed,
+            failed_retrieval,
+            empty_parts_answer,
+            silent_answer,
+            failed_non_text_answer,
+        ]);
+        assert!(edge_tx
+            .steps
+            .iter()
+            .any(|s| s.step_type == LlmTranscriptStepType::Activity));
+        assert!(edge_tx
+            .steps
+            .iter()
+            .any(|s| s.step_type == LlmTranscriptStepType::SilentAnswer));
+        assert!(
+            edge_tx
+                .steps
+                .iter()
+                .filter(|s| s.step_type == LlmTranscriptStepType::Failure)
+                .count()
+                >= 3
+        );
+    }
+}

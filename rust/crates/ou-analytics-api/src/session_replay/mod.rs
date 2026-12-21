@@ -621,3 +621,103 @@ pub(super) fn build_session_header_projection_sql(include_identity: bool) -> Str
     }
     sql
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_replay_json_and_time_helpers_cover_all_coercions() {
+        let keys = build_identified_user_keys("secret-new", Some("secret-old"), "proj-1", "user-1");
+        assert_eq!(keys.len(), 2);
+        let keys_same =
+            build_identified_user_keys("secret-new", Some("secret-new"), "proj-1", "user-1");
+        assert_eq!(keys_same.len(), 1);
+
+        let obj: Map<String, Value> = json!({
+            "i": -7,
+            "u": 42u64,
+            "f": 12.9,
+            "si": "99",
+            "sf": "15.5",
+            "bad": "nope",
+            "bt": true,
+            "bi": 1,
+            "bi0": 0,
+            "bs1": "1",
+            "bst": "TRUE",
+            "bsf": "false",
+            "s": "hello",
+            "sarr": ["a", 1, "b"],
+            "iarr": [1, 2u64, "3", "bad"],
+            "smap": { "a": "x", "b": 42, "c": true }
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+
+        assert_eq!(json_i64(&obj, "i"), -7);
+        assert_eq!(json_i64(&obj, "u"), 42);
+        assert_eq!(json_i64(&obj, "f"), 12);
+        assert_eq!(json_i64(&obj, "si"), 99);
+        assert_eq!(json_i64(&obj, "sf"), 15);
+        assert_eq!(json_i64(&obj, "bad"), 0);
+        assert_eq!(json_i64(&obj, "missing"), 0);
+
+        assert!((json_f64(&obj, "f") - 12.9).abs() < 1e-9);
+        assert!((json_f64(&obj, "sf") - 15.5).abs() < 1e-9);
+        assert_eq!(json_f64(&obj, "bad"), 0.0);
+
+        assert!(json_bool(&obj, "bt"));
+        assert!(json_bool(&obj, "bi"));
+        assert!(!json_bool(&obj, "bi0"));
+        assert!(json_bool(&obj, "bs1"));
+        assert!(json_bool(&obj, "bst"));
+        assert!(!json_bool(&obj, "bsf"));
+        assert!(!json_bool(&obj, "missing"));
+
+        assert_eq!(json_str(&obj, "s"), "hello");
+        assert_eq!(json_str(&obj, "missing"), "");
+        assert_eq!(json_string_vec(&obj, "sarr"), vec!["a", "b"]);
+        assert_eq!(json_i64_vec(&obj, "iarr"), vec![1, 2, 3]);
+        let smap = json_string_map(&obj, "smap");
+        assert_eq!(smap.get("a").and_then(Value::as_str), Some("x"));
+        assert_eq!(smap.get("b").and_then(Value::as_str), Some("42"));
+        assert_eq!(smap.get("c").and_then(Value::as_str), Some("true"));
+
+        let (iso1, ms1) = parse_ch_timestamp_ms(Some(&json!("2026-06-01T12:00:00.000Z")));
+        assert!(iso1.starts_with("2026-06-01T12:00:00"));
+        assert!(ms1 > 0);
+        let (iso2, ms2) = parse_ch_timestamp_ms(Some(&json!(1_700_000_000_000i64)));
+        assert!(!iso2.is_empty());
+        assert_eq!(ms2, 1_700_000_000_000);
+        let (_, ms3) = parse_ch_timestamp_ms(Some(&json!("1700000000000")));
+        assert_eq!(ms3, 1_700_000_000_000);
+        assert_eq!(parse_ch_timestamp_ms(None), (String::new(), 0));
+        assert_eq!(
+            parse_ch_timestamp_ms(Some(&json!("invalid"))),
+            (String::new(), 0)
+        );
+
+        assert_eq!(unix_ms_to_iso(0), "");
+        assert_eq!(unix_ms_to_iso(-5), "");
+        assert!(!unix_ms_to_iso(1_700_000_000_000).is_empty());
+
+        let arr_obj: Map<String, Value> = json!({
+            "ok": [" a ", "", { "value": "c" }, "b"],
+            "empty": [""]
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        assert_eq!(
+            read_opt_string_array(&arr_obj, "ok"),
+            Some(vec![" a ".to_string(), "c".to_string(), "b".to_string()])
+        );
+        assert_eq!(read_opt_string_array(&arr_obj, "empty"), Some(Vec::new()));
+        assert!(read_opt_string_array(&arr_obj, "missing").is_none());
+
+        assert!(build_session_header_projection_sql(true).contains("sIdentifiedUserLabel"));
+        assert!(!build_session_header_projection_sql(false).contains("sIdentifiedUserLabel"));
+    }
+}

@@ -506,4 +506,81 @@ mod tests {
         );
         assert_eq!(billed_app_name("aws_ecs", "x"), None);
     }
+
+    #[test]
+    fn all_platforms_and_elastic_beanstalk_tagged_costs_are_assigned() {
+        for platform in [
+            "aws_ecs",
+            "aws_app_runner",
+            "gcp_cloud_run",
+            "gcp_app_engine",
+            "azure_container_apps",
+            "azure_container_instances",
+            "azure_app_service",
+        ] {
+            assert!(!billed_services(platform).is_empty(), "{platform}");
+        }
+        assert!(billed_services("unknown").is_empty());
+        assert_eq!(
+            billed_app_name(
+                "azure_container_apps",
+                "/subscriptions/s/containerApps/billing"
+            ),
+            Some("billing".to_string())
+        );
+        assert_eq!(
+            billed_app_name(
+                "azure_container_instances",
+                "/subscriptions/s/containerGroups/worker"
+            ),
+            Some("worker".to_string())
+        );
+        assert_eq!(
+            billed_app_name("azure_app_service", "/subscriptions/s/sites/portal"),
+            Some("portal".to_string())
+        );
+        assert_eq!(billed_app_name("azure_app_service", ""), None);
+
+        let eb_env = environment("eb-prod", ELASTIC_BEANSTALK, "us-east-1");
+        assert!(has_elastic_beanstalk(std::slice::from_ref(&eb_env)));
+        let tagged = vec![
+            TaggedCostRow {
+                account_id: "111".to_string(),
+                region: "us-east-1".to_string(),
+                value: "prod-web".to_string(),
+                amount: 25.0,
+            },
+            TaggedCostRow {
+                account_id: "111".to_string(),
+                region: String::new(), // empty region matches sole EB env in account
+                value: "unmatched-app".to_string(),
+                amount: 5.0,
+            },
+            TaggedCostRow {
+                account_id: "999".to_string(),
+                region: "us-east-1".to_string(),
+                value: "prod-web".to_string(),
+                amount: 10.0,
+            },
+        ];
+        let total_rows = vec![row("EC2", "us-east-1", "", 40.0)];
+        let env_shares =
+            assign_to_environments(&total_rows, &tagged, std::slice::from_ref(&eb_env));
+        assert_eq!(env_shares.shares, vec![("eb-prod".to_string(), 30.0)]);
+        assert_eq!(env_shares.other, 10.0);
+
+        let lists = PlatformLists {
+            environments: vec![eb_env],
+            apps: vec![PlatformApp {
+                id: "app-eb".to_string(),
+                environment_id: "eb-prod".to_string(),
+                name: "Web".to_string(),
+                group_name: Some("prod-web".to_string()),
+            }],
+        };
+        let app_shares = assign_to_apps(&total_rows, &[], &tagged, &lists);
+        assert_eq!(app_shares.shares, vec![("app-eb".to_string(), 25.0)]);
+        assert_eq!(app_shares.not_one_app, 5.0);
+        assert_eq!(app_shares.other, 10.0);
+    }
 }

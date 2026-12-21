@@ -975,3 +975,128 @@ pub(super) fn append_signal_filters(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bucket_resolution_and_signal_filter_builders_cover_all_branches() {
+        let base = Utc::now();
+        assert_eq!(
+            compute_bucket_minutes(base, base + ChronoDuration::minutes(30), None),
+            1
+        );
+        assert_eq!(
+            compute_bucket_minutes(base, base + ChronoDuration::hours(4), None),
+            5
+        );
+        assert_eq!(
+            compute_bucket_minutes(base, base + ChronoDuration::hours(20), None),
+            15
+        );
+        assert_eq!(
+            compute_bucket_minutes(base, base + ChronoDuration::days(5), None),
+            60
+        );
+        assert_eq!(
+            compute_bucket_minutes(base, base + ChronoDuration::days(20), None),
+            360
+        );
+        assert_eq!(
+            compute_bucket_minutes(base, base + ChronoDuration::days(60), None),
+            1440
+        );
+        assert_eq!(
+            compute_bucket_minutes(base, base + ChronoDuration::hours(1), Some(99_999)),
+            30 * 1440
+        );
+
+        let tz_body: Map<String, Value> = json!({ "timezone": "UTC" })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert!(bucket_timezone_opt(&tz_body, 60).is_none());
+        assert_eq!(bucket_timezone_opt(&tz_body, 1440).as_deref(), Some("UTC"));
+        assert!(bucket_sql_expr("time", 1440, Some("UTC")).contains("toStartOfDay"));
+        assert!(bucket_sql_expr("time", 15, Some("UTC")).contains("toStartOfInterval"));
+
+        // Log filters
+        let mut log_stmt = Statement::from_sql("SELECT 1 WHERE 1=1");
+        let log_body: Map<String, Value> = json!({
+            "severityTexts": ["ERROR"],
+            "excludedSeverityTexts": ["DEBUG"],
+            "bodySearchText": "timeout",
+            "traceIds": ["t1"],
+            "spanIds": ["s1"],
+            "sessionIds": ["sess1"]
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        assert!(append_signal_filters(&mut log_stmt, SIG_LOG, &log_body).is_ok());
+
+        // Trace filters (every clause)
+        let mut trace_stmt = Statement::from_sql("SELECT 1 WHERE 1=1");
+        let trace_body: Map<String, Value> = json!({
+            "statusCodes": ["ERROR"],
+            "excludedStatusCodes": ["OK"],
+            "spanKinds": ["SERVER"],
+            "excludedSpanKinds": ["INTERNAL"],
+            "spanNames": ["GET /api"],
+            "excludedSpanNames": ["health"],
+            "spanNameSearches": ["checkout", "pay"],
+            "nameSearchText": "order",
+            "statusMessageSearchText": "boom",
+            "statusMessages": ["err"],
+            "traceIds": ["t1"],
+            "spanIds": ["s1"],
+            "hasException": true,
+            "rootOnly": true,
+            "entryOnly": true,
+            "minDurationNano": 10,
+            "atLeastDurationNano": 20,
+            "maxDurationNano": 1000,
+            "atMostDurationNano": 900,
+            "exactDurationNano": 500,
+            "minimumDurationInMs": 1.5,
+            "attributeSearches": { "http.route": "/orders", "empty": "  " }
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        assert!(append_signal_filters(&mut trace_stmt, SIG_TRACE, &trace_body).is_ok());
+        let mut trace_false = Statement::from_sql("SELECT 1 WHERE 1=1");
+        let trace_body_false: Map<String, Value> = json!({ "hasException": false })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert!(append_signal_filters(&mut trace_false, SIG_TRACE, &trace_body_false).is_ok());
+
+        // Exception filters
+        let mut exc_stmt = Statement::from_sql("SELECT 1 WHERE 1=1");
+        let exc_body: Map<String, Value> = json!({
+            "exceptionTypes": ["TypeError"],
+            "excludedExceptionTypes": ["Warn"],
+            "environments": ["prod"],
+            "excludedEnvironments": ["dev"],
+            "fingerprints": ["fp1"],
+            "traceIds": ["t1"],
+            "escaped": false,
+            "messageSearchText": "null"
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        assert!(append_signal_filters(&mut exc_stmt, SIG_EXCEPTION, &exc_body).is_ok());
+        append_originals_only(&mut exc_stmt, SIG_EXCEPTION);
+
+        // Metric filters
+        let mut met_stmt = Statement::from_sql("SELECT 1 WHERE 1=1");
+        let met_body: Map<String, Value> = json!({ "metricNames": ["cpu.usage"] })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert!(append_signal_filters(&mut met_stmt, SIG_METRIC, &met_body).is_ok());
+    }
+}

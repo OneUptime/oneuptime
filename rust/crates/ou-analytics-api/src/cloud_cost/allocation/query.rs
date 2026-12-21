@@ -473,5 +473,35 @@ mod tests {
         assert!(statement
             .sql
             .contains(") AS wouldMatch1, sumIf(spend * weight, 0) AS wouldMatch2 FROM ("));
+
+        // Empty groups would_match, Monthly amounts, top (OwnerTeam + Service), top_tag_values, days_by_service
+        let empty_parts = sql(Vec::new(), Facts::default()).parts();
+        assert!(empty_parts[0]
+            .would_match(window())
+            .sql
+            .contains("0 AS nothing"));
+        assert!(parts[0]
+            .amounts(window(), Interval::Month)
+            .sql
+            .contains("toStartOfMonth"));
+        assert!(parts[0]
+            .top(window(), 1, TopDimension::OwnerTeam, 10)
+            .sql
+            .contains("AND key != ''"));
+        assert!(parts[0]
+            .top(window(), 0, TopDimension::Service, 5)
+            .sql
+            .contains("GROUP BY key"));
+        assert!(parts[0]
+            .top_tag_values(window(), 1, 10)
+            .sql
+            .contains("ARRAY JOIN mapKeys(tags)"));
+        assert!(parts[0]
+            .days_by_service(window(), 1)
+            .sql
+            .contains("service AS key"));
+        let from = Statement::from_sql(" FROM oneuptime.CloudCostV1 WHERE TRUE");
+        assert!(tag_values(&from, "env", 20).sql.contains("tags["));
+        assert!(platform_resources(&from).sql.contains("resourceId"));
     }
 }

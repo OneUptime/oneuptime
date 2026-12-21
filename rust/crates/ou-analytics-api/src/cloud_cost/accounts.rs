@@ -161,3 +161,40 @@ pub fn accounts_currency(accounts: &[CostAccount]) -> String {
         .collect();
     totals_currency(summaries.iter()).to_uppercase()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cost_account_display_name_and_store_error_mapping_cover_all_variants() {
+        let named = CostAccount {
+            id: "1".into(),
+            name: "Prod AWS".into(),
+            account_id: "123456789012".into(),
+            provider: "aws".into(),
+            provider_account_name: String::new(),
+            cost_summary: None,
+            savings_summary: None,
+            cloud_connection_id: None,
+        };
+        assert_eq!(named.display_name(), "Prod AWS");
+        let unnamed = CostAccount {
+            name: String::new(),
+            ..named
+        };
+        assert_eq!(unnamed.display_name(), "123456789012");
+
+        for err in [
+            DbError::Database("db".into()),
+            DbError::BadData("bd".into()),
+            DbError::NotAuthenticated("na".into()),
+            DbError::NotAuthorized("nz".into()),
+            DbError::NotFound("nf".into()),
+            DbError::QueryTimeout("to".into()),
+            DbError::PaymentRequired("pr".into()),
+        ] {
+            let _ = refused_by_store(err).exception_code();
+        }
+    }
+}

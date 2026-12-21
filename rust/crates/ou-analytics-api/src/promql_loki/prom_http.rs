@@ -1195,5 +1195,45 @@ mod tests {
         assert_eq!(to_prometheus_unit("By/s"), "bytes_per_second");
         assert_eq!(to_prometheus_unit("1"), "");
         assert_eq!(to_prometheus_unit("{request}"), "");
+        for (raw, expected) in [
+            ("ms", "milliseconds"),
+            ("us", "microseconds"),
+            ("µs", "microseconds"),
+            ("ns", "nanoseconds"),
+            ("min", "minutes"),
+            ("m", "minutes"),
+            ("h", "hours"),
+            ("d", "days"),
+            ("B", "bytes"),
+            ("KiBy", "kibibytes"),
+            ("MiBy", "mebibytes"),
+            ("GiBy", "gibibytes"),
+            ("TiBy", "tebibytes"),
+            ("KBy", "kilobytes"),
+            ("MBy", "megabytes"),
+            ("GBy", "gigabytes"),
+            ("TBy", "terabytes"),
+            ("%", "percent"),
+            ("Hz", "hertz"),
+            ("V", "volts"),
+            ("A", "amperes"),
+            ("W", "watts"),
+            ("J", "joules"),
+            ("Cel", "celsius"),
+            ("custom.unit", "custom_unit"),
+            ("By/ms", "bytes_per_millisecond"),
+            ("By/us", "bytes_per_microsecond"),
+            ("By/ns", "bytes_per_nanosecond"),
+            ("By/min", "bytes_per_minute"),
+            ("By/h", "bytes_per_hour"),
+            ("By/d", "bytes_per_day"),
+            ("J/B", "joules_per_byte"),
+            ("1/s", "per_second"),
+            ("By/{req}", "bytes"),
+            ("{a}/{b}", ""),
+            ("", ""),
+        ] {
+            assert_eq!(to_prometheus_unit(raw), expected, "unit={raw}");
+        }
     }
 }

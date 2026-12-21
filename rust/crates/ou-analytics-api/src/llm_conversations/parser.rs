@@ -1668,3 +1668,390 @@ pub(super) fn message_text(msg: &LlmMessage) -> String {
         .trim()
         .to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reasoning_splitter_and_attribute_reader_cover_edge_cases() {
+        // Consecutive reasoning blocks, unclosed block, template-closed block, escaped & backticked
+        let r1 =
+            split_model_reasoning("<think>step 1</think>\n<thought>step 2</thought>\nFinal answer");
+        assert!(r1.had_reasoning);
+        assert_eq!(r1.reasoning, "step 1\n\nstep 2");
+        assert_eq!(r1.answer, "Final answer");
+
+        let r_unclosed = split_model_reasoning("<think>still thinking");
+        assert!(r_unclosed.had_reasoning);
+        assert_eq!(r_unclosed.reasoning, "still thinking");
+        assert!(r_unclosed.answer.is_empty());
+
+        let r_tpl = split_model_reasoning("template reasoning</think> Answer here");
+        assert!(r_tpl.had_reasoning);
+        assert_eq!(r_tpl.reasoning, "template reasoning");
+        assert_eq!(r_tpl.answer, "Answer here");
+
+        let r_esc = split_model_reasoning(r"not reasoning \</think> `</think>` plain");
+        assert!(!r_esc.had_reasoning);
+
+        // AttributeReader nested flattening, first_structured rebuild, unprefix_value, to_structured
+        let attrs = json!({
+            "gen_ai": {
+                "tool": {
+                    "call": {
+                        "arguments": {
+                            "city": "Paris",
+                            "units": "metric"
+                        }
+                    }
+                }
+            },
+            "empty_str": "   ",
+            "empty_arr": [],
+            "flag": true,
+            "num": 42
+        });
+        let reader = AttributeReader::from_value(Some(&attrs));
+        assert!(reader.first(&["empty_str", "empty_arr", "flag"]).is_some());
+        assert_eq!(reader.first_string(&["num"]), "42");
+        assert_eq!(reader.first_string(&["flag"]), "true");
+        let rebuilt = reader.first_structured(&["gen_ai.tool.call.arguments"]);
+        assert_eq!(rebuilt, Some(json!({ "city": "Paris", "units": "metric" })));
+
+        // insert_nested_path overwriting scalar with nested map + empty path
+        let mut root = Map::new();
+        root.insert("a".into(), json!("scalar"));
+        insert_nested_path(&mut root, &[], json!(1));
+        insert_nested_path(&mut root, &["a", "b", "c"], json!(9));
+        assert_eq!(root["a"]["b"]["c"], json!(9));
+
+        // unprefix_value with depth limit, dotted prefixes, arrays
+        let prefixed = json!([{
+            "gen_ai.prompt.content.text": "hi",
+            "gen_ai.prompt.": "ignored-empty",
+            "plain": 1
+        }]);
+        let unprefixed = unprefix_value(prefixed, "gen_ai.prompt", 0);
+        assert_eq!(unprefixed[0]["content"]["text"], json!("hi"));
+        assert_eq!(
+            unprefix_value(json!({"k": "v"}), "p", 33),
+            json!({"k": "v"})
+        );
+
+        assert_eq!(
+            to_structured(&json!(r#"{"k":"v"}"#), "attr", 1024),
+            json!({"k": "v"})
+        );
+        assert_eq!(to_structured(&json!(42), "attr", 1024), json!(42));
+        assert_eq!(value_to_text(None), "");
+        assert_eq!(value_to_text(Some(&Value::Null)), "");
+        assert_eq!(value_to_text(Some(&json!(true))), "true");
+        assert_eq!(value_to_text(Some(&json!(7))), "7");
+        assert!(value_to_text(Some(&json!({"a": 1}))).contains("\"a\""));
+    }
+
+    #[test]
+    fn parts_and_messages_normalization_cover_all_provider_formats() {
+        assert_eq!(normalize_role("MODEL"), "assistant");
+        assert_eq!(normalize_role("human"), "user");
+        assert_eq!(normalize_role("developer"), "system");
+        assert_eq!(normalize_role("ipython"), "tool");
+        assert_eq!(normalize_role("custom"), "custom");
+
+        // Untyped Gemini / Vertex parts: text, thought, functionCall, functionResponse, inlineData, content, empty
+        assert!(parts_from_element(&json!("")).is_empty());
+        assert!(parts_from_element(&json!(123)).is_empty());
+        assert!(parts_from_element(&json!({})).is_empty());
+        let p_thought = parts_from_element(&json!({ "text": "hmm", "thought": true }));
+        assert_eq!(p_thought[0].part_type, LlmMessagePartType::Reasoning);
+        let p_text = parts_from_element(&json!({ "text": "hello" }));
+        assert_eq!(p_text[0].part_type, LlmMessagePartType::Text);
+        let p_fc = parts_from_element(&json!({
+            "functionCall": { "id": "fc1", "name": "weather", "args": { "city": "NYC" } }
+        }));
+        assert_eq!(p_fc[0].part_type, LlmMessagePartType::ToolCall);
+        assert_eq!(p_fc[0].tool_name.as_deref(), Some("weather"));
+        let p_fr = parts_from_element(&json!({
+            "functionResponse": { "id": "fc1", "name": "weather", "response": { "temp": 20 } }
+        }));
+        assert_eq!(p_fr[0].part_type, LlmMessagePartType::ToolResult);
+        let p_inline = parts_from_element(&json!({
+            "inlineData": { "mimeType": "audio/wav", "uri": "https://cdn.example/a.wav" }
+        }));
+        assert_eq!(p_inline[0].part_type, LlmMessagePartType::Media);
+        assert_eq!(p_inline[0].modality.as_deref(), Some("audio"));
+        let p_content = parts_from_element(&json!({ "content": "plain" }));
+        assert_eq!(p_content[0].text, "plain");
+
+        // Typed parts: text, reasoning, redacted_thinking, refusal, tool_use, tool_result (array + scalar), compaction, media variants, unknown
+        assert_eq!(
+            parts_from_element(&json!({ "type": "output_text", "text": "hi" }))[0].text,
+            "hi"
+        );
+        assert_eq!(
+            parts_from_element(&json!({ "type": "thinking", "thinking": "plan" }))[0].part_type,
+            LlmMessagePartType::Reasoning
+        );
+        assert_eq!(
+            parts_from_element(&json!({ "type": "redacted_thinking" }))[0].part_type,
+            LlmMessagePartType::Reasoning
+        );
+        assert_eq!(
+            parts_from_element(&json!({ "type": "refusal", "refusal": "cannot comply" }))[0]
+                .part_type,
+            LlmMessagePartType::Refusal
+        );
+        let tc = parts_from_element(&json!({
+            "type": "tool_call",
+            "call_id": "c1",
+            "function": { "name": "search", "arguments": "{\"q\":\"rust\"}" }
+        }));
+        assert_eq!(tc[0].tool_name.as_deref(), Some("search"));
+        let tr = parts_from_element(&json!({
+            "type": "tool_result",
+            "tool_use_id": "c1",
+            "content": [{ "type": "text", "text": "line1" }, { "type": "text", "text": "line2" }]
+        }));
+        assert_eq!(tr[0].text, "line1\nline2");
+        let comp = parts_from_element(&json!({ "type": "compaction", "content": "summary" }));
+        assert_eq!(comp[0].part_type, LlmMessagePartType::Other);
+        let img_obj = parts_from_element(&json!({
+            "type": "image_url",
+            "image_url": { "url": "https://img.example/1.png" }
+        }));
+        assert_eq!(img_obj[0].modality.as_deref(), Some("image"));
+        assert_eq!(img_obj[0].uri.as_deref(), Some("https://img.example/1.png"));
+        let img_data = parts_from_element(&json!({
+            "type": "image",
+            "image_url": "data:image/png;base64,AAA"
+        }));
+        assert_eq!(img_data[0].uri, None);
+        let vid = parts_from_element(&json!({
+            "type": "video",
+            "mime_type": "video/mp4",
+            "uri": "https://cdn/v.mp4"
+        }));
+        assert_eq!(vid[0].modality.as_deref(), Some("video"));
+        let doc = parts_from_element(&json!({ "type": "document", "file_id": "f1" }));
+        assert_eq!(doc[0].modality.as_deref(), Some("file"));
+        let unk = parts_from_element(&json!({ "type": "mystery_block", "x": 1 }));
+        assert_eq!(unk[0].part_type, LlmMessagePartType::Other);
+
+        // parts_from_content: JSON string array of typed parts, empty, object fallback, scalar
+        let from_json_str = parts_from_content(
+            &json!(r#"[{"type":"text","text":"a"},{"type":"refusal","refusal":"no"}]"#),
+            4096,
+        );
+        assert_eq!(from_json_str.len(), 2);
+        assert!(parts_from_content(&Value::Null, 4096).is_empty());
+        assert!(parts_from_content(&json!(""), 4096).is_empty());
+        assert_eq!(parts_from_content(&json!({"foo": "bar"}), 4096).len(), 1);
+        assert_eq!(parts_from_content(&json!(123), 4096)[0].text, "123");
+
+        // tool_calls_from_list + normalize_message (string, tool role, legacy function_call, refusal, empty)
+        let tcs = tool_calls_from_list(Some(&json!([
+            "skip",
+            { "id": "t1", "toolName": "calc", "args": { "x": 1 } }
+        ])));
+        assert_eq!(tcs.len(), 1);
+        assert!(normalize_message(&json!("hello"), 4096).is_some());
+        assert!(normalize_message(&json!(""), 4096).is_none());
+        assert!(normalize_message(&json!({}), 4096).is_none());
+        let tool_msg = normalize_message(
+            &json!({
+                "role": "tool",
+                "name": "calc",
+                "tool_call_id": "t1",
+                "content": "42",
+                "function_call": { "name": "f", "arguments": "{}" },
+                "refusal": "nope"
+            }),
+            4096,
+        );
+        assert!(tool_msg.is_some());
+        if let Some(m) = tool_msg {
+            assert_eq!(m.role, "tool");
+            assert!(m
+                .parts
+                .iter()
+                .any(|p| p.part_type == LlmMessagePartType::ToolResult));
+            assert!(m
+                .parts
+                .iter()
+                .any(|p| p.part_type == LlmMessagePartType::ToolCall));
+            assert!(m
+                .parts
+                .iter()
+                .any(|p| p.part_type == LlmMessagePartType::Refusal));
+        }
+
+        // normalize_messages across all wrapper shapes: messages, choices (message/delta/text), candidates, output (role + reasoning + element), single obj, named string fields, arbitrary JSON fallback
+        assert!(normalize_messages(&Value::Null, "user", 4096).is_empty());
+        assert!(normalize_messages(&json!("   "), "user", 4096).is_empty());
+        assert_eq!(normalize_messages(&json!("hi"), "user", 4096).len(), 1);
+        assert_eq!(
+            normalize_messages(&json!({ "messages": [{ "content": "q" }] }), "user", 4096).len(),
+            1
+        );
+        let choices = normalize_messages(
+            &json!({
+                "choices": [
+                    "skip",
+                    { "message": { "content": "a1" }, "finish_reason": "STOP" },
+                    { "delta": { "content": "a2" } },
+                    { "text": "a3", "finish_reason": "length" }
+                ]
+            }),
+            "assistant",
+            4096,
+        );
+        assert_eq!(choices.len(), 3);
+        let cands = normalize_messages(
+            &json!({
+                "candidates": [
+                    "skip",
+                    { "content": { "parts": [{ "text": "gemini" }] }, "finishReason": "STOP" }
+                ]
+            }),
+            "assistant",
+            4096,
+        );
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].finish_reason, "stop");
+        let resp_api = normalize_messages(
+            &json!({
+                "output": [
+                    { "type": "reasoning", "summary": [{ "type": "text", "text": "thought" }] },
+                    { "role": "assistant", "content": "done" },
+                    { "type": "text", "text": "extra" }
+                ]
+            }),
+            "assistant",
+            4096,
+        );
+        assert_eq!(resp_api.len(), 1);
+        assert_eq!(resp_api[0].parts.len(), 3);
+        assert_eq!(
+            normalize_messages(
+                &json!({ "role": "user", "content": "single" }),
+                "user",
+                4096
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            normalize_messages(&json!({ "answer": "direct" }), "assistant", 4096)[0].parts[0].text,
+            "direct"
+        );
+        assert_eq!(
+            normalize_messages(&json!({ "custom_k": 99 }), "assistant", 4096).len(),
+            1
+        );
+        assert!(normalize_messages(&json!({}), "assistant", 4096).is_empty());
+    }
+
+    #[test]
+    fn indexed_conventions_events_evaluations_and_read_call_content_cover_all_branches() {
+        // OpenLLMetry indexed prompts + completions with tool_calls & refusal
+        let oll_attrs = json!({
+            "gen_ai.system_instructions": [{ "type": "text", "text": "Be concise." }],
+            "gen_ai.prompt.0.role": "user",
+            "gen_ai.prompt.0.content": "What is 2+2?",
+            "gen_ai.prompt.bad.content": "ignored",
+            "gen_ai.prompt.01.content": "leading-zero-ignored",
+            "gen_ai.completion.0.role": "assistant",
+            "gen_ai.completion.0.content": "<think>add</think> 4",
+            "gen_ai.completion.0.tool_calls.0.id": "tc-1",
+            "gen_ai.completion.0.tool_calls.0.name": "add",
+            "gen_ai.completion.0.tool_calls.0.arguments": "{\"a\":2,\"b\":2}",
+            "gen_ai.completion.0.refusal": "none",
+            "gen_ai.completion.0.finish_reason": "tool_calls",
+            "ai.response.toolCalls": r#"[{"id":"tc-2","name":"verify","args":{"x":4}}]"#,
+            "gen_ai.response.finish_reasons": r#"["stop","tool_calls"]"#,
+            "gen_ai.tool.name": "add",
+            "gen_ai.tool.call.id": "tc-1",
+            "gen_ai.tool.call.arguments": "{\"a\":2,\"b\":2}",
+            "gen_ai.tool.call.result": "4"
+        });
+        let eval_event = json!({
+            "name": LLM_EVALUATION_RESULT_EVENT_NAME,
+            "attributes": {
+                "gen_ai.evaluation.name": "accuracy",
+                "gen_ai.evaluation.score.value": "0.95",
+                "gen_ai.evaluation.score.label": "pass",
+                "gen_ai.evaluation.explanation": "correct"
+            }
+        });
+        let parsed = read_call_content(Some(&oll_attrs), &[eval_event]);
+        assert_eq!(parsed.system_instructions, "Be concise.");
+        assert_eq!(parsed.input.len(), 1);
+        assert_eq!(parsed.output.len(), 1);
+        assert!(parsed.output[0]
+            .parts
+            .iter()
+            .any(|p| p.part_type == LlmMessagePartType::Reasoning));
+        assert!(parsed.output[0]
+            .parts
+            .iter()
+            .any(|p| p.tool_call_id.as_deref() == Some("tc-2")));
+        assert_eq!(parsed.finish_reasons, vec!["stop", "tool_calls"]);
+        assert!(parsed.tool.is_some());
+        assert_eq!(parsed.evaluations.len(), 1);
+        assert_eq!(parsed.evaluations[0].score, Some(0.95));
+        assert!(!message_text(&parsed.output[0]).is_empty());
+
+        // OpenInference indexed prompts/completions with multimodal contents + tool calls
+        let oi_attrs = json!({
+            "llm.input_messages.0.message.role": "user",
+            "llm.input_messages.0.message.name": "alice",
+            "llm.input_messages.0.message.content": "Look at this",
+            "llm.input_messages.0.message.contents.0.message_content.type": "image",
+            "llm.input_messages.0.message.contents.0.message_content.image.image.url": "https://img/a.png",
+            "llm.input_messages.0.message.contents.1.message_content.type": "text",
+            "llm.input_messages.0.message.contents.1.message_content.text": "caption",
+            "llm.output_messages.0.message.role": "assistant",
+            "llm.output_messages.0.message.tool_calls.0.tool_call.id": "oi-1",
+            "llm.output_messages.0.message.tool_calls.0.tool_call.function.name": "describe",
+            "llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments": "{}"
+        });
+        let oi = read_call_content(Some(&oi_attrs), &[]);
+        assert_eq!(oi.input.len(), 1);
+        assert_eq!(oi.output.len(), 1);
+
+        // Fallback to inference details event + prompt/completion events + message_from_event nested & gen_ai.event.content
+        let details_ev = json!({
+            "name": LLM_INFERENCE_DETAILS_EVENT_NAME,
+            "attributes": {
+                "gen_ai.system_instructions": "System from details",
+                "gen_ai.input.messages": [{ "role": "user", "content": "Details Q" }],
+                "gen_ai.output.messages": [{ "role": "assistant", "content": "Details A" }],
+                "gen_ai.response.finish_reasons": ["stop"],
+                "error.type": "RateLimitError"
+            }
+        });
+        let from_details = read_call_content(None, &[details_ev]);
+        assert_eq!(from_details.system_instructions, "System from details");
+        assert_eq!(from_details.error_type, "RateLimitError");
+        assert_eq!(from_details.input.len(), 1);
+        assert_eq!(from_details.output.len(), 1);
+
+        let prompt_ev = json!({
+            "name": "gen_ai.user.message",
+            "attributes": {
+                "message.content": "Event user Q"
+            }
+        });
+        let choice_ev = json!({
+            "name": "gen_ai.choice",
+            "attributes": {
+                "gen_ai.event.content": r#"{"message":{"role":"assistant","content":"Event A"},"finish_reason":"stop"}"#
+            }
+        });
+        let from_evs = read_call_content(None, &[prompt_ev, choice_ev]);
+        assert_eq!(from_evs.input.len(), 1);
+        assert_eq!(from_evs.output.len(), 1);
+        assert_eq!(from_evs.finish_reasons, vec!["stop"]);
+    }
+}

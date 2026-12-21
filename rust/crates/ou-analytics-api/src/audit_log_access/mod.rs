@@ -973,3 +973,187 @@ pub fn reads_every_record_in_project(table: &PgTableDescriptor, props: &Interact
         && branch.query.len() == 1
         && branch.query.contains_key(tenant_col)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_audit_config_spellings_hidden_changes_and_caller_props_cover_all_branches() {
+        // Cover all 22 configured tables + default arm in model_audit_config
+        for table in [
+            "ApiKeyCustomRole",
+            "TeamCustomRole",
+            "AuditLogExport",
+            "DataSecurityComplianceSetting",
+            "HostCredentialProfile",
+            "McpOAuthGrant",
+            "OpenStackCloud",
+            "OpenStackCloudCheck",
+            "SecurityAutomaticResponsePolicy",
+            "SecurityBlockCloudWaf",
+            "SecurityBlocklistFeed",
+            "SecurityBlock",
+            "SecurityHunt",
+            "SecurityPlaybookRun",
+            "SecurityUserErasureRequest",
+            "SecurityWatchlist",
+            "ServiceAINote",
+            "ServiceLevelObjective",
+            "ServiceLevelObjectiveBurnRateRule",
+            "ServiceLevelObjectiveErrorBudgetPolicyTier",
+            "ServiceLevelObjectiveOwnerTeam",
+            "ServiceLevelObjectiveOwnerUser",
+            "VMwareVCenter",
+            "XcpNgConnection",
+            "UnconfiguredModel",
+        ] {
+            let cfg = model_audit_config(table);
+            if table == "UnconfiguredModel" {
+                assert!(cfg.ignore_columns.is_empty());
+                assert!(cfg.resource_name_columns.is_empty());
+                assert!(cfg.resource_name_relation.is_none());
+            } else {
+                assert!(
+                    !cfg.ignore_columns.is_empty()
+                        || !cfg.resource_name_columns.is_empty()
+                        || cfg.resource_name_relation.is_some(),
+                    "expected config for {table}"
+                );
+            }
+        }
+
+        // Spellings & condition rewriting across String, EqualTo, NotEqual, Includes, IncludesNone, unknown
+        assert_eq!(
+            get_kept_singular_name("On-Call Schedule"),
+            "On-Call Policy Schedule"
+        );
+        assert_eq!(
+            get_screen_singular_name("On-Call Policy Schedule"),
+            "On-Call Schedule"
+        );
+        assert_eq!(
+            get_audit_log_resource_type_spellings("Monitor"),
+            vec!["Monitor"]
+        );
+        assert_eq!(
+            to_audit_log_resource_type_condition(&json!("On-Call Schedule"))["_type"],
+            json!("Includes")
+        );
+        assert_eq!(
+            to_audit_log_resource_type_condition(&json!("Monitor")),
+            json!("Monitor")
+        );
+        assert_eq!(
+            to_audit_log_resource_type_condition(
+                &json!({ "_type": "EqualTo", "value": "Ingestion Key" })
+            )["_type"],
+            json!("Includes")
+        );
+        assert_eq!(
+            to_audit_log_resource_type_condition(
+                &json!({ "_type": "NotEqual", "value": "Maintenance Event" })
+            )["_type"],
+            json!("IncludesNone")
+        );
+        assert_eq!(
+            to_audit_log_resource_type_condition(
+                &json!({ "_type": "Includes", "value": ["Ingestion Key", 42] })
+            )["_type"],
+            json!("Includes")
+        );
+        assert_eq!(
+            to_audit_log_resource_type_condition(
+                &json!({ "_type": "IncludesNone", "value": ["Docker Swarm Cluster"] })
+            )["_type"],
+            json!("IncludesNone")
+        );
+        assert_eq!(
+            to_audit_log_resource_type_condition(&json!({ "_type": "Other", "value": "x" }))
+                ["_type"],
+            json!("Other")
+        );
+        assert_eq!(
+            to_audit_log_resource_type_condition(&json!(123)),
+            json!(123)
+        );
+
+        let mut q = Map::new();
+        q.insert("resourceType".into(), json!("Ingestion Key"));
+        q.insert("rootResourceType".into(), Value::Null);
+        with_audit_log_resource_type_spellings(&mut q);
+        assert_eq!(q["resourceType"]["_type"], json!("Includes"));
+
+        // hide_audit_log_change, is_audit_log_change_hidden, normalize_audit_log_changes, without_names
+        let change_obj = json!({ "field": "secret", "oldValue": "a", "newValue": "b" });
+        let hidden = hide_audit_log_change(change_obj.as_object().unwrap_or(&Map::new()));
+        assert!(is_audit_log_change_hidden(&hidden));
+        assert_eq!(hidden["oldValue"], json!(AUDIT_LOG_HIDDEN_VALUE));
+        let mut row = json!({ "changes": r#"[{"field":"name"}]"# });
+        normalize_audit_log_changes(&mut row);
+        assert!(row["changes"].is_array());
+        let mut bad_row = json!({ "changes": "not-json" });
+        normalize_audit_log_changes(&mut bad_row);
+        assert_eq!(bad_row["changes"], json!([]));
+        let stripped = without_names(&json!([
+            { "_id": "1", "name": "Secret" },
+            { "_id": "2" },
+            "plain"
+        ]));
+        assert!(stripped[0].get("name").is_none());
+        assert_eq!(stripped[1]["_id"], json!("2"));
+
+        // Resource type index, recordable columns, related_table_of_field
+        assert!(model_tables_of_resource_type(None).is_empty());
+        assert!(model_tables_of_resource_type(Some("User Session")).is_empty());
+        let mon_tables = model_tables_of_resource_type(Some("Monitor"));
+        assert!(!mon_tables.is_empty());
+        let mon_tbl = mon_tables[0];
+        let rec_cols = get_recordable_columns(mon_tbl);
+        assert!(!rec_cols.is_empty());
+        assert!(is_table_field(mon_tbl, "name"));
+        assert!(related_table_of_field(mon_tbl, "currentMonitorStatusId").is_some());
+        assert!(related_table_of_field(mon_tbl, "nonExistentCol").is_none());
+
+        // interaction_props_for_caller across permission_rows, blocked_permissions, multi-tenant, api_key, public
+        let mut caller_rows = CallerContext {
+            tenant_id: Some("00000000-0000-0000-0000-000000000001".to_string()),
+            user_id: Some("00000000-0000-0000-0000-000000000002".to_string()),
+            ..CallerContext::default()
+        };
+        caller_rows.permission_rows.insert(
+            "00000000-0000-0000-0000-000000000001".to_string(),
+            vec![UserPermission {
+                permission: "ProjectOwner".to_string(),
+                label_ids: Vec::new(),
+                is_block_permission: false,
+                scope: None,
+                team_id: None,
+                team_name: None,
+            }],
+        );
+        let p_rows = interaction_props_for_caller(&caller_rows);
+        assert!(p_rows
+            .user_tenant_access_permission
+            .contains_key("00000000-0000-0000-0000-000000000001"));
+        assert!(reads_every_record_in_project(mon_tbl, &p_rows));
+
+        let caller_mt = CallerContext {
+            api_key: Some("ak-1".to_string()),
+            is_multi_tenant_query: true,
+            allowed_project_ids: vec!["00000000-0000-0000-0000-000000000001".to_string()],
+            permissions: BTreeSet::from(["ReadMonitor".to_string()]),
+            blocked_permissions: BTreeSet::from(["DeleteMonitor".to_string()]),
+            ..CallerContext::default()
+        };
+        let p_mt = interaction_props_for_caller(&caller_mt);
+        assert_eq!(p_mt.user_type, UserType::Api);
+        assert!(p_mt.user_global_access_permission.is_some());
+        let scoped = props_for_project(&p_mt, "00000000-0000-0000-0000-000000000001");
+        assert!(!scoped.is_multi_tenant_request);
+
+        let public_props = interaction_props_for_caller(&CallerContext::default());
+        assert_eq!(public_props.user_type, UserType::Public);
+        assert!(!reads_every_record_in_project(mon_tbl, &public_props));
+    }
+}

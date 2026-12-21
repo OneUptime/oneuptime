@@ -1126,3 +1126,18 @@ pub(super) async fn llm_setup_check(
     )
         .into_response())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn llm_dimension_expressions_cover_every_dimension() {
+        for dim in ["model", "provider", "employee", "team", "service"] {
+            assert!(llm_metric_dim_expr(dim).is_some(), "metric dim {dim}");
+            assert!(llm_span_dim_expr(dim).is_some(), "span dim {dim}");
+        }
+        assert!(llm_metric_dim_expr("none").is_none());
+        assert!(llm_span_dim_expr("none").is_none());
+    }
+}

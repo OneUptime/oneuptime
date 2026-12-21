@@ -1330,3 +1330,97 @@ async fn exception_similar(
         .collect();
     Ok((StatusCode::OK, Json(json!({ "similar": similar }))).into_response())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exception_api_helpers_cover_uuid_arrays_pg_filters_numbers_and_python_frames() {
+        let u1 = "11111111-1111-4000-8000-000000000001";
+        let u2 = "22222222-2222-4000-8000-000000000002";
+        let body: Map<String, Value> = json!({
+            "ids": [{ "value": u1 }, u1, u2],
+            "empty": [],
+            "nonArr": "nope",
+            "badItem": [123]
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        assert_eq!(
+            parse_uuid_array(&body, "ids", 5, false).ok(),
+            Some(vec![u1.to_string(), u2.to_string()])
+        );
+        assert!(parse_uuid_array(&body, "ids", 1, false).is_err());
+        assert!(parse_uuid_array(&body, "empty", 5, false).is_err());
+        assert!(parse_uuid_array(&body, "nonArr", 5, true).is_err());
+        assert!(parse_uuid_array(&body, "badItem", 5, true).is_err());
+
+        // push_pg_service_filter: denies_all, invalid-only service_ids, excluded_service_ids
+        let mut qb1: QueryBuilder<Postgres> = QueryBuilder::new("SELECT 1 WHERE TRUE");
+        push_pg_service_filter(
+            &mut qb1,
+            "col",
+            &TelemetryServiceFilter {
+                service_ids: Some(Vec::new()),
+                excluded_service_ids: None,
+            },
+        );
+        assert!(qb1.sql().as_str().contains("AND FALSE"));
+
+        let mut qb2: QueryBuilder<Postgres> = QueryBuilder::new("SELECT 1 WHERE TRUE");
+        push_pg_service_filter(
+            &mut qb2,
+            "col",
+            &TelemetryServiceFilter {
+                service_ids: Some(vec!["not-a-uuid".into()]),
+                excluded_service_ids: Some(vec![u1.into()]),
+            },
+        );
+        assert!(qb2.sql().as_str().contains("AND FALSE"));
+
+        let mut qb3: QueryBuilder<Postgres> = QueryBuilder::new("SELECT 1 WHERE TRUE");
+        push_pg_service_filter(
+            &mut qb3,
+            "col",
+            &TelemetryServiceFilter {
+                service_ids: Some(vec![u1.into()]),
+                excluded_service_ids: Some(vec![u2.into()]),
+            },
+        );
+        assert!(qb3.sql().as_str().contains("AND NOT (col = ANY("));
+
+        assert_eq!(json_to_u64(Some(&json!(42u64))), 42);
+        assert_eq!(json_to_u64(Some(&json!(-5))), 0);
+        assert_eq!(json_to_u64(Some(&json!(12.9))), 12);
+        assert_eq!(json_to_u64(Some(&json!(" 77 "))), 77);
+        assert_eq!(json_to_u64(None), 0);
+
+        assert_eq!(json_to_i64(Some(&json!(-3))), Some(-3));
+        assert_eq!(json_to_i64(Some(&json!(9u64))), Some(9));
+        assert_eq!(json_to_i64(Some(&json!(3.9))), Some(3));
+        assert_eq!(json_to_i64(Some(&json!(" -8 "))), Some(-8));
+        assert_eq!(json_to_i64(None), None);
+
+        // JS, Java, Python stack frame extraction
+        let py_stack = "  File \"/usr/lib/python3/site-packages/pkg.py\", line 1, in skip\n  File \"/app/orders/pay.py\", line 42, in charge";
+        assert_eq!(
+            first_in_app_code_location(py_stack).as_deref(),
+            Some("/app/orders/pay.py|charge")
+        );
+        let js_stack = "    at node:internal/timers:1:1\n    at Object.<anonymous> (node_modules/foo/index.js:5:3)\n    at java.lang.Thread.run(Thread.java:10)\n    at checkout (/app/src/checkout.ts:88:12)";
+        assert_eq!(
+            first_in_app_code_location(js_stack).as_deref(),
+            Some("/app/src/checkout.ts|checkout")
+        );
+        assert!(first_in_app_code_location("no frames").is_none());
+        let sig = build_signature("TypeError", "cannot read 123", py_stack);
+        assert_eq!(
+            sig.code_location.as_deref(),
+            Some("/app/orders/pay.py|charge")
+        );
+        let norm = normalize_similarity_message("user@example.com failed at 0xdeadbeef");
+        assert!(norm.contains("<email>"));
+    }
+}

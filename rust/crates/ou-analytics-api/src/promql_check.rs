@@ -599,3 +599,85 @@ fn aggregation_name(op: PromAggOp) -> &'static str {
         PromAggOp::CountValues => "count_values",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grafana_macros_sample_values_and_import_checks_cover_all_branches() {
+        assert_eq!(
+            fill_grafana_interval_macros("up", &GRAFANA_MACRO_CHECK_VALUES),
+            "up"
+        );
+        let filled = fill_grafana_interval_macros(
+            "rate(http_total[$__rate_interval]) + avg_over_time(x[${__interval}]) + $__interval_ms + $unknown + $__interval_extra",
+            &GRAFANA_MACRO_CHECK_VALUES,
+        );
+        assert!(!filled.contains("$__rate_interval"));
+        assert!(!filled.contains("${__interval}"));
+        assert!(filled.contains("$unknown"));
+        assert!(filled.contains("$__interval_extra"));
+
+        let sampled = with_sample_values(
+            r#"rate(m{a="\"{{keep}}\"", b=`{{raw}}`}[{{win}}]) + m[{{bad_win}}] + m[{{none_win}}] + {{scale}} + {{missing}}"#,
+            &|name| match name {
+                "win" => Some("30s".into()),
+                "bad_win" => Some("notadur".into()),
+                "scale" => Some("42".into()),
+                _ => None,
+            },
+        );
+        assert!(sampled.contains(r#"a="\"{{keep}}\"""#));
+        assert!(sampled.contains("`{{raw}}`"));
+        assert!(sampled.contains("[30s]"));
+        assert!(sampled.contains("[5m]"));
+        assert!(sampled.contains("+ 42 + 1"));
+
+        assert!(
+            find_promql_import_problem("rate(http_requests_total[$__rate_interval])").is_none()
+        );
+        assert!(
+            find_promql_import_problem("http_requests_total[5m]").as_deref()
+                == Some(QUERY_IS_RANGE_VECTOR)
+        );
+        assert!(find_promql_import_problem("-http_requests_total[5m]").is_some());
+        assert!(find_promql_import_problem("(((bad").is_some());
+
+        for op in [
+            BinaryOp::Add,
+            BinaryOp::Sub,
+            BinaryOp::Mul,
+            BinaryOp::Div,
+            BinaryOp::Mod,
+            BinaryOp::Pow,
+            BinaryOp::Eq,
+            BinaryOp::Neq,
+            BinaryOp::Gt,
+            BinaryOp::Gte,
+            BinaryOp::Lt,
+            BinaryOp::Lte,
+            BinaryOp::And,
+            BinaryOp::Or,
+            BinaryOp::Unless,
+        ] {
+            assert!(!binary_operator(op).is_empty());
+        }
+        for agg in [
+            PromAggOp::Sum,
+            PromAggOp::Avg,
+            PromAggOp::Min,
+            PromAggOp::Max,
+            PromAggOp::Count,
+            PromAggOp::Stddev,
+            PromAggOp::Stdvar,
+            PromAggOp::Group,
+            PromAggOp::Topk,
+            PromAggOp::Bottomk,
+            PromAggOp::Quantile,
+            PromAggOp::CountValues,
+        ] {
+            assert!(!aggregation_name(agg).is_empty());
+        }
+    }
+}
