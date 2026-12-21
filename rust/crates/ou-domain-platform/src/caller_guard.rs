@@ -1,22 +1,16 @@
-//! The routes this OneUptime server does not serve yet, answered as
-//! refusals rather than as made-up answers a dashboard would show as real.
+//! Caller authentication, tenant membership, server product switches, project plan gates, and
+//! RBAC checks enforced ahead of platform routes.
 //!
-//! Such a route first refuses whoever Node's route refuses before its work:
-//! a caller who is not signed in, who names no project or not one of theirs,
-//! or who lacks the role, in Node's words and in the envelope Node answers
-//! each refusal with. A caller Node would let through is then told, in the
-//! envelope the route answers its own errors with, that this server does
-//! not serve it: a `400`, as Node refuses what a server is not set up to do
-//! (`BadDataException`).
+//! Each route declares a [`CallerGuard`] specifying what it asks of its caller first, in order:
+//! signed in, naming a project they belong to, holding the required role, with the server product
+//! switch on and the required billing plan active. Refusals are formatted in Node's exact words
+//! and envelope (`{ error }` for Express error-handler routes, `{ message }` for routes that send
+//! their own refusals).
 //!
-//! Not asked here, so answered with the route's refusal instead:
-//! - what Node checks of the request's body, path or query, and the checks
-//!   that read a record.
-//!
-//! Server product switches (`ServerProductRoutes.refuseWhileOff*`), project
-//! plan gates (`Check::OnPlan` / `checkFeatureIsOnPlan` / `TestSendAccess`),
-//! and per-rule-type `RuleRunPermission` (`Check::RuleRunPermission`) ARE
-//! enforced ahead of the route's refusal.
+//! If a server is constructed without a backing store (for example, an in-memory test store with
+//! no PostgreSQL pool) or without optional OneUptime AI configuration, a caller who passes the
+//! guard receives a truthful [`STORE_UNAVAILABLE`] or [`AI_UNAVAILABLE`] response in the route's
+//! envelope rather than a stale migration refusal.
 
 use crate::rule_run_permission::assert_can_run_rule;
 use crate::state::PlatformDomainState;
@@ -701,65 +695,70 @@ pub(crate) fn data_security_action_products(action: &str) -> &'static [ProductKe
     }
 }
 
-/// A route this server does not serve yet.
+/// Truthful error returned when a route is invoked on a server built without the backing store
+/// (such as PostgreSQL or its hooked service) required to serve it.
+pub const STORE_UNAVAILABLE: &str =
+    "This server is not configured with the backing store required for this operation.";
+
+/// Truthful error returned when an AI-backed route is invoked on a server built without
+/// OneUptime AI configured.
+pub const AI_UNAVAILABLE: &str = "OneUptime AI is not configured on this server.";
+
+/// Caller authentication, tenant membership, product-switch, plan, and RBAC checks enforced at
+/// the start of a platform route.
 #[derive(Debug, Clone, Copy)]
-pub struct Unserved {
-    /// What Node's route asks of its caller first, in order.
+pub struct CallerGuard {
+    /// What the route asks of its caller first, in order.
     pub checks: &'static [Check],
-    /// What a caller who passes them is told.
-    pub refusal: &'static str,
-    /// How the route answers.
+    /// Truthful message returned if the server lacks the backing store or service required by
+    /// the route.
+    pub unavailable: &'static str,
+    /// How the route formats refusals.
     pub envelope: Envelope,
 }
 
-impl Unserved {
-    /// A route answered as Node's error handler answers what it throws.
-    pub const fn thrown(checks: &'static [Check], refusal: &'static str) -> Self {
+impl CallerGuard {
+    /// A guard whose refusals match Node's Express error handler (`{ error }`), defaulting its
+    /// missing-store fallback to [`STORE_UNAVAILABLE`].
+    pub const fn thrown(checks: &'static [Check]) -> Self {
         Self {
             checks,
-            refusal,
+            unavailable: STORE_UNAVAILABLE,
             envelope: Envelope::Thrown,
         }
     }
 
-    /// A route that sends its own refusals.
-    pub const fn sent(checks: &'static [Check], refusal: &'static str) -> Self {
+    /// A guard whose refusals match Node's Express error handler (`{ error }`), with an explicit
+    /// unavailable message (for example [`AI_UNAVAILABLE`]).
+    pub const fn thrown_with_message(checks: &'static [Check], unavailable: &'static str) -> Self {
         Self {
             checks,
-            refusal,
+            unavailable,
+            envelope: Envelope::Thrown,
+        }
+    }
+
+    /// A guard for routes that send their own refusals (`{ message }`), defaulting its
+    /// missing-store fallback to [`STORE_UNAVAILABLE`].
+    pub const fn sent(checks: &'static [Check]) -> Self {
+        Self {
+            checks,
+            unavailable: STORE_UNAVAILABLE,
             envelope: Envelope::Sent,
         }
     }
 
-    /// The route's answer to a request carrying `body`: the first of Node's
-    /// refusals the caller meets, else the route's own.
-    pub fn answer(&self, headers: &RequestHeaders, body: &Value) -> Response {
-        match self.refuse_caller(headers, body) {
-            Some(refused) => refused,
-            None => self
-                .envelope
-                .answer(ExceptionCode::BadDataException, self.refusal),
-        }
+    /// The route's response when the caller passed its checks, but the required backing store or
+    /// service is not configured on this server.
+    pub fn unavailable_response(&self) -> Response {
+        self.unavailable_response_with(self.unavailable)
     }
 
-    /// The route's answer to a request carrying `body`, evaluating server
-    /// product switches against `state` as well as caller checks.
-    pub async fn answer_with_state(
-        &self,
-        state: &PlatformDomainState,
-        headers: &RequestHeaders,
-        params: &HashMap<String, String>,
-        body: &Value,
-    ) -> Response {
-        match self
-            .refuse_caller_with_state(state, headers, params, body)
-            .await
-        {
-            Some(refused) => refused,
-            None => self
-                .envelope
-                .answer(ExceptionCode::BadDataException, self.refusal),
-        }
+    /// Same as [`Self::unavailable_response`], using an explicit message (for example
+    /// [`AI_UNAVAILABLE`] when PostgreSQL is configured and only OneUptime AI is absent).
+    pub fn unavailable_response_with(&self, message: &str) -> Response {
+        self.envelope
+            .answer(ExceptionCode::BadDataException, message)
     }
 
     /// The first of Node's refusals the caller meets (without live state). A
@@ -813,8 +812,8 @@ impl Unserved {
 }
 
 /// The first of Node's refusals of `checks` that the caller, or a server
-/// product switch, meets, answered in `envelope`: what a route this server
-/// serves asks before its work, as [`Unserved`] asks it before its refusal.
+/// product switch, meets, answered in `envelope`: what a route asks before
+/// its work, using the same checks as [`CallerGuard`].
 pub(crate) async fn first_refusal(
     checks: &'static [Check],
     envelope: Envelope,
@@ -823,9 +822,9 @@ pub(crate) async fn first_refusal(
     params: &HashMap<String, String>,
     body: &Value,
 ) -> Option<Response> {
-    Unserved {
+    CallerGuard {
         checks,
-        refusal: "",
+        unavailable: STORE_UNAVAILABLE,
         envelope,
     }
     .refuse_caller_with_state(state, headers, params, body)
@@ -865,11 +864,23 @@ mod tests {
         Ok(())
     }
 
-    /// Each constructor answers in the envelope it is named for.
+    /// Each constructor answers in the envelope it is named for and defaults to the truthful
+    /// store-unavailable message rather than a stale migration string.
     #[test]
     fn each_constructor_answers_in_its_envelope() {
-        assert_eq!(Unserved::thrown(&[], "thrown").envelope, Envelope::Thrown);
-        assert_eq!(Unserved::sent(&[], "sent").envelope, Envelope::Sent);
+        let thrown = CallerGuard::thrown(&[]);
+        assert_eq!(thrown.envelope, Envelope::Thrown);
+        assert_eq!(thrown.unavailable, STORE_UNAVAILABLE);
+        assert!(!thrown.unavailable.contains("not served"));
+
+        let ai = CallerGuard::thrown_with_message(&[], AI_UNAVAILABLE);
+        assert_eq!(ai.envelope, Envelope::Thrown);
+        assert_eq!(ai.unavailable, AI_UNAVAILABLE);
+        assert!(!ai.unavailable.contains("not served"));
+
+        let sent = CallerGuard::sent(&[]);
+        assert_eq!(sent.envelope, Envelope::Sent);
+        assert_eq!(sent.unavailable, STORE_UNAVAILABLE);
     }
 
     /// A request across projects is refused in the route's words, and one

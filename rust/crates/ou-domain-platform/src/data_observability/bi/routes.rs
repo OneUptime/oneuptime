@@ -2,6 +2,7 @@
 //! reads a tool's dashboards and says how it went, and the monitor that alerts on a Power BI
 //! tool's failed refreshes, made, kept or removed as the tool says.
 
+use crate::caller_guard::CallerGuard;
 use crate::data_observability::bi::refresh_alert::sync_bi_refresh_alert;
 use crate::data_observability::bi::server_bi_transport;
 use crate::data_observability::bi::sync::sync_bi_connection;
@@ -10,7 +11,6 @@ use crate::security_data::{DO_CONNECT, DO_OPERATE};
 use crate::served_route::{answer, route, Call};
 use crate::service_map_details::request_id_of;
 use crate::state::PlatformDomainState;
-use crate::unserved::Unserved;
 use crate::RequestHeaders;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -32,7 +32,7 @@ async fn sync_bi_tool(
     Path(params): Path<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
-    static GUARD: Unserved = DO_CONNECT;
+    static GUARD: CallerGuard = DO_CONNECT;
     let call = match Call::begin(&GUARD, &state, &headers, &params, &body).await {
         Ok(call) => call,
         Err(refused) => return refused,

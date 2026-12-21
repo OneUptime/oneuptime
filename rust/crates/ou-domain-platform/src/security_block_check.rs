@@ -5,6 +5,7 @@
 //! answers is what a block would be told.
 
 use crate::caller::RequestHeaders;
+use crate::caller_guard::{first_refusal, CallerGuard, Check};
 use crate::custom_domain_readiness::no_cache_json;
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::security_data_hooks::common::{date_of, date_text};
@@ -15,7 +16,6 @@ use crate::security_data_hooks::security_block_rules::{
 };
 use crate::security_protected_addresses::AddressProtection;
 use crate::state::PlatformDomainState;
-use crate::unserved::{first_refusal, Check, Unserved};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
@@ -27,20 +27,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Who may ask, in Node's order and words; a server without the database to read it from says
-/// it does not serve the check.
-pub(crate) static CHECK: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Principal,
-        Check::CanCreate(
-            "SecurityBlock",
-            "Checking an address takes a role that can block addresses.",
-        ),
-    ],
-    "Checking an address is not served by this OneUptime server yet.",
-);
+/// Who may ask, in Node's order and words.
+pub(crate) static CHECK: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::SecurityEvents),
+    Check::Principal,
+    Check::CanCreate(
+        "SecurityBlock",
+        "Checking an address takes a role that can block addresses.",
+    ),
+]);
 
 /// A protection as the check answers it (`protectionJson`): `{ source, protectedValue, name?,
 /// kind?, where? }`.
@@ -93,9 +89,7 @@ pub(crate) async fn post_check(
         state.store.protected_addresses(),
         Uuid::parse_str(&project_id),
     ) else {
-        return CHECK
-            .answer_with_state(&state, &headers, &no_params, &body)
-            .await;
+        return CHECK.unavailable_response();
     };
     // Twice the longest value: a URL a little long is told so, a page of text is not a value.
     let value: String = body

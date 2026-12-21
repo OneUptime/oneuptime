@@ -3,7 +3,9 @@
 use super::*;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use fred::prelude::Client as ValkeyClient;
-use ou_cache::CacheBackend;
+use ou_cache::{
+    valkey_hash_entries, valkey_hash_get, valkey_hash_set_with_expiry_and_len, CacheBackend,
+};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::ProbePendingWork;
 use parking_lot::Mutex;
@@ -435,7 +437,7 @@ impl ProbeRecentProblemsStore {
             let redis_key = Self::key_for(&norm_id);
             tokio::time::timeout(
                 VALKEY_FAST_TIMEOUT,
-                valkey_hget(client, &redis_key, &instance_id),
+                valkey_hash_get(client, &redis_key, &instance_id),
             )
             .await
             .ok()
@@ -501,12 +503,14 @@ impl ProbeRecentProblemsStore {
 
         let write_res = tokio::time::timeout(
             VALKEY_FAST_TIMEOUT,
-            valkey_hset_expire_hlen(
+            valkey_hash_set_with_expiry_and_len(
                 client,
                 &redis_key,
                 &instance_id,
                 &serialized,
-                PROBE_RECENT_PROBLEMS_TTL_SECS,
+                std::time::Duration::from_secs(
+                    u64::try_from(PROBE_RECENT_PROBLEMS_TTL_SECS).unwrap_or(1),
+                ),
             ),
         )
         .await;
@@ -549,7 +553,8 @@ impl ProbeRecentProblemsStore {
         let raw_values: Vec<Value> = if let Some(client) = &self.valkey {
             let redis_key = Self::key_for(&norm_id);
             if let Ok(Ok(map)) =
-                tokio::time::timeout(VALKEY_FAST_TIMEOUT, valkey_hgetall(client, &redis_key)).await
+                tokio::time::timeout(VALKEY_FAST_TIMEOUT, valkey_hash_entries(client, &redis_key))
+                    .await
             {
                 map.into_values()
                     .filter_map(|raw| serde_json::from_str::<Value>(&raw).ok())

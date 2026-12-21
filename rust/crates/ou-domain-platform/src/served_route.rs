@@ -1,14 +1,13 @@
-//! A route this server serves of the ones it once refused: what it asks of its caller first, what
-//! its work starts from, and how it answers.
+//! A route this server serves: what it asks of its caller first, what its work starts from, and
+//! how it answers.
 //!
 //! Each asks first what Node asked of its caller - signed in, of the project, holding one of the
-//! product's permissions for the kind of route it is - with the checks the routes not served yet
-//! are refused by ([`crate::unserved`]), so a route that starts being served goes on refusing the
-//! same callers in the same words.
+//! product's permissions for the kind of route it is - with [`crate::caller_guard::CallerGuard`],
+//! refusing callers in Node's exact words and envelope.
 
+use crate::caller_guard::CallerGuard;
 use crate::service_map_details::{request_id_of, wire_answer};
 use crate::state::{CallerPrincipal, PlatformDomainState};
-use crate::unserved::Unserved;
 use crate::RequestHeaders;
 use axum::body::Bytes;
 use axum::response::{IntoResponse, Response};
@@ -68,7 +67,7 @@ pub(crate) struct Call {
 impl Call {
     /// The call `guard` lets through, or its refusal of the caller.
     pub(crate) async fn begin(
-        guard: &'static Unserved,
+        guard: &'static CallerGuard,
         state: &PlatformDomainState,
         headers: &RequestHeaders,
         params: &HashMap<String, String>,
@@ -83,7 +82,7 @@ impl Call {
         }
         let (Some(service), Some(pool)) = (state.hooked_service.clone(), state.store.pg_pool())
         else {
-            return Err(guard.answer_with_state(state, headers, params, &body).await);
+            return Err(guard.unavailable_response());
         };
         let props = headers
             .props()
@@ -205,7 +204,7 @@ macro_rules! route {
             >,
             body: ::axum::body::Bytes,
         ) -> ::axum::response::Response {
-            static GUARD: $crate::unserved::Unserved = $guard;
+            static GUARD: $crate::caller_guard::CallerGuard = $guard;
             let begun =
                 $crate::served_route::Call::begin(&GUARD, &state, &headers, &params, &body).await;
             let $call = match begun {
@@ -221,8 +220,8 @@ macro_rules! route {
 }
 pub(crate) use route;
 
-/// A route that asks OneUptime AI (`state.project_llm`): refuses as not served when the server has
-/// no LLM configured, after running the same caller checks first.
+/// A route that asks OneUptime AI (`state.project_llm`): refuses with [`AI_UNAVAILABLE`] when
+/// the server has no LLM configured, after running the same caller checks first.
 macro_rules! ai_route {
     ($(#[$doc:meta])* $name:ident, $guard:expr, |$call:ident, $llm:ident| $work:block) => {
         $(#[$doc])*
@@ -236,7 +235,7 @@ macro_rules! ai_route {
             >,
             body: ::axum::body::Bytes,
         ) -> ::axum::response::Response {
-            static GUARD: $crate::unserved::Unserved = $guard;
+            static GUARD: $crate::caller_guard::CallerGuard = $guard;
             let begun =
                 $crate::served_route::Call::begin(&GUARD, &state, &headers, &params, &body).await;
             let $call = match begun {
@@ -244,9 +243,7 @@ macro_rules! ai_route {
                 Err(refused) => return refused,
             };
             let Some($llm) = state.project_llm.clone() else {
-                return GUARD
-                    .answer_with_state(&state, &headers, &params, &$call.body)
-                    .await;
+                return GUARD.unavailable_response_with($crate::caller_guard::AI_UNAVAILABLE);
             };
             $crate::served_route::answer(
                 async { $work }.await,

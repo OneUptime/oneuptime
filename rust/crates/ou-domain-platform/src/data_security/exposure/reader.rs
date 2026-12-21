@@ -41,11 +41,11 @@ use super::window::{
     exposure_change_operations, exposure_window, to_iso, IssueEntry, IssueEvent, IssueFacts,
     ResponseEntry, StoreChange, Window, WindowFacts, EXPOSING_CHANGE_LOOKBACK_IN_DAYS,
 };
+use crate::caller_guard::{holds_any_of, Model};
 use crate::data_security::ai::engine::read_data_types;
 use crate::data_security::ai::input::{effective_sensitivity_of, DataTypeNamer, StoreRecord};
 use crate::data_security::cloud_region_country::cloud_region_location;
 use crate::security_signals::entities::{read_security_entities, ENTITY_DATA_STORE};
-use crate::unserved::{holds_any_of, Model};
 use chrono::{DateTime, Duration, Utc};
 use ou_data_classifier::data_type_catalog::built_in_data_type;
 use ou_database_agent::js::js_trim;

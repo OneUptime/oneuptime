@@ -16,12 +16,9 @@ use chrono::{Duration, Utc};
 use ou_base_api::{ProjectAuthState, UserSessionClaims};
 use ou_db_pg::{find_table, operational_wildcard_for, DatabaseRequestType, RbacEngine};
 use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+use ou_domain_platform::caller_guard::{AI_UNAVAILABLE, STORE_UNAVAILABLE};
 use ou_domain_platform::dashboards_integrations::{
-    INVENTORY_ITEM_READ, INVENTORY_ITEM_RELATIONSHIP_READ, MATTERMOST_NOT_SERVED,
-    MATTERMOST_UNVERIFIED_PRESS,
-};
-use ou_domain_platform::security_data::{
-    DATA_OBSERVABILITY_NOT_SERVED, DATA_PRODUCT_BADGE_NOT_SERVED, DATA_SECURITY_NOT_SERVED,
+    INVENTORY_ITEM_READ, INVENTORY_ITEM_RELATIONSHIP_READ, MATTERMOST_UNVERIFIED_PRESS,
 };
 use ou_domain_platform::service_map_details::SERVICE_NAMES_READ;
 use ou_domain_platform::workspace_routes::{ASK_TO_CONNECT_PERMISSION_MESSAGE, UNKNOWN_WORKSPACE};
@@ -77,9 +74,9 @@ fn sent(status: StatusCode, message: &str) -> Answer {
     Answer::Json(status, json!({ "message": message }))
 }
 
-/// A refusal Node throws as a `BadDataException`: what a route not served
-/// here answers a caller Node would let through.
-fn not_served(message: &str) -> Answer {
+/// A refusal Node throws as a `BadDataException`: what a live route answers
+/// when its caller passes every guard on a server without a backing store or AI.
+fn unavailable(message: &str) -> Answer {
     thrown(StatusCode::BAD_REQUEST, message)
 }
 
@@ -197,12 +194,19 @@ async fn assert_routes(router: &Router, callers: &Callers, routes: &[Route]) -> 
             ),
         ] {
             let response = send(router, route.method.clone(), &route.uri, headers, None).await?;
-            assert_eq!(
-                &Answer::of(&response)?,
-                expected,
-                "{} {} asked by {who}",
+            let answer = Answer::of(&response)?;
+            assert!(
+                !response
+                    .text()?
+                    .contains("not served by this OneUptime server yet"),
+                "{} {} asked by {who} returned a stale migration refusal: {answer:?}",
                 route.method,
                 route.uri
+            );
+            assert_eq!(
+                &answer, expected,
+                "{} {} asked by {who}",
+                route.method, route.uri
             );
         }
     }
@@ -278,14 +282,14 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
     let router = common::router(state);
     let who = callers();
 
-    let mattermost = || sent(StatusCode::BAD_REQUEST, MATTERMOST_NOT_SERVED);
+    let mattermost = || sent(StatusCode::BAD_REQUEST, STORE_UNAVAILABLE);
     let mattermost_refused = |message: &str| sent(StatusCode::UNPROCESSABLE_ENTITY, message);
     let not_a_member = || not_authorized(NOT_AUTHORIZED_FOR_PROJECT);
     let connect_refused = "You do not have permission to connect this project to Mattermost. Ask a Project Admin to connect it.";
 
     let mut routes = vec![
         Route::post("/api/dashboard/import/convert-query-with-ai").answers(
-            not_served("Converting a query with OneUptime AI is not served by this OneUptime server yet."),
+            unavailable(AI_UNAVAILABLE),
             sign_in_required(),
             not_authorized("Converting a query with OneUptime AI takes a role that can create dashboards."),
             not_a_member(),
@@ -331,13 +335,13 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             Answer::Json(StatusCode::OK, json!({ "error": MATTERMOST_UNVERIFIED_PRESS })),
         ),
         Route::post("/api/video-call-connection/test").answers(
-            not_served("Testing a video call connection is not served by this OneUptime server yet."),
+            unavailable(STORE_UNAVAILABLE),
             sign_in_required(),
             not_authorized("Project Owners, Project Admins and Settings Admins can test video call connections."),
             not_a_member(),
         ),
         Route::get("/api/video-call-connection/zoom-transcript-reconnect").answers(
-            not_served("Finding the Zoom connections to reconnect is not served by this OneUptime server yet."),
+            unavailable(STORE_UNAVAILABLE),
             sign_in_required(),
             not_authorized("Only people who can read the project's settings can see which video call connections to reconnect."),
             not_a_member(),
@@ -491,9 +495,7 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             None
         )
         .await?,
-        not_served(
-            "Converting a query with OneUptime AI is not served by this OneUptime server yet."
-        )
+        unavailable(AI_UNAVAILABLE)
     );
     // Services are an operational resource, which the wildcard reads (the
     // Service Map's details test reads them with it); inventory items are
@@ -637,11 +639,11 @@ fn the_reads_refused_in_nodes_words_name_the_schemas_readers() -> TestResult {
 /// it, the project's API key) holding one of `permissions`.
 fn data_observability(uri: &str, by_key: bool) -> Route {
     Route::post(uri).answers(
-        not_served(DATA_OBSERVABILITY_NOT_SERVED),
+        unavailable(STORE_UNAVAILABLE),
         sign_in_required(),
         not_authorized("You do not have permission to do this in Data Observability."),
         if by_key {
-            not_served(DATA_OBSERVABILITY_NOT_SERVED)
+            unavailable(STORE_UNAVAILABLE)
         } else {
             not_authorized(NOT_AUTHORIZED_FOR_PROJECT)
         },
@@ -651,7 +653,7 @@ fn data_observability(uri: &str, by_key: bool) -> Route {
 /// A Data Security route: a signed-in member holding one of its roles.
 fn data_security(uri: &str) -> Route {
     Route::post(uri).answers(
-        not_served(DATA_SECURITY_NOT_SERVED),
+        unavailable(STORE_UNAVAILABLE),
         sign_in_required(),
         not_authorized("You do not have permission to do this in Data Security."),
         not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
@@ -662,9 +664,9 @@ fn data_security(uri: &str) -> Route {
 /// refusing one without the role in `refused`.
 fn for_members(uri: &str, refused: Option<&str>, refusal: &str) -> Route {
     Route::post(uri).answers(
-        not_served(refusal),
+        unavailable(refusal),
         sign_in_required(),
-        refused.map_or_else(|| not_served(refusal), not_authorized),
+        refused.map_or_else(|| unavailable(refusal), not_authorized),
         not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
     )
 }
@@ -674,10 +676,10 @@ fn for_members(uri: &str, refused: Option<&str>, refusal: &str) -> Route {
 /// `refused`.
 fn for_principals(uri: &str, refused: &str, refusal: &str) -> Route {
     Route::post(uri).answers(
-        not_served(refusal),
+        unavailable(refusal),
         sign_in_required(),
         not_authorized(refused),
-        not_served(refusal),
+        unavailable(refusal),
     )
 }
 
@@ -711,7 +713,7 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         for_members(
             "/api/security-case/incident-security",
             Some("Reading security cases takes a Security role, or Project Owner or Project Admin."),
-            "Reading an incident's security cases is not served by this OneUptime server yet.",
+            STORE_UNAVAILABLE,
         ),
         Route::post("/api/security-case/setup/status").answers(
             thrown(StatusCode::INTERNAL_SERVER_ERROR, no_database),
@@ -734,18 +736,18 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         for_members(
             "/api/security-watchlist/import",
             Some("Importing values takes a role that can add values to watchlists."),
-            "Importing values into a watchlist is not served by this OneUptime server yet.",
+            STORE_UNAVAILABLE,
         ),
         Route::post("/api/security-watchlist/readers").answers(
-            not_served("Reading which rules read a watchlist is not served by this OneUptime server yet."),
+            unavailable(STORE_UNAVAILABLE),
             credentials_required(),
-            not_served("Reading which rules read a watchlist is not served by this OneUptime server yet."),
+            unavailable(STORE_UNAVAILABLE),
             not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
         ),
         for_members(
             "/api/security-watchlist/read-now",
             Some("Reading a list from its address takes a role that can edit watchlists."),
-            "Reading a list from its address is not served by this OneUptime server yet.",
+            STORE_UNAVAILABLE,
         ),
         Route::post("/api/security-event/attack-campaigns").answers(
             thrown(StatusCode::INTERNAL_SERVER_ERROR, no_database),
@@ -756,12 +758,12 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         for_principals(
             "/api/security-automatic-response-policy/overview",
             "Reading automatic response policies takes a role that can read playbooks.",
-            "Reading automatic response policies is not served by this OneUptime server yet.",
+            STORE_UNAVAILABLE,
         ),
         for_principals(
             "/api/security-block/check",
             "Checking an address takes a role that can block addresses.",
-            "Checking an address is not served by this OneUptime server yet.",
+            STORE_UNAVAILABLE,
         ),
         Route::post(format!("/api/security-event-connection/{id}/crowdsec/lift-ban")).answers(
             thrown(
@@ -802,29 +804,29 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         for_principals(
             "/api/security-protected-entity/automatic",
             "Reading what OneUptime protects takes a role that can read Protected Entities.",
-            "Reading what OneUptime protects is not served by this OneUptime server yet.",
+            STORE_UNAVAILABLE,
         ),
         for_principals(
             "/api/security-user-erasure-request/progress",
             "Reading how far an erasure has got takes a role that can read Erasure Requests.",
-            "Reading how far an erasure has got is not served by this OneUptime server yet.",
+            STORE_UNAVAILABLE,
         ),
         Route::post("/api/data-security-actions/run").answers(
-            not_served(DATA_SECURITY_NOT_SERVED),
+            unavailable(STORE_UNAVAILABLE),
             credentials_required(),
-            not_served(DATA_SECURITY_NOT_SERVED),
-            not_served(DATA_SECURITY_NOT_SERVED),
+            unavailable(STORE_UNAVAILABLE),
+            unavailable(STORE_UNAVAILABLE),
         ),
         for_members(
             "/api/data-security-custom-data-type/draft-with-ai",
             Some("Describing a data type takes a role that can create data types."),
-            DATA_SECURITY_NOT_SERVED,
+            STORE_UNAVAILABLE,
         ),
         Route::get(format!("/api/data-observability/data-products/{id}/badge?token=t")).answers(
-            Answer::Text(StatusCode::INTERNAL_SERVER_ERROR, DATA_PRODUCT_BADGE_NOT_SERVED.to_string()),
-            Answer::Text(StatusCode::INTERNAL_SERVER_ERROR, DATA_PRODUCT_BADGE_NOT_SERVED.to_string()),
-            Answer::Text(StatusCode::INTERNAL_SERVER_ERROR, DATA_PRODUCT_BADGE_NOT_SERVED.to_string()),
-            Answer::Text(StatusCode::INTERNAL_SERVER_ERROR, DATA_PRODUCT_BADGE_NOT_SERVED.to_string()),
+            Answer::Text(StatusCode::INTERNAL_SERVER_ERROR, STORE_UNAVAILABLE.to_string()),
+            Answer::Text(StatusCode::INTERNAL_SERVER_ERROR, STORE_UNAVAILABLE.to_string()),
+            Answer::Text(StatusCode::INTERNAL_SERVER_ERROR, STORE_UNAVAILABLE.to_string()),
+            Answer::Text(StatusCode::INTERNAL_SERVER_ERROR, STORE_UNAVAILABLE.to_string()),
         ),
     ];
     for uri in [
@@ -873,7 +875,7 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         routes.push(for_principals(
             &format!("/api/security-block/{action}"),
             "Reading where the blocklist is enforced takes a role that can read the blocklist.",
-            "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
+            STORE_UNAVAILABLE,
         ));
     }
     for (uri, by_key) in [
@@ -1098,9 +1100,7 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             None
         )
         .await?,
-        not_served(
-            "Reading where the blocklist is enforced is not served by this OneUptime server yet."
-        )
+        unavailable(STORE_UNAVAILABLE)
     );
 
     // The recommended setup asks for what it would turn on: each part
@@ -1165,7 +1165,7 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         "Asking for a group's fix takes permission to read Data Security issues across the whole project.";
     assert_eq!(
         ask(&router, Method::POST, &plan, &labelled_admin, None).await?,
-        not_served(DATA_SECURITY_NOT_SERVED)
+        unavailable(STORE_UNAVAILABLE)
     );
     assert_eq!(
         ask(&router, Method::POST, &fix, &labelled_admin, None).await?,
@@ -1199,16 +1199,16 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
     );
     assert_eq!(
         ask(&router, Method::POST, &plan, &issue_reader_editor, None).await?,
-        not_served(DATA_SECURITY_NOT_SERVED)
+        unavailable(STORE_UNAVAILABLE)
     );
     assert_eq!(
         ask(&router, Method::POST, &fix, &issue_reader_editor, None).await?,
-        not_served(DATA_SECURITY_NOT_SERVED)
+        unavailable(STORE_UNAVAILABLE)
     );
     let viewer_of_issue_groups = member_headers(fresh(), project, "SecurityViewer,EditDataStore");
     assert_eq!(
         ask(&router, Method::POST, &plan, &viewer_of_issue_groups, None).await?,
-        not_served(DATA_SECURITY_NOT_SERVED)
+        unavailable(STORE_UNAVAILABLE)
     );
     let plan_without_issues = member_headers(fresh(), project, "ReadDataSecurityAiProposal");
     assert_eq!(

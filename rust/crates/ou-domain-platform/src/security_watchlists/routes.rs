@@ -12,16 +12,16 @@
 //!   to edit watchlists; what it did - or why it could not - comes back, and is recorded on the
 //!   list as a scheduled read's is.
 //!
-//! Each asks first what Node's route asks of its caller, in Node's words ([`crate::unserved`]),
+//! Each asks first what Node's route asks of its caller, in Node's words ([`crate::caller_guard`]),
 //! and answers what goes wrong as Node's error handler answers what a route throws.
 
 use super::import::{import_values, ImportMode, ImportRequest};
 use super::readers::find_readers;
+use crate::caller_guard::{first_refusal, CallerGuard, Check, Envelope, Model, Permissions};
 use crate::custom_domain_readiness::no_cache_json;
 use crate::served_route::{answer, failed, Call};
 use crate::service_map_details::request_id_of;
 use crate::state::PlatformDomainState;
-use crate::unserved::{first_refusal, Check, Envelope, Model, Permissions, Unserved};
 use crate::RequestHeaders;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -34,31 +34,17 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// What a caller Node's checks let through was told before the import was served; now only a
-/// server composed without its database service answers it.
-pub(crate) const IMPORT_NOT_SERVED: &str =
-    "Importing values into a watchlist is not served by this OneUptime server yet.";
-/// The same, of the readers.
-pub(crate) const READERS_NOT_SERVED: &str =
-    "Reading which rules read a watchlist is not served by this OneUptime server yet.";
-/// The same, of Read Now.
-pub(crate) const READ_NOW_NOT_SERVED: &str =
-    "Reading a list from its address is not served by this OneUptime server yet.";
-
 /// `POST /security-watchlist/import`: signed in, Security Events on, a member of the project, who
 /// may add values to watchlists.
-pub(crate) const IMPORT: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-        Check::CanCreate(
-            "SecurityWatchlistItem",
-            "Importing values takes a role that can add values to watchlists.",
-        ),
-    ],
-    IMPORT_NOT_SERVED,
-);
+pub(crate) const IMPORT: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::SecurityEvents),
+    Check::Member,
+    Check::CanCreate(
+        "SecurityWatchlistItem",
+        "Importing values takes a role that can add values to watchlists.",
+    ),
+]);
 
 /// What replacing a list asks besides: that they may remove its values.
 static REPLACE: [Check; 1] = [Check::Permitted(
@@ -71,28 +57,23 @@ static REPLACE: [Check; 1] = [Check::Permitted(
 
 /// `POST /security-watchlist/readers`: Security Events on and a member of the project. The route
 /// has no sign-in middleware of its own: the member check is its sign-in.
-pub(crate) const READERS: Unserved = Unserved::thrown(
-    &[Check::ProductOn(ProductKey::SecurityEvents), Check::Member],
-    READERS_NOT_SERVED,
-);
+pub(crate) const READERS: CallerGuard =
+    CallerGuard::thrown(&[Check::ProductOn(ProductKey::SecurityEvents), Check::Member]);
 
 /// `POST /security-watchlist/read-now`: signed in, Security Events on, a member of the project,
 /// who may edit watchlists.
-pub(crate) const READ_NOW: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-        Check::Permitted(
-            Permissions::Of(
-                Model::Table("SecurityWatchlist"),
-                DatabaseRequestType::Update,
-            ),
-            "Reading a list from its address takes a role that can edit watchlists.",
+pub(crate) const READ_NOW: CallerGuard = CallerGuard::thrown(&[
+    Check::SignedIn,
+    Check::ProductOn(ProductKey::SecurityEvents),
+    Check::Member,
+    Check::Permitted(
+        Permissions::Of(
+            Model::Table("SecurityWatchlist"),
+            DatabaseRequestType::Update,
         ),
-    ],
-    READ_NOW_NOT_SERVED,
-);
+        "Reading a list from its address takes a role that can edit watchlists.",
+    ),
+]);
 
 /// The three routes, each on its own path: `/security-watchlist/:id` is the table's own.
 pub(crate) fn routes() -> Router<Arc<PlatformDomainState>> {
@@ -108,7 +89,7 @@ async fn post_import(
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
-    static GUARD: Unserved = IMPORT;
+    static GUARD: CallerGuard = IMPORT;
     let params = HashMap::new();
     let call = match Call::begin(&GUARD, &state, &headers, &params, &body).await {
         Ok(call) => call,
@@ -166,7 +147,7 @@ async fn post_readers(
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
-    static GUARD: Unserved = READERS;
+    static GUARD: CallerGuard = READERS;
     let call = match Call::begin(&GUARD, &state, &headers, &HashMap::new(), &body).await {
         Ok(call) => call,
         Err(refused) => return refused,
@@ -184,16 +165,14 @@ async fn post_read_now(
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
-    static GUARD: Unserved = READ_NOW;
+    static GUARD: CallerGuard = READ_NOW;
     let params = HashMap::new();
     let call = match Call::begin(&GUARD, &state, &headers, &params, &body).await {
         Ok(call) => call,
         Err(refused) => return refused,
     };
     let Some(connections) = state.security_connections.as_ref() else {
-        return GUARD
-            .answer_with_state(&state, &headers, &params, &call.body)
-            .await;
+        return GUARD.unavailable_response();
     };
     let request_id = request_id_of(&headers);
     let watchlist_id = match call.body_id("securityWatchlistId", "Choose the watchlist to read.") {

@@ -15,7 +15,6 @@ use axum::Router;
 use chrono::{Duration, Utc};
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
-use ou_analytics_api::telemetry_exception_api::build_telemetry_exception_dashboard_summary_router;
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_ch::{
@@ -106,8 +105,7 @@ fn live_router_with_audit_log(
         AnalyticsApiState::new(ch_client, callers)
             .with_audit_log(audit_log.map(|audit_log| audit_log as Arc<dyn AuditEmitter>)),
     );
-    analytics_router(Arc::clone(&state))
-        .merge(build_telemetry_exception_dashboard_summary_router(state))
+    analytics_router(state)
 }
 
 /// The audit log entry of an exception a merge or an unmerge moved, as Node's

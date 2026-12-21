@@ -14,10 +14,10 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::caller_guard::holds_any_of;
 use crate::dashboards_integrations::{json_error_response, MANAGE_CONNECTION_PERMISSIONS};
 use crate::oauth_state::{self, ConnectCallbackError, ConnectProvider, WorkspaceOAuthStateRecord};
 use crate::state::PlatformDomainState;
-use crate::unserved::holds_any_of;
 use crate::RequestHeaders;
 
 /// Why a connection was refused, as the page it started from is told

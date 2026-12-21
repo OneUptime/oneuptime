@@ -4,11 +4,11 @@ use super::service::{self, is_waf_blocklist_on, CloudWafContext, CloudWafService
 use super::types::{
     cloud_waf_reason, cloud_waf_reasons, AZURE_APP_GATEWAY_WAF_TYPE, AZURE_FRONT_DOOR_WAF_TYPE,
 };
+use crate::caller_guard::{first_refusal, Check, Envelope};
 use crate::security_data_hooks::security_block_cloud_waf::{
     client_addresses, read_inventory_waf, InventoryWafError,
 };
 use crate::state::PlatformDomainState;
-use crate::unserved::{first_refusal, Check, Envelope};
 use crate::{assert_authenticated_project_principal, PlatformError, RequestHeaders};
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};

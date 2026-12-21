@@ -19,11 +19,11 @@
 //! is refused, saying why. As in Node, the email is sent after the answer: a refusal by the mail
 //! server is in the server's log and the project's email log, not in the answer.
 
+use crate::caller_guard::{
+    CallerGuard, Check, Model, Permissions, NOT_AUTHORIZED_FOR_PROJECT, PROJECT_ID_REQUIRED,
+};
 use crate::data_observability::js::{is_falsy, js_string};
 use crate::state::PlatformDomainState;
-use crate::unserved::{
-    Check, Model, Permissions, Unserved, NOT_AUTHORIZED_FOR_PROJECT, PROJECT_ID_REQUIRED,
-};
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::State;
@@ -67,26 +67,21 @@ const NO_MAIL_SERVICE: &str =
 /// Node's middlewares, ahead of the handler: someone signed in
 /// (`requireUserAuthentication`), while Status Pages is on
 /// (`ServerProductRoutes.refuseWhileOff`).
-static ROUTE: Unserved = Unserved::thrown(
-    &[Check::SignedIn, Check::ProductOn(ProductKey::StatusPages)],
-    "",
-);
+static ROUTE: CallerGuard =
+    CallerGuard::thrown(&[Check::SignedIn, Check::ProductOn(ProductKey::StatusPages)]);
 
 /// `TestSendAccess.assertMaySendTestOfSetting` before it reads the page: a person of the project
 /// on a credential that may make changes (`getCaller`), on the plan of the column the test is of
 /// (`assertSwitchOnIsOnPlan`), who may edit status pages (`assertPermittedInProject`).
-static CALLER: Unserved = Unserved::thrown(
-    &[
-        Check::Member,
-        Check::CanWrite,
-        Check::OnPlan(PlanType::Growth),
-        Check::Permitted(
-            Permissions::Of(Model::Table("StatusPage"), DatabaseRequestType::Update),
-            NOT_PERMITTED_MESSAGE,
-        ),
-    ],
-    "",
-);
+static CALLER: CallerGuard = CallerGuard::thrown(&[
+    Check::Member,
+    Check::CanWrite,
+    Check::OnPlan(PlanType::Growth),
+    Check::Permitted(
+        Permissions::Of(Model::Table("StatusPage"), DatabaseRequestType::Update),
+        NOT_PERMITTED_MESSAGE,
+    ),
+]);
 
 /// The page a request names (`!body.statusPageId ||
 /// !ObjectID.isValidUUID(body.statusPageId.toString())`): none for a value JavaScript takes as

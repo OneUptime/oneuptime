@@ -5,11 +5,11 @@
 //! owners the person approves instead.
 
 use super::proposal_actions::{approve, dismiss, undo, ApproveAsk, Press};
+use crate::caller_guard::{page_not_found, CallerGuard};
 use crate::security_data::DS_AI_PROPOSAL;
 use crate::served_route::{answer, Call};
 use crate::service_map_details::request_id_of;
 use crate::state::PlatformDomainState;
-use crate::unserved::{page_not_found, Unserved};
 use crate::RequestHeaders;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, State};
@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 /// Who may press on a proposal: whoever may read it (`AI_PROPOSAL_PERMISSIONS`); each press then
 /// holds the person to the change's own permission.
-static GUARD: Unserved = DS_AI_PROPOSAL;
+static GUARD: CallerGuard = DS_AI_PROPOSAL;
 
 /// `/data-security-ai-proposal/:id/:action`: the press its action names; another action is no
 /// route.

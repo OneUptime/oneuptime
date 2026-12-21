@@ -14,7 +14,7 @@
 //! removing them takes; each refusal names the permission to ask for.
 
 use super::proposal::{read_owner_ref, NamedOwner, OwnerKind, OwnerRef, MAX_PROPOSED_OWNERS};
-use crate::unserved::caller_holds_any;
+use crate::caller_guard::caller_holds_any;
 use ou_database_agent::js::is_js_uuid;
 use ou_db_pg::{find_table, DbError, DeleteBy, InteractionProps, PgService};
 use ou_model_hooks::feed::{member_name, pending_invitee_name, FEED_INVITEE_UNNAMED};

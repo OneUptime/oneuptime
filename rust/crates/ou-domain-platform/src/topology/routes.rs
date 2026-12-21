@@ -1,8 +1,8 @@
 //! HTTP POST handlers for Topology endpoints.
 
 use super::*;
+use crate::caller_guard::CallerGuard;
 use crate::state::PlatformDomainState;
-use crate::unserved::Unserved;
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::State;
@@ -26,7 +26,7 @@ pub(super) fn thrown_bad_data(message: impl Into<String>) -> Response {
 }
 
 pub(super) fn authorize_and_parse_body(
-    auth: &Unserved,
+    auth: &CallerGuard,
     headers: &RequestHeaders,
     body: &Bytes,
 ) -> Result<(String, Value), Response> {

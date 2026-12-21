@@ -21,6 +21,7 @@
 //! read is answered as not checked, which the form says, so the answer never claims that nothing
 //! reads what the rule hides.
 
+use crate::caller_guard::{CallerGuard, Check, Permissions};
 use crate::dashboards_integrations::dashboard_pg_service;
 use crate::data_observability::personal_data_columns::hinted_data_types;
 use crate::drop_filter_impact::{security_events_sources, Signal};
@@ -30,7 +31,6 @@ use crate::telemetry_field_readers::{
     dashboard_readers, monitor_readers, recording_rule_readers, saved_view_readers, slo_readers,
     FieldPart, FieldReference, FieldUse, ReaderQuestion, ReadersOfKind,
 };
-use crate::unserved::{Check, Permissions, Unserved};
 use crate::RequestHeaders;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -54,7 +54,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// Who may ask anything here: a person of the project (`assertAuthenticatedProjectMember`).
-static CALLER: Unserved = Unserved::thrown(&[Check::SignedIn, Check::Member], "");
+static CALLER: CallerGuard = CallerGuard::thrown(&[Check::SignedIn, Check::Member]);
 
 /// Who may write a log or trace scrub rule (`SCRUB_RULE_READERS_PERMISSIONS`).
 const SCRUB_RULE_READERS_PERMISSIONS: &[&str] = &[
@@ -66,13 +66,10 @@ const SCRUB_RULE_READERS_PERMISSIONS: &[&str] = &[
     "EditProjectTraceScrubRule",
 ];
 
-static WRITES_SCRUB_RULES: Unserved = Unserved::thrown(
-    &[Check::Permitted(
-        Permissions::Listed(SCRUB_RULE_READERS_PERMISSIONS),
-        "You do not have permission to create or edit scrub rules, so OneUptime does not say what one would change.",
-    )],
-    "",
-);
+static WRITES_SCRUB_RULES: CallerGuard = CallerGuard::thrown(&[Check::Permitted(
+    Permissions::Listed(SCRUB_RULE_READERS_PERMISSIONS),
+    "You do not have permission to create or edit scrub rules, so OneUptime does not say what one would change.",
+)]);
 
 /// The pattern types a log rule, and a trace rule, may have (`LOG_SCRUB_PATTERN_TYPES`,
 /// `TRACE_SCRUB_PATTERN_TYPES`, which are the same).
@@ -868,7 +865,7 @@ pub async fn find_scrub_rule_readers_with_service(
 
 /// Refused unless the caller passes `checks`.
 async fn refuse(
-    checks: &Unserved,
+    checks: &CallerGuard,
     state: &PlatformDomainState,
     headers: &RequestHeaders,
     body: &Value,

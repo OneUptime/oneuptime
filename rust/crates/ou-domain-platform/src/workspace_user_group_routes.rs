@@ -16,10 +16,10 @@
 //! the server has On-Call switched off, before anything is changed in the
 //! chat. The work is `ou_notifications::workspace_user_groups::manager`'s.
 
+use crate::caller_guard::{first_refusal, Check, Envelope};
 use crate::custom_domain_readiness::no_cache_json;
 use crate::dashboards_integrations::dashboard_pg_service;
 use crate::state::PlatformDomainState;
-use crate::unserved::{first_refusal, Check, Envelope};
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
