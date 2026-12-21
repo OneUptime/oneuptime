@@ -831,3 +831,325 @@ pub(super) fn parse_opt_uuid(raw: Option<&String>) -> Option<Uuid> {
 
 mod pg_previews_and_events;
 mod pg_store;
+
+#[cfg(test)]
+mod stores_unit_tests {
+    use super::*;
+    use crate::sending_health::{
+        ProjectSenderType, ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel,
+        ServerSendingOutcome,
+    };
+    use chrono::Utc;
+    use ou_db_pg::PgRow;
+    use serde_json::json;
+
+    #[derive(Debug)]
+    struct MinimalNotificationStore;
+
+    #[async_trait]
+    impl NotificationDataStore for MinimalNotificationStore {
+        async fn find_call_sms_config(
+            &self,
+            _config_id: &str,
+        ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
+            Ok(None)
+        }
+
+        async fn list_project_twilio_auth_tokens(
+            &self,
+            _project_id: &str,
+        ) -> Result<Vec<String>, DbError> {
+            Ok(Vec::new())
+        }
+
+        async fn create_sms_log(&self, _record: &NewSmsLog) -> Result<String, DbError> {
+            Ok("sms-1".to_owned())
+        }
+
+        async fn find_sms_log_for_callback(
+            &self,
+            _sms_log_id: &str,
+        ) -> Result<Option<SmsLogCallbackRecord>, DbError> {
+            Ok(None)
+        }
+
+        async fn update_sms_log_status(
+            &self,
+            _sms_log_id: &str,
+            _status: &str,
+            _status_message: Option<&str>,
+            _error_code: Option<&str>,
+        ) -> Result<(), DbError> {
+            Ok(())
+        }
+
+        async fn create_call_log(&self, _record: &NewCallLog) -> Result<String, DbError> {
+            Ok("call-1".to_owned())
+        }
+
+        async fn find_call_log_for_callback(
+            &self,
+            _call_log_id: &str,
+        ) -> Result<Option<CallLogCallbackRecord>, DbError> {
+            Ok(None)
+        }
+
+        async fn update_call_log_status(
+            &self,
+            _call_log_id: &str,
+            _status: &str,
+            _status_message: Option<&str>,
+            _error_code: Option<&str>,
+        ) -> Result<(), DbError> {
+            Ok(())
+        }
+
+        async fn create_workspace_log(&self, _record: &NewWorkspaceLog) -> Result<String, DbError> {
+            Ok("ws-1".to_owned())
+        }
+
+        async fn find_user_contact(
+            &self,
+            _user_id: &str,
+        ) -> Result<Option<UserContactRecord>, DbError> {
+            Ok(None)
+        }
+
+        async fn list_user_push_devices(
+            &self,
+            _user_id: &str,
+        ) -> Result<Vec<UserPushDeviceRecord>, DbError> {
+            Ok(Vec::new())
+        }
+
+        async fn find_incoming_call_policy(
+            &self,
+            _policy_id: &str,
+        ) -> Result<Option<PolicyPhoneOwnerRecord>, DbError> {
+            Ok(None)
+        }
+
+        async fn is_phone_number_attached(&self, _phone_number: &str) -> Result<bool, DbError> {
+            Ok(false)
+        }
+
+        async fn attach_policy_phone_number(
+            &self,
+            _params: &AttachPolicyPhoneNumber<'_>,
+        ) -> Result<String, DbError> {
+            Ok("row-1".to_owned())
+        }
+
+        async fn list_policy_phone_numbers(
+            &self,
+            _policy_id: &str,
+        ) -> Result<Vec<PolicyPhoneNumberRow>, DbError> {
+            Ok(Vec::new())
+        }
+
+        async fn delete_policy_phone_number(&self, _row_id: &str) -> Result<(), DbError> {
+            Ok(())
+        }
+
+        async fn clear_legacy_policy_phone_number(&self, _policy_id: &str) -> Result<(), DbError> {
+            Ok(())
+        }
+
+        async fn find_preview_incident(
+            &self,
+            _project_id: &str,
+            _incident_id: &str,
+            _caller_props: &InteractionProps,
+        ) -> Result<Option<PreviewIncidentRecord>, DbError> {
+            Ok(None)
+        }
+
+        async fn list_preview_status_pages(
+            &self,
+            _project_id: &str,
+            _monitor_ids: &[String],
+            _status_page_ids: &[String],
+            _event_type: &str,
+            _caller_props: &InteractionProps,
+        ) -> Result<PreviewStatusPagesResult, DbError> {
+            Ok(PreviewStatusPagesResult::default())
+        }
+    }
+
+    #[tokio::test]
+    async fn notification_data_store_defaults_and_helpers_behave_safely(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let wa_cfg = GlobalWhatsAppConfig {
+            access_token: Some("secret-access-token".to_owned()),
+            phone_number_id: Some("100200300".to_owned()),
+            business_account_id: Some("999888777".to_owned()),
+            app_secret: Some("super-secret".to_owned()),
+            webhook_verify_token: Some("verify-secret".to_owned()),
+        };
+        let rendered = format!("{wa_cfg:?}");
+        assert!(rendered.contains("has_access_token: true"));
+        assert!(rendered.contains("has_app_secret: true"));
+        assert!(rendered.contains("has_webhook_verify_token: true"));
+        assert!(rendered.contains("100200300"));
+        assert!(!rendered.contains("secret-access-token"));
+        assert!(!rendered.contains("super-secret"));
+        assert!(!rendered.contains("verify-secret"));
+
+        let missing_err = no_call_sms_config_table();
+        assert!(missing_err.to_string().contains("ProjectCallSMSConfig"));
+
+        let mut row = PgRow::new();
+        row.insert("null_col".to_owned(), Value::Null);
+        row.insert("str_col".to_owned(), json!("  hello  "));
+        row.insert("wrapped_col".to_owned(), json!({ "value": "  nested  " }));
+        row.insert("empty_wrapped".to_owned(), json!({ "value": "   " }));
+        row.insert("num_col".to_owned(), json!(42));
+        row.insert("empty_str".to_owned(), json!("   "));
+        assert_eq!(pg_string_field(&row, "missing"), None);
+        assert_eq!(pg_string_field(&row, "null_col"), None);
+        assert_eq!(pg_string_field(&row, "str_col").as_deref(), Some("hello"));
+        assert_eq!(
+            pg_string_field(&row, "wrapped_col").as_deref(),
+            Some("nested")
+        );
+        assert_eq!(pg_string_field(&row, "empty_wrapped"), None);
+        assert_eq!(pg_string_field(&row, "num_col").as_deref(), Some("42"));
+        assert_eq!(pg_string_field(&row, "empty_str"), None);
+
+        let store = MinimalNotificationStore;
+        let props = InteractionProps::default();
+        store.check_call_sms_config_plan(&props).await?;
+        assert!(store
+            .call_sms_config_to_test("cfg", &props)
+            .await?
+            .is_none());
+        assert!(!store.project_channel_is_on("proj", false).await?);
+
+        let msg_log = NewMessageLog {
+            to: "+15551234567".to_owned(),
+            message_text: "hi".to_owned(),
+            status: "Sent".to_owned(),
+            ..NewMessageLog::default()
+        };
+        assert!(store.create_telegram_log(&msg_log).await?.is_none());
+        assert!(store.create_whatsapp_log(&msg_log).await?.is_none());
+        assert!(
+            store
+                .move_sms_log_status("sms-1", Some("Sending"), "Sent", None, None)
+                .await?
+        );
+        assert!(store.find_server_telegram_bot_token().await?.is_none());
+        assert!(store.find_server_whatsapp_credentials().await?.is_none());
+        assert!(store
+            .find_workspace_auth_token("proj", "Slack")
+            .await?
+            .is_none());
+        assert!(store
+            .list_call_sms_configs_by_provider(Some("proj"), "Telnyx")
+            .await?
+            .is_empty());
+        assert!(store
+            .find_sms_log_by_provider_message_id("ext-1")
+            .await?
+            .is_none());
+        assert!(store
+            .find_call_log_by_provider_call_id("call-1")
+            .await?
+            .is_none());
+        assert!(store.find_call_log_call_data("call-1").await?.is_none());
+        store
+            .set_sms_log_provider_message_id("sms-1", "ext-1")
+            .await?;
+        store
+            .set_call_log_provider_call_id("call-1", "ext-2")
+            .await?;
+        store.set_sms_log_cost("sms-1", 10).await?;
+        store.set_call_log_cost("call-1", 25).await?;
+        assert!(store
+            .load_server_telephony_config()
+            .await?
+            .twilio_credentials(false)
+            .is_none());
+        assert!(store
+            .load_global_telegram_config()
+            .await?
+            .bot_token
+            .is_none());
+        store
+            .save_global_telegram_config(Some("tok"), Some("bot"), Some("sec"), Some(true))
+            .await?;
+        assert!(store
+            .load_global_whatsapp_config()
+            .await?
+            .access_token
+            .is_none());
+        assert!(store.save_global_whatsapp_config(&wa_cfg).await.is_err());
+        assert!(store
+            .load_global_email_event_secrets()
+            .await?
+            .sns_allowed_topic_arns
+            .is_empty());
+        assert!(matches!(
+            store
+                .claim_telegram_verification_code("code", "123", 15)
+                .await?,
+            TelegramVerificationOutcome::Invalid
+        ));
+        assert!(!store.has_active_project_membership("p", "u").await?);
+        let claimed = ClaimedTelegramRow {
+            id: "r1".to_owned(),
+            project_id: "p".to_owned(),
+            user_id: "u".to_owned(),
+        };
+        assert_eq!(
+            store
+                .add_default_telegram_notification_rules(&claimed)
+                .await?,
+            0
+        );
+        assert!(
+            !store
+                .record_on_call_timeline_provider_report("tl-1", "Delivered", "ok")
+                .await?
+        );
+        assert!(!store.is_on_call_timeline_acknowledged("tl-1").await?);
+        assert!(!store.apply_on_call_keypad_digit("tl-1", "1").await?);
+        assert_eq!(
+            store
+                .record_email_delivery_event(
+                    "sendgrid",
+                    EmailDeliveryEventKind::Delivered,
+                    &["m1".to_owned()],
+                    Some("a@example.com"),
+                    None,
+                    None,
+                )
+                .await?,
+            0
+        );
+        store
+            .record_server_sending_health(&ServerSendingOutcome::success(ServerSendingChannel::Sms))
+            .await?;
+        store
+            .record_project_call_sms_sending_health(
+                "p",
+                "c",
+                &ProjectSendingOutcome {
+                    project_id: Uuid::new_v4(),
+                    sender_type: ProjectSenderType::CallSmsConfig,
+                    sender_id: Uuid::new_v4(),
+                    part: ProjectSendingPart::Sms,
+                    succeeded: true,
+                    failure_reason: None,
+                    error_code: None,
+                    at: Utc::now(),
+                },
+            )
+            .await?;
+        assert_eq!(store.deactivate_push_device("tok").await?, 0);
+        assert!(store.load_or_create_vapid_keys().await?.is_none());
+        assert!(store.pg_pool().is_none());
+        assert!(store.pg_service().is_none());
+        Ok(())
+    }
+}

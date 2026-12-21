@@ -437,3 +437,358 @@ pub fn as_auth_resolver(
 ) -> std::sync::Arc<dyn AuthResolver> {
     resolver
 }
+
+#[cfg(test)]
+mod auth_unit_tests {
+    use super::*;
+    use crate::router::admin_email::RequestSessions;
+    use async_trait::async_trait;
+    use axum::http::HeaderValue;
+    use http_body_util::BodyExt;
+    use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+    use ou_db_pg::UserGlobalAccessPermission;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    #[derive(Debug)]
+    struct StaticSessions(fn(&HeaderMap) -> Result<RequestSession, (ExceptionCode, String)>);
+
+    #[async_trait]
+    impl RequestSessions for StaticSessions {
+        async fn read(
+            &self,
+            headers: &HeaderMap,
+        ) -> Result<RequestSession, (ExceptionCode, String)> {
+            (self.0)(headers)
+        }
+    }
+
+    async fn read_body_json(
+        resp: Response,
+    ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await?.to_bytes();
+        let json: Value = serde_json::from_slice(&bytes)?;
+        Ok((status, json))
+    }
+
+    #[tokio::test]
+    async fn auth_refusal_response_maps_every_db_error_and_refused_by(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let cases: Vec<(DbError, StatusCode)> = vec![
+            (
+                DbError::NotAuthenticated("no session".to_owned()),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                DbError::NotAuthorized("denied".to_owned()),
+                StatusCode::from_u16(ExceptionCode::NotAuthorizedException as u16)?,
+            ),
+            (
+                DbError::Forbidden("forbidden".to_owned()),
+                StatusCode::from_u16(ExceptionCode::NotAuthorizedException as u16)?,
+            ),
+            (
+                DbError::BadData("bad input".to_owned()),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                DbError::NotFound("missing".to_owned()),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                DbError::TenantNotFound("no tenant".to_owned()),
+                StatusCode::from_u16(ExceptionCode::TenantNotFoundException as u16)?,
+            ),
+            (
+                DbError::SsoRequired("sso needed".to_owned()),
+                StatusCode::from_u16(ExceptionCode::SsoAuthorizationException as u16)?,
+            ),
+            (
+                DbError::PaymentRequired("pay up".to_owned()),
+                StatusCode::PAYMENT_REQUIRED,
+            ),
+            (
+                DbError::Database("db down".to_owned()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ];
+
+        for (err, expected_status) in cases {
+            let mw = auth_refusal_response(
+                AuthRefusal {
+                    error: DbError::Database(err.to_string()),
+                    refused_by: RefusedBy::Middleware,
+                },
+                "req-mw",
+            );
+            assert_eq!(mw.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+            let eh = auth_refusal_response(
+                AuthRefusal {
+                    error: err,
+                    refused_by: RefusedBy::ErrorHandler,
+                },
+                "req-eh",
+            );
+            let (status, _) = read_body_json(eh).await?;
+            assert_eq!(status, expected_status);
+        }
+
+        // Also cover Middleware branch with a non-500 DbError.
+        let mw_401 = auth_refusal_response(
+            AuthRefusal {
+                error: DbError::NotAuthenticated("expired".to_owned()),
+                refused_by: RefusedBy::Middleware,
+            },
+            "req-401",
+        );
+        let (status, body) = read_body_json(mw_401).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("expired"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn permission_helpers_and_request_sessions_fallback_refuse_closed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let perms = UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![
+                UserPermission::allow("ProjectAdmin"),
+                UserPermission {
+                    is_block_permission: true,
+                    ..UserPermission::allow("ProjectAdmin")
+                },
+            ],
+        };
+        assert!(!tenant_holds_permission_group(&perms, &[]));
+        assert!(!tenant_holds_permission_group(&perms, &["ProjectAdmin"]));
+        assert!(!tenant_holds_record_permission_group(
+            &perms,
+            &["ProjectAdmin"]
+        ));
+
+        assert_eq!(master_admin_only_message(), MASTER_ADMIN_ONLY_MESSAGE);
+        let mut state = NotificationRouterState::default();
+        assert!(!has_auth_resolver(&state));
+        let resolver = as_auth_resolver(Arc::new(InMemoryAuthResolver::new("auth-unit-secret")));
+        state.auth_resolver = Some(Arc::clone(&resolver));
+        assert!(has_auth_resolver(&state));
+
+        // Cover `require_master_admin` with `auth_resolver` present and no access token header.
+        let mut ma_state = NotificationRouterState::default();
+        ma_state.auth_resolver = Some(resolver);
+        ma_state.request_sessions = Some(Arc::new(StaticSessions(|_| {
+            Ok(RequestSession::User {
+                is_master_admin: true,
+            })
+        })));
+        let ma = require_master_admin(&ma_state, &HeaderMap::new(), "req-ma")
+            .await
+            .map_err(|_| "expected master admin")?;
+        assert!(ma.user_id.is_none());
+
+        // Cover all 5 outcomes of `request_sessions` fallback when `auth_resolver` is None.
+        let access = ProjectRouteAccess {
+            required_permission_groups: &[],
+            record_scoped_permission_groups: &[],
+            require_write: true,
+            require_human_user: true,
+            permission_refusal: PROJECT_PERMISSION_REFUSAL_MESSAGE,
+        };
+        let not_auth_status = StatusCode::from_u16(ExceptionCode::NotAuthorizedException as u16)?;
+        let session_cases: Vec<(
+            fn(&HeaderMap) -> Result<RequestSession, (ExceptionCode, String)>,
+            StatusCode,
+            &str,
+            &str,
+        )> = vec![
+            (
+                |_| {
+                    Err((
+                        ExceptionCode::BadDataException,
+                        "session backend unavailable".to_owned(),
+                    ))
+                },
+                StatusCode::BAD_REQUEST,
+                "message",
+                "session backend unavailable",
+            ),
+            (
+                |_| Ok(RequestSession::None),
+                StatusCode::UNAUTHORIZED,
+                "message",
+                ACCESS_TOKEN_REQUIRED_MESSAGE,
+            ),
+            (
+                |_| Ok(RequestSession::Invalid),
+                StatusCode::UNAUTHORIZED,
+                "message",
+                INVALID_ACCESS_TOKEN_MESSAGE,
+            ),
+            (
+                |_| Ok(RequestSession::Blocked),
+                StatusCode::UNAUTHORIZED,
+                "message",
+                USER_BLOCKED_MESSAGE,
+            ),
+            (
+                |_| {
+                    Ok(RequestSession::User {
+                        is_master_admin: false,
+                    })
+                },
+                not_auth_status,
+                "error",
+                PROJECT_PERMISSION_REFUSAL_MESSAGE,
+            ),
+        ];
+
+        for (handler, expected_status, field, expected_msg) in session_cases {
+            let mut s = NotificationRouterState::default();
+            s.request_sessions = Some(Arc::new(StaticSessions(handler)));
+            let Err(resp) = require_authenticated_project_member(
+                &s,
+                &HeaderMap::new(),
+                None,
+                &access,
+                "req-fb",
+            )
+            .await
+            else {
+                return Err("expected refusal when auth_resolver is absent".into());
+            };
+            let (status, body) = read_body_json(resp).await?;
+            assert_eq!(status, expected_status);
+            assert_eq!(body[field], expected_msg);
+        }
+
+        // Cover `auth_resolver` returning an AuthRefusal, API key refused by `require_human_user`,
+        // and missing project ID.
+        let mem = Arc::new(InMemoryAuthResolver::new("auth-unit-secret-2"));
+        let user_id = Uuid::new_v4().to_string();
+        let project_id = Uuid::new_v4().to_string();
+        mem.add_project(ProjectAuthState {
+            project_id: project_id.clone(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        mem.set_user_global_permissions(
+            &user_id,
+            UserGlobalAccessPermission {
+                project_ids: vec![project_id.clone()],
+                global_permissions: vec!["Public".to_owned(), "User".to_owned()],
+            },
+        );
+        let human_tok = mem
+            .sign_user_jwt(&UserSessionClaims {
+                user_id: user_id.clone(),
+                session_id: Some("sess-h".to_owned()),
+                is_master_admin: false,
+                exp: Some(chrono::Utc::now().timestamp() + 3600),
+            })
+            .map_err(|e| format!("jwt sign: {e}"))?;
+        let api_key_uuid = Uuid::new_v4();
+        mem.add_project_api_key(
+            api_key_uuid,
+            &project_id,
+            Uuid::new_v4().to_string(),
+            "TestKey",
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: vec![UserPermission::allow("ProjectAdmin")],
+            },
+            false,
+        );
+        let mut resolved_state = NotificationRouterState::default();
+        resolved_state.auth_resolver = Some(mem);
+
+        // 1. Invalid token -> AuthRefusal mapped via auth_refusal_response
+        let mut bad_headers = HeaderMap::new();
+        bad_headers.insert(
+            "authorization",
+            HeaderValue::from_static("Bearer invalid-token-xyz"),
+        );
+        let Err(resp) = require_authenticated_project_member(
+            &resolved_state,
+            &bad_headers,
+            None,
+            &access,
+            "req-bad-tok",
+        )
+        .await
+        else {
+            return Err("expected invalid token refusal".into());
+        };
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Human token without tenantid header -> 400 "Project ID not found in request"
+        let mut no_proj_headers = HeaderMap::new();
+        no_proj_headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {human_tok}"))?,
+        );
+        let Err(resp) = require_authenticated_project_member(
+            &resolved_state,
+            &no_proj_headers,
+            None,
+            &access,
+            "req-no-proj",
+        )
+        .await
+        else {
+            return Err("expected missing project id refusal".into());
+        };
+        let (status, body) = read_body_json(resp).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "Project ID not found in request");
+
+        // 3. API key with `require_human_user: true` -> 403 (or 401 if API key has no user_id)
+        let mut api_headers = HeaderMap::new();
+        api_headers.insert("apikey", HeaderValue::from_str(&api_key_uuid.to_string())?);
+        api_headers.insert("tenantid", HeaderValue::from_str(&project_id)?);
+        let Err(resp) = require_authenticated_project_member(
+            &resolved_state,
+            &api_headers,
+            None,
+            &access,
+            "req-apikey",
+        )
+        .await
+        else {
+            return Err("expected api key refusal".into());
+        };
+        assert!(resp.status() == not_auth_status || resp.status() == StatusCode::UNAUTHORIZED);
+
+        // Also cover API key paired with human session (both user_id and api_key_id set)
+        let mut both_headers = HeaderMap::new();
+        both_headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {human_tok}"))?,
+        );
+        both_headers.insert("apikey", HeaderValue::from_str(&api_key_uuid.to_string())?);
+        both_headers.insert("tenantid", HeaderValue::from_str(&project_id)?);
+        let Err(resp_both) = require_authenticated_project_member(
+            &resolved_state,
+            &both_headers,
+            None,
+            &access,
+            "req-both",
+        )
+        .await
+        else {
+            return Err("expected human+apikey refusal".into());
+        };
+        assert!(
+            resp_both.status() == not_auth_status || resp_both.status() == StatusCode::UNAUTHORIZED
+        );
+
+        Ok(())
+    }
+}

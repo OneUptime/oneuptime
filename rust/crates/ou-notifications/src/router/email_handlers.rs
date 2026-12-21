@@ -702,10 +702,12 @@ pub(super) async fn handle_email_events(
 #[cfg(test)]
 mod sns_cert_and_dedupe_tests {
     use super::*;
+    use async_trait::async_trait;
     use axum::body::Body;
     use axum::http::header;
     use axum::routing::get;
     use axum::Router;
+    use ou_cache::{CacheBackend, CacheError};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -785,6 +787,207 @@ mod sns_cert_and_dedupe_tests {
 
         server.abort();
         chunked_server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sns_cert_validation_cache_dedupe_eviction_and_event_parsing(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        #[derive(Debug)]
+        struct FailingCache {
+            fail_get: bool,
+        }
+
+        #[async_trait]
+        impl CacheBackend for FailingCache {
+            async fn get(&self, _key: &str) -> Result<Option<String>, CacheError> {
+                if self.fail_get {
+                    Err(CacheError::Backend("get down".to_owned()))
+                } else {
+                    Ok(None)
+                }
+            }
+            async fn set(
+                &self,
+                _key: &str,
+                _value: String,
+                _ttl: Duration,
+            ) -> Result<(), CacheError> {
+                Err(CacheError::Backend("set down".to_owned()))
+            }
+            async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+                Ok(())
+            }
+        }
+
+        // 1. read_bounded_sns_cert_response rejects non-UTF8 and non-PEM bodies.
+        let app = Router::new()
+            .route("/nonutf8.pem", get(|| async { vec![0xffu8, 0xfe, 0xfd] }))
+            .route("/notpem.pem", get(|| async { "just plain text" }));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        assert!(fetch_sns_cert_unvalidated(&format!("{base}/nonutf8.pem"))
+            .await
+            .is_err_and(|e| e.contains("UTF-8")));
+        assert!(fetch_sns_cert_unvalidated(&format!("{base}/notpem.pem"))
+            .await
+            .is_err_and(|e| e.contains("PEM certificate")));
+        server.abort();
+
+        // 2. fetch_or_cached_sns_cert hits in-memory cache and rejects invalid SNS cert URLs.
+        let cached_url = format!(
+            "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-{}.pem",
+            Uuid::new_v4().simple()
+        );
+        if let Ok(mut guard) = sns_cert_cache().write() {
+            guard.insert(
+                cached_url.clone(),
+                "-----BEGIN CERTIFICATE-----\nCACHED\n-----END CERTIFICATE-----".to_owned(),
+            );
+        }
+        let hit = fetch_or_cached_sns_cert(&cached_url, &HashMap::new()).await?;
+        assert!(hit.contains("CACHED"));
+
+        let invalid =
+            fetch_or_cached_sns_cert("https://evil.example.com/cert.pem", &HashMap::new()).await;
+        assert!(invalid.is_err_and(|e| e.contains("not a valid amazon sns pem url")));
+
+        // 3. Local dedupe duplicate rejection and bounded eviction when full.
+        let unique_key = format!("test-dedupe-{}", Uuid::new_v4().simple());
+        assert!(claim_email_event_dedupe_local(&unique_key));
+        assert!(!claim_email_event_dedupe_local(&unique_key));
+        {
+            let now = Utc::now().timestamp();
+            if let Ok(mut guard) = email_event_dedupe_cache().write() {
+                for i in 0..MAX_LOCAL_EMAIL_DEDUPE_ENTRIES {
+                    guard.insert(
+                        format!("bulk-evict-{i}"),
+                        now - i64::try_from(i).unwrap_or(0),
+                    );
+                }
+            }
+        }
+        let after_evict = format!("test-after-evict-{}", Uuid::new_v4().simple());
+        assert!(claim_email_event_dedupe_local(&after_evict));
+
+        // 4. CacheBackend get/set error fallback to bounded local dedupe.
+        let ev_get = ParsedEmailEvent {
+            kind: EmailDeliveryEventKind::Delivered,
+            message_ids: vec![format!("msg-get-{}", Uuid::new_v4().simple())],
+            recipient: Some("a@example.com".to_owned()),
+            detail: None,
+            code: None,
+        };
+        let mut s_get = NotificationRouterState::default();
+        s_get.cache = Some(Arc::new(FailingCache { fail_get: true }));
+        assert!(claim_email_event_dedupe(&s_get, "sendgrid", &ev_get).await);
+        assert!(!claim_email_event_dedupe(&s_get, "sendgrid", &ev_get).await);
+
+        let ev_set = ParsedEmailEvent {
+            kind: EmailDeliveryEventKind::Bounced,
+            message_ids: vec![format!("msg-set-{}", Uuid::new_v4().simple())],
+            recipient: Some("b@example.com".to_owned()),
+            detail: None,
+            code: None,
+        };
+        let mut s_set = NotificationRouterState::default();
+        s_set.cache = Some(Arc::new(FailingCache { fail_get: false }));
+        assert!(claim_email_event_dedupe(&s_set, "sendgrid", &ev_set).await);
+        assert!(!claim_email_event_dedupe(&s_set, "sendgrid", &ev_set).await);
+
+        // 5. parse_verified_email_events for mailgun, resend, and amazon-ses (Delivery/Bounce/Reject/Complaint/unknown).
+        let mg_delivered = serde_json::to_vec(&json!({
+            "event-data": {
+                "event": "delivered",
+                "recipient": "mg@example.com",
+                "message": { "headers": { "message-id": "<mg-1@example.com>" } }
+            }
+        }))?;
+        let parsed_mg = parse_verified_email_events("mailgun", &mg_delivered);
+        assert_eq!(parsed_mg.len(), 1);
+        assert_eq!(parsed_mg[0].kind, EmailDeliveryEventKind::Delivered);
+
+        let mg_spam = serde_json::to_vec(&json!({
+            "event-data": { "event": "complained", "recipient": "mg@example.com" }
+        }))?;
+        assert_eq!(
+            parse_verified_email_events("mailgun", &mg_spam)[0].kind,
+            EmailDeliveryEventKind::Spam
+        );
+        let mg_other = serde_json::to_vec(&json!({
+            "event-data": { "event": "opened" }
+        }))?;
+        assert!(parse_verified_email_events("mailgun", &mg_other).is_empty());
+
+        let rs_delivered = serde_json::to_vec(&json!({
+            "type": "email.delivered",
+            "data": { "email_id": "rs-1", "to": ["r@example.com"] }
+        }))?;
+        assert_eq!(
+            parse_verified_email_events("resend", &rs_delivered)[0].kind,
+            EmailDeliveryEventKind::Delivered
+        );
+        let rs_spam = serde_json::to_vec(&json!({
+            "type": "email.complained",
+            "data": { "email_id": "rs-2", "to": "r@example.com" }
+        }))?;
+        assert_eq!(
+            parse_verified_email_events("resend", &rs_spam)[0].kind,
+            EmailDeliveryEventKind::Spam
+        );
+        let rs_other = serde_json::to_vec(&json!({ "type": "email.clicked" }))?;
+        assert!(parse_verified_email_events("resend", &rs_other).is_empty());
+
+        let ses_delivery = serde_json::to_vec(&json!({
+            "Message": serde_json::to_string(&json!({
+                "eventType": "Delivery",
+                "mail": { "messageId": "ses-del-1", "destination": ["d@example.com"] },
+                "delivery": { "recipients": ["d@example.com"], "smtpResponse": "250 OK" }
+            }))?
+        }))?;
+        let del_evs = parse_verified_email_events("amazon-ses", &ses_delivery);
+        assert_eq!(del_evs.len(), 1);
+        assert_eq!(del_evs[0].kind, EmailDeliveryEventKind::Delivered);
+        assert_eq!(del_evs[0].message_ids, vec!["ses-del-1"]);
+        assert_eq!(del_evs[0].detail.as_deref(), Some("250 OK"));
+
+        let ses_bounce = serde_json::to_vec(&json!({
+            "Message": serde_json::to_string(&json!({
+                "notificationType": "Bounce",
+                "mail": { "messageId": "ses-bnc-1" },
+                "bounce": {
+                    "bounceSubType": "General",
+                    "bouncedRecipients": [{
+                        "emailAddress": "b@example.com",
+                        "status": "5.1.1",
+                        "diagnosticCode": "550 No such user"
+                    }]
+                }
+            }))?
+        }))?;
+        let bnc_evs = parse_verified_email_events("amazon-ses", &ses_bounce);
+        assert_eq!(bnc_evs[0].kind, EmailDeliveryEventKind::Bounced);
+        assert_eq!(bnc_evs[0].code.as_deref(), Some("5.1.1"));
+        assert_eq!(bnc_evs[0].detail.as_deref(), Some("550 No such user"));
+
+        let ses_complaint = serde_json::to_vec(&json!({
+            "eventType": "Complaint",
+            "mail": { "messageId": "ses-cmp-1" },
+            "complaint": {
+                "complaintFeedbackType": "abuse",
+                "complainedRecipients": [{ "emailAddress": "c@example.com" }]
+            }
+        }))?;
+        let cmp_evs = parse_verified_email_events("amazon-ses", &ses_complaint);
+        assert_eq!(cmp_evs[0].kind, EmailDeliveryEventKind::Spam);
+        assert_eq!(cmp_evs[0].recipient.as_deref(), Some("c@example.com"));
+
+        let ses_other = serde_json::to_vec(&json!({ "eventType": "Open" }))?;
+        assert!(parse_verified_email_events("amazon-ses", &ses_other).is_empty());
+
         Ok(())
     }
 }
