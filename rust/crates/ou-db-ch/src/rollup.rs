@@ -8,7 +8,7 @@ use crate::mutable_metric::is_mutable_metric_name;
 use crate::query::{
     build_bucket_timestamp_select_statement, push_attribute_group_values, wire_value_to_string,
     AggregateRequest, AggregateShape, AggregationInterval, AggregationType, CompiledQuery,
-    CountRequest, SortOrder, StatementGenerator, MAX_GROUP_BY_ATTRIBUTE_KEYS,
+    CountRequest, SortOrder, StatementGenerator,
 };
 use crate::settings::QuerySettings;
 use crate::statement::{
@@ -565,6 +565,7 @@ impl MetricRollupRouter {
     ) -> Result<MetricAggregatePlan, ClickHouseError> {
         let metric_table = schema_table("MetricItemV3")?;
         let gen = StatementGenerator::new(metric_table, &self.database);
+        gen.validate_aggregate_request(req)?;
 
         // 1. MutableMetricItem path (`argMax(..., version)` + `isDeleted = false` dedup subquery)
         let name_is_mutable = req
@@ -705,7 +706,9 @@ impl MetricRollupRouter {
         let limit = if req.limit == 0 { 1000 } else { req.limit };
         let settings = QuerySettings::for_aggregate();
 
-        let mut stmt = Statement::from_sql(format!("SELECT {agg_expr} as {agg_col}, "));
+        let mut stmt = Statement::from_sql(format!("SELECT {agg_expr} as "));
+        stmt.push_bare_identifier(agg_col)?;
+        stmt.push_sql(", ");
         stmt.append(&bucket_select);
         for g in &req.group_by {
             stmt.push_sql(", ");
@@ -736,7 +739,7 @@ impl MetricRollupRouter {
             stmt.push_sql(" GROUP BY ");
             let mut first = true;
             if bucket_by_time {
-                stmt.push_sql(ts_col);
+                stmt.push_bare_identifier(ts_col)?;
                 first = false;
             }
             for g in &req.group_by {
@@ -762,7 +765,9 @@ impl MetricRollupRouter {
                 });
             }
         } else {
-            stmt.push_sql(&format!(" ORDER BY {ts_col} ASC"));
+            stmt.push_sql(" ORDER BY ");
+            stmt.push_identifier(ts_col);
+            stmt.push_sql(" ASC");
         }
         stmt.push_sql(" LIMIT ");
         stmt.push_param(ChParamType::Int32, limit.to_string());
@@ -980,18 +985,16 @@ impl MetricRollupRouter {
                 stmt.push_sql(")) AND retentionDate >= now()");
             }
             MvWindow::SplitUnion { split, edges } => {
-                let extra_cols = if req.group_by.is_empty() {
-                    String::new()
-                } else {
-                    format!(", {}", req.group_by.join(", "))
-                };
                 let state_cols = METRIC_ROLLUP_STATE_COLUMNS.join(", ");
 
                 stmt.push_sql(" FROM (");
                 // Whole-minute rollup slice
-                stmt.push_sql(&format!(
-                    "SELECT bucketTime{extra_cols}, {state_cols} FROM "
-                ));
+                stmt.push_sql("SELECT bucketTime");
+                for g in &req.group_by {
+                    stmt.push_sql(", ");
+                    stmt.push_identifier(g);
+                }
+                stmt.push_sql(&format!(", {state_cols} FROM "));
                 stmt.push_identifier(&self.database);
                 stmt.push_sql(".");
                 stmt.push_identifier(mv_table);
@@ -1011,9 +1014,15 @@ impl MetricRollupRouter {
 
                 // Raw partial-minute edge slices
                 for edge in edges {
+                    stmt.push_sql(
+                        " UNION ALL SELECT toDateTime(toStartOfMinute(time)) AS bucketTime",
+                    );
+                    for g in &req.group_by {
+                        stmt.push_sql(", ");
+                        stmt.push_identifier(g);
+                    }
                     stmt.push_sql(&format!(
-                        " UNION ALL SELECT toDateTime(toStartOfMinute(time)) AS bucketTime{extra_cols}, \
-                        sumState({METRIC_ROLLUP_VALUE_EXPR}) AS valueSumState, \
+                        ", sumState({METRIC_ROLLUP_VALUE_EXPR}) AS valueSumState, \
                         countState({METRIC_ROLLUP_VALUE_EXPR}) AS valueCountState, \
                         minState({METRIC_ROLLUP_VALUE_EXPR}) AS valueMinState, \
                         maxState({METRIC_ROLLUP_VALUE_EXPR}) AS valueMaxState FROM "
@@ -1026,8 +1035,12 @@ impl MetricRollupRouter {
                     stmt.push_sql(" AND time < ");
                     stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(edge.to));
                     stmt.push_sql(&format!(
-                        " AND retentionDate >= now() AND {METRIC_ROW_HAS_RECORDED_VALUE_SQL} GROUP BY bucketTime{extra_cols}"
+                        " AND retentionDate >= now() AND {METRIC_ROW_HAS_RECORDED_VALUE_SQL} GROUP BY bucketTime"
                     ));
+                    for g in &req.group_by {
+                        stmt.push_sql(", ");
+                        stmt.push_identifier(g);
+                    }
                 }
                 stmt.push_sql(")");
             }
@@ -1081,7 +1094,6 @@ impl MetricRollupRouter {
         gen: &StatementGenerator<'_>,
         interval: AggregationInterval,
     ) -> Result<CompiledQuery, ClickHouseError> {
-        check_group_by_attribute_keys(req)?;
         let where_stmt = gen.to_where_statement(&req.query, Some("MetricItemV3"))?;
         let read_filter = gen.read_filter_sql(Some("MetricItemV3"));
         let source = gen.aggregate_source(
@@ -1109,7 +1121,6 @@ impl MetricRollupRouter {
         level: f64,
         interval: AggregationInterval,
     ) -> Result<CompiledQuery, ClickHouseError> {
-        check_group_by_attribute_keys(req)?;
         let metric_name = req
             .query
             .get("name")
@@ -1121,33 +1132,37 @@ impl MetricRollupRouter {
 
         // Each row fans out into its samples, with its time, its group and its keys' values
         // beside each.
-        let mut kept = vec![req.aggregation_timestamp_column_name.clone()];
+        let mut kept = vec![req.aggregation_timestamp_column_name.as_str()];
         for column in &req.group_by {
-            if !kept.contains(column) {
-                kept.push(column.clone());
+            if !kept.contains(&column.as_str()) {
+                kept.push(column.as_str());
             }
         }
-        let kept = kept.join(", ");
-        let mut source = Statement::from_sql(format!(" FROM (SELECT {kept}"));
+        let mut source = Statement::from_sql(" FROM (SELECT ");
+        push_identifier_list(&mut source, &kept);
         if is_classic {
             // The buckets of one scrape of one series are one histogram.
             push_attribute_group_values(&mut source, req, "__classic_attributes");
             source.push_sql(&format!(
-                ", arrayJoin({}) AS __pcl_pair FROM (\
-                SELECT {kept}, \
-                mapSort(mapFilter((k, v) -> k != 'le', attributes)) AS __classic_attributes, \
-                arraySort(b -> b.1, groupArray(tuple(toFloat64OrZero(attributes['le']), toFloat64(coalesce(value, 0))))) AS __classic_buckets \
-                FROM ",
+                ", arrayJoin({}) AS __pcl_pair FROM (SELECT ",
                 classic_histogram_fanout_expression()
             ));
+            push_identifier_list(&mut source, &kept);
+            source.push_sql(
+                ", mapSort(mapFilter((k, v) -> k != 'le', attributes)) AS __classic_attributes, \
+                arraySort(b -> b.1, groupArray(tuple(toFloat64OrZero(attributes['le']), toFloat64(coalesce(value, 0))))) AS __classic_buckets \
+                FROM ",
+            );
             source.push_identifier(&self.database);
             source.push_sql(".MetricItemV3 WHERE TRUE");
             source.append(&where_stmt);
             source.push_sql(&read_filter);
-            source.push_sql(&format!(
+            source.push_sql(
                 " AND NOT isNaN(ifNull(toFloat64OrNull(attributes['le']), nan)) \
-                GROUP BY primaryEntityId, timeUnixNano, {kept}, __classic_attributes))"
-            ));
+                GROUP BY primaryEntityId, timeUnixNano, ",
+            );
+            push_identifier_list(&mut source, &kept);
+            source.push_sql(", __classic_attributes))");
         } else {
             push_attribute_group_values(&mut source, req, "attributes");
             source.push_sql(&format!(
@@ -1173,14 +1188,13 @@ impl MetricRollupRouter {
     }
 }
 
-/// Refuses an aggregate grouped by more attribute keys than one may be.
-fn check_group_by_attribute_keys(req: &AggregateRequest) -> Result<(), ClickHouseError> {
-    if req.group_by_attribute_keys.len() > MAX_GROUP_BY_ATTRIBUTE_KEYS {
-        return Err(ClickHouseError::BadQuery(format!(
-            "groupByAttributeKeys supports at most {MAX_GROUP_BY_ATTRIBUTE_KEYS} keys."
-        )));
+fn push_identifier_list(stmt: &mut Statement, columns: &[&str]) {
+    for (idx, column) in columns.iter().enumerate() {
+        if idx > 0 {
+            stmt.push_sql(", ");
+        }
+        stmt.push_identifier(column);
     }
-    Ok(())
 }
 
 // ============================================================================
@@ -1344,6 +1358,7 @@ impl SpanProjectionRouter {
     ) -> Result<SpanQueryPlan, ClickHouseError> {
         let span_table = schema_table("SpanItemV3")?;
         let gen = StatementGenerator::new(span_table, &self.database);
+        gen.validate_aggregate_request(req)?;
 
         let agg_expr = match req.aggregation_type {
             AggregationType::Count => "count()",
@@ -1612,6 +1627,7 @@ impl LogProjectionRouter {
     pub fn route_aggregate(&self, req: &AggregateRequest) -> Result<LogQueryPlan, ClickHouseError> {
         let log_table = schema_table("LogItemV3")?;
         let gen = StatementGenerator::new(log_table, &self.database);
+        gen.validate_aggregate_request(req)?;
 
         const ELIGIBLE: &[&str] = &["projectId", "time", "primaryEntityId", "severityText"];
         if req.aggregation_type != AggregationType::Count
@@ -1664,8 +1680,9 @@ impl LogProjectionRouter {
         let limit = if req.limit == 0 { 1000 } else { req.limit };
         let settings = QuerySettings::for_aggregate().with_projections(true);
 
-        let mut stmt =
-            Statement::from_sql(format!("SELECT count() as {}, ", req.aggregate_column_name));
+        let mut stmt = Statement::from_sql("SELECT count() as ");
+        stmt.push_bare_identifier(&req.aggregate_column_name)?;
+        stmt.push_sql(", ");
         stmt.append(&bucket_select);
         for g in &req.group_by {
             stmt.push_sql(", ");
@@ -1947,6 +1964,7 @@ fn append_id_filter(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::query::{TopKConfig, TopKRankBy, MAX_GROUP_BY_ATTRIBUTE_KEYS, MAX_TOP_K_GROUPS};
     use serde_json::json;
 
     #[test]
@@ -2302,6 +2320,199 @@ mod tests {
         assert!(router
             .route_aggregate(&too_many, &MetricRoutingHints::default())
             .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn aggregate_and_rollup_entry_points_reject_sqli_and_unbounded_top_k(
+    ) -> Result<(), ClickHouseError> {
+        let start = DateTime::parse_from_rfc3339("2026-04-01T00:00:00Z")
+            .map_err(|e| ClickHouseError::BadQuery(e.to_string()))?
+            .with_timezone(&Utc);
+        let end = DateTime::parse_from_rfc3339("2026-04-01T06:00:00Z")
+            .map_err(|e| ClickHouseError::BadQuery(e.to_string()))?
+            .with_timezone(&Utc);
+        let sqli = "name, (SELECT count() FROM system.tables)--";
+
+        let base_metric_req = || AggregateRequest {
+            query: map(json!({
+                "projectId": "p1",
+                "name": "http.server.duration",
+                "time": {
+                    "_type": "InBetween",
+                    "startValue": { "_type": "DateTime", "value": "2026-04-01T00:00:00Z" },
+                    "endValue": { "_type": "DateTime", "value": "2026-04-01T06:00:00Z" }
+                }
+            })),
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Avg,
+            aggregate_column_name: "value".to_string(),
+            aggregation_timestamp_column_name: "time".to_string(),
+            aggregation_interval: Some(AggregationInterval::Hour),
+            timezone: None,
+            group_by: vec!["name".to_string()],
+            group_by_attribute_keys: Vec::new(),
+            include_sample_attributes: false,
+            top_k: None,
+            sort: Vec::new(),
+            limit: 100,
+            skip: 0,
+        };
+
+        let metric_table = schema_table("MetricItemV3")?;
+        let metric_gen = StatementGenerator::new(metric_table, "oneuptime");
+        let metric_router = MetricRollupRouter::new("oneuptime");
+
+        // 1. Malicious group_by rejected across every MetricItemV3 path (validate, to_aggregate,
+        //    to_grouped, MV Avg, weighted quantile OTel + classic _bucket, distribution Histogram,
+        //    mutable metric, and topK).
+        let mut bad_group = base_metric_req();
+        bad_group.group_by = vec![sqli.to_string()];
+        assert!(matches!(
+            metric_gen.validate_aggregate_request(&bad_group),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+        assert!(matches!(
+            metric_gen.to_aggregate_statement(&bad_group),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+        assert!(matches!(
+            metric_gen.to_grouped_statement(AggregateShape {
+                req: &bad_group,
+                interval: AggregationInterval::Hour,
+                value: "avg(value)",
+                source: &Statement::from_sql(" FROM oneuptime.MetricItemV3"),
+                ranks_by_column: true,
+            }),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+        assert!(matches!(
+            metric_router.route_aggregate(&bad_group, &MetricRoutingHints::default()),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+
+        let mut bad_p95 = bad_group.clone();
+        bad_p95.aggregation_type = AggregationType::P95;
+        assert!(matches!(
+            metric_router.route_aggregate(&bad_p95, &MetricRoutingHints::default()),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+
+        let mut bad_classic = bad_p95.clone();
+        bad_classic
+            .query
+            .insert("name".to_string(), json!("req_duration_bucket"));
+        assert!(matches!(
+            metric_router.route_aggregate(&bad_classic, &MetricRoutingHints::default()),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+
+        let mut bad_dist = bad_group.clone();
+        assert!(matches!(
+            metric_router.route_aggregate(
+                &bad_dist,
+                &MetricRoutingHints {
+                    point_type: Some("Histogram".to_string()),
+                    ..MetricRoutingHints::default()
+                },
+            ),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+        bad_dist.top_k = Some(TopKConfig {
+            count: 5,
+            rank_by: TopKRankBy::Max,
+        });
+        assert!(matches!(
+            metric_router.route_aggregate(&bad_dist, &MetricRoutingHints::default()),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+
+        let mut bad_mutable = bad_group.clone();
+        bad_mutable
+            .query
+            .insert("name".to_string(), json!("oneuptime.monitor.status"));
+        assert!(matches!(
+            metric_router.route_aggregate(&bad_mutable, &MetricRoutingHints::default()),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+
+        // 2. Malicious aggregate_column_name, timestamp column, and sort column rejected.
+        let mut bad_agg_col = base_metric_req();
+        bad_agg_col.aggregate_column_name = "value) FROM MetricItemV3--".to_string();
+        assert!(matches!(
+            metric_router.route_aggregate(&bad_agg_col, &MetricRoutingHints::default()),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+
+        let mut bad_ts_col = base_metric_req();
+        bad_ts_col.aggregation_timestamp_column_name = "time; DROP TABLE x".to_string();
+        assert!(matches!(
+            metric_router.route_aggregate(&bad_ts_col, &MetricRoutingHints::default()),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+
+        let mut bad_sort = base_metric_req();
+        bad_sort
+            .sort
+            .push((sqli.to_string(), crate::SortOrder::Desc));
+        assert!(matches!(
+            metric_router.route_aggregate(&bad_sort, &MetricRoutingHints::default()),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+
+        // 3. Unknown schema column (even if syntactically a bare identifier) rejected.
+        let mut unknown_group = base_metric_req();
+        unknown_group.group_by = vec!["notAColumn".to_string()];
+        assert!(matches!(
+            metric_router.route_aggregate(&unknown_group, &MetricRoutingHints::default()),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+
+        // 4. Out-of-bounds top_k.count (0 and > MAX_TOP_K_GROUPS) rejected.
+        for bad_count in [0, MAX_TOP_K_GROUPS + 1] {
+            let mut bad_top_k = base_metric_req();
+            bad_top_k.top_k = Some(TopKConfig {
+                count: bad_count,
+                rank_by: TopKRankBy::Max,
+            });
+            assert!(
+                matches!(
+                    metric_router.route_aggregate(&bad_top_k, &MetricRoutingHints::default()),
+                    Err(ClickHouseError::BadQuery(_))
+                ),
+                "expected BadQuery for top_k.count = {bad_count}"
+            );
+        }
+
+        // 5. SpanProjectionRouter and LogProjectionRouter reject malicious group_by & agg column.
+        let span_router = SpanProjectionRouter::new("oneuptime");
+        let mut bad_span = base_metric_req();
+        bad_span.aggregate_column_name = "durationUnixNano".to_string();
+        bad_span.aggregation_timestamp_column_name = "startTime".to_string();
+        bad_span.group_by = vec![sqli.to_string()];
+        assert!(matches!(
+            span_router.route_aggregate(&bad_span),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+
+        let log_router = LogProjectionRouter::new("oneuptime");
+        let mut bad_log = base_metric_req();
+        bad_log.aggregation_type = AggregationType::Count;
+        bad_log.aggregate_column_name = "severityText".to_string();
+        bad_log.group_by = vec![sqli.to_string()];
+        assert!(matches!(
+            log_router.route_aggregate(&bad_log),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+        let mut bad_log_agg = bad_log;
+        bad_log_agg.group_by = vec!["severityText".to_string()];
+        bad_log_agg.aggregate_column_name = "severityText, (SELECT 1)".to_string();
+        assert!(matches!(
+            log_router.route_aggregate(&bad_log_agg),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+
         Ok(())
     }
 }

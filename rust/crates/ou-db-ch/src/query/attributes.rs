@@ -428,10 +428,62 @@ pub(crate) struct AggregateShape<'a> {
     pub(crate) ranks_by_column: bool,
 }
 
-/// What an aggregate groups by beside time: its columns, then its attribute keys' values.
-pub(super) fn group_terms(req: &AggregateRequest) -> Vec<String> {
-    let values = (0..req.group_by_attribute_keys.len()).map(|idx| format!("__attr_grp_{idx}"));
-    req.group_by.iter().cloned().chain(values).collect()
+/// Appends the aggregate's group terms (`req.group_by` as bound identifiers, then `__attr_grp_i`).
+fn push_group_terms(stmt: &mut Statement, req: &AggregateRequest, leading_comma: bool) {
+    let mut first = !leading_comma;
+    for column in &req.group_by {
+        if !first {
+            stmt.push_sql(", ");
+        }
+        stmt.push_identifier(column);
+        first = false;
+    }
+    for idx in 0..req.group_by_attribute_keys.len() {
+        if !first {
+            stmt.push_sql(", ");
+        }
+        stmt.push_sql(&format!("__attr_grp_{idx}"));
+        first = false;
+    }
+}
+
+/// Appends tie-breaker ORDER BY terms (`<term> ASC NULLS LAST`) for all group terms.
+fn push_group_ties(stmt: &mut Statement, req: &AggregateRequest) {
+    let mut first = true;
+    for column in &req.group_by {
+        if !first {
+            stmt.push_sql(", ");
+        }
+        stmt.push_identifier(column);
+        stmt.push_sql(" ASC NULLS LAST");
+        first = false;
+    }
+    for idx in 0..req.group_by_attribute_keys.len() {
+        if !first {
+            stmt.push_sql(", ");
+        }
+        stmt.push_sql(&format!("__attr_grp_{idx} ASC NULLS LAST"));
+        first = false;
+    }
+}
+
+/// Appends `, <group_by>...[, attributes]` for the outer projection of a top-K aggregate.
+fn push_answered_columns(stmt: &mut Statement, req: &AggregateRequest) {
+    for column in &req.group_by {
+        stmt.push_sql(", ");
+        stmt.push_identifier(column);
+    }
+    if !req.group_by_attribute_keys.is_empty() {
+        stmt.push_sql(", attributes");
+    }
+}
+
+/// Appends `, <group_terms>...[, attributes]` carried through the window subquery.
+fn push_carried_columns(stmt: &mut Statement, req: &AggregateRequest) {
+    push_group_terms(stmt, req, true);
+    if !req.group_by_attribute_keys.is_empty() {
+        stmt.push_sql(", attributes");
+    }
 }
 
 /// Each attribute key's value of a row, out of its map `map`, as `__attr_grp_<i>`; with a sample
@@ -494,74 +546,94 @@ pub(super) fn top_groups_statement(
         source,
         ranks_by_column,
     } = shape;
-    let agg_col = req.aggregate_column_name.as_str();
-    let ts_col = req.aggregation_timestamp_column_name.as_str();
+    if top_k.count == 0 || top_k.count > MAX_TOP_K_GROUPS {
+        return Err(ClickHouseError::BadQuery(format!(
+            "A top series read keeps 1 to {MAX_TOP_K_GROUPS} series."
+        )));
+    }
+    let agg_col = bare_identifier(&req.aggregate_column_name)?;
+    let ts_col = bare_identifier(&req.aggregation_timestamp_column_name)?;
+    for col in &req.group_by {
+        bare_identifier(col)?;
+    }
     let rank_by = top_k.rank_by.as_sql();
-    let terms = group_terms(req);
-    let groups = terms.join(", ");
-    let ties = terms
-        .iter()
-        .map(|term| format!("{term} ASC NULLS LAST"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let listed = |columns: &[String]| -> String {
-        columns.iter().map(|column| format!(", {column}")).collect()
-    };
-    let map = (!req.group_by_attribute_keys.is_empty()).then(|| "attributes".to_string());
-    let answered: Vec<String> = req.group_by.iter().cloned().chain(map.clone()).collect();
-    let answered = listed(&answered);
 
     if interval.is_total() {
-        let mut stmt = Statement::from_sql(format!(
-            "SELECT __agg_value AS {agg_col}, __agg_time AS {ts_col}{answered}, __total_groups FROM (SELECT {value} AS __agg_value, min({ts_col}) AS __agg_time{}",
-            listed(&req.group_by)
+        let mut stmt = Statement::from_sql("SELECT __agg_value AS ");
+        stmt.push_bare_identifier(agg_col)?;
+        stmt.push_sql(", __agg_time AS ");
+        stmt.push_bare_identifier(ts_col)?;
+        push_answered_columns(&mut stmt, req);
+        stmt.push_sql(&format!(
+            ", __total_groups FROM (SELECT {value} AS __agg_value, min("
         ));
+        stmt.push_bare_identifier(ts_col)?;
+        stmt.push_sql(") AS __agg_time");
+        for column in &req.group_by {
+            stmt.push_sql(", ");
+            stmt.push_identifier(column);
+        }
         push_attribute_group_map(&mut stmt, req);
         let score = match ranks_by_column {
             true => {
-                stmt.push_sql(&format!(", {rank_by}({agg_col}) AS __group_score"));
+                stmt.push_sql(&format!(", {rank_by}("));
+                stmt.push_bare_identifier(agg_col)?;
+                stmt.push_sql(") AS __group_score");
                 "__group_score"
             }
             false => "__agg_value",
         };
         stmt.push_sql(", count() OVER () AS __total_groups");
         stmt.append(source);
-        stmt.push_sql(&format!(
-            " GROUP BY {groups} ORDER BY {score} DESC NULLS LAST, {ties} LIMIT "
-        ));
+        stmt.push_sql(" GROUP BY ");
+        push_group_terms(&mut stmt, req, false);
+        stmt.push_sql(&format!(" ORDER BY {score} DESC NULLS LAST, "));
+        push_group_ties(&mut stmt, req);
+        stmt.push_sql(" LIMIT ");
         stmt.push_param(ChParamType::Int32, top_k.count.to_string());
         stmt.push_sql(")");
         return Ok(stmt);
     }
 
-    let over_group = format!("OVER (PARTITION BY {groups})");
-    // What a bucket adds to its group's score, and the score.
-    let (ranked, score) = match (ranks_by_column, top_k.rank_by) {
-        (true, TopKRankBy::Max) => (
-            format!(", max({agg_col}) AS __rank_val"),
-            format!("max(__rank_val) {over_group}"),
-        ),
-        (true, TopKRankBy::Avg) => (
-            format!(
-                ", ifNull(sum(toFloat64({agg_col})), 0) AS __rank_sum, count({agg_col}) AS __rank_cnt"
-            ),
-            format!(
-                "sum(__rank_sum) {over_group} / nullIf(sum(__rank_cnt) {over_group}, 0)"
-            ),
-        ),
-        (false, _) => (
-            String::new(),
-            format!("{rank_by}(__agg_value) {over_group}"),
-        ),
-    };
-    let carried: Vec<String> = terms.iter().cloned().chain(map).collect();
-    let carried = listed(&carried);
-    let mut stmt = Statement::from_sql(format!(
-        "SELECT __agg_value AS {agg_col}, __agg_time AS {ts_col}{answered}, __total_groups FROM (\
-         SELECT __agg_value, __agg_time{answered}, __group_rank, max(__group_rank) OVER () AS __total_groups FROM (\
-         SELECT __agg_value, __agg_time{answered}, dense_rank() OVER (ORDER BY __group_score DESC NULLS LAST, {ties}) AS __group_rank FROM (\
-         SELECT __agg_value, __agg_time{carried}, {score} AS __group_score FROM (\
-         SELECT {value} AS __agg_value, "
+    let mut stmt = Statement::from_sql("SELECT __agg_value AS ");
+    stmt.push_bare_identifier(agg_col)?;
+    stmt.push_sql(", __agg_time AS ");
+    stmt.push_bare_identifier(ts_col)?;
+    push_answered_columns(&mut stmt, req);
+    stmt.push_sql(", __total_groups FROM (SELECT __agg_value, __agg_time");
+    push_answered_columns(&mut stmt, req);
+    stmt.push_sql(
+        ", __group_rank, max(__group_rank) OVER () AS __total_groups FROM (\
+         SELECT __agg_value, __agg_time",
+    );
+    push_answered_columns(&mut stmt, req);
+    stmt.push_sql(", dense_rank() OVER (ORDER BY __group_score DESC NULLS LAST, ");
+    push_group_ties(&mut stmt, req);
+    stmt.push_sql(") AS __group_rank FROM (SELECT __agg_value, __agg_time");
+    push_carried_columns(&mut stmt, req);
+    stmt.push_sql(", ");
+    // Score window expression over each group partition.
+    match (ranks_by_column, top_k.rank_by) {
+        (true, TopKRankBy::Max) => {
+            stmt.push_sql("max(__rank_val) OVER (PARTITION BY ");
+            push_group_terms(&mut stmt, req, false);
+            stmt.push_sql(")");
+        }
+        (true, TopKRankBy::Avg) => {
+            stmt.push_sql("sum(__rank_sum) OVER (PARTITION BY ");
+            push_group_terms(&mut stmt, req, false);
+            stmt.push_sql(") / nullIf(sum(__rank_cnt) OVER (PARTITION BY ");
+            push_group_terms(&mut stmt, req, false);
+            stmt.push_sql("), 0)");
+        }
+        (false, _) => {
+            stmt.push_sql(&format!("{rank_by}(__agg_value) OVER (PARTITION BY "));
+            push_group_terms(&mut stmt, req, false);
+            stmt.push_sql(")");
+        }
+    }
+    stmt.push_sql(&format!(
+        " AS __group_score FROM (SELECT {value} AS __agg_value, "
     ));
     stmt.append(&build_bucket_timestamp_select_statement(
         interval,
@@ -569,13 +641,28 @@ pub(super) fn top_groups_statement(
         "__agg_time",
         req.timezone.as_deref(),
     )?);
-    stmt.push_sql(&listed(&terms));
+    push_group_terms(&mut stmt, req, true);
     push_attribute_group_map(&mut stmt, req);
-    stmt.push_sql(&ranked);
+    // What each bucket adds to its group's score.
+    match (ranks_by_column, top_k.rank_by) {
+        (true, TopKRankBy::Max) => {
+            stmt.push_sql(", max(");
+            stmt.push_bare_identifier(agg_col)?;
+            stmt.push_sql(") AS __rank_val");
+        }
+        (true, TopKRankBy::Avg) => {
+            stmt.push_sql(", ifNull(sum(toFloat64(");
+            stmt.push_bare_identifier(agg_col)?;
+            stmt.push_sql(")), 0) AS __rank_sum, count(");
+            stmt.push_bare_identifier(agg_col)?;
+            stmt.push_sql(") AS __rank_cnt");
+        }
+        (false, _) => {}
+    }
     stmt.append(source);
-    stmt.push_sql(&format!(
-        " GROUP BY __agg_time, {groups})))) WHERE __group_rank <= "
-    ));
+    stmt.push_sql(" GROUP BY __agg_time");
+    push_group_terms(&mut stmt, req, true);
+    stmt.push_sql(")))) WHERE __group_rank <= ");
     stmt.push_param(ChParamType::Int32, top_k.count.to_string());
     Ok(stmt)
 }

@@ -6,8 +6,8 @@
 
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{
-    AggregateRequest, AggregationInterval, AggregationType, ClickHouseClient, MetricRollupRouter,
-    MetricRoutingHints, TopKConfig, TopKRankBy,
+    AggregateRequest, AggregationInterval, AggregationType, ClickHouseClient, ClickHouseError,
+    LogProjectionRouter, MetricRollupRouter, MetricRoutingHints, TopKConfig, TopKRankBy,
 };
 use serde_json::{json, Map, Value};
 
@@ -241,5 +241,208 @@ async fn a_metric_is_read_by_the_value_of_an_attribute() -> TestResult {
         let (lines, _) = series(&rows(&client, &latency, "Histogram").await?);
         assert_eq!(lines, of(&["eu 00 4"]));
     }
+    Ok(())
+}
+
+/// Verifies that column `group_by` identifiers bind and execute cleanly against real ClickHouse
+/// across every aggregate/rollup path (MV Avg, raw + topK bucketed/Total, OTel & classic weighted
+/// quantile P95, distribution Histogram, and LogProjectionRouter), while malicious `group_by`
+/// expressions are rejected before execution (#16092).
+#[tokio::test]
+async fn column_group_by_executes_safely_and_rejects_sqli_on_live_clickhouse() -> TestResult {
+    let (_db, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let points = [
+        point(
+            "cpu.usage",
+            10,
+            json!({ "region": "eu" }),
+            json!({ "value": 20.0 }),
+        )?,
+        point(
+            "cpu.usage",
+            70,
+            json!({ "region": "eu" }),
+            json!({ "value": 40.0 }),
+        )?,
+        point(
+            "mem.usage",
+            20,
+            json!({ "region": "us" }),
+            json!({ "value": 80.0 }),
+        )?,
+        point(
+            "latency.hist",
+            10,
+            json!({ "region": "eu" }),
+            json!({ "metricPointType": "Histogram", "count": 4, "sum": 40.0 }),
+        )?,
+        point(
+            "http_duration_bucket",
+            10,
+            json!({ "region": "eu", "le": "0.5" }),
+            json!({ "value": 5.0, "metricPointType": "Sum" }),
+        )?,
+        point(
+            "http_duration_bucket",
+            10,
+            json!({ "region": "eu", "le": "+Inf" }),
+            json!({ "value": 10.0, "metricPointType": "Sum" }),
+        )?,
+    ];
+    client
+        .insert_json_each_row_bytes("MetricItemV3", points.concat().as_bytes())
+        .await?;
+
+    let start: DateTime<Utc> = START.parse()?;
+    let end = start + Duration::minutes(10);
+    let moment = |at: DateTime<Utc>| json!({ "_type": "DateTime", "value": at.to_rfc3339() });
+    let log_at = start + Duration::seconds(30);
+    let log_rows = format!(
+        "{}\n{}\n",
+        json!({
+            "_id": "log-1",
+            "projectId": "p1",
+            "primaryEntityId": "svc-a",
+            "severityText": "ERROR",
+            "body": "boom",
+            "time": log_at.format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
+            "timeUnixNano": log_at.timestamp_nanos_opt(),
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": log_at.format("%Y-%m-%d %H:%M:%S").to_string(),
+        }),
+        json!({
+            "_id": "log-2",
+            "projectId": "p1",
+            "primaryEntityId": "svc-a",
+            "severityText": "INFO",
+            "body": "ok",
+            "time": log_at.format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
+            "timeUnixNano": log_at.timestamp_nanos_opt(),
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": log_at.format("%Y-%m-%d %H:%M:%S").to_string(),
+        })
+    );
+    client
+        .insert_json_each_row_bytes("LogItemV3", log_rows.as_bytes())
+        .await?;
+
+    let make_req = |name_filter: Option<&str>, agg: AggregationType| AggregateRequest {
+        query: {
+            let mut q = Map::new();
+            q.insert("projectId".to_owned(), json!("p1"));
+            if let Some(n) = name_filter {
+                q.insert("name".to_owned(), json!(n));
+            }
+            q.insert(
+                "time".to_owned(),
+                json!({ "_type": "InBetween", "startValue": moment(start), "endValue": moment(end) }),
+            );
+            q
+        },
+        start_timestamp: start,
+        end_timestamp: end,
+        aggregation_type: agg,
+        aggregate_column_name: "value".to_owned(),
+        aggregation_timestamp_column_name: "time".to_owned(),
+        aggregation_interval: Some(AggregationInterval::FiveMinutes),
+        timezone: None,
+        group_by: vec!["name".to_owned()],
+        group_by_attribute_keys: Vec::new(),
+        include_sample_attributes: false,
+        top_k: None,
+        sort: Vec::new(),
+        limit: 100,
+        skip: 0,
+    };
+
+    // 1. Avg grouped by column `name`, plain + topK (bucketed & Total).
+    let mut avg_req = make_req(None, AggregationType::Avg);
+    let found = rows(&client, &avg_req, "Gauge").await?;
+    assert!(found
+        .iter()
+        .any(|r| r.get("name") == Some(&json!("cpu.usage"))));
+    assert!(found
+        .iter()
+        .any(|r| r.get("name") == Some(&json!("mem.usage"))));
+
+    avg_req.top_k = top(1, TopKRankBy::Max);
+    let top_bucketed = rows(&client, &avg_req, "Gauge").await?;
+    assert_eq!(top_bucketed.len(), 1);
+    assert_eq!(top_bucketed[0].get("name"), Some(&json!("mem.usage")));
+
+    avg_req.aggregation_interval = Some(AggregationInterval::Total);
+    let top_total = rows(&client, &avg_req, "Gauge").await?;
+    assert_eq!(top_total.len(), 1);
+    assert_eq!(top_total[0].get("name"), Some(&json!("mem.usage")));
+
+    // 2. OTel P95 weighted quantile grouped by column `name` (plain + topK).
+    let mut p95_req = make_req(Some("cpu.usage"), AggregationType::P95);
+    let p95_rows = rows(&client, &p95_req, "Gauge").await?;
+    assert_eq!(p95_rows.len(), 1);
+    assert_eq!(p95_rows[0].get("name"), Some(&json!("cpu.usage")));
+
+    p95_req.top_k = top(1, TopKRankBy::Max);
+    let p95_top = rows(&client, &p95_req, "Gauge").await?;
+    assert_eq!(p95_top.len(), 1);
+    assert_eq!(p95_top[0].get("name"), Some(&json!("cpu.usage")));
+
+    // 3. Classic `_bucket` P95 grouped by column `name`.
+    let classic_req = make_req(Some("http_duration_bucket"), AggregationType::P95);
+    let classic_rows = rows(&client, &classic_req, "Sum").await?;
+    assert_eq!(classic_rows.len(), 1);
+    assert_eq!(
+        classic_rows[0].get("name"),
+        Some(&json!("http_duration_bucket"))
+    );
+
+    // 4. Distribution Histogram Avg grouped by column `name` (plain + topK).
+    let mut dist_req = make_req(Some("latency.hist"), AggregationType::Avg);
+    for tk in [None, top(1, TopKRankBy::Max)] {
+        dist_req.top_k = tk;
+        let dist_rows = rows(&client, &dist_req, "Histogram").await?;
+        assert_eq!(dist_rows.len(), 1);
+        assert_eq!(dist_rows[0].get("name"), Some(&json!("latency.hist")));
+        assert_eq!(dist_rows[0].get("value").and_then(figure), Some(10.0));
+    }
+
+    // 5. LogProjectionRouter grouped by column `severityText`.
+    let log_req = AggregateRequest {
+        query: json!({
+            "projectId": "p1",
+            "time": { "_type": "InBetween", "startValue": moment(start), "endValue": moment(end) },
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        start_timestamp: start,
+        end_timestamp: end,
+        aggregation_type: AggregationType::Count,
+        aggregate_column_name: "_id".to_owned(),
+        aggregation_timestamp_column_name: "time".to_owned(),
+        aggregation_interval: Some(AggregationInterval::FiveMinutes),
+        timezone: None,
+        group_by: vec!["severityText".to_owned()],
+        group_by_attribute_keys: Vec::new(),
+        include_sample_attributes: false,
+        top_k: None,
+        sort: Vec::new(),
+        limit: 100,
+        skip: 0,
+    };
+    let log_plan = LogProjectionRouter::new(client.database()).route_aggregate(&log_req)?;
+    let log_result = client
+        .query_statement_json_values(&log_plan.compiled.statement, &log_plan.compiled.settings)
+        .await?;
+    assert_eq!(log_result.len(), 2);
+
+    // 6. SQLi payload in `group_by` fails cleanly before hitting ClickHouse.
+    let mut sqli_req = make_req(Some("cpu.usage"), AggregationType::P95);
+    sqli_req.group_by = vec!["name, (SELECT count() FROM system.tables)--".to_owned()];
+    assert!(matches!(
+        MetricRollupRouter::new(client.database())
+            .route_aggregate(&sqli_req, &MetricRoutingHints::default()),
+        Err(ClickHouseError::BadQuery(_))
+    ));
+
     Ok(())
 }
