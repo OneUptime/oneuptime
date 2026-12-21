@@ -18,6 +18,14 @@ use tokio::net::TcpStream;
 const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    run_process(
+        &args,
+        EnvSource::from_process_env().map_err(|e| e.to_string()),
+    )
+}
+
+fn run_process(args: &[String], env: Result<EnvSource, String>) -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -28,7 +36,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let env = match EnvSource::from_process_env() {
+    let env = match env {
         Ok(env) => env,
         Err(error) => {
             eprintln!("The SIP voice gateway could not read its environment: {error}");
@@ -36,8 +44,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let args: Vec<String> = std::env::args().collect();
-    runtime.block_on(run_command(&args, &env))
+    runtime.block_on(run_command(args, &env))
 }
 
 /// Runs either the `healthcheck` subcommand or the SIP voice gateway server.
@@ -136,7 +143,7 @@ fn is_healthcheck_status_ok(head: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{healthcheck, healthcheck_at, is_healthcheck_status_ok, run_command};
+    use super::{healthcheck, healthcheck_at, is_healthcheck_status_ok, run_command, run_process};
     use ou_config::EnvSource;
     use std::process::ExitCode;
     use std::time::Duration;
@@ -263,5 +270,21 @@ mod tests {
         assert_eq!(run_command(&serve_args, &bad_env).await, ExitCode::FAILURE);
 
         Ok(())
+    }
+
+    #[test]
+    fn run_process_handles_env_error_and_healthcheck_dispatch() {
+        let hc_args = vec![
+            "oneuptime-sip-voice-gateway".to_string(),
+            "healthcheck".to_string(),
+        ];
+        assert_eq!(
+            run_process(&hc_args, Err("bad env".to_string())),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            run_process(&hc_args, Ok(EnvSource::from_pairs([("PORT", "70000")])),),
+            ExitCode::FAILURE
+        );
     }
 }

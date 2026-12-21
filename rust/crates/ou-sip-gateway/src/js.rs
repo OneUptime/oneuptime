@@ -328,5 +328,28 @@ mod tests {
         assert_eq!(timer_delay_ms(f64::NAN), 1);
         assert_eq!(timer_delay_ms(500.7), 500);
         assert_eq!(timer_delay_ms(3_000_000_000.0), 1);
+
+        // Edge cases for NaN/Infinity, loop bounds, and JSON coercions.
+        assert!(max(f64::NAN, 1.0).is_nan());
+        assert!(min(1.0, f64::NAN).is_nan());
+        assert_eq!(loop_count(f64::NAN), 0);
+        assert_eq!(loop_count(-1.0), 0);
+        assert_eq!(loop_count(f64::MAX), u64::MAX);
+        assert_eq!(to_int16(f64::NAN), 0);
+        assert_eq!(to_int32(f64::INFINITY), 0);
+        assert_eq!(number_to_string(f64::INFINITY), "Infinity");
+        assert_eq!(number_to_string(f64::NEG_INFINITY), "-Infinity");
+        assert_eq!(number_to_string(0.0), "0");
+        assert_eq!(number_to_string(1e-7), "1e-7");
+        assert_eq!(number_to_string(1.25e21), "1.25e+21");
+        assert_eq!(number_to_string(1.5e20), "150000000000000000000");
+        assert!(!truthy(&Value::Null));
+        assert!(truthy(&json!(true)));
+        assert_eq!(string_of(&Value::Null), "null");
+        assert_eq!(string_of(&json!(false)), "false");
+        assert_eq!(number_of(&Value::Null), 0.0);
+        assert_eq!(number_of(&json!(false)), 0.0);
+        assert_eq!(number_of(&json!([42])), 42.0);
+        assert!(number_of(&json!({"k": 1})).is_nan());
     }
 }

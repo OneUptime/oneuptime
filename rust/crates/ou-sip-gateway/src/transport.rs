@@ -633,6 +633,70 @@ mod tests {
                 .await
                 .is_none()
         );
+
+        // Debug formatting, detect_local_ip variants (IPv6, hostname, loopback),
+        // non-loopback UDP bind, stream send-after-close, and stream buffer cap disconnect.
+        assert_eq!(detect_local_ip("localhost").await, "127.0.0.1");
+        assert_eq!(detect_local_ip("::1").await, "127.0.0.1");
+        assert_eq!(detect_local_ip("2001:db8::1").await, "127.0.0.1");
+        assert!(!detect_local_ip("nonexistent.invalid").await.is_empty());
+
+        let udp_any = open_sip_transport(
+            &SipEndpointConfig {
+                pbx_host: "localhost".to_string(),
+                pbx_port: 5060.0,
+                transport: SipTransportKind::Udp,
+                ..SipEndpointConfig::default()
+            },
+            1000,
+        )
+        .await?;
+        assert!(format!("{udp_any:?}").contains("SipTransport"));
+        udp_any.close();
+
+        // TCP stream sends error after close(), and closes when peer floods past MAX_SIP_STREAM_BUFFER_BYTES.
+        let flood_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let flood_port = flood_listener.local_addr()?.port();
+        let flood_srv = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = flood_listener.accept().await {
+                let junk = vec![b'A'; 128 * 1024];
+                for _ in 0..16 {
+                    if sock.write_all(&junk).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let tcp_flood = open_sip_transport(
+            &SipEndpointConfig {
+                pbx_host: "127.0.0.1".to_string(),
+                pbx_port: f64::from(flood_port),
+                transport: SipTransportKind::Tcp,
+                ..SipEndpointConfig::default()
+            },
+            2000,
+        )
+        .await?;
+        assert!(format!("{tcp_flood:?}").contains("TCP"));
+        let _ = flood_srv.await;
+        tcp_flood.close();
+        assert!(tcp_flood
+            .send(b"OPTIONS sip:a@b SIP/2.0\r\n\r\n")
+            .await
+            .is_err());
+
+        // Lagged broadcast receiver skips lagged error and still receives next message.
+        let (lag_tx, mut lag_rx) = broadcast::channel::<Arc<SipMessage>>(1);
+        let msg = Arc::new(parse_sip_message(
+            b"SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP 127.0.0.1:5060\r\nFrom: <sip:a@b>\r\nTo: <sip:a@b>\r\nCall-ID: lag1\r\nCSeq: 1 OPTIONS\r\nContent-Length: 0\r\n\r\n",
+        )?);
+        let _ = lag_tx.send(Arc::clone(&msg));
+        let _ = lag_tx.send(Arc::clone(&msg));
+        assert!(
+            wait_for_message(&mut lag_rx, Duration::from_secs(1), |m| m.code() == 200)
+                .await
+                .is_some()
+        );
         Ok(())
     }
 }
