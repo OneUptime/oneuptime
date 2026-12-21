@@ -184,13 +184,20 @@ impl<'c> Event<'c> {
         let end = match time_of(component, "dtend", zones)? {
             Some(end) => end,
             None => {
-                let lasts = match component.first("duration") {
-                    Some(property) => parse_duration(&property.value).ok_or(Unreadable)?,
-                    // A date with no end is one day; a time with none, a moment.
-                    None if start.is_date => Span::days(1),
-                    None => Span::zero(),
+                // A date with no end is one day; a time with none, a moment.
+                let fallback = if start.is_date {
+                    Span::days(1)
+                } else {
+                    Span::zero()
                 };
-                start.plus(lasts).ok_or(Unreadable)?
+                let lasts = match component.first("duration") {
+                    Some(property) => parse_duration(&property.value).unwrap_or(fallback),
+                    None => fallback,
+                };
+                start
+                    .plus(lasts)
+                    .or_else(|| start.plus(fallback))
+                    .ok_or(Unreadable)?
             }
         };
         let visibility = component.text("class").to_uppercase();
@@ -213,7 +220,13 @@ impl<'c> Event<'c> {
     /// How long it lasts, as its end's clock moves on from its start's.
     fn lasts(&self) -> Result<Span, Unreadable> {
         match self.component.first("duration") {
-            Some(property) => parse_duration(&property.value).ok_or(Unreadable),
+            Some(property) => Ok(parse_duration(&property.value).unwrap_or_else(|| {
+                if self.start.is_date {
+                    Span::days(1)
+                } else {
+                    Span::zero()
+                }
+            })),
             None => Span::try_seconds(self.end.instant() - self.start.instant()).ok_or(Unreadable),
         }
     }

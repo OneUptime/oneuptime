@@ -410,18 +410,10 @@ impl World {
     /// The emails sent, once at least `count` are - the route marks the connections once Slack
     /// has its answer - or after ten seconds.
     async fn emails_soon(&self, count: usize) -> Vec<String> {
-        for _ in 0..400 {
-            if self.mailbox.0.lock().len() >= count {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while self.mailbox.0.lock().len() < count && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        self.emails()
-    }
-
-    /// The emails sent, after giving the route a moment to send more than it should.
-    async fn emails_after_a_while(&self) -> Vec<String> {
-        tokio::time::sleep(Duration::from_millis(500)).await;
         self.emails()
     }
 
@@ -467,8 +459,12 @@ async fn uninstalling_the_app_marks_the_workspaces_projects_not_working_and_keep
             .await?,
     ];
 
+    let first_at = Utc::now().timestamp();
     let uninstalled = slack_event(json!({ "type": "app_uninstalled" }), None, false);
-    assert_eq!(world.deliver(&uninstalled).await?, StatusCode::OK);
+    assert_eq!(
+        world.deliver_at(&uninstalled, first_at).await?,
+        StatusCode::OK
+    );
 
     // Each project connected to the workspace is told, its owner and admin once each; the
     // members, and the projects of another workspace, are not.
@@ -516,14 +512,31 @@ async fn uninstalling_the_app_marks_the_workspaces_projects_not_working_and_keep
         assert!(world.is_kept("WorkspaceUserAuthToken", account).await?);
     }
 
-    // Slack's retry of the event: still marked since the first time, and nobody is told twice.
+    // Slack's retry of the event: still marked since the first time, and nobody already told is
+    // told twice. Connect a fresh sentinel project on the same workspace so polling for its
+    // emails proves the retry's background handler ran to completion.
+    let (canary, _) = world.project("Canary").await?;
+    let canary_connection = world.connect(canary, WORKSPACE).await?;
     let since = world.broken_since(acme_connection).await?;
-    let retried_at = Utc::now().timestamp() - 1;
     assert_eq!(
-        world.deliver_at(&uninstalled, retried_at).await?,
+        world.deliver_at(&uninstalled, first_at - 1).await?,
         StatusCode::OK
     );
-    assert_eq!(world.emails_after_a_while().await.len(), 4);
+    assert_eq!(
+        world.emails_soon(6).await,
+        [
+            "admin@acme.test: Slack stopped taking OneUptime's posts for Acme",
+            "admin@canary.test: Slack stopped taking OneUptime's posts for Canary",
+            "admin@initech.test: Slack stopped taking OneUptime's posts for Initech",
+            "owner@acme.test: Slack stopped taking OneUptime's posts for Acme",
+            "owner@canary.test: Slack stopped taking OneUptime's posts for Canary",
+            "owner@initech.test: Slack stopped taking OneUptime's posts for Initech",
+        ]
+    );
+    assert_eq!(
+        world.connection(canary_connection).await?,
+        broken("app_uninstalled")
+    );
     assert_eq!(world.broken_since(acme_connection).await?, since);
 
     // Slack taking the bot's posts again, the next post that goes out clears the mark; the other

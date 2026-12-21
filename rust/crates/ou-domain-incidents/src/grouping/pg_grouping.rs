@@ -1,4 +1,5 @@
 use super::*;
+use crate::pg::pg_err;
 use crate::rules::RuleSubject;
 use crate::state::StateDefinition;
 
@@ -44,7 +45,7 @@ pub async fn group_record_in_postgres_with_options(
     let mut lock_guard =
         AdvisoryLockGuard::acquire(pool, &[record_grouping_lock_key(meta.rec_table, record_id)])
             .await
-            .map_err(pg_group_err)?;
+            .map_err(pg_err("grouping"))?;
 
     if let Some(holding) =
         find_holding_episode_if_limited(pool, meta, project_id, record_id).await?
@@ -122,7 +123,7 @@ pub async fn group_record_in_postgres_with_options(
     lock_guard
         .acquire_more(episode_grouping_lock_key(project_id, rule.id, &lock_key))
         .await
-        .map_err(pg_group_err)?;
+        .map_err(pg_err("grouping"))?;
 
     for candidate_ep_id in
         peek_candidate_episode_ids(pool, meta, project_id, rule.id, &match_keys).await?
@@ -130,10 +131,10 @@ pub async fn group_record_in_postgres_with_options(
         lock_guard
             .acquire_more(episode_record_lock_key(meta.ep_table, candidate_ep_id))
             .await
-            .map_err(pg_group_err)?;
+            .map_err(pg_err("grouping"))?;
     }
 
-    let mut tx = pool.begin().await.map_err(pg_group_err)?;
+    let mut tx = pool.begin().await.map_err(pg_err("grouping"))?;
 
     // Re-check single-episode holding inside the locked transaction.
     if let Some(holding) =
@@ -184,7 +185,7 @@ pub async fn group_record_in_postgres_with_options(
         } else {
             EpisodeFlapping::default()
         };
-        tx.commit().await.map_err(pg_group_err)?;
+        tx.commit().await.map_err(pg_err("grouping"))?;
         lock_guard.release().await;
         announce_members(service, pool, meta, project_id, ep_id, &added).await;
         tell_flapping(service, project_id, ep_id, rule, flapping).await;
@@ -227,7 +228,7 @@ pub async fn group_record_in_postgres_with_options(
             EpisodeFlapping::default()
         };
 
-        tx.commit().await.map_err(pg_group_err)?;
+        tx.commit().await.map_err(pg_err("grouping"))?;
         let created_state_id = states
             .iter()
             .find(|s| s.is_created_state)
@@ -273,7 +274,7 @@ pub async fn group_record_in_postgres_with_options(
     .await?;
     let batch = match waiting {
         PgWaitingBufferResult::Waiting(outcome) => {
-            tx.commit().await.map_err(pg_group_err)?;
+            tx.commit().await.map_err(pg_err("grouping"))?;
             lock_guard.release().await;
             return Ok((outcome, rule.suppress_alert_notifications));
         }
@@ -287,7 +288,7 @@ pub async fn group_record_in_postgres_with_options(
     )
     .await?;
 
-    tx.commit().await.map_err(pg_group_err)?;
+    tx.commit().await.map_err(pg_err("grouping"))?;
     lock_guard.release().await;
 
     // As Node's create of the episode: its first state, the rule's Episode Owners, its entry, its
@@ -352,7 +353,7 @@ async fn peek_candidate_episode_ids(
     .bind(match_keys)
     .fetch_all(pool)
     .await
-    .map_err(pg_group_err)?;
+    .map_err(pg_err("grouping"))?;
     ids.sort();
     ids.dedup();
     Ok(ids)
@@ -371,7 +372,7 @@ async fn find_holding_episode_if_limited(
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .map_err(pg_group_err)?
+    .map_err(pg_err("grouping"))?
     .unwrap_or(false);
 
     if !limit_one {
@@ -395,7 +396,7 @@ async fn find_holding_episode_if_limited(
     .bind(record_id)
     .fetch_optional(pool)
     .await
-    .map_err(pg_group_err)?;
+    .map_err(pg_err("grouping"))?;
 
     Ok(holding.map(
         |(ep_id, existing_rule_id)| GroupingOutcome::AddedToExistingEpisode {
@@ -418,7 +419,7 @@ async fn find_holding_episode_if_limited_in_tx(
     .bind(project_id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(pg_group_err)?
+    .map_err(pg_err("grouping"))?
     .unwrap_or(false);
 
     if !limit_one {
@@ -442,7 +443,7 @@ async fn find_holding_episode_if_limited_in_tx(
     .bind(record_id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(pg_group_err)?;
+    .map_err(pg_err("grouping"))?;
 
     Ok(holding.map(
         |(ep_id, existing_rule_id)| GroupingOutcome::AddedToExistingEpisode {
@@ -485,7 +486,7 @@ async fn find_pg_episode_candidates_in_tx(
     .bind(match_keys)
     .fetch_all(&mut **tx)
     .await
-    .map_err(pg_group_err)?;
+    .map_err(pg_err("grouping"))?;
 
     let mut active_ep: Option<EpisodeCandidate> = None;
     let mut reopen_ep: Option<EpisodeCandidate> = None;
@@ -493,7 +494,7 @@ async fn find_pg_episode_candidates_in_tx(
         .then(|| now - Duration::minutes(rule.reopen_window_minutes));
 
     for row in &candidates {
-        let ep_id: Uuid = row.try_get("_id").map_err(pg_group_err)?;
+        let ep_id: Uuid = row.try_get("_id").map_err(pg_err("grouping"))?;
         let ep_state_id: Option<Uuid> = row.try_get("stateId").ok().flatten();
         let last_activity: DateTime<Utc> = row.try_get("lastActivity").unwrap_or(now);
         let resolved_at: Option<DateTime<Utc>> = row.try_get("resolvedAt").ok().flatten();
@@ -558,7 +559,7 @@ async fn collect_pg_waiting_buffer_in_tx(
     .bind(&wait_key)
     .execute(&mut **tx)
     .await
-    .map_err(pg_group_err)?;
+    .map_err(pg_err("grouping"))?;
 
     let waiting_rows = if let Some(cutoff) = window_cutoff {
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -580,7 +581,7 @@ async fn collect_pg_waiting_buffer_in_tx(
         .bind(cutoff)
         .fetch_all(&mut **tx)
         .await
-        .map_err(pg_group_err)?
+        .map_err(pg_err("grouping"))?
     } else {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id", "title", "description", "{sev_col}" AS "sevId",
@@ -599,7 +600,7 @@ async fn collect_pg_waiting_buffer_in_tx(
         .bind(&wait_key)
         .fetch_all(&mut **tx)
         .await
-        .map_err(pg_group_err)?
+        .map_err(pg_err("grouping"))?
     };
 
     if waiting_rows.len() < min_count {
@@ -618,7 +619,7 @@ async fn collect_pg_waiting_buffer_in_tx(
     let mut first_title = subject.title.clone();
     let mut first_desc = rec_extra.description.clone();
     for (idx, wrow) in waiting_rows.iter().enumerate() {
-        let wid: Uuid = wrow.try_get("_id").map_err(pg_group_err)?;
+        let wid: Uuid = wrow.try_get("_id").map_err(pg_err("grouping"))?;
         let wsev: Option<Uuid> = wrow.try_get("sevId").ok().flatten();
         let wpriv: bool = wrow.try_get("isPrivate").unwrap_or(false);
         any_private = any_private || wpriv;
@@ -668,8 +669,8 @@ async fn create_pg_episode_in_tx(
     .bind(project_id)
     .fetch_one(&mut **tx)
     .await
-    .map_err(pg_group_err)?;
-    let ep_num: i32 = num_row.try_get("counter").map_err(pg_group_err)?;
+    .map_err(pg_err("grouping"))?;
+    let ep_num: i32 = num_row.try_get("counter").map_err(pg_err("grouping"))?;
     let ep_prefix: Option<String> = num_row
         .try_get::<Option<String>, _>("prefix")
         .ok()
@@ -796,7 +797,7 @@ async fn create_pg_episode_in_tx(
             .bind(notif_status)
             .execute(&mut **tx)
             .await
-            .map_err(pg_group_err)?;
+            .map_err(pg_err("grouping"))?;
         }
         EpisodeKind::Alert => {
             sqlx::query(
@@ -835,7 +836,7 @@ async fn create_pg_episode_in_tx(
             .bind(batch.any_private)
             .execute(&mut **tx)
             .await
-            .map_err(pg_group_err)?;
+            .map_err(pg_err("grouping"))?;
         }
     }
 

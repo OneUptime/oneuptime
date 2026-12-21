@@ -1,0 +1,1321 @@
+use super::*;
+
+// ============================================================================
+// Saving a schedule's layers (ScheduleLayersSave.ts)
+// ============================================================================
+
+async fn layers_are_saved_on_the_version_they_were_read_at() -> TestResult {
+    let w = world().await?;
+    let schedule = w.schedule(&[ADMIN, MEMBER]).await?;
+    let version = ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&schedule));
+    let uri = format!("/on-call-duty-policy-schedule/{SCHEDULE}/save-layers");
+    let made_to = |based_on: Value| -> Result<Value, Box<dyn std::error::Error>> {
+        let mut save = unchanged_layers(&schedule)?;
+        save["basedOnVersion"] = based_on;
+        Ok(save)
+    };
+
+    // Saved changes are sent with the version they were made to, as Node names it.
+    let (status, body) = w.post(&uri, Who::Member, made_to(json!(version))?).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut unversioned = made_to(Value::Null)?;
+    if let Some(save) = unversioned.as_object_mut() {
+        save.remove("basedOnVersion");
+    }
+    let (status, body) = w.post(&uri, Who::Member, unversioned).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        "Send basedOnVersion: the version of the layers your changes were made to. Read the layers again and send the version they are at."
+    );
+    let (status, _) = w.post(&uri, Who::Member, made_to(json!("  "))?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = w
+        .post(&uri, Who::Member, made_to(json!("v".repeat(201)))?)
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // 200 characters as JavaScript counts them, though more bytes: a version, if not this one.
+    let (status, _) = w
+        .post(&uri, Who::Member, made_to(json!("\u{e9}".repeat(200)))?)
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Changes made to layers that changed since are refused before what they change is asked
+    // of the caller - once the caller has read the schedule.
+    let (status, body) = w.post(&uri, Who::Viewer, made_to(json!("stale"))?).await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        message_of(&body),
+        "Someone else changed the layers of this schedule after you opened it, so your changes were not saved. Reload to see their changes, then make yours again."
+    );
+    let (status, body) = w
+        .post(
+            "/on-call-duty-policy-schedule/33333333-3333-4333-8333-333333333399/save-layers",
+            Who::Member,
+            json!({ "basedOnVersion": version, "layers": [] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(message_of(&body), "On-Call Schedule not found.");
+    Ok(())
+}
+
+/// Working hours live on on-call rules (`IncidentOnCallRule`, `AlertOnCallRule`, etc.)
+/// together with `workingHoursTimezone` and `workingHoursHolidayCalendarId`, and hours that
+/// never begin hold nothing (#14086).
+async fn working_hours_that_never_begin_hold_nothing() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let hours = |from: u32, to: u32| RestrictionTimes {
+        restriction_type: RestrictionType::Daily,
+        day_restriction_times: Some(DailyRestriction {
+            start_time: WallClockTime::new(from, 0, 0),
+            end_time: WallClockTime::new(to, 0, 0),
+        }),
+        weekly_restriction_times: Vec::new(),
+    };
+    let on_call_rule_id = "88888888-8888-4888-8888-888888888801";
+    let make_rule =
+        |working_hours: RestrictionTimes, holiday_calendar_id: Option<String>| OnCallRuleRecord {
+            id: on_call_rule_id.to_string(),
+            project_id: PROJ.to_string(),
+            kind: OnCallRuleKind::Incident,
+            name: "Business hours rule".to_string(),
+            is_enabled: true,
+            when_to_page: OnCallRuleWhenToPage::WorkingHours,
+            working_hours: Some(working_hours),
+            working_hours_timezone: Some("UTC".to_string()),
+            working_hours_holiday_calendar_id: holiday_calendar_id,
+            ai_hold_time_in_minutes: None,
+            on_call_duty_policy_ids: vec![POLICY.to_string()],
+        };
+
+    // Outside the rule's working hours, a run waits for them to begin (11:00Z).
+    w.store
+        .upsert_on_call_rule(make_rule(hours(11, 17), None))
+        .await?;
+    let held = w.start(INCIDENT).await?;
+    assert_eq!(held.status, OnCallDutyPolicyStatus::Waiting);
+    assert_eq!(held.wait_until, Some(t0() + Duration::hours(1)));
+    assert!(w.dispatcher.sent().is_empty());
+
+    // When today (2026-06-01) is a holiday on the rule's holiday calendar, working hours skip
+    // onto tomorrow 11:00Z (2026-06-02 11:00Z).
+    w.calendar(None).await?;
+    let mut cal = w
+        .store
+        .get_holiday_calendar(CALENDAR)
+        .await?
+        .ok_or("no calendar")?;
+    cal.holidays = vec![HolidayDates::new(
+        Some("Day Off".to_string()),
+        "2026-06-01",
+        "2026-06-01",
+    )];
+    w.store.upsert_holiday_calendar(cal).await?;
+    w.store
+        .upsert_on_call_rule(make_rule(hours(11, 17), Some(CALENDAR.to_string())))
+        .await?;
+    let held_holiday = w.start(INCIDENT).await?;
+    assert_eq!(held_holiday.status, OnCallDutyPolicyStatus::Waiting);
+    assert_eq!(held_holiday.wait_until, Some(t0() + Duration::hours(25)));
+
+    // A window that ends where it starts never opens: the run pages right away.
+    w.store
+        .upsert_on_call_rule(make_rule(hours(9, 9), None))
+        .await?;
+    let run = w.start(INCIDENT).await?;
+    assert_eq!(run.status, OnCallDutyPolicyStatus::Executing);
+    assert!(run.wait_until.is_none());
+    assert_eq!(w.pages(&run.id).await?.len(), 1);
+    assert_eq!(w.dispatcher.sent().len(), 1);
+    Ok(())
+}
+
+// ============================================================================
+// User On-Call Time (OnCallTimeByUser.ts, OnCallTimeByUserQuery.ts)
+// ============================================================================
+
+async fn minutes_on_call_are_one_entry_a_person_as_the_page_lists_them() -> TestResult {
+    let w = world().await?;
+    let stint = |id: &str, user: &str, from: Duration, to: Option<Duration>| OnCallTimeLogRecord {
+        id: id.to_string(),
+        project_id: PROJ.to_string(),
+        user_id: user.to_string(),
+        on_call_duty_policy_id: None,
+        starts_at: t0() + from,
+        ends_at: to.map(|to| t0() + to),
+    };
+    for log in [
+        stint(
+            "77777777-7777-4777-8777-777777777702",
+            MEMBER,
+            Duration::minutes(-90),
+            Some(Duration::minutes(-30)),
+        ),
+        stint(
+            "77777777-7777-4777-8777-777777777701",
+            THIRD,
+            Duration::minutes(-90),
+            Some(Duration::minutes(-50)),
+        ),
+        stint(
+            "77777777-7777-4777-8777-777777777703",
+            ADMIN,
+            Duration::minutes(-120),
+            None,
+        ),
+        stint(
+            "77777777-7777-4777-8777-777777777704",
+            VIEWER,
+            Duration::minutes(-10),
+            Some(Duration::seconds(-570)),
+        ),
+        // A person's first stint is where they are listed: a minute in the range, here.
+        stint(
+            "77777777-7777-4777-8777-777777777707",
+            VIEWER,
+            Duration::minutes(-95),
+            Some(Duration::minutes(-59)),
+        ),
+        // Half a minute is no whole minute, and its person is listed.
+        stint(
+            "77777777-7777-4777-8777-777777777708",
+            ONCALL_ADMIN,
+            Duration::minutes(-5),
+            Some(Duration::seconds(-270)),
+        ),
+        // Ended as the range starts, and started as it ends: neither is in it.
+        stint(
+            "77777777-7777-4777-8777-777777777705",
+            EDITOR,
+            Duration::minutes(-300),
+            Some(Duration::minutes(-60)),
+        ),
+        stint(
+            "77777777-7777-4777-8777-777777777706",
+            RESPONDER,
+            Duration::zero(),
+            None,
+        ),
+    ] {
+        w.store.upsert_time_log(log).await?;
+    }
+    let uri = "/on-call-duty-policy-time-log/minutes-by-user";
+    let (status, body) = w
+        .post(
+            uri,
+            Who::Admin,
+            json!({ "startsAt": t0() - Duration::minutes(60), "endsAt": t0() }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The earliest first stint first; of two at one moment, the one with the smaller id.
+    assert_eq!(
+        body,
+        json!({ "users": [
+            { "userId": ADMIN, "minutes": 60, "user": { "_id": ADMIN } },
+            { "userId": VIEWER, "minutes": 1, "user": { "_id": VIEWER } },
+            { "userId": THIRD, "minutes": 10, "user": { "_id": THIRD } },
+            { "userId": MEMBER, "minutes": 30, "user": { "_id": MEMBER } },
+            { "userId": ONCALL_ADMIN, "minutes": 0, "user": { "_id": ONCALL_ADMIN } },
+        ] })
+    );
+
+    // A range that ends before it starts is answered, as Node answers it.
+    let (status, body) = w
+        .post(
+            uri,
+            Who::Admin,
+            json!({ "startsAt": t0(), "endsAt": t0() - Duration::minutes(60) }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "users": [{ "userId": ADMIN, "minutes": 0, "user": { "_id": ADMIN } }] })
+    );
+
+    // A range without both its ends as dates is refused in Node's words.
+    for range in [
+        json!({ "startsAt": t0() }),
+        json!({ "startsAt": "yesterday", "endsAt": t0() }),
+        json!({ "startsAt": 5, "endsAt": t0() }),
+    ] {
+        let (status, body) = w.post(uri, Who::Admin, range).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            message_of(&body),
+            "The request must say when the range starts and when it ends, as dates."
+        );
+    }
+    Ok(())
+}
+
+// ============================================================================
+// Page links (UserOnCallLogTimelineAPI.ts)
+// ============================================================================
+
+async fn opening_an_acknowledge_link_acknowledges_nothing() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let run = w.start(INCIDENT).await?;
+    let item = w
+        .messages(&run.id, MEMBER)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("no message")?;
+    let uri = format!("/user-notification-log-timeline/acknowledge/{}", item.id);
+
+    let token = w.page_token(&item.id)?;
+
+    // Opened - by a mail scanner, say - it shows the page whose button acknowledges, the
+    // link's token carried on; nobody is told who referred them there.
+    let opened = format!("{uri}?pageToken={token}");
+    let request = Request::builder().uri(&opened).body(Body::empty())?;
+    let response = w.app.clone().oneshot(request).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get("referrer-policy")
+            .map(|v| v.as_bytes()),
+        Some(&b"no-referrer"[..])
+    );
+    let page = response.into_body().collect().await?.to_bytes();
+    let page = String::from_utf8(page.to_vec())?;
+    assert!(page.contains(&format!(
+        "<form method=\"POST\" action=\"/api/user-notification-log-timeline/acknowledge/{}\"><input type=\"hidden\" name=\"pageToken\" value=\"{token}\">",
+        item.id
+    )), "missing /api acknowledge form action: {page}");
+    let still = w.run(&run.id).await?;
+    assert_eq!(still.status, OnCallDutyPolicyStatus::Executing);
+    assert!(still.acknowledged_at.is_none());
+
+    // A link without the page's token - none, another page's, an expired one, one signed
+    // with another key, or something else signed - draws no button, and a press with it
+    // acknowledges nothing: knowing the notification's id is not enough.
+    let other_page = w.page_token(MISSING)?;
+    let expired = sign_page_link_token("enc-secret", &item.id, t0() - Duration::days(8))
+        .ok_or("not signed")?;
+    let other_key =
+        sign_page_link_token(concat!("another", "-key"), &item.id, t0()).ok_or("not signed")?;
+    let not_a_page_token = ou_crypto::sign_hs256_jwt(
+        &json!({ "purpose": "on-call-keypad", "notification": item.id }),
+        "enc-secret",
+    )?;
+    for (refused, body) in [
+        (None, None),
+        (
+            Some(other_page.as_str()),
+            Some(json!({ "pageToken": other_page })),
+        ),
+        (
+            Some(expired.as_str()),
+            Some(json!({ "pageToken": expired })),
+        ),
+        (
+            Some(other_key.as_str()),
+            Some(json!({ "pageToken": other_key })),
+        ),
+        (
+            Some(not_a_page_token.as_str()),
+            Some(json!({ "pageToken": not_a_page_token })),
+        ),
+        (Some(""), Some(json!({ "pageToken": 7 }))),
+    ] {
+        let opened = match refused {
+            Some(refused) => format!("{uri}?pageToken={refused}"),
+            None => uri.clone(),
+        };
+        let (status, page) = w.get(&opened, Who::Anonymous).await?;
+        assert_eq!(status, StatusCode::OK);
+        let page = page.as_str().ok_or("not a page")?;
+        assert!(!page.contains("<form"), "{page}");
+        assert!(page.contains(
+            "This link cannot acknowledge the page: it is not valid, or it has expired."
+        ));
+        let (status, answer) = w.send(Method::POST, &uri, Who::Anonymous, body).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(
+            message_of(&answer),
+            "This link cannot acknowledge the page: it is not valid, or it has expired. Use the link in the newest message you were paged with."
+        );
+    }
+    // A token no OneUptime server signs is far shorter than this.
+    let long = "a".repeat(2049);
+    let (status, _) = w.post_form(&uri, format!("pageToken={long}")).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(w.run(&run.id).await?.acknowledged_at.is_none());
+
+    // Its button acknowledges, the page's token in its form: returns branded HTML confirmation.
+    let (status, body) = w.post_form(&uri, format!("pageToken={token}")).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body_html = body.as_str().ok_or("expected HTML confirmation")?;
+    assert!(
+        body_html.contains("Acknowledged") && body_html.contains("data-testid=\"status-check\""),
+        "{body_html}"
+    );
+    // Pressed again, it renders already-acknowledged HTML and changes nothing more.
+    let (status, again) = w.post_form(&uri, format!("pageToken={token}")).await?;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    let again_html = again.as_str().ok_or("expected HTML already-acknowledged")?;
+    assert!(
+        again_html.contains("Already acknowledged") && !again_html.contains("<form"),
+        "{again_html}"
+    );
+    let acknowledged = w.run(&run.id).await?;
+    assert_eq!(
+        acknowledged.status,
+        OnCallDutyPolicyStatus::ExecutionCompleted
+    );
+    assert_eq!(
+        acknowledged.acknowledged_by_user_id.as_deref(),
+        Some(MEMBER)
+    );
+    Ok(())
+}
+
+// ============================================================================
+// Read now (HolidayCalendarAPI.ts, HolidayCalendarRefresher.ts)
+// ============================================================================
+
+async fn a_holiday_calendar_is_read_now_as_the_refresher_reads_it() -> TestResult {
+    let w = world().await?;
+    let uri = format!("/holiday-calendar/{CALENDAR}/read-now");
+
+    // A calendar with no link is refused before how lately it was read is asked.
+    w.calendar(None).await?;
+    let mut unlinked = w
+        .store
+        .get_holiday_calendar(CALENDAR)
+        .await?
+        .ok_or("no calendar")?;
+    unlinked.last_read_attempt_at = Some(t0());
+    w.store.upsert_holiday_calendar(unlinked).await?;
+    let (status, body) = w.post(&uri, Who::Admin, json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        "This calendar has no link to read. Add one, or type its holidays in."
+    );
+
+    // A read answers the calendar's status, and keeps what it found.
+    w.calendar(Some("https://calendar.example.com/holidays.ics"))
+        .await?;
+    // A holiday is a whole calendar day (`YYYY-MM-DD`), as Node keeps it.
+    let juneteenth = HolidayDates::new(Some("Juneteenth".to_string()), "2026-06-19", "2026-06-19");
+    w.dispatcher
+        .set_holiday_refresh(CALENDAR, Ok((vec![juneteenth.clone()], 200)));
+    let (status, body) = w.post(&uri, Who::Admin, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "_id": CALENDAR,
+            "name": "Holidays",
+            "calendarHost": "calendar.example.com",
+            "lastReadAt": t0(),
+            "lastReadAttemptAt": t0(),
+            "lastReadError": null,
+            "lastReadHttpStatus": null,
+            "nextReadAt": t0() + Duration::hours(24),
+        })
+    );
+    let stored = w
+        .store
+        .get_holiday_calendar(CALENDAR)
+        .await?
+        .ok_or("no calendar")?;
+    assert_eq!(stored.holidays, [juneteenth]);
+
+    // Read again within half a minute, it is refused.
+    w.clock.advance(Duration::seconds(29));
+    let (status, body) = w.post(&uri, Who::Admin, json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        "This calendar was read a moment ago. Try again in a few seconds."
+    );
+
+    // A read that fails is answered too: what failed, and a read again in an hour.
+    w.clock.advance(Duration::seconds(1));
+    w.dispatcher
+        .set_holiday_refresh(CALENDAR, Err("The link answered 404.".to_string()));
+    let later = t0() + Duration::seconds(30);
+    let (status, body) = w.post(&uri, Who::Admin, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["lastReadAt"], json!(t0()));
+    assert_eq!(body["lastReadAttemptAt"], json!(later));
+    assert_eq!(body["lastReadError"], "NotFound");
+    assert_eq!(body["lastReadHttpStatus"], 404);
+    assert_eq!(body["nextReadAt"], json!(later + Duration::minutes(60)));
+    let stored = w
+        .store
+        .get_holiday_calendar(CALENDAR)
+        .await?
+        .ok_or("no calendar")?;
+    assert_eq!(stored.holidays.len(), 1);
+    Ok(())
+}
+
+// ============================================================================
+// Who a level pages, and when (EscalationEngine.resolve_rule_targets)
+// ============================================================================
+
+#[tokio::test]
+async fn every_record_kind_names_itself_by_its_route_slug() -> TestResult {
+    for slug in ["incident", "alert", "incident-episode", "alert-episode"] {
+        assert_eq!(TriggeredRecordKind::from_route_slug(slug)?.as_slug(), slug);
+    }
+    // A test page has a kind of its own, which no page route names.
+    assert_eq!(TriggeredRecordKind::TestPage.as_slug(), "test-page");
+    assert!(TriggeredRecordKind::from_route_slug("test-page").is_err());
+    Ok(())
+}
+
+/// A schedule of `users` that `covers_only_active_hours`, on call from `from` to `to` o'clock
+/// UTC each day.
+async fn active_hours_schedule(
+    w: &World,
+    id: &str,
+    users: &[&str],
+    from: u32,
+    to: u32,
+) -> Result<OnCallScheduleRecord, Box<dyn std::error::Error>> {
+    let mut schedule = w.schedule(users).await?;
+    schedule.id = id.to_string();
+    schedule.covers_only_active_hours = true;
+    for layer in &mut schedule.layers {
+        // A layer of its own, as each schedule's layers are.
+        layer.id = Uuid::new_v4().to_string();
+        for layer_user in &mut layer.layer_users {
+            layer_user.id = Uuid::new_v4().to_string();
+        }
+        layer.config.restriction_times = RestrictionTimes {
+            restriction_type: RestrictionType::Daily,
+            day_restriction_times: Some(DailyRestriction {
+                start_time: WallClockTime::new(from, 0, 0),
+                end_time: WallClockTime::new(to, 0, 0),
+            }),
+            weekly_restriction_times: Vec::new(),
+        };
+    }
+    w.store.upsert_schedule(schedule.clone()).await?;
+    Ok(schedule)
+}
+
+async fn a_level_pages_its_people_its_teams_and_who_is_next_in_rotation() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    // THIRD is away: a skip override, covered by nobody.
+    w.store
+        .upsert_override(StoredUserOverride {
+            id: "45454545-4545-4545-8545-454545454501".to_string(),
+            project_id: PROJ.to_string(),
+            record: UserOverrideRecord {
+                override_user_id: THIRD.to_string(),
+                route_alerts_to_user_id: None,
+                on_call_duty_policy_id: Some(POLICY.to_string()),
+                starts_at: t0() - Duration::hours(1),
+                ends_at: t0() + Duration::hours(1),
+            },
+        })
+        .await?;
+    w.store
+        .upsert_team(TeamRecord {
+            id: TEAM.to_string(),
+            project_id: PROJ.to_string(),
+            name: "Payments".to_string(),
+            member_user_ids: vec![VIEWER.to_string(), THIRD.to_string()],
+            created_at: t0(),
+        })
+        .await?;
+    // A schedule with nobody in it has nobody on call, nor next.
+    let nobody = "33333333-3333-4333-8333-333333333305";
+    let mut empty = w.schedule(&[]).await?;
+    empty.id = nobody.to_string();
+    w.store.upsert_schedule(empty).await?;
+    // ADMIN is on call now and MEMBER next; MEMBER, named twice, is paged once.
+    w.schedule(&[ADMIN, MEMBER]).await?;
+    level_of(
+        &w,
+        RULE_1,
+        1,
+        &[THIRD, EDITOR, MEMBER],
+        &[TEAM, MISSING],
+        &[MISSING, nobody],
+        &[SCHEDULE, MISSING, nobody],
+    )
+    .await?;
+    let run = w.start(INCIDENT).await?;
+    let mut paged: Vec<String> = w
+        .pages(&run.id)
+        .await?
+        .into_iter()
+        .map(|p| p.user_id)
+        .collect();
+    paged.sort();
+    assert_eq!(paged, [MEMBER, VIEWER, EDITOR]);
+    Ok(())
+}
+
+async fn a_run_waits_for_the_first_schedule_to_begin_its_hours() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    // At 10:00 nobody is on call: one schedule begins at 13:00, one at 12:00, one never.
+    let late = "33333333-3333-4333-8333-333333333301";
+    let early = "33333333-3333-4333-8333-333333333302";
+    let empty = "33333333-3333-4333-8333-333333333303";
+    let later_still = "33333333-3333-4333-8333-333333333304";
+    active_hours_schedule(&w, late, &[MEMBER], 13, 17).await?;
+    active_hours_schedule(&w, early, &[THIRD], 12, 17).await?;
+    active_hours_schedule(&w, empty, &[], 9, 17).await?;
+    active_hours_schedule(&w, later_still, &[ADMIN], 15, 17).await?;
+    level_of(&w, RULE_1, 1, &[], &[], &[late, early, empty, MISSING], &[]).await?;
+    level_of(&w, RULE_2, 2, &[], &[], &[later_still], &[]).await?;
+
+    let run = w.start(INCIDENT).await?;
+    assert_eq!(run.status, OnCallDutyPolicyStatus::Waiting);
+    assert_eq!(run.wait_until, Some(t0() + Duration::hours(2)));
+    assert!(w.pages(&run.id).await?.is_empty());
+
+    // It wakes when they begin, and pages whoever is on call then.
+    let early_wake = w
+        .state
+        .escalation_engine
+        .wake_waiting_execution(&run.id)
+        .await?;
+    assert!(!early_wake.claimed);
+    assert_eq!(early_wake.status, OnCallDutyPolicyStatus::Waiting);
+    w.clock.advance(Duration::hours(2));
+    let woken = w
+        .state
+        .escalation_engine
+        .wake_waiting_execution(&run.id)
+        .await?;
+    assert!(woken.claimed);
+    assert_eq!(woken.status, OnCallDutyPolicyStatus::Executing);
+    assert_eq!(woken.paged_user_ids, [THIRD]);
+    let again = w
+        .state
+        .escalation_engine
+        .wake_waiting_execution(&run.id)
+        .await?;
+    assert!(!again.claimed);
+    assert_eq!(again.status, OnCallDutyPolicyStatus::Executing);
+    Ok(())
+}
+
+/// Holidays are whole calendar days evaluated on the layer/schedule timezone clock (#14086).
+async fn a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone() -> TestResult {
+    let w = world().await?;
+    w.calendar(None).await?;
+    let mut calendar = w
+        .store
+        .get_holiday_calendar(CALENDAR)
+        .await?
+        .ok_or("no calendar")?;
+    calendar.holidays = vec![HolidayDates::new(
+        Some("Company Day".to_string()),
+        "2026-06-01",
+        "2026-06-01",
+    )];
+    w.store.upsert_holiday_calendar(calendar).await?;
+    let mut schedule = w.schedule(&[MEMBER]).await?;
+    schedule.timezone = Some("America/New_York".to_string());
+    for layer in &mut schedule.layers {
+        // The layer names no zone of its own: its 09:00 to 17:00 and its 2026-06-01 holiday are New York's.
+        layer.config.timezone = None;
+        layer.config.restriction_times = RestrictionTimes {
+            restriction_type: RestrictionType::Daily,
+            day_restriction_times: Some(DailyRestriction {
+                start_time: WallClockTime::new(9, 0, 0),
+                end_time: WallClockTime::new(17, 0, 0),
+            }),
+            weekly_restriction_times: Vec::new(),
+        };
+        layer.holiday_calendar_id = Some(CALENDAR.to_string());
+    }
+    w.store.upsert_schedule(schedule).await?;
+
+    let (status, body) = w
+        .get(
+            &format!(
+                "/on-call-schedule-timeline?from={}&to={}",
+                t0().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                (t0() + Duration::hours(48)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            ),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let shifts: Vec<(String, Value, Value)> = body["schedules"][0]["shifts"]
+        .as_array()
+        .ok_or("no shifts")?
+        .iter()
+        .map(|e| {
+            (
+                e["userId"].as_str().unwrap_or_default().to_string(),
+                e["start"].clone(),
+                e["end"].clone(),
+            )
+        })
+        .collect();
+    // June 1 (04:00Z..June 2 04:00Z in America/New_York EDT) is a full holiday, so only June 2's
+    // 09:00-17:00 EDT (13:00Z-21:00Z) appears.
+    assert_eq!(
+        shifts,
+        [(
+            MEMBER.to_string(),
+            json!(iso_ms(t0() + Duration::hours(27))),
+            json!(iso_ms(t0() + Duration::hours(35)))
+        )]
+    );
+    Ok(())
+}
+
+async fn the_schedule_reads_refuse_a_range_or_schedule_they_cannot_read() -> TestResult {
+    let w = world().await?;
+    w.schedule(&[MEMBER]).await?;
+    let at = |hours: i64| {
+        (t0() + Duration::hours(hours)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    let (status, body) = w
+        .get(
+            &format!("/on-call-schedule-timeline?from={}&to={}", at(1), at(1)),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "to must be after from.");
+    let (status, body) = w
+        .get(
+            &format!("/on-call-schedule-timeline?to={}", at(2)),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "from is required.");
+    let (status, body) = w
+        .get("/on-call-schedule-timeline?from=yesterday", Who::Member)
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "from must be an ISO 8601 date.");
+    let (status, body) = w
+        .get(
+            &format!("/on-call-schedule-timeline?from={}&to=tomorrow", at(0)),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "to must be an ISO 8601 date.");
+    let (status, body) = w
+        .get(
+            &format!("/on-call-schedule-timeline?from={}&teamId=sre", at(0)),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "teamId must be a valid id.");
+    let (status, body) = w
+        .get(
+            &format!(
+                "/on-call-schedule-timeline?from={}&to={}&teamId={MISSING}",
+                at(0),
+                at(1)
+            ),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["schedules"], json!([]));
+    assert_eq!(body["teams"], json!([]));
+    assert_eq!(body["totalScheduleCount"], 0);
+    let (status, body) = w
+        .get(
+            &format!("/on-call-duty-policy-schedule/{MISSING}/layers"),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(message_of(&body), "On-Call Schedule not found.");
+    Ok(())
+}
+
+// ============================================================================
+// What the engine answers about what it cannot find, or what moved under it
+// ============================================================================
+
+async fn the_engine_answers_a_run_policy_or_page_it_cannot_find() -> TestResult {
+    let w = world().await?;
+    let engine = &w.state.escalation_engine;
+    let not_found = |result: Result<(), ou_domain_incidents::state::DomainError>| match result {
+        Err(ou_domain_incidents::state::DomainError::NotFound(message)) => message,
+        other => format!("{other:?}"),
+    };
+    let start = engine
+        .start_execution(StartExecutionRequest {
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: MISSING.to_string(),
+            record_kind: TriggeredRecordKind::Incident,
+            record_id: INCIDENT.to_string(),
+            trigger_title: "Checkout is down".to_string(),
+            is_test_page: false,
+        })
+        .await;
+    assert_eq!(
+        not_found(start.map(|_| ())),
+        "On-call duty policy not found."
+    );
+    for result in [
+        engine
+            .advance_execution(MISSING, None, false)
+            .await
+            .map(|_| ()),
+        engine.wake_waiting_execution(MISSING).await.map(|_| ()),
+        engine
+            .advance_from_undelivered(MISSING, &undelivered(RULE_1))
+            .await
+            .map(|_| ()),
+        engine
+            .acknowledge_execution(MISSING, MEMBER)
+            .await
+            .map(|_| ()),
+    ] {
+        assert_eq!(not_found(result), "Execution log not found.");
+    }
+    assert_eq!(
+        not_found(
+            engine
+                .complete_primary_page_unacknowledged(PROJ, MISSING)
+                .await
+                .map(|_| ())
+        ),
+        "User on-call log not found."
+    );
+
+    // A run whose policy is gone is not moved.
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let mut run = w.start(INCIDENT).await?;
+    run.on_call_duty_policy_id = MISSING.to_string();
+    w.store.upsert_execution_log(run.clone()).await?;
+    w.clock.advance(Duration::minutes(11));
+    assert_eq!(
+        not_found(
+            engine
+                .advance_execution(&run.id, None, false)
+                .await
+                .map(|_| ())
+        ),
+        "On-call duty policy not found."
+    );
+    assert_eq!(
+        w.run(&run.id).await?.last_escalation_rule_executed_at,
+        run.last_escalation_rule_executed_at
+    );
+    Ok(())
+}
+
+async fn a_pass_on_already_under_way_records_its_person_once() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER, THIRD]).await?;
+    let mut run = w.start(INCIDENT).await?;
+    // Another request of MEMBER's has recorded them, and not yet closed their page.
+    run.passed_on_user_ids.push(MEMBER.to_string());
+    w.store.upsert_execution_log(run.clone()).await?;
+    let (status, body) = w.pass_on(Who::Member, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answers"][0]["passedOn"], true);
+    assert_eq!(w.run(&run.id).await?.passed_on_user_ids, [MEMBER]);
+    Ok(())
+}
+
+async fn a_page_over_with_nothing_still_going_out_is_not_escalated() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let run = w.start(INCIDENT).await?;
+    w.clock.advance(Duration::minutes(11));
+    let ended = w
+        .state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    assert_eq!(ended.status, OnCallDutyPolicyStatus::ExecutionCompleted);
+    // MEMBER's page went through its notifications unanswered.
+    let page = w.pages(&run.id).await?.remove(0);
+    w.state
+        .escalation_engine
+        .complete_primary_page_unacknowledged(PROJ, &page.id)
+        .await?;
+    // The record's screen no longer offers it; its message's link is told it is over.
+    let (status, body) = w.pass_on(Who::Member, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answers"][0]["refusal"], "NotPaged");
+    let item = w
+        .messages(&run.id, MEMBER)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("no message")?;
+    let (status, body) = w
+        .post(
+            &format!("/user-notification-log-timeline/pass-on/{}", item.id),
+            Who::Anonymous,
+            json!({ "pageToken": w.page_token(&item.id)? }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "executionLogId": run.id,
+            "passedOn": false,
+            "refusal": "PageOver",
+            "sentence": "This page is over: the on-call policy has stopped paging.",
+        })
+    );
+    Ok(())
+}
+
+// ============================================================================
+// A store whose next claim another worker wins
+// ============================================================================
+
+/// The in-memory store, but another worker claims a run's next move just before this one.
+#[derive(Debug, Default)]
+struct RacedStore {
+    inner: InMemoryOnCallStore,
+    race_next_claim: AtomicBool,
+}
+
+#[async_trait]
+impl OnCallStore for RacedStore {
+    async fn get_policy(&self, policy_id: &str) -> Result<Option<OnCallPolicyRecord>, DomainError> {
+        self.inner.get_policy(policy_id).await
+    }
+    async fn list_policies(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<OnCallPolicyRecord>, DomainError> {
+        self.inner.list_policies(project_id).await
+    }
+    async fn upsert_policy(&self, policy: OnCallPolicyRecord) -> Result<(), DomainError> {
+        self.inner.upsert_policy(policy).await
+    }
+    async fn list_escalation_rules(
+        &self,
+        policy_id: &str,
+    ) -> Result<Vec<EscalationRuleRecord>, DomainError> {
+        self.inner.list_escalation_rules(policy_id).await
+    }
+    async fn upsert_escalation_rule(&self, rule: EscalationRuleRecord) -> Result<(), DomainError> {
+        self.inner.upsert_escalation_rule(rule).await
+    }
+    async fn delete_escalation_rule(
+        &self,
+        policy_id: &str,
+        rule_id: &str,
+    ) -> Result<bool, DomainError> {
+        self.inner.delete_escalation_rule(policy_id, rule_id).await
+    }
+    async fn get_schedule(
+        &self,
+        schedule_id: &str,
+    ) -> Result<Option<OnCallScheduleRecord>, DomainError> {
+        self.inner.get_schedule(schedule_id).await
+    }
+    async fn list_schedules(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<OnCallScheduleRecord>, DomainError> {
+        self.inner.list_schedules(project_id).await
+    }
+    async fn upsert_schedule(&self, schedule: OnCallScheduleRecord) -> Result<(), DomainError> {
+        self.inner.upsert_schedule(schedule).await
+    }
+    async fn compare_and_save_schedule_layers(
+        &self,
+        schedule_id: &str,
+        expected_version: &str,
+        new_layers: Vec<StoredScheduleLayer>,
+    ) -> Result<ScheduleLayersState, DomainError> {
+        self.inner
+            .compare_and_save_schedule_layers(schedule_id, expected_version, new_layers)
+            .await
+    }
+    async fn find_project_member_ids(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<std::collections::HashSet<String>, DomainError> {
+        self.inner
+            .find_project_member_ids(project_id, user_ids)
+            .await
+    }
+    async fn list_overrides(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<StoredUserOverride>, DomainError> {
+        self.inner.list_overrides(project_id).await
+    }
+    async fn get_override(
+        &self,
+        override_id: &str,
+    ) -> Result<Option<StoredUserOverride>, DomainError> {
+        self.inner.get_override(override_id).await
+    }
+    async fn upsert_override(&self, ov: StoredUserOverride) -> Result<(), DomainError> {
+        self.inner.upsert_override(ov).await
+    }
+    async fn list_time_logs(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<OnCallTimeLogRecord>, DomainError> {
+        self.inner.list_time_logs(project_id).await
+    }
+    async fn upsert_time_log(&self, log: OnCallTimeLogRecord) -> Result<(), DomainError> {
+        self.inner.upsert_time_log(log).await
+    }
+    async fn get_team(&self, team_id: &str) -> Result<Option<TeamRecord>, DomainError> {
+        self.inner.get_team(team_id).await
+    }
+    async fn list_teams(&self, project_id: &str) -> Result<Vec<TeamRecord>, DomainError> {
+        self.inner.list_teams(project_id).await
+    }
+    async fn upsert_team(&self, team: TeamRecord) -> Result<(), DomainError> {
+        self.inner.upsert_team(team).await
+    }
+    async fn get_user_readiness(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<Option<UserReadinessProfile>, DomainError> {
+        self.inner.get_user_readiness(project_id, user_id).await
+    }
+    async fn list_user_readiness(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<UserReadinessProfile>, DomainError> {
+        self.inner.list_user_readiness(project_id).await
+    }
+    async fn upsert_user_readiness(
+        &self,
+        profile: UserReadinessProfile,
+    ) -> Result<(), DomainError> {
+        self.inner.upsert_user_readiness(profile).await
+    }
+    async fn get_default_paging_ladder(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<PagingLadderStep>, DomainError> {
+        self.inner.get_default_paging_ladder(project_id).await
+    }
+    async fn set_default_paging_ladder(
+        &self,
+        project_id: &str,
+        steps: Vec<PagingLadderStep>,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .set_default_paging_ladder(project_id, steps)
+            .await
+    }
+    async fn get_user_paging_ladder(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<PagingLadderStep>, DomainError> {
+        self.inner.get_user_paging_ladder(project_id, user_id).await
+    }
+    async fn set_user_paging_ladder(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        steps: Vec<PagingLadderStep>,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .set_user_paging_ladder(project_id, user_id, steps)
+            .await
+    }
+    async fn upsert_on_call_rule(&self, rule: OnCallRuleRecord) -> Result<(), DomainError> {
+        self.inner.upsert_on_call_rule(rule).await
+    }
+    async fn list_on_call_rules(
+        &self,
+        project_id: &str,
+        kind: OnCallRuleKind,
+    ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
+        self.inner.list_on_call_rules(project_id, kind).await
+    }
+    async fn list_on_call_rules_for_policy(
+        &self,
+        project_id: &str,
+        kind: OnCallRuleKind,
+        policy_id: &str,
+    ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
+        self.inner
+            .list_on_call_rules_for_policy(project_id, kind, policy_id)
+            .await
+    }
+    async fn get_holiday_calendar(
+        &self,
+        calendar_id: &str,
+    ) -> Result<Option<HolidayCalendarRecord>, DomainError> {
+        self.inner.get_holiday_calendar(calendar_id).await
+    }
+    async fn upsert_holiday_calendar(
+        &self,
+        calendar: HolidayCalendarRecord,
+    ) -> Result<(), DomainError> {
+        self.inner.upsert_holiday_calendar(calendar).await
+    }
+    async fn get_last_fire_drill(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+    ) -> Result<Option<FireDrillRecord>, DomainError> {
+        self.inner.get_last_fire_drill(project_id, monitor_id).await
+    }
+    async fn add_fire_drill(&self, drill: FireDrillRecord) -> Result<(), DomainError> {
+        self.inner.add_fire_drill(drill).await
+    }
+    async fn get_execution_log(
+        &self,
+        execution_log_id: &str,
+    ) -> Result<Option<ExecutionLogRecord>, DomainError> {
+        self.inner.get_execution_log(execution_log_id).await
+    }
+    async fn list_execution_logs(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<ExecutionLogRecord>, DomainError> {
+        self.inner.list_execution_logs(project_id).await
+    }
+    async fn upsert_execution_log(&self, log: ExecutionLogRecord) -> Result<(), DomainError> {
+        self.inner.upsert_execution_log(log).await
+    }
+    async fn claim_waiting_execution(
+        &self,
+        execution_log_id: &str,
+        now: DateTime<Utc>,
+        status_message: &str,
+    ) -> Result<bool, DomainError> {
+        self.inner
+            .claim_waiting_execution(execution_log_id, now, status_message)
+            .await
+    }
+    async fn claim_escalation_advance(
+        &self,
+        execution_log_id: &str,
+        expected_last_executed_at: Option<DateTime<Utc>>,
+        new_last_executed_at: DateTime<Utc>,
+    ) -> Result<bool, DomainError> {
+        // Another worker moves the run on first, from the place this one read.
+        if self.race_next_claim.swap(false, Ordering::SeqCst) {
+            self.inner
+                .claim_escalation_advance(
+                    execution_log_id,
+                    expected_last_executed_at,
+                    new_last_executed_at + Duration::milliseconds(1),
+                )
+                .await?;
+        }
+        self.inner
+            .claim_escalation_advance(
+                execution_log_id,
+                expected_last_executed_at,
+                new_last_executed_at,
+            )
+            .await
+    }
+    async fn give_back_escalation_advance(
+        &self,
+        execution_log_id: &str,
+        claimed_at: DateTime<Utc>,
+        previous_last_executed_at: Option<DateTime<Utc>>,
+    ) -> Result<bool, DomainError> {
+        self.inner
+            .give_back_escalation_advance(execution_log_id, claimed_at, previous_last_executed_at)
+            .await
+    }
+    async fn add_execution_log_timeline(
+        &self,
+        row: ExecutionLogTimelineRecord,
+    ) -> Result<(), DomainError> {
+        self.inner.add_execution_log_timeline(row).await
+    }
+    async fn list_execution_log_timelines(
+        &self,
+        execution_log_id: &str,
+    ) -> Result<Vec<ExecutionLogTimelineRecord>, DomainError> {
+        self.inner
+            .list_execution_log_timelines(execution_log_id)
+            .await
+    }
+    async fn set_execution_log_timeline_status(
+        &self,
+        id: &str,
+        status: &str,
+        status_message: &str,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .set_execution_log_timeline_status(id, status, status_message)
+            .await
+    }
+    async fn get_user_on_call_log(
+        &self,
+        id: &str,
+    ) -> Result<Option<UserOnCallLogRecord>, DomainError> {
+        self.inner.get_user_on_call_log(id).await
+    }
+    async fn list_user_on_call_logs(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<UserOnCallLogRecord>, DomainError> {
+        self.inner.list_user_on_call_logs(project_id).await
+    }
+    async fn upsert_user_on_call_log(&self, log: UserOnCallLogRecord) -> Result<(), DomainError> {
+        self.inner.upsert_user_on_call_log(log).await
+    }
+    async fn get_user_on_call_log_timeline(
+        &self,
+        id: &str,
+    ) -> Result<Option<UserOnCallLogTimelineRecord>, DomainError> {
+        self.inner.get_user_on_call_log_timeline(id).await
+    }
+    async fn list_user_on_call_log_timelines(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<UserOnCallLogTimelineRecord>, DomainError> {
+        self.inner.list_user_on_call_log_timelines(project_id).await
+    }
+    async fn upsert_user_on_call_log_timeline(
+        &self,
+        row: UserOnCallLogTimelineRecord,
+    ) -> Result<(), DomainError> {
+        self.inner.upsert_user_on_call_log_timeline(row).await
+    }
+    async fn claim_user_on_call_log_timeline_acknowledge(
+        &self,
+        id: &str,
+        from_statuses: &[&str],
+        acknowledged_at: DateTime<Utc>,
+        status_message: &str,
+    ) -> Result<bool, DomainError> {
+        self.inner
+            .claim_user_on_call_log_timeline_acknowledge(
+                id,
+                from_statuses,
+                acknowledged_at,
+                status_message,
+            )
+            .await
+    }
+    async fn transition_user_on_call_log_timelines_status(
+        &self,
+        user_on_call_log_id: &str,
+        from_statuses: &[&str],
+        to_status: &str,
+        status_message: &str,
+    ) -> Result<u64, DomainError> {
+        self.inner
+            .transition_user_on_call_log_timelines_status(
+                user_on_call_log_id,
+                from_statuses,
+                to_status,
+                status_message,
+            )
+            .await
+    }
+    async fn resolve_user_display_names(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<HashMap<String, String>, DomainError> {
+        self.inner
+            .resolve_user_display_names(project_id, user_ids)
+            .await
+    }
+}
+
+async fn a_run_another_worker_moved_on_is_left_to_it() -> TestResult {
+    let w = world().await?;
+    let store = Arc::new(RacedStore::default());
+    let dispatcher = Arc::new(RecordingNotificationDispatcher::paging_through(
+        store.clone(),
+    ));
+    let engine = EscalationEngine::new(store.clone(), dispatcher.clone(), w.clock.clone());
+    store
+        .upsert_policy(OnCallPolicyRecord {
+            id: POLICY.to_string(),
+            project_id: PROJ.to_string(),
+            name: "Checkout".to_string(),
+            repeat_policy_if_no_one_acknowledges: false,
+            repeat_policy_if_no_one_acknowledges_no_of_times: 0,
+            owner_team_ids: Vec::new(),
+        })
+        .await?;
+    for (id, order, user) in [(RULE_1, 1, MEMBER), (RULE_2, 2, THIRD)] {
+        store
+            .upsert_escalation_rule(EscalationRuleRecord {
+                id: id.to_string(),
+                project_id: PROJ.to_string(),
+                on_call_duty_policy_id: POLICY.to_string(),
+                name: format!("Level {order}"),
+                order,
+                escalate_after_in_minutes: 10,
+                user_ids: vec![user.to_string()],
+                team_ids: Vec::new(),
+                schedule_ids: Vec::new(),
+                next_in_rotation_schedule_ids: Vec::new(),
+            })
+            .await?;
+    }
+    let (run, _) = engine
+        .start_execution(StartExecutionRequest {
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: POLICY.to_string(),
+            record_kind: TriggeredRecordKind::Incident,
+            record_id: INCIDENT.to_string(),
+            trigger_title: "Checkout is down".to_string(),
+            is_test_page: false,
+        })
+        .await?;
+    w.clock.advance(Duration::minutes(11));
+
+    // Another worker claims the move first: this one leaves the run to it.
+    store.race_next_claim.store(true, Ordering::SeqCst);
+    let lost = engine.advance_execution(&run.id, None, false).await?;
+    assert!(!lost.claimed);
+    assert!(lost.paged_user_ids.is_empty());
+    assert_eq!(lost.executed_rule_id.as_deref(), Some(RULE_1));
+    let stored = store.get_execution_log(&run.id).await?.ok_or("no run")?;
+    assert_eq!(
+        stored.last_escalation_rule_executed_at,
+        Some(t0() + Duration::minutes(11) + Duration::milliseconds(1))
+    );
+    assert_eq!(dispatcher.sent().len(), 1);
+    Ok(())
+}
+
+ou_domain_incidents::twin_tests!(
+    layers_are_saved_on_the_version_they_were_read_at,
+    minutes_on_call_are_one_entry_a_person_as_the_page_lists_them,
+    opening_an_acknowledge_link_acknowledges_nothing,
+    a_holiday_calendar_is_read_now_as_the_refresher_reads_it,
+    a_level_pages_its_people_its_teams_and_who_is_next_in_rotation,
+    a_run_waits_for_the_first_schedule_to_begin_its_hours,
+    the_schedule_reads_refuse_a_range_or_schedule_they_cannot_read,
+    the_engine_answers_a_run_policy_or_page_it_cannot_find,
+    a_pass_on_already_under_way_records_its_person_once,
+    a_page_over_with_nothing_still_going_out_is_not_escalated,
+    a_run_another_worker_moved_on_is_left_to_it,
+    working_hours_that_never_begin_hold_nothing,
+    a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone,
+);

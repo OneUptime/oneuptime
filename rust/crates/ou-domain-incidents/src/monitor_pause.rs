@@ -31,6 +31,7 @@ pub(crate) use edits::{
 
 use crate::hooks::follow_on_props;
 use crate::maintenance_phase::{is_holding_after, EventPhase};
+use crate::pg::pg_failed;
 use crate::rules::{load_maintenance_states, load_state_definitions, OrderedStateRow};
 use crate::state::{is_resolved_among, DomainError};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -55,11 +56,6 @@ use uuid::Uuid;
 /// (`createStatusTimelineWithRetry`).
 const LOCK_ATTEMPTS: u32 = 3;
 const LOCK_RETRY_DELAY: Duration = Duration::from_secs(2);
-
-fn pg_failed(context: &str, err: sqlx::Error) -> DomainError {
-    tracing::error!(context, error = %err, "monitor_pause PostgreSQL error");
-    DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
-}
 
 /// What holds a monitor: an incident declared by hand, or a maintenance event in progress.
 #[derive(Debug, Clone, PartialEq, Eq)]

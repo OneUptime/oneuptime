@@ -902,3 +902,31 @@ fn extreme_duration_in_repeating_event_never_overflows() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn unreadable_duration_falls_back_to_default_span_without_dropping_event() -> TestResult {
+    let mut lines = event(
+        "huge-all-day",
+        "Overflow Holiday",
+        (";VALUE=DATE:20261016", ""),
+        &["DURATION:P9223372036854775807D"],
+    );
+    lines.extend(event(
+        "huge-timed",
+        "Overflow Meeting",
+        (":20261016T090000Z", ""),
+        &["DURATION:PT9223372036854775807S"],
+    ));
+    let events = read(&calendar(&lines))?;
+    assert_eq!(events.events.len(), 2);
+    assert_eq!(events.events[0].title, "Overflow Holiday");
+    assert!(events.events[0].is_all_day);
+    assert_eq!(
+        events.events[0].ends_at - events.events[0].starts_at,
+        chrono::Duration::days(1)
+    );
+    assert_eq!(events.events[1].title, "Overflow Meeting");
+    assert!(!events.events[1].is_all_day);
+    assert_eq!(events.events[1].ends_at, events.events[1].starts_at);
+    Ok(())
+}

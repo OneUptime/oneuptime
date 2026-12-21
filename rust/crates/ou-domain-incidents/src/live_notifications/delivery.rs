@@ -2,18 +2,19 @@
 //! updates, timing telemetry, and workspace channel auto-invites.
 
 use super::{
-    db_unavailable, escape_html, fit, strip_duplicate_page_prefix, DispatchChannel,
-    DispatchTargetMethod, LiveNotificationDispatcher, LoadedPageRow, PageContent, PushLogEntry,
-    GLOBAL_CONFIG_ID,
+    fit, strip_duplicate_page_prefix, DispatchChannel, DispatchTargetMethod,
+    LiveNotificationDispatcher, LoadedPageRow, PageContent, PushLogEntry, GLOBAL_CONFIG_ID,
 };
 use crate::call_keypad::{sign_keypad_token as sign_on_call_keypad_jwt, CallKeypadPrompt};
 use crate::escalation::ON_CALL_PAGE_SENT_STATUS_MESSAGE;
 use crate::page_links::{
     acknowledge_page_url, call_gather_input_url, pass_on_page_url, sign_page_link_token,
 };
+use crate::pg::pg_err;
 use crate::policy_runs::in_flight::level_in_flight;
 use crate::state::DomainError;
 use chrono::{DateTime, Utc};
+use ou_config::escape::escape_html;
 use ou_config::EnvSource;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord};
 use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
@@ -1155,7 +1156,7 @@ impl LiveNotificationDispatcher {
         .bind(target.method_id)
         .execute(&self.pool)
         .await
-        .map_err(db_unavailable)?;
+        .map_err(pg_err("live_notifications.delivery"))?;
         let (initial_page_start, initial_scheduled_send) = self
             .resolve_initial_notification_timing(page, is_level_delivery)
             .await;
@@ -1331,7 +1332,7 @@ impl LiveNotificationDispatcher {
         .bind(ON_CALL_PAGE_SENT_STATUS_MESSAGE)
         .fetch_optional(&self.pool)
         .await
-        .map_err(db_unavailable)?;
+        .map_err(pg_err("live_notifications.delivery"))?;
         if let (Some(feed), Some(step_id)) = (&self.paging_feed, marked) {
             feed.step_status_written(step_id, Some("Executing")).await;
         }
@@ -1358,7 +1359,7 @@ impl LiveNotificationDispatcher {
         .bind(GLOBAL_CONFIG_ID)
         .fetch_optional(&self.pool)
         .await
-        .map_err(db_unavailable)?
+        .map_err(pg_err("live_notifications.delivery"))?
         .unwrap_or(false);
 
         let eval_policy = UserRuleEvaluationPolicy {

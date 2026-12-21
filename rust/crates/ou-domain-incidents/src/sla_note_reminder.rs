@@ -4,6 +4,7 @@
 
 use crate::node_dates::server_date;
 use chrono::{DateTime, Utc};
+use std::borrow::Cow;
 
 /// The internal note Node posts when the rule gives no template of its own.
 pub const DEFAULT_INTERNAL_NOTE_TEMPLATE: &str = "**SLA Reminder**: This incident has been open for {{elapsedTime}}.\n\n- Response Deadline: {{responseDeadline}}\n- Resolution Deadline: {{resolutionDeadline}}\n- Current Status: {{slaStatus}}\n\nPlease provide an update on the incident progress.";
@@ -92,24 +93,22 @@ pub fn fill_template(template: &str, facts: &NoteFacts, now: DateTime<Utc>) -> S
     let written =
         |deadline: Option<DateTime<Utc>>| deadline.map_or_else(|| "N/A".to_owned(), server_date);
     let title = ou_markdown::escape::escape_markdown_value(&facts.incident_title, false);
-    let fills: [(&str, String); 8] = [
-        ("{{incidentTitle}}", title),
-        ("{{incidentNumber}}", facts.incident_number.clone()),
-        ("{{elapsedTime}}", format_duration(elapsed_minutes)),
-        ("{{responseDeadline}}", written(facts.response_deadline)),
-        ("{{resolutionDeadline}}", written(facts.resolution_deadline)),
-        ("{{slaStatus}}", facts.sla_status.clone()),
-        ("{{timeToResponseDeadline}}", until(facts.response_deadline)),
-        (
-            "{{timeToResolutionDeadline}}",
-            until(facts.resolution_deadline),
-        ),
-    ];
-    fills
-        .iter()
-        .fold(template.to_owned(), |text, (placeholder, value)| {
-            text.replace(placeholder, value)
-        })
+    let elapsed = format_duration(elapsed_minutes);
+    let response_deadline = written(facts.response_deadline);
+    let resolution_deadline = written(facts.resolution_deadline);
+    let time_to_response = until(facts.response_deadline);
+    let time_to_resolution = until(facts.resolution_deadline);
+    ou_i18n::fill_placeholders(template, |key| match key {
+        "incidentTitle" => Some(Cow::Borrowed(title.as_str())),
+        "incidentNumber" => Some(Cow::Borrowed(facts.incident_number.as_str())),
+        "elapsedTime" => Some(Cow::Borrowed(elapsed.as_str())),
+        "responseDeadline" => Some(Cow::Borrowed(response_deadline.as_str())),
+        "resolutionDeadline" => Some(Cow::Borrowed(resolution_deadline.as_str())),
+        "slaStatus" => Some(Cow::Borrowed(facts.sla_status.as_str())),
+        "timeToResponseDeadline" => Some(Cow::Borrowed(time_to_response.as_str())),
+        "timeToResolutionDeadline" => Some(Cow::Borrowed(time_to_resolution.as_str())),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
@@ -161,6 +160,14 @@ mod tests {
             "the title is no image: {filled}"
         );
         assert!(filled.ends_with(": 10 minutes / N/A"), "{filled}");
+
+        // Single-pass fill: a placeholder literal inside the incident title is never expanded.
+        let tricky = NoteFacts {
+            incident_title: "Saw {{incidentNumber}} fail".to_owned(),
+            ..facts
+        };
+        let rendered = fill_template("{{incidentTitle}} ({{incidentNumber}})", &tricky, now);
+        assert_eq!(rendered, "Saw {{incidentNumber}} fail (INC-7)");
     }
 
     #[test]

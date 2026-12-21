@@ -51,8 +51,19 @@ fn failed(err: sqlx::Error) -> DomainError {
             "{column} is required. Fill in {column}, then try again."
         ));
     }
-    tracing::error!(error = %err, "incidents store: the database could not be read or written");
+    pg_failed("incidents store", err)
+}
+
+/// Logs a PostgreSQL failure tagged with `context` and returns the standard service-unavailable
+/// domain error.
+pub(crate) fn pg_failed(context: &str, err: sqlx::Error) -> DomainError {
+    tracing::error!(context, error = %err, "incidents PostgreSQL error");
     DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
+}
+
+/// Returns a [`sqlx::Error`] mapper closure tagging the error log with `context`.
+pub(crate) fn pg_err(context: &'static str) -> impl FnOnce(sqlx::Error) -> DomainError {
+    move |err| pg_failed(context, err)
 }
 
 /// The column a write left empty that the table requires (`not_null_violation`).

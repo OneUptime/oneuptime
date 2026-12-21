@@ -18,6 +18,7 @@ pub use calendar::{
 
 use crate::page_links::short_link_url;
 use crate::paging_feed::PagingFeed;
+use crate::pg::pg_err;
 use crate::schedule_math::HolidayDates;
 use crate::state::{
     DispatchPageOutcome, DomainError, HolidayCalendarRecord, NotificationDispatcher,
@@ -36,6 +37,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime};
 #[cfg(test)]
 use delivery::paged_record;
 use ou_cache::CacheBackend;
+use ou_config::escape::escape_html;
 use ou_config::EnvSource;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::milestones::ProjectMilestones;
@@ -580,7 +582,7 @@ impl LiveNotificationDispatcher {
         .bind(user_uuid)
         .fetch_optional(&self.pool)
         .await
-        .map_err(db_unavailable)?;
+        .map_err(pg_err("live_notifications"))?;
 
         Ok(row.map(|r| {
             let is_test_page = r.7.eq_ignore_ascii_case("Test Page") || r.12.is_some();
@@ -642,7 +644,7 @@ impl LiveNotificationDispatcher {
         .bind(&rule_types)
         .fetch_all(&self.pool)
         .await
-        .map_err(db_unavailable)?;
+        .map_err(pg_err("live_notifications"))?;
 
         let mut matched_any_live_rule = false;
         let mut has_delayed_or_repeating_rules = false;
@@ -651,7 +653,7 @@ impl LiveNotificationDispatcher {
         let mut seen: HashSet<(DispatchChannel, Uuid)> = HashSet::new();
 
         for rule in &rules {
-            let rule_id: Uuid = rule.try_get("_id").map_err(db_unavailable)?;
+            let rule_id: Uuid = rule.try_get("_id").map_err(pg_err("live_notifications"))?;
             let notify_after: i32 = rule.try_get("notifyAfterMinutes").unwrap_or(0);
             let repeat_every: i32 = rule.try_get("repeatEveryMinutes").unwrap_or(0);
             let opt_out: bool = rule.try_get("isOptOut").unwrap_or(false);
@@ -798,7 +800,7 @@ impl LiveNotificationDispatcher {
             .bind(&now_str)
             .execute(&self.pool)
             .await
-            .map_err(db_unavailable)?;
+            .map_err(pg_err("live_notifications"))?;
         }
         Ok(())
     }
@@ -856,7 +858,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         .bind(GLOBAL_CONFIG_ID)
         .fetch_optional(&self.pool)
         .await
-        .map_err(db_unavailable)?
+        .map_err(pg_err("live_notifications"))?
         .unwrap_or(false);
 
         let disable_fallback: bool = sqlx::query_scalar(
@@ -867,7 +869,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         .bind(project_uuid)
         .fetch_optional(&self.pool)
         .await
-        .map_err(db_unavailable)?
+        .map_err(pg_err("live_notifications"))?
         .unwrap_or(false);
 
         let eval_policy = UserRuleEvaluationPolicy {
@@ -903,7 +905,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                 .bind(UserOnCallPageStatus::Executing.as_str())
                 .execute(&self.pool)
                 .await
-                .map_err(db_unavailable)?;
+                .map_err(pg_err("live_notifications"))?;
                 self.mark_step_sent(page.execution_log_timeline_id).await?;
                 return Ok(DispatchPageOutcome::WaitingForDelayedRules);
             }
@@ -960,7 +962,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         .bind(next_log_msg)
         .execute(&self.pool)
         .await
-        .map_err(db_unavailable)?;
+        .map_err(pg_err("live_notifications"))?;
 
         self.mark_step_sent(page.execution_log_timeline_id).await?;
 
@@ -989,7 +991,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         .bind(user_uuid)
         .fetch_optional(&self.pool)
         .await
-        .map_err(db_unavailable)?;
+        .map_err(pg_err("live_notifications"))?;
         let Some((user_name, user_email)) = user_row else {
             return Err(DomainError::NotFound("User not found.".to_string()));
         };
@@ -1007,7 +1009,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         .bind(project_uuid)
         .fetch_optional(&self.pool)
         .await
-        .map_err(db_unavailable)?
+        .map_err(pg_err("live_notifications"))?
         .unwrap_or_else(|| "your project".to_string());
 
         let greeting = user_name
@@ -1434,20 +1436,8 @@ pub(crate) fn assemble_p256_pkcs8_der(pub_b64: &str, priv_b64: &str) -> Option<V
     Some(der)
 }
 
-fn db_unavailable(err: sqlx::Error) -> DomainError {
-    tracing::error!(error = %err, "live notification dispatcher: database error");
-    DomainError::ServiceUnavailable(
-        "Your request could not be completed right now. Please try again in a few minutes."
-            .to_string(),
-    )
-}
-
 fn fit(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
-}
-
-fn escape_html(input: &str) -> String {
-    ou_config::escape::escape_html(input)
 }
 
 #[cfg(test)]

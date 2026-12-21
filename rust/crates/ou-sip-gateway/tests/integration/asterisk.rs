@@ -346,7 +346,7 @@ impl Asterisk {
             if Instant::now() >= deadline {
                 return Err(format!("Asterisk did not start:\n{}", asterisk.log()).into());
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
         // Its SIP goes to the log a failure shows.
         asterisk.cli("pjsip set logger on").await;
@@ -403,31 +403,39 @@ impl Asterisk {
                 .filter(|path| !before.contains(path))
                 .collect();
             if let [path] = new.as_slice() {
-                if let Some(samples) = closed_recording(path).await {
+                if let Some(samples) = self.closed_recording(path).await {
                     return Ok(samples);
                 }
             }
             if Instant::now() >= deadline {
                 return Err(format!("no recording of the call: {new:?}\n{}", self.log()).into());
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
+    }
+
+    /// A recording's samples once Asterisk has hung up all active channels and finalized the WAV
+    /// RIFF header (no fixed post-write sleep required).
+    async fn closed_recording(&self, path: &Path) -> Option<Vec<i16>> {
+        if !self
+            .cli("core show channels count")
+            .await
+            .contains("0 active channels")
+        {
+            return None;
+        }
+        let bytes = std::fs::read(path).ok()?;
+        let riff_size = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+        if bytes.len() <= 44 || riff_size.saturating_add(8) != bytes.len() {
+            return None;
+        }
+        parse_wav_to_pcm16_mono8k(&bytes).ok()
     }
 
     async fn stop(mut self) {
         self.cli("core stop now").await;
         let _ = tokio::time::timeout(Duration::from_secs(10), self.child.wait()).await;
     }
-}
-
-/// A recording's samples, once it has stopped growing.
-async fn closed_recording(path: &Path) -> Option<Vec<i16>> {
-    let size = std::fs::metadata(path).ok()?.len();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    if size <= 44 || std::fs::metadata(path).ok()?.len() != size {
-        return None;
-    }
-    parse_wav_to_pcm16_mono8k(&std::fs::read(path).ok()?).ok()
 }
 
 /// How long `samples` (8 kHz) hold a tone of `hz`, in milliseconds: the 50

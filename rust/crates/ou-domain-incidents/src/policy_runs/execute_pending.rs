@@ -26,6 +26,7 @@ use crate::paging_feed::run_text::{
     run_ended_while_waiting_message, run_record_handled_message, run_record_resolved_message,
 };
 use crate::paging_feed::RunFeedNews;
+use crate::pg::pg_err;
 use crate::policy_runs::ai_holds::{classify_ended_ai_hold, AI_HOLD_HOLDING, AI_HOLD_TIME_RAN_OUT};
 use crate::policy_runs::in_flight::{
     forget_level_in_flight, forget_move_on_in_flight, forget_started_feed, keep_level_in_flight,
@@ -229,7 +230,7 @@ pub(crate) async fn read_record_lifecycle_state(
             .bind(record_id)
             .fetch_optional(pool)
             .await
-            .map_err(pg_failed)?;
+            .map_err(pg_err("execute_pending_runs"))?;
 
     let Some(state_id_opt) = current_state_opt else {
         return Ok(RecordLifecycleState::Deleted);
@@ -249,7 +250,7 @@ pub(crate) async fn read_record_lifecycle_state(
         .bind(project_id)
         .fetch_all(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("execute_pending_runs"))?;
 
     let mut current_order: Option<i32> = None;
     let mut current_is_ack = false;
@@ -258,10 +259,14 @@ pub(crate) async fn read_record_lifecycle_state(
     let mut res_order: Option<i32> = None;
 
     for row in rows {
-        let sid: Uuid = row.try_get("_id").map_err(pg_failed)?;
-        let ord: i32 = row.try_get("ord").map_err(pg_failed)?;
-        let is_ack: bool = row.try_get("is_ack").map_err(pg_failed)?;
-        let is_res: bool = row.try_get("is_res").map_err(pg_failed)?;
+        let sid: Uuid = row.try_get("_id").map_err(pg_err("execute_pending_runs"))?;
+        let ord: i32 = row.try_get("ord").map_err(pg_err("execute_pending_runs"))?;
+        let is_ack: bool = row
+            .try_get("is_ack")
+            .map_err(pg_err("execute_pending_runs"))?;
+        let is_res: bool = row
+            .try_get("is_res")
+            .map_err(pg_err("execute_pending_runs"))?;
         if is_ack {
             ack_order = Some(ack_order.map_or(ord, |prev| prev.min(ord)));
         }
@@ -363,9 +368,9 @@ async fn fetch_pending_page(
         .bind(PAGE_SIZE)
         .fetch_all(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("execute_pending_runs"))?;
     rows.iter()
-        .map(|row| run_of(row).map_err(pg_failed))
+        .map(|row| run_of(row).map_err(pg_err("execute_pending_runs")))
         .collect()
 }
 
@@ -380,7 +385,7 @@ pub(crate) async fn read_run(
         .fetch_optional(pool)
         .await
         .and_then(|row| row.as_ref().map(run_of).transpose())
-        .map_err(pg_failed)
+        .map_err(pg_err("execute_pending_runs"))
 }
 
 /// A row of [`RUN_COLUMNS`].
@@ -1207,7 +1212,7 @@ async fn count_pages_still_out(pool: &PgPool, run_id: Uuid) -> Result<i64, Domai
     .bind(&DIRECT_PAGE_STATUSES_STILL_OUT[..])
     .fetch_one(pool)
     .await
-    .map_err(pg_failed)
+    .map_err(pg_err("execute_pending_runs"))
 }
 
 async fn record_advance_outcome(
@@ -1357,7 +1362,7 @@ async fn settle_run_in_pg(
         .bind(status_message)
         .execute(pool)
         .await
-        .map_err(pg_failed)?,
+        .map_err(pg_err("execute_pending_runs"))?,
         AiHoldOutcomeUpdate::Clear => sqlx::query(
             r#"UPDATE "OnCallDutyPolicyExecutionLog"
                    SET "status" = $3,
@@ -1374,7 +1379,7 @@ async fn settle_run_in_pg(
         .bind(status_message)
         .execute(pool)
         .await
-        .map_err(pg_failed)?,
+        .map_err(pg_err("execute_pending_runs"))?,
         AiHoldOutcomeUpdate::Set(outcome) => sqlx::query(
             r#"UPDATE "OnCallDutyPolicyExecutionLog"
                    SET "status" = $3,
@@ -1392,7 +1397,7 @@ async fn settle_run_in_pg(
         .bind(outcome)
         .execute(pool)
         .await
-        .map_err(pg_failed)?,
+        .map_err(pg_err("execute_pending_runs"))?,
     };
     Ok(res.rows_affected() > 0)
 }
@@ -1409,11 +1414,6 @@ async fn promote_scheduled_to_executing(pool: &PgPool, run_id: Uuid) -> Result<b
     .bind(run_id)
     .execute(pool)
     .await
-    .map_err(pg_failed)?;
+    .map_err(pg_err("execute_pending_runs"))?;
     Ok(res.rows_affected() > 0)
-}
-
-fn pg_failed(err: sqlx::Error) -> DomainError {
-    tracing::error!(error = %err, "execute_pending_runs: database error");
-    DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
 }

@@ -66,9 +66,7 @@ const OBSERVER_SEEN_STATUS_MESSAGE: &str = "Marked as seen by observer.";
 const NOTIFICATION_ACKNOWLEDGED_MESSAGE: &str = "Notification Acknowledged";
 
 /// Escapes HTML special characters so untrusted dynamic strings can never inject markup.
-pub fn escape_html(input: &str) -> String {
-    ou_config::escape::escape_html(input)
-}
+pub use ou_config::escape::escape_html;
 
 /// Returns true when the caller explicitly sent or asked for JSON rather than a browser HTML page.
 pub fn is_json_request(headers: &HeaderMap) -> bool {
