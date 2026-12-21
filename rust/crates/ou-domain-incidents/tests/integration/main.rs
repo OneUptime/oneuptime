@@ -4,6 +4,7 @@ mod ai_drafts_pg;
 mod ai_outcomes_pg;
 mod call_transcript_providers;
 mod call_transcripts_pg;
+mod concurrency_locks_pg;
 mod epic_14394_oncall_regressions;
 mod episode_roles_pg;
 mod grouping_rule_episodes_pg;

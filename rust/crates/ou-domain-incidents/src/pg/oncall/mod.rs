@@ -874,6 +874,16 @@ impl OnCallStore for PgOnCallStore {
             .await
     }
 
+    async fn claim_waiting_execution(
+        &self,
+        execution_log_id: &str,
+        now: DateTime<Utc>,
+        status_message: &str,
+    ) -> Result<bool, DomainError> {
+        self.claim_waiting_execution_impl(execution_log_id, now, status_message)
+            .await
+    }
+
     async fn claim_escalation_advance(
         &self,
         execution_log_id: &str,

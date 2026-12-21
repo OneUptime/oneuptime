@@ -19,8 +19,9 @@
 use crate::maintenance_schedule::MaintenanceTemplateSchedule;
 use crate::owner_reminders::send_unresolved_reminders;
 use crate::rules::{
-    advisory_lock_key, evaluate_alert_incident_rules, load_state_definitions,
-    on_incident_state_changed_sla, AlertIncidentRuleResult, ReminderRecordKind,
+    episode_grouping_lock_key, episode_record_lock_key, evaluate_alert_incident_rules,
+    load_state_definitions, on_incident_state_changed_sla, AdvisoryLockGuard,
+    AlertIncidentRuleResult, ReminderRecordKind,
 };
 use crate::sla::{IncidentSlaBreachType, IncidentSlaEngine, IncidentSlaRecord, IncidentSlaStatus};
 use crate::sla_breach_notice;
@@ -203,6 +204,8 @@ struct AutoResolveEpisodeRow {
     project_id: Uuid,
     current_state_id: Option<Uuid>,
     all_resolved_at: Option<DateTime<Utc>>,
+    grouping_rule_id: Option<Uuid>,
+    grouping_key: Option<String>,
     enable_resolve_delay: bool,
     resolve_delay_mins: i32,
     is_flapping: bool,
@@ -212,18 +215,53 @@ struct AutoResolveEpisodeRow {
     is_private: bool,
 }
 
-async fn recheck_all_members_resolved_locked(
+fn episode_resolution_lock_keys(
+    ep_table: &str,
+    project_id: Uuid,
+    ep_id: Uuid,
+    grouping_rule_id: Option<Uuid>,
+    grouping_key: Option<&str>,
+) -> Vec<i64> {
+    let mut keys = Vec::with_capacity(2);
+    if let (Some(rule_id), Some(gkey)) = (grouping_rule_id, grouping_key) {
+        if !gkey.is_empty() {
+            keys.push(episode_grouping_lock_key(project_id, rule_id, gkey));
+        }
+    }
+    keys.push(episode_record_lock_key(ep_table, ep_id));
+    keys
+}
+
+/// Re-checks under an already-held [`AdvisoryLockGuard`] that the episode is still unresolved
+/// and every non-deleted member is in a resolved state.
+async fn recheck_all_members_resolved_under_lock(
     deps: &ExecutorDeps,
     tables: &EpisodeAutoResolveTables,
     ep_id: Uuid,
     states: &[StateDefinition],
 ) -> Result<bool, String> {
-    let mut tx = deps.pool.begin().await.map_err(|e| e.to_string())?;
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(advisory_lock_key(tables.ep_table, &ep_id.to_string()))
-        .execute(&mut *tx)
+    let ep_open: Option<(Option<Uuid>, Option<DateTime<Utc>>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "{ep_state_col}", "resolvedAt"
+               FROM "{ep_table}"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            ep_state_col = tables.ep_state_col,
+            ep_table = tables.ep_table,
+        )))
+        .bind(ep_id)
+        .fetch_optional(&deps.pool)
         .await
         .map_err(|e| e.to_string())?;
+    let still_open = match ep_open {
+        Some((st, res_at)) => {
+            res_at.is_none() && st.is_none_or(|s| !is_resolved_among(states, &s.to_string()))
+        }
+        None => false,
+    };
+    if !still_open {
+        return Ok(false);
+    }
+
     let recheck: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT r."{rec_state_col}"
            FROM "{member_table}" m
@@ -236,15 +274,13 @@ async fn recheck_all_members_resolved_locked(
         ep_col = tables.ep_col,
     )))
     .bind(ep_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&deps.pool)
     .await
     .map_err(|e| e.to_string())?;
-    let ok = !recheck.is_empty()
+    Ok(!recheck.is_empty()
         && recheck
             .iter()
-            .all(|sid| is_resolved_among(states, &sid.to_string()));
-    let _ = tx.rollback().await;
-    Ok(ok)
+            .all(|sid| is_resolved_among(states, &sid.to_string())))
 }
 
 async fn auto_resolve_single_episode(
@@ -379,22 +415,36 @@ async fn auto_resolve_single_episode(
         return Ok(false);
     }
 
-    // Re-check under PG advisory lock before resolving so a member joining
-    // concurrently cannot be silently swallowed.
-    if !recheck_all_members_resolved_locked(deps, tables, row.ep_id, &states).await? {
-        return Ok(false);
-    }
-
     let Some(resolved_state) = states.iter().find(|s| s.is_resolved_state) else {
         return Ok(false);
     };
+
+    // Hold unified grouping + episode advisory locks ACROSS both the member re-check and the
+    // PgService timeline write so a member joining concurrently cannot be stranded in a
+    // Resolved episode.
+    let lock_keys = episode_resolution_lock_keys(
+        tables.ep_table,
+        row.project_id,
+        row.ep_id,
+        row.grouping_rule_id,
+        row.grouping_key.as_deref(),
+    );
+    let lock_guard = AdvisoryLockGuard::acquire(&deps.pool, &lock_keys)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !recheck_all_members_resolved_under_lock(deps, tables, row.ep_id, &states).await? {
+        lock_guard.release().await;
+        return Ok(false);
+    }
+
     let noun = if tables.is_incident {
         "incidents"
     } else {
         "alerts"
     };
     let cause = format!("All {noun} in this episode were resolved.");
-    create_episode_timeline_via_service(
+    let write_res = create_episode_timeline_via_service(
         deps,
         tables.is_incident,
         tables.tl_table,
@@ -407,7 +457,9 @@ async fn auto_resolve_single_episode(
         &cause,
         tables.is_incident && row.is_visible_sp && !row.is_private,
     )
-    .await?;
+    .await;
+    lock_guard.release().await;
+    write_res?;
     Ok(true)
 }
 
@@ -445,6 +497,8 @@ pub async fn auto_resolve_episodes(
         let sql = format!(
             r#"SELECT ep."_id", ep."projectId", ep."{ep_state_col}" AS "currentStateId",
                       ep."{all_resolved_col}" AS "allResolvedAt",
+                      ep."{ep_rule_col}" AS "groupingRuleId",
+                      ep."groupingKey" AS "groupingKey",
                       COALESCE(rule."enableResolveDelay", FALSE) AS "enableResolveDelay",
                       COALESCE(rule."resolveDelayMinutes", 0)::int AS "resolveDelayMinutes",
                       {extra_select}
@@ -485,6 +539,8 @@ pub async fn auto_resolve_episodes(
                 project_id: row.try_get("projectId").map_err(failed)?,
                 current_state_id: row.try_get("currentStateId").ok().flatten(),
                 all_resolved_at: row.try_get("allResolvedAt").ok().flatten(),
+                grouping_rule_id: row.try_get("groupingRuleId").ok().flatten(),
+                grouping_key: row.try_get("groupingKey").ok().flatten(),
                 enable_resolve_delay: row.try_get("enableResolveDelay").unwrap_or(false),
                 resolve_delay_mins: row.try_get("resolveDelayMinutes").unwrap_or(0),
                 is_flapping: row.try_get("isFlapping").unwrap_or(false),
@@ -587,6 +643,8 @@ pub async fn resolve_inactive_episodes(
         };
         let sql = format!(
             r#"SELECT ep."_id", ep."projectId", ep."{ep_state_col}" AS "currentStateId",
+                      ep."{ep_rule_col}" AS "groupingRuleId",
+                      ep."groupingKey" AS "groupingKey",
                       rule."inactivityTimeoutMinutes"::int AS "timeoutMins",
                       {sp_col},
                       COALESCE(ep."isPrivate", FALSE) AS "isPrivate"
@@ -625,6 +683,8 @@ pub async fn resolve_inactive_episodes(
             }
             let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
             let current_state_id: Option<Uuid> = row.try_get("currentStateId").ok().flatten();
+            let grouping_rule_id: Option<Uuid> = row.try_get("groupingRuleId").ok().flatten();
+            let grouping_key: Option<String> = row.try_get("groupingKey").ok().flatten();
             let timeout_mins: i32 = row.try_get("timeoutMins").unwrap_or(0);
             let is_visible_sp: bool = row.try_get("isVisibleOnStatusPage").unwrap_or(false);
             let is_private: bool = row.try_get("isPrivate").unwrap_or(false);
@@ -642,45 +702,47 @@ pub async fn resolve_inactive_episodes(
                     return Ok(false);
                 };
 
-                // Lock & re-check activity timestamp before resolving so concurrent joins win.
-                let still_inactive = {
-                    let mut tx = deps.pool.begin().await.map_err(|e| e.to_string())?;
-                    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-                        .bind(advisory_lock_key(ep_table, &ep_id.to_string()))
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    type FreshInactiveRow = (Option<Uuid>, Option<DateTime<Utc>>, DateTime<Utc>);
-                    let fresh: Option<FreshInactiveRow> =
-                        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                            r#"SELECT "{ep_state_col}", "resolvedAt", COALESCE("{last_added_col}", "createdAt")
-                               FROM "{ep_table}"
-                               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-                        )))
-                        .bind(ep_id)
-                        .fetch_optional(&mut *tx)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    let ok = match fresh {
-                        Some((st, res_at, last_act)) => {
-                            res_at.is_none()
-                                && st.is_none_or(|s| !is_resolved_among(&states, &s.to_string()))
-                                && last_act + ChronoDuration::minutes(i64::from(timeout_mins))
-                                    <= now
-                        }
-                        None => false,
-                    };
-                    let _ = tx.rollback().await;
-                    ok
+                // Hold unified grouping + episode advisory locks ACROSS both the activity re-check
+                // and the PgService timeline write so concurrent joins win cleanly.
+                let lock_keys = episode_resolution_lock_keys(
+                    ep_table,
+                    project_id,
+                    ep_id,
+                    grouping_rule_id,
+                    grouping_key.as_deref(),
+                );
+                let lock_guard = AdvisoryLockGuard::acquire(&deps.pool, &lock_keys)
+                    .await
+                    .map_err(|e| e.to_string())?;
+
+                type FreshInactiveRow = (Option<Uuid>, Option<DateTime<Utc>>, DateTime<Utc>);
+                let fresh: Option<FreshInactiveRow> =
+                    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                        r#"SELECT "{ep_state_col}", "resolvedAt", COALESCE("{last_added_col}", "createdAt")
+                           FROM "{ep_table}"
+                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+                    )))
+                    .bind(ep_id)
+                    .fetch_optional(&deps.pool)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let still_inactive = match fresh {
+                    Some((st, res_at, last_act)) => {
+                        res_at.is_none()
+                            && st.is_none_or(|s| !is_resolved_among(&states, &s.to_string()))
+                            && last_act + ChronoDuration::minutes(i64::from(timeout_mins)) <= now
+                    }
+                    None => false,
                 };
                 if !still_inactive {
+                    lock_guard.release().await;
                     return Ok(false);
                 }
 
                 let cause = format!(
                     "Episode auto-resolved after {timeout_mins} minutes of inactivity."
                 );
-                create_episode_timeline_via_service(
+                let write_res = create_episode_timeline_via_service(
                     deps,
                     is_incident,
                     tl_table,
@@ -693,7 +755,9 @@ pub async fn resolve_inactive_episodes(
                     &cause,
                     is_incident && is_visible_sp && !is_private,
                 )
-                .await?;
+                .await;
+                lock_guard.release().await;
+                write_res?;
                 Ok(true)
             }
             .await;

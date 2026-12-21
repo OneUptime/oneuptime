@@ -2,7 +2,6 @@
 
 use super::*;
 use sqlx::postgres::PgRow;
-use sqlx::{Postgres, Transaction};
 
 // ============================================================================
 // 5. Alert-to-Incident Rule Engine (`AlertIncidentRuleEngineService`)
@@ -118,34 +117,31 @@ pub async fn evaluate_alert_incident_rules(
         (None, Vec::new(), None)
     };
 
-    // Serialize concurrent alerts matching the same grouping key across replicas.
-    let mut lock_tx = if let Some(ref lk) = lock_key {
-        let mut tx = pool
-            .begin()
-            .await
-            .map_err(|e| pg_failed("AlertIncidentRule.lock_begin", e))?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(advisory_lock_key("AlertIncidentRuleGrouping", lk))
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| pg_failed("AlertIncidentRule.lock", e))?;
-        Some(tx)
-    } else {
-        None
-    };
+    // Serialize concurrent alerts matching the same grouping key (and concurrent evaluations of
+    // this alert) across replicas, holding the lock across the PgService incident/link write.
+    let mut lock_keys = Vec::with_capacity(2);
+    if let Some(ref lk) = lock_key {
+        lock_keys.push(advisory_lock_key("AlertIncidentRuleGrouping", lk));
+    }
+    lock_keys.push(advisory_lock_key(
+        "AlertIncidentRuleAlert",
+        &alert_id.to_string().to_ascii_lowercase(),
+    ));
+    let lock_guard = AdvisoryLockGuard::acquire(pool, &lock_keys)
+        .await
+        .map_err(|e| pg_failed("AlertIncidentRule.lock", e))?;
 
     // Re-check link status under lock.
-    if lock_tx.is_some()
-        && is_alert_linked_to_incident(
-            pool,
-            project_id,
-            alert_id,
-            "AlertIncidentRule.recheck_linked",
-        )
-        .await?
+    if is_alert_linked_to_incident(
+        pool,
+        project_id,
+        alert_id,
+        "AlertIncidentRule.recheck_linked",
+    )
+    .await?
     {
-        drop(lock_tx.take());
         clear_next_incident_rule_check(pool, alert_id).await?;
+        lock_guard.release().await;
         return Ok(AlertIncidentRuleResult::AlreadyLinked);
     }
 
@@ -154,7 +150,6 @@ pub async fn evaluate_alert_incident_rules(
         if let Some(existing_inc_id) = try_link_alert_to_existing_incident(
             pool,
             service,
-            &mut lock_tx,
             &ExistingIncidentLookup {
                 project_id,
                 alert_id,
@@ -166,16 +161,16 @@ pub async fn evaluate_alert_incident_rules(
         )
         .await?
         {
+            lock_guard.release().await;
             return Ok(AlertIncidentRuleResult::LinkedToExistingIncident(
                 existing_inc_id,
             ));
         }
     }
 
-    declare_incident_from_alert_rule(
+    let result = declare_incident_from_alert_rule(
         pool,
         service,
-        &mut lock_tx,
         &DeclareIncidentContext {
             project_id,
             alert_id,
@@ -187,7 +182,9 @@ pub async fn evaluate_alert_incident_rules(
             now,
         },
     )
-    .await
+    .await;
+    lock_guard.release().await;
+    result
 }
 
 async fn is_alert_linked_to_incident(
@@ -475,7 +472,6 @@ struct ExistingIncidentLookup<'a> {
 async fn try_link_alert_to_existing_incident(
     pool: &PgPool,
     service: &PgService,
-    lock_tx: &mut Option<Transaction<'_, Postgres>>,
     ctx: &ExistingIncidentLookup<'_>,
 ) -> Result<Option<Uuid>, DomainError> {
     let enable_window: bool = ctx.rule.try_get("enableGroupingTimeWindow").unwrap_or(true);
@@ -524,8 +520,6 @@ async fn try_link_alert_to_existing_incident(
         return Ok(None);
     };
 
-    // Release advisory lock before calling PgService (safe on small pools).
-    drop(lock_tx.take());
     if let Some(link_table) = ou_db_pg::metadata::find_table("IncidentAlert") {
         let mut link = Map::new();
         link.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
@@ -564,7 +558,6 @@ struct DeclareIncidentContext<'a> {
 async fn declare_incident_from_alert_rule(
     pool: &PgPool,
     service: &PgService,
-    lock_tx: &mut Option<Transaction<'_, Postgres>>,
     ctx: &DeclareIncidentContext<'_>,
 ) -> Result<AlertIncidentRuleResult, DomainError> {
     let rule_name: String = ctx.rule.try_get("name").unwrap_or_default();
@@ -580,7 +573,6 @@ async fn declare_incident_from_alert_rule(
         }
     };
     let Some(inc_severity_id) = target_sev else {
-        drop(lock_tx.take());
         clear_next_incident_rule_check(pool, ctx.alert_id).await?;
         return Ok(AlertIncidentRuleResult::NoRuleMatched);
     };
@@ -692,9 +684,6 @@ async fn declare_incident_from_alert_rule(
         crate::hooks::DECLARED_BY_ALERT_INCIDENT_RULE_KEY.to_string(),
         json!(rule_name.as_str()),
     );
-
-    // Release advisory lock before full PgService::create pipeline (prevents pool starvation on small pools).
-    drop(lock_tx.take());
 
     let created = service
         .create_with(inc_table, create_by)
