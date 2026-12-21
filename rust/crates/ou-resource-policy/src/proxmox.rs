@@ -1532,3 +1532,71 @@ impl ResourceToolPolicy for ProxmoxCommandPolicy {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_string()).collect()
+    }
+
+    #[test]
+    fn proxmox_policy_bounds_upid_and_route_helpers() {
+        assert_eq!(
+            PROXMOX_COMMAND_POLICY.evaluate_argv(&[]).tier,
+            ResourceCommandTier::Denied
+        );
+        let too_many: Vec<String> = std::iter::once("pvesh".to_string())
+            .chain((0..=MAX_RESOURCE_COMMAND_TOKENS).map(|_| "a".to_string()))
+            .collect();
+        assert_eq!(
+            PROXMOX_COMMAND_POLICY.evaluate_argv(&too_many).tier,
+            ResourceCommandTier::Denied
+        );
+        let too_long = vec![
+            "pvesh".to_string(),
+            "a".repeat(MAX_COMMAND_LENGTH_CHARS + 1),
+        ];
+        assert_eq!(
+            PROXMOX_COMMAND_POLICY.evaluate_argv(&too_long).tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            PROXMOX_COMMAND_POLICY
+                .evaluate_argv(&s(&["pvesh", "get\n/version"]))
+                .tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            PROXMOX_COMMAND_POLICY
+                .evaluate_argv(&s(&["qm", "list"]))
+                .tier,
+            ResourceCommandTier::Denied
+        );
+
+        assert!(is_upid(
+            "UPID:pve1:00001A2B:00123456:65ABCDEF:qmstart:100:root@pam:"
+        ));
+        assert!(!is_upid(
+            "UPID:pve1:bad:00123456:65ABCDEF:qmstart:100:root@pam:"
+        ));
+        let rt = route("/version", &[]);
+        assert_eq!(rt.path, "/version");
+        let rule = one_of("yes or no", &["yes", "no"]);
+        assert_eq!(rule.expected, "yes or no");
+
+        let parsed = parse_proxmox_command(&s(&["pvesh", "get", "/version"]));
+        assert!(parsed.is_ok());
+        assert!(parse_proxmox_command(&s(&["pvesh", "delete", "/nodes/pve1"])).is_err());
+        assert!(parse_proxmox_command(&s(&[
+            "pvesh",
+            "get",
+            "/nodes/pve1/tasks/UPID:pve1:00001A2B:00123456:65ABCDEF:qmstart:100:root@pam:/status"
+        ]))
+        .is_ok());
+        assert!(shorten(&"x".repeat(100)).ends_with("..."));
+        let too_long_path = format!("/nodes/{}", "a".repeat(MAX_PROXMOX_API_PATH_CHARS + 5));
+        assert!(parse_proxmox_command(&s(&["pvesh", "get", &too_long_path])).is_err());
+    }
+}

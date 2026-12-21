@@ -29,11 +29,11 @@ use ou_domain_core::cloud_savings::aws::{
 use ou_domain_core::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::cloud_savings::xml::{read_child, read_tag, read_tags};
+use parking_lot::Mutex as SyncMutex;
 use reqwest::Method;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{watch, Mutex};
 
 /// Commercial AWS Regions read when a connection names none (`AWS_DEFAULT_REGIONS`).
 pub const AWS_DEFAULT_REGIONS: &[&str] = &[
@@ -222,21 +222,67 @@ pub(super) struct NotesState {
     pub(super) failed: BTreeMap<String, (usize, String)>,
     pub(super) lines: Vec<String>,
     pub(super) refused_for_account: HashMap<String, CallErr>,
-    pub(super) first_asks: HashMap<String, Arc<Notify>>,
+    pub(super) first_asks: HashMap<String, watch::Sender<bool>>,
     pub(super) answered: HashSet<String>,
+}
+
+/// Ensures an in-flight first ask always removes its slot from `first_asks` and wakes waiting
+/// tasks even if the caller's future is dropped/cancelled mid-request.
+struct InFlightAskGuard<'a> {
+    state: &'a SyncMutex<NotesState>,
+    action: String,
+    tx: Option<watch::Sender<bool>>,
+}
+
+impl InFlightAskGuard<'_> {
+    fn finish<T>(mut self, outcome: &Result<T, CallErr>) {
+        let tx = {
+            let mut guard = self.state.lock();
+            match outcome {
+                Ok(_) => {
+                    guard.answered.insert(self.action.clone());
+                }
+                Err(err) => {
+                    if err.refusal_cause() == AwsRefusalCause::NoIdentityPolicyAllows {
+                        guard
+                            .refused_for_account
+                            .insert(self.action.clone(), err.clone());
+                    } else {
+                        guard.answered.insert(self.action.clone());
+                    }
+                }
+            }
+            guard.first_asks.remove(&self.action);
+            self.tx.take()
+        };
+        if let Some(tx) = tx {
+            let _ = tx.send(true);
+        }
+    }
+}
+
+impl Drop for InFlightAskGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let mut guard = self.state.lock();
+            guard.first_asks.remove(&self.action);
+            drop(guard);
+            let _ = tx.send(true);
+        }
+    }
 }
 
 /// Tracks account-level warnings and caches `NoIdentityPolicyAllows` refusals (`#10427`).
 pub(super) struct AccountNotes {
     pub(super) subject: &'static str,
-    pub(super) state: Mutex<NotesState>,
+    pub(super) state: SyncMutex<NotesState>,
 }
 
 impl AccountNotes {
     pub(super) fn new(subject: &'static str) -> Self {
         Self {
             subject,
-            state: Mutex::new(NotesState::default()),
+            state: SyncMutex::new(NotesState::default()),
         }
     }
 
@@ -245,53 +291,49 @@ impl AccountNotes {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<T, CallErr>>,
     {
-        loop {
-            let wait_notify = {
-                let mut guard = self.state.lock().await;
+        let inflight = loop {
+            enum AskAction {
+                CachedRefusal(CallErr),
+                RunDirect,
+                Wait(watch::Receiver<bool>),
+                Lead(watch::Sender<bool>),
+            }
+
+            let step = {
+                let mut guard = self.state.lock();
                 if let Some(err) = guard.refused_for_account.get(action) {
-                    return Err(err.clone());
-                }
-                if guard.answered.contains(action) {
-                    drop(guard);
-                    return call().await;
-                }
-                if let Some(existing) = guard.first_asks.get(action) {
-                    Some(Arc::clone(existing))
+                    AskAction::CachedRefusal(err.clone())
+                } else if guard.answered.contains(action) {
+                    AskAction::RunDirect
+                } else if let Some(existing) = guard.first_asks.get(action) {
+                    AskAction::Wait(existing.subscribe())
                 } else {
-                    let notify = Arc::new(Notify::new());
-                    guard.first_asks.insert(action.to_string(), notify);
-                    None
+                    let (tx, _rx) = watch::channel(false);
+                    guard.first_asks.insert(action.to_string(), tx.clone());
+                    AskAction::Lead(tx)
                 }
             };
-            if let Some(notify) = wait_notify {
-                notify.notified().await;
-                continue;
+
+            match step {
+                AskAction::CachedRefusal(err) => return Err(err),
+                AskAction::RunDirect => return call().await,
+                AskAction::Wait(mut rx) => {
+                    // `watch` keeps sticky completion state (`true`) and unblocks immediately if
+                    // the sender was already completed or dropped before `wait_for` starts.
+                    let _ = rx.wait_for(|&done| done).await;
+                }
+                AskAction::Lead(tx) => {
+                    break InFlightAskGuard {
+                        state: &self.state,
+                        action: action.to_string(),
+                        tx: Some(tx),
+                    };
+                }
             }
-            break;
-        }
+        };
 
         let outcome = call().await;
-        let notify = {
-            let mut guard = self.state.lock().await;
-            match &outcome {
-                Ok(_) => {
-                    guard.answered.insert(action.to_string());
-                }
-                Err(err) => {
-                    if err.refusal_cause() == AwsRefusalCause::NoIdentityPolicyAllows {
-                        guard
-                            .refused_for_account
-                            .insert(action.to_string(), err.clone());
-                    } else {
-                        guard.answered.insert(action.to_string());
-                    }
-                }
-            }
-            guard.first_asks.remove(action)
-        };
-        if let Some(notify) = notify {
-            notify.notify_waiters();
-        }
+        inflight.finish(&outcome);
         outcome
     }
 
@@ -302,7 +344,7 @@ impl AccountNotes {
         tolerate_authentication: bool,
     ) -> Result<Unread, CallErr> {
         if matches!(error, CallErr::BudgetSpent) {
-            let mut guard = self.state.lock().await;
+            let mut guard = self.state.lock();
             guard.budget_spent = true;
             return Ok(Unread {
                 why: UnreadWhy::Budget,
@@ -313,7 +355,7 @@ impl AccountNotes {
             return Err(error.clone());
         }
         if error.is_refusal() {
-            let mut guard = self.state.lock().await;
+            let mut guard = self.state.lock();
             guard.refused.insert(action.to_string());
             return Ok(Unread {
                 why: UnreadWhy::Refused,
@@ -321,7 +363,7 @@ impl AccountNotes {
             });
         }
         let message = error.message();
-        let mut guard = self.state.lock().await;
+        let mut guard = self.state.lock();
         let entry = guard
             .failed
             .entry(action.to_string())
@@ -334,19 +376,19 @@ impl AccountNotes {
     }
 
     pub(super) async fn note(&self, line: String) {
-        let mut guard = self.state.lock().await;
+        let mut guard = self.state.lock();
         if !guard.lines.contains(&line) {
             guard.lines.push(line);
         }
     }
 
     pub(super) async fn mark_incomplete(&self) {
-        let mut guard = self.state.lock().await;
+        let mut guard = self.state.lock();
         guard.incomplete = true;
     }
 
     pub(super) async fn mark_budget_spent(&self) {
-        let mut guard = self.state.lock().await;
+        let mut guard = self.state.lock();
         guard.budget_spent = true;
     }
 
@@ -359,7 +401,7 @@ impl AccountNotes {
     }
 
     pub(super) async fn finish(&self) -> (Vec<String>, bool) {
-        let guard = self.state.lock().await;
+        let guard = self.state.lock();
         let mut warnings = guard.lines.clone();
         for action in &guard.refused {
             warnings.push(format!(

@@ -1486,3 +1486,107 @@ impl ResourceToolPolicy for XcpNgCommandPolicy {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_string()).collect()
+    }
+
+    #[test]
+    fn xcp_ng_parse_target_entries_and_bounds() {
+        assert_eq!(
+            XCP_NG_COMMAND_POLICY.evaluate_argv(&[]).tier,
+            ResourceCommandTier::Denied
+        );
+        let too_many: Vec<String> = std::iter::once("xo-cli".to_string())
+            .chain((0..=MAX_RESOURCE_COMMAND_TOKENS).map(|_| "a".to_string()))
+            .collect();
+        assert_eq!(
+            XCP_NG_COMMAND_POLICY.evaluate_argv(&too_many).tier,
+            ResourceCommandTier::Denied
+        );
+        let too_long = vec![
+            "xo-cli".to_string(),
+            "a".repeat(MAX_COMMAND_LENGTH_CHARS + 1),
+        ];
+        assert_eq!(
+            XCP_NG_COMMAND_POLICY.evaluate_argv(&too_long).tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            XCP_NG_COMMAND_POLICY
+                .evaluate_argv(&s(&["xo-cli", "rest\nget", "vms"]))
+                .tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            XCP_NG_COMMAND_POLICY
+                .evaluate_argv(&s(&["xe", "vm-list"]))
+                .tier,
+            ResourceCommandTier::Denied
+        );
+
+        assert!(parse_xcp_ng_command(&s(&["xo-cli", "rest", "get", "vms"])).is_ok());
+        assert!(parse_xcp_ng_command(&s(&["xo-cli", "rest", "del", "vms"])).is_err());
+
+        // Target entry validation + bare UUID protected target matching.
+        assert_eq!(describe_xcp_ng_target_entry_problem(""), None);
+        assert_eq!(describe_xcp_ng_target_entry_problem("*"), None);
+        assert_eq!(
+            describe_xcp_ng_target_entry_problem("vm/e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c"),
+            None
+        );
+        assert_eq!(describe_xcp_ng_target_entry_problem("vm/e8a5*"), None);
+        assert!(describe_xcp_ng_target_entry_problem("vm/not-a-uuid").is_some());
+        assert!(describe_xcp_ng_target_entry_problem("vm/abcdef")
+            .is_some_and(|m| m.contains("is not a UUID")));
+        assert!(describe_xcp_ng_target_entry_problem(
+            "badkind/e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c"
+        )
+        .is_some());
+        assert_eq!(
+            XCP_NG_COMMAND_POLICY
+                .is_protected_target("vm/e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c", "e8a5b2c1-*"),
+            Some(true)
+        );
+        assert_eq!(
+            XCP_NG_COMMAND_POLICY.is_protected_target("no-slash", "e8a5*"),
+            Some(false)
+        );
+        let st = state("power_state", &[XenOrchestraStateValue::Text("Halted")]);
+        assert!(st.is_some_and(|s| s.property == "power_state"));
+        assert_eq!(
+            XCP_NG_COMMAND_POLICY
+                .evaluate_argv(&s(&["xo-cli", "rest", "get", "vms", "extra"]))
+                .tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            XCP_NG_COMMAND_POLICY
+                .evaluate_argv(&s(&["xo-cli", "rest", "get", "vms", "fields="]))
+                .tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            XCP_NG_COMMAND_POLICY
+                .evaluate_argv(&s(&["xo-cli", "rest", "get", "vms", "filter="]))
+                .tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            XCP_NG_COMMAND_POLICY
+                .evaluate_argv(&s(&[
+                    "xo-cli",
+                    "rest",
+                    "post",
+                    "vms/e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c/actions/snapshot",
+                    "name_label="
+                ]))
+                .tier,
+            ResourceCommandTier::Denied
+        );
+    }
+}

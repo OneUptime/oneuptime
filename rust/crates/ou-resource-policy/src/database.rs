@@ -20,6 +20,7 @@
 //! `terminate-session` (RiskyWrite: one session disconnected, its open transaction rolled back).
 //! A write's target is `session:<id>`. Nothing else changes the database.
 
+use self::DatabaseEngine::{MongoDb, MySql, PostgreSql, Redis};
 use crate::cloud_catalog::quote_cloud_word as quote_word;
 use crate::core::{denied_result, render_resource_display_command, ResourceCommandPolicyResult};
 use crate::policy::ResourceToolPolicy;
@@ -128,8 +129,6 @@ pub const DATABASE_MAX_IDENTIFIER_LENGTH: usize = 128;
 pub const DATABASE_MAX_SETTING_NAME_LENGTH: usize = 64;
 /// Fifteen digits: every id fits a JavaScript number exactly.
 pub const DATABASE_MAX_SESSION_ID_DIGITS: usize = 15;
-
-use DatabaseEngine::{MongoDb, MySql, PostgreSql, Redis};
 
 const ALL: &[DatabaseEngine] = ALL_DATABASE_ENGINES;
 const SQL_AND_MONGO: &[DatabaseEngine] = &[PostgreSql, MySql, MongoDb];
@@ -1551,5 +1550,82 @@ impl ResourceToolPolicy for DatabaseCommandPolicy {
 
     fn evaluate_argv(&self, argv: &[String]) -> ResourceCommandPolicyResult {
         evaluate_database_argv(argv)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(words: &[&str]) -> Vec<String> {
+        words.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn database_guides_and_engine_refusals_cover_every_engine_and_branch() -> Result<(), String> {
+        for engine in [
+            None,
+            Some("postgresql"),
+            Some("mysql"),
+            Some("mongodb"),
+            Some("redis"),
+        ] {
+            let read_guide = get_database_read_command_guide(engine);
+            let write_guide = get_database_write_command_guide(engine);
+            assert!(!read_guide.is_empty());
+            assert!(!write_guide.is_empty());
+        }
+        assert!(get_database_write_command_guide(Some("redis")).contains("terminate-session"));
+        for engine in ALL_DATABASE_ENGINES {
+            assert!(!get_database_operations_for_engine(*engine).is_empty());
+        }
+
+        // Unknown engine refused.
+        let sessions = parse_database_command(&argv(&["db", "sessions"]))?;
+        assert!(get_database_engine_refusal(&sessions, "sqlite").is_some());
+        assert_eq!(get_database_engine_refusal(&sessions, "postgresql"), None);
+
+        // Operation unsupported on Redis (e.g. locks).
+        let locks = parse_database_command(&argv(&["db", "locks"]))?;
+        assert!(get_database_engine_refusal(&locks, "redis")
+            .is_some_and(|r| r.contains("is not available on Redis")));
+        assert_eq!(get_database_engine_refusal(&locks, "postgresql"), None);
+
+        // Engine-specific flag refused on another engine (--state is SQL & MongoDB only, not Redis).
+        let pg_sessions = parse_database_command(&argv(&["db", "sessions", "--state", "active"]))?;
+        assert!(get_database_engine_refusal(&pg_sessions, "redis")
+            .is_some_and(|r| r.contains("--state is not available")));
+        assert_eq!(
+            get_database_engine_refusal(&pg_sessions, "postgresql"),
+            None
+        );
+
+        // Choice argument unsupported on engine (memory is a Redis info section, not MongoDB).
+        let info_redis = parse_database_command(&argv(&["db", "info", "memory"]))?;
+        assert!(get_database_engine_refusal(&info_redis, "mongodb")
+            .is_some_and(|r| r.contains("is not a")));
+        assert_eq!(get_database_engine_refusal(&info_redis, "redis"), None);
+
+        // Write commands return canonical targets and tiers.
+        let cancel = evaluate_database_argv(&argv(&["db", "cancel-query", "12345"]));
+        assert_eq!(cancel.tier, ResourceCommandTier::SafeWrite);
+        assert_eq!(cancel.targets, vec!["session:12345"]);
+        let term = evaluate_database_argv(&argv(&["db", "terminate-session", "12345"]));
+        assert_eq!(term.tier, ResourceCommandTier::RiskyWrite);
+        assert_eq!(term.targets, vec!["session:12345"]);
+
+        // Param spec builder helper constructs expected default fields.
+        let p = param("user", DatabaseParamKind::Identifier, "NAME", "user name");
+        assert_eq!(p.name, "user");
+        assert!(!p.required);
+        assert_eq!(p.minimum, None);
+
+        assert!(parse_database_command(&[]).is_err());
+        assert!(parse_database_command(&argv(&["psql", "sessions"])).is_err());
+        assert_eq!(
+            evaluate_database_argv(&argv(&["psql", "sessions"])).tier,
+            ResourceCommandTier::Denied
+        );
+        Ok(())
     }
 }

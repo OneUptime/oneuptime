@@ -1,11 +1,9 @@
-//! The stores' jobs that are not Data Security's own: Data Observability's collection of a
-//! store's tables and checks ([`super::collection`]), the count of its watched tables, the hourly
-//! read of every BI tool ([`super::bi::sync`]), and the jobs that read clouds and telemetry,
-//! which this server does not run yet (`ou_workers::not_ported`): each says so rather than claim
-//! it read anything.
+//! Data Observability's scheduled store jobs: collecting due stores' tables and checks
+//! ([`super::collection`]), counting watched tables ([`super::watched_tables`]), and syncing BI
+//! tools ([`super::bi::sync`]).
 //!
-//! A store's content is sampled by Data Security's own jobs
-//! (`crate::data_security::content_scan`).
+//! Cloud posture reads, telemetry scanning, and store content sampling run in Data Security's
+//! jobs (`crate::data_security`).
 
 use crate::data_observability::bi::job_bi_transport;
 use crate::data_observability::bi::sync::sync_all_bi_connections;

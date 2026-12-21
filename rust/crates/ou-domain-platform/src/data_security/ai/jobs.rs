@@ -63,10 +63,6 @@ async fn queue(
     delay: Duration,
     what: &str,
 ) -> bool {
-    // A job this server does not run is not queued: its run would only fail.
-    if ou_workers::not_ported::is_not_run(name) {
-        return false;
-    }
     let job = worker_job(name, payload, delay, Some(key));
     enqueue(
         Some(pool),

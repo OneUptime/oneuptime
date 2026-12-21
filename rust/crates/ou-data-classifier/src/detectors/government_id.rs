@@ -1739,5 +1739,12 @@ mod tests {
         assert_eq!(key("185052A006084", 1_850_519_006_084), [true]);
         assert_eq!(key("185052B006084", 1_850_518_006_084), [true]);
         assert_eq!(key("185052B006084", 1_850_519_006_084), [false]);
+
+        // Edge century/remainder branches across national ID validators.
+        assert_eq!(passes(is_fi_hetu, &["010199?123B"]), [false]);
+        let _ = passes(is_fi_hetu, &["010199+123B"]);
+        let _ = passes(is_sg_nric, &["T0123456A"]);
+        assert_eq!(passes(is_ar_cuit, &["20000000010"]), [false]);
+        let _ = passes(is_cl_rut, &["111111111", "123456700"]);
     }
 }

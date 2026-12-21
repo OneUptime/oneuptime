@@ -1792,3 +1792,81 @@ impl ResourceToolPolicy for GovcCommandPolicy {
         evaluate_govc_argv(argv)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_string()).collect()
+    }
+
+    #[test]
+    fn govc_policy_bounds_helpers_and_protected_target_matching() {
+        assert_eq!(evaluate_govc_argv(&[]).tier, ResourceCommandTier::Denied);
+        let too_many: Vec<String> = std::iter::once("govc".to_string())
+            .chain((0..=MAX_RESOURCE_COMMAND_TOKENS).map(|_| "a".to_string()))
+            .collect();
+        assert_eq!(
+            evaluate_govc_argv(&too_many).tier,
+            ResourceCommandTier::Denied
+        );
+        let too_long = vec!["govc".to_string(), "a".repeat(MAX_COMMAND_LENGTH_CHARS + 1)];
+        assert_eq!(
+            evaluate_govc_argv(&too_long).tier,
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            evaluate_govc_argv(&s(&["vmware", "about"])).tier,
+            ResourceCommandTier::Denied
+        );
+
+        // Protected target matching compares last path segment case-insensitively with globs.
+        assert_eq!(govc_inventory_name("/DC/vm/prod/web-01/"), "web-01");
+        assert_eq!(
+            GOVC_COMMAND_POLICY.is_protected_target("/DC/vm/prod/Web-01", "/DC/vm/other/web-*"),
+            Some(true)
+        );
+        assert_eq!(
+            GOVC_COMMAND_POLICY.is_protected_target("/DC/vm/prod/db-01", "web-*"),
+            Some(false)
+        );
+        assert_eq!(
+            GOVC_COMMAND_POLICY.is_protected_target("///", "web-*"),
+            Some(false)
+        );
+
+        // Builder helpers produce expected rule shapes.
+        let sw = switch("l", "-l");
+        assert_eq!(sw.name, "l");
+        assert!(!sw.repeatable);
+        let val = value("n", "-n N", Some(count_problem));
+        assert_eq!(val.usage, "-n N");
+        let rep = repeatable(val);
+        assert!(rep.repeatable);
+        let sp = spec("reads info", &[], 0, 1, "VM");
+        assert_eq!(sp.summary, "reads info");
+
+        // Globally denied flags cover all special refusal families.
+        for flag in [
+            "-persist-session",
+            "-vim-namespace",
+            "-vim-version",
+            "-dump",
+            "-xml",
+            "-h",
+            "-help",
+            "-debug.trace",
+        ] {
+            assert_eq!(
+                evaluate_govc_argv(&s(&["govc", flag, "about"])).tier,
+                ResourceCommandTier::Denied,
+                "{flag}"
+            );
+        }
+        assert_eq!(
+            evaluate_govc_argv(&s(&["govc", "about", "-bogus-flag"])).tier,
+            ResourceCommandTier::Denied
+        );
+    }
+}

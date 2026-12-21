@@ -15,10 +15,9 @@
 //! 5. Contain, Fix, Judge: each action of the work that can change anything for the issue's check
 //!    plans its change, and each change is proposed ([`super::proposals`]). Two actions act on one
 //!    issue: the owners of a store with none (Judge, [`super::owners`]), proposed for its "Nobody
-//!    owns this sensitive store" issue; and the scrub rules of a telemetry issue (Contain), which
-//!    are not ported yet (`DataSecurity:AiEvaluateIssue` in `ou_workers::not_ported`) - a work
-//!    with no action of this server for the issue's check says it has nothing OneUptime AI can do
-//!    for it yet, and proposes nothing.
+//!    owns this sensitive store" issue; and the scrub rules of a telemetry issue (Contain,
+//!    [`super::scrub_action`]). Any other work with no applicable action for the issue's check
+//!    records that OneUptime AI has nothing to propose for it.
 //! 6. One record of what each kind of work did, or why it did nothing (`DataSecurityAiDecision`).
 //!
 //! Read and written as OneUptime, with the project scoped explicitly: the engine is a system

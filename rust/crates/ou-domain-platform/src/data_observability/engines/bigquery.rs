@@ -20,6 +20,7 @@ use crate::data_observability::spend_ingest::{
 use crate::data_observability::table_health::{
     CollectedLineageEdge, TableHealthCollectOptions, MAX_LINEAGE_EDGES_PER_COLLECTION,
 };
+use crate::data_security::cloud::is_valid_gcp_project_id;
 use async_trait::async_trait;
 use chrono::Utc;
 use http::Method;
@@ -72,15 +73,6 @@ impl std::fmt::Debug for BigQueryConnection {
     }
 }
 
-fn is_valid_project(project_id: &str) -> bool {
-    let bytes = project_id.as_bytes();
-    (5..=63).contains(&bytes.len())
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1..]
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'-'))
-}
-
 fn is_valid_dataset(dataset: &str) -> bool {
     !dataset.is_empty()
         && dataset.len() <= 1024
@@ -120,7 +112,7 @@ pub fn read_bigquery_connection(value: &str) -> Result<BigQueryConnection, Strin
         location: Some(read_str("location")).filter(|s| !s.is_empty()),
         service_account_json,
     };
-    if !is_valid_project(&conn.project_id) {
+    if !is_valid_gcp_project_id(&conn.project_id) {
         return Err("The BigQuery connection needs its projectId.".to_string());
     }
     if !is_valid_dataset(&conn.dataset) {

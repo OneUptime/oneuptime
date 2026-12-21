@@ -306,3 +306,36 @@ impl Parser<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compare_handles_every_filter_type_and_rejects_unknown() {
+        assert_eq!(compare(5.0, "Greater Than", 3.0), Some(true));
+        assert_eq!(compare(5.0, "Greater Than", 5.0), Some(false));
+        assert_eq!(compare(5.0, "Greater Than Or Equal To", 5.0), Some(true));
+        assert_eq!(compare(3.0, "Less Than", 5.0), Some(true));
+        assert_eq!(compare(5.0, "Less Than Or Equal To", 5.0), Some(true));
+        assert_eq!(compare(5.0, "Equal To", 5.0), Some(true));
+        assert_eq!(compare(4.0, "Not Equal To", 5.0), Some(true));
+        assert_eq!(compare(4.0, "Between", 5.0), None);
+    }
+
+    #[test]
+    fn evaluate_formula_covers_operators_unary_power_and_syntax_errors() {
+        let vars = BTreeMap::from([("a".to_string(), 10.0), ("b".to_string(), 3.0)]);
+        assert_eq!(evaluate_formula("a - b", &vars), Some(7.0));
+        assert_eq!(evaluate_formula("a % b", &vars), Some(1.0));
+        assert_eq!(evaluate_formula("2 ^ 3 ^ 2", &vars), Some(512.0));
+        assert_eq!(evaluate_formula("-a + +b", &vars), Some(-7.0));
+        assert_eq!(evaluate_formula("($a - $b) * 2", &vars), Some(14.0));
+        assert_eq!(evaluate_formula("a % 0", &vars), None);
+        assert_eq!(evaluate_formula("a @ b", &vars), None);
+        assert_eq!(evaluate_formula(")", &vars), None);
+        assert_eq!(evaluate_formula("* 2", &vars), None);
+        assert_eq!(evaluate_formula("(a + b", &vars), None);
+        assert_eq!(evaluate_formula("a b", &vars), None);
+    }
+}

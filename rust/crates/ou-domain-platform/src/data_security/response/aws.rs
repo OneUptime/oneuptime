@@ -7,6 +7,7 @@
 //! - `turn_on_dynamodb_point_in_time_recovery` (`UpdateContinuousBackups`)
 
 use super::ResponseOutcome;
+pub use crate::data_security::cloud::is_aws_region;
 use crate::data_security::jobs::is_aws_account_id;
 use ou_db_pg::DbError;
 use ou_domain_core::cloud_savings::aws::{
@@ -46,22 +47,6 @@ pub fn is_s3_bucket_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
-}
-
-/// Returns true when `region` matches AWS region naming (`us-east-1`, `us-gov-west-1`, `cn-north-1`).
-pub fn is_aws_region(region: &str) -> bool {
-    let parts: Vec<&str> = region.split('-').collect();
-    let (prefix, middle, suffix) = match parts.as_slice() {
-        [p, m, s] => (*p, *m, *s),
-        [p, "gov" | "iso" | "isob", m, s] => (*p, *m, *s),
-        _ => return false,
-    };
-    prefix.len() == 2
-        && prefix.bytes().all(|b| b.is_ascii_lowercase())
-        && (2..=12).contains(&middle.len())
-        && middle.bytes().all(|b| b.is_ascii_lowercase())
-        && (1..=2).contains(&suffix.len())
-        && suffix.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Returns true when `name` is a valid DynamoDB table name (3..=255 letters, digits, `_`, `-`, `.`).

@@ -147,9 +147,12 @@ enum PgParam<'a> {
     Text(&'a str),
 }
 
+const REDSHIFT_CONNECTION_CLOSED: &str =
+    "The Redshift connection was closed after a previous statement timed out or failed.";
+
 /// Amazon Redshift catalog session (`RedshiftCatalog`).
 pub struct RedshiftCatalog {
-    conn: PgConnection,
+    conn: Option<PgConnection>,
 }
 
 impl RedshiftCatalog {
@@ -178,7 +181,7 @@ impl RedshiftCatalog {
                         let _ = conn.close().await;
                         return Err(EngineError::plain(err.to_string()));
                     }
-                    return Ok(Self { conn });
+                    return Ok(Self { conn: Some(conn) });
                 }
                 Ok(Err(err)) => last_error = Some(err.to_string()),
                 Err(_) => last_error = Some("Connecting timed out.".to_string()),
@@ -191,9 +194,24 @@ impl RedshiftCatalog {
     }
 
     async fn rows(&mut self, sql: &str, params: &[PgParam<'_>]) -> Result<Vec<Row>, EngineError> {
-        let limit = STATEMENT_TIMEOUT + Duration::from_secs(5);
+        self.rows_with_timeout(sql, params, STATEMENT_TIMEOUT + Duration::from_secs(5))
+            .await
+    }
+
+    async fn rows_with_timeout(
+        &mut self,
+        sql: &str,
+        params: &[PgParam<'_>],
+        limit: Duration,
+    ) -> Result<Vec<Row>, EngineError> {
+        let Some(conn) = self.conn.as_mut() else {
+            return Err(EngineError::plain(REDSHIFT_CONNECTION_CLOSED));
+        };
         let fut = async {
-            self.conn.execute(sqlx::raw_sql("BEGIN READ ONLY")).await?;
+            if let Err(err) = conn.execute(sqlx::raw_sql("BEGIN READ ONLY")).await {
+                let poisoned = !matches!(err, sqlx::Error::Database(_));
+                return (Err(err), poisoned);
+            }
             let mut query = sqlx::query(AssertSqlSafe(sql.to_string())).persistent(false);
             for param in params {
                 query = match param {
@@ -201,22 +219,34 @@ impl RedshiftCatalog {
                     PgParam::Text(v) => query.bind(*v),
                 };
             }
-            let result = query.fetch_all(&mut self.conn).await;
-            match result {
-                Ok(rows) => {
-                    let _ = self.conn.execute(sqlx::raw_sql("COMMIT")).await;
-                    Ok::<Vec<Row>, sqlx::Error>(rows.iter().map(pg_row_to_row).collect())
+            let result = query.fetch_all(&mut *conn).await;
+            let rollback = conn.execute(sqlx::raw_sql("ROLLBACK")).await;
+            match (result, rollback) {
+                (Ok(rows), Ok(_)) => (Ok(rows.iter().map(pg_row_to_row).collect()), false),
+                (Ok(_), Err(rb_err)) => (Err(rb_err), true),
+                (Err(err), Ok(_)) => {
+                    let poisoned = !matches!(err, sqlx::Error::Database(_));
+                    (Err(err), poisoned)
                 }
-                Err(err) => {
-                    let _ = self.conn.execute(sqlx::raw_sql("ROLLBACK")).await;
-                    Err(err)
-                }
+                (Err(err), Err(_)) => (Err(err), true),
             }
         };
         match tokio::time::timeout(limit, fut).await {
-            Ok(Ok(rows)) => Ok(rows),
-            Ok(Err(err)) => Err(EngineError::plain(err.to_string())),
-            Err(_) => Err(EngineError::plain("Redshift statement timed out.")),
+            Ok((Ok(rows), false)) => Ok(rows),
+            Ok((Ok(_), true)) => {
+                self.conn = None;
+                Err(EngineError::plain(REDSHIFT_CONNECTION_CLOSED))
+            }
+            Ok((Err(err), poisoned)) => {
+                if poisoned {
+                    self.conn = None;
+                }
+                Err(EngineError::plain(err.to_string()))
+            }
+            Err(_) => {
+                self.conn = None;
+                Err(EngineError::plain("Redshift statement timed out."))
+            }
         }
     }
 
@@ -440,8 +470,10 @@ impl CatalogSession for RedshiftCatalog {
         self.rows(sql, &bound).await
     }
 
-    async fn close(self: Box<Self>) {
-        let _ = self.conn.close().await;
+    async fn close(mut self: Box<Self>) {
+        if let Some(conn) = self.conn.take() {
+            let _ = conn.close().await;
+        }
     }
 }
 
@@ -507,5 +539,63 @@ mod tests {
                 "{payload}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn redshift_rows_uses_rollback_recovers_from_sql_error_and_drops_conn_on_timeout() {
+        let Ok(pg_url) = std::env::var("OU_TEST_PG_URL") else {
+            return;
+        };
+        let Ok(parsed) = url::Url::parse(&pg_url) else {
+            return;
+        };
+        let Some(host) = parsed.host_str() else {
+            return;
+        };
+        let Ok(ip) = host.parse::<std::net::IpAddr>() else {
+            return;
+        };
+        let mut approved = ApprovedHosts::default();
+        approved.approve(host, vec![ip]);
+
+        let opened = RedshiftCatalog::open(&pg_url, &approved).await;
+        assert!(opened.is_ok(), "failed to open PG as Redshift: {opened:?}");
+        let Ok(mut catalog) = opened else {
+            return;
+        };
+
+        // 1. Read-only query succeeds and ends via ROLLBACK (never COMMIT).
+        let ok_rows = catalog
+            .rows("SELECT current_setting('transaction_read_only') AS ro", &[])
+            .await;
+        assert!(ok_rows.is_ok(), "{ok_rows:?}");
+        if let Ok(rows) = ok_rows {
+            assert_eq!(rows[0].get("ro").as_text().as_deref(), Some("on"));
+        }
+
+        // 2. Clean database error rolls back cleanly and keeps the connection usable.
+        let sql_err = catalog
+            .rows("SELECT * FROM oneuptime_nonexistent_table_for_test", &[])
+            .await;
+        assert!(sql_err.is_err());
+        assert!(catalog.conn.is_some());
+        let after_err = catalog.rows("SELECT 1 AS ok", &[]).await;
+        assert!(after_err.is_ok(), "{after_err:?}");
+
+        // 3. Statement timeout drops the poisoned connection; subsequent calls fail fast.
+        let timed_out = catalog
+            .rows_with_timeout("SELECT pg_sleep(5)", &[], Duration::from_millis(100))
+            .await
+            .err()
+            .map(EngineError::into_message);
+        assert_eq!(timed_out.as_deref(), Some("Redshift statement timed out."));
+        assert!(catalog.conn.is_none());
+
+        let after_timeout = catalog
+            .rows("SELECT 1", &[])
+            .await
+            .err()
+            .map(EngineError::into_message);
+        assert_eq!(after_timeout.as_deref(), Some(REDSHIFT_CONNECTION_CLOSED));
     }
 }

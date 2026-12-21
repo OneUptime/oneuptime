@@ -518,5 +518,26 @@ mod tests {
         ] {
             assert_eq!(named(command), None, "{command}");
         }
+        assert_eq!(
+            named_object(&[String::from("get"), String::from("--namespace")]),
+            None
+        );
+    }
+
+    #[test]
+    fn tokenize_evaluate_command_and_refusal_unattended_edge_cases() {
+        assert!(tokenize(&"a".repeat(MAX_COMMAND_LENGTH_CHARS + 1)).is_err());
+        assert_eq!(
+            evaluate_command("kubectl get 'unclosed").tier,
+            KubectlCommandTier::Denied
+        );
+        assert_eq!(refusal_unattended("kubectl get pods", &[], false), None);
+        assert!(refusal_unattended("kubectl exec pod/x -- sh", &[], true).is_some());
+        assert!(refusal_unattended(
+            "kubectl set image deployment/web app=img:1 --record=foo",
+            &["set image deployment/web app=* --record=f*".to_string()],
+            false
+        )
+        .is_none());
     }
 }

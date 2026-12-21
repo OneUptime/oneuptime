@@ -29,6 +29,10 @@
 //! Total: [`OpenStackCommandPolicy::evaluate_argv`] and [`parse_openstack_command`] never fail,
 //! whatever they are handed, and read a word in time in line with its length.
 
+mod changes;
+mod targets_and_policy;
+
+use self::OpenStackApiService as Service;
 use crate::core::{
     denied_result, glob_matches_target, js_trim, render_resource_display_command,
     tokenize_resource_command, utf16_len, ResourceCommandPolicyResult, MAX_COMMAND_LENGTH_CHARS,
@@ -36,9 +40,20 @@ use crate::core::{
 };
 use crate::policy::ResourceToolPolicy;
 use crate::types::ResourceCommandTier;
+use changes::*;
+pub use changes::{
+    get_openstack_dry_run_command, read_openstack_change, OpenStackChangeRoute,
+    OPENSTACK_CHANGES_SUMMARY, OPENSTACK_CHANGE_ROUTES,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
+use targets_and_policy::*;
+pub use targets_and_policy::{
+    describe_openstack_target_entry_problem, get_openstack_live_scope_refusal,
+    is_openstack_target_in_write_scope, is_protected_openstack_target, parse_openstack_command,
+    OpenStackCommandPolicy, OpenStackLiveTarget, OPENSTACK_COMMAND_POLICY,
+};
 
 /// The program every OpenStack command starts with.
 pub const OPENSTACK_PROGRAM: &str = "openstack";
@@ -668,8 +683,6 @@ const fn route(
         reads,
     }
 }
-
-use OpenStackApiService as Service;
 
 /// Every read OneUptime AI may run on a cloud (`OPENSTACK_COMMAND_ROUTES`). A change is on
 /// [`OPENSTACK_CHANGE_ROUTES`], and anything else is Denied.
@@ -1347,21 +1360,6 @@ pub static OPENSTACK_READABLE_COMMANDS_SUMMARY: LazyLock<String> = LazyLock::new
     )
 });
 
-mod changes;
-mod targets_and_policy;
-
-use changes::*;
-pub use changes::{
-    get_openstack_dry_run_command, read_openstack_change, OpenStackChangeRoute,
-    OPENSTACK_CHANGES_SUMMARY, OPENSTACK_CHANGE_ROUTES,
-};
-use targets_and_policy::*;
-pub use targets_and_policy::{
-    describe_openstack_target_entry_problem, get_openstack_live_scope_refusal,
-    is_openstack_target_in_write_scope, is_protected_openstack_target, parse_openstack_command,
-    OpenStackCommandPolicy, OpenStackLiveTarget, OPENSTACK_COMMAND_POLICY,
-};
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1466,5 +1464,131 @@ mod tests {
             SCHEDULER_CHOOSES_DESTINATION,
             &["host:compute-*".to_string()]
         ));
+
+        // Cover target-entry validation, protected/write-scope checks, and missing-fact refusals.
+        assert_eq!(
+            describe_openstack_target_entry_problem("host:compute-*.internal"),
+            None
+        );
+        assert_eq!(
+            describe_openstack_target_entry_problem("project:9aee824c*"),
+            None
+        );
+        assert_eq!(
+            describe_openstack_target_entry_problem("instance:358ee736-*"),
+            None
+        );
+        assert!(describe_openstack_target_entry_problem("badprefix").is_some());
+        assert!(describe_openstack_target_entry_problem("host:bad/host").is_some());
+        assert!(describe_openstack_target_entry_problem("project:not-hex!").is_some());
+
+        assert!(is_protected_openstack_target(
+            SCHEDULER_CHOOSES_DESTINATION,
+            "host:compute-01"
+        ));
+        assert!(!is_protected_openstack_target(
+            "host:compute-01",
+            "project:9aee824c"
+        ));
+        assert!(is_openstack_target_in_write_scope(
+            "instance:abc",
+            &["instance:ab*".to_string()]
+        ));
+        assert!(is_openstack_target_in_write_scope(
+            "agent:abc",
+            &["host:compute-01".to_string()]
+        ));
+        assert!(is_openstack_target_in_write_scope(
+            "host:compute-01.example.internal",
+            &["host:compute-*".to_string()]
+        ));
+        assert!(is_openstack_target_in_write_scope(
+            "destination:compute-01",
+            &["project:9aee824c".to_string()]
+        ));
+        assert!(is_openstack_target_in_write_scope(
+            "destination:compute-01",
+            &["host:compute-01".to_string()]
+        ));
+        assert!(!is_openstack_target_in_write_scope("unknown:x", &[]));
+
+        // Missing project_id or missing hosts fail closed against protected project/host entries.
+        let unknown_live = OpenStackLiveTarget {
+            target: "instance:358ee736-ba74-40ba-a354-7ead413c5df6".to_string(),
+            project_id: None,
+            hosts: vec![],
+        };
+        assert!(get_openstack_live_scope_refusal(
+            "openstack server start x",
+            std::slice::from_ref(&unknown_live),
+            &["project:9aee824c*".to_string()],
+            &[],
+        )
+        .is_some_and(|r| r.contains("could not read which project")));
+        assert!(get_openstack_live_scope_refusal(
+            "openstack server start x",
+            std::slice::from_ref(&unknown_live),
+            &["host:compute-01".to_string()],
+            &[],
+        )
+        .is_some_and(|r| r.contains("could not read which host")));
+        assert!(get_openstack_live_scope_refusal(
+            "openstack server start x",
+            std::slice::from_ref(&live),
+            &["project:9aee824c*".to_string()],
+            &[],
+        )
+        .is_some_and(|r| r.contains("in project 9aee824c")));
+        assert!(get_openstack_live_scope_refusal(
+            "openstack server start x",
+            std::slice::from_ref(&live),
+            &["instance:358ee736*".to_string()],
+            &[],
+        )
+        .is_some_and(|r| r.contains("protects")));
+        assert!(get_openstack_live_scope_refusal(
+            "openstack server start x",
+            std::slice::from_ref(&live),
+            &[],
+            &["host:other-node".to_string()],
+        )
+        .is_some_and(|r| r.contains("outside the targets")));
+
+        for (svc, expected) in [
+            (OpenStackApiService::Compute, "compute"),
+            (OpenStackApiService::Placement, "placement"),
+            (OpenStackApiService::Network, "network"),
+            (OpenStackApiService::Volume, "volume"),
+            (OpenStackApiService::Image, "image"),
+            (OpenStackApiService::Identity, "identity"),
+            (OpenStackApiService::Sharev2, "sharev2"),
+            (OpenStackApiService::Dns, "dns"),
+            (OpenStackApiService::ObjectStore, "object-store"),
+            (OpenStackApiService::Database, "database"),
+            (OpenStackApiService::Metric, "metric"),
+        ] {
+            assert_eq!(svc.as_str(), expected);
+        }
+        assert_eq!(OpenStackOutputFormat::Table.as_str(), "table");
+        assert_eq!(OpenStackOutputFormat::Json.as_str(), "json");
+
+        // Route & option builder helpers construct expected descriptors.
+        let opt = value_option(UUID_RULE, "id");
+        assert!(opt.takes_value);
+        assert_eq!(opt.param, Some("id"));
+        let fl = flag(&[("all_tenants", "1")]);
+        assert!(!fl.takes_value);
+        let pos = id_of("the volume's ID");
+        assert_eq!(pos.name, "id");
+        let pg = paging(&["all-projects"], Some(UUID_RULE));
+        assert!(pg.is_some_and(|p| p.marker.is_some()));
+        let rt = route(
+            "server list",
+            OpenStackApiService::Compute,
+            "/servers",
+            "servers",
+        );
+        assert_eq!(rt.command, "server list");
+        assert!(!rt.redacted);
     }
 }

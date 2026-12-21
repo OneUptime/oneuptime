@@ -173,3 +173,156 @@ pub fn set_string_list(posture: &mut Map<String, Value>, key: &str, values: Opti
         );
     }
 }
+
+/// Returns `true` when `region` matches canonical AWS region naming across commercial, China,
+/// GovCloud, and ISO partitions (`us-east-1`, `ap-southeast-2`, `cn-northwest-1`,
+/// `us-gov-west-1`, `us-iso-east-1`, `us-isob-east-1`, `eu-isoe-west-1`, `us-isof-south-1`).
+pub fn is_aws_region(region: &str) -> bool {
+    let parts: Vec<&str> = region.split('-').collect();
+    let (prefix, middle, suffix) = match parts.as_slice() {
+        [p, m, s] => (*p, *m, *s),
+        [p, "gov" | "iso" | "isob" | "isoe" | "isof", m, s] => (*p, *m, *s),
+        _ => return false,
+    };
+    prefix.len() == 2
+        && prefix.bytes().all(|b| b.is_ascii_lowercase())
+        && (2..=12).contains(&middle.len())
+        && middle.bytes().all(|b| b.is_ascii_lowercase())
+        && (1..=2).contains(&suffix.len())
+        && suffix.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_gcp_project_segment(segment: &str, min_len: usize) -> bool {
+    let bytes = segment.as_bytes();
+    (min_len..=30).contains(&bytes.len())
+        && bytes.first().is_some_and(u8::is_ascii_lowercase)
+        && bytes
+            .last()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+fn is_gcp_domain_prefix(domain: &str) -> bool {
+    if domain.is_empty() || !domain.contains('.') {
+        return false;
+    }
+    domain.split('.').all(|label| {
+        let bytes = label.as_bytes();
+        !bytes.is_empty()
+            && bytes.len() <= 63
+            && bytes
+                .first()
+                .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && bytes
+                .last()
+                .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+    })
+}
+
+/// Returns `true` when `project_id` is a valid Google Cloud project ID:
+/// - a standard project ID (`4..=30` chars: lowercase ASCII letters, digits, hyphens, starting
+///   with a letter and not ending with a hyphen; covering both modern 6..=30 IDs and legacy
+///   4–5 char IDs), OR
+/// - a legacy domain-scoped project ID (`<domain>:<project>`, total length `<= 63`, valid
+///   lowercase DNS domain labels with no path traversal, followed by a valid project segment).
+pub fn is_valid_gcp_project_id(project_id: &str) -> bool {
+    if project_id.len() > 63 {
+        return false;
+    }
+    if let Some((domain, project)) = project_id.split_once(':') {
+        !project.contains(':') && is_gcp_domain_prefix(domain) && is_gcp_project_segment(project, 1)
+    } else {
+        is_gcp_project_segment(project_id, 4)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_canonical_aws_regions_across_all_partitions() {
+        for valid in [
+            "us-east-1",
+            "us-west-2",
+            "ap-southeast-2",
+            "ap-southeast-10",
+            "cn-north-1",
+            "cn-northwest-1",
+            "us-gov-west-1",
+            "us-gov-east-1",
+            "us-iso-east-1",
+            "us-isob-east-1",
+            "eu-isoe-west-1",
+            "us-isof-south-1",
+        ] {
+            assert!(is_aws_region(valid), "expected valid AWS region: {valid}");
+        }
+        for invalid in [
+            "",
+            "us-east",
+            "us-east-123",
+            "us-east-",
+            "US-EAST-1",
+            "us-a-b-c-d-1",
+            "us-unknown-west-1",
+            "../us-east-1",
+            "us-east-1/foo",
+            "1s-east-1",
+        ] {
+            assert!(
+                !is_aws_region(invalid),
+                "expected invalid AWS region: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_standard_and_domain_scoped_gcp_project_ids_and_rejects_traversal() {
+        for valid in [
+            "abcd",
+            "my-project-123",
+            "bigquery-public-data",
+            "a12345678901234567890123456789",
+            "example.com:my-project-123",
+            "google.com:cloudsdktool",
+            "sub.example.co.uk:app-1",
+            "example.com:a",
+        ] {
+            assert!(
+                is_valid_gcp_project_id(valid),
+                "expected valid GCP project ID: {valid}"
+            );
+        }
+        for invalid in [
+            "",
+            "abc",
+            "1abcde",
+            "my-project-",
+            "My-Project",
+            "../foo",
+            "foo/bar",
+            "example..com:proj",
+            ".example.com:proj",
+            "example.com.:proj",
+            "example:proj",
+            "example.com:my:proj",
+            "example.com:-proj",
+            "example.com:proj-",
+            "example.com:1proj",
+            "a123456789012345678901234567890", // 31 chars without domain
+            &"a".repeat(64),
+            &format!("{}:proj", "a.b".repeat(22)), // > 63 chars
+        ] {
+            assert!(
+                !is_valid_gcp_project_id(invalid),
+                "expected invalid GCP project ID: {invalid}"
+            );
+        }
+    }
+}

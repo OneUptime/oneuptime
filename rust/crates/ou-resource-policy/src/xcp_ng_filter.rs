@@ -1134,7 +1134,22 @@ mod tests {
     #[test]
     fn javascripts_regex_grammar_and_numbers_are_followed() {
         for valid in [
-            "^web", "a{2,3}", "a{,2}", "[a-z]", "(?:x)+", "(?=a)*", "(?<n>a)", "\\d+", "]", "{",
+            "^web",
+            "a{2,3}",
+            "a{,2}",
+            "[a-z]",
+            "[^\\d\\w\\s\\D\\W\\S]",
+            "[\\cA\\c!\\x41\\xZZ\\u0041\\uZZZZ\\0\\77\\377\\b\\n\\t\\r\\f\\v\\-]",
+            "(?:x)+",
+            "(?=a)*",
+            "(?<n>a)\\b",
+            "(?<\\u0061\\u{62}>a)",
+            "(?<\u{10400}_1>a)",
+            "(?i-ms:abc)",
+            "(?-i:abc)",
+            "\\d+",
+            "]",
+            "{",
         ] {
             assert!(is_valid_js_regex(&units(valid)), "{valid}");
         }
@@ -1142,16 +1157,27 @@ mod tests {
             "(",
             ")",
             "[a",
+            "[\\",
             "a\\",
             "*a",
             "a**",
             "{2}",
             "a{3,2}",
             "[z-a]",
+            "[\\x42-\\x41]",
             "(?x)",
+            "(?-:a)",
+            "(?i-i:a)",
+            "(?ii:a)",
+            "(?i",
+            "(?<\\x61>a)",
+            "(?<\\u{110000}>a)",
+            "(?<\\u{}>a)",
+            "(?<1a>a)",
             "^*",
             "(?<=a)*",
             "(?<n>a)(?<n>b)",
+            "(?<n>a)\\k",
         ] {
             assert!(!is_valid_js_regex(&units(invalid)), "{invalid}");
         }
@@ -1166,5 +1192,7 @@ mod tests {
         assert_eq!(js_number_to_string(1.5e-7), "1.5e-7");
         assert_eq!(js_number_to_string(0.000_001), "0.000001");
         assert_eq!(js_number_to_string(-2.5), "-2.5");
+        let huge_filter = format!("name_label:{}", "a".repeat(MAX_XO_FILTER_CHARS + 5));
+        assert!(parse_xen_orchestra_filter(&huge_filter).is_err());
     }
 }
