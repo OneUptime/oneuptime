@@ -265,24 +265,26 @@ impl Evaluator {
         )?;
         EnvFrame::define(
             &env,
-            "axios".to_string(),
-            JsValue::Native(NativeHandle::Axios(None)),
-        )?;
-        EnvFrame::define(
-            &env,
             "crypto".to_string(),
             JsValue::Native(NativeHandle::Crypto),
         )?;
-        EnvFrame::define(
-            &env,
-            "http".to_string(),
-            JsValue::Native(NativeHandle::HttpModule { is_https: false }),
-        )?;
-        EnvFrame::define(
-            &env,
-            "https".to_string(),
-            JsValue::Native(NativeHandle::HttpModule { is_https: true }),
-        )?;
+        if self.host.http_bridge.is_enabled() {
+            EnvFrame::define(
+                &env,
+                "axios".to_string(),
+                JsValue::Native(NativeHandle::Axios(None)),
+            )?;
+            EnvFrame::define(
+                &env,
+                "http".to_string(),
+                JsValue::Native(NativeHandle::HttpModule { is_https: false }),
+            )?;
+            EnvFrame::define(
+                &env,
+                "https".to_string(),
+                JsValue::Native(NativeHandle::HttpModule { is_https: true }),
+            )?;
+        }
         EnvFrame::define(
             &env,
             "JSON".to_string(),

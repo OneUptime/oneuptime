@@ -217,6 +217,39 @@ pub trait HttpBridge: Send + Sync + Debug {
     fn opens_sockets(&self) -> bool {
         true
     }
+
+    /// Whether outbound HTTP (`axios`, `http`, `https`) is exposed to the script.
+    /// When `false`, the `axios`, `http`, and `https` globals are omitted from the
+    /// sandbox root environment and any request attempt is refused.
+    fn is_enabled(&self) -> bool {
+        true
+    }
+}
+
+/// [`HttpBridge`] implementation that completely disables outbound HTTP requests,
+/// hides the `axios`/`http`/`https` sandbox globals, and omits Tokio's socket I/O
+/// driver on the interpreter thread.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DisabledHttpBridge;
+
+#[async_trait]
+impl HttpBridge for DisabledHttpBridge {
+    async fn execute(
+        &self,
+        _request: HttpBridgeRequest,
+    ) -> Result<HttpBridgeResponse, SandboxError> {
+        Err(SandboxError::HttpError(
+            "HTTP requests are disabled in this sandbox.".to_string(),
+        ))
+    }
+
+    fn opens_sockets(&self) -> bool {
+        false
+    }
+
+    fn is_enabled(&self) -> bool {
+        false
+    }
 }
 
 /// DNS lookup abstraction for `PinnedHttpBridge` so unit tests can inject deterministic IPs.
