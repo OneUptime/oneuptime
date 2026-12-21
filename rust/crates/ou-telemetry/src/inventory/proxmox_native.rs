@@ -1121,7 +1121,7 @@ mod tests {
 
         assert_eq!(
             attribute_text(
-                &rm.resource.as_ref().map_or(&[][..], |r| &r.attributes),
+                rm.resource.as_ref().map_or(&[][..], |r| &r.attributes),
                 "numeric.int"
             )
             .as_deref(),
@@ -1129,7 +1129,7 @@ mod tests {
         );
         assert_eq!(
             attribute_text(
-                &rm.resource.as_ref().map_or(&[][..], |r| &r.attributes),
+                rm.resource.as_ref().map_or(&[][..], |r| &r.attributes),
                 "numeric.dbl"
             )
             .as_deref(),

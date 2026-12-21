@@ -402,7 +402,7 @@ mod tests {
     #[test]
     fn hpe_wsapi_extracts_array_and_all_object_kinds() {
         let mut array = ArraySnapshot::default();
-        let cases: Vec<(&str, f64, Vec<(&str, &str)>)> = vec![
+        let cases = vec![
             (
                 "hpewsapi_array_info",
                 1.0,
@@ -644,7 +644,7 @@ mod tests {
     #[test]
     fn hpe_nimble_extracts_array_and_all_object_kinds() {
         let mut array = ArraySnapshot::default();
-        let cases: Vec<(&str, f64, Vec<(&str, &str)>)> = vec![
+        let cases = vec![
             (
                 "hpenimble_array_info",
                 1.0,

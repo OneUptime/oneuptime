@@ -783,7 +783,7 @@ mod tests {
         assert_eq!(
             resolved(
                 &app("azure_app_service", "checkout", "canary", &slot_id),
-                &[slot_cand.clone()]
+                std::slice::from_ref(&slot_cand)
             ),
             Some(10)
         );
@@ -826,7 +826,7 @@ mod tests {
             account_id: "my-proj".to_string(),
             ..app("gcp_app_engine", "default", "", "")
         };
-        assert_eq!(resolved(&gae_app, &[gae.clone()]), Some(31));
+        assert_eq!(resolved(&gae_app, std::slice::from_ref(&gae)), Some(31));
         assert_eq!(
             resolved(
                 &app("gcp_app_engine", "", "", &gae.provider_resource_id),

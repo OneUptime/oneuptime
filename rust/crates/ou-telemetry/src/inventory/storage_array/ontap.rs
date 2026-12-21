@@ -1013,7 +1013,7 @@ mod tests {
     #[test]
     fn ontap_extracts_all_objects_problems_ports_shelves_and_finishes_capacity() {
         let mut array = ArraySnapshot::default();
-        let cases: Vec<(&str, f64, Vec<(&str, &str)>)> = vec![
+        let cases = vec![
             (
                 "netapp_cluster_labels",
                 1.0,

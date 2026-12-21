@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn powermax_extracts_array_and_all_object_kinds() {
         let mut array = ArraySnapshot::default();
-        let cases: Vec<(&str, f64, Vec<(&str, &str)>)> = vec![
+        let cases = vec![
             (
                 "powermax_array_info",
                 1.0,

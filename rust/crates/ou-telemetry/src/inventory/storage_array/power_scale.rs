@@ -479,7 +479,7 @@ mod tests {
     #[test]
     fn powerscale_extracts_cluster_quotas_nodes_drives_sensors_and_interfaces() {
         let mut array = ArraySnapshot::default();
-        let cases: Vec<(&str, f64, Vec<(&str, &str)>)> = vec![
+        let cases = vec![
             (
                 "powerscale_cluster_health",
                 0.0,

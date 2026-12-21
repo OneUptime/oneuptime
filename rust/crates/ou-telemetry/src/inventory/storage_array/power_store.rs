@@ -542,7 +542,7 @@ mod tests {
     #[test]
     fn power_store_extracts_all_object_families_performance_errors_and_appliances() {
         let mut array = ArraySnapshot::default();
-        let cases: Vec<(&str, f64, Vec<(&str, &str)>)> = vec![
+        let cases = vec![
             (
                 "powerstore_cluster",
                 1.0,

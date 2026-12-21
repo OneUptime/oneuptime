@@ -994,7 +994,7 @@ mod tests {
             0.0
         );
 
-        assert_eq!(point_time(0, Utc::now()).timestamp_millis() > 0, true);
+        assert!(point_time(0, Utc::now()).timestamp_millis() > 0);
 
         let mut batch = KubernetesMetricBatch::default();
         assert!(batch.is_empty());

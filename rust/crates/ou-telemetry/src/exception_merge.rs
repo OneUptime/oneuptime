@@ -581,6 +581,7 @@ mod tests {
         assert!(take_in.unhandled);
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn insert_exception(
         pool: &PgPool,
         id: Uuid,

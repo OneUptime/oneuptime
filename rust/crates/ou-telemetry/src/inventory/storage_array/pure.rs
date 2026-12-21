@@ -413,7 +413,7 @@ mod tests {
     #[test]
     fn flash_array_extracts_all_object_kinds_metrics_and_alerts() {
         let mut array = ArraySnapshot::default();
-        let cases: Vec<(&str, f64, Vec<(&str, &str)>)> = vec![
+        let cases = vec![
             (
                 "purefa_info",
                 1.0,
@@ -716,7 +716,7 @@ mod tests {
     #[test]
     fn flash_blade_extracts_hardware_filesystems_buckets_and_array_space() {
         let mut array = ArraySnapshot::default();
-        let cases: Vec<(&str, f64, Vec<(&str, &str)>)> = vec![
+        let cases = vec![
             (
                 "purefb_info",
                 1.0,

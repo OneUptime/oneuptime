@@ -1271,7 +1271,7 @@ mod tests {
 
         // scrub_replay_number: phone under phone key, custom under matching vs non-matching key,
         // sensitive key with sensitive digits, and unchanged normal number.
-        let phone_num = serde_json::Number::from(415_555_0199_u64);
+        let phone_num = serde_json::Number::from(4_155_550_199_u64);
         let (scrubbed_phone, ch_phone) =
             scrub_replay_number("phone", &phone_num, &filtered, "proj-1", "sec");
         assert!(scrubbed_phone.is_some() && ch_phone >= 1);
