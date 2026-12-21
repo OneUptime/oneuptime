@@ -68,26 +68,60 @@ async fn allowed_addresses(
     Ok(found)
 }
 
-/// The resolver of a [`GuardedClient`]: a name is looked up and checked as a connection to it
-/// opens, so the address checked is the address dialled. The outbound proxy's own name is
-/// looked up as usual, and never held to the policy.
+/// Looks `host` up and validates every resolved IP against `policy` (after the request's full
+/// URL scheme and hostname have already been validated).
+async fn allowed_host_addresses(
+    policy: &SsrfPolicy,
+    host: &str,
+) -> Result<Vec<SocketAddr>, SsrfError> {
+    let looked_up = tokio::net::lookup_host((host, 0)).await;
+    let found: Vec<SocketAddr> = looked_up
+        .map_err(|err| SsrfError::ResolutionFailed(format!("{host} was not found: {err}")))?
+        .collect();
+    let addresses: Vec<IpAddr> = found.iter().map(SocketAddr::ip).collect();
+    policy.validate_host_and_ips(host, &addresses)?;
+    Ok(found)
+}
+
+/// The resolver for direct (non-proxied) connections of a [`GuardedClient`]: every hostname is
+/// looked up and checked against `policy` as a connection opens, with zero proxy-host exemptions.
 #[derive(Debug)]
 struct GuardedResolver {
     policy: SsrfPolicy,
-    proxy_hosts: Vec<String>,
 }
 
 impl Resolve for GuardedResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_ascii_lowercase();
         let policy = self.policy.clone();
+        Box::pin(async move {
+            let addresses = allowed_host_addresses(&policy, &host).await?;
+            Ok(Box::new(addresses.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// The resolver for proxied connections of a [`GuardedClient`]: resolves ONLY configured outbound
+/// proxy hosts (the destination URL and its resolved IPs are validated before handing the request
+/// to the proxy client) and refuses any non-proxy host as defense-in-depth.
+#[derive(Debug)]
+struct ProxyOnlyResolver {
+    proxy_hosts: Vec<String>,
+}
+
+impl Resolve for ProxyOnlyResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_ascii_lowercase();
         let is_proxy = self.proxy_hosts.contains(&host);
         Box::pin(async move {
-            let addresses = if is_proxy {
-                tokio::net::lookup_host((host.as_str(), 0)).await?.collect()
-            } else {
-                allowed_addresses(&policy, &format!("https://{host}/"), &host).await?
-            };
+            if !is_proxy {
+                return Err(Box::new(SsrfError::Blocked(format!(
+                    "host '{host}' is not a configured outbound proxy"
+                )))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let addresses: Vec<SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
             Ok(Box::new(addresses.into_iter()) as Addrs)
         })
     }
@@ -96,7 +130,8 @@ impl Resolve for GuardedResolver {
 /// See the module's description.
 #[derive(Debug, Clone)]
 pub struct GuardedClient {
-    client: Client,
+    direct_client: Client,
+    proxy_client: Client,
     policy: SsrfPolicy,
     proxies: ProxyConfig,
 }
@@ -114,32 +149,50 @@ impl GuardedClient {
         let proxy_hosts = named
             .into_iter()
             .flatten()
-            .filter_map(|proxy| Some(Url::parse(proxy).ok()?.host_str()?.to_ascii_lowercase()))
+            .filter_map(|proxy| {
+                let host = Url::parse(proxy).ok()?.host_str()?.to_ascii_lowercase();
+                Some(
+                    host.trim_start_matches('[')
+                        .trim_end_matches(']')
+                        .to_string(),
+                )
+            })
             .collect();
-        let resolver = GuardedResolver {
+        let direct_resolver = GuardedResolver {
             policy: policy.clone(),
-            proxy_hosts,
         };
+        let direct_client = trusting_process_roots(Client::builder())
+            .redirect(redirect::Policy::none())
+            .no_proxy()
+            .read_timeout(idle)
+            .connect_timeout(idle)
+            .dns_resolver(Arc::new(direct_resolver))
+            .build()?;
+
+        let proxy_resolver = ProxyOnlyResolver { proxy_hosts };
         let routes = proxies.clone();
-        let client = trusting_process_roots(Client::builder())
+        let proxy_client = trusting_process_roots(Client::builder())
             .redirect(redirect::Policy::none())
             .read_timeout(idle)
             .connect_timeout(idle)
             .proxy(reqwest::Proxy::custom(move |url| {
                 routes.proxy_for(url).map(str::to_string)
             }))
-            .dns_resolver(Arc::new(resolver))
+            .dns_resolver(Arc::new(proxy_resolver))
             .build()?;
+
         Ok(Self {
-            client,
+            direct_client,
+            proxy_client,
             policy,
             proxies,
         })
     }
 
     /// Sends a request, and answers once the headers of its answer are there: the body is read
-    /// from it as it arrives. An address in the URL, which nothing looks up, is checked first; so
-    /// is a name a proxy would look up. Any other name is checked as its connection opens.
+    /// from it as it arrives. The full URL (scheme, hostname, and IP literal if any) is always
+    /// validated first; proxied requests also validate all resolved destination IPs upfront, while
+    /// direct requests validate resolved IPs at dial time without any proxy-host exemptions.
     pub async fn send(
         &self,
         method: Method,
@@ -147,12 +200,16 @@ impl GuardedClient {
         headers: HeaderMap,
         body: Bytes,
     ) -> Result<Response, NoAnswer> {
+        self.policy.validate_url(url.as_str())?;
         let host = url.host_str().unwrap_or_default();
         let bare = host.trim_start_matches('[').trim_end_matches(']');
-        if bare.parse::<IpAddr>().is_ok() || self.proxies.proxy_for(&url).is_some() {
+        let client = if self.proxies.proxy_for(&url).is_some() {
             allowed_addresses(&self.policy, url.as_str(), bare).await?;
-        }
-        let request = self.client.request(method, url).headers(headers).body(body);
+            &self.proxy_client
+        } else {
+            &self.direct_client
+        };
+        let request = client.request(method, url).headers(headers).body(body);
         request
             .send_measured()
             .await
@@ -280,6 +337,88 @@ mod tests {
             assert!(answer.is_err());
         }
         assert_eq!(connections.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn enforces_allowed_protocols_on_direct_and_proxied_requests() -> TestResult {
+        let (port, connections) = echo().await?;
+
+        // HTTPS-only policy MUST refuse plaintext http:// even when host is allowlisted.
+        let https_only = SsrfPolicy {
+            allowed_protocols: vec!["https".to_string()],
+            allow_private_networks: true,
+            allowlist: AllowlistEntry::parse("localhost").into_iter().collect(),
+            ..SsrfPolicy::default()
+        };
+        let https_client =
+            GuardedClient::new(https_only, ProxyConfig::default(), Duration::from_secs(5))?;
+        let refused = get(&https_client, &format!("http://localhost:{port}/plain")).await;
+        assert!(
+            matches!(
+                &refused,
+                Err(NoAnswer::Refused(SsrfError::DisallowedProtocol(ref proto))) if proto == "http"
+            ),
+            "expected DisallowedProtocol(http), got {refused:?}"
+        );
+        assert_eq!(connections.load(Ordering::SeqCst), 0);
+
+        // HTTP-only policy MUST succeed for http:// (resolver must not hardcode https://).
+        let http_only = SsrfPolicy {
+            allowed_protocols: vec!["http".to_string()],
+            allow_private_networks: true,
+            allowlist: AllowlistEntry::parse("localhost").into_iter().collect(),
+            ..SsrfPolicy::default()
+        };
+        let http_client =
+            GuardedClient::new(http_only, ProxyConfig::default(), Duration::from_secs(5))?;
+        assert_eq!(
+            get(
+                &http_client,
+                &format!("http://localhost:{port}/allowed-http")
+            )
+            .await?,
+            "/allowed-http"
+        );
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn proxy_hostname_is_not_exempt_from_ssrf_on_direct_requests() -> TestResult {
+        let (proxy_port, proxy_connections) = echo().await?;
+        let (admin_port, admin_connections) = echo().await?;
+
+        // `localhost` is configured as the HTTP proxy, but is NOT allowlisted in `SsrfPolicy`.
+        let proxies = ProxyConfig {
+            http_proxy: Some(format!("http://localhost:{proxy_port}")),
+            no_proxy: vec!["localhost".to_string()],
+            ..ProxyConfig::default()
+        };
+        let guarded = client("another.test", proxies)?;
+
+        // Direct requests targeting the proxy host itself (on proxy port or another port, http or https)
+        // must be refused by SSRF policy rather than inheriting a proxy-host exemption.
+        for target in [
+            format!("http://localhost:{admin_port}/admin"),
+            format!("http://localhost:{proxy_port}/direct"),
+            format!("https://localhost:{admin_port}/tls-admin"),
+        ] {
+            let refused = get(&guarded, &target).await;
+            assert!(
+                matches!(&refused, Err(NoAnswer::Refused(SsrfError::Blocked(_)))),
+                "expected Blocked for {target}, got {refused:?}"
+            );
+        }
+        assert_eq!(admin_connections.load(Ordering::SeqCst), 0);
+        assert_eq!(proxy_connections.load(Ordering::SeqCst), 0);
+
+        // An allowed destination routed through the proxy still succeeds via proxy_client.
+        assert_eq!(
+            get(&guarded, "http://192.0.2.9/proxied").await?,
+            "http://192.0.2.9/proxied"
+        );
+        assert_eq!(proxy_connections.load(Ordering::SeqCst), 1);
         Ok(())
     }
 }

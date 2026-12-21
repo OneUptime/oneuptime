@@ -362,6 +362,77 @@ impl SsrfPolicy {
         Ok(())
     }
 
+    /// Checks a bare hostname and resolved IPs against this policy (scheme already validated).
+    pub fn validate_host_and_ips(
+        &self,
+        bare_host: &str,
+        resolved_ips: &[IpAddr],
+    ) -> Result<(), SsrfError> {
+        self.validate_host_and_ips_with_k8s_host(
+            bare_host,
+            resolved_ips,
+            kubernetes_service_host_ip(),
+        )
+    }
+
+    fn validate_host_and_ips_with_k8s_host(
+        &self,
+        bare_host: &str,
+        resolved_ips: &[IpAddr],
+        k8s_host: Option<IpAddr>,
+    ) -> Result<(), SsrfError> {
+        let host_allowlisted = self.allowlist.iter().any(|e| e.matches_host(bare_host));
+        self.validate_hostname(bare_host)?;
+
+        if let Ok(ip_lit) = bare_host.parse::<IpAddr>() {
+            self.check_ip_with_k8s_host(ip_lit, host_allowlisted, k8s_host)?;
+            return Ok(());
+        }
+
+        if resolved_ips.is_empty() {
+            return Err(self.resolution_err(format!("DNS returned no addresses for '{bare_host}'")));
+        }
+        for &ip in resolved_ips {
+            self.check_ip_with_k8s_host(ip, host_allowlisted, k8s_host)?;
+        }
+        Ok(())
+    }
+
+    /// Validates URL syntax, allowed protocol, hostname rules, and (for IP literals)
+    /// IP classification without performing DNS resolution.
+    pub fn validate_url(&self, raw_url: &str) -> Result<Url, SsrfError> {
+        self.validate_url_with_k8s_host(raw_url, kubernetes_service_host_ip())
+            .map(|(parsed, _)| parsed)
+    }
+
+    fn validate_url_with_k8s_host(
+        &self,
+        raw_url: &str,
+        k8s_host: Option<IpAddr>,
+    ) -> Result<(Url, String), SsrfError> {
+        let parsed = Url::parse(raw_url).map_err(|e| SsrfError::InvalidUrl(e.to_string()))?;
+        let scheme = parsed.scheme().to_ascii_lowercase();
+        if !self.allowed_protocols.iter().any(|p| p == &scheme) {
+            return Err(SsrfError::DisallowedProtocol(scheme));
+        }
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| SsrfError::InvalidUrl("URL missing host".to_string()))?;
+        let bare_host = host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(host)
+            .to_string();
+
+        let host_allowlisted = self.allowlist.iter().any(|e| e.matches_host(&bare_host));
+        self.validate_hostname(&bare_host)?;
+
+        if let Ok(ip_lit) = bare_host.parse::<IpAddr>() {
+            self.check_ip_with_k8s_host(ip_lit, host_allowlisted, k8s_host)?;
+        }
+        Ok((parsed, bare_host))
+    }
+
     /// Checks whether `host` and a slice of resolved `addrs` are permitted under this policy.
     pub fn validate_url_and_ips(
         &self,
@@ -379,33 +450,8 @@ impl SsrfPolicy {
         resolved_ips: &[IpAddr],
         k8s_host: Option<IpAddr>,
     ) -> Result<Url, SsrfError> {
-        let parsed = Url::parse(raw_url).map_err(|e| SsrfError::InvalidUrl(e.to_string()))?;
-        let scheme = parsed.scheme().to_ascii_lowercase();
-        if !self.allowed_protocols.iter().any(|p| p == &scheme) {
-            return Err(SsrfError::DisallowedProtocol(scheme));
-        }
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| SsrfError::InvalidUrl("URL missing host".to_string()))?;
-        let bare_host = host
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or(host);
-
-        let host_allowlisted = self.allowlist.iter().any(|e| e.matches_host(bare_host));
-        self.validate_hostname(bare_host)?;
-
-        if let Ok(ip_lit) = bare_host.parse::<IpAddr>() {
-            self.check_ip_with_k8s_host(ip_lit, host_allowlisted, k8s_host)?;
-            return Ok(parsed);
-        }
-
-        if resolved_ips.is_empty() {
-            return Err(self.resolution_err(format!("DNS returned no addresses for '{bare_host}'")));
-        }
-        for &ip in resolved_ips {
-            self.check_ip_with_k8s_host(ip, host_allowlisted, k8s_host)?;
-        }
+        let (parsed, bare_host) = self.validate_url_with_k8s_host(raw_url, k8s_host)?;
+        self.validate_host_and_ips_with_k8s_host(&bare_host, resolved_ips, k8s_host)?;
         Ok(parsed)
     }
 

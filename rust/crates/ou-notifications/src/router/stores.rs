@@ -214,6 +214,7 @@ pub struct PreviewStatusPageRecord {
     pub status_page_id: String,
     pub name: String,
     pub send_subscriber_notifications: bool,
+    pub show_incidents_on_status_page: bool,
     pub smtp_config_id: Option<String>,
     pub logo_file_id: Option<String>,
     pub footer_text: Option<String>,
@@ -222,6 +223,23 @@ pub struct PreviewStatusPageRecord {
     pub webhook_subscribers: u64,
     pub slack_subscribers: u64,
     pub microsoft_teams_subscribers: u64,
+    pub custom_template_name: Option<String>,
+    pub custom_template_subject: Option<String>,
+    pub custom_template_body: Option<String>,
+}
+
+/// Caller-scoped result of resolving status pages for `/subscriber-notification-preview/*`.
+#[derive(Debug, Clone, Default)]
+pub struct PreviewStatusPagesResult {
+    /// Matching status pages in the project that the caller is permitted to read.
+    pub readable_pages: Vec<PreviewStatusPageRecord>,
+    /// Count of matching status pages that would notify subscribers (`showIncidentsOnStatusPage`
+    /// and `sendSubscriberNotifications` both true) which the caller is NOT permitted to read
+    /// (`audience.hiddenStatusPageCount`).
+    pub hidden_notifying_page_count: u64,
+    /// Whether ANY matching status page in the project (readable or hidden) shows incidents,
+    /// used to distinguish `NotificationsOff` vs `NoStatusPages` without leaking hidden page names.
+    pub any_page_shows_incidents: bool,
 }
 
 /// Incident metadata loaded for `IncidentPublicNoteCreated` subscriber preview.
@@ -305,6 +323,7 @@ pub struct AttachPolicyPhoneNumber<'a> {
     pub provider_phone_number_id: &'a str,
     pub country_code: Option<&'a str>,
     pub area_code: Option<&'a str>,
+    pub actor_user_id: Option<&'a str>,
 }
 
 /// Unified store trait backing non-email notification router handlers.
@@ -446,6 +465,7 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         &self,
         project_id: &str,
         incident_id: &str,
+        caller_props: &InteractionProps,
     ) -> Result<Option<PreviewIncidentRecord>, DbError>;
 
     async fn list_preview_status_pages(
@@ -453,7 +473,9 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         project_id: &str,
         monitor_ids: &[String],
         status_page_ids: &[String],
-    ) -> Result<Vec<PreviewStatusPageRecord>, DbError>;
+        event_type: &str,
+        caller_props: &InteractionProps,
+    ) -> Result<PreviewStatusPagesResult, DbError>;
 
     /// Loads the server-wide decrypted `GlobalConfig.telegramBotToken`, if configured.
     async fn find_server_telegram_bot_token(&self) -> Result<Option<String>, DbError> {

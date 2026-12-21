@@ -1,9 +1,118 @@
 use super::*;
 
+/// Resolves all IP addresses of `parsed`'s host for SSRF validation and DNS pinning.
+async fn resolve_workspace_host_ips(parsed: &Url) -> Result<Vec<IpAddr>, String> {
+    let Some(host) = parsed.host() else {
+        return Err("Workspace server URL has no host".to_owned());
+    };
+    match host {
+        Host::Ipv4(v4) => Ok(vec![IpAddr::V4(v4)]),
+        Host::Ipv6(v6) => Ok(vec![IpAddr::V6(v6)]),
+        Host::Domain(domain) => {
+            let port = parsed.port_or_known_default().unwrap_or(443);
+            let addrs = tokio::net::lookup_host((domain, port))
+                .await
+                .map_err(|err| format!("Failed to resolve workspace host '{domain}': {err}"))?;
+            let mut ips = Vec::new();
+            for addr in addrs {
+                if !ips.contains(&addr.ip()) {
+                    ips.push(addr.ip());
+                }
+            }
+            if ips.is_empty() {
+                return Err(format!(
+                    "Workspace host '{domain}' resolved to no IP addresses"
+                ));
+            }
+            Ok(ips)
+        }
+    }
+}
+
+/// Executes one Mattermost or Matrix API call after validating `server_url + path` and
+/// `resolved_ips` against `ssrf_policy`, pinning DNS resolution to `resolved_ips` and
+/// disabling HTTP redirects.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn call_pinned_server(
+    ssrf_policy: &SsrfPolicy,
+    workspace_type: WorkspaceType,
+    method: Method,
+    server_url: &str,
+    path: &str,
+    token: &str,
+    body: Option<&Value>,
+    resolved_ips: Vec<IpAddr>,
+) -> Result<Value, ServerError> {
+    let base = server_url.trim_end_matches('/');
+    let full_url = format!("{base}{path}");
+    let refused = |message: String| ServerError {
+        status: None,
+        code: String::new(),
+        message,
+    };
+    let validated = ssrf_policy
+        .validate_url_and_ips(&full_url, &resolved_ips)
+        .map_err(|err| refused(err.to_string()))?;
+    if matches!(validated.host(), Some(Host::Domain(_))) && resolved_ips.is_empty() {
+        return Err(refused(
+            "outbound target blocked by SSRF policy: domain has no resolved IP addresses"
+                .to_owned(),
+        ));
+    }
+    let mut builder = trusting_process_roots(Client::builder())
+        .redirect(redirect::Policy::none())
+        .timeout(Duration::from_secs(30));
+    if let Some(Host::Domain(domain)) = validated.host() {
+        builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, resolved_ips)));
+    }
+    let client = builder
+        .build()
+        .map_err(|err| refused(format!("Failed to build HTTP client: {err}")))?;
+    let mut request = client.request(method, validated).bearer_auth(token);
+    if let Some(body) = body {
+        request = request.json(body);
+    }
+    let response = request.send().await.map_err(|err| {
+        refused(format!(
+            "The {} server did not answer: {}",
+            workspace_display_name(workspace_type),
+            err.without_url()
+        ))
+    })?;
+    let status = response.status();
+    let answer: Value = response.json().await.unwrap_or(Value::Null);
+    if status.is_success() {
+        return Ok(answer);
+    }
+    let text = |key: &str| {
+        answer
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            // The token is never said back, whatever the server echoes.
+            .replace(token, "[REDACTED]")
+    };
+    let status = status.as_u16();
+    let (code, message) = if workspace_type == WorkspaceType::Matrix {
+        let code = text("errcode");
+        let message = describe_matrix_refusal(Some(status), &code, &text("error"));
+        (code, message)
+    } else {
+        let code = text("id");
+        let message = describe_mattermost_refusal(Some(status), &code, &text("message"));
+        (code, message)
+    };
+    Err(ServerError {
+        status: Some(status),
+        code,
+        message,
+    })
+}
+
 impl WorkspaceBotPosts {
     // ----------------------------------------------------------- Mattermost
 
-    /// One call to a project's Mattermost or Matrix server.
+    /// One call to a project's Mattermost or Matrix server, with full DNS-pinned SSRF enforcement.
     pub(crate) async fn call_server(
         &self,
         workspace_type: WorkspaceType,
@@ -14,56 +123,28 @@ impl WorkspaceBotPosts {
         body: Option<&Value>,
     ) -> Result<Value, ServerError> {
         let base = server_url.trim_end_matches('/');
+        let full_url = format!("{base}{path}");
         let refused = |message: String| ServerError {
             status: None,
             code: String::new(),
             message,
         };
-        self.ssrf_policy
-            .validate_url_and_ips(base, &[])
+        let parsed = self
+            .ssrf_policy
+            .validate_url(&full_url)
             .map_err(|err| refused(err.to_string()))?;
-        let mut request = self
-            .http
-            .request(method, format!("{base}{path}"))
-            .bearer_auth(token);
-        if let Some(body) = body {
-            request = request.json(body);
-        }
-        let response = request.send().await.map_err(|err| {
-            refused(format!(
-                "The {} server did not answer: {}",
-                workspace_display_name(workspace_type),
-                err.without_url()
-            ))
-        })?;
-        let status = response.status();
-        let answer: Value = response.json().await.unwrap_or(Value::Null);
-        if status.is_success() {
-            return Ok(answer);
-        }
-        let text = |key: &str| {
-            answer
-                .get(key)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                // The token is never said back, whatever the server echoes.
-                .replace(token, "[REDACTED]")
-        };
-        let status = status.as_u16();
-        let (code, message) = if workspace_type == WorkspaceType::Matrix {
-            let code = text("errcode");
-            let message = describe_matrix_refusal(Some(status), &code, &text("error"));
-            (code, message)
-        } else {
-            let code = text("id");
-            let message = describe_mattermost_refusal(Some(status), &code, &text("message"));
-            (code, message)
-        };
-        Err(ServerError {
-            status: Some(status),
-            code,
-            message,
-        })
+        let resolved_ips = resolve_workspace_host_ips(&parsed).await.map_err(refused)?;
+        call_pinned_server(
+            &self.ssrf_policy,
+            workspace_type,
+            method,
+            server_url,
+            path,
+            token,
+            body,
+            resolved_ips,
+        )
+        .await
     }
 
     pub(super) async fn post_in_mattermost(

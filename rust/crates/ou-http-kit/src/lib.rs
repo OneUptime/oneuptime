@@ -45,8 +45,9 @@ pub use tls::{
 };
 pub use user_agent::outbound_user_agent;
 pub use webhook::{
-    sign_oneuptime_webhook, sign_timestamped_v1, verify_sha256_signature, verify_slack_signature,
-    verify_standard_webhook, verify_timestamped_v1, DEFAULT_TIMESTAMP_TOLERANCE_SECS,
+    is_within_timestamp_tolerance, sign_oneuptime_webhook, sign_timestamped_v1,
+    verify_sha256_signature, verify_slack_signature, verify_standard_webhook,
+    verify_timestamped_v1, DEFAULT_TIMESTAMP_TOLERANCE_SECS,
 };
 
 #[cfg(test)]
@@ -1043,6 +1044,120 @@ mod tests {
 
         let _ = tx_srv.send(());
         let _ = tokio::time::timeout(Duration::from_secs(20), srv).await?;
+        Ok(())
+    }
+
+    #[test]
+    fn webhook_timestamp_overflow_and_negative_tolerance_never_panic_or_bypass(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = 1_700_000_000_i64;
+        let body = br#"{"event":"alert"}"#;
+        let secret = "whsec_dGVzdC1zZWNyZXQtMTIzNDU2Nzg5MDEyMzQ1Ng==";
+
+        assert!(is_within_timestamp_tolerance(now, now, 0));
+        assert!(is_within_timestamp_tolerance(now, now + 300, 300));
+        assert!(is_within_timestamp_tolerance(now, now - 300, 300));
+        assert!(!is_within_timestamp_tolerance(now, now + 301, 300));
+        assert!(!is_within_timestamp_tolerance(now, now, -1));
+        assert!(!is_within_timestamp_tolerance(now, now, i64::MIN));
+
+        for bad_ts in [
+            i64::MIN,
+            i64::MAX,
+            now.wrapping_sub(i64::MIN),
+            now.wrapping_add(i64::MIN),
+            0_i64,
+        ] {
+            assert!(!is_within_timestamp_tolerance(now, bad_ts, 300));
+
+            let timed = sign_timestamped_v1("sec", bad_ts, body);
+            assert!(
+                !verify_timestamped_v1("sec", body, &timed, now, 300),
+                "verify_timestamped_v1 accepted {bad_ts}"
+            );
+
+            let ts_str = bad_ts.to_string();
+            let mut slack_msg = format!("v0:{ts_str}:").into_bytes();
+            slack_msg.extend_from_slice(body);
+            let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(b"slack-sec")?;
+            mac.update(&slack_msg);
+            let slack_sig = format!("v0={}", hex::encode(mac.finalize().into_bytes()));
+            assert!(
+                !verify_slack_signature("slack-sec", body, &ts_str, &slack_sig, now, 300),
+                "verify_slack_signature accepted {bad_ts}"
+            );
+
+            let raw_key = STANDARD.decode("dGVzdC1zZWNyZXQtMTIzNDU2Nzg5MDEyMzQ1Ng==")?;
+            let mut std_msg = format!("msg_1.{ts_str}.").into_bytes();
+            std_msg.extend_from_slice(body);
+            let mut std_mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(&raw_key)?;
+            std_mac.update(&std_msg);
+            let std_sig = format!("v1,{}", STANDARD.encode(std_mac.finalize().into_bytes()));
+            assert!(
+                !verify_standard_webhook(secret, "msg_1", &ts_str, &std_sig, body, now, 300),
+                "verify_standard_webhook accepted {bad_ts}"
+            );
+        }
+
+        // Negative tolerance must reject even an exact timestamp match.
+        let exact = sign_timestamped_v1("sec", now, body);
+        assert!(!verify_timestamped_v1("sec", body, &exact, now, -5));
+        Ok(())
+    }
+
+    #[test]
+    fn no_proxy_handles_ipv6_brackets_and_rejects_invalid_ports(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let env = BTreeMap::from([
+            ("HTTP_PROXY".to_string(), "http://proxy.corp:3128".to_string()),
+            ("HTTPS_PROXY".to_string(), "http://proxy.corp:3128".to_string()),
+            (
+                "NO_PROXY".to_string(),
+                "[fd00::1]:8080, [fd00::2], 2001:db8::5, badport.example:notaport, zeroport.example:0, emptyport.example:, goodport.example:8443".to_string(),
+            ),
+        ]);
+        let cfg = ProxyConfig::from_map(&env);
+
+        // Bracketed IPv6 with port matches ONLY that port.
+        assert_eq!(cfg.proxy_for(&Url::parse("http://[fd00::1]:8080/a")?), None);
+        assert_eq!(
+            cfg.proxy_for(&Url::parse("http://[fd00::1]:9090/a")?),
+            Some("http://proxy.corp:3128")
+        );
+
+        // Bracketed IPv6 without port matches any port (and expanded IPv6 equivalence).
+        assert_eq!(cfg.proxy_for(&Url::parse("http://[fd00::2]:1234/a")?), None);
+        assert_eq!(cfg.proxy_for(&Url::parse("https://[fd00:0::2]/a")?), None);
+
+        // Bare IPv6 without brackets matches any port.
+        assert_eq!(
+            cfg.proxy_for(&Url::parse("https://[2001:db8::5]:443/a")?),
+            None
+        );
+
+        // Invalid / zero / empty port entries must NOT silently match all ports.
+        for url in [
+            "http://badport.example:80/",
+            "https://badport.example:443/",
+            "http://zeroport.example:80/",
+            "http://emptyport.example:80/",
+        ] {
+            assert_eq!(
+                cfg.proxy_for(&Url::parse(url)?),
+                Some("http://proxy.corp:3128"),
+                "expected proxy for malformed NO_PROXY entry on {url}"
+            );
+        }
+
+        // Valid host:port matches only the specified port.
+        assert_eq!(
+            cfg.proxy_for(&Url::parse("https://goodport.example:8443/")?),
+            None
+        );
+        assert_eq!(
+            cfg.proxy_for(&Url::parse("https://goodport.example:443/")?),
+            Some("http://proxy.corp:3128")
+        );
         Ok(())
     }
 }

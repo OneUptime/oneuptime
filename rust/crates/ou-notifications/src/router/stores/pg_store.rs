@@ -728,16 +728,26 @@ impl NotificationDataStore for PgNotificationDataStore {
     ) -> Result<String, DbError> {
         let id = Uuid::new_v4();
         let now = Utc::now();
+        let actor_uuid = params
+            .actor_user_id
+            .and_then(|raw| Uuid::try_parse(raw.trim()).ok());
+        let actor_type = actor_uuid.map(|_| "User");
         sqlx::query(
             r#"
             INSERT INTO "IncomingCallPolicyPhoneNumber" (
                 "_id", "projectId", "incomingCallPolicyId", "projectCallSMSConfigId",
                 "phoneNumber", "callProviderPhoneNumberId", "countryCode", "areaCode",
-                "phoneNumberPurchasedAt", "createdAt", "updatedAt", "version"
+                "phoneNumberPurchasedAt",
+                "createdByActorType", "createdByActorId",
+                "lastModifiedAt", "lastModifiedByActorType", "lastModifiedByActorId", "lastModifiedByUserId",
+                "createdAt", "updatedAt", "version"
             ) VALUES (
                 $1, $2, $3, $4,
                 $5, $6, $7, $8,
-                $9, $9, $9, 1
+                $9,
+                $10, $11,
+                $9, $10, $11, $11,
+                $9, $9, 1
             )
             "#,
         )
@@ -750,6 +760,8 @@ impl NotificationDataStore for PgNotificationDataStore {
         .bind(params.country_code)
         .bind(params.area_code)
         .bind(now)
+        .bind(actor_type)
+        .bind(actor_uuid)
         .execute(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
@@ -835,8 +847,9 @@ impl NotificationDataStore for PgNotificationDataStore {
         &self,
         project_id: &str,
         incident_id: &str,
+        caller_props: &InteractionProps,
     ) -> Result<Option<PreviewIncidentRecord>, DbError> {
-        self.find_preview_incident_impl(project_id, incident_id)
+        self.find_preview_incident_impl(project_id, incident_id, caller_props)
             .await
     }
 
@@ -845,9 +858,17 @@ impl NotificationDataStore for PgNotificationDataStore {
         project_id: &str,
         monitor_ids: &[String],
         status_page_ids: &[String],
-    ) -> Result<Vec<PreviewStatusPageRecord>, DbError> {
-        self.list_preview_status_pages_impl(project_id, monitor_ids, status_page_ids)
-            .await
+        event_type: &str,
+        caller_props: &InteractionProps,
+    ) -> Result<PreviewStatusPagesResult, DbError> {
+        self.list_preview_status_pages_impl(
+            project_id,
+            monitor_ids,
+            status_page_ids,
+            event_type,
+            caller_props,
+        )
+        .await
     }
 
     async fn find_server_telegram_bot_token(&self) -> Result<Option<String>, DbError> {

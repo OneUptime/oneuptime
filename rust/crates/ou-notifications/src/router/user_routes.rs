@@ -156,6 +156,7 @@ pub(crate) async fn handle_smtp_config_aws_role_setup(
     let request_id = answers::request_id(&headers);
     let access = ProjectRouteAccess {
         required_permission_groups: &[PROJECT_SMTP_CONFIG_CREATE_PERMISSIONS],
+        record_scoped_permission_groups: &[],
         require_write: false,
         require_human_user: false,
         permission_refusal: AMAZON_SES_ROLE_SETUP_PERMISSION_MESSAGE,
@@ -215,6 +216,7 @@ pub(crate) async fn handle_smtp_config_test(
     };
     let access = ProjectRouteAccess {
         required_permission_groups: &[PROJECT_SMTP_CONFIG_CREATE_PERMISSIONS],
+        record_scoped_permission_groups: &[],
         require_write: true,
         require_human_user: true,
         permission_refusal: TEST_NOTIFICATION_PERMISSION_MESSAGE,

@@ -10,6 +10,20 @@ pub const DEFAULT_TIMESTAMP_TOLERANCE_SECS: i64 = 300;
 /// Maximum signature digests checked per inbound header (`MAX_DIGESTS_PER_SIGNATURE`).
 pub const MAX_DIGESTS_PER_SIGNATURE: usize = 5;
 
+/// Returns `true` when `timestamp_secs` is within `±tolerance_secs` of `now_secs`,
+/// using overflow-proof unsigned distance (`abs_diff`). A negative `tolerance_secs`
+/// always returns `false`.
+pub fn is_within_timestamp_tolerance(
+    now_secs: i64,
+    timestamp_secs: i64,
+    tolerance_secs: i64,
+) -> bool {
+    let Ok(max_skew) = u64::try_from(tolerance_secs) else {
+        return false;
+    };
+    now_secs.abs_diff(timestamp_secs) <= max_skew
+}
+
 fn ct_eq_hex(presented_hex: &str, expected_bytes: &[u8; 32]) -> bool {
     constant_time_eq_hex_digest(presented_hex, expected_bytes)
 }
@@ -63,7 +77,7 @@ pub fn verify_timestamped_v1(
     let Some(timestamp) = ts else {
         return false;
     };
-    if (now_secs - timestamp).abs() > tolerance_secs || sigs.is_empty() {
+    if !is_within_timestamp_tolerance(now_secs, timestamp, tolerance_secs) || sigs.is_empty() {
         return false;
     }
     let mut msg = format!("{timestamp}.").into_bytes();
@@ -84,7 +98,7 @@ pub fn verify_slack_signature(
     let Ok(ts) = timestamp_header.trim().parse::<i64>() else {
         return false;
     };
-    if (now_secs - ts).abs() > tolerance_secs {
+    if !is_within_timestamp_tolerance(now_secs, ts, tolerance_secs) {
         return false;
     }
     let Some(hex_part) = signature_header.trim().strip_prefix("v0=") else {
@@ -110,7 +124,7 @@ pub fn verify_standard_webhook(
     let Ok(ts) = timestamp_header.trim().parse::<i64>() else {
         return false;
     };
-    if (now_secs - ts).abs() > tolerance_secs {
+    if !is_within_timestamp_tolerance(now_secs, ts, tolerance_secs) {
         return false;
     }
     let key_b64 = secret.strip_prefix("whsec_").unwrap_or(secret);

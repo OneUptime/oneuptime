@@ -481,6 +481,13 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
     .is_err());
 
     // UnifiedPush HTTP send (201 + 410)
+    let up_policy = SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: ou_http_kit::AllowlistEntry::parse("127.0.0.1")
+            .into_iter()
+            .collect(),
+        ..SsrfPolicy::default()
+    };
     let sub_ok = parse_unified_push_subscription(
         &json!({
             "endpoint": format!("{base}/push/ok"),
@@ -489,7 +496,14 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
         .to_string(),
     )?;
     assert_eq!(
-        send_unified_push(&sub_ok, plaintext, "high").await?,
+        send_unified_push(
+            &up_policy,
+            &sub_ok,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            plaintext,
+            "high",
+        )
+        .await?,
         PushEndpointOutcome::Delivered
     );
     let sub_gone = parse_unified_push_subscription(
@@ -500,7 +514,14 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
         .to_string(),
     )?;
     assert_eq!(
-        send_unified_push(&sub_gone, plaintext, "normal").await?,
+        send_unified_push(
+            &up_policy,
+            &sub_gone,
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            plaintext,
+            "normal",
+        )
+        .await?,
         PushEndpointOutcome::UnverifySubscription
     );
 

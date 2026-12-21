@@ -2,6 +2,7 @@
 //! `aes128gcm` encryption a device can read, the VAPID authorization, and how push
 //! services' answers are read — against local fake push services.
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr};
 
 use crate::support::{refused_url, Answer, FakeServer, TestResult};
 use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM};
@@ -507,6 +508,18 @@ async fn web_push_is_refused_before_sending_what_cannot_be_sent() -> TestResult 
     Ok(())
 }
 
+fn loopback_unified_push_policy() -> SsrfPolicy {
+    SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: AllowlistEntry::parse("127.0.0.1")
+            .into_iter()
+            .chain(AllowlistEntry::parse("localhost"))
+            .chain(AllowlistEntry::parse("distributor.pinned.test"))
+            .collect(),
+        ..SsrfPolicy::default()
+    }
+}
+
 #[tokio::test]
 async fn unified_push_is_encrypted_for_the_device_with_its_urgency() -> TestResult {
     let server = FakeServer::start(vec![Answer::new(201, "")]).await?;
@@ -514,7 +527,15 @@ async fn unified_push_is_encrypted_for_the_device_with_its_urgency() -> TestResu
     let subscription = parse_unified_push_subscription(
         &subscription_json(&format!("{}/up/abc", server.base), &device).to_string(),
     )?;
-    let outcome = send_unified_push(&subscription, b"page: API down", "high").await?;
+    let policy = loopback_unified_push_policy();
+    let outcome = send_unified_push(
+        &policy,
+        &subscription,
+        vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        b"page: API down",
+        "high",
+    )
+    .await?;
     assert_eq!(outcome, PushEndpointOutcome::Delivered);
     let request = server.request(0)?;
     assert_eq!(request.path, "/up/abc");
@@ -531,6 +552,8 @@ async fn unified_push_is_encrypted_for_the_device_with_its_urgency() -> TestResu
 #[tokio::test]
 async fn unified_push_answers_are_read_as_web_pushs() -> TestResult {
     let device = UnifiedPushDeviceKeys::generate()?;
+    let policy = loopback_unified_push_policy();
+    let loopback = vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
     let subscription_at = |endpoint: String| UnifiedPushSubscription {
         endpoint,
         p256dh: device.p256dh.clone(),
@@ -539,27 +562,128 @@ async fn unified_push_answers_are_read_as_web_pushs() -> TestResult {
     };
     let gone = FakeServer::start(vec![Answer::new(410, "")]).await?;
     assert_eq!(
-        send_unified_push(&subscription_at(gone.base.clone()), b"x", "normal").await?,
+        send_unified_push(
+            &policy,
+            &subscription_at(gone.base.clone()),
+            loopback.clone(),
+            b"x",
+            "normal",
+        )
+        .await?,
         PushEndpointOutcome::UnverifySubscription
     );
     let failing = FakeServer::start(vec![Answer::new(500, "distributor down")]).await?;
     assert!(matches!(
-        send_unified_push(&subscription_at(failing.base.clone()), b"x", "normal").await,
+        send_unified_push(
+            &policy,
+            &subscription_at(failing.base.clone()),
+            loopback.clone(),
+            b"x",
+            "normal",
+        )
+        .await,
         Err(MessagingError::Provider { provider, status_code: 500, .. }) if provider == "UnifiedPush"
     ));
     assert!(matches!(
         send_unified_push(
+            &policy,
             &subscription_at(refused_url().await?.to_string()),
+            loopback.clone(),
             b"x",
-            "normal"
+            "normal",
         )
         .await,
         Err(MessagingError::Transport(_))
     ));
     let mut broken = subscription_at(gone.base.clone());
     broken.auth = "short".to_owned();
-    assert!(send_unified_push(&broken, b"x", "normal").await.is_err());
+    assert!(
+        send_unified_push(&policy, &broken, loopback, b"x", "normal")
+            .await
+            .is_err()
+    );
     assert_eq!(gone.hits(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unified_push_enforces_ssrf_and_pins_dns_to_validated_ips() -> TestResult {
+    let server = FakeServer::start(vec![
+        Answer::new(201, ""),
+        Answer::new(302, "").with_header("location", "http://169.254.169.254/latest/meta-data"),
+    ])
+    .await?;
+    let port = url::Url::parse(&server.base)?
+        .port()
+        .ok_or("missing fake server port")?;
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let pinned_sub = UnifiedPushSubscription {
+        endpoint: format!("http://distributor.pinned.test:{port}/up/pinned"),
+        p256dh: device.p256dh.clone(),
+        auth: device.auth.clone(),
+        distributor: None,
+    };
+
+    // Default SSRF policy rejects loopback and cloud metadata IPs before connecting.
+    let strict = SsrfPolicy::default();
+    for ips in [
+        vec![],
+        vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        vec![IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))],
+    ] {
+        let err = send_unified_push(&strict, &pinned_sub, ips.clone(), b"blocked", "high").await;
+        assert!(
+            matches!(err, Err(MessagingError::SsrfBlocked(_))),
+            "expected SsrfBlocked for ips {ips:?}, got {err:?}"
+        );
+    }
+    assert_eq!(server.hits(), 0);
+
+    // Even under an allowlisted policy, an empty IP list for a domain must be refused.
+    let allowlisted = loopback_unified_push_policy();
+    let empty_err = send_unified_push(&allowlisted, &pinned_sub, vec![], b"blocked", "high").await;
+    assert!(
+        matches!(empty_err, Err(MessagingError::SsrfBlocked(_))),
+        "expected SsrfBlocked for empty domain IPs, got {empty_err:?}"
+    );
+    assert_eq!(server.hits(), 0);
+
+    // Unresolvable `.test` domain pinned to `127.0.0.1` connects strictly to the pinned IP!
+    let outcome = send_unified_push(
+        &allowlisted,
+        &pinned_sub,
+        vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        b"pinned-payload",
+        "high",
+    )
+    .await?;
+    assert_eq!(outcome, PushEndpointOutcome::Delivered);
+    let req = server.request(0)?;
+    assert_eq!(req.path, "/up/pinned");
+    assert_eq!(
+        device.decrypt_rfc8291_aes128gcm(&req.body)?,
+        b"pinned-payload"
+    );
+
+    // Redirects (302) are never followed.
+    let redirect_err = send_unified_push(
+        &allowlisted,
+        &pinned_sub,
+        vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        b"redirect-test",
+        "normal",
+    )
+    .await;
+    assert!(
+        matches!(
+            redirect_err,
+            Err(MessagingError::Provider {
+                status_code: 302,
+                ..
+            })
+        ),
+        "expected non-redirected 302 provider error, got {redirect_err:?}"
+    );
     Ok(())
 }
 

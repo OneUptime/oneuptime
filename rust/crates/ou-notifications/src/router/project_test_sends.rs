@@ -122,6 +122,7 @@ async fn test_send(
     let body = answers::express_body(headers, raw, &request_id)?;
     let access = ProjectRouteAccess {
         required_permission_groups: &[],
+        record_scoped_permission_groups: &[],
         require_write: true,
         require_human_user: true,
         permission_refusal: TEST_NOTIFICATION_PERMISSION_MESSAGE,
