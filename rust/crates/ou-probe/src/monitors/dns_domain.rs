@@ -10,6 +10,10 @@ use crate::monitors::network::{wildcard_bind_addr, HostResolver, SystemResolver}
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::sql::is_js_space;
 use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};
+use crate::monitors::website_api::{
+    read_bounded_bytes, resolve_and_validate_ssrf, validate_target_host, PinnedRequest,
+    TargetHostCheck, RESPONSE_TOO_LARGE,
+};
 use crate::outbound_proxy::ProbeProxy;
 use crate::trusted_ca::TrustedCas;
 use crate::wire::{
@@ -17,7 +21,9 @@ use crate::wire::{
     DnssecResolverCheck, DnssecRrsigRecord, DomainLookupMethod, DomainMonitorResponse,
     ProbeAttempt,
 };
+use bytes::Bytes;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, Utc};
+use ou_http_kit::SsrfPolicy;
 use parking_lot::Mutex;
 use rand::Rng;
 use reqwest::Client;
@@ -50,6 +56,18 @@ const RDAP_BOOTSTRAP_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const RDAP_BOOTSTRAP_FAILURE_TTL: Duration = Duration::from_secs(5 * 60);
 /// Minimum fetch timeout for the shared IANA RDAP bootstrap document (15 seconds).
 const RDAP_BOOTSTRAP_FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+/// Maximum HTTP redirect hops followed during an RDAP or bootstrap lookup.
+const RDAP_MAX_REDIRECTS: usize = 5;
+/// Maximum response body size accepted from an RDAP server (`2 MiB`).
+const RDAP_MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum response body size accepted from the IANA RDAP bootstrap document (`5 MiB`).
+const RDAP_BOOTSTRAP_MAX_BYTES: usize = 5 * 1024 * 1024;
+/// Label used in RDAP SSRF refusal messages.
+const RDAP_TARGET_LABEL: &str = "RDAP server";
+/// Label used in WHOIS SSRF refusal messages.
+const WHOIS_TARGET_LABEL: &str = "WHOIS server";
+/// Standard WHOIS TCP port (RFC 3912).
+const WHOIS_PORT: u16 = 43;
 /// Maximum WHOIS referral hops followed (`WhoisLookup.ts`: `follow: 2`).
 const MAX_WHOIS_REFERRALS: usize = 2;
 /// Overall DNSSEC attempt timeout multiplier (`DNSSEC_TOTAL_TIMEOUT_MULTIPLIER` in `DnssecMonitor.ts`).

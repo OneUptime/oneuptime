@@ -1095,7 +1095,7 @@ impl<'de> Deserialize<'de> for NtpLeapIndicator {
 }
 
 /// NTP monitor response (`NtpMonitorResponse.ts`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NtpMonitorResponse {
     /// Whether the server answered this SNTP request.

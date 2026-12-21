@@ -122,15 +122,48 @@ impl MonitorExecutor {
             return Some(());
         };
         resp.monitor_destination_port = Some(TaggedPort(port));
+        let approved_ips = match self
+            .validate_monitor_target_host(&host, port, ctx.request_timeout)
+            .await
+        {
+            Ok(ips) => ips,
+            Err(refusal) => {
+                if refusal.check_probe_online && !self.online_check.can_probe_port_monitors().await
+                {
+                    return None;
+                }
+                resp.is_online = Some(false);
+                resp.is_timeout = Some(refusal.is_timeout);
+                resp.response_time_in_ms = Some(0.0);
+                resp.failure_cause = refusal.failure_cause;
+                return Some(());
+            }
+        };
         let treat_port_25_timeout_as_online = port == 25 && self.icmp.is_fallback_active();
-        let out = check_port_with_options(
-            &host,
-            port,
-            ctx.request_timeout,
-            ctx.retries,
-            treat_port_25_timeout_as_online,
-        )
-        .await;
+        let out = match approved_ips.filter(|_| host.parse::<IpAddr>().is_err()) {
+            Some(ips) => {
+                let pinned = PinnedHostResolver(ips);
+                check_port_with_resolver(
+                    &pinned,
+                    &host,
+                    port,
+                    ctx.request_timeout,
+                    ctx.retries,
+                    treat_port_25_timeout_as_online,
+                )
+                .await
+            }
+            None => {
+                check_port_with_options(
+                    &host,
+                    port,
+                    ctx.request_timeout,
+                    ctx.retries,
+                    treat_port_25_timeout_as_online,
+                )
+                .await
+            }
+        };
         // A probe that cannot connect anywhere says nothing about the port.
         if !out.is_online && !self.online_check.can_probe_port_monitors().await {
             return None;
@@ -168,9 +201,44 @@ impl MonitorExecutor {
         // Ping and IP wait 5 seconds for a reply unless the step sets otherwise, and the
         // connection to port 80 that stands in for them waits as long.
         let ping_timeout = resolve_timeout(ctx.step, None, SHORT_REQUEST_TIMEOUT_MS);
+        let check_port_num = if self.icmp.is_fallback_active() {
+            self.icmp.fallback_port()
+        } else {
+            80
+        };
+        let approved_ips = match self
+            .validate_monitor_target_host(target.address(), check_port_num, ping_timeout)
+            .await
+        {
+            Ok(ips) => ips,
+            Err(refusal) => {
+                if refusal.check_probe_online && !self.online_check.can_probe_port_monitors().await
+                {
+                    return None;
+                }
+                resp.is_online = Some(false);
+                resp.is_timeout = Some(refusal.is_timeout);
+                resp.failure_cause = refusal.failure_cause;
+                return Some(());
+            }
+        };
         if self.icmp.is_fallback_active() {
             let port = self.icmp.fallback_port();
-            let out = check_port(target.address(), port, ping_timeout, ctx.retries).await;
+            let out = match approved_ips.filter(|_| target.address().parse::<IpAddr>().is_err()) {
+                Some(ips) => {
+                    let pinned = PinnedHostResolver(ips);
+                    check_port_with_resolver(
+                        &pinned,
+                        target.address(),
+                        port,
+                        ping_timeout,
+                        ctx.retries,
+                        false,
+                    )
+                    .await
+                }
+                None => check_port(target.address(), port, ping_timeout, ctx.retries).await,
+            };
             if !out.is_online && !self.online_check.can_probe_port_monitors().await {
                 return None;
             }
@@ -185,6 +253,16 @@ impl MonitorExecutor {
             // Says it was a TCP connection to port 80, and why.
             resp.ping_fallback = Some(self.icmp.ping_fallback());
         } else {
+            let pinned_target = (!self.ssrf_policy.allow_private_networks
+                && target.address().parse::<IpAddr>().is_err())
+            .then(|| {
+                approved_ips
+                    .as_ref()
+                    .and_then(|ips| ips.first().copied())
+                    .map(PingTarget::from_ip)
+            })
+            .flatten();
+            let effective_target = pinned_target.as_ref().unwrap_or(&target);
             let check = PingCheck {
                 program: &self.ping_program,
                 timeout: ping_timeout,
@@ -192,7 +270,7 @@ impl MonitorExecutor {
                 monitor_id: Some(ctx.monitor_id),
                 online_check: Some(&self.online_check),
             };
-            let out = ping(&target, check).await?;
+            let out = ping(effective_target, check).await?;
             resp.is_online = Some(out.is_online);
             resp.is_timeout = out.is_timeout;
             resp.response_time_in_ms = out.response_time_in_ms;
@@ -215,16 +293,53 @@ impl MonitorExecutor {
         let dest = extract_wrapped_str(ctx.step.get("monitorDestination")).unwrap_or_default();
         let (host, port) = parse_host_port(&dest, 443);
         resp.monitor_destination = Some(TaggedDestination::Url(dest));
-        let out = check_certificate(
-            &host,
-            port,
-            ctx.request_timeout,
-            ctx.retries,
-            &self.trusted_cas,
-            &self.proxy,
-            self.revocation_egress().as_ref(),
-        )
-        .await;
+        let approved_ips = match self
+            .validate_monitor_target_host(&host, port, ctx.request_timeout)
+            .await
+        {
+            Ok(ips) => ips,
+            Err(refusal) => {
+                resp.is_online = Some(false);
+                resp.is_timeout = Some(refusal.is_timeout);
+                resp.failure_cause = refusal.failure_cause;
+                resp.ssl_response = Some(SslMonitorResponse {
+                    is_valid_certificate: Some(false),
+                    is_self_signed: Some(false),
+                    certificate_validation_error: Some(String::new()),
+                    certificate_validation_error_code: Some(String::new()),
+                    ..SslMonitorResponse::default()
+                });
+                return;
+            }
+        };
+        let out = match approved_ips.filter(|_| host.parse::<IpAddr>().is_err()) {
+            Some(ips) => {
+                let pinned = PinnedHostResolver(ips);
+                check_certificate_with_resolver(
+                    &pinned,
+                    &host,
+                    port,
+                    ctx.request_timeout,
+                    ctx.retries,
+                    &self.trusted_cas,
+                    &self.proxy,
+                    self.revocation_egress().as_ref(),
+                )
+                .await
+            }
+            None => {
+                check_certificate(
+                    &host,
+                    port,
+                    ctx.request_timeout,
+                    ctx.retries,
+                    &self.trusted_cas,
+                    &self.proxy,
+                    self.revocation_egress().as_ref(),
+                )
+                .await
+            }
+        };
         resp.is_online = Some(out.is_online);
         resp.is_timeout = out.is_timeout;
         resp.failure_cause = out.failure_cause;
@@ -309,11 +424,14 @@ impl MonitorExecutor {
                 };
                 query_dns(question, check).await?
             }
-            Err(failure) => DnsMonitorResponse {
-                failure_cause: failure.cause("DNS server", resolver_str),
-                is_timeout: Some(failure.is_timeout()),
-                ..DnsMonitorResponse::default()
-            },
+            Err(failure) => {
+                let timed_out = failure.is_timeout();
+                DnsMonitorResponse {
+                    failure_cause: failure.cause("DNS server", resolver_str),
+                    is_timeout: Some(timed_out),
+                    ..DnsMonitorResponse::default()
+                }
+            }
         };
         resp.is_online = Some(dns_res.is_online);
         resp.is_timeout = dns_res.is_timeout;
@@ -440,12 +558,14 @@ impl MonitorExecutor {
             domain_retries,
             domain_lookup_method(cfg),
             Some(&self.online_check),
-            RdapEgress {
-                trusted_cas: &self.trusted_cas,
-                proxy: &self.proxy,
-                whois_server: self.whois_server.as_deref(),
-                rdap_bootstrap_url: self.rdap_bootstrap_url.as_deref(),
-            },
+            RdapEgress::new(
+                &self.trusted_cas,
+                &self.proxy,
+                &self.ssrf_policy,
+                Some(&self.private_network_hint),
+                self.whois_server.as_deref(),
+                self.rdap_bootstrap_url.as_deref(),
+            ),
         )
         .await?;
         resp.is_online = Some(dom_res.is_online);
@@ -479,14 +599,54 @@ impl MonitorExecutor {
         resp.monitor_destination = Some(destination_for_host(&destination));
         resp.monitor_destination_port = Some(TaggedPort(port));
         let ntp_timeout = resolve_timeout(ctx.step, None, SHORT_REQUEST_TIMEOUT_MS);
-        let ntp_res = query_ntp(
-            &host,
-            port,
-            ntp_timeout,
-            ctx.retries,
-            Some(&self.online_check),
-        )
-        .await?;
+        let approved_ips = match self
+            .validate_monitor_target_host(&host, port, ntp_timeout)
+            .await
+        {
+            Ok(ips) => ips,
+            Err(refusal) => {
+                if refusal.check_probe_online && !self.online_check.can_probe_port_monitors().await
+                {
+                    return None;
+                }
+                let ntp_res = NtpMonitorResponse {
+                    is_online: false,
+                    failure_cause: refusal.failure_cause.clone(),
+                    is_timeout: Some(refusal.is_timeout),
+                    port: Some(port),
+                    ..NtpMonitorResponse::default()
+                };
+                resp.is_online = Some(false);
+                resp.is_timeout = Some(refusal.is_timeout);
+                resp.failure_cause = refusal.failure_cause;
+                resp.ntp_response = Some(ntp_res);
+                return Some(());
+            }
+        };
+        let ntp_res = match approved_ips.filter(|_| host.parse::<IpAddr>().is_err()) {
+            Some(ips) => {
+                let pinned = PinnedHostResolver(ips);
+                query_ntp_with_resolver(
+                    &pinned,
+                    &host,
+                    port,
+                    ntp_timeout,
+                    ctx.retries,
+                    Some(&self.online_check),
+                )
+                .await?
+            }
+            None => {
+                query_ntp(
+                    &host,
+                    port,
+                    ntp_timeout,
+                    ctx.retries,
+                    Some(&self.online_check),
+                )
+                .await?
+            }
+        };
         resp.is_online = Some(ntp_res.is_online);
         resp.is_timeout = ntp_res.is_timeout;
         // A server that never answered took no time to.
@@ -603,6 +763,29 @@ impl MonitorExecutor {
             resp.failure_cause = "SQL query not specified".to_string();
             return Some(());
         }
+        let db_port = config.connection.port.unwrap_or(5432);
+        let db_timeout =
+            Duration::from_millis(config.connection.connection_timeout_ms.max(1.0) as u64);
+        if let Err(refusal) = self
+            .validate_monitor_target_host(&config.connection.host, db_port, db_timeout)
+            .await
+        {
+            if refusal.check_probe_online && !self.online_check.can_probe_port_monitors().await {
+                return None;
+            }
+            let sql_res = SqlMonitorResponse {
+                is_online: false,
+                failure_cause: refusal.failure_cause.clone(),
+                query_error: Some(refusal.failure_cause.clone()),
+                is_timeout: Some(refusal.is_timeout),
+                ..SqlMonitorResponse::default()
+            };
+            resp.is_online = Some(false);
+            resp.is_timeout = Some(refusal.is_timeout);
+            resp.failure_cause = refusal.failure_cause;
+            resp.sql_query_monitor_response = Some(sql_res);
+            return Some(());
+        }
         let sql_res =
             execute_sql_query(&config, ctx.retries, &self.online_check, ctx.monitor_id).await?;
         resp.is_online = Some(sql_res.is_online);
@@ -632,6 +815,29 @@ impl MonitorExecutor {
         let config = DatabaseMonitorConfig::from_json(cfg);
         if config.connection.host.is_empty() {
             resp.failure_cause = "Database host not specified".to_string();
+            return Some(());
+        }
+        let db_port = config.connection.port.unwrap_or(5432);
+        let db_timeout =
+            Duration::from_millis(config.connection.connection_timeout_ms.max(1.0) as u64);
+        if let Err(refusal) = self
+            .validate_monitor_target_host(&config.connection.host, db_port, db_timeout)
+            .await
+        {
+            if refusal.check_probe_online && !self.online_check.can_probe_port_monitors().await {
+                return None;
+            }
+            let db_res = DatabaseMonitorResponse {
+                is_online: false,
+                failure_cause: refusal.failure_cause.clone(),
+                connection_error: Some(refusal.failure_cause.clone()),
+                is_timeout: Some(refusal.is_timeout),
+                ..DatabaseMonitorResponse::default()
+            };
+            resp.is_online = Some(false);
+            resp.is_timeout = Some(refusal.is_timeout);
+            resp.failure_cause = refusal.failure_cause;
+            resp.database_monitor_response = Some(db_res);
             return Some(());
         }
         let db_res = execute_database_monitor(
@@ -732,6 +938,31 @@ impl MonitorExecutor {
         );
         resp.monitor_destination = Some(destination_for_host(&snmp_cfg.hostname));
         resp.monitor_destination_port = Some(TaggedPort(snmp_cfg.port));
+        let approved_ips = match self
+            .validate_monitor_target_host(&snmp_cfg.hostname, snmp_cfg.port, snmp_cfg.timeout)
+            .await
+        {
+            Ok(ips) => ips,
+            Err(refusal) => {
+                let snmp_res = SnmpMonitorResponse {
+                    is_online: false,
+                    failure_cause: refusal.failure_cause.clone(),
+                    is_timeout: Some(refusal.is_timeout),
+                    ..SnmpMonitorResponse::default()
+                };
+                resp.is_online = Some(false);
+                resp.is_timeout = Some(refusal.is_timeout);
+                resp.failure_cause = refusal.failure_cause;
+                resp.snmp_response = Some(snmp_res);
+                return;
+            }
+        };
+        if !self.ssrf_policy.allow_private_networks && snmp_cfg.hostname.parse::<IpAddr>().is_err()
+        {
+            if let Some(ip) = approved_ips.and_then(|ips| ips.into_iter().next()) {
+                snmp_cfg.hostname = ip.to_string();
+            }
+        }
         let snmp_res = poll_snmp_monitor(&snmp_cfg).await;
         resp.is_online = Some(snmp_res.is_online);
         resp.is_timeout = snmp_res.is_timeout;

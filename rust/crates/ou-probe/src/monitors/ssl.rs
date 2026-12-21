@@ -791,9 +791,34 @@ pub(crate) async fn check_certificate(
     proxy: &ProbeProxy,
     revocation: Option<&RevocationEgress>,
 ) -> SslCheckOutcome {
+    check_certificate_with_resolver(
+        &SystemResolver,
+        host,
+        port,
+        timeout,
+        retries,
+        trusted_cas,
+        proxy,
+        revocation,
+    )
+    .await
+}
+
+/// [`check_certificate`] resolving `host` through `resolver` when connecting directly.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn check_certificate_with_resolver(
+    resolver: &dyn HostResolver,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    retries: u32,
+    trusted_cas: &TrustedCas,
+    proxy: &ProbeProxy,
+    revocation: Option<&RevocationEgress>,
+) -> SslCheckOutcome {
     let route = match proxy.tunnel_for(host, port) {
         Some(proxy) => Route::Tunnel(proxy),
-        None => Route::Direct(&SystemResolver),
+        None => Route::Direct(resolver),
     };
     check_certificate_with(
         route,

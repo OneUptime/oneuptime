@@ -201,6 +201,14 @@ impl PingTarget {
         })
     }
 
+    /// Builds a `PingTarget` pinned to a pre-validated IP address.
+    pub(crate) fn from_ip(ip: std::net::IpAddr) -> Self {
+        Self {
+            address: ip.to_string(),
+            is_ipv6: ip.is_ipv6(),
+        }
+    }
+
     /// The address ping is handed.
     pub(crate) fn address(&self) -> &str {
         &self.address

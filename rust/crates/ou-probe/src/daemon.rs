@@ -2468,7 +2468,9 @@ mod tests {
         // A budget of 3 seconds: the 54 seconds of a one-minute interval, cut to the deadline,
         // a quarter of it kept for the traceroute.
         let config = daemon_config(&base, &[("PROBE_MONITOR_CHECK_TIMEOUT_IN_MS", "3000")])?;
-        let daemon = ProbeDaemon::new(config)?;
+        let exec = MonitorExecutor::from_config(&config)
+            .with_ssrf_policy(crate::test_support::loopback_ssrf_policy());
+        let daemon = ProbeDaemon::new(config)?.with_executor(exec);
         tokio::time::timeout(
             Duration::from_secs(20),
             daemon.poll_and_execute_monitors_once(),
@@ -2521,6 +2523,7 @@ mod tests {
             .egress()
             .record(&ReferenceSitesVerdict::ONLINE, Utc::now());
         let exec = MonitorExecutor::from_config(&config)
+            .with_ssrf_policy(crate::test_support::loopback_ssrf_policy())
             .with_host_resolver(FakeResolver::answering(&[[127, 0, 0, 1].into()]))
             .with_online_check(online_check);
         let daemon = ProbeDaemon::new(config)?.with_executor(exec);

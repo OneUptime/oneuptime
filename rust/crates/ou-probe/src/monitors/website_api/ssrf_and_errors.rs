@@ -210,7 +210,123 @@ pub(super) fn is_private_only_ssrf_block(
 }
 
 /// What a refusal of a monitor's own URL calls it (`MONITOR_TARGET_LABEL`).
-pub(super) const MONITOR_TARGET_LABEL: &str = "Monitor target";
+pub(crate) const MONITOR_TARGET_LABEL: &str = "Monitor target";
+
+/// Outcome of checking a non-HTTP target host against [`SsrfPolicy`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TargetHostCheck {
+    /// Host and all resolved IP addresses are permitted by policy.
+    Allowed(Vec<IpAddr>),
+    /// Hostname is not blocked by literal/suffix rules, and DNS lookup failed or timed out.
+    Unresolved { timed_out: bool },
+    /// Hostname or at least one resolved IP violates [`SsrfPolicy`].
+    Refused(String),
+}
+
+/// Validates a non-HTTP target host (IP literal or hostname, brackets optional) against `policy`,
+/// resolving hostnames through `resolver` within `timeout` when needed.
+pub(crate) async fn validate_target_host(
+    raw_host: &str,
+    port: u16,
+    policy: &SsrfPolicy,
+    private_network_hint: Option<&str>,
+    target_label: &str,
+    resolver: &dyn HostResolver,
+    timeout: Duration,
+) -> TargetHostCheck {
+    let bare_host = raw_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    if bare_host.is_empty() {
+        return TargetHostCheck::Unresolved { timed_out: false };
+    }
+
+    if let Ok(ip) = bare_host.parse::<IpAddr>() {
+        let allowlisted = policy
+            .allowlist
+            .iter()
+            .any(|e| e.matches_ip(ip) || e.matches_host(bare_host));
+        if allowlisted {
+            return TargetHostCheck::Allowed(vec![ip]);
+        }
+        return match classify_ip(ip) {
+            AddressTier::Public => TargetHostCheck::Allowed(vec![ip]),
+            AddressTier::Private if policy.allow_private_networks => {
+                TargetHostCheck::Allowed(vec![ip])
+            }
+            tier => {
+                let msg = format_literal_ip_refusal(
+                    target_label,
+                    ip,
+                    policy.allow_private_networks,
+                    private_network_hint,
+                )
+                .unwrap_or_else(|| {
+                    let hint = if tier == AddressTier::Private {
+                        private_network_hint.filter(|h| !h.is_empty()).unwrap_or("")
+                    } else {
+                        ""
+                    };
+                    let reason = if tier == AddressTier::Private {
+                        "private network address"
+                    } else {
+                        "forbidden address"
+                    };
+                    format!("{target_label} host {ip} is not allowed: {reason}.{hint}")
+                });
+                TargetHostCheck::Refused(msg)
+            }
+        };
+    }
+
+    if let Err(SsrfError::Blocked(mut msg)) = policy.validate_hostname(bare_host) {
+        if !policy.allow_private_networks && is_private_hostname(bare_host) {
+            if let Some(hint) = private_network_hint.filter(|h| !h.is_empty()) {
+                msg.push_str(hint);
+            }
+        }
+        return TargetHostCheck::Refused(msg);
+    }
+
+    let addrs = match tokio::time::timeout(timeout, resolver.lookup(bare_host, port)).await {
+        Ok(Ok(addrs)) => addrs,
+        Ok(Err(_)) => return TargetHostCheck::Unresolved { timed_out: false },
+        Err(_) => return TargetHostCheck::Unresolved { timed_out: true },
+    };
+    let ips: Vec<IpAddr> = addrs.into_iter().map(|sa| sa.ip()).collect();
+    if ips.is_empty() {
+        return TargetHostCheck::Unresolved { timed_out: false };
+    }
+
+    let host_allowlisted = policy.allowlist.iter().any(|e| e.matches_host(bare_host));
+    for &ip in &ips {
+        if host_allowlisted || policy.allowlist.iter().any(|e| e.matches_ip(ip)) {
+            continue;
+        }
+        let blocked_detail = match classify_ip(ip) {
+            AddressTier::Public => None,
+            AddressTier::Private if policy.allow_private_networks => None,
+            AddressTier::Private => Some(format!("private IP '{ip}' is blocked")),
+            AddressTier::Forbidden => Some(format!("forbidden IP '{ip}' is blocked")),
+        };
+        if let Some(detail) = blocked_detail {
+            let mut msg = if policy.opaque_errors {
+                "Target could not be reached.".to_string()
+            } else {
+                detail
+            };
+            if is_private_only_ssrf_block(policy, bare_host, &ips) {
+                if let Some(hint) = private_network_hint.filter(|h| !h.is_empty()) {
+                    msg.push_str(hint);
+                }
+            }
+            return TargetHostCheck::Refused(msg);
+        }
+    }
+
+    TargetHostCheck::Allowed(ips)
+}
 
 /// Resolves `raw_url`'s host and holds its addresses to `policy`, which a refusal names
 /// `target_label`. Answers the URL, the addresses approved, and how long the lookup took.

@@ -752,6 +752,8 @@ pub(super) async fn resolve_rdap_service_urls(
     timeout: Duration,
     trusted_cas: &TrustedCas,
     proxy: &ProbeProxy,
+    ssrf_policy: &SsrfPolicy,
+    private_network_hint: Option<&str>,
 ) -> RdapBootstrapResult {
     let now = Instant::now();
     {
@@ -778,13 +780,21 @@ pub(super) async fn resolve_rdap_service_urls(
 
     let fetch_timeout = timeout.max(RDAP_BOOTSTRAP_FETCH_TIMEOUT);
     let loaded = async {
-        let resp = send_rdap_request(bootstrap_url, fetch_timeout, trusted_cas, proxy)
-            .await
-            .ok()?;
-        if !resp.status().is_success() {
+        let (status, body) = fetch_rdap_bytes(
+            bootstrap_url,
+            fetch_timeout,
+            RDAP_BOOTSTRAP_MAX_BYTES,
+            trusted_cas,
+            proxy,
+            ssrf_policy,
+            private_network_hint,
+        )
+        .await
+        .ok()?;
+        if !status.is_success() {
             return None;
         }
-        let json: Value = resp.json().await.ok()?;
+        let json: Value = serde_json::from_slice(&body).ok()?;
         let reg = parse_rdap_bootstrap_document(&json);
         (!reg.is_empty()).then_some(reg)
     }
@@ -848,18 +858,8 @@ pub struct DomainLookupFailure {
     pub is_retryable: bool,
 }
 
-impl DomainLookupFailure {
-    /// A transient failure: `error` failing the request or reading its answer.
-    fn transient(message: String, error: &reqwest::Error) -> Self {
-        Self {
-            message,
-            is_timeout: error.is_timeout(),
-            is_retryable: true,
-        }
-    }
-}
-
-/// Fetches a domain record from an RDAP endpoint URL (e.g. `https://rdap.verisign.com/com/v1/domain/example.com`).
+/// Fetches a domain record from an RDAP endpoint URL (e.g. `https://rdap.verisign.com/com/v1/domain/example.com`),
+/// enforcing the default strict [`SsrfPolicy`], manual redirect re-validation, and a 2 MiB body cap.
 pub async fn query_rdap_url(
     domain_name: &str,
     rdap_url: &str,
@@ -867,11 +867,41 @@ pub async fn query_rdap_url(
     trusted_cas: &TrustedCas,
     proxy: &ProbeProxy,
 ) -> Result<DomainMonitorResponse, DomainLookupFailure> {
+    let policy = SsrfPolicy::default();
+    query_rdap_url_with_policy(
+        domain_name,
+        rdap_url,
+        timeout,
+        trusted_cas,
+        proxy,
+        &policy,
+        None,
+    )
+    .await
+}
+
+/// Fetches a domain record from an RDAP endpoint URL under `ssrf_policy`, pinning DNS,
+/// re-validating every redirect hop, and capping the response body at [`RDAP_MAX_RESPONSE_BYTES`].
+pub(super) async fn query_rdap_url_with_policy(
+    domain_name: &str,
+    rdap_url: &str,
+    timeout: Duration,
+    trusted_cas: &TrustedCas,
+    proxy: &ProbeProxy,
+    ssrf_policy: &SsrfPolicy,
+    private_network_hint: Option<&str>,
+) -> Result<DomainMonitorResponse, DomainLookupFailure> {
     let start = Instant::now();
-    let resp = send_rdap_request(rdap_url, timeout, trusted_cas, proxy)
-        .await
-        .map_err(|e| DomainLookupFailure::transient(format!("RDAP request failed: {e}"), &e))?;
-    let status = resp.status();
+    let (status, body) = fetch_rdap_bytes(
+        rdap_url,
+        timeout,
+        RDAP_MAX_RESPONSE_BYTES,
+        trusted_cas,
+        proxy,
+        ssrf_policy,
+        private_network_hint,
+    )
+    .await?;
     if !status.is_success() {
         return Err(DomainLookupFailure {
             message: format!("RDAP returned HTTP {status}"),
@@ -880,10 +910,11 @@ pub async fn query_rdap_url(
             is_retryable: status != http::StatusCode::NOT_FOUND,
         });
     }
-    let json: Value = resp
-        .json()
-        .await
-        .map_err(|e| DomainLookupFailure::transient(format!("RDAP invalid JSON: {e}"), &e))?;
+    let json: Value = serde_json::from_slice(&body).map_err(|e| DomainLookupFailure {
+        message: format!("RDAP invalid JSON: {e}"),
+        is_timeout: false,
+        is_retryable: true,
+    })?;
     Ok(parse_rdap_json(
         domain_name,
         &json,
@@ -995,8 +1026,16 @@ pub(super) async fn query_rdap_for_domain(
     egress: RdapEgress<'_>,
 ) -> RdapLookupOutcome {
     if let Some(url) = rdap_url_override {
-        return match query_rdap_url(domain_name, url, timeout, egress.trusted_cas, egress.proxy)
-            .await
+        return match query_rdap_url_with_policy(
+            domain_name,
+            url,
+            timeout,
+            egress.trusted_cas,
+            egress.proxy,
+            egress.ssrf_policy,
+            egress.private_network_hint,
+        )
+        .await
         {
             Ok(rec) => RdapLookupOutcome::Found(Box::new(rec)),
             Err(err) if !err.is_retryable => RdapLookupOutcome::AuthoritativeNotFound(err),
@@ -1011,6 +1050,8 @@ pub(super) async fn query_rdap_for_domain(
         timeout,
         egress.trusted_cas,
         egress.proxy,
+        egress.ssrf_policy,
+        egress.private_network_hint,
     )
     .await;
 
@@ -1040,7 +1081,17 @@ pub(super) async fn query_rdap_for_domain(
     };
     for base in &bootstrap.service_urls {
         let url = format!("{base}domain/{domain_name}");
-        match query_rdap_url(domain_name, &url, timeout, egress.trusted_cas, egress.proxy).await {
+        match query_rdap_url_with_policy(
+            domain_name,
+            &url,
+            timeout,
+            egress.trusted_cas,
+            egress.proxy,
+            egress.ssrf_policy,
+            egress.private_network_hint,
+        )
+        .await
+        {
             Ok(rec) => return RdapLookupOutcome::Found(Box::new(rec)),
             Err(err) if !err.is_retryable => return RdapLookupOutcome::AuthoritativeNotFound(err),
             Err(err) => last_err = err,
@@ -1067,7 +1118,15 @@ pub(super) async fn lookup_domain_once(
         }
         DomainLookupMethod::Whois => {
             let server = egress.whois_server.unwrap_or(DEFAULT_WHOIS_SERVER);
-            query_whois_with_referrals(domain_name, server, timeout).await
+            query_whois_with_referrals_with_policy(
+                domain_name,
+                server,
+                timeout,
+                egress.ssrf_policy,
+                egress.private_network_hint,
+                egress.whois_port_policy(),
+            )
+            .await
         }
         DomainLookupMethod::Auto => {
             match query_rdap_for_domain(domain_name, rdap_url_override, timeout, egress).await {
@@ -1079,13 +1138,30 @@ pub(super) async fn lookup_domain_once(
                     let Some(whois_server) = egress.whois_server else {
                         return Err(rdap_err);
                     };
-                    query_whois_with_referrals(domain_name, whois_server, timeout).await
+                    query_whois_with_referrals_with_policy(
+                        domain_name,
+                        whois_server,
+                        timeout,
+                        egress.ssrf_policy,
+                        egress.private_network_hint,
+                        egress.whois_port_policy(),
+                    )
+                    .await
                 }
                 RdapLookupOutcome::TransientError(rdap_err) => {
                     let Some(whois_server) = egress.whois_server else {
                         return Err(rdap_err);
                     };
-                    match query_whois_with_referrals(domain_name, whois_server, timeout).await {
+                    match query_whois_with_referrals_with_policy(
+                        domain_name,
+                        whois_server,
+                        timeout,
+                        egress.ssrf_policy,
+                        egress.private_network_hint,
+                        egress.whois_port_policy(),
+                    )
+                    .await
+                    {
                         Ok(record) => Ok(record),
                         Err(whois_err) => Err(DomainLookupFailure {
                             message: format!(
@@ -1102,37 +1178,280 @@ pub(super) async fn lookup_domain_once(
     }
 }
 
+/// Controls which TCP ports WHOIS lookups may connect to.
+/// Production code strictly permits TCP port 43 only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum WhoisPortPolicy {
+    /// Strictly permit TCP port 43 only (production default).
+    #[default]
+    OnlyPort43,
+    /// Test-only: allow an ephemeral local port on the initial configured mock WHOIS server,
+    /// while still enforcing TCP port 43 on every referral returned by that server.
+    #[cfg(test)]
+    AllowEphemeralInitial,
+    /// Test-only: allow ephemeral local ports on both initial and referral mock WHOIS servers.
+    #[cfg(test)]
+    AllowEphemeralAll,
+}
+
+impl WhoisPortPolicy {
+    fn allows_non_standard_port(self, _hop: usize) -> bool {
+        match self {
+            Self::OnlyPort43 => false,
+            #[cfg(test)]
+            Self::AllowEphemeralInitial => _hop == 0,
+            #[cfg(test)]
+            Self::AllowEphemeralAll => true,
+        }
+    }
+}
+
 /// How a Domain check's RDAP and WHOIS requests go out: trusting `trusted_cas` beside the
-/// public certificate authorities, through `proxy`, bootstrapping RDAP via `rdap_bootstrap_url`
-/// (defaulting to IANA's RFC 9224 registry), and falling back to `whois_server`.
+/// public certificate authorities, through `proxy`, checked against `ssrf_policy`,
+/// bootstrapping RDAP via `rdap_bootstrap_url` (defaulting to IANA's RFC 9224 registry),
+/// and falling back to `whois_server`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RdapEgress<'a> {
     pub(crate) trusted_cas: &'a TrustedCas,
     pub(crate) proxy: &'a ProbeProxy,
+    pub(crate) ssrf_policy: &'a SsrfPolicy,
+    pub(crate) private_network_hint: Option<&'a str>,
     pub(crate) whois_server: Option<&'a str>,
     pub(crate) rdap_bootstrap_url: Option<&'a str>,
+    #[cfg(test)]
+    pub(super) whois_port_policy: WhoisPortPolicy,
 }
 
-/// Issues the RDAP `GET` (a client that cannot be built fails like the request itself),
-/// trusting `trusted_cas` beside the public certificate authorities and going through
-/// `proxy`, as the Node probe's went.
-pub(super) async fn send_rdap_request(
-    rdap_url: &str,
+impl<'a> RdapEgress<'a> {
+    /// Constructs a production `RdapEgress` enforcing `ssrf_policy` and WHOIS port 43.
+    pub(crate) fn new(
+        trusted_cas: &'a TrustedCas,
+        proxy: &'a ProbeProxy,
+        ssrf_policy: &'a SsrfPolicy,
+        private_network_hint: Option<&'a str>,
+        whois_server: Option<&'a str>,
+        rdap_bootstrap_url: Option<&'a str>,
+    ) -> Self {
+        Self {
+            trusted_cas,
+            proxy,
+            ssrf_policy,
+            private_network_hint,
+            whois_server,
+            rdap_bootstrap_url,
+            #[cfg(test)]
+            whois_port_policy: WhoisPortPolicy::OnlyPort43,
+        }
+    }
+
+    fn whois_port_policy(&self) -> WhoisPortPolicy {
+        #[cfg(test)]
+        {
+            self.whois_port_policy
+        }
+        #[cfg(not(test))]
+        {
+            WhoisPortPolicy::OnlyPort43
+        }
+    }
+}
+
+fn is_rdap_redirect(status: http::StatusCode) -> bool {
+    matches!(
+        status,
+        http::StatusCode::MOVED_PERMANENTLY
+            | http::StatusCode::FOUND
+            | http::StatusCode::SEE_OTHER
+            | http::StatusCode::TEMPORARY_REDIRECT
+            | http::StatusCode::PERMANENT_REDIRECT
+    )
+}
+
+/// Fetches an RDAP or IANA bootstrap URL through [`SsrfPolicy`] + [`PinnedRequest`], manually
+/// following up to [`RDAP_MAX_REDIRECTS`] HTTP/HTTPS redirects (re-validating every hop) and
+/// capping the response body at `max_bytes`.
+async fn fetch_rdap_bytes(
+    initial_url: &str,
     timeout: Duration,
+    max_bytes: usize,
     trusted_cas: &TrustedCas,
     proxy: &ProbeProxy,
-) -> reqwest::Result<reqwest::Response> {
-    proxy
-        .for_checks(trusted_cas.trusted_by(Client::builder()))
-        .timeout(timeout)
-        .build()?
-        .get(rdap_url)
-        .header(
-            http::header::ACCEPT,
-            "application/rdap+json, application/json",
+    ssrf_policy: &SsrfPolicy,
+    private_network_hint: Option<&str>,
+) -> Result<(http::StatusCode, Bytes), DomainLookupFailure> {
+    let mut http_policy = ssrf_policy.clone();
+    http_policy.allowed_protocols = vec!["http".to_string(), "https".to_string()];
+
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::ACCEPT,
+        http::HeaderValue::from_static("application/rdap+json, application/json"),
+    );
+
+    let deadline = Instant::now() + timeout;
+    let mut url = initial_url.to_string();
+    let mut redirects = 0usize;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(DomainLookupFailure {
+                message: "RDAP request timed out".to_string(),
+                is_timeout: true,
+                is_retryable: true,
+            });
+        }
+
+        let (approved, addresses, _) = tokio::time::timeout(
+            remaining,
+            resolve_and_validate_ssrf(&url, &http_policy, private_network_hint, RDAP_TARGET_LABEL),
         )
-        .send()
         .await
+        .map_err(|_| DomainLookupFailure {
+            message: "RDAP request timed out".to_string(),
+            is_timeout: true,
+            is_retryable: true,
+        })?
+        .map_err(|failure| {
+            let is_refusal = failure.is_refusal();
+            DomainLookupFailure {
+                message: if is_refusal {
+                    format!("RDAP request refused: {}", failure.failure_cause)
+                } else {
+                    format!("RDAP request failed: {}", failure.failure_cause)
+                },
+                is_timeout: failure.is_timeout,
+                is_retryable: !is_refusal,
+            }
+        })?;
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(DomainLookupFailure {
+                message: "RDAP request timed out".to_string(),
+                is_timeout: true,
+                is_retryable: true,
+            });
+        }
+
+        let hop = tokio::time::timeout(
+            remaining,
+            PinnedRequest::prepare(
+                trusted_cas.trusted_by(Client::builder()),
+                &approved,
+                &addresses,
+                headers.clone(),
+                proxy,
+                trusted_cas.certificates(),
+                remaining,
+            ),
+        )
+        .await
+        .map_err(|_| DomainLookupFailure {
+            message: "RDAP request timed out".to_string(),
+            is_timeout: true,
+            is_retryable: true,
+        })?
+        .map_err(|failure| DomainLookupFailure {
+            message: format!("RDAP request failed: {}", failure.failure_cause),
+            is_timeout: failure.is_timeout,
+            is_retryable: true,
+        })?;
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(DomainLookupFailure {
+                message: "RDAP request timed out".to_string(),
+                is_timeout: true,
+                is_retryable: true,
+            });
+        }
+
+        let response = tokio::time::timeout(
+            remaining,
+            hop.client
+                .get(hop.url.clone())
+                .headers(hop.headers.clone())
+                .send(),
+        )
+        .await
+        .map_err(|_| DomainLookupFailure {
+            message: "RDAP request timed out".to_string(),
+            is_timeout: true,
+            is_retryable: true,
+        })?
+        .map_err(|err| {
+            let failure = hop.failure(err, remaining);
+            DomainLookupFailure {
+                message: format!("RDAP request failed: {}", failure.failure_cause),
+                is_timeout: failure.is_timeout,
+                is_retryable: true,
+            }
+        })?;
+
+        let status = response.status();
+        if is_rdap_redirect(status) {
+            if redirects >= RDAP_MAX_REDIRECTS {
+                return Err(DomainLookupFailure {
+                    message: format!("RDAP exceeded maximum redirects ({RDAP_MAX_REDIRECTS})"),
+                    is_timeout: false,
+                    is_retryable: false,
+                });
+            }
+            let location = response
+                .headers()
+                .get(http::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| DomainLookupFailure {
+                    message: format!("RDAP returned HTTP {status} without Location header"),
+                    is_timeout: false,
+                    is_retryable: false,
+                })?;
+            let next_url = approved.join(location).map_err(|e| DomainLookupFailure {
+                message: format!("RDAP redirect URL is invalid: {e}"),
+                is_timeout: false,
+                is_retryable: false,
+            })?;
+            url = next_url.to_string();
+            redirects += 1;
+            continue;
+        }
+
+        if !status.is_success() {
+            return Ok((status, Bytes::new()));
+        }
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(DomainLookupFailure {
+                message: "RDAP request timed out".to_string(),
+                is_timeout: true,
+                is_retryable: true,
+            });
+        }
+        let body = tokio::time::timeout(remaining, read_bounded_bytes(response, max_bytes))
+            .await
+            .map_err(|_| DomainLookupFailure {
+                message: "RDAP request timed out".to_string(),
+                is_timeout: true,
+                is_retryable: true,
+            })?
+            .map_err(|failure| {
+                let too_large = failure.error_code.as_deref() == Some(RESPONSE_TOO_LARGE);
+                DomainLookupFailure {
+                    message: if too_large {
+                        format!("RDAP response exceeded {max_bytes} bytes limit")
+                    } else {
+                        format!("RDAP request failed: {}", failure.failure_cause)
+                    },
+                    is_timeout: failure.is_timeout,
+                    is_retryable: !too_large,
+                }
+            })?;
+        return Ok((status, body));
+    }
 }
 
 /// Largest WHOIS response read; anything after it is ignored.
@@ -1246,40 +1565,111 @@ pub(super) async fn query_whois_raw(
     Ok(String::from_utf8_lossy(&raw).into_owned())
 }
 
-/// Resolves a WHOIS server specifier (`"host:port"`, `"[::1]:43"`, or bare `"whois.iana.org"`).
+/// Splits a WHOIS server specifier (`"host:port"`, `"[::1]:43"`, `"[2001:db8::1]"`, or bare
+/// `"whois.iana.org"`) into `(bare_host, port)`.
+fn parse_whois_server_spec(spec: &str) -> Result<(String, u16), DomainLookupFailure> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err(DomainLookupFailure {
+            message: "WHOIS server is empty".to_string(),
+            is_timeout: false,
+            is_retryable: false,
+        });
+    }
+    if let Ok(sa) = trimmed.parse::<SocketAddr>() {
+        return Ok((sa.ip().to_string(), sa.port()));
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Ok((ip.to_string(), WHOIS_PORT));
+    }
+    if let Some(bracketed) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        if let Ok(ip) = bracketed.parse::<Ipv6Addr>() {
+            return Ok((ip.to_string(), WHOIS_PORT));
+        }
+    }
+    if let Some((host, port_str)) = trimmed.rsplit_once(':') {
+        if !host.contains(':') {
+            let host = host.trim();
+            if host.is_empty() {
+                return Err(DomainLookupFailure {
+                    message: format!("WHOIS server '{trimmed}' is missing a hostname"),
+                    is_timeout: false,
+                    is_retryable: false,
+                });
+            }
+            let port = port_str.parse::<u16>().map_err(|_| DomainLookupFailure {
+                message: format!("WHOIS server '{trimmed}' has an invalid port"),
+                is_timeout: false,
+                is_retryable: false,
+            })?;
+            return Ok((host.to_string(), port));
+        }
+    }
+    if trimmed.contains(':') || trimmed.contains('/') {
+        return Err(DomainLookupFailure {
+            message: format!("WHOIS server '{trimmed}' is invalid"),
+            is_timeout: false,
+            is_retryable: false,
+        });
+    }
+    Ok((trimmed.to_string(), WHOIS_PORT))
+}
+
+/// Resolves a WHOIS server specifier (`"host:port"`, `"[::1]:43"`, or bare `"whois.iana.org"`),
+/// enforcing TCP port 43 (unless allowed for local tests), validating the host and ALL resolved
+/// IPs against `ssrf_policy`, and returning a pinned `SocketAddr`.
 pub(super) async fn resolve_whois_server(
     spec: &str,
     timeout: Duration,
+    ssrf_policy: &SsrfPolicy,
+    private_network_hint: Option<&str>,
+    allow_non_standard_port: bool,
 ) -> Result<SocketAddr, DomainLookupFailure> {
     let trimmed = spec.trim();
-    if let Ok(sa) = trimmed.parse::<SocketAddr>() {
-        return Ok(sa);
-    }
-    if let Ok(ip) = trimmed.parse::<IpAddr>() {
-        return Ok(SocketAddr::new(ip, 43));
-    }
-    let host_port = if trimmed.contains(':') {
-        trimmed.to_string()
-    } else {
-        format!("{trimmed}:43")
-    };
-    let addrs = tokio::time::timeout(timeout, tokio::net::lookup_host(host_port))
-        .await
-        .map_err(|_| DomainLookupFailure {
-            message: format!("WHOIS DNS lookup for {trimmed} timed out"),
-            is_timeout: true,
-            is_retryable: true,
-        })?
-        .map_err(|e| DomainLookupFailure {
-            message: format!("WHOIS DNS lookup for {trimmed} failed: {e}"),
+    let (bare_host, port) = parse_whois_server_spec(trimmed)?;
+    if port != WHOIS_PORT && !allow_non_standard_port {
+        return Err(DomainLookupFailure {
+            message: format!(
+                "WHOIS server '{trimmed}' specifies disallowed port {port}; only port {WHOIS_PORT} is permitted."
+            ),
             is_timeout: false,
+            is_retryable: false,
+        });
+    }
+    match validate_target_host(
+        &bare_host,
+        port,
+        ssrf_policy,
+        private_network_hint,
+        WHOIS_TARGET_LABEL,
+        &SystemResolver,
+        timeout,
+    )
+    .await
+    {
+        TargetHostCheck::Allowed(ips) => {
+            let ip = ips.into_iter().next().ok_or_else(|| DomainLookupFailure {
+                message: format!("WHOIS DNS lookup for {trimmed} returned no addresses"),
+                is_timeout: false,
+                is_retryable: true,
+            })?;
+            Ok(SocketAddr::new(ip, port))
+        }
+        TargetHostCheck::Refused(reason) => Err(DomainLookupFailure {
+            message: format!("WHOIS request refused: {reason}"),
+            is_timeout: false,
+            is_retryable: false,
+        }),
+        TargetHostCheck::Unresolved { timed_out } => Err(DomainLookupFailure {
+            message: if timed_out {
+                format!("WHOIS DNS lookup for {trimmed} timed out")
+            } else {
+                format!("WHOIS DNS lookup for {trimmed} failed")
+            },
+            is_timeout: timed_out,
             is_retryable: true,
-        })?;
-    addrs.into_iter().next().ok_or_else(|| DomainLookupFailure {
-        message: format!("WHOIS DNS lookup for {trimmed} returned no addresses"),
-        is_timeout: false,
-        is_retryable: true,
-    })
+        }),
+    }
 }
 
 /// Extracts a WHOIS referral server (`refer:`, `whois:`, `registrar whois server:`).
@@ -1344,12 +1734,32 @@ pub(super) fn whois_is_not_registered(rec: &DomainMonitorResponse) -> bool {
 }
 
 /// Performs a WHOIS lookup starting at `initial_server`, following up to
-/// [`MAX_WHOIS_REFERRALS`] referral hops and validating that registration data was returned
-/// (`WhoisLookup.lookup`).
+/// [`MAX_WHOIS_REFERRALS`] referral hops on TCP port 43 under the default strict [`SsrfPolicy`],
+/// and validating that registration data was returned (`WhoisLookup.lookup`).
 pub async fn query_whois_with_referrals(
     domain_name: &str,
     initial_server: &str,
     timeout: Duration,
+) -> Result<DomainMonitorResponse, DomainLookupFailure> {
+    let policy = SsrfPolicy::default();
+    query_whois_with_referrals_with_policy(
+        domain_name,
+        initial_server,
+        timeout,
+        &policy,
+        None,
+        WhoisPortPolicy::OnlyPort43,
+    )
+    .await
+}
+
+pub(super) async fn query_whois_with_referrals_with_policy(
+    domain_name: &str,
+    initial_server: &str,
+    timeout: Duration,
+    ssrf_policy: &SsrfPolicy,
+    private_network_hint: Option<&str>,
+    port_policy: WhoisPortPolicy,
 ) -> Result<DomainMonitorResponse, DomainLookupFailure> {
     let started = Instant::now();
     let deadline = Instant::now() + timeout;
@@ -1370,7 +1780,14 @@ pub async fn query_whois_with_referrals(
         if !visited.insert(key) {
             break;
         }
-        let addr = resolve_whois_server(&current_spec, remaining).await?;
+        let addr = resolve_whois_server(
+            &current_spec,
+            remaining,
+            ssrf_policy,
+            private_network_hint,
+            port_policy.allows_non_standard_port(hop),
+        )
+        .await?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(DomainLookupFailure {

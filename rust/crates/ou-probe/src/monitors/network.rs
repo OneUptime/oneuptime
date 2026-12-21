@@ -56,6 +56,17 @@ impl HostResolver for SystemResolver {
     }
 }
 
+/// Resolver returning a pre-validated list of IP addresses (pinning DNS against TOCTOU rebinding).
+#[derive(Debug, Clone)]
+pub(crate) struct PinnedHostResolver(pub(crate) Vec<IpAddr>);
+
+#[async_trait]
+impl HostResolver for PinnedHostResolver {
+    async fn lookup(&self, _host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        Ok(self.0.iter().map(|&ip| SocketAddr::new(ip, port)).collect())
+    }
+}
+
 /// Wildcard local address (ephemeral port) of the same IP family as `peer`, for UDP clients.
 pub(crate) fn wildcard_bind_addr(peer: SocketAddr) -> SocketAddr {
     if peer.is_ipv6() {
@@ -373,8 +384,28 @@ pub(crate) async fn check_port_with_options(
     retries: u32,
     treat_port_25_timeout_as_online: bool,
 ) -> PortMonitorOutcome {
-    check_port_with_flag(
+    check_port_with_resolver(
         &SystemResolver,
+        host,
+        port,
+        timeout,
+        retries,
+        treat_port_25_timeout_as_online,
+    )
+    .await
+}
+
+/// [`check_port_with_options`] resolving `host` through `resolver` (used to pin validated IPs).
+pub(crate) async fn check_port_with_resolver(
+    resolver: &dyn HostResolver,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    retries: u32,
+    treat_port_25_timeout_as_online: bool,
+) -> PortMonitorOutcome {
+    check_port_with_flag(
+        resolver,
         host,
         port,
         timeout,
@@ -914,6 +945,18 @@ pub(crate) async fn query_ntp(
     online_check: Option<&OnlineCheck>,
 ) -> Option<NtpMonitorResponse> {
     query_ntp_with(&SystemResolver, host, port, timeout, retries, online_check).await
+}
+
+/// [`query_ntp`] resolving `host` through `resolver`.
+pub(crate) async fn query_ntp_with_resolver(
+    resolver: &dyn HostResolver,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    retries: u32,
+    online_check: Option<&OnlineCheck>,
+) -> Option<NtpMonitorResponse> {
+    query_ntp_with(resolver, host, port, timeout, retries, online_check).await
 }
 
 /// [`query_ntp`] resolving `host` through `resolver`.
