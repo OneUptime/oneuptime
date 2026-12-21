@@ -432,7 +432,7 @@ pub(crate) fn pick_device_for_monitor(
 }
 
 /// `LinkMonitorsToTheirNetworkDevices` (`#9545`).
-pub async fn link_monitors_to_their_network_devices(pool: &PgPool) -> Result<(), String> {
+pub(super) async fn link_monitors_to_their_network_devices(pool: &PgPool) -> Result<(), String> {
     // 1. Read every live network device by project.
     let mut devices_by_project: BTreeMap<Uuid, Vec<DeviceRowTuple>> = BTreeMap::new();
     let mut after_device: Option<Uuid> = None;

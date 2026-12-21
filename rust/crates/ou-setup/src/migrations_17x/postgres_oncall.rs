@@ -169,7 +169,7 @@ async fn read_policy_deletions_from_audit_log(
 }
 
 /// `EndOnCallTimeLogsOfDeletedPolicies` (`#11023`).
-pub async fn end_on_call_time_logs_of_deleted_policies(
+pub(super) async fn end_on_call_time_logs_of_deleted_policies(
     pool: &PgPool,
     ch: Option<ClickHouseMigrationContext<'_>>,
 ) -> Result<(), String> {
@@ -539,7 +539,7 @@ async fn mark_schedules_changed(pool: &PgPool, migration_name: &str, schedule_id
 }
 
 /// `RepairScheduleLayerRestrictionTypes` (`#11269`).
-pub async fn repair_schedule_layer_restriction_types(pool: &PgPool) -> Result<(), String> {
+pub(super) async fn repair_schedule_layer_restriction_types(pool: &PgPool) -> Result<(), String> {
     let mut changed_schedules: BTreeSet<Uuid> = BTreeSet::new();
     let mut respelled: usize = 0;
     let mut repaired: usize = 0;
@@ -681,7 +681,7 @@ pub(crate) fn read_stored_layer_weekly_windows(
 }
 
 /// `MoveWeeklyWindowsOntoTheirDays` (`#11455`).
-pub async fn move_weekly_windows_onto_their_days(pool: &PgPool) -> Result<(), String> {
+pub(super) async fn move_weekly_windows_onto_their_days(pool: &PgPool) -> Result<(), String> {
     let mut changed_schedules: BTreeMap<Uuid, Option<Uuid>> = BTreeMap::new();
     let mut moved: usize = 0;
     let mut filled_in: usize = 0;

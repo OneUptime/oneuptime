@@ -257,7 +257,9 @@ const BUILTIN_ROLE_KEY_ICONS: &[(&str, &str)] = &[
 ];
 
 /// `RecordWhatPausedMonitorsOnStatusTimelines` (`#11433`).
-pub async fn record_what_paused_monitors_on_status_timelines(pool: &PgPool) -> Result<(), String> {
+pub(crate) async fn record_what_paused_monitors_on_status_timelines(
+    pool: &PgPool,
+) -> Result<(), String> {
     let mut last_id: Option<Uuid> = None;
     let mut read: usize = 0;
     let mut recorded: u64 = 0;
@@ -317,7 +319,9 @@ pub async fn record_what_paused_monitors_on_status_timelines(pool: &PgPool) -> R
 }
 
 /// `ClearServiceOnProviderLlmCostBudgets` (`#6557`).
-pub async fn clear_service_on_provider_llm_cost_budgets(pool: &PgPool) -> Result<(), String> {
+pub(crate) async fn clear_service_on_provider_llm_cost_budgets(
+    pool: &PgPool,
+) -> Result<(), String> {
     let done = sqlx::query(
         r#"UPDATE "LlmCostBudget" SET "serviceId" = NULL WHERE "spendSource" = $1 AND "serviceId" IS NOT NULL"#,
     )
@@ -334,7 +338,7 @@ pub async fn clear_service_on_provider_llm_cost_budgets(pool: &PgPool) -> Result
 }
 
 /// `RecordPoliciesMonitorsWereLetGoFrom` (`#11541`).
-pub async fn record_policies_monitors_were_let_go_from(pool: &PgPool) -> Result<(), String> {
+pub(crate) async fn record_policies_monitors_were_let_go_from(pool: &PgPool) -> Result<(), String> {
     let done = sqlx::query(RECORD_POLICY_MONITORS_LET_GO_EARLIER_SQL)
         .execute(pool)
         .await
@@ -348,7 +352,7 @@ pub async fn record_policies_monitors_were_let_go_from(pool: &PgPool) -> Result<
 }
 
 /// `BackfillInventoryCoarseLastSeenAt` (`#12217`).
-pub async fn backfill_inventory_coarse_last_seen_at(pool: &PgPool) -> Result<(), String> {
+pub(crate) async fn backfill_inventory_coarse_last_seen_at(pool: &PgPool) -> Result<(), String> {
     for (table, label) in [
         ("InventoryItem", "items"),
         ("InventoryItemRelationship", "relationships"),
@@ -598,7 +602,7 @@ pub(crate) async fn migrate_metric_scrub_rules_for_patterns(
 }
 
 /// `ScrubRulesOfPostalCodesAndCoordinatesUseTheirPatternType` (`#11502`).
-pub async fn scrub_rules_of_postal_codes_and_coordinates_use_their_pattern_type(
+pub(crate) async fn scrub_rules_of_postal_codes_and_coordinates_use_their_pattern_type(
     pool: &PgPool,
 ) -> Result<(), String> {
     let (metric_moved, metric_failed) = migrate_metric_scrub_rules_for_patterns(
@@ -651,7 +655,7 @@ fn role_words_of(text: &str) -> String {
 }
 
 /// Suggests an icon key from a network device role's name (`#12555`).
-pub fn suggest_network_device_role_icon(name: Option<&str>) -> Option<&'static str> {
+pub(crate) fn suggest_network_device_role_icon(name: Option<&str>) -> Option<&'static str> {
     let words = role_words_of(name?);
     if words.is_empty() {
         return None;
@@ -690,7 +694,10 @@ pub fn suggest_network_device_role_icon(name: Option<&str>) -> Option<&'static s
 
 /// Starting icon for a role without one: name suggestion first, else built-in
 /// role key (`startingIconForRole` in `DefaultNetworkDeviceRole.ts`).
-pub fn starting_icon_for_role(key: Option<&str>, name: Option<&str>) -> Option<&'static str> {
+pub(crate) fn starting_icon_for_role(
+    key: Option<&str>,
+    name: Option<&str>,
+) -> Option<&'static str> {
     if let Some(suggested) = suggest_network_device_role_icon(name) {
         return Some(suggested);
     }
@@ -702,7 +709,7 @@ pub fn starting_icon_for_role(key: Option<&str>, name: Option<&str>) -> Option<&
 }
 
 /// `AddIconsToNetworkDeviceRoles` (`#12555`).
-pub async fn add_icons_to_network_device_roles(pool: &PgPool) -> Result<(), String> {
+pub(crate) async fn add_icons_to_network_device_roles(pool: &PgPool) -> Result<(), String> {
     let mut cursor: Option<Uuid> = None;
     let mut updated: u64 = 0;
 
@@ -779,7 +786,7 @@ pub async fn add_icons_to_network_device_roles(pool: &PgPool) -> Result<(), Stri
 
 /// Parses the expiry (`notAfter`) of the first X.509 certificate in a PEM text
 /// (matching `UploadedCertificate.expiryOf`).
-pub fn certificate_expiry_of(pem_text: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn certificate_expiry_of(pem_text: &str) -> Option<DateTime<Utc>> {
     let trimmed = pem_text.trim();
     if trimmed.is_empty() {
         return None;
@@ -793,7 +800,7 @@ pub fn certificate_expiry_of(pem_text: &str) -> Option<DateTime<Utc>> {
 }
 
 /// `AddCustomCertificateExpiresAt` (`#12972`).
-pub async fn add_custom_certificate_expires_at(pool: &PgPool) -> Result<(), String> {
+pub(crate) async fn add_custom_certificate_expires_at(pool: &PgPool) -> Result<(), String> {
     for (table, kind) in [
         ("StatusPageDomain", "status page"),
         ("DashboardDomain", "dashboard"),
@@ -1120,7 +1127,9 @@ async fn migrate_shift_reminder_member(
 }
 
 /// `SwitchNextOnCallTo24HourShiftReminder` (`#11840`).
-pub async fn switch_next_on_call_to_24_hour_shift_reminder(pool: &PgPool) -> Result<(), String> {
+pub(crate) async fn switch_next_on_call_to_24_hour_shift_reminder(
+    pool: &PgPool,
+) -> Result<(), String> {
     let project_ids: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT "_id" FROM "Project" WHERE "deletedAt" IS NULL ORDER BY "_id" ASC"#,
     )
