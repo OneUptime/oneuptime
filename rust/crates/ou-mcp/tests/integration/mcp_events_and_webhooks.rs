@@ -1041,3 +1041,159 @@ fn text_in_any_language_is_kept_by_the_redaction() {
             .contains("abcdefghijklmnop")
     );
 }
+
+#[tokio::test]
+async fn sse_and_webhook_deliveries_redact_truncated_pem_private_keys() -> TestResult {
+    let received_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let receiver_app = Router::new()
+        .route(
+            "/webhook",
+            post(
+                |State(bodies): State<Arc<Mutex<Vec<String>>>>, body: String| async move {
+                    bodies.lock().push(body);
+                    StatusCode::OK
+                },
+            ),
+        )
+        .with_state(Arc::clone(&received_bodies));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, receiver_app).await;
+    });
+
+    let dynamic_dns = Arc::new(DynamicDns::new(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]));
+    let loopback_policy = SsrfPolicy {
+        allowed_protocols: vec!["http".to_string(), "https".to_string()],
+        allow_private_networks: true,
+        allowlist: vec![AllowlistEntry::ExactHost("receiver.test".to_string())],
+        opaque_errors: false,
+    };
+
+    let broadcaster = Arc::new(
+        McpEventBroadcaster::new()
+            .with_dns_resolver(dynamic_dns)
+            .with_ssrf_policy(loopback_policy)
+            .with_retry_delays(vec![Duration::from_millis(5)])
+            .with_dashboard_client_url("https://dashboard.oneuptime.test"),
+    );
+
+    let project_id = format!("proj-pem-{}", Uuid::new_v4());
+    broadcaster
+        .register_webhook_subscription(RegisterWebhookRequest {
+            project_id: project_id.clone(),
+            url: format!("http://receiver.test:{port}/webhook"),
+            secret: Some("pem-webhook-signing-secret-0123456789".to_string()),
+            event_types: Some(vec![McpClosedLoopEventType::FixRegressed]),
+            service_ids: None,
+            code_repository_ids: None,
+            enabled: Some(true),
+        })
+        .await?;
+
+    let cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "secret-key");
+    let api_keys = Arc::new(InMemoryApiKeyVerifier::new());
+    api_keys.insert(
+        "owner-pem",
+        ApiKeyIdentity {
+            project_id: Some(project_id.clone()),
+            key_name: "Owner PEM".to_string(),
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            can_write: true,
+            is_master_admin: false,
+        },
+    );
+    let base = McpState::new(cfg, WritePolicy::default());
+    let state = Arc::new(
+        McpState::with_components(
+            Arc::clone(&base.catalog),
+            Arc::clone(&base.oauth),
+            WritePolicy::default(),
+            Arc::new(InMemoryMcpBackend::new()),
+            api_keys,
+        )
+        .with_event_broadcaster(Arc::clone(&broadcaster))
+        .with_sse_heartbeat_interval(Duration::from_secs(30)),
+    );
+    let app = build_router(state);
+
+    let stream = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp/events?types=fix.regressed")
+                .header("x-api-key", "owner-pem")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(stream.status(), StatusCode::OK);
+    let mut body = stream.into_body();
+    let _connected = body
+        .frame()
+        .await
+        .ok_or("missing connected frame")??
+        .into_data()
+        .map_err(|_| "expected connected data frame")?;
+
+    let mut ev = make_event(
+        "ev-trunc-pem",
+        &project_id,
+        McpClosedLoopEventType::FixRegressed,
+    );
+    ev.summary = "Load failure:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAtruncRsaKeyMaterial999\nMIIEpAIBAAKCAQEAtruncRsaSecondLine888".to_string();
+    ev.details.insert(
+        "opensshError".to_string(),
+        json!("bad key: -----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUtruncSsh777\n\nFollow-up note preserved"),
+    );
+    ev.details.insert(
+        "ecError".to_string(),
+        json!("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIPtruncEcKeyMaterial666..."),
+    );
+
+    let delivery = broadcaster.publish(ev).await;
+    assert_eq!(delivery.local_subscribers_notified, 1);
+    assert_eq!(delivery.webhooks_delivered, 1);
+
+    let sse_frame = tokio::time::timeout(Duration::from_secs(2), body.frame())
+        .await?
+        .ok_or("missing sse event frame")??
+        .into_data()
+        .map_err(|_| "expected sse data frame")?;
+    let sse_text = String::from_utf8(sse_frame.to_vec())?;
+
+    let calls = received_bodies.lock().clone();
+    assert_eq!(calls.len(), 1);
+    let webhook_body = &calls[0];
+
+    for (channel, payload) in [
+        ("SSE", sse_text.as_str()),
+        ("webhook", webhook_body.as_str()),
+    ] {
+        for leaked in [
+            "truncRsaKeyMaterial999",
+            "truncRsaSecondLine888",
+            "truncSsh777",
+            "truncEcKeyMaterial666",
+            "BEGIN RSA PRIVATE KEY",
+            "BEGIN OPENSSH PRIVATE KEY",
+            "BEGIN EC PRIVATE KEY",
+        ] {
+            assert!(
+                !payload.contains(leaked),
+                "{channel} payload leaked truncated PEM fragment '{leaked}': {payload}"
+            );
+        }
+        assert!(
+            payload.contains(MCP_EVENT_REDACTED_PLACEHOLDER),
+            "{channel} payload missing redaction placeholder: {payload}"
+        );
+        assert!(
+            payload.contains("Follow-up note preserved"),
+            "{channel} payload over-redacted non-PEM text after blank line: {payload}"
+        );
+    }
+
+    drop(body);
+    server.abort();
+    Ok(())
+}
