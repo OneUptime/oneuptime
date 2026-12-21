@@ -1168,3 +1168,47 @@ impl WorkspaceMessaging for WorkspaceMessagingRelay {
             .await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn workspace_event_types_follow_up_keys_and_default_trait_methods() {
+        for kind in WorkspaceEventType::ALL {
+            assert_eq!(WorkspaceEventType::from_value(kind.as_str()), Some(kind));
+            if let Some(table) = kind.table() {
+                assert_eq!(WorkspaceEventType::from_table(table), Some(kind));
+                assert!(kind.has_record_channels());
+            } else {
+                assert!(!kind.has_record_channels());
+            }
+        }
+        assert_eq!(WorkspaceEventType::from_table("UnknownTable"), None);
+
+        let inc = WorkspaceRecord::new("p1", WorkspaceEventType::Incident, "REC-1");
+        assert_eq!(
+            record_created_follow_up_key(&inc),
+            Some("record-created-follow-up:Incident:rec-1".to_string())
+        );
+        let case = WorkspaceRecord::new("p1", WorkspaceEventType::SecurityCase, "c1");
+        assert_eq!(record_created_follow_up_key(&case), None);
+
+        // Exercise NotPortedWorkspaceMessaging default trait methods.
+        let noop = NotPortedWorkspaceMessaging;
+        assert!(noop.post_held_messages(&inc).await.is_ok());
+        assert!(noop.connected_workspaces("p1").await.is_empty());
+        assert!(noop
+            .account_in_workspace("p1", "u1", WorkspaceType::Slack)
+            .await
+            .is_none());
+        noop.start_video_calls_for_record(&inc).await;
+        noop.refresh_kept_message_blocks("p1", "k1", &[]).await;
+        let approval = PlaybookApproval {
+            project_id: "p1".into(),
+            run_id: "r1".into(),
+            step_index: 0,
+        };
+        assert!(noop.render_playbook_approval(&approval).await.is_none());
+    }
+}

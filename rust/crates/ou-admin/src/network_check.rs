@@ -1321,6 +1321,351 @@ mod tests {
             resolvers_of("# comment\nnameserver 10.0.0.2\nsearch svc\nnameserver 1.1.1.1\n"),
             vec!["10.0.0.2", "1.1.1.1"]
         );
+        assert_eq!(url_host("127.0.0.1"), "127.0.0.1");
+        assert_eq!(url_host("::1"), "[::1]");
+        assert_eq!(url_host("api.twilio.com"), "api.twilio.com");
+        assert!(is_twilio_host(&target(
+            NetworkCheckService::SmsAndCalls,
+            "api.twilio.com",
+            443
+        )));
+        assert!(!is_twilio_host(&target(
+            NetworkCheckService::Ai,
+            "api.twilio.com",
+            443
+        )));
+        assert_eq!(
+            proxy_credentials(&Url::parse("http://proxy.corp:3128")?),
+            None
+        );
+        let _ = read_resolvers();
+
+        // io_code, lookup_code, connect_outcome, tls_error_code
+        use std::io::{Error, ErrorKind};
+        for (kind, expected) in [
+            (ErrorKind::ConnectionRefused, "ECONNREFUSED"),
+            (ErrorKind::ConnectionReset, "ECONNRESET"),
+            (ErrorKind::ConnectionAborted, "ECONNRESET"),
+            (ErrorKind::UnexpectedEof, "ECONNRESET"),
+            (ErrorKind::TimedOut, "ETIMEDOUT"),
+            (ErrorKind::NetworkUnreachable, "ENETUNREACH"),
+            (ErrorKind::HostUnreachable, "EHOSTUNREACH"),
+            (ErrorKind::AddrNotAvailable, "EADDRNOTAVAIL"),
+            (ErrorKind::NetworkDown, "ENETDOWN"),
+            (ErrorKind::BrokenPipe, "EPIPE"),
+            (ErrorKind::PermissionDenied, "EACCES"),
+            (ErrorKind::Other, "Error"),
+        ] {
+            assert_eq!(io_code(&Error::new(kind, "x")), expected);
+        }
+        assert_eq!(
+            lookup_code(&Error::other("Temporary failure in name resolution")),
+            "EAI_AGAIN"
+        );
+        assert_eq!(lookup_code(&Error::other("no such host")), "ENOTFOUND");
+        assert_eq!(
+            connect_outcome("ECONNREFUSED"),
+            NetworkCheckOutcome::Refused
+        );
+        assert_eq!(connect_outcome("ETIMEDOUT"), NetworkCheckOutcome::TimedOut);
+        assert_eq!(connect_outcome("ENETUNREACH"), NetworkCheckOutcome::NoRoute);
+        assert_eq!(connect_outcome("EPIPE"), NetworkCheckOutcome::Refused);
+        assert_eq!(connect_outcome("EWHATEVER"), NetworkCheckOutcome::Failed);
+        assert_eq!(
+            tls_error_code(&Error::other("handshake")),
+            "ERR_SSL_HANDSHAKE_FAILURE"
+        );
+        assert_eq!(
+            tls_error_code(&Error::new(ErrorKind::ConnectionReset, "rst")),
+            "ECONNRESET"
+        );
+
+        // describe_issuer with CN+Org, CN-only, Org-only, neither, and invalid DER
+        let make_cert =
+            |cn: Option<&str>, org: Option<&str>| -> Result<CertificateDer<'static>, String> {
+                let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+                    .map_err(|e| e.to_string())?;
+                let mut dn = rcgen::DistinguishedName::new();
+                if let Some(cn) = cn {
+                    dn.push(rcgen::DnType::CommonName, cn);
+                }
+                if let Some(org) = org {
+                    dn.push(rcgen::DnType::OrganizationName, org);
+                }
+                params.distinguished_name = dn;
+                let key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
+                let cert = params.self_signed(&key).map_err(|e| e.to_string())?;
+                Ok(cert.der().clone())
+            };
+        if let Ok(c) = make_cert(Some("Corp CA"), Some("Corp Ltd")) {
+            assert_eq!(describe_issuer(&c).as_deref(), Some("Corp CA (Corp Ltd)"));
+        }
+        if let Ok(c) = make_cert(Some("Corp CA"), None) {
+            assert_eq!(describe_issuer(&c).as_deref(), Some("Corp CA"));
+        }
+        if let Ok(c) = make_cert(None, Some("Corp Ltd")) {
+            assert_eq!(describe_issuer(&c).as_deref(), Some("Corp Ltd"));
+        }
+        if let Ok(c) = make_cert(None, None) {
+            assert_eq!(describe_issuer(&c), None);
+        }
+        assert_eq!(describe_issuer(&CertificateDer::from(vec![0u8; 4])), None);
+
+        // from_env & proxy_for (including Twilio HTTP_PROXY fallback and invalid proxy)
+        let env = ou_config::EnvSource::from_pairs([
+            ("HTTP_PROXY", "http://proxy.corp:3128"),
+            ("NO_PROXY", "internal.local"),
+            ("TWILIO_CA_BUNDLE", "/nonexistent/twilio-ca.pem"),
+        ]);
+        let opts = NetworkCheckOptions::from_env(&env);
+        let twilio_t = target(NetworkCheckService::SmsAndCalls, "api.twilio.com", 443);
+        assert_eq!(
+            opts.proxy_for(&twilio_t)
+                .ok()
+                .flatten()
+                .map(|u| describe_proxy(&u)),
+            Some("proxy.corp:3128".to_string())
+        );
+        let _ = roots_for(&twilio_t, &opts);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn check_host_covers_direct_tcp_refused_tls_proxy_tunnel_and_store() -> Result<(), String>
+    {
+        // 1. Direct plain TCP reachable on loopback listener
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| e.to_string())?;
+        let open_port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let accept_task = tokio::spawn(async move {
+            let _ = listener.accept().await;
+        });
+        let plain_target = NetworkCheckTarget {
+            service: NetworkCheckService::Updates,
+            host: "127.0.0.1".to_string(),
+            port: open_port,
+            is_tls: false,
+            uses_proxy: false,
+        };
+        let opts = NetworkCheckOptions {
+            step_timeout: Duration::from_secs(2),
+            resolvers: Some(vec!["127.0.0.1".to_string()]),
+            ..NetworkCheckOptions::default()
+        };
+        let res = check_host(&plain_target, &opts).await;
+        assert_eq!(res.outcome, NetworkCheckOutcome::Reachable);
+        assert!(res.latency_ms.is_some());
+        let _ = accept_task.await;
+
+        // 2. Direct plain TCP refused on closed port
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| e.to_string())?;
+        let closed_port = closed_listener
+            .local_addr()
+            .map_err(|e| e.to_string())?
+            .port();
+        drop(closed_listener);
+        let refused_res = check_host(
+            &NetworkCheckTarget {
+                port: closed_port,
+                ..plain_target.clone()
+            },
+            &opts,
+        )
+        .await;
+        assert_eq!(refused_res.outcome, NetworkCheckOutcome::Refused);
+        assert_eq!(refused_res.error.as_deref(), Some("ECONNREFUSED"));
+
+        // 3. Direct TLS against a self-signed loopback server reports TlsFailed + issuer
+        let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()])
+            .map_err(|e| e.to_string())?;
+        let mut dn = rcgen::DistinguishedName::new();
+        dn.push(rcgen::DnType::CommonName, "Untrusted Test CA");
+        params.distinguished_name = dn;
+        let key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
+        let cert = params.self_signed(&key).map_err(|e| e.to_string())?;
+        let server_cfg = tokio_rustls::rustls::ServerConfig::builder_with_provider(Arc::new(
+            tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone()],
+            tokio_rustls::rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+        )
+        .map_err(|e| e.to_string())?;
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_cfg));
+        let tls_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| e.to_string())?;
+        let tls_port = tls_listener.local_addr().map_err(|e| e.to_string())?.port();
+        let tls_task = tokio::spawn(async move {
+            if let Ok((sock, _)) = tls_listener.accept().await {
+                let _ = acceptor.accept(sock).await;
+            }
+        });
+        let tls_target = NetworkCheckTarget {
+            service: NetworkCheckService::Ai,
+            host: "127.0.0.1".to_string(),
+            port: tls_port,
+            is_tls: true,
+            uses_proxy: false,
+        };
+        let tls_res = check_host(&tls_target, &opts).await;
+        assert_eq!(tls_res.outcome, NetworkCheckOutcome::TlsFailed);
+        assert_eq!(tls_res.issuer.as_deref(), Some("Untrusted Test CA"));
+        let _ = tls_task.await;
+
+        // 4. Plain target with proxy returns NotChecked; TLS target through mock HTTP CONNECT proxy
+        //    covers 403 refusal, EOF reset, empty status, oversized header, and 200 -> TLS failure.
+        let spawn_proxy = |reply: Vec<u8>| async move {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+            let Ok(l) = l else {
+                return Err("bind proxy".to_string());
+            };
+            let port = l.local_addr().map_err(|e| e.to_string())?.port();
+            tokio::spawn(async move {
+                if let Ok((mut sock, _)) = l.accept().await {
+                    let mut buf = [0u8; 512];
+                    let _ = sock.read(&mut buf).await;
+                    if !reply.is_empty() {
+                        let _ = sock.write_all(&reply).await;
+                    }
+                    let _ = sock.shutdown().await;
+                }
+            });
+            Ok::<u16, String>(port)
+        };
+
+        let proxy_403_port = spawn_proxy(b"HTTP/1.1 403 Forbidden\r\n\r\n".to_vec()).await?;
+        let mut p_map = std::collections::BTreeMap::new();
+        p_map.insert(
+            "HTTPS_PROXY".to_string(),
+            format!("http://alice:s%40cret@127.0.0.1:{proxy_403_port}"),
+        );
+        p_map.insert(
+            "HTTP_PROXY".to_string(),
+            format!("http://127.0.0.1:{proxy_403_port}"),
+        );
+        let proxy_opts = NetworkCheckOptions {
+            step_timeout: Duration::from_secs(2),
+            proxies: ProxyConfig::from_map(&p_map),
+            twilio_ca_bundle: None,
+            resolvers: Some(vec!["127.0.0.1".to_string()]),
+        };
+        let not_checked = check_host(
+            &NetworkCheckTarget {
+                host: "updates.example.com".to_string(),
+                uses_proxy: true,
+                ..plain_target.clone()
+            },
+            &proxy_opts,
+        )
+        .await;
+        assert_eq!(not_checked.outcome, NetworkCheckOutcome::NotChecked);
+
+        let proxied_tls_target = NetworkCheckTarget {
+            service: NetworkCheckService::Ai,
+            host: "api.openai.com".to_string(),
+            port: 443,
+            is_tls: true,
+            uses_proxy: true,
+        };
+        let p403 = check_host(&proxied_tls_target, &proxy_opts).await;
+        assert_eq!(p403.outcome, NetworkCheckOutcome::ProxyFailed);
+        assert_eq!(p403.error.as_deref(), Some("HTTP/1.1 403 Forbidden"));
+
+        // Proxy immediate EOF -> ECONNRESET; oversized response -> ERR_PROXY_ANSWER_TOO_LONG;
+        // 200 Connection established followed by EOF -> TLS handshake failure.
+        for (reply, expected_outcome, expected_err) in [
+            (Vec::new(), NetworkCheckOutcome::ProxyFailed, "ECONNRESET"),
+            (
+                b"\r\n\r\n".to_vec(),
+                NetworkCheckOutcome::ProxyFailed,
+                "ERR_PROXY_TUNNEL",
+            ),
+            (
+                vec![b'A'; MAX_PROXY_ANSWER_BYTES + 16],
+                NetworkCheckOutcome::ProxyFailed,
+                "ERR_PROXY_ANSWER_TOO_LONG",
+            ),
+            (
+                b"HTTP/1.1 200 Connection established\r\n\r\n".to_vec(),
+                NetworkCheckOutcome::TlsFailed,
+                "ECONNRESET",
+            ),
+        ] {
+            let port = spawn_proxy(reply).await?;
+            let mut m = std::collections::BTreeMap::new();
+            m.insert(
+                "HTTPS_PROXY".to_string(),
+                format!("http://127.0.0.1:{port}"),
+            );
+            let o = NetworkCheckOptions {
+                step_timeout: Duration::from_secs(2),
+                proxies: ProxyConfig::from_map(&m),
+                ..NetworkCheckOptions::default()
+            };
+            let r = check_host(&proxied_tls_target, &o).await;
+            assert_eq!(r.outcome, expected_outcome, "{r:?}");
+            assert_eq!(r.error.as_deref(), Some(expected_err), "{r:?}");
+        }
+
+        // Unreachable proxy port -> ProxyFailed (ECONNREFUSED)
+        let mut closed_proxy_map = std::collections::BTreeMap::new();
+        closed_proxy_map.insert(
+            "HTTPS_PROXY".to_string(),
+            format!("http://127.0.0.1:{closed_port}"),
+        );
+        let closed_proxy_opts = NetworkCheckOptions {
+            step_timeout: Duration::from_secs(1),
+            proxies: ProxyConfig::from_map(&closed_proxy_map),
+            ..NetworkCheckOptions::default()
+        };
+        let closed_proxy_res = check_host(&proxied_tls_target, &closed_proxy_opts).await;
+        assert_eq!(closed_proxy_res.outcome, NetworkCheckOutcome::ProxyFailed);
+        assert_eq!(closed_proxy_res.error.as_deref(), Some("ECONNREFUSED"));
+
+        // Invalid target URL host -> ProxyFailed
+        let invalid_host_res = check_host(
+            &NetworkCheckTarget {
+                host: "bad host".to_string(),
+                ..proxied_tls_target.clone()
+            },
+            &closed_proxy_opts,
+        )
+        .await;
+        assert_eq!(invalid_host_res.outcome, NetworkCheckOutcome::ProxyFailed);
+
+        // 5. run() + NetworkCheckStore (cache read/save, in-memory fallback, coalescing concurrent run)
+        let run_result = run(
+            vec![NetworkCheckTarget {
+                port: closed_port,
+                ..plain_target.clone()
+            }],
+            &opts,
+        )
+        .await;
+        assert_eq!(run_result.hosts.len(), 1);
+        let cache = Arc::new(ou_cache::LocalCacheBackend::new(32));
+        let store = NetworkCheckStore::new(None)
+            .with_key("test:network-check")
+            .with_cache(cache);
+        assert!(format!("{store:?}").contains("NetworkCheckStore"));
+        assert!(store.read(Utc::now()).await.is_none());
+        let r_clone = run_result.clone();
+        let (a, b) = tokio::join!(
+            store.run(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                r_clone
+            }),
+            store.run(async move { run_result })
+        );
+        assert_eq!(a.checked_at, b.checked_at);
+        assert!(store.read(Utc::now()).await.is_some());
         Ok(())
     }
 }

@@ -345,3 +345,126 @@ pub const fn is_pool_kept(decision: XcpNgPoolAssignmentDecision) -> bool {
             | XcpNgPoolAssignmentDecision::TakeOver
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn metric_entry(pool_id: &str, pool_name: Option<&str>, points: Value) -> Value {
+        let mut attrs = vec![json!({
+            "key": XCP_NG_POOL_ID_ATTRIBUTE,
+            "value": { "stringValue": pool_id }
+        })];
+        if let Some(name) = pool_name {
+            attrs.push(json!({
+                "key": XCP_NG_POOL_NAME_ATTRIBUTE,
+                "value": { "stringValue": name }
+            }));
+        }
+        json!({
+            "resource": { "attributes": attrs },
+            "scopeMetrics": [{
+                "metrics": [{
+                    "name": "xcp_ng.cpu",
+                    "gauge": { "dataPoints": points }
+                }]
+            }]
+        })
+    }
+
+    #[test]
+    fn reported_pools_prepare_metrics_stale_markers_and_assignment_decisions() {
+        assert!(read_reported_pools(None).is_empty());
+        assert!(prepare_probe_metrics(None, None, &HashSet::new())
+            .resource_metrics
+            .is_empty());
+
+        let entries = vec![
+            metric_entry(
+                "POOL-AAA",
+                None,
+                json!([{ "asDouble": 1.5 }, { "flags": 1 }]),
+            ),
+            metric_entry("pool-aaa", Some("Prod Pool"), json!([{ "flags": 1 }])),
+            metric_entry("pool-bbb", Some("pool-bbb"), json!([{ "asInt": 2 }])),
+            json!({ "resource": { "attributes": [] }, "scopeMetrics": [] }),
+        ];
+        let reported = read_reported_pools(Some(&entries));
+        assert_eq!(reported.len(), 2);
+        assert_eq!(reported[0].pool_identifier, "pool-aaa");
+        assert_eq!(reported[0].reported_name.as_deref(), Some("Prod Pool"));
+        assert_eq!(reported[1].pool_identifier, "pool-bbb");
+        assert_eq!(reported[1].reported_name, None);
+        assert_eq!(
+            read_reported_pool_ids(Some(&entries)),
+            vec!["pool-aaa".to_string(), "pool-bbb".to_string()]
+        );
+
+        let keep: HashSet<String> = ["pool-aaa".to_string()].into_iter().collect();
+        let prep = prepare_probe_metrics(Some(&entries), Some("XO-1"), &keep);
+        assert_eq!(prep.resource_count, 2);
+        assert_eq!(prep.datapoint_count, 3);
+        assert_eq!(prep.dropped_pool_ids, vec!["pool-bbb".to_string()]);
+
+        let stale = prepare_stale_markers(Some(&entries), Some("XO-1"), &keep);
+        assert_eq!(stale.resource_count, 2);
+        assert_eq!(stale.datapoint_count, 2);
+        assert!(!is_stale_marker(&json!("not-obj")));
+        assert!(is_stale_marker(&json!({ "flags": 1 })));
+        assert!(!is_stale_marker(&json!({ "flags": 1, "asDouble": 0.0 })));
+
+        // decide_pool_assignment & is_pool_kept across all 5 decisions
+        let d_create = decide_pool_assignment(None, "conn-1");
+        assert_eq!(d_create, XcpNgPoolAssignmentDecision::Create);
+        assert!(is_pool_kept(d_create));
+
+        let d_takeover_probe = decide_pool_assignment(
+            Some(XcpNgPoolReadBy {
+                collection_method: Some("Probe"),
+                xcp_ng_connection_id: None,
+            }),
+            "conn-1",
+        );
+        assert_eq!(d_takeover_probe, XcpNgPoolAssignmentDecision::TakeOver);
+        assert!(is_pool_kept(d_takeover_probe));
+
+        let d_keep = decide_pool_assignment(
+            Some(XcpNgPoolReadBy {
+                collection_method: Some("Probe"),
+                xcp_ng_connection_id: Some("CONN-1"),
+            }),
+            "conn-1",
+        );
+        assert_eq!(d_keep, XcpNgPoolAssignmentDecision::Keep);
+        assert!(is_pool_kept(d_keep));
+
+        let d_other = decide_pool_assignment(
+            Some(XcpNgPoolReadBy {
+                collection_method: Some("Probe"),
+                xcp_ng_connection_id: Some("conn-2"),
+            }),
+            "conn-1",
+        );
+        assert_eq!(d_other, XcpNgPoolAssignmentDecision::LeaveToOtherConnection);
+        assert!(!is_pool_kept(d_other));
+
+        let d_takeover_agent = decide_pool_assignment(
+            Some(XcpNgPoolReadBy {
+                collection_method: Some("Agent"),
+                xcp_ng_connection_id: None,
+            }),
+            "conn-1",
+        );
+        assert_eq!(d_takeover_agent, XcpNgPoolAssignmentDecision::TakeOver);
+
+        let d_agent = decide_pool_assignment(
+            Some(XcpNgPoolReadBy {
+                collection_method: Some("Agent"),
+                xcp_ng_connection_id: Some("agent-1"),
+            }),
+            "conn-1",
+        );
+        assert_eq!(d_agent, XcpNgPoolAssignmentDecision::LeaveToAgent);
+        assert!(!is_pool_kept(d_agent));
+    }
+}

@@ -1052,3 +1052,45 @@ async fn the_last_check_is_kept_and_a_run_under_way_is_joined() {
         None
     );
 }
+
+#[tokio::test]
+async fn resolve_tls_code_and_headers_of_cover_edge_paths() {
+    let ok_dns = resolve("localhost", 80, Duration::from_secs(2)).await;
+    assert_eq!(ok_dns.outcome, AddressCheckOutcome::Ok);
+    assert!(ok_dns.value.as_deref().is_some_and(|v| !v.is_empty()));
+
+    let bad_dns = resolve("nonexistent-audit-host.invalid", 80, Duration::from_secs(2)).await;
+    assert_eq!(bad_dns.outcome, AddressCheckOutcome::Failed);
+
+    assert_eq!(
+        tls_code(&std::io::Error::new(std::io::ErrorKind::InvalidData, "bad")),
+        "EPROTO"
+    );
+    assert_eq!(
+        tls_code(&std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "rst"
+        )),
+        "ECONNRESET"
+    );
+
+    let mut hdrs = HeaderMap::new();
+    hdrs.append("x-test", axum::http::HeaderValue::from_static("one"));
+    hdrs.append("x-test", axum::http::HeaderValue::from_static("two"));
+    let parsed = headers_of(&hdrs);
+    assert_eq!(parsed.get("x-test").map(String::as_str), Some("one, two"));
+
+    let mem_store = AddressCheckStore::new(None);
+    assert!(format!("{mem_store:?}").contains("AddressCheckStore"));
+    let res = AddressCheckResult {
+        checked_at: crate::health_history::iso(Utc::now()),
+        address: "https://oneuptime.example.com".to_string(),
+        proxy: None,
+        server: None,
+        proxy_headers: Vec::new(),
+        forwarded_for_count: None,
+        steps: Vec::new(),
+    };
+    mem_store.save(&res).await;
+    assert_eq!(mem_store.read(Utc::now()).await, Some(res));
+}

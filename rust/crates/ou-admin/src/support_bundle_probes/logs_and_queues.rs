@@ -854,3 +854,99 @@ pub async fn diagnostic_logs(state: &AdminState, now: DateTime<Utc>) -> Value {
         "containerLogsNote": CONTAINER_LOGS_NOTE,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn failure_classification_step_extraction_redaction_and_unconnected_queue_diagnostics() {
+        assert_eq!(
+            classify_job_failure("Job timeout after 30s", "", None),
+            "timeout"
+        );
+        assert_eq!(
+            classify_job_failure("failed", "at runJobWithTimeout", None),
+            "timeout"
+        );
+        assert_eq!(
+            classify_job_failure("job stalled more than allowable limit", "", None),
+            "stalled"
+        );
+        assert_eq!(classify_job_failure("lock lost", "", Some(2)), "stalled");
+        assert_eq!(classify_job_failure("boom", "", None), "error");
+
+        // last_execution_step prefers non-synthetic log line, falls back to "Last step: ..." in reason
+        assert_eq!(
+            last_execution_step(
+                &[
+                    "[2026-01-01T00:00:00Z] Fetching rows".to_string(),
+                    "[2026-01-01T00:00:01Z] Failed with error: timeout".to_string(),
+                ],
+                "timed out"
+            ),
+            json!("Fetching rows")
+        );
+        assert_eq!(
+            last_execution_step(
+                &["[2026-01-01T00:00:01Z] Job Timeout: 30s".to_string()],
+                "timed out. Last step: Sending email."
+            ),
+            json!("Sending email")
+        );
+        assert_eq!(last_execution_step(&[], "generic failure"), Value::Null);
+
+        let (pat, every, cnt) = repeat_info(&json!({
+            "repeat": { "cron": "*/5 * * * *", "every": 60000, "count": 4.9 }
+        }));
+        assert_eq!(pat, json!("*/5 * * * *"));
+        assert_eq!(every, json!(60000));
+        assert_eq!(cnt, json!(4));
+
+        let big = cap_serialized_size(json!("x".repeat(2048)), 1024, "Job body");
+        assert_eq!(big["_truncated"], json!(true));
+
+        let now = Utc::now();
+        let mut logs: Vec<String> = (0..60).map(|i| format!("[t] step {i}")).collect();
+        logs.push("x".repeat(MAX_JOB_LOG_LINE_LENGTH + 40));
+        let letter = DeadLetter {
+            id: 1,
+            original_job_id: 42,
+            queue: "worker".to_string(),
+            payload: json!({
+                "jobName": "SendEmail",
+                "stalledCounter": 1,
+                "data": { "token": "secret-token-value", "projectId": "p1" }
+            }),
+            attempts: 3,
+            last_error: Some("job stalled. Last step: Connect".to_string()),
+            stack_trace: vec!["at worker.rs:10".to_string()],
+            logs,
+            options: Some(json!({
+                "delay": 500,
+                "priority": 2,
+                "timeout": 30000,
+                "deduplication": { "id": "dedup-1" },
+                "repeat": { "pattern": "0 * * * *" }
+            })),
+            created_at: Some(now - ChronoDuration::seconds(10)),
+            processed_at: Some(now - ChronoDuration::seconds(5)),
+            processed_by: Some("worker-1".to_string()),
+            failed_at: now,
+        };
+        let redacted = redact_failed_job(&letter);
+        assert_eq!(redacted["failureCategory"], json!("stalled"));
+        assert_eq!(redacted["deduplicationId"], json!("dedup-1"));
+        assert!(redacted["logs"].as_array().is_some_and(|l| l
+            .last()
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.ends_with("… (truncated)"))));
+
+        // Unconnected queue_diagnostics reports every support queue with error: true.
+        let unconn = queue_diagnostics(None).await;
+        assert_eq!(
+            unconn.as_array().map(Vec::len),
+            Some(SUPPORT_QUEUE_NAMES.len())
+        );
+    }
+}

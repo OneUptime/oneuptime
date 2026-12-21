@@ -765,4 +765,33 @@ mod tests {
             assert!(!is_notification_delivered_status(not_ok), "{not_ok}");
         }
     }
+
+    #[test]
+    fn reached_memo_expiry_parse_none_llm_span_and_unfilled_relay() {
+        assert_eq!(ActivationMilestone::parse("unknown_milestone"), None);
+        assert!(ActivationMilestone::FirstLogsReceived.is_product_usage_milestone());
+        assert!(!ActivationMilestone::FirstMonitorCreated.is_product_usage_milestone());
+
+        assert!(is_llm_span_value(Some(&Value::Bool(true))));
+        assert!(is_llm_span_value(Some(&serde_json::json!(1))));
+        assert!(!is_llm_span_value(Some(&Value::Bool(false))));
+        assert!(!is_llm_span_value(Some(&serde_json::json!(0))));
+        assert!(!is_llm_span_value(None));
+
+        // ReachedMemo expiry removes stale entry
+        let mut memo = ReachedMemo::default();
+        let now = Instant::now();
+        memo.insert("p:m".to_string(), now);
+        assert!(memo.contains_valid("p:m", now));
+        let later = now + REACHED_MEMO_TTL + Duration::from_secs(1);
+        assert!(!memo.contains_valid("p:m", later));
+        assert!(!memo.entries.contains_key("p:m"));
+
+        // Unfilled ProjectMilestonesRelay is a safe no-op and formats Debug
+        let relay = ProjectMilestonesRelay::new();
+        assert!(relay.get().is_none());
+        assert!(format!("{relay:?}").contains("filled: false"));
+        relay.reach_in_background("proj", ActivationMilestone::FirstMonitorCreated, None);
+        relay.note_second_member_joined_in_background("proj");
+    }
 }

@@ -780,3 +780,38 @@ impl ServerProducts {
 fn refusal(off: OffProduct) -> DbError {
     DbError::Forbidden(product_off_message(off))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::{InMemoryPgExecutor, PgServiceConfig};
+    use std::collections::HashMap;
+
+    #[tokio::test]
+    async fn server_products_source_reads_env_and_service_settings() {
+        let mut env_map = HashMap::new();
+        env_map.insert(SERVER_PRODUCTS_ENV_VAR.to_string(), "monitors".to_string());
+        env_map.insert(
+            "DISABLE_TELEMETRY_INGESTION".to_string(),
+            "true".to_string(),
+        );
+        let env = EnvSource::from_pairs(env_map);
+        let mut warnings = Vec::new();
+        let src = ServerProductsSource::from_env(&env, &mut warnings);
+        assert!(warnings.is_empty());
+
+        let service = PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        );
+        let off = src.off_through(&service).await;
+        assert!(off.contains_key(&ProductKey::StatusPages));
+        assert!(off.contains_key(&ProductKey::Logs));
+
+        assert!(src.first_off_through(&service, &[]).await.is_none());
+        let first = src
+            .first_off_through(&service, &[ProductKey::Monitors, ProductKey::StatusPages])
+            .await;
+        assert_eq!(first.map(|o| o.product), Some(ProductKey::StatusPages));
+    }
+}

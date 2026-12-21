@@ -1471,4 +1471,78 @@ mod tests {
             Some(json!(["New", "Keep"]))
         );
     }
+
+    #[test]
+    fn key_slug_metric_code_rename_and_validation_helpers_cover_edge_cases() {
+        assert_eq!(
+            extract_str(Some(&json!({ "value": "hi" }))).as_deref(),
+            Some("hi")
+        );
+        assert_eq!(extract_str(Some(&json!(42))), None);
+        assert!(is_missing_str(Some(&json!("   "))));
+
+        let code = generate_six_digit_code();
+        assert_eq!(code.len(), 6);
+        assert_eq!(generate_random_hex_secret().len(), 64);
+
+        assert_eq!(slugify_key("Hello World! 123", 40), "hello-world-123");
+        assert!(!slugify_key("!!!", 16).is_empty());
+
+        assert_eq!(snake_case_metric_name("CPU Usage %", 40), "cpu_usage");
+        assert!(snake_case_metric_name("!!!", 40).starts_with("metric_"));
+
+        assert!(is_shipped_secret_value(""));
+        assert!(is_shipped_secret_value("secret"));
+        assert!(is_shipped_secret_value("changeme"));
+        assert!(is_shipped_secret_value("please-change-this-key"));
+        assert!(!is_shipped_secret_value("prod-9f2c8b1a7e4d"));
+
+        let mut taken = HashSet::new();
+        assert_eq!(
+            unused_output_metric_name("Errors Rate", &taken),
+            "errors_rate"
+        );
+        taken.insert("errors_rate".to_string());
+        assert_eq!(
+            unused_output_metric_name("Errors Rate", &taken),
+            "errors_rate_2"
+        );
+        taken.insert("errors_rate_2".to_string());
+        assert_eq!(
+            unused_output_metric_name("Errors Rate", &taken),
+            "errors_rate_3"
+        );
+
+        // parse_renamed_dropdown_options
+        assert_eq!(parse_renamed_dropdown_options(&Map::new()).ok(), Some(None));
+        let null_map = Map::from_iter([(RENAMED_DROPDOWN_OPTIONS_KEY.to_string(), Value::Null)]);
+        assert_eq!(parse_renamed_dropdown_options(&null_map).ok(), Some(None));
+        let bad_type = Map::from_iter([(RENAMED_DROPDOWN_OPTIONS_KEY.to_string(), json!("bad"))]);
+        assert!(parse_renamed_dropdown_options(&bad_type).is_err());
+        let too_many: Vec<Value> = (0..=MAX_DROPDOWN_OPTION_RENAMES)
+            .map(|i| json!({ "from": format!("a{i}"), "to": format!("b{i}") }))
+            .collect();
+        let big_map = Map::from_iter([(
+            RENAMED_DROPDOWN_OPTIONS_KEY.to_string(),
+            Value::Array(too_many),
+        )]);
+        assert!(parse_renamed_dropdown_options(&big_map).is_err());
+        let bad_entry =
+            Map::from_iter([(RENAMED_DROPDOWN_OPTIONS_KEY.to_string(), json!(["not-obj"]))]);
+        assert!(parse_renamed_dropdown_options(&bad_entry).is_err());
+        let bad_fields = Map::from_iter([(
+            RENAMED_DROPDOWN_OPTIONS_KEY.to_string(),
+            json!([{ "from": 1 }]),
+        )]);
+        assert!(parse_renamed_dropdown_options(&bad_fields).is_err());
+        let ok_map = Map::from_iter([(
+            RENAMED_DROPDOWN_OPTIONS_KEY.to_string(),
+            json!([{ "from": "A", "to": "B" }, { "from": "Same", "to": "Same" }]),
+        )]);
+        let parsed = parse_renamed_dropdown_options(&ok_map).ok().flatten();
+        assert_eq!(
+            parsed.and_then(|m| m.get("A").cloned()).as_deref(),
+            Some("B")
+        );
+    }
 }

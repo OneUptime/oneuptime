@@ -1,5 +1,6 @@
 //! Consolidated integration tests for `ou-db-pg` (#15509).
 
+mod audit_coverage_pg;
 mod base_hooks;
 mod explicit_nulls;
 mod file_references;
