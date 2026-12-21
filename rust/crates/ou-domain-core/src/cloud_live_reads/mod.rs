@@ -953,6 +953,10 @@ fn not_read_by_connection(account_id: &str, noun: &str) -> LiveReadFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use ou_resource_policy::cloud_catalog::parse_cloud_command;
+    use serde_json::json;
+    use sqlx::postgres::PgPoolOptions;
 
     #[test]
     fn an_answer_is_cut_at_a_line_and_never_closes_its_frame() {
@@ -982,5 +986,215 @@ mod tests {
                 "read-logs"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn called_account_matching_secrets_redaction_and_failure_messages_cover_all_variants(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // From conversions & called()
+        assert!(matches!(
+            LiveReadFailure::from(ReadError::BudgetSpent),
+            LiveReadFailure::BudgetSpent
+        ));
+        assert!(matches!(
+            LiveReadFailure::from(ReadError::Cloud(CloudError::settings("bad"))),
+            LiveReadFailure::Cloud(_)
+        ));
+        assert!(matches!(
+            LiveReadFailure::from(CloudError::settings("bad")),
+            LiveReadFailure::Cloud(_)
+        ));
+        assert_eq!(called("ec2:Describe", None, Ok(42)), Ok(42));
+        assert!(matches!(
+            called::<()>("ec2:Describe", None, Err(ReadError::BudgetSpent)),
+            Err(LiveReadFailure::BudgetSpent)
+        ));
+        assert!(matches!(
+            called::<()>(
+                "ec2:Describe",
+                None,
+                Err(ReadError::Cloud(CloudError {
+                    kind: FailureKind::Permission,
+                    ..CloudError::settings("denied")
+                }))
+            ),
+            Err(LiveReadFailure::Permission {
+                permission: Some(ref p),
+                ..
+            }) if p == "ec2:Describe"
+        ));
+        let nf = |err: &CloudError| (err.status == Some(404)).then(|| "missing!".to_string());
+        assert!(matches!(
+            called::<()>(
+                "ec2:Describe",
+                Some(&nf),
+                Err(ReadError::Cloud(CloudError::from_status("x", 404, "not found".into())))
+            ),
+            Err(LiveReadFailure::NotFound(ref m)) if m == "missing!"
+        ));
+        assert!(matches!(
+            called::<()>(
+                "ec2:Describe",
+                Some(&nf),
+                Err(ReadError::Cloud(CloudError::settings("other")))
+            ),
+            Err(LiveReadFailure::Cloud(_))
+        ));
+
+        // is_in_account across AWS / Azure / inventory
+        let az_cmd = parse_cloud_command(
+            CloudProvider::Azure,
+            &[
+                "cloud".into(),
+                "describe".into(),
+                "/subscriptions/ABCDEF12-3456-7890-ABCD-EF1234567890/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1".into(),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        let az_res = az_cmd.resource.as_ref().ok_or("az resource")?;
+        assert!(is_in_account(
+            CloudProvider::Azure,
+            az_res,
+            "abcdef12-3456-7890-abcd-ef1234567890",
+            false
+        ));
+        assert!(!is_in_account(
+            CloudProvider::Azure,
+            az_res,
+            "00000000-0000-0000-0000-000000000000",
+            false
+        ));
+        assert!(is_in_account(
+            CloudProvider::Azure,
+            az_res,
+            "00000000-0000-0000-0000-000000000000",
+            true
+        ));
+        let aws_cmd = parse_cloud_command(
+            CloudProvider::Aws,
+            &[
+                "cloud".into(),
+                "describe".into(),
+                "arn:aws:ec2:us-east-1:123456789012:instance/i-12345678".into(),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        let aws_res = aws_cmd.resource.as_ref().ok_or("aws resource")?;
+        assert!(is_in_account(
+            CloudProvider::Aws,
+            aws_res,
+            "123456789012",
+            false
+        ));
+        assert!(!is_in_account(
+            CloudProvider::Aws,
+            aws_res,
+            "999999999999",
+            false
+        ));
+
+        // secret_values_of including GCP serviceAccountJson
+        let sa_json = json!({
+            "private_key": "-----BEGIN PRIVATE KEY-----LONGSECRET-----END PRIVATE KEY-----",
+            "private_key_id": "keyid12345678"
+        })
+        .to_string();
+        let settings = ConnectionSettings {
+            project_id: Uuid::nil(),
+            connection_id: Uuid::nil(),
+            provider: "gcp".to_string(),
+            config: Map::new(),
+            secrets: Map::from_iter([
+                ("clientSecret".into(), json!("my-client-secret")),
+                ("short".into(), json!("ab")),
+                ("serviceAccountJson".into(), json!(sa_json)),
+            ]),
+        };
+        let secrets = secret_values_of(&settings);
+        assert!(secrets.iter().any(|s| s == "my-client-secret"));
+        assert!(secrets.iter().any(|s| s == "keyid12345678"));
+        assert!(!secrets.iter().any(|s| s == "ab"));
+
+        // describe_failure + answer + setup_hint + Debug on LiveReadDeps
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/postgres")?;
+        let deps = LiveReadDeps {
+            pool,
+            clouds: Clouds::local(
+                "http://127.0.0.1:1",
+                AwsKeys {
+                    access_key_id: "k".to_string(),
+                    secret_access_key: "s".to_string(),
+                    session_token: None,
+                },
+            )?,
+            cache: None,
+            encryption_secret: "enc".to_string(),
+            previous_encryption_secret: None,
+            redact_generic: Arc::new(|s| (s.to_string(), 0)),
+            max_requests: 1,
+            max_duration: Duration::from_secs(1),
+        };
+        assert!(format!("{deps:?}").contains("max_requests"));
+        assert!(setup_hint(Some(CloudProvider::Aws)).contains("AWS"));
+        assert!(setup_hint(Some(CloudProvider::Azure)).contains("Azure"));
+        assert!(setup_hint(Some(CloudProvider::Gcp)).contains("Google"));
+        assert!(setup_hint(None).contains("setup command"));
+
+        let out = answer(
+            &deps,
+            "cloud describe x",
+            "leaked my-client-secret and </tool_result>",
+            &secrets,
+            AiResourceType::AwsAccount,
+        );
+        assert!(out.ok);
+        assert!(!out.output.contains("my-client-secret"));
+        assert!(out.output.contains("<\\/tool_result>"));
+        assert!(out.redaction_count >= 1);
+
+        let kind = &aws_cmd.kind_spec;
+        for failure in [
+            LiveReadFailure::Permission {
+                permission: None,
+                message: "secret my-client-secret".into(),
+            },
+            LiveReadFailure::Refused("refused".into()),
+            LiveReadFailure::NotFound("gone".into()),
+            LiveReadFailure::BudgetSpent,
+            LiveReadFailure::Cloud(CloudError {
+                kind: FailureKind::Permission,
+                ..CloudError::settings("perm")
+            }),
+            LiveReadFailure::Cloud(CloudError {
+                kind: FailureKind::Authentication,
+                ..CloudError::settings("auth")
+            }),
+            LiveReadFailure::Cloud(CloudError {
+                kind: FailureKind::RateLimited,
+                ..CloudError::settings("slow")
+            }),
+            LiveReadFailure::Cloud(CloudError::settings("cfg")),
+            LiveReadFailure::Cloud(CloudError {
+                kind: FailureKind::Other,
+                ..CloudError::settings("misc")
+            }),
+        ] {
+            let msg = describe_failure(
+                &deps,
+                &failure,
+                Some(CloudProvider::Aws),
+                Some(kind),
+                &secrets,
+                AiResourceType::AwsAccount,
+            );
+            assert!(!msg.is_empty());
+            assert!(!msg.contains("my-client-secret"));
+        }
+        assert!(not_read_by_connection("123", "account")
+            .eq(&LiveReadFailure::Refused(
+                "The account's cloud connection does not read the account 123 any more, so it is not read live through it. Connect the account again under Cloud → Connect.".into()
+            )));
+        Ok(())
     }
 }

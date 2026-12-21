@@ -792,4 +792,249 @@ mod tests {
         assert!(is_declared_code("the AWS CDK"));
         assert!(!is_declared_code("Ansible"));
     }
+
+    #[test]
+    fn action_groups_purchase_urls_all_cloud_plans_and_iac_tags_are_covered() {
+        assert!(is_action_group(ACTION_GROUP_STOP));
+        assert!(!is_action_group("Other"));
+        assert_eq!(action_group(STOP_DATABASE), Some(ACTION_GROUP_STOP));
+        assert_eq!(
+            action_group(CHANGE_VOLUME_TYPE),
+            Some(ACTION_GROUP_CHANGE_VOLUME_TYPE)
+        );
+        assert_eq!(action_group(RESIZE_DATABASE), Some(ACTION_GROUP_RESIZE));
+        assert_eq!(
+            action_group(DELETE_VOLUME),
+            Some(ACTION_GROUP_DELETE_VOLUME)
+        );
+        assert_eq!(action_group(RELEASE_ADDRESS), None);
+        assert_eq!(NotOffered::Commitment.as_str(), "Commitment");
+        assert_eq!(NotOffered::NotOneStep.as_str(), "NotOneStep");
+        assert_eq!(NotOffered::NeedsArmImage.as_str(), "NeedsArmImage");
+        assert_eq!(NotOffered::NoTarget.as_str(), "NoTarget");
+        assert_eq!(NotOffered::NoResource.as_str(), "NoResource");
+        assert!(purchase_url(AWS).is_some());
+        assert!(purchase_url(AZURE).is_some());
+        assert!(purchase_url(GCP).is_some());
+        assert!(purchase_url("other").is_none());
+
+        // Unknown provider
+        assert_eq!(
+            plan_of(&facts("other", "idle", "Stop", "x")),
+            Err(NotOffered::NoResource)
+        );
+
+        // AWS Graviton, DB stop/resize/Arm/NoTarget/NotOneStep, Snapshot, Address, Volume NotOneStep
+        assert_eq!(
+            plan_of(&facts(
+                "aws",
+                "rightsize",
+                "Migrate to Graviton",
+                "i-0abc12345def67890"
+            )),
+            Err(NotOffered::NeedsArmImage)
+        );
+        assert_eq!(
+            plan_of(&facts("aws", "rightsize", "Other", "i-0abc12345def67890")),
+            Err(NotOffered::NotOneStep)
+        );
+        assert_eq!(
+            plan_of(&Facts {
+                current_configuration: "m5.large",
+                recommended_configuration: "m5.large",
+                ..facts("aws", "rightsize", "Rightsize", "i-0abc12345def67890")
+            }),
+            Err(NotOffered::NoTarget)
+        );
+        let rds_arn = "arn:aws:rds:us-east-1:123456789012:db:prod-pg";
+        assert_eq!(
+            plan_of(&facts("aws", "idle", "Stop", rds_arn)).map(|p| p.kind),
+            Ok(STOP_DATABASE)
+        );
+        assert_eq!(
+            plan_of(&Facts {
+                current_configuration: "db.m5.xlarge",
+                recommended_configuration: "db.m5.large",
+                ..facts("aws", "rightsize", "Rightsize", rds_arn)
+            })
+            .map(|p| p.kind),
+            Ok(RESIZE_DATABASE)
+        );
+        assert_eq!(
+            plan_of(&Facts {
+                current_configuration: "db.m5.xlarge",
+                recommended_configuration: "db.r6g.large",
+                ..facts("aws", "rightsize", "Rightsize", rds_arn)
+            }),
+            Err(NotOffered::NeedsArmImage)
+        );
+        assert_eq!(
+            plan_of(&Facts {
+                current_configuration: "db.m5.large",
+                recommended_configuration: "",
+                ..facts("aws", "rightsize", "Rightsize", rds_arn)
+            }),
+            Err(NotOffered::NoTarget)
+        );
+        assert_eq!(
+            plan_of(&facts("aws", "rightsize", "Other", rds_arn)),
+            Err(NotOffered::NotOneStep)
+        );
+        assert_eq!(
+            plan_of(&facts(
+                "aws",
+                "rightsize",
+                "Upgrade",
+                "vol-0abc12345def67890"
+            )),
+            Err(NotOffered::NotOneStep)
+        );
+        assert_eq!(
+            plan_of(&facts("aws", "idle", "Delete", "snap-0abc12345def67890")).map(|p| p.kind),
+            Ok(DELETE_SNAPSHOT)
+        );
+        assert_eq!(
+            plan_of(&facts(
+                "aws",
+                "idle",
+                "Release",
+                "eipalloc-0abc12345def67890"
+            ))
+            .map(|p| p.kind),
+            Ok(RELEASE_ADDRESS)
+        );
+
+        // Azure VM resize/NoTarget/NotOneStep + disk/snapshot/publicIP
+        let az_vm = "/subscriptions/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1";
+        assert_eq!(
+            plan_of(&Facts {
+                current_configuration: "Standard_D4s_v5",
+                recommended_configuration: "Standard_D2s_v5",
+                ..facts("azure", "rightsize", "Resize", az_vm)
+            })
+            .map(|p| p.kind),
+            Ok(RESIZE_INSTANCE)
+        );
+        assert_eq!(
+            plan_of(&Facts {
+                current_configuration: "Standard_D4s_v5",
+                recommended_configuration: "Standard_D4s_v5",
+                ..facts("azure", "rightsize", "Resize", az_vm)
+            }),
+            Err(NotOffered::NoTarget)
+        );
+        assert_eq!(
+            plan_of(&facts("azure", "other", "Other", az_vm)),
+            Err(NotOffered::NotOneStep)
+        );
+        let az_disk = "/subscriptions/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/resourceGroups/rg/providers/Microsoft.Compute/disks/d1";
+        assert_eq!(
+            plan_of(&facts("azure", "idle", "Delete", az_disk)).map(|p| p.kind),
+            Ok(DELETE_VOLUME)
+        );
+        assert_eq!(
+            plan_of(&facts("azure", "rightsize", "Other", az_disk)),
+            Err(NotOffered::NotOneStep)
+        );
+        let az_snap = "/subscriptions/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/resourceGroups/rg/providers/Microsoft.Compute/snapshots/s1";
+        assert_eq!(
+            plan_of(&facts("azure", "idle", "Delete", az_snap)).map(|p| p.kind),
+            Ok(DELETE_SNAPSHOT)
+        );
+        let az_ip = "/subscriptions/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/resourceGroups/rg/providers/Microsoft.Network/publicIPAddresses/ip1";
+        assert_eq!(
+            plan_of(&facts("azure", "idle", "Delete", az_ip)).map(|p| p.kind),
+            Ok(RELEASE_ADDRESS)
+        );
+
+        // GCP VM stop/resize/Arm/NoTarget/NotOneStep + disk/address/image
+        let gcp_vm =
+            "//compute.googleapis.com/projects/my-project-1/zones/us-central1-a/instances/vm1";
+        assert_eq!(
+            plan_of(&facts("gcp", "idle", "Stop VM", gcp_vm)).map(|p| p.kind),
+            Ok(STOP_INSTANCE)
+        );
+        assert_eq!(
+            plan_of(&Facts {
+                current_configuration: "n2-standard-4",
+                recommended_configuration: "n2-standard-2",
+                ..facts("gcp", "rightsize", "Change machine type", gcp_vm)
+            })
+            .map(|p| p.kind),
+            Ok(RESIZE_INSTANCE)
+        );
+        assert_eq!(
+            plan_of(&Facts {
+                current_configuration: "n2-standard-4",
+                recommended_configuration: "t2a-standard-2",
+                ..facts("gcp", "rightsize", "Change machine type", gcp_vm)
+            }),
+            Err(NotOffered::NeedsArmImage)
+        );
+        assert_eq!(
+            plan_of(&Facts {
+                current_configuration: "n2-standard-4",
+                recommended_configuration: "n2-standard-4",
+                ..facts("gcp", "rightsize", "Change machine type", gcp_vm)
+            }),
+            Err(NotOffered::NoTarget)
+        );
+        assert_eq!(
+            plan_of(&facts("gcp", "other", "Other", gcp_vm)),
+            Err(NotOffered::NotOneStep)
+        );
+        let gcp_disk =
+            "//compute.googleapis.com/projects/my-project-1/zones/us-central1-a/disks/d1";
+        assert_eq!(
+            plan_of(&facts("gcp", "idle", "Delete disk", gcp_disk)).map(|p| p.final_snapshot),
+            Ok(Some("offered"))
+        );
+        assert_eq!(
+            plan_of(&facts("gcp", "other", "Keep", gcp_disk)),
+            Err(NotOffered::NotOneStep)
+        );
+        let gcp_addr =
+            "//compute.googleapis.com/projects/my-project-1/regions/us-central1/addresses/ip1";
+        assert_eq!(
+            plan_of(&facts("gcp", "idle", "Delete address", gcp_addr)).map(|p| p.kind),
+            Ok(RELEASE_ADDRESS)
+        );
+        let gcp_img = "//compute.googleapis.com/projects/my-project-1/global/images/img1";
+        assert_eq!(
+            plan_of(&facts("gcp", "idle", "Delete image", gcp_img)).map(|p| p.kind),
+            Ok(DELETE_IMAGE)
+        );
+
+        // Additional IaC tag detectors
+        let tags = |value: Value| value.as_object().cloned();
+        assert_eq!(
+            managed_as_code(tags(json!({"pulumi:stack": "prod"})).as_ref()),
+            Some("Pulumi".to_string())
+        );
+        assert_eq!(
+            managed_as_code(tags(json!({"goog-terraform-provisioned": "true"})).as_ref()),
+            Some("Terraform".to_string())
+        );
+        assert_eq!(
+            managed_as_code(tags(json!({"managed-by": "cdk"})).as_ref()),
+            Some("the AWS CDK".to_string())
+        );
+        assert_eq!(
+            managed_as_code(tags(json!({"provisioned-by": "crossplane"})).as_ref()),
+            Some("Crossplane".to_string())
+        );
+        assert_eq!(
+            managed_as_code(tags(json!({"managed-by": "Bicep"})).as_ref()),
+            Some("Bicep".to_string())
+        );
+        assert_eq!(
+            managed_as_code(tags(json!({"managed-by": "CloudFormation"})).as_ref()),
+            Some("CloudFormation".to_string())
+        );
+        assert_eq!(
+            managed_as_code(tags(json!({"managed-by": "Ansible"})).as_ref()),
+            None
+        );
+        assert!(!is_declared_code("   "));
+    }
 }

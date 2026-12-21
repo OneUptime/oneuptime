@@ -281,3 +281,208 @@ fn daily_cost_rows_and_grouping_match_node() -> TestResult {
     assert!(stmt.sql.contains("GROUP BY resourceKey, currencyCode"));
     Ok(())
 }
+
+#[test]
+fn size_ladders_verdicts_and_memory_tiebreaks_cover_all_edge_branches() -> TestResult {
+    // Remaining AWS sizes (cache., 8xlarge, 16xlarge, 32xlarge, 48xlarge, 18xlarge, 9xlarge, 12xlarge, bad)
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::Aws, Some("cache.r6g.8xlarge"))
+            .smaller
+            .as_deref(),
+        Some("cache.r6g.4xlarge")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::Aws, Some("m5.16xlarge"))
+            .larger
+            .as_deref(),
+        Some("m5.32xlarge")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::Aws, Some("m5.32xlarge"))
+            .smaller
+            .as_deref(),
+        Some("m5.16xlarge")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::Aws, Some("m5.48xlarge"))
+            .smaller
+            .as_deref(),
+        Some("m5.24xlarge")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::Aws, Some("c5.18xlarge"))
+            .smaller
+            .as_deref(),
+        Some("c5.9xlarge")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::Aws, Some("c5.9xlarge"))
+            .larger
+            .as_deref(),
+        Some("c5.18xlarge")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::Aws, Some("m5.12xlarge"))
+            .larger
+            .as_deref(),
+        Some("m5.24xlarge")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::Aws, Some("m5.large"))
+            .larger
+            .as_deref(),
+        Some("m5.xlarge")
+    );
+    assert!(!get_cloud_size_steps(SizeLadder::Aws, None).is_known);
+    assert!(!get_cloud_size_steps(SizeLadder::Aws, Some("no-dot")).is_known);
+
+    // Remaining Azure VM sizes (DC/EC/F/L/32/64/96/48/2 and malformed)
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::AzureVm, Some("Standard_E32s_v5"))
+            .larger
+            .as_deref(),
+        Some("Standard_E64s_v5")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::AzureVm, Some("Standard_E64s_v5"))
+            .smaller
+            .as_deref(),
+        Some("Standard_E32s_v5")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::AzureVm, Some("Standard_E96s_v5"))
+            .smaller
+            .as_deref(),
+        Some("Standard_E48s_v5")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::AzureVm, Some("Standard_EC48as_v5"))
+            .larger
+            .as_deref(),
+        Some("Standard_EC96as_v5")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::AzureVm, Some("Standard_F2s_v2"))
+            .larger
+            .as_deref(),
+        Some("Standard_F4s_v2")
+    );
+    assert!(!get_cloud_size_steps(SizeLadder::AzureVm, Some("Basic_A2")).is_known);
+    assert!(!get_cloud_size_steps(SizeLadder::AzureVm, Some("Standard_D4s")).is_known);
+    assert!(!get_cloud_size_steps(SizeLadder::AzureVm, Some("Standard_D4s_vx")).is_known);
+    assert!(!get_cloud_size_steps(SizeLadder::AzureVm, Some("Standard_4s_v5")).is_known);
+    assert!(!get_cloud_size_steps(SizeLadder::AzureVm, Some("Standard_Ds_v5")).is_known);
+    assert!(!get_cloud_size_steps(SizeLadder::AzureVm, Some("Standard_Z4s_v5")).is_known);
+    assert!(!get_cloud_size_steps(SizeLadder::AzureVm, Some("Standard_D1s_v5")).is_known);
+
+    // Remaining GCP Machine & Cloud SQL (n1, n4, t2d, c2d, e2-custom, db-n1-standard/highmem)
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::GcpMachine, Some("n1-standard-4"))
+            .smaller
+            .as_deref(),
+        Some("n1-standard-2")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::GcpMachine, Some("n4-highcpu-8"))
+            .larger
+            .as_deref(),
+        Some("n4-highcpu-16")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::GcpMachine, Some("t2d-standard-2"))
+            .smaller
+            .as_deref(),
+        Some("t2d-standard-1")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::GcpMachine, Some("c2d-highmem-4"))
+            .larger
+            .as_deref(),
+        Some("c2d-highmem-8")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::GcpMachine, Some("e2-custom-4-8192"))
+            .larger
+            .as_deref(),
+        Some("e2-custom-8-16384")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::GcpCloudSql, Some("db-n1-standard-4"))
+            .smaller
+            .as_deref(),
+        Some("db-n1-standard-2")
+    );
+    assert_eq!(
+        get_cloud_size_steps(SizeLadder::GcpCloudSql, Some("db-n1-highmem-2"))
+            .larger
+            .as_deref(),
+        Some("db-n1-highmem-4")
+    );
+
+    // Memory tiebreak (cloud vs host by sample count) & build_cloud_right_sizing edge verdicts
+    let ec2 = get_right_sizing_profile("aws", "AWS::EC2::Instance").ok_or("ec2")?;
+    let cloud_r = MemoryReading {
+        source: MemorySource::Cloud,
+        peak_percent: Some(30.0),
+        samples: 500,
+        observed_hours: 200.0,
+        host: None,
+    };
+    let host_r = MemoryReading {
+        source: MemorySource::Host,
+        peak_percent: Some(25.0),
+        samples: 600,
+        observed_hours: 200.0,
+        host: Some(MemoryHost {
+            id: "h1".into(),
+            name: "host-a".into(),
+        }),
+    };
+    assert_eq!(
+        choose_memory_reading(Some(&cloud_r), Some(&host_r)),
+        Some(&host_r)
+    );
+    assert_eq!(choose_memory_reading(Some(&cloud_r), None), Some(&cloud_r));
+
+    // NotSized (empty size), NotEnoughHistory (no CPU / low samples), Underprovisioned (hot CPU), Overprovisioned at floor (no smaller step)
+    assert_eq!(
+        build_cloud_right_sizing(&ec2, None, &obs(10.0, 20.0, None), None).verdict,
+        RightSizingVerdict::NotSized
+    );
+    let no_cpu = UsageObservation {
+        cpu_p95_percent: None,
+        ..obs(10.0, 20.0, None)
+    };
+    assert_eq!(
+        build_cloud_right_sizing(&ec2, Some("m5.xlarge"), &no_cpu, None).verdict,
+        RightSizingVerdict::NotEnoughHistory
+    );
+    let short_obs = UsageObservation {
+        samples: 10,
+        ..obs(10.0, 20.0, None)
+    };
+    assert_eq!(
+        build_cloud_right_sizing(&ec2, Some("m5.xlarge"), &short_obs, None).verdict,
+        RightSizingVerdict::NotEnoughHistory
+    );
+    let hot = build_cloud_right_sizing(&ec2, Some("m5.xlarge"), &obs(92.0, 98.0, None), None);
+    assert_eq!(hot.verdict, RightSizingVerdict::Underprovisioned);
+    assert_eq!(hot.recommended_size.as_deref(), Some("m5.2xlarge"));
+    assert!(has_right_sizing_change(&hot));
+
+    let smallest_over =
+        build_cloud_right_sizing(&ec2, Some("m5.large"), &obs(5.0, 10.0, None), None);
+    assert_eq!(smallest_over.verdict, RightSizingVerdict::Overprovisioned);
+    assert!(!has_right_sizing_change(&smallest_over));
+
+    assert!(is_recommender_size_recommendation("rightsize", "aws-rec-1"));
+    assert!(!is_recommender_size_recommendation(
+        "commitment",
+        "aws-rec-1"
+    ));
+    assert!(!is_recommender_size_recommendation(
+        "rightsize",
+        &right_sizing_recommendation_id(Uuid::nil())
+    ));
+    Ok(())
+}

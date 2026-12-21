@@ -803,6 +803,20 @@ pub async fn read_costs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use aws_lc_rs::encoding::AsDer;
+    use aws_lc_rs::encoding::Pkcs8V1Der;
+    use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+    use axum::extract::Path;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::Router;
+    use base64::Engine;
+    use chrono::NaiveDate;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
     use uuid::Uuid;
 
     fn settings(config: Value, secrets: Value) -> ConnectionSettings {
@@ -953,5 +967,196 @@ mod tests {
             google_reason(r#"{"error":{"message":"Not found: Table"}}"#),
             "Not found: Table"
         );
+    }
+
+    #[tokio::test]
+    async fn gcp_read_costs_runs_bigquery_pagination_org_search_and_error_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+        let der: Pkcs8V1Der<'static> = key.as_der()?;
+        let body = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            body.as_bytes()
+                .chunks(64)
+                .map(|c| String::from_utf8_lossy(c).to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let sa_json = json!({
+            "client_email": "billing@my-billing-1.iam.gserviceaccount.com",
+            "private_key": pem.as_str(),
+            "project_id": "my-billing-1",
+            "token_uri": "https://oauth2.googleapis.com/token"
+        })
+        .to_string();
+
+        let bq_calls = Arc::new(AtomicUsize::new(0));
+        let bq_calls_srv = Arc::clone(&bq_calls);
+
+        let app = Router::new()
+            .route(
+                "/gcp-token",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        json!({"access_token": "gcp-cost-tok", "expires_in": 3600}).to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/gcp-resource-manager/{*rest}",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        json!({
+                            "projects": [
+                                {"projectId": "my-billing-1", "displayName": "Billing Main"},
+                                {"projectId": "prod-app-2", "displayName": "Prod App"}
+                            ]
+                        })
+                        .to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/gcp-bigquery/{*rest}",
+                any(move |Path(rest): Path<String>| {
+                    let bq_calls_srv = Arc::clone(&bq_calls_srv);
+                    async move {
+                        if rest.contains("projects/notfound-proj/") {
+                            return (
+                                StatusCode::NOT_FOUND,
+                                json!({"error": {"message": "Not found: Table"}}).to_string(),
+                            );
+                        }
+                        let n = bq_calls_srv.fetch_add(1, Ordering::SeqCst);
+                        if n == 0 {
+                            // First response: jobComplete=false -> polls GET /queries/job-1
+                            (
+                                StatusCode::OK,
+                                json!({
+                                    "jobComplete": false,
+                                    "jobReference": {"jobId": "job-1", "location": "US"}
+                                })
+                                .to_string(),
+                            )
+                        } else if n == 1 {
+                            // Second response: page 1 with pageToken
+                            (
+                                StatusCode::OK,
+                                json!({
+                                    "jobComplete": true,
+                                    "pageToken": "pg-2",
+                                    "rows": [{
+                                        "f": [
+                                            {"v": "2026-11-15"}, {"v": "my-billing-1"}, {"v": "Compute Engine"},
+                                            {"v": "us-central1"}, {"v": "//vm/1"}, {"v": "USD"}, {"v": "45.5"},
+                                            {"v": "[]"}, {"v": "40.0"}, {"v": "38.0"}, {"v": "45.5"},
+                                            {"v": "40.0"}, {"v": "38.0"}, {"v": "true"}
+                                        ]
+                                    }]
+                                })
+                                .to_string(),
+                            )
+                        } else {
+                            // Final page
+                            (
+                                StatusCode::OK,
+                                json!({
+                                    "jobComplete": true,
+                                    "rows": [{
+                                        "f": [
+                                            {"v": "2026-11-16"}, {"v": "prod-app-2"}, {"v": "Cloud SQL"},
+                                            {"v": "us-central1"}, {"v": ""}, {"v": "USD"}, {"v": "12.0"},
+                                            {"v": "[]"}, {"v": "12.0"}, {"v": "12.0"}, {"v": "12.0"},
+                                            {"v": "12.0"}, {"v": "12.0"}, {"v": "true"}
+                                        ]
+                                    }]
+                                })
+                                .to_string(),
+                            )
+                        }
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &format!("http://{addr}"),
+            AwsKeys {
+                access_key_id: "AKIA".to_string(),
+                secret_access_key: "SECRET".to_string(),
+                session_token: None,
+            },
+        )?;
+        let now = DateTime::parse_from_rfc3339("2026-11-16T12:00:00Z")?.with_timezone(&Utc);
+        let window = Window {
+            start: NaiveDate::from_ymd_opt(2026, 11, 14).unwrap_or_default(),
+            end: NaiveDate::from_ymd_opt(2026, 11, 16).unwrap_or_default(),
+        };
+        let budget = ReadBudget::new(20, Duration::from_secs(20));
+
+        // 1. Organization discovery + multi-page BigQuery read
+        let mut state = Map::new();
+        let conn = settings(
+            json!({
+                "readScope": "organization",
+                "billingExportTable": "my-billing-1.billing_ds.gcp_billing_export_resource_v1_01"
+            }),
+            json!({"serviceAccountJson": sa_json.clone()}),
+        );
+        let read = read_costs(&clouds, &conn, &mut state, window, now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(read.complete);
+        assert_eq!(read.records.len(), 2);
+        assert_eq!(read.accounts.len(), 2);
+        assert!(state.contains_key("organizationAccounts"));
+
+        // Cached org projects reused within 1 day + missing table returns NotSetUp
+        let conn_no_table = settings(
+            json!({"readScope": "organization"}),
+            json!({"serviceAccountJson": sa_json.clone()}),
+        );
+        let no_table = read_costs(&clouds, &conn_no_table, &mut state, window, now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(no_table.accounts[0].state, CostState::NotSetUp);
+
+        // Invalid table name returns NotSetUp
+        let conn_bad_table = settings(
+            json!({"projectIds": "my-billing-1", "billingExportTable": "bad"}),
+            json!({"serviceAccountJson": sa_json.clone()}),
+        );
+        let bad_table = read_costs(&clouds, &conn_bad_table, &mut state, window, now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(bad_table.accounts[0].state, CostState::NotSetUp);
+
+        // 404 table error maps to NotSetUp with warning
+        let sa_nf = json!({
+            "client_email": "billing@notfound-proj.iam.gserviceaccount.com",
+            "private_key": pem.as_str(),
+            "project_id": "notfound-proj",
+            "token_uri": "https://oauth2.googleapis.com/token"
+        })
+        .to_string();
+        let conn_nf = settings(
+            json!({"projectIds": "notfound-proj", "billingExportTable": "notfound-proj.ds.gcp_billing_export_v1_01"}),
+            json!({"serviceAccountJson": sa_nf}),
+        );
+        let nf_read = read_costs(&clouds, &conn_nf, &mut state, window, now, &budget)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!nf_read.complete);
+        assert_eq!(nf_read.accounts[0].state, CostState::NotSetUp);
+
+        Ok(())
     }
 }

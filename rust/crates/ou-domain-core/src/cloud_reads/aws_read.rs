@@ -1570,6 +1570,10 @@ async fn read_organization(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, Cloud
 mod tests {
     use super::*;
     use crate::cloud_reads::aws_cloudwatch::Dimension;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::any;
+    use axum::Router;
+    use tokio::net::TcpListener;
 
     fn time(text: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(text)
@@ -1641,5 +1645,158 @@ mod tests {
                 "cloud.region"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn aws_reader_sweep_list_series_splits_and_name_tags_work_against_local_axum(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert!(is_stopping(&ReadError::BudgetSpent));
+        assert!(is_stopping(&ReadError::Cloud(CloudError {
+            kind: FailureKind::Permission,
+            ..CloudError::settings("denied")
+        })));
+        assert!(!is_stopping(&ReadError::Cloud(CloudError::settings(
+            "other"
+        ))));
+        assert!(refused(&ReadError::Cloud(CloudError {
+            kind: FailureKind::Authentication,
+            ..CloudError::settings("bad auth")
+        }))
+        .is_some());
+        assert!(refused(&ReadError::BudgetSpent).is_none());
+
+        let app = Router::new().route(
+            "/{*rest}",
+            any(|headers: HeaderMap, body: String| async move {
+                let target = headers
+                    .get("x-amz-target")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if target == "ResourceGroupsTaggingAPI_20170126.GetResources" {
+                    return (
+                        StatusCode::OK,
+                        json!({
+                            "ResourceTagMappingList": [{
+                                "ResourceARN": "arn:aws:ec2:us-east-1:123456789012:instance/i-0abc123",
+                                "Tags": [{ "Key": "Name", "Value": "web-prod-01" }]
+                            }]
+                        })
+                        .to_string(),
+                    );
+                }
+                if target.ends_with(".ListMetrics") {
+                    if body.contains("AWS/EC2") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "Metrics": [
+                                    {
+                                        "Namespace": "AWS/EC2",
+                                        "MetricName": "CPUUtilization",
+                                        "Dimensions": [{ "Name": "InstanceId", "Value": "i-0abc123" }]
+                                    },
+                                    {
+                                        "Namespace": "AWS/EC2",
+                                        "MetricName": "CustomSplit",
+                                        "Dimensions": [
+                                            { "Name": "InstanceId", "Value": "i-0abc123" },
+                                            { "Name": "Queue", "Value": "fast" }
+                                        ]
+                                    }
+                                ]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    return (StatusCode::OK, json!({ "Metrics": [] }).to_string());
+                }
+                (StatusCode::OK, "{}".to_string())
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let base = format!("http://{addr}");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let keys = AwsKeys {
+            access_key_id: "AKIAEXAMPLE".to_string(),
+            secret_access_key: "SECRETEXAMPLE".to_string(),
+            session_token: None,
+        };
+        let clouds = Clouds::local(&base, keys.clone())?;
+        let budget = ReadBudget::new(200, std::time::Duration::from_secs(10));
+        let reader = Reader {
+            clouds: &clouds,
+            keys: &keys,
+            budget: &budget,
+        };
+
+        // 1. sweep discovers AWS/EC2 in us-east-1
+        let swept = reader
+            .sweep(&["us-east-1".to_string()])
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(swept.active_pairs.iter().any(|p| p == "us-east-1|AWS/EC2"));
+
+        // 2. list_series with a split addition + list_own_split_series
+        let ec2_ns = namespaces_for("us-east-1")
+            .into_iter()
+            .find(|n| n.namespace == "AWS/EC2")
+            .ok_or("ec2 ns")?;
+        let split_addition = CloudAddedMetric {
+            key: "k-split".to_string(),
+            provider: "aws".to_string(),
+            scope: "resourceType".to_string(),
+            resource_type: "AWS::EC2::Instance".to_string(),
+            cloud_resource_id: None,
+            azure_resource_id: None,
+            account_id: Some("123456789012".to_string()),
+            region: Some("us-east-1".to_string()),
+            dimensions: Some(vec![crate::cloud_parity::CloudAddedMetricDimension {
+                name: "InstanceId".to_string(),
+                value: "i-0abc123".to_string(),
+            }]),
+            resource_labels: None,
+            namespace: Some("AWS/EC2".to_string()),
+            name: "CustomSplit".to_string(),
+            aggregation: "Average".to_string(),
+            grain: None,
+            unit: "Count".to_string(),
+            split_by: Some("Queue".to_string()),
+            resource_label_keys: None,
+            added_at: "2026-12-01T00:00:00Z".to_string(),
+            added_by_user_id: None,
+        };
+        let series = reader
+            .list_series(
+                "us-east-1",
+                ec2_ns,
+                "123456789012",
+                std::slice::from_ref(&split_addition),
+                &BTreeMap::new(),
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(!series.is_empty());
+
+        let own_split = reader
+            .list_own_split_series(&split_addition, "123456789012", Some("Count"))
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(own_split.len(), 1);
+
+        // 3. name_tags returns ARN -> Name
+        let tags = reader
+            .name_tags("us-east-1")
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(
+            tags.get("arn:aws:ec2:us-east-1:123456789012:instance/i-0abc123")
+                .map(String::as_str),
+            Some("web-prod-01")
+        );
+        Ok(())
     }
 }

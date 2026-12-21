@@ -354,7 +354,96 @@ fn parse_app(value: &Value) -> Option<ProviderApp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device_management::api::{Api, Budget};
+    use crate::device_management::device::Provider;
+    use crate::device_management::settings::{Credentials, Settings};
+    use crate::device_management::transport::{Answer, Request, Transport, Unsent};
+    use async_trait::async_trait;
+    use parking_lot::Mutex;
     use serde_json::json;
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[derive(Debug)]
+    struct StubTransport(Mutex<VecDeque<Result<Answer, Unsent>>>);
+
+    #[async_trait]
+    impl Transport for StubTransport {
+        async fn check_allowed(&self, _request: &Request) -> Result<(), Unsent> {
+            Ok(())
+        }
+        async fn send(&self, _request: Request) -> Result<Answer, Unsent> {
+            self.0
+                .lock()
+                .pop_front()
+                .unwrap_or_else(|| Ok(Answer::new(200, "[]".to_string())))
+        }
+    }
+
+    fn soti_api(answers: Vec<Answer>) -> Result<Api, String> {
+        let mut list = vec![Answer::new(
+            200,
+            json!({"access_token": "soti-tok", "expires_in": 3600}).to_string(),
+        )];
+        list.extend(answers);
+        let transport = Arc::new(StubTransport(Mutex::new(
+            list.into_iter().map(Ok).collect(),
+        )));
+        Api::new(
+            Settings {
+                provider: Provider::Soti,
+                tenant: "mobicontrol.example.com".to_string(),
+                credentials: Credentials::Soti {
+                    client_id: "cid".to_string(),
+                    client_secret: "csec".to_string(),
+                    username: "admin".to_string(),
+                    password: "pass".to_string(),
+                },
+            },
+            transport,
+            Budget {
+                max_requests: 20,
+                max_duration: Duration::from_secs(10),
+                longest_pause: Duration::from_millis(1),
+            },
+        )
+        .map_err(|e| format!("{e:?}"))
+    }
+
+    #[tokio::test]
+    async fn soti_probe_read_fleet_and_read_apps_cover_summary_and_errors() -> Result<(), String> {
+        let mut api = soti_api(vec![
+            Answer::new(200, json!([{"DeviceId": "s1"}]).to_string()),
+            Answer::new(
+                200,
+                json!([{"Buckets": [{"Value": "Active", "Count": 4}, {"Value": "Disabled", "Count": 1}, {"Value": "Unmanaged", "Count": 9}]}])
+                    .to_string(),
+            ),
+            Answer::new(
+                200,
+                json!([{"DeviceId": "s1", "Mode": "Active", "Kind": "AndroidPlus", "DeviceName": "Scanner 1", "Path": "\\\\Root\\Floor"}]).to_string(),
+            ),
+            Answer::new(
+                200,
+                json!([
+                    {"ApplicationId": "com.soti.app", "Name": "Soti App", "Status": "Installed", "Version": "1.0"},
+                    {"ApplicationId": "com.soti.bad", "Name": "Removed", "Status": "Uninstalled"}
+                ])
+                .to_string(),
+            ),
+        ])?;
+        assert_eq!(probe_connection(&mut api).await.ok(), Some(Some(5)));
+        let fleet = read_fleet(&mut api).await.ok().unwrap_or_default();
+        assert_eq!(fleet.devices.len(), 1);
+        assert_eq!(fleet.enterprise_id, "mobicontrol.example.com");
+        let apps = read_apps(&mut api, "s1").await.ok().unwrap_or_default();
+        assert_eq!(apps.len(), 1);
+
+        let mut bad_api = soti_api(vec![Answer::new(200, json!({"error": "bad"}).to_string())])?;
+        assert!(probe_connection(&mut bad_api).await.is_err());
+        Ok(())
+    }
 
     fn now() -> DateTime<Utc> {
         DateTime::from_timestamp(1_765_965_600, 0).unwrap_or_default()

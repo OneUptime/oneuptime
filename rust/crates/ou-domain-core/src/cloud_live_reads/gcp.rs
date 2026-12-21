@@ -957,3 +957,286 @@ struct QuotaSeries {
     resource_labels: BTreeMap<String, String>,
     value: f64,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+    use axum::extract::Path;
+    use axum::http::StatusCode;
+    use axum::routing::{get, post};
+    use axum::Router;
+    use base64::Engine as _;
+    use ou_resource_policy::cloud_catalog::parse_cloud_command;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
+
+    fn test_gcp_settings(
+        token_uri: &str,
+    ) -> Result<ConnectionSettings, Box<dyn std::error::Error>> {
+        let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+        let der: Pkcs8V1Der<'_> = key.as_der()?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+        let pem = format!("-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n");
+        let sa = json!({
+            "type": "service_account",
+            "project_id": "acme-prod-1",
+            "private_key_id": "kid-test-12345",
+            "private_key": pem,
+            "client_email": "reader@acme-prod-1.iam.gserviceaccount.com",
+            "token_uri": token_uri,
+        })
+        .to_string();
+        Ok(ConnectionSettings {
+            project_id: Uuid::nil(),
+            connection_id: Uuid::nil(),
+            provider: "gcp".to_string(),
+            config: Map::from_iter([("projectId".into(), json!("acme-prod-1"))]),
+            secrets: Map::from_iter([("serviceAccountJson".into(), json!(sa))]),
+        })
+    }
+
+    fn make_target(
+        argv: &[&str],
+        account_id: &str,
+    ) -> Result<LiveReadTarget, Box<dyn std::error::Error>> {
+        let args: Vec<String> = argv.iter().map(|s| (*s).to_string()).collect();
+        let command = parse_cloud_command(CloudProvider::Gcp, &args).map_err(|e| e.to_string())?;
+        let resource = command.resource.clone().ok_or("parsed resource")?;
+        Ok(LiveReadTarget {
+            command,
+            resource,
+            account_id: account_id.to_string(),
+            inventory: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn gcp_live_read_covers_describe_events_quotas_logs_and_helpers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Pure helpers
+        assert_eq!(to_logging_string(r#"a"b\c"#), r#""a\"b\\c""#);
+        assert!(is_project("acme-prod-1"));
+        assert!(is_project("123456789"));
+        assert!(!is_project("BAD_PROJECT"));
+        assert_eq!(shown_gcp_attribute("envVars", &json!("secret")), None);
+        assert_eq!(
+            shown_gcp_attribute("plainStr", &json!("ok")).as_deref(),
+            Some("ok")
+        );
+        assert_eq!(
+            shown_gcp_attribute("arr", &json!(["a", "b"])).as_deref(),
+            Some("a, b")
+        );
+        assert_eq!(shown_gcp_attribute("otherObj", &json!({"x": 1})), None);
+        assert!(shown_gcp_attribute(
+            "traffic",
+            &json!([{"revisionName": "rev-1", "percent": 100, "secret": "hidden"}])
+        )
+        .is_some_and(|s| s.contains("revisionName=rev-1") && !s.contains("hidden")));
+        assert_eq!(shown_value(&json!(["x", 2]), 50), "x, 2");
+        assert!(shown_value(&json!({"a": "long".repeat(20)}), 12).ends_with('…'));
+
+        let run_id = "//run.googleapis.com/projects/acme-prod-1/locations/us-central1/services/api";
+        let vm_id =
+            "//compute.googleapis.com/projects/acme-prod-1/zones/us-central1-a/instances/web-1";
+        let sql_id = "//sqladmin.googleapis.com/projects/acme-prod-1/instances/pg-1";
+
+        let app = Router::new()
+            .route(
+                "/token",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        json!({"access_token": "gcp-live-tok", "expires_in": 3600}).to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/{*rest}",
+                get(|Path(rest): Path<String>| async move {
+                    if rest.contains("searchAllResources") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "results": [{
+                                    "name": "//run.googleapis.com/projects/acme-prod-1/locations/us-central1/services/api",
+                                    "assetType": "run.googleapis.com/Service",
+                                    "displayName": "api",
+                                    "state": "READY",
+                                    "location": "us-central1",
+                                    "description": "Main API",
+                                    "createTime": "2026-01-01T00:00:00Z",
+                                    "updateTime": "2026-01-02T00:00:00Z",
+                                    "parentFullResourceName": "//cloudresourcemanager.googleapis.com/projects/acme-prod-1",
+                                    "labels": {"env": "prod"},
+                                    "networkTags": ["web"],
+                                    "additionalAttributes": {
+                                        "secretKey": "must-hide",
+                                        "traffic": [{"revisionName": "api-00001", "percent": 100}],
+                                        "ingress": "all"
+                                    }
+                                }]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if rest.contains("timeSeries") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "timeSeries": [
+                                    {
+                                        "metric": { "labels": { "quota_metric": "sqladmin.googleapis.com/instances", "limit_name": "InstancesPerProject" } },
+                                        "resource": { "labels": { "service": "sqladmin.googleapis.com", "location": "global" } },
+                                        "points": [{ "value": { "int64Value": "10" } }]
+                                    },
+                                    {
+                                        "metric": { "labels": { "quota_metric": "sqladmin.googleapis.com/instances", "limit_name": "TightLimit" } },
+                                        "resource": { "labels": { "service": "sqladmin.googleapis.com", "location": "global" } },
+                                        "points": [{ "value": { "doubleValue": 5.0 } }]
+                                    }
+                                ]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    (StatusCode::OK, "{}".to_string())
+                })
+                .post(|Path(rest): Path<String>, body: String| async move {
+                    if rest.contains("token") {
+                        return (
+                            StatusCode::OK,
+                            json!({"access_token": "gcp-live-tok", "expires_in": 3600}).to_string(),
+                        );
+                    }
+                    if rest.contains("entries:list") {
+                        if body.contains("cloudaudit") {
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "entries": [
+                                        {
+                                            "timestamp": "2026-12-18T10:00:00Z",
+                                            "protoPayload": {
+                                                "methodName": "google.cloud.run.v2.Services.UpdateService",
+                                                "resourceName": "projects/acme-prod-1/locations/us-central1/services/api/revisions/r1",
+                                                "authenticationInfo": { "principalEmail": "dev@acme.com" },
+                                                "status": { "code": 7, "message": "denied" }
+                                            }
+                                        }
+                                    ]
+                                })
+                                .to_string(),
+                            );
+                        }
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "entries": [
+                                    {
+                                        "timestamp": "2026-12-18T10:01:00Z",
+                                        "severity": "ERROR",
+                                        "httpRequest": { "requestMethod": "GET", "requestUrl": "/health", "status": 500, "latency": "0.12s" },
+                                        "jsonPayload": { "message": "db down" }
+                                    },
+                                    {
+                                        "timestamp": "2026-12-18T10:00:00Z",
+                                        "severity": "DEFAULT",
+                                        "jsonPayload": { "custom": 123 }
+                                    }
+                                ]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    (StatusCode::OK, "{}".to_string())
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let base = format!("http://{addr}");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &base,
+            AwsKeys {
+                access_key_id: "k".to_string(),
+                secret_access_key: "s".to_string(),
+                session_token: None,
+            },
+        )?;
+        let settings = test_gcp_settings("https://oauth2.googleapis.com/token")?;
+        let budget = ReadBudget::new(20, std::time::Duration::from_secs(10));
+        let now = Utc::now();
+        let mut secrets = Vec::new();
+
+        // 1. describe found (Cloud Run service) + NotFound (VM not in Asset response)
+        let t_desc = make_target(&["cloud", "describe", run_id], "acme-prod-1")?;
+        let desc = read(&clouds, &settings, &t_desc, &budget, now, &mut secrets)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(desc.contains("run.googleapis.com/Service"));
+        assert!(desc.contains("revisionName=api-00001"));
+        assert!(!desc.contains("must-hide"));
+        assert!(secrets.iter().any(|s| s == "gcp-live-tok"));
+
+        let t_missing = make_target(&["cloud", "describe", vm_id], "acme-prod-1")?;
+        assert!(matches!(
+            read(&clouds, &settings, &t_missing, &budget, now, &mut secrets).await,
+            Err(LiveReadFailure::NotFound(_))
+        ));
+
+        // 2. recent-events (Cloud Run v1 namespace filter + failed audit status)
+        let t_ev = make_target(
+            &["cloud", "recent-events", run_id, "--hours", "1"],
+            "acme-prod-1",
+        )?;
+        let ev = read(&clouds, &settings, &t_ev, &budget, now, &mut secrets)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(
+            ev.contains("UpdateService") && ev.contains("dev@acme.com") && ev.contains("failed: 7")
+        );
+
+        // 3. quota-usage (Cloud SQL -> sqladmin mapping + no-region global note)
+        let t_q = make_target(&["cloud", "quota-usage", sql_id], "acme-prod-1")?;
+        let q = read(&clouds, &settings, &t_q, &budget, now, &mut secrets)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(q.contains("sqladmin.googleapis.com/instances"));
+        assert!(q.contains("only the project-wide (global) quotas"));
+
+        // 4. read-logs (Cloud Run, GCE VM, Cloud SQL, and filtered)
+        for id in [run_id, vm_id, sql_id] {
+            let t_log = make_target(
+                &[
+                    "cloud",
+                    "read-logs",
+                    id,
+                    "--minutes",
+                    "5",
+                    "--filter",
+                    "down",
+                ],
+                "acme-prod-1",
+            )?;
+            let logs = read(&clouds, &settings, &t_log, &budget, now, &mut secrets)
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+            assert!(logs.contains("GET /health 500 0.12s db down"), "{logs}");
+        }
+
+        // 5. Invalid project id refused
+        let t_bad_proj = make_target(&["cloud", "describe", run_id], "BAD_ID")?;
+        assert!(matches!(
+            read(&clouds, &settings, &t_bad_proj, &budget, now, &mut secrets).await,
+            Err(LiveReadFailure::Refused(_))
+        ));
+        Ok(())
+    }
+}

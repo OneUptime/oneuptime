@@ -592,8 +592,114 @@ fn parse_app(value: &Value) -> Option<ProviderApp> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device_management::device::{compact, iso};
+    use crate::device_management::api::{Api, Budget};
+    use crate::device_management::device::{compact, iso, Provider};
+    use crate::device_management::settings::{Credentials, Settings};
+    use crate::device_management::transport::{Answer, Request, Transport, Unsent};
+    use async_trait::async_trait;
+    use parking_lot::Mutex;
     use serde_json::json;
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[derive(Debug)]
+    struct StubTransport(Mutex<VecDeque<Result<Answer, Unsent>>>);
+
+    #[async_trait]
+    impl Transport for StubTransport {
+        async fn check_allowed(&self, _request: &Request) -> Result<(), Unsent> {
+            Ok(())
+        }
+        async fn send(&self, _request: Request) -> Result<Answer, Unsent> {
+            self.0
+                .lock()
+                .pop_front()
+                .unwrap_or_else(|| Ok(Answer::new(200, "{}".to_string())))
+        }
+    }
+
+    fn esper_api(answers: Vec<Answer>) -> Result<Api, String> {
+        let transport = Arc::new(StubTransport(Mutex::new(
+            answers.into_iter().map(Ok).collect(),
+        )));
+        Api::new(
+            Settings {
+                provider: Provider::Esper,
+                tenant: "acme".to_string(),
+                credentials: Credentials::Esper {
+                    api_key: "esper-secret".to_string(),
+                },
+            },
+            transport,
+            Budget {
+                max_requests: 20,
+                max_duration: Duration::from_secs(10),
+                longest_pause: Duration::from_millis(1),
+            },
+        )
+        .map_err(|e| format!("{e:?}"))
+    }
+
+    #[tokio::test]
+    async fn esper_probe_read_fleet_and_read_apps_cover_groups_check_ins_and_errors(
+    ) -> Result<(), String> {
+        let ent = "11111111-2222-3333-4444-555555555555";
+        let dev = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let mut api = esper_api(vec![
+            Answer::new(
+                200,
+                json!({"profile": {"enterprise": ent, "role": "Enterprise Admin"}}).to_string(),
+            ),
+            Answer::new(200, json!({"content": {"count": 7, "results": []}}).to_string()),
+            // read_fleet: user_info, devices, groups, heartbeats
+            Answer::new(
+                200,
+                json!({"profile": {"enterprise": ent, "role": "Enterprise Admin"}}).to_string(),
+            ),
+            Answer::new(
+                200,
+                json!({
+                    "content": {
+                        "results": [
+                            {"id": dev, "platform": "ANDROID", "name": "Kiosk 1", "group_id": "g1"},
+                            {"id": "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee", "platform": "APPLE", "name": "iPad 1", "last_seen": "2026-11-16T09:00:00Z"}
+                        ]
+                    }
+                })
+                .to_string(),
+            ),
+            Answer::new(
+                200,
+                json!({"results": [{"id": "g1", "name": "Store 1", "path": "Root/Store 1"}]}).to_string(),
+            ),
+            Answer::new(
+                200,
+                json!({"results": [{"device_id": dev, "timestamp": "2026-11-16T10:00:00Z"}]}).to_string(),
+            ),
+            // read_apps
+            Answer::new(
+                200,
+                json!({"results": [{"package_name": "com.acme.pos", "app_name": "POS", "version_name": "1.0", "state": "SHOW"}]}).to_string(),
+            ),
+        ])?;
+        assert_eq!(
+            probe_connection(&mut api).await.ok(),
+            Some((Some(7), Some("Enterprise Admin".to_string())))
+        );
+        let since = DateTime::from_timestamp(1_794_820_000, 0).unwrap_or_default();
+        let fleet = read_fleet(&mut api, since).await.ok().unwrap_or_default();
+        assert_eq!(fleet.devices.len(), 2);
+        assert_eq!(fleet.groups.len(), 1);
+        assert_eq!(fleet.check_ins.len(), 2);
+        let apps = read_apps(&mut api, ent, dev).await.ok().unwrap_or_default();
+        assert_eq!(apps.len(), 1);
+
+        // Missing enterprise id fails
+        let mut bad_api = esper_api(vec![Answer::new(200, json!({"profile": {}}).to_string())])?;
+        assert!(probe_connection(&mut bad_api).await.is_err());
+        Ok(())
+    }
 
     #[test]
     fn an_android_device_is_read_with_its_storage_in_bytes() {

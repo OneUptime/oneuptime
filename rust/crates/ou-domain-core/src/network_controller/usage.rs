@@ -644,3 +644,158 @@ pub fn usage_row_batches(
     }
     batches
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_records_capping_health_and_batching_cover_all_kinds() {
+        let now = DateTime::from_timestamp(1_794_830_000, 0).unwrap_or_default();
+        let window = Window {
+            start: now - chrono::Duration::minutes(15),
+            end: now,
+        };
+        let appliance = ControllerDevice {
+            serial: "Q2QN-ABCD-1234".to_string(),
+            name: "HQ-MX85".to_string(),
+            model: "MX85".to_string(),
+            product_type: "appliance".to_string(),
+            controller_network_id: "N_100".to_string(),
+            ..ControllerDevice::default()
+        };
+        let switch = ControllerDevice {
+            serial: "Q2SW-9999".to_string(),
+            product_type: "switch".to_string(),
+            ..ControllerDevice::default()
+        };
+        let appliances = appliances_of(&[appliance.clone(), switch]);
+        assert_eq!(appliances.len(), 1);
+
+        let mut net_names = HashMap::new();
+        net_names.insert("N_100".to_string(), "Headquarters".to_string());
+
+        // 1. uplink_records
+        let uplinks = uplink_records(
+            &[
+                json!({
+                    "networkId": "N_100",
+                    "byUplink": [
+                        {"serial": "q2qn-abcd-1234", "interface": "wan1", "sent": 1000, "received": 2500},
+                        {"serial": "q2qn-abcd-1234", "interface": "", "sent": 0, "received": 0}
+                    ]
+                }),
+                json!({"networkId": ""}),
+            ],
+            &appliances,
+            &net_names,
+            window,
+        );
+        assert_eq!(uplinks.len(), 1);
+        assert_eq!(uplinks[0].device_serial, "Q2QN-ABCD-1234");
+        assert_eq!(uplinks[0].device_name, "HQ-MX85");
+        assert_eq!(uplinks[0].controller_network_name, "Headquarters");
+
+        // 2. uplink_health_records (averages multiple samples + default uplink name)
+        let health = uplink_health_records(
+            &[
+                json!({
+                    "networkId": "N_100",
+                    "serial": "q2qn-abcd-1234",
+                    "uplink": "",
+                    "timeSeries": [
+                        {"lossPercent": 2.0, "latencyMs": 10.0},
+                        {"lossPercent": 4.0, "latencyMs": 20.0}
+                    ]
+                }),
+                json!({
+                    "networkId": "N_100",
+                    "serial": "q2qn-abcd-1234",
+                    "uplink": "",
+                    "timeSeries": [{"lossPercent": 6.0, "latencyMs": 30.0}]
+                }),
+            ],
+            &appliances,
+            &net_names,
+            window,
+        );
+        assert_eq!(health.len(), 1);
+        assert_eq!(health[0].interface_name, "uplink");
+        assert_eq!(health[0].loss_percent, Some(4.0));
+        assert_eq!(health[0].latency_ms, Some(20.0));
+
+        // 3. application_records + cap_records overflow summing
+        let mut raw_apps = Vec::new();
+        for i in 0..(MAX_APPLICATION_ROWS + 5) {
+            raw_apps.push(json!({
+                "application": if i == 0 { "" } else { "HTTPS" },
+                "destination": format!("198.51.100.{}", i % 200),
+                "protocol": "tcp",
+                "port": 443,
+                "sent": (i + 1) as f64,
+                "recv": (i + 2) as f64,
+                "flows": 10,
+                "numClients": 3
+            }));
+        }
+        raw_apps.push(json!({"sent": 0, "recv": 0, "flows": 0}));
+        let apps = application_records(&raw_apps, "N_100", "Headquarters", window);
+        assert_eq!(apps.len(), MAX_APPLICATION_ROWS + 1);
+        assert!(apps
+            .last()
+            .is_some_and(|r| r.application.is_empty() && r.flows > 0.0));
+
+        // 4. client_records + cap_records overflow summing
+        let mut raw_clients = Vec::new();
+        for i in 0..(MAX_CLIENT_ROWS + 3) {
+            raw_clients.push(json!({
+                "id": format!("c-{i}"),
+                "mac": format!("AA:BB:CC:00:00:{:02X}", i % 250),
+                "ip": format!("10.0.1.{}", i % 250),
+                "description": format!("Laptop {i}"),
+                "manufacturer": "Apple",
+                "usage": {"sent": (i + 1) as f64, "recv": 5.0}
+            }));
+        }
+        let clients = client_records(&raw_clients, "N_100", "Headquarters", window);
+        assert_eq!(clients.len(), MAX_CLIENT_ROWS + 1);
+
+        // 5. usage_row_batches: skips already-stored windows and maps serial/network to device UUID
+        let dev_id = Uuid::new_v4();
+        let owner = RowOwner {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            ingested_at: now,
+        };
+        let mut matches = DeviceMatches::default();
+        matches
+            .by_serial
+            .insert("Q2QN-ABCD-1234".to_string(), dev_id);
+        matches.by_network.insert("N_100".to_string(), dev_id);
+
+        let mut stored = HashSet::new();
+        stored.insert(WindowKey::new(
+            UsageKind::UplinkHealth,
+            "N_100",
+            window.start,
+        ));
+        assert_eq!(
+            WindowKey::new(UsageKind::Uplink, "N_100", window.start).start_ms(),
+            window.start.timestamp_millis()
+        );
+
+        let mut all = Vec::new();
+        all.extend(uplinks);
+        all.extend(health);
+        all.extend(apps.into_iter().take(2));
+        all.extend(clients.into_iter().take(2));
+        let batches = usage_row_batches(&all, &stored, owner, &matches);
+        assert!(!batches.is_empty());
+        assert_eq!(batches[0][0]["networkDeviceId"], json!(dev_id.to_string()));
+        // Stored UplinkHealth was excluded
+        assert!(batches
+            .iter()
+            .flatten()
+            .all(|row| row["kind"] != json!(UsageKind::UplinkHealth.as_str())));
+    }
+}

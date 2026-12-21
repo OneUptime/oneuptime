@@ -467,3 +467,129 @@ impl Clouds {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::Router;
+    use serde_json::json;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn clouds_helpers_identity_caching_tokens_and_dispatch_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(sts_home_region("cn-north-1"), "cn-north-1");
+        assert_eq!(sts_home_region("us-gov-west-1"), "us-gov-west-1");
+        assert_eq!(sts_home_region("eu-west-1"), "us-east-1");
+        let mut env = EnvSource::new();
+        env.set("AWS_REGION", "us-gov-east-1");
+        assert_eq!(server_sts_region(&env), "us-gov-west-1");
+        assert_eq!(server_sts_region(&EnvSource::new()), "us-east-1");
+
+        assert!(not_made("AWS", "Foo").message.contains("Foo"));
+        assert_eq!(needs(Some("t3.small"), "size").ok(), Some("t3.small"));
+        assert!(needs(Some(""), "size").is_err());
+        assert!(needs(None, "size").is_err());
+
+        // Local STS server for aws_server_identity + cache hit
+        let app = Router::new().route(
+            "/aws/sts/{region}/",
+            any(|| async {
+                (
+                    StatusCode::OK,
+                    "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account><Arn>arn:aws:iam::123456789012:user/oneuptime</Arn><UserId>AIDA123</UserId></GetCallerIdentityResult></GetCallerIdentityResponse>",
+                )
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let keys = AwsKeys {
+            access_key_id: "AKIAEXAMPLE123456789".to_string(),
+            secret_access_key: "secret".to_string(),
+            session_token: None,
+        };
+        let clouds = Clouds::local(&format!("http://{addr}"), keys.clone())?;
+        assert!(clouds.is_local());
+        assert!(clouds
+            .endpoints()
+            .aws("ec2", "us-east-1")
+            .contains("127.0.0.1"));
+        assert!(format!("{clouds:?}").contains("Clouds"));
+
+        // Token caching
+        clouds.keep_token("k1".to_string(), "tok-1", 3600);
+        assert_eq!(clouds.kept_token("k1").as_deref(), Some("tok-1"));
+        clouds.keep_token("short".to_string(), "tok-2", 30);
+        assert_eq!(clouds.kept_token("short"), None);
+
+        // Wait helpers (instant under Clouds::local)
+        clouds.wait_as_asked(Duration::from_millis(1)).await;
+        clouds
+            .pause_as_asked(1, Some(Duration::from_millis(1)))
+            .await;
+        clouds.pause_as_asked(1, None).await;
+
+        // aws_server_keys & aws_server_identity (uncached + cached)
+        let resolved_keys = clouds.aws_server_keys("us-east-1").await?;
+        assert_eq!(resolved_keys.access_key_id, "AKIAEXAMPLE123456789");
+        let id1 = clouds.aws_server_identity().await;
+        assert_eq!(
+            id1.as_ref().map(|i| i.account.as_str()),
+            Some("123456789012")
+        );
+        let id2 = clouds.aws_server_identity().await;
+        assert_eq!(id2, id1);
+
+        // apply / undo dispatch on unknown provider & invalid settings
+        let empty = Map::new();
+        let settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "other".to_string(),
+            config: Map::new(),
+            secrets: Map::new(),
+        };
+        let target = Target {
+            provider: "other".to_string(),
+            target_type: "Instance".to_string(),
+            id: "i-1".to_string(),
+            location: "us-east-1".to_string(),
+            account: "123".to_string(),
+            resource_group: None,
+            arm_id: None,
+            gcp_scope: None,
+        };
+        let run = Run {
+            action_id: "a1",
+            kind: "StopInstance",
+            target: &target,
+            to: None,
+            final_snapshot: false,
+            progress: &empty,
+            applied: &empty,
+        };
+        assert!(clouds.apply(&settings, "oracle", &run).await.is_err());
+        assert!(clouds.undo(&settings, "oracle", &run).await.is_err());
+        assert!(Clouds::gcp_service_account_email(&settings).is_err());
+
+        // Clouds::new with EnvSource (no AWS credentials) fails gracefully
+        let real_clouds = Clouds::new(Arc::new(EnvSource::new()))?;
+        assert!(!real_clouds.is_local());
+        assert!(format!("{real_clouds:?}").contains("AwsIdentity::Server"));
+        let mut env_keys = EnvSource::new();
+        env_keys.set("CLOUD_CONNECT_AWS_ACCESS_KEY_ID", "AKIAENV");
+        env_keys.set("CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY", "SECRETENV");
+        let env_clouds = Clouds::new(Arc::new(env_keys))?;
+        let env_resolved = env_clouds.aws_server_keys("us-east-1").await?;
+        assert_eq!(env_resolved.access_key_id, "AKIAENV");
+        let _ = json!({});
+        Ok(())
+    }
+}

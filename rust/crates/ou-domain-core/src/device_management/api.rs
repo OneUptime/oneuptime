@@ -1018,3 +1018,486 @@ fn read_token_error(provider: Provider, answer: &Answer) -> (FailureKind, &'stat
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device_management::settings::IntuneHosts;
+    use async_trait::async_trait;
+    use parking_lot::Mutex;
+    use serde_json::json;
+    use std::collections::{BTreeMap, VecDeque};
+
+    #[derive(Debug, Default)]
+    struct StubTransport {
+        check_err: Mutex<Option<Unsent>>,
+        responses: Mutex<VecDeque<Result<Answer, Unsent>>>,
+        seen: Mutex<Vec<Request>>,
+    }
+
+    impl StubTransport {
+        fn with_responses(items: Vec<Result<Answer, Unsent>>) -> Arc<Self> {
+            Arc::new(Self {
+                check_err: Mutex::new(None),
+                responses: Mutex::new(items.into()),
+                seen: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl Transport for StubTransport {
+        async fn check_allowed(&self, _request: &Request) -> Result<(), Unsent> {
+            if let Some(err) = self.check_err.lock().clone() {
+                return Err(err);
+            }
+            Ok(())
+        }
+
+        async fn send(&self, request: Request) -> Result<Answer, Unsent> {
+            self.seen.lock().push(request);
+            self.responses
+                .lock()
+                .pop_front()
+                .unwrap_or_else(|| Ok(Answer::new(200, "{}".to_string())))
+        }
+    }
+
+    fn fast_budget(max_requests: usize) -> Budget {
+        Budget {
+            max_requests,
+            max_duration: Duration::from_secs(30),
+            longest_pause: Duration::from_millis(1),
+        }
+    }
+
+    fn ans_with_headers(status: u16, body: &str, hdrs: &[(&str, &str)]) -> Result<Answer, Unsent> {
+        let mut a = Answer::new(status, body.to_string());
+        a.headers = hdrs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect::<BTreeMap<_, _>>();
+        Ok(a)
+    }
+
+    fn esper_settings() -> Settings {
+        Settings {
+            provider: Provider::Esper,
+            tenant: "acme".to_string(),
+            credentials: Credentials::Esper {
+                api_key: "esper-secret-key-9999".to_string(),
+            },
+        }
+    }
+
+    fn intune_settings() -> Settings {
+        Settings {
+            provider: Provider::Intune,
+            tenant: "contoso.onmicrosoft.com".to_string(),
+            credentials: Credentials::Intune {
+                client_id: "11111111-1111-1111-1111-111111111111".to_string(),
+                client_secret: "entra-super-secret".to_string(),
+                hosts: IntuneHosts {
+                    login: "https://login.microsoftonline.com",
+                    graph: "https://graph.microsoft.com",
+                },
+            },
+        }
+    }
+
+    fn ws1_oauth_settings() -> Settings {
+        Settings {
+            provider: Provider::WorkspaceOne,
+            tenant: "as123.awmdm.com".to_string(),
+            credentials: Credentials::WorkspaceOneOAuth {
+                client_id: "ws1-cid".to_string(),
+                client_secret: "ws1-super-secret".to_string(),
+                region: "na",
+            },
+        }
+    }
+
+    fn ws1_basic_settings() -> Settings {
+        Settings {
+            provider: Provider::WorkspaceOne,
+            tenant: "as123.awmdm.com".to_string(),
+            credentials: Credentials::WorkspaceOneBasic {
+                username: "admin".to_string(),
+                password: "basic-password-123".to_string(),
+                api_key: "tenant-api-key-999".to_string(),
+            },
+        }
+    }
+
+    fn soti_settings() -> Settings {
+        Settings {
+            provider: Provider::Soti,
+            tenant: "acme.mobicontrolcloud.com".to_string(),
+            credentials: Credentials::Soti {
+                client_id: "soti-cid".to_string(),
+                client_secret: "soti-secret-xyz".to_string(),
+                username: "soti-user".to_string(),
+                password: "soti-pass-xyz".to_string(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn api_urls_redirects_retries_rate_limits_budget_and_redaction(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Invalid base URL refused
+        let bad = Settings {
+            provider: Provider::WorkspaceOne,
+            tenant: "bad host with spaces".to_string(),
+            credentials: Credentials::WorkspaceOneBasic {
+                username: "u".to_string(),
+                password: "p".to_string(),
+                api_key: "k".to_string(),
+            },
+        };
+        assert!(Api::new(bad, StubTransport::with_responses(vec![]), fast_budget(5)).is_err());
+
+        // Esper: url_of, next_page (allowed + outside), redirect within API, 429 retry-after, 500 retry, secret redaction + truncation
+        let transport = StubTransport::with_responses(vec![
+            ans_with_headers(302, "", &[("location", "/api/v0/devices?page=2")]),
+            ans_with_headers(
+                429,
+                r#"{"message":"slow down esper-secret-key-9999"}"#,
+                &[("retry-after", "0.001")],
+            ),
+            Ok(Answer::new(503, r#"{"detail":"busy"}"#.to_string())),
+            Ok(Answer::new(200, r#"{"results":[]}"#.to_string())),
+            // Retry-after > 60s fails immediately with 429
+            ans_with_headers(
+                429,
+                r#"{"errors":["too fast","too fast"],"error":"esper-secret-key-9999"}"#,
+                &[("retry-after", "120")],
+            ),
+        ]);
+        let mut api = Api::new(esper_settings(), transport.clone(), fast_budget(20))
+            .map_err(|e| e.message)?;
+        assert_eq!(api.provider(), Provider::Esper);
+        assert_eq!(api.tenant(), "acme");
+        assert!(api.has_budget_for(1));
+        assert_eq!(
+            api.url_of("/v0/devices", &[("limit", "10"), ("state", "1")]),
+            "https://acme-api.esper.cloud/api/v0/devices?limit=10&state=1"
+        );
+        assert!(api.next_page("/api/v0/devices?offset=10", "list").is_ok());
+        assert!(api
+            .next_page("https://evil.example/api/v0/devices", "list")
+            .is_err());
+
+        let ok = api.get("/v0/devices", &[], "device list").await;
+        assert!(ok.is_ok());
+        assert!(api.was_rate_limited());
+        assert_eq!(api.request_count(), 4);
+
+        // Outside-API URL refused before sending
+        let outside = api
+            .get_url(
+                "https://other.esper.cloud/api/v0/devices".to_string(),
+                "next",
+            )
+            .await;
+        assert!(matches!(outside, Err(Stop::Failed(_))));
+
+        // Retry-after > 60s fails with redacted secret
+        let rate_err = api.get("/v0/devices", &[], "device list").await;
+        assert!(matches!(
+            &rate_err,
+            Err(Stop::Failed(f))
+                if f.kind == FailureKind::RateLimited
+                    && !f.message.contains("esper-secret-key-9999")
+                    && f.message.contains(REDACTED)
+        ));
+
+        // Redaction truncation > 1000 chars + retry_after_seconds RFC2822
+        let long_msg = format!("{} esper-secret-key-9999", "a".repeat(1200));
+        let redacted = api.redact(&long_msg);
+        assert!(redacted.ends_with("... (truncated)"));
+        assert!(!redacted.contains("esper-secret-key-9999"));
+        let future_http_date = (Utc::now() + chrono::Duration::seconds(5)).to_rfc2822();
+        assert!(retry_after_seconds(Some(&future_http_date), Utc::now()).is_some());
+        assert_eq!(retry_after_seconds(Some("not-a-date"), Utc::now()), None);
+
+        // Redirect loop (>MAX_REDIRECTS) + POST redirect refused + transport failure retry + budget spent
+        let loop_transport = StubTransport::with_responses(vec![
+            ans_with_headers(302, "", &[("location", "/api/v0/r1")]),
+            ans_with_headers(302, "", &[("location", "/api/v0/r2")]),
+            ans_with_headers(302, "", &[("location", "/api/v0/r3")]),
+            ans_with_headers(302, "", &[("location", "/api/v0/r4")]),
+            Err(Unsent::Failed("reset by peer".to_string())),
+            Err(Unsent::Failed("reset by peer".to_string())),
+        ]);
+        let mut api2 =
+            Api::new(esper_settings(), loop_transport, fast_budget(6)).map_err(|e| e.message)?;
+        assert!(matches!(
+            api2.get("/v0/r0", &[], "redir").await,
+            Err(Stop::Failed(_))
+        ));
+        assert!(matches!(
+            api2.post_json("/v0/search", &json!({"a":1}), "search")
+                .await,
+            Err(Stop::Failed(Failure {
+                kind: FailureKind::Unavailable,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            api2.get("/v0/more", &[], "budget").await,
+            Err(Stop::BudgetSpent)
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn intune_workspace_one_and_soti_token_auth_renewal_and_error_formatting(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Intune: token mint -> 401 renews once -> 200 -> 403 permission hint -> 400 tenant license hint
+        let intune_tr = StubTransport::with_responses(vec![
+            Ok(Answer::new(
+                200,
+                r#"{"access_token":"tok-1","expires_in":3600}"#.to_string(),
+            )),
+            Ok(Answer::new(
+                401,
+                r#"{"error":{"code":"InvalidAuthenticationToken","message":"expired"}}"#.to_string(),
+            )),
+            Ok(Answer::new(
+                200,
+                r#"{"access_token":"tok-2","expires_in":3600}"#.to_string(),
+            )),
+            Ok(Answer::new(200, r#"{"value":[]}"#.to_string())),
+            Ok(Answer::new(
+                403,
+                r#"{"error":{"code":"Forbidden","message":"no perms Trace ID: 123"}}"#.to_string(),
+            )),
+            Ok(Answer::new(
+                400,
+                r#"{"error":{"code":"BadRequest","message":"Request not applicable to target tenant"}}"#
+                    .to_string(),
+            )),
+        ]);
+        let mut intune =
+            Api::new(intune_settings(), intune_tr, fast_budget(20)).map_err(|e| e.message)?;
+        assert!(intune
+            .next_page("https://graph.microsoft.com/beta/devices", "list")
+            .is_ok());
+        assert!(intune
+            .next_page("https://evil.microsoft.com/v1.0/devices", "list")
+            .is_err());
+        assert!(intune
+            .get("/v1.0/deviceManagement/managedDevices", &[], "devices")
+            .await
+            .is_ok());
+        assert!(matches!(
+            intune
+                .get("/v1.0/deviceManagement/managedDevices", &[], "devices")
+                .await,
+            Err(Stop::Failed(f))
+                if f.kind == FailureKind::Permission && f.message.contains(INTUNE_READ_PERMISSION)
+        ));
+        assert!(matches!(
+            intune
+                .get("/v1.0/deviceManagement/managedDevices", &[], "devices")
+                .await,
+            Err(Stop::Failed(Failure {
+                kind: FailureKind::Settings,
+                ..
+            }))
+        ));
+
+        // Intune token errors (7000215/7000222, 700016, 90002, invalid_client, 429, missing access_token)
+        for (status, body, expected_kind) in [
+            (
+                401,
+                r#"{"error":"invalid_client","error_codes":[7000222],"error_description":"expired Trace ID: x"}"#,
+                FailureKind::Authentication,
+            ),
+            (
+                400,
+                r#"{"error":"unauthorized_client","error_codes":[700016],"error_description":"missing app"}"#,
+                FailureKind::Settings,
+            ),
+            (
+                400,
+                r#"{"error":"invalid_request","error_codes":[90002],"error_description":"no tenant"}"#,
+                FailureKind::Settings,
+            ),
+            (
+                401,
+                r#"{"error":"invalid_client","error_description":"bad creds"}"#,
+                FailureKind::Authentication,
+            ),
+            (429, r#"{"error":"throttled"}"#, FailureKind::RateLimited),
+            (200, r#"{"expires_in":3600}"#, FailureKind::Other),
+        ] {
+            let tr = StubTransport::with_responses(vec![Ok(Answer::new(status, body.to_string()))]);
+            let mut api = Api::new(intune_settings(), tr, fast_budget(5)).map_err(|e| e.message)?;
+            assert!(matches!(
+                api.get("/v1.0/devices", &[], "list").await,
+                Err(Stop::Failed(f)) if f.kind == expected_kind
+            ));
+        }
+
+        // 2. Workspace ONE OAuth + Basic: check_target_allowed refusal, token errors, 429 quota, 403, 400 org group
+        let ws1_refused_tr = StubTransport::with_responses(vec![]);
+        *ws1_refused_tr.check_err.lock() = Some(Unsent::Refused("private IP blocked".to_string()));
+        let mut ws1_refused = Api::new(ws1_oauth_settings(), ws1_refused_tr, fast_budget(5))
+            .map_err(|e| e.message)?;
+        assert!(matches!(
+            ws1_refused.get("/mdm/devices/search", &[], "search").await,
+            Err(Stop::Failed(Failure {
+                kind: FailureKind::Settings,
+                ..
+            }))
+        ));
+
+        let ws1_tr = StubTransport::with_responses(vec![
+            Ok(Answer::new(
+                200,
+                r#"{"access_token":"ws1-tok","expires_in":3600}"#.to_string(),
+            )),
+            Ok(Answer::new(
+                429,
+                r#"{"Message":"API quota exceeded","ErrorCode":1001}"#.to_string(),
+            )),
+            Ok(Answer::new(
+                403,
+                r#"{"message":{"detail":"forbidden"}}"#.to_string(),
+            )),
+            Ok(Answer::new(
+                400,
+                r#"{"message":"User has no organization group access"}"#.to_string(),
+            )),
+            Err(Unsent::Refused("loopback refused".to_string())),
+        ]);
+        let mut ws1 =
+            Api::new(ws1_oauth_settings(), ws1_tr, fast_budget(20)).map_err(|e| e.message)?;
+        assert!(matches!(
+            ws1.get("/mdm/devices/search", &[], "search").await,
+            Err(Stop::Failed(Failure {
+                kind: FailureKind::RateLimited,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            ws1.get("/mdm/devices/search", &[], "search").await,
+            Err(Stop::Failed(Failure {
+                kind: FailureKind::Permission,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            ws1.get("/mdm/devices/search", &[], "search").await,
+            Err(Stop::Failed(Failure {
+                kind: FailureKind::Permission,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            ws1.get("/mdm/devices/search", &[], "search").await,
+            Err(Stop::Failed(Failure {
+                kind: FailureKind::Settings,
+                ..
+            }))
+        ));
+
+        // Workspace ONE Basic auth header + token error branches
+        let ws1_basic_tr =
+            StubTransport::with_responses(vec![Ok(Answer::new(200, "{}".to_string()))]);
+        let mut ws1_basic = Api::new(ws1_basic_settings(), ws1_basic_tr.clone(), fast_budget(5))
+            .map_err(|e| e.message)?;
+        assert!(ws1_basic
+            .get("/mdm/devices/search", &[], "search")
+            .await
+            .is_ok());
+        assert!(ws1_basic_tr.seen.lock()[0]
+            .headers
+            .iter()
+            .any(|(k, _)| *k == "aw-tenant-code"));
+
+        for (status, body, expected_kind) in [
+            (
+                401,
+                r#"{"error":"invalid_client"}"#,
+                FailureKind::Authentication,
+            ),
+            (429, r#"{"error":"rate"}"#, FailureKind::RateLimited),
+            (404, "not found", FailureKind::Settings),
+            (500, "boom", FailureKind::Unavailable),
+        ] {
+            let tr = StubTransport::with_responses(vec![Ok(Answer::new(status, body.to_string()))]);
+            let mut api =
+                Api::new(ws1_oauth_settings(), tr, fast_budget(5)).map_err(|e| e.message)?;
+            assert!(matches!(
+                api.get("/mdm/devices", &[], "list").await,
+                Err(Stop::Failed(f)) if f.kind == expected_kind
+            ));
+        }
+
+        // 3. SOTI: token mint + Basic auth + 403/400 error shapes + token errors
+        let soti_tr = StubTransport::with_responses(vec![
+            Ok(Answer::new(
+                200,
+                r#"{"access_token":"soti-tok","expires_in":1800}"#.to_string(),
+            )),
+            Ok(Answer::new(
+                403,
+                r#"{"Message":"Denied","Data":["Missing View Groups"]}"#.to_string(),
+            )),
+            Ok(Answer::new(
+                400,
+                r#"{"error":"bad_req","error_description":"invalid filter"}"#.to_string(),
+            )),
+            Ok(Answer::new(500, "plain server error".to_string())),
+            Ok(Answer::new(500, "plain server error".to_string())),
+            Ok(Answer::new(500, "plain server error".to_string())),
+        ]);
+        let mut soti =
+            Api::new(soti_settings(), soti_tr, fast_budget(20)).map_err(|e| e.message)?;
+        assert!(matches!(
+            soti.get("/devices", &[], "devices").await,
+            Err(Stop::Failed(f))
+                if f.kind == FailureKind::Permission && f.message.contains("View Groups")
+        ));
+        assert!(matches!(
+            soti.get("/devices", &[], "devices").await,
+            Err(Stop::Failed(Failure {
+                kind: FailureKind::Other,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            soti.get("/devices", &[], "devices").await,
+            Err(Stop::Failed(Failure {
+                kind: FailureKind::Unavailable,
+                ..
+            }))
+        ));
+
+        for (status, body, expected_kind) in [
+            (
+                401,
+                r#"{"error":"invalid_client","error_description":"bad client"}"#,
+                FailureKind::Authentication,
+            ),
+            (
+                400,
+                r#"{"error":"invalid_grant","error_description":"bad user"}"#,
+                FailureKind::Authentication,
+            ),
+            (429, "slow", FailureKind::RateLimited),
+            (404, "missing", FailureKind::Settings),
+        ] {
+            let tr = StubTransport::with_responses(vec![Ok(Answer::new(status, body.to_string()))]);
+            let mut api = Api::new(soti_settings(), tr, fast_budget(5)).map_err(|e| e.message)?;
+            assert!(matches!(
+                api.get("/devices", &[], "list").await,
+                Err(Stop::Failed(f)) if f.kind == expected_kind
+            ));
+        }
+        Ok(())
+    }
+}

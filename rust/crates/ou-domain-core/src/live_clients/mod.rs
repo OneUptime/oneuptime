@@ -442,3 +442,176 @@ async fn meraki_count_paginated(
     }
     Ok(total)
 }
+
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::get;
+    use axum::Router;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn live_clients_shared_helpers_secrets_xml_sigv4_and_meraki_pagination_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Provider normalization
+        assert_eq!(normalize_device_management_provider("Esper"), Some("esper"));
+        assert_eq!(
+            normalize_device_management_provider("microsoft-intune"),
+            Some("intune")
+        );
+        assert_eq!(
+            normalize_device_management_provider("ws1"),
+            Some("workspaceone")
+        );
+        assert_eq!(
+            normalize_device_management_provider("mobicontrol"),
+            Some("soti")
+        );
+        assert_eq!(normalize_device_management_provider("unknown"), None);
+
+        // Encrypted + plaintext + rotated secrets decryption
+        let enc = ou_crypto::encrypt(r#"{"apiKey":"k1"}"#, "old-secret");
+        let dec = decrypt_secrets_text(&enc, Some("new-secret"), Some("old-secret"))?;
+        assert_eq!(dec.get("apiKey"), Some(&json!("k1")));
+        assert!(decrypt_secrets_text("", None, None)?.is_empty());
+        assert!(decrypt_secrets_text("null", None, None)?.is_empty());
+        assert!(decrypt_secrets_text("[1,2]", None, None).is_err());
+        assert!(decrypt_secrets_text("not-json", None, None).is_err());
+
+        // Secret / settings merging & prototype pollution filtering
+        let stored = json!({"a": "keep", "b": "drop"})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let incoming = json!({"a": "  ", "b": null, "c": "new", "__proto__": "x"})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let ms = merge_secrets_map(&stored, &incoming);
+        assert_eq!(ms.get("a"), Some(&json!("keep")));
+        assert!(!ms.contains_key("b"));
+        assert_eq!(ms.get("c"), Some(&json!("new")));
+        assert!(!ms.contains_key("__proto__"));
+        let mc = merge_settings_map(&stored, &incoming);
+        assert!(!mc.contains_key("__proto__"));
+        assert_eq!(
+            parse_optional_object(Some(&json!("{\"x\":1}"))).get("x"),
+            Some(&json!(1))
+        );
+        assert!(parse_optional_object(None).is_empty());
+
+        // XML extraction, scrubbing, role ARN, STS region, SigV4
+        assert_eq!(
+            extract_xml_tag("<Root><Code>Ok</Code></Root>", "Code").as_deref(),
+            Some("Ok")
+        );
+        assert_eq!(extract_xml_tag("<Root><Code></Code></Root>", "Code"), None);
+        assert_eq!(
+            scrub_secrets("token=abcd1234", &["abcd1234", "ab"]),
+            "token=[REDACTED]"
+        );
+        assert!(is_valid_aws_role_arn(
+            "arn:aws:iam::123456789012:role/ReadOnly"
+        ));
+        assert!(is_valid_aws_role_arn(
+            "arn:aws-cn:iam::123456789012:role/ReadOnly"
+        ));
+        assert!(!is_valid_aws_role_arn("arn:aws:iam::123:role/Bad"));
+        assert_eq!(
+            aws_sts_region_and_url(Some("arn:aws-us-gov:iam::123456789012:role/R")).0,
+            "us-gov-west-1"
+        );
+        assert_eq!(
+            aws_sts_region_and_url(Some("arn:aws-cn:iam::123456789012:role/R")).0,
+            "cn-north-1"
+        );
+        let sig_hdrs = sign_aws_sigv4(
+            "POST",
+            "https://sts.us-east-1.amazonaws.com/",
+            "us-east-1",
+            "sts",
+            "AKIAEXAMPLE",
+            "SECRETEXAMPLE",
+            Some("TOK"),
+            b"Action=GetCallerIdentity",
+            Utc::now(),
+        )?;
+        assert!(sig_hdrs.contains_key("authorization"));
+        assert!(sig_hdrs.contains_key("x-amz-security-token"));
+
+        // connection_read_job & external id
+        let job = connection_read_job("Cloud:Read", "cloudConnectionId", "CID-1", "PID-1");
+        assert_eq!(job.max_attempts, 1);
+        assert_eq!(job.idempotency_key.as_deref(), Some("cloud:read:cid-1"));
+        assert!(derive_aws_external_id("proj-1").starts_with("oneuptime-"));
+
+        // Meraki safe redirect + paginated count against local Axum
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let p2_link = format!("<http://{addr}/p2>; rel=next");
+        let app = Router::new()
+            .route(
+                "/p1",
+                get(|| async {
+                    let mut h = HeaderMap::new();
+                    if let Ok(v) = "/p1-real".parse() {
+                        h.insert("location", v);
+                    }
+                    (StatusCode::TEMPORARY_REDIRECT, h, String::new())
+                }),
+            )
+            .route(
+                "/p1-real",
+                get(move || {
+                    let link = p2_link.clone();
+                    async move {
+                        let mut h = HeaderMap::new();
+                        if let Ok(v) = link.parse() {
+                            h.insert("link", v);
+                        }
+                        (StatusCode::OK, h, json!([{"id": 1}, {"id": 2}]).to_string())
+                    }
+                }),
+            )
+            .route(
+                "/p2",
+                get(|| async { (StatusCode::OK, json!([{"id": 3}]).to_string()) }),
+            )
+            .route(
+                "/off-host",
+                get(|| async {
+                    let mut h = HeaderMap::new();
+                    if let Ok(v) = "https://evil.example/steal".parse() {
+                        h.insert("location", v);
+                    }
+                    (StatusCode::TEMPORARY_REDIRECT, h, String::new())
+                }),
+            );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let http = build_http_client()?;
+        let count = meraki_count_paginated(
+            &http,
+            &format!("http://{addr}/p1"),
+            "mk-key",
+            "meraki.com",
+            Some("127.0.0.1"),
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(count, 3);
+        let off = meraki_get_following_safe_redirects(
+            &http,
+            &format!("http://{addr}/off-host"),
+            "mk-key",
+            "meraki.com",
+            Some("127.0.0.1"),
+        )
+        .await;
+        assert!(off.is_err());
+        Ok(())
+    }
+}

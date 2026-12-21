@@ -1611,7 +1611,34 @@ fn log_line(columns: &[String], row: &[Value]) -> (Option<i64>, String) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::InventoryRow;
     use super::*;
+    use crate::cloud_savings::aws::AwsKeys;
+    use axum::extract::{OriginalUri, Path};
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::Router;
+    use ou_resource_policy::cloud_catalog::parse_cloud_command;
+    use ou_resource_policy::tokenize_resource_command;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
+
+    fn azure_target(cmd: &str, inventory: Option<InventoryRow>) -> Result<LiveReadTarget, String> {
+        let tokens = tokenize_resource_command(cmd).map_err(|e| format!("tokenize: {e:?}"))?;
+        let parsed = parse_cloud_command(CloudProvider::Azure, &tokens)
+            .map_err(|e| format!("parse {cmd}: {e:?}"))?;
+        let resource = parsed
+            .resource
+            .clone()
+            .ok_or_else(|| format!("missing resource in {cmd}"))?;
+        Ok(LiveReadTarget {
+            command: parsed,
+            resource,
+            account_id: "11111111-2222-3333-4444-555555555555".to_string(),
+            inventory,
+        })
+    }
 
     #[test]
     fn values_are_put_into_odata_and_kql_as_literals_of_their_own() {
@@ -1658,5 +1685,400 @@ mod tests {
             "Standard"
         );
         assert_eq!(plain(Some(&json!(true))), "yes");
+    }
+
+    #[tokio::test]
+    async fn azure_live_reads_cover_describes_resource_graph_events_quotas_and_logs(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route(
+                "/azure-login/{*rest}",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        json!({"access_token": "az-live-tok", "expires_in": 3600}).to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/azure-logs/{*rest}",
+                any(|| async {
+                    (
+                        StatusCode::OK,
+                        json!({
+                            "tables": [{
+                                "columns": [
+                                    {"name": "TimeGenerated"},
+                                    {"name": "$table"},
+                                    {"name": "Message"},
+                                    {"name": "Level"}
+                                ],
+                                "rows": [[
+                                    "2026-11-16T11:59:00.000Z",
+                                    "ContainerAppConsoleLogs_CL",
+                                    "upstream request timed out",
+                                    "Error"
+                                ]]
+                            }]
+                        })
+                        .to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/azure/{*rest}",
+                any(|Path(rest): Path<String>, OriginalUri(uri): OriginalUri| async move {
+                    let q = uri.query().unwrap_or("");
+                    if rest.contains("Microsoft.ResourceGraph/resources") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "data": [{
+                                    "id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/storage-acct",
+                                    "name": "storage-acct",
+                                    "type": "microsoft.storage/storageaccounts",
+                                    "location": "eastus",
+                                    "kind": "StorageV2",
+                                    "sku": {"name": "Standard_LRS", "tier": "Standard"},
+                                    "provisioningState": "Succeeded",
+                                    "tags": {"env": "prod"}
+                                }]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if rest.contains("availabilityStatuses/current") {
+                        if rest.contains("no-health") {
+                            return (StatusCode::NOT_FOUND, json!({"error": {"code": "NotFound"}}).to_string());
+                        }
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "properties": {
+                                    "availabilityState": "Degraded",
+                                    "summary": "Platform maintenance",
+                                    "reasonType": "Planned",
+                                    "occuredTime": "2026-11-16T11:00:00Z",
+                                    "detailedStatus": "Host rebooting",
+                                    "recentlyResolved": {
+                                        "unavailableSummary": "Brief blip",
+                                        "unavailableOccuredTime": "2026-11-16T10:00:00Z",
+                                        "resolvedTime": "2026-11-16T10:05:00Z"
+                                    },
+                                    "recommendedActions": [{"action": "Check app health"}]
+                                }
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if rest.contains("Microsoft.Insights/eventtypes/management/values") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "value": [{
+                                    "eventTimestamp": "2026-11-16T11:30:00Z",
+                                    "operationName": {"value": "Microsoft.Web/sites/restart/action", "localizedValue": "Restart Web App"},
+                                    "status": {"value": "Succeeded", "localizedValue": "Succeeded"},
+                                    "subStatus": {"localizedValue": "OK"},
+                                    "caller": "ops@acme.test",
+                                    "level": "Warning",
+                                    "category": {"value": "ServiceHealth"}
+                                }]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if rest.contains("Microsoft.Compute/locations/") && rest.contains("/usages") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "value": [
+                                    {"name": {"value": "cores", "localizedValue": "Total Regional vCPUs"}, "currentValue": 80, "limit": 100, "unit": "Count"},
+                                    {"name": {"value": "standardDSv3Family", "localizedValue": "Standard DSv3 Family vCPUs"}, "currentValue": 4, "limit": 100, "unit": "Count"}
+                                ]
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if rest.ends_with("/instanceView") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "statuses": [{"code": "PowerState/running", "displayStatus": "VM running", "level": "Warning", "time": "2026-11-16T10:00:00Z", "message": "Running"}],
+                                "vmAgent": {"vmAgentVersion": "2.9.0", "statuses": [{"displayStatus": "Ready"}]},
+                                "vmHealth": {"status": {"displayStatus": "Healthy"}},
+                                "osName": "Ubuntu",
+                                "osVersion": "22.04"
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if rest.contains("Microsoft.Web/sites/") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "name": "shop-api",
+                                "location": "eastus",
+                                "kind": "app,linux",
+                                "sku": {"name": "P1v3", "tier": "PremiumV3", "capacity": 2},
+                                "properties": {
+                                    "state": "Running",
+                                    "enabled": true,
+                                    "availabilityState": "Normal",
+                                    "defaultHostName": "shop-api.azurewebsites.net",
+                                    "httpsOnly": true,
+                                    "slotSwapStatus": {"sourceSlotName": "staging", "destinationSlotName": "production", "timestampUtc": "2026-11-16T09:00:00Z"},
+                                    "hostNames": ["shop-api.azurewebsites.net", "api.acme.test"]
+                                },
+                                "tags": {"env": "prod"}
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if rest.contains("Microsoft.App/containerApps/") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "name": "worker-ca",
+                                "location": "eastus",
+                                "properties": {
+                                    "provisioningState": "Succeeded",
+                                    "runningStatus": "Running",
+                                    "latestRevisionName": "worker-ca--rev2",
+                                    "configuration": {
+                                        "activeRevisionsMode": "Multiple",
+                                        "ingress": {
+                                            "fqdn": "worker.eastus.azurecontainerapps.io",
+                                            "traffic": [
+                                                {"revisionName": "worker-ca--rev2", "weight": 80, "label": "prod"},
+                                                {"latestRevision": true, "weight": 20}
+                                            ]
+                                        }
+                                    },
+                                    "template": {
+                                        "scale": {"minReplicas": 1, "maxReplicas": 10},
+                                        "containers": [{"name": "worker", "image": "ghcr.io/acme/worker:1.2", "resources": {"cpu": 0.5, "memory": "1Gi"}}]
+                                    }
+                                }
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if rest.contains("Microsoft.Compute/virtualMachines/") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "name": "web-vm-1",
+                                "location": "eastus",
+                                "properties": {
+                                    "hardwareProfile": {"vmSize": "Standard_D4s_v5"},
+                                    "provisioningState": "Succeeded",
+                                    "storageProfile": {
+                                        "osDisk": {"osType": "Linux"},
+                                        "imageReference": {"publisher": "Canonical", "offer": "ubuntu", "sku": "22_04", "version": "latest"}
+                                    }
+                                }
+                            })
+                            .to_string(),
+                        );
+                    }
+                    if rest.contains("Microsoft.Sql/servers/") && rest.contains("/failoverGroups/") {
+                        return (
+                            StatusCode::OK,
+                            json!({
+                                "name": "orders-fg",
+                                "location": "eastus",
+                                "properties": {
+                                    "replicationRole": "Primary",
+                                    "replicationState": "CATCH_UP",
+                                    "partnerServers": [{"id": "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg/providers/Microsoft.Sql/servers/dr", "location": "westus", "replicationRole": "Secondary"}],
+                                    "databases": ["/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg/providers/Microsoft.Sql/servers/pri/databases/orders"]
+                                }
+                            })
+                            .to_string(),
+                        );
+                    }
+                    (StatusCode::NOT_FOUND, format!("unmatched azure {rest}?{q}"))
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let clouds = Clouds::local(
+            &format!("http://{addr}"),
+            AwsKeys {
+                access_key_id: "AKIA".to_string(),
+                secret_access_key: "SECRET".to_string(),
+                session_token: None,
+            },
+        )?;
+        let mut config = Map::new();
+        config.insert(
+            "tenantId".to_string(),
+            json!("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+        );
+        config.insert("clientId".to_string(), json!("client-id-1"));
+        let mut secrets = Map::new();
+        secrets.insert("clientSecret".to_string(), json!("client-secret-1"));
+        let settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "azure".to_string(),
+            config,
+            secrets,
+        };
+        let at = DateTime::parse_from_rfc3339("2026-11-16T12:00:00Z")?.with_timezone(&Utc);
+        let budget = || ReadBudget::new(30, Duration::from_secs(20));
+        let sub = "11111111-2222-3333-4444-555555555555";
+        let mut collected_secrets = Vec::new();
+        let ok = |r: Result<String, LiveReadFailure>| r.map_err(|e| format!("{e:?}"));
+
+        // 1. Describe App Service, Container App, VM (+ instance view), SQL Failover Group, Resource Graph fallback
+        let app_id = format!(
+            "/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Web/sites/shop-api"
+        );
+        let app_out = ok(read(
+            &clouds,
+            &settings,
+            &azure_target(&format!("cloud describe {app_id}"), None)?,
+            &budget(),
+            at,
+            &mut collected_secrets,
+        )
+        .await)?;
+        assert!(
+            app_out.contains("last slot swap: staging to production"),
+            "{app_out}"
+        );
+        assert!(app_out.contains("api.acme.test"), "{app_out}");
+        assert!(collected_secrets.iter().any(|s| s == "az-live-tok"));
+
+        let ca_id = format!("/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.App/containerApps/worker-ca");
+        let ca_out = ok(read(
+            &clouds,
+            &settings,
+            &azure_target(&format!("cloud describe {ca_id}"), None)?,
+            &budget(),
+            at,
+            &mut collected_secrets,
+        )
+        .await)?;
+        assert!(ca_out.contains("replicas: 1 to 10"), "{ca_out}");
+        assert!(
+            ca_out.contains("80% to worker-ca--rev2 (label prod)"),
+            "{ca_out}"
+        );
+
+        let vm_id = format!("/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/web-vm-1");
+        let vm_out = ok(read(
+            &clouds,
+            &settings,
+            &azure_target(&format!("cloud describe {vm_id}"), None)?,
+            &budget(),
+            at,
+            &mut collected_secrets,
+        )
+        .await)?;
+        assert!(vm_out.contains("VM running"), "{vm_out}");
+        assert!(vm_out.contains("Ubuntu 22.04"), "{vm_out}");
+
+        let fg_id = format!("/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Sql/servers/pri/failoverGroups/orders-fg");
+        let fg_out = ok(read(
+            &clouds,
+            &settings,
+            &azure_target(&format!("cloud describe {fg_id}"), None)?,
+            &budget(),
+            at,
+            &mut collected_secrets,
+        )
+        .await)?;
+        assert!(fg_out.contains("partner servers"), "{fg_out}");
+        assert!(fg_out.contains("orders"), "{fg_out}");
+
+        let sa_id = format!("/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/storage-acct");
+        let sa_out = ok(read(
+            &clouds,
+            &settings,
+            &azure_target(&format!("cloud describe {sa_id}"), None)?,
+            &budget(),
+            at,
+            &mut collected_secrets,
+        )
+        .await)?;
+        assert!(sa_out.contains("Azure Resource Graph"), "{sa_out}");
+        assert!(sa_out.contains("Standard_LRS"), "{sa_out}");
+
+        // 2. recent-events (with Resource Health + Activity Log, and 404 Resource Health fallback)
+        let ev_out = ok(read(
+            &clouds,
+            &settings,
+            &azure_target(&format!("cloud recent-events {app_id} --hours 6"), None)?,
+            &budget(),
+            at,
+            &mut collected_secrets,
+        )
+        .await)?;
+        assert!(
+            ev_out.contains("Degraded - Platform maintenance"),
+            "{ev_out}"
+        );
+        assert!(ev_out.contains("Restart Web App"), "{ev_out}");
+
+        let no_health_id = format!(
+            "/subscriptions/{sub}/resourceGroups/rg/providers/Microsoft.Web/sites/no-health"
+        );
+        let ev_no_health = ok(read(
+            &clouds,
+            &settings,
+            &azure_target(&format!("cloud recent-events {no_health_id}"), None)?,
+            &budget(),
+            at,
+            &mut collected_secrets,
+        )
+        .await)?;
+        assert!(
+            ev_no_health.contains("Resource Health reports nothing"),
+            "{ev_no_health}"
+        );
+
+        // 3. quota-usage (reads location from resource ARM GET when inventory missing)
+        let quota_out = ok(read(
+            &clouds,
+            &settings,
+            &azure_target(&format!("cloud quota-usage {vm_id} --limit 5"), None)?,
+            &budget(),
+            at,
+            &mut collected_secrets,
+        )
+        .await)?;
+        assert!(quota_out.contains("Total Regional vCPUs"), "{quota_out}");
+
+        // 4. read-logs (Log Analytics query)
+        let logs_out = ok(read(
+            &clouds,
+            &settings,
+            &azure_target(
+                &format!("cloud read-logs {ca_id} --minutes 15 --limit 10 --filter timed"),
+                None,
+            )?,
+            &budget(),
+            at,
+            &mut collected_secrets,
+        )
+        .await)?;
+        assert!(
+            logs_out.contains("upstream request timed out"),
+            "{logs_out}"
+        );
+        assert!(
+            logs_out.contains("ContainerAppConsoleLogs_CL"),
+            "{logs_out}"
+        );
+
+        Ok(())
     }
 }
