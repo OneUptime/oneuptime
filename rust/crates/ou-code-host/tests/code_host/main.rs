@@ -7,6 +7,8 @@ mod connection_api;
 mod connections;
 mod connector;
 mod fake_git;
+mod github_app_matrix;
+mod host_matrix;
 mod linked_pull_requests;
 mod minted_tokens;
 mod support;
