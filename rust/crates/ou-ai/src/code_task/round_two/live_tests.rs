@@ -503,5 +503,111 @@ async fn covers_manual_and_automatic_round_two_flows_with_live_pg_ch_and_mock_gi
     let auto_off = trigger_automatic_round_two_fix(&state, &llm_ok, project_id, pr_lock, now).await;
     assert!(!auto_off.enqueued);
 
+    // 4. Exercise read_original_run with reply turn (codeTaskId -> first_turn), find_existing_follow_up_runs
+    //    (both recorded baseline followUp & scanned CodeRequest rows), and read_occurrences against ClickHouse!
+    let exc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "exceptionType", "message", "fingerprint")
+           VALUES ($1, 1, $2, $3, 'TypeError', 'nil pointer', 'fp-r2-occ')"#,
+    )
+    .bind(exc_id)
+    .bind(project_id)
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    let ft_exc = Uuid::new_v4();
+    let reply_exc = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status",
+               "codeFixTaskType", "triggeredByTelemetryExceptionId", "taskContext")
+           VALUES ($1, 1, $2, 'CodeFix', 'Completed', 'FixException', $3, $4)"#,
+    )
+    .bind(ft_exc)
+    .bind(project_id)
+    .bind(exc_id)
+    .bind(json!({ "regressionFollowUp": { "originalPullRequestId": auto_pr.to_string(), "trigger": "automatic" } }))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status",
+               "codeFixTaskType", "codeTaskId")
+           VALUES ($1, 1, $2, 'CodeFix', 'Completed', 'CodeRequest', $3)"#,
+    )
+    .bind(reply_exc)
+    .bind(project_id)
+    .bind(ft_exc)
+    .execute(&pool)
+    .await?;
+    let merged_orig = read_original_run(&state, project_id, reply_exc)
+        .await?
+        .ok_or("expected original run")?;
+    assert_eq!(
+        merged_orig.triggered_by_telemetry_exception_id,
+        Some(exc_id)
+    );
+
+    // Completed & Queued scanned follow-up runs for pr_lock + recorded baseline followUp!
+    let scan_pr = Uuid::new_v4();
+    let fu_done = Uuid::new_v4();
+    let fu_active = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "codeFixTaskType", "taskContext")
+           VALUES ($1, 1, $2, 'CodeFix', 'Completed', 'CodeRequest', $3),
+                  ($4, 1, $2, 'CodeFix', 'Queued', 'CodeRequest', $3)"#,
+    )
+    .bind(fu_done)
+    .bind(project_id)
+    .bind(json!({ "regressionFollowUp": { "originalPullRequestId": scan_pr.to_string(), "roundNumber": 2, "trigger": "automatic" } }))
+    .bind(fu_active)
+    .execute(&pool)
+    .await?;
+    let existing_fu = find_existing_follow_up_runs(
+        &state,
+        project_id,
+        scan_pr,
+        Some(&json!({ "aiRunId": fu_done.to_string(), "trigger": "automatic" })),
+    )
+    .await?;
+    assert!(existing_fu.has_active_follow_up_run);
+    assert_eq!(existing_fu.prior_automatic_attempts, 2);
+
+    // ClickHouse ExceptionItemV3Local rows for read_occurrences!
+    let (_ch_guard, ch) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["ExceptionItemV3"]).await?
+    );
+    let ch_row = format!(
+        "{}\n",
+        json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": project_id.to_string(),
+            "primaryEntityId": Uuid::new_v4().to_string(),
+            "primaryEntityType": "OpenTelemetry",
+            "time": (deployed_at + Duration::minutes(10)).format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
+            "timeUnixNano": (deployed_at + Duration::minutes(10)).timestamp_nanos_opt().unwrap_or_default(),
+            "exceptionType": "TypeError",
+            "message": "nil pointer",
+            "stackTrace": "at pay (src/pay.ts:12:4)",
+            "release": "v2.0.0",
+            "fingerprint": "fp-r2-occ",
+            "duplicateOf": "",
+            "retentionDate": (now + Duration::days(30)).format("%Y-%m-%d %H:%M:%S").to_string(),
+            "createdAt": now.format("%Y-%m-%d %H:%M:%S").to_string(),
+        })
+    );
+    ch.insert_json_each_row_bytes("ExceptionItemV3Local", ch_row.as_bytes())
+        .await?;
+    let state_ch = state.with_clickhouse(ch);
+    let occ = read_occurrences(
+        &state_ch,
+        project_id,
+        exc_id,
+        deployed_at,
+        Some("v2.0.0"),
+        now,
+    )
+    .await
+    .map_err(|e| format!("read_occurrences failed: {e}"))?;
+    assert_eq!(occ.len(), 1);
+
     Ok(())
 }

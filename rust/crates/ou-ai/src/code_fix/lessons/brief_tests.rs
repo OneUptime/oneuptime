@@ -683,6 +683,37 @@ async fn builds_full_memory_brief_with_live_postgres_and_privacy_filtering() -> 
         "{text}"
     );
 
+    // Add a resolved public incident with rootCause on svc_id so ServiceKnowledge emits real ServiceLessons!
+    let resolved_state_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isResolvedState")
+           VALUES ($1, 1, $2, 'Resolved', $3, '#00aa00', 2, TRUE)"#,
+    )
+    .bind(resolved_state_id)
+    .bind(project_id)
+    .bind(format!("resolved-{resolved_state_id}"))
+    .execute(&pool)
+    .await?;
+    let resolved_inc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "incidentNumber",
+               "isPrivate", "currentIncidentStateId", "incidentSeverityId", "rootCause")
+           VALUES ($1, 1, $2, 'Checkout timeout', $3, 99, FALSE, $4, $5,
+               'PgBouncer max_client_conn exhausted during checkout spikes')"#,
+    )
+    .bind(resolved_inc_id)
+    .bind(project_id)
+    .bind(format!("checkout-timeout-{resolved_inc_id}"))
+    .bind(resolved_state_id)
+    .bind(inc_sev_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentService" ("incidentId", "serviceId") VALUES ($1, $2)"#)
+        .bind(resolved_inc_id)
+        .bind(svc_id)
+        .execute(&pool)
+        .await?;
+
     // Audience with incident_id and alert_id resolution.
     let mut inc_alert_input = MemoryBriefInput::new(project_id, repo_id, &files);
     inc_alert_input.incident_id = Some(public_inc_id);
@@ -691,7 +722,9 @@ async fn builds_full_memory_brief_with_live_postgres_and_privacy_filtering() -> 
     let (inc_brief, inc_counts) = build(stores, &inc_alert_input).await;
     assert_eq!(inc_counts.regressed_outcomes, 0);
     assert_eq!(inc_counts.service_notes, 1);
+    assert!(inc_counts.service_failure_modes >= 1, "{inc_brief}");
     assert!(inc_brief.contains("Always preserve idempotency headers"));
+    assert!(inc_brief.contains("PgBouncer max_client_conn"));
 
     // Without a database, returns empty when no lessons exist.
     let no_db_stores = MemoryStores {

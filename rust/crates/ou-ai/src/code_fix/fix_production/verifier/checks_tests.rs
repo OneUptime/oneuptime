@@ -1048,6 +1048,138 @@ async fn llm_quality_fix_covers_target_resolution_error_paths_and_queries() -> T
             })),
         )
         .await?;
+
+    // Restricted LLM service check (claude-enterprise with non-everyone readers -> Unverifiable!)
+    let restricted_svc = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "isArchived")
+           VALUES ($1, 1, $2, 'copilot-svc', $3, FALSE)"#,
+    )
+    .bind(restricted_svc)
+    .bind(env.project_id)
+    .bind(format!("copilot-{}", restricted_svc.simple()))
+    .execute(&env.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "LlmObservabilityConnection" (
+               "_id", "version", "projectId", "serviceId", "name", "provider",
+               "conversationReaders", "isEnabled", "secrets", "storeConversationText"
+           )
+           VALUES ($1, 1, $2, $3, 'Claude Ent', 'claude-enterprise', 'admins', TRUE, '{}'::jsonb, FALSE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(env.project_id)
+    .bind(restricted_svc)
+    .execute(&env.pool)
+    .await?;
+    let mut restricted_base = Map::new();
+    restricted_base.insert(
+        "llmQuality".to_string(),
+        json!(LlmQualityFixBaseline {
+            kind: LlmQualityFixKind::BadAnswerRate,
+            service_id: restricted_svc.to_string(),
+            service_name: Some("copilot-svc".to_string()),
+            model: Some("claude-3-7".to_string()),
+            operation_name: None,
+            agent_name: None,
+            provider: None,
+            looped_tool_name: None,
+            looped_signature_hash: None,
+            tool_loop_mode: None,
+            regression_driver: None,
+            insight_id: None,
+            insight_ids: None,
+            call_count: 100,
+            conversation_count: None,
+            bad_answer_count: Some(40),
+            bad_answer_rate_percent: Some(40.0),
+            looped_conversation_count: None,
+            tool_loop_rate_percent: None,
+            avg_turns_per_conversation: None,
+            avg_cost_per_call_usd: None,
+            avg_tokens_per_call: None,
+            avg_cost_per_conversation_usd: None,
+            avg_tokens_per_conversation: None,
+            p99_latency_ms: None,
+            latency_span_count: None,
+            from: to_iso(now - Duration::days(7)),
+            to: to_iso(now),
+        }),
+    );
+    let mut restricted_fix = env
+        .insert_fix(
+            None,
+            "LlmQuality",
+            sha,
+            now - Duration::days(2),
+            Some(now - Duration::days(1)),
+            None,
+            restricted_base,
+        )
+        .await?;
+    verifier
+        .verify_llm_quality_fix(&mut restricted_fix, &mut VerifierRun::new(now))
+        .await?;
+    assert_eq!(
+        env.read_fix_status(restricted_fix.id).await?.0.as_deref(),
+        Some("Unverifiable")
+    );
+
+    // Not-due check (has_run_a_day && !shipped.is_new && !is_measure_due -> leaves status untouched!)
+    let deployed_nd = now - Duration::hours(30);
+    let mut nd_base = Map::new();
+    nd_base.insert(
+        "llmQuality".to_string(),
+        json!(LlmQualityFixBaseline {
+            kind: LlmQualityFixKind::CostRegression,
+            service_id: env.service_id.to_string(),
+            service_name: Some("checkout".to_string()),
+            model: Some("gpt-4o".to_string()),
+            operation_name: None,
+            agent_name: None,
+            provider: None,
+            looped_tool_name: None,
+            looped_signature_hash: None,
+            tool_loop_mode: None,
+            regression_driver: None,
+            insight_id: None,
+            insight_ids: None,
+            call_count: 100,
+            conversation_count: None,
+            bad_answer_count: None,
+            bad_answer_rate_percent: None,
+            looped_conversation_count: None,
+            tool_loop_rate_percent: None,
+            avg_turns_per_conversation: None,
+            avg_cost_per_call_usd: Some(0.05),
+            avg_tokens_per_call: Some(1000.0),
+            avg_cost_per_conversation_usd: None,
+            avg_tokens_per_conversation: None,
+            p99_latency_ms: None,
+            latency_span_count: None,
+            from: to_iso(deployed_nd - Duration::days(7)),
+            to: to_iso(deployed_nd),
+        }),
+    );
+    let mut nd_fix = env
+        .insert_fix(
+            None,
+            "LlmQuality",
+            sha,
+            deployed_nd - Duration::hours(2),
+            Some(deployed_nd),
+            None,
+            nd_base,
+        )
+        .await?;
+    let off_hour = deployed_nd + Duration::hours(26) + Duration::minutes(35);
+    verifier
+        .verify_llm_quality_fix(&mut nd_fix, &mut VerifierRun::new(off_hour))
+        .await?;
+    assert_eq!(
+        env.read_fix_status(nd_fix.id).await?.0.as_deref(),
+        Some("Watching")
+    );
     let loop_run = env
         .insert_run(
             env.project_id,
@@ -1721,6 +1853,81 @@ async fn metric_fix_covers_all_insight_and_outside_watch_targets_and_verdicts() 
         env.read_fix_status(drift_fix.id).await?.0.as_deref(),
         Some("Unverifiable")
     );
+
+    // Metric insight target parsing & measurement branches across all MetricHealth insight types!
+    for (itype, svc_opt, ev) in [
+        ("MetricDrift", None, Some(json!({ "metricDrift": {} }))),
+        ("MetricHighCardinality", None, None),
+        (
+            "MetricHighCardinality",
+            Some(env.service_id),
+            Some(json!({ "metric": { "shape": "Name" } })),
+        ),
+        (
+            "MetricHighCardinality",
+            Some(env.service_id),
+            Some(json!({ "metric": { "shape": "Name", "namePattern": "job.{id}.ms" } })),
+        ),
+        (
+            "MetricHighCardinality",
+            Some(env.service_id),
+            Some(json!({ "metric": { "shape": "Attribute" } })),
+        ),
+        (
+            "MetricHighCardinality",
+            Some(env.service_id),
+            Some(
+                json!({ "metric": { "shape": "Attribute", "metricName": "http.req", "attributeKey": "user_id" } }),
+            ),
+        ),
+        (
+            "MetricHistogramBuckets",
+            Some(env.service_id),
+            Some(json!({ "metric": {} })),
+        ),
+        (
+            "MetricHistogramBuckets",
+            Some(env.service_id),
+            Some(
+                json!({ "metric": { "metricName": "http.duration", "bucketProblem": "no_buckets" } }),
+            ),
+        ),
+        (
+            "MetricMissingMetrics",
+            Some(env.service_id),
+            Some(json!({ "metric": {} })),
+        ),
+        (
+            "MetricMissingRequestMetrics",
+            Some(env.service_id),
+            Some(json!({ "metric": {} })),
+        ),
+        (
+            "TraceSlowOperation",
+            Some(env.service_id),
+            Some(json!({ "metric": {} })),
+        ),
+    ] {
+        let ins = env
+            .insert_insight(itype, svc_opt, Some("checkout"), None, ev)
+            .await?;
+        let r = env
+            .insert_run(env.project_id, None, "CodeRequest", Some(ins), None, None)
+            .await?;
+        let mut f = env
+            .insert_fix(Some(r), "MetricHealth", sha, now, None, None, Map::new())
+            .await?;
+        verifier
+            .verify_metric_fix(&mut f, &mut VerifierRun::new(now))
+            .await?;
+        assert!(
+            matches!(
+                env.read_fix_status(f.id).await?.0.as_deref(),
+                Some("Unverifiable" | "AwaitingDeploy")
+            ),
+            "itype={itype}"
+        );
+    }
 
     Ok(())
 }
