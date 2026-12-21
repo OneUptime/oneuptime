@@ -819,6 +819,28 @@ impl ObservabilityToolExecutor for ProjectScopedToolExecutor {
     fn for_company_ai_chat_readers(&self) -> Option<Arc<dyn ObservabilityToolExecutor>> {
         Some(Arc::new(self.clone().reading_company_ai_chats()))
     }
+
+    fn is_live_toolbox(&self) -> bool {
+        true
+    }
+
+    fn for_viewer(
+        &self,
+        service: Arc<ou_db_pg::PgService>,
+        props: ou_db_pg::InteractionProps,
+        project_id: Uuid,
+    ) -> Option<Arc<dyn ObservabilityToolExecutor>> {
+        Some(Arc::new(
+            crate::evidence_for_viewer::ViewerScopedToolExecutor::new(
+                self.pool.clone(),
+                service,
+                self.clickhouse.clone(),
+                None,
+                props,
+                project_id,
+            ),
+        ))
+    }
 }
 
 #[async_trait]

@@ -10,16 +10,26 @@ use uuid::Uuid;
 
 impl PgClickHouseToolExecutor {
     /// `lookup_context`: the project's services, its metrics' names or a signal's attribute keys,
-    /// as `type` asks ([`crate::lookup_context`]).
+    /// as `type` asks ([`crate::lookup_context`]), held to any viewer RBAC, telemetry scopes, and
+    /// company AI chat privacy on this executor.
     pub(super) async fn tool_lookup_context(
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        let viewer = self
+            .viewer_resource_access
+            .as_ref()
+            .map(|(service, props)| (service.as_ref(), props));
         crate::lookup_context::lookup_context(
             &self.pool,
             self.clickhouse.as_deref(),
             self.caller.project_id,
             args,
+            crate::lookup_context::LookupContextAccess {
+                viewer,
+                telemetry_scopes: self.telemetry_scopes.as_ref(),
+                reads_company_ai_chats: self.reads_company_ai_chats,
+            },
         )
         .await
     }
@@ -28,6 +38,9 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self.viewer_query_incidents(service, props, args).await;
+        }
         let limit = arg_limit(args, 20, 100);
         let id = arg_uuid(args, "incidentId").or_else(|| arg_uuid(args, "id"));
         let search = arg_str(args, "searchText")
@@ -115,9 +128,14 @@ impl PgClickHouseToolExecutor {
         let Some(inc_id) = arg_uuid(args, "incidentId").or_else(|| arg_uuid(args, "id")) else {
             return Err("incidentId (UUID) is required.".to_string());
         };
+        let limit = arg_limit(args, 50, 200);
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self
+                .viewer_incident_timeline(service, props, inc_id, limit)
+                .await;
+        }
         self.leave_out_private(r#"SELECT COALESCE("isPrivate", FALSE) FROM "Incident" WHERE "_id" = $1 AND "projectId" = $2"#, inc_id)
             .await?;
-        let limit = arg_limit(args, 50, 200);
         let states = sqlx::query(
             r#"SELECT t."_id", t."createdAt", s."name" AS "stateName", t."rootCause"
                FROM "IncidentStateTimeline" t
@@ -177,6 +195,9 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self.viewer_query_alerts(service, props, args).await;
+        }
         let limit = arg_limit(args, 20, 100);
         let id = arg_uuid(args, "alertId").or_else(|| arg_uuid(args, "id"));
         let search = arg_str(args, "searchText")
@@ -239,9 +260,14 @@ impl PgClickHouseToolExecutor {
         let Some(alert_id) = arg_uuid(args, "alertId").or_else(|| arg_uuid(args, "id")) else {
             return Err("alertId (UUID) is required.".to_string());
         };
+        let limit = arg_limit(args, 50, 200);
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self
+                .viewer_alert_timeline(service, props, alert_id, limit)
+                .await;
+        }
         self.leave_out_private(r#"SELECT COALESCE("isPrivate", FALSE) FROM "Alert" WHERE "_id" = $1 AND "projectId" = $2"#, alert_id)
             .await?;
-        let limit = arg_limit(args, 50, 200);
         let states = sqlx::query(
             r#"SELECT t."_id", t."createdAt", s."name" AS "stateName", t."rootCause"
                FROM "AlertStateTimeline" t
@@ -301,6 +327,9 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self.viewer_query_monitors(service, props, args).await;
+        }
         let limit = arg_limit(args, 25, 100);
         let id = arg_uuid(args, "monitorId").or_else(|| arg_uuid(args, "id"));
         let search = arg_str(args, "nameSearch")
@@ -353,6 +382,9 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self.viewer_query_slos(service, props, args).await;
+        }
         let limit = arg_limit(args, 25, 100);
         let rows = sqlx::query(
             r#"SELECT "_id", "name", "description", "targetPercentage", "sloStatus",
@@ -389,6 +421,9 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self.viewer_top_exceptions(service, props, args).await;
+        }
         let limit = arg_limit(args, 20, 100);
         let include_resolved = args
             .get("includeResolved")
@@ -431,6 +466,11 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self
+                .viewer_query_telemetry_resources(service, props, args)
+                .await;
+        }
         let limit = arg_limit(args, 25, 100);
         let resource_type = arg_str(args, "resourceType").unwrap_or("");
         let tables: &[(&str, &str)] = &[
@@ -481,6 +521,9 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self.viewer_query_ai_insights(service, props, args).await;
+        }
         let limit = arg_limit(args, 20, 100);
         let rows = sqlx::query(
             r#"SELECT "_id", "title", "insightType", "status", "severity", "summary", "createdAt"
@@ -516,6 +559,9 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self.viewer_get_ai_investigation(service, props, args).await;
+        }
         let inv_id = arg_uuid(args, "investigationId").or_else(|| arg_uuid(args, "id"));
         let inc_id = arg_uuid(args, "incidentId");
         let alert_id = arg_uuid(args, "alertId");
@@ -587,6 +633,11 @@ impl PgClickHouseToolExecutor {
         columns: &[&str],
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self
+                .viewer_simple_table_query(service, props, table, columns, args)
+                .await;
+        }
         let limit = arg_limit(args, 25, 100);
         let col_sql: Vec<String> = columns
             .iter()
@@ -626,6 +677,9 @@ impl PgClickHouseToolExecutor {
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return self.viewer_query_probes(service, props, args).await;
+        }
         let limit = arg_limit(args, 25, 100);
         let include_global = args
             .get("includeGlobalProbes")
@@ -662,14 +716,20 @@ impl PgClickHouseToolExecutor {
     }
 
     /// `who_is_told` and `get_setup_health`: who a monitor tells when it goes down, and the
-    /// project's Setup Health, as OneUptime reads them for the run
-    /// ([`crate::incidents_tool_reads`]).
+    /// project's Setup Health, read as the viewer when `viewer_resource_access` is set, or as
+    /// OneUptime for autonomous runs ([`crate::incidents_tool_reads`]).
     pub(super) async fn tool_incidents_read(
         &self,
         tool_name: &str,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
-        let props = crate::incidents_tool_reads::props_of_oneuptime(self.caller.project_id);
+        let props = self
+            .viewer_resource_access
+            .as_ref()
+            .map(|(_, p)| p.clone())
+            .unwrap_or_else(|| {
+                crate::incidents_tool_reads::props_of_oneuptime(self.caller.project_id)
+            });
         crate::incidents_tool_reads::run(
             self.incidents_tool_reader.clone(),
             self.caller.project_id,
@@ -682,13 +742,20 @@ impl PgClickHouseToolExecutor {
     }
 
     /// `find_code_for_exception`, `search_code`, and `read_code_file`, reading connected code
-    /// repositories as OneUptime for the run ([`crate::code_reads`]).
+    /// repositories as the viewer when `viewer_resource_access` is set, or as OneUptime for
+    /// autonomous runs ([`crate::code_reads`]).
     pub(super) async fn tool_code_read(
         &self,
         tool_name: &str,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
-        let props = crate::incidents_tool_reads::props_of_oneuptime(self.caller.project_id);
+        let props = self
+            .viewer_resource_access
+            .as_ref()
+            .map(|(_, p)| p.clone())
+            .unwrap_or_else(|| {
+                crate::incidents_tool_reads::props_of_oneuptime(self.caller.project_id)
+            });
         let map = args.as_object().cloned().unwrap_or_default();
         crate::code_reads::run(
             self.code_readers.clone(),

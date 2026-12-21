@@ -205,31 +205,36 @@ impl PgClickHouseToolExecutor {
         } else {
             Vec::new()
         };
-        let status_rows = sqlx::query(
-            r#"SELECT t."monitorId", m."name" AS "monitorName", ms."name" AS "statusName", t."startsAt"
-               FROM "MonitorStatusTimeline" t
-               INNER JOIN "Monitor" m ON m."_id" = t."monitorId"
-               LEFT JOIN "MonitorStatus" ms ON ms."_id" = t."monitorStatusId"
-               WHERE t."projectId" = $1 AND t."deletedAt" IS NULL
-               ORDER BY t."createdAt" DESC
-               LIMIT $2"#,
-        )
-        .bind(self.caller.project_id)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| format!("recent_changes monitor transitions failed: {e}"))?;
-        let transitions: Vec<Value> = status_rows
-            .iter()
-            .map(|r| {
-                json!({
-                    "monitorId": r.try_get::<Uuid, _>("monitorId").map(|u| u.to_string()).unwrap_or_default(),
-                    "monitor": r.try_get::<Option<String>, _>("monitorName").ok().flatten(),
-                    "status": r.try_get::<Option<String>, _>("statusName").ok().flatten(),
-                    "startsAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("startsAt").ok().flatten().map(|t| t.to_rfc3339()),
+        let transitions: Vec<Value> = if let Some((service, props)) = &self.viewer_resource_access {
+            self.viewer_recent_monitor_transitions(service, props, limit)
+                .await?
+        } else {
+            let status_rows = sqlx::query(
+                r#"SELECT t."monitorId", m."name" AS "monitorName", ms."name" AS "statusName", t."startsAt"
+                   FROM "MonitorStatusTimeline" t
+                   INNER JOIN "Monitor" m ON m."_id" = t."monitorId"
+                   LEFT JOIN "MonitorStatus" ms ON ms."_id" = t."monitorStatusId"
+                   WHERE t."projectId" = $1 AND t."deletedAt" IS NULL
+                   ORDER BY t."createdAt" DESC
+                   LIMIT $2"#,
+            )
+            .bind(self.caller.project_id)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| format!("recent_changes monitor transitions failed: {e}"))?;
+            status_rows
+                .iter()
+                .map(|r| {
+                    json!({
+                        "monitorId": r.try_get::<Uuid, _>("monitorId").map(|u| u.to_string()).unwrap_or_default(),
+                        "monitor": r.try_get::<Option<String>, _>("monitorName").ok().flatten(),
+                        "status": r.try_get::<Option<String>, _>("statusName").ok().flatten(),
+                        "startsAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("startsAt").ok().flatten().map(|t| t.to_rfc3339()),
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        };
         let n = ch_changes.len() + transitions.len();
         Ok(json_outcome(
             json!({ "changeEvents": ch_changes, "monitorTransitions": transitions, "count": n }),

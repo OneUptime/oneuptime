@@ -71,18 +71,41 @@ fn bad(message: &str) -> DbError {
 }
 
 /// What a turn needs from the server: Ask AI's rows, the project's AI service, the tools, and
-/// what its actions are made with. The tools read as `reader` may in `project_id`: the company
-/// AI tools' chats only for someone who may read them (`LlmConversationPrivacy`).
+/// what its actions are made with. Live PostgreSQL/ClickHouse tools execute through
+/// [`crate::evidence_for_viewer::ViewerScopedToolExecutor`] under `reader`'s `InteractionProps`
+/// (with `PgService` RBAC, `telemetry_scopes`, and `LlmConversationPrivacy`).
 pub(crate) fn turn_deps(
     state: &AiState,
     store: AskAiStore,
     llm: Arc<dyn ProjectLlm>,
     (reader, project_id): (&InteractionProps, Uuid),
 ) -> TurnDeps {
-    let tools = crate::telemetry_read_scope::reads_company_ai_chats(reader, project_id)
-        .then(|| state.observability_executor.for_company_ai_chat_readers())
-        .flatten()
-        .unwrap_or_else(|| Arc::clone(&state.observability_executor));
+    let tools: Arc<dyn crate::agentic::ObservabilityToolExecutor> =
+        if state.observability_executor.is_live_toolbox() {
+            if let (Some(pool), Some(service)) = (
+                state.pipeline_store.pg_pool(),
+                state.pipeline_store.pg_service(),
+            ) {
+                Arc::new(crate::evidence_for_viewer::ViewerScopedToolExecutor::new(
+                    pool.clone(),
+                    service,
+                    state.clickhouse_client.clone(),
+                    state.telemetry_read_scopes().cloned(),
+                    reader.clone(),
+                    project_id,
+                ))
+            } else {
+                crate::telemetry_read_scope::reads_company_ai_chats(reader, project_id)
+                    .then(|| state.observability_executor.for_company_ai_chat_readers())
+                    .flatten()
+                    .unwrap_or_else(|| Arc::clone(&state.observability_executor))
+            }
+        } else {
+            crate::telemetry_read_scope::reads_company_ai_chats(reader, project_id)
+                .then(|| state.observability_executor.for_company_ai_chat_readers())
+                .flatten()
+                .unwrap_or_else(|| Arc::clone(&state.observability_executor))
+        };
     TurnDeps {
         store,
         llm,

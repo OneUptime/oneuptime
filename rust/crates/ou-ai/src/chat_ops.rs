@@ -503,10 +503,14 @@ impl ChatAiAnswerer for LiveChatAiAnswerer {
         });
 
         let citations_log = Arc::new(Mutex::new(Vec::<(String, ChatAiCitation)>::new()));
+        let viewer_tools = self
+            .tools
+            .for_viewer(Arc::clone(&self.service), caller_props.clone(), project_id)
+            .unwrap_or_else(|| Arc::clone(&self.tools));
         let tools_backend = Arc::new(ChatOpsTools {
             project_id,
             props: caller_props,
-            tools: Arc::clone(&self.tools),
+            tools: viewer_tools,
             mcp: mcp.toolkit,
             citations: Arc::clone(&citations_log),
         });

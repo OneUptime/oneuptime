@@ -15,15 +15,27 @@
 //! Security roles read.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
-use ou_db_pg::escape_like_literal;
-use serde_json::{json, Value};
+use ou_db_pg::{escape_like_literal, find_table, InteractionProps, PgService};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::agentic::ToolExecutionOutcome;
-use crate::toolbox::ClickHouseQueryClient;
+use crate::telemetry_read_scope::TelemetryScope;
+use crate::toolbox::{
+    ClickHouseQueryClient, COMPANY_AI_CHATS_NOT_LEFT_OUT_MESSAGE, TELEMETRY_NOT_HELD_MESSAGE,
+};
+
+/// Viewer RBAC, ClickHouse telemetry scopes, and company AI chat privacy for [`lookup_context`].
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LookupContextAccess<'a> {
+    pub viewer: Option<(&'a PgService, &'a InteractionProps)>,
+    pub telemetry_scopes: Option<&'a BTreeMap<String, TelemetryScope>>,
+    pub reads_company_ai_chats: bool,
+}
 
 /// The most services a lookup lists (Node's `limit: 100`).
 const MAX_SERVICES: i64 = 100;
@@ -108,18 +120,21 @@ fn outcome(answer: Value, row_count: usize) -> ToolExecutionOutcome {
     }
 }
 
-/// `lookup_context` for `project_id`, as `args` ask it.
+/// `lookup_context` for `project_id`, as `args` ask it, held to `access`.
 pub(crate) async fn lookup_context(
     pool: &PgPool,
     clickhouse: Option<&dyn ClickHouseQueryClient>,
     project_id: Uuid,
     args: &Value,
+    access: LookupContextAccess<'_>,
 ) -> Result<ToolExecutionOutcome, String> {
     let name_search = text_argument(args, "nameSearch");
     match text_argument(args, "type") {
-        Some("services") => services(pool, project_id, name_search).await,
-        Some("metricNames") => metric_names(pool, project_id, name_search).await,
-        Some("attributeKeys") => attribute_keys(clickhouse, project_id, args, name_search).await,
+        Some("services") => services(pool, project_id, name_search, access.viewer).await,
+        Some("metricNames") => metric_names(pool, project_id, name_search, access.viewer).await,
+        Some("attributeKeys") => {
+            attribute_keys(pool, clickhouse, project_id, args, name_search, access).await
+        }
         other => Err(format!(
             "Invalid lookup type: {}. Use one of: services, metricNames, attributeKeys.",
             other.unwrap_or("undefined")
@@ -132,12 +147,66 @@ fn search_pattern(name_search: Option<&str>) -> Option<String> {
     name_search.map(|text| format!("%{}%", escape_like_literal(text)))
 }
 
+fn pg_row_string(row: &Map<String, Value>, key: &str) -> Option<String> {
+    let val = row.get(key)?;
+    match val {
+        Value::String(s) => Some(s.clone()),
+        Value::Object(obj) if obj.contains_key("_type") => {
+            obj.get("value").and_then(Value::as_str).map(str::to_string)
+        }
+        _ => None,
+    }
+}
+
 /// The project's telemetry services, by name, each with its id.
 async fn services(
     pool: &PgPool,
     project_id: Uuid,
     name_search: Option<&str>,
+    viewer: Option<(&PgService, &InteractionProps)>,
 ) -> Result<ToolExecutionOutcome, String> {
+    if let Some((service, props)) = viewer {
+        let table = find_table("Service").ok_or_else(|| "Unknown table: Service".to_string())?;
+        let mut query = Map::new();
+        query.insert("projectId".to_string(), json!(project_id.to_string()));
+        if let Some(search) = name_search {
+            query.insert(
+                "name".to_string(),
+                json!({ "_type": "Search", "value": search }),
+            );
+        }
+        let select = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("name".to_string(), Value::Bool(true)),
+        ]);
+        let sort = Map::from_iter([("name".to_string(), json!("ASC"))]);
+        let found = service
+            .find_by(
+                table,
+                query,
+                Some(&select),
+                Some(&sort),
+                0,
+                u32::try_from(MAX_SERVICES).unwrap_or(100),
+                props,
+                false,
+            )
+            .await
+            .map_err(|error| format!("Could not read the project's services: {error}"))?;
+        let services: Vec<Value> = found
+            .rows
+            .iter()
+            .map(|row| {
+                json!({
+                    "id": pg_row_string(row, "_id"),
+                    "name": pg_row_string(row, "name"),
+                })
+            })
+            .collect();
+        let count = services.len();
+        return Ok(outcome(json!({ "services": services }), count));
+    }
+
     let rows = sqlx::query(
         r#"SELECT "_id", "name" FROM "Service"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL
@@ -169,7 +238,43 @@ async fn metric_names(
     pool: &PgPool,
     project_id: Uuid,
     name_search: Option<&str>,
+    viewer: Option<(&PgService, &InteractionProps)>,
 ) -> Result<ToolExecutionOutcome, String> {
+    if let Some((service, props)) = viewer {
+        let table =
+            find_table("MetricType").ok_or_else(|| "Unknown table: MetricType".to_string())?;
+        let mut query = Map::new();
+        query.insert("projectId".to_string(), json!(project_id.to_string()));
+        if let Some(search) = name_search {
+            query.insert(
+                "name".to_string(),
+                json!({ "_type": "Search", "value": search }),
+            );
+        }
+        let select = Map::from_iter([("name".to_string(), Value::Bool(true))]);
+        let sort = Map::from_iter([("name".to_string(), json!("ASC"))]);
+        let found = service
+            .find_by(
+                table,
+                query,
+                Some(&select),
+                Some(&sort),
+                0,
+                u32::try_from(MAX_METRIC_NAMES).unwrap_or(200),
+                props,
+                false,
+            )
+            .await
+            .map_err(|error| format!("Could not read the project's metric names: {error}"))?;
+        let names: Vec<Option<String>> = found
+            .rows
+            .iter()
+            .map(|row| pg_row_string(row, "name"))
+            .collect();
+        let count = names.len();
+        return Ok(outcome(json!({ "metricNames": names }), count));
+    }
+
     let names: Vec<Option<String>> = sqlx::query_scalar(
         r#"SELECT "name" FROM "MetricType"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL
@@ -190,10 +295,12 @@ async fn metric_names(
 /// The keys of a signal's attributes: those holding `name_search`, the first 200 shown, and how
 /// many there are.
 async fn attribute_keys(
+    pool: &PgPool,
     clickhouse: Option<&dyn ClickHouseQueryClient>,
     project_id: Uuid,
     args: &Value,
     name_search: Option<&str>,
+    access: LookupContextAccess<'_>,
 ) -> Result<ToolExecutionOutcome, String> {
     let telemetry_type = text_argument(args, "telemetryType").unwrap_or("Log");
     if !TELEMETRY_TYPES.contains(&telemetry_type) {
@@ -207,7 +314,7 @@ async fn attribute_keys(
                 "ClickHouse query client is not configured for telemetry tool execution."
                     .to_string()
             })?;
-            read_keys(clickhouse, project_id, source, metric_name).await?
+            read_keys(pool, clickhouse, project_id, source, metric_name, access).await?
         }
         None => Vec::new(),
     };
@@ -234,11 +341,23 @@ async fn attribute_keys(
 }
 
 /// The SQL that lists `source`'s keys for the project since `since` (`buildAttributesStatement`,
-/// `buildMutableMetricAttributesStatement`).
-fn keys_sql(source: KeySource, project_id: Uuid, metric_name: Option<&str>, since: &str) -> String {
+/// `buildMutableMetricAttributesStatement`), with any viewer telemetry scopes and company AI chat
+/// exclusions applied right beside `projectId`.
+fn keys_sql(
+    source: KeySource,
+    project_id: Uuid,
+    metric_name: Option<&str>,
+    since: &str,
+    scope_conditions: &[String],
+) -> String {
     let name = metric_name
         .map(|name| format!(" AND name = '{}'", clickhouse_text(name)))
         .unwrap_or_default();
+    let extra = if scope_conditions.is_empty() {
+        String::new()
+    } else {
+        format!(" AND {}", scope_conditions.join(" AND "))
+    };
     let (table, time) = (source.table, source.time_column);
     if source.keeps_versions {
         // Each point's latest version, as the metric's own reads take it.
@@ -247,7 +366,7 @@ fn keys_sql(source: KeySource, project_id: Uuid, metric_name: Option<&str>, sinc
              SELECT argMax({time}, version) AS {time}, argMax(attributes, version) AS attributes, \
              argMax(attributeKeys, version) AS attributeKeys, \
              argMax(retentionDate, version) AS retentionDate, argMax(isDeleted, version) AS isDeleted \
-             FROM {table} WHERE projectId = '{project_id}'{name} \
+             FROM {table} WHERE projectId = '{project_id}'{extra}{name} \
              GROUP BY projectId, name, primaryEntityId, primaryEntityType, metricPointId\
              ) WHERE isDeleted = false AND retentionDate >= now() \
              AND {time} >= parseDateTime64BestEffort('{since}') AND NOT empty(attributeKeys)"
@@ -255,7 +374,7 @@ fn keys_sql(source: KeySource, project_id: Uuid, metric_name: Option<&str>, sinc
     }
     format!(
         "SELECT arrayDistinct(arrayFlatten(groupUniqArrayArray(attributeKeys))) AS keys \
-         FROM {table} WHERE projectId = '{project_id}' AND NOT empty(attributeKeys) \
+         FROM {table} WHERE projectId = '{project_id}'{extra} AND NOT empty(attributeKeys) \
          AND {time} >= parseDateTime64BestEffort('{since}'){name}"
     )
 }
@@ -289,18 +408,50 @@ fn keys_settings(source: KeySource) -> Vec<(&'static str, String)> {
 }
 
 /// `source`'s keys for the project: each once, trimmed, in `localeCompare`'s order, at most
-/// [`ATTRIBUTE_KEYS_LIMIT`] (`fetchAttributesFromDatabase`).
+/// [`ATTRIBUTE_KEYS_LIMIT`] (`fetchAttributesFromDatabase`), scoped to `access`.
 async fn read_keys(
+    pool: &PgPool,
     clickhouse: &dyn ClickHouseQueryClient,
     project_id: Uuid,
     source: KeySource,
     metric_name: Option<&str>,
+    access: LookupContextAccess<'_>,
 ) -> Result<Vec<String>, String> {
+    let mut scope_conditions = Vec::new();
+    if let Some(scopes) = access.telemetry_scopes {
+        let scope_table = if source.table == "MutableMetricItem" {
+            "MetricItemV3"
+        } else {
+            source.table
+        };
+        let scope = scopes
+            .get(scope_table)
+            .ok_or_else(|| TELEMETRY_NOT_HELD_MESSAGE.to_string())?;
+        if !scope.is_project_wide() {
+            scope_conditions.extend(scope.conditions());
+        }
+    }
+    if !access.reads_company_ai_chats && source.table == "SpanItemV3" {
+        let restricted = crate::insight_scan::restricted_service_ids(pool, project_id)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "the company AI tools' services were not read");
+                COMPANY_AI_CHATS_NOT_LEFT_OUT_MESSAGE.to_string()
+            })?;
+        if !restricted.is_empty() {
+            let mut left_out: Vec<String> = restricted
+                .iter()
+                .map(|id| format!("'{}'", clickhouse_text(&id.to_lowercase())))
+                .collect();
+            left_out.sort();
+            scope_conditions.push(format!("primaryEntityId NOT IN ({})", left_out.join(", ")));
+        }
+    }
     let since = (Utc::now() - ChronoDuration::days(ATTRIBUTE_KEYS_LOOKBACK_DAYS))
         .to_rfc3339_opts(SecondsFormat::Millis, true);
     let rows = clickhouse
         .query_json_rows_with_settings(
-            &keys_sql(source, project_id, metric_name, &since),
+            &keys_sql(source, project_id, metric_name, &since, &scope_conditions),
             &keys_settings(source),
         )
         .await?;
@@ -425,7 +576,28 @@ mod tests {
             Uuid::nil(),
             Some("it's\\here"),
             "2026-12-18T10:00:00.000Z",
+            &["primaryEntityId IN ('svc-1')".to_string()],
         );
         assert!(sql.ends_with(" AND name = 'it\\'s\\\\here'"), "{sql}");
+        assert!(
+            sql.contains("projectId = '00000000-0000-0000-0000-000000000000' AND primaryEntityId IN ('svc-1')"),
+            "{sql}"
+        );
+
+        let mutable_sql = keys_sql(
+            KeySource {
+                table: "MutableMetricItem",
+                time_column: "time",
+                keeps_versions: true,
+            },
+            Uuid::nil(),
+            Some("oneuptime.incident.time-to-resolve"),
+            "2026-12-18T10:00:00.000Z",
+            &["primaryEntityId IN ('svc-1')".to_string()],
+        );
+        assert!(
+            mutable_sql.contains("FROM MutableMetricItem WHERE projectId = '00000000-0000-0000-0000-000000000000' AND primaryEntityId IN ('svc-1')"),
+            "{mutable_sql}"
+        );
     }
 }
