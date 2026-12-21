@@ -43,6 +43,7 @@ use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 #[cfg(any(test, feature = "testkit"))]
 use ou_auth::passkeys::InMemoryChallengeStore;
 use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore};
+use ou_auth::server_sending::{NoSeatLimit, SeatLimitChecker};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
 use ou_billing::{BillingProvider, BillingService, BillingSettings, SubscriptionPlans};
@@ -447,6 +448,9 @@ pub struct CoreDomainState {
     pub mail: Option<Arc<ou_notifications::email_service::MailService>>,
     /// Which Enterprise Edition features work now: none on the Community Edition.
     pub enterprise_features: Arc<dyn EnterpriseFeatures>,
+    /// Enterprise license seat-limit checker enforced when creating missing users via
+    /// admin bulk profile import (`#16133`). Defaults to [`NoSeatLimit`].
+    pub seat_limit_checker: Arc<dyn SeatLimitChecker>,
     /// What the product feedback routes count in this process: each person's
     /// answers an hour, and how much Give feedback is emailed.
     pub product_feedback_limits: Arc<crate::product_feedback::ProductFeedbackLimits>,
@@ -524,6 +528,7 @@ impl CoreDomainState {
             permissions: PermissionRefreshRelay::new(),
             mail: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
+            seat_limit_checker: Arc::new(NoSeatLimit),
             product_feedback_limits: Arc::default(),
             saas_analytics: Arc::default(),
             device_management_transport: None,
@@ -698,6 +703,7 @@ impl CoreDomainState {
             permissions: PermissionRefreshRelay::new(),
             mail: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
+            seat_limit_checker: Arc::new(NoSeatLimit),
             product_feedback_limits: Arc::default(),
             saas_analytics: Arc::new(crate::saas_analytics::SaasAnalytics::from_env(env, false)),
             device_management_transport: None,
@@ -735,6 +741,13 @@ impl CoreDomainState {
     #[must_use]
     pub fn with_clickhouse(mut self, clickhouse: Arc<ClickHouseClient>) -> Self {
         self.clickhouse = Some(clickhouse);
+        self
+    }
+
+    /// Attaches an Enterprise seat-limit checker (`#16133`).
+    #[must_use]
+    pub fn with_seat_limit_checker(mut self, checker: Arc<dyn SeatLimitChecker>) -> Self {
+        self.seat_limit_checker = checker;
         self
     }
 

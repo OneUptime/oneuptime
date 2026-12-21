@@ -520,29 +520,49 @@ impl AccountEmailHooks {
             return;
         };
         let admin = self.describe_admin(ctx.service, props).await;
-        let phone_note = if changed.contains(&"Phone Number") {
-            "<br/><br/>Any phone number entered by an administrator is marked as added by an administrator and is not automatically verified."
-        } else {
-            ""
-        };
-        let profile = safe_html_escape(&format!("{}/dashboard/user-profile", sender.home_url));
-        let message = format!(
-            "{} updated the following profile fields on your account: <strong>{}</strong>.{phone_note}<br/><br/>If you were not expecting this change, review your profile or contact your administrator.<br/><br/><a href=\"{profile}\">Review your profile</a>",
-            safe_html_escape(&admin),
-            changed.join(", ")
-        );
-        const SUBJECT: &str = "Your profile was updated by an administrator";
+        let (subject, message) =
+            admin_profile_updated_email_content(&admin, &changed, &sender.home_url);
         sender.send_later(
             &account.id,
             AccountEmail {
                 to: to.clone(),
                 template: "SimpleMessage.hbs",
-                subject: SUBJECT,
+                subject,
                 language: None,
-                vars: vec![("subject", SUBJECT.to_string()), ("message", message)],
+                vars: vec![("subject", subject.to_string()), ("message", message)],
             },
         );
     }
+}
+
+/// Subject and HTML body for Node's `UserService.sendAdminProfileUpdatedEmail`
+/// (`SimpleMessage.hbs`), shared between `PUT /api/user/:id` and `POST /api/user/bulk-update-profiles`.
+pub(crate) fn admin_profile_updated_email_content(
+    admin_description: &str,
+    changed_fields: &[&str],
+    home_url: &str,
+) -> (&'static str, String) {
+    const SUBJECT: &str = "Your profile was updated by an administrator";
+    let phone_note = if changed_fields.contains(&"Phone Number") {
+        "<br/><br/>Any phone number entered by an administrator is marked as added by an administrator and is not automatically verified."
+    } else {
+        ""
+    };
+    let fields_html = changed_fields
+        .iter()
+        .map(|field| safe_html_escape(field))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let profile = safe_html_escape(&format!(
+        "{}/dashboard/user-profile",
+        home_url.trim_end_matches('/')
+    ));
+    let message = format!(
+        "{} updated the following profile fields on your account: <strong>{}</strong>.{phone_note}<br/><br/>If you were not expecting this change, review your profile or contact your administrator.<br/><br/><a href=\"{profile}\">Review your profile</a>",
+        safe_html_escape(admin_description),
+        fields_html
+    );
+    (SUBJECT, message)
 }
 
 #[async_trait]

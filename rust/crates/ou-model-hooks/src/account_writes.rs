@@ -19,7 +19,7 @@
 //! What OneUptime writes itself (root: a reset link, single sign-on, SCIM, the Admin
 //! Dashboard's own routes) is not asked to confirm, and ends the same sessions.
 
-use crate::deps::HookCache;
+use crate::deps::{HookCache, UserSeatLimitChecker};
 use crate::js;
 use crate::resource_defaults::validate_new_password;
 use crate::user_totp_auth::{
@@ -90,12 +90,14 @@ const WRONG_CODE_KINDS: [&str; 2] = ["authenticator-code", "backup-code"];
 pub struct AccountWriteHooks {
     cache: Option<Arc<dyn HookCache>>,
     access_changes: AccessChangeRelay,
+    seat_limit_checker: Option<Arc<dyn UserSeatLimitChecker>>,
 }
 
 impl std::fmt::Debug for AccountWriteHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AccountWriteHooks")
             .field("cache", &self.cache.is_some())
+            .field("seat_limit_checker", &self.seat_limit_checker.is_some())
             .finish()
     }
 }
@@ -106,7 +108,17 @@ impl AccountWriteHooks {
         Self {
             cache,
             access_changes,
+            seat_limit_checker: None,
         }
+    }
+
+    /// Attaches an Enterprise seat-limit checker enforced on every `User` create (`#16133`).
+    pub fn with_seat_limit_checker(
+        mut self,
+        checker: Option<Arc<dyn UserSeatLimitChecker>>,
+    ) -> Self {
+        self.seat_limit_checker = checker;
+        self
     }
 
     async fn confirmed(
@@ -511,6 +523,11 @@ impl ModelHooks for AccountWriteHooks {
                 .await?;
         }
         validate_new_password(create_by.data.get("password"))?;
+        // Enterprise seat limit (`UserService.onBeforeCreate`, #16133): intentionally enforced
+        // even for `is_root` writes because team invitations create invited users as root.
+        if let Some(checker) = &self.seat_limit_checker {
+            checker.assert_seat_available_for_new_user().await?;
+        }
         Ok(OnCreate::new(create_by))
     }
 

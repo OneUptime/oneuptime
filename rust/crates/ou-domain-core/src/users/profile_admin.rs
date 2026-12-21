@@ -1,6 +1,9 @@
 //! UserAPI self and admin handlers.
 
 use super::*;
+use crate::account_emails::admin_profile_updated_email_content;
+use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
+use ou_notifications::email_templates::EmailEnvelope;
 
 // ============================================================================
 // UserAPI — Self & Admin Handlers
@@ -488,43 +491,41 @@ pub(super) async fn bulk_update_profiles(
         return Err(DomainError::BadData(fatal));
     }
 
-    let mut failed: Vec<Value> = parsed
-        .errors
-        .into_iter()
-        .map(|e| {
-            json!({
-                "rowNumber": e.row_number,
-                "email": e.email,
-                "error": e.message,
+    let mut outcome = BulkProfileImportOutcome {
+        failed: parsed
+            .errors
+            .into_iter()
+            .map(|e| {
+                json!({
+                    "rowNumber": e.row_number,
+                    "email": e.email,
+                    "error": e.message,
+                })
             })
-        })
-        .collect();
-    let mut updated_count: usize = 0;
-    let mut created_count: usize = 0;
-    let mut skipped_count: usize = 0;
+            .collect(),
+        updated_count: 0,
+        created_count: 0,
+        skipped_count: 0,
+    };
     let actor_uid = props
         .user_id
         .as_deref()
         .and_then(|s| Uuid::parse_str(s.trim()).ok());
+    let actor_description = describe_bulk_actor(&state, props.user_id.as_deref()).await;
 
     for row in parsed.rows {
         if !is_valid_import_email(&row.email) {
-            failed.push(json!({
-                "rowNumber": row.row_number,
-                "email": row.email,
-                "error": "Invalid email address.",
-            }));
+            outcome.push_error(&row, "Invalid email address.".to_string());
             continue;
         }
         if let Some(ref tz) = row.timezone {
             if Tz::from_str(tz.trim()).is_err() {
-                failed.push(json!({
-                    "rowNumber": row.row_number,
-                    "email": row.email,
-                    "error": format!(
+                outcome.push_error(
+                    &row,
+                    format!(
                         "Unsupported timezone \"{tz}\". Use an IANA timezone such as \"America/New_York\" or \"UTC\"."
                     ),
-                }));
+                );
                 continue;
             }
         }
@@ -532,11 +533,7 @@ pub(super) async fn bulk_update_profiles(
             match normalize_user_language_to_store(lang) {
                 Some(code) => Some(code),
                 None => {
-                    failed.push(json!({
-                        "rowNumber": row.row_number,
-                        "email": row.email,
-                        "error": unsupported_user_language_message(),
-                    }));
+                    outcome.push_error(&row, unsupported_user_language_message().to_string());
                     continue;
                 }
             }
@@ -546,173 +543,361 @@ pub(super) async fn bulk_update_profiles(
 
         let email_lower = row.email.trim().to_ascii_lowercase();
         if let Some(pool) = state.store.pg_pool() {
-            let existing = sqlx::query(
-                r#"SELECT "_id", "name", "companyPhoneNumber", "timezone", "language"
-                   FROM "User"
-                   WHERE lower("email") = $1 AND "deletedAt" IS NULL
-                   LIMIT 1"#,
-            )
-            .bind(&email_lower)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| DomainError::Internal(e.to_string()))?;
-
-            if let Some(existing_row) = existing {
-                let existing_id: Uuid = existing_row
-                    .try_get("_id")
-                    .map_err(|e| DomainError::Internal(e.to_string()))?;
-                let cur_name: String = existing_row
-                    .try_get::<Option<String>, _>("name")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                let cur_phone: String = existing_row
-                    .try_get::<Option<String>, _>("companyPhoneNumber")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                let cur_tz: String = existing_row
-                    .try_get::<Option<String>, _>("timezone")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                let cur_lang: String = existing_row
-                    .try_get::<Option<String>, _>("language")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-
-                let new_name = row.name.as_deref().filter(|n| *n != cur_name.as_str());
-                let new_phone = row.phone.as_deref().filter(|p| *p != cur_phone.as_str());
-                let new_tz = row.timezone.as_deref().filter(|t| *t != cur_tz.as_str());
-                let new_lang = normalized_language
-                    .as_deref()
-                    .filter(|l| *l != cur_lang.as_str());
-
-                if new_name.is_none()
-                    && new_phone.is_none()
-                    && new_tz.is_none()
-                    && new_lang.is_none()
-                {
-                    skipped_count += 1;
-                    continue;
-                }
-
-                let res = sqlx::query(
-                    r#"UPDATE "User"
-                       SET "name" = COALESCE($2, "name"),
-                           "companyPhoneNumber" = COALESCE($3, "companyPhoneNumber"),
-                           "isCompanyPhoneNumberAddedByAdmin" = CASE WHEN $3 IS NOT NULL THEN true ELSE "isCompanyPhoneNumberAddedByAdmin" END,
-                           "timezone" = COALESCE($4, "timezone"),
-                           "language" = COALESCE($5, "language"),
-                           "version" = "version" + 1,
-                           "updatedAt" = now()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(existing_id)
-                .bind(new_name)
-                .bind(new_phone)
-                .bind(new_tz)
-                .bind(new_lang)
-                .execute(pool)
-                .await;
-                match res {
-                    Ok(_) => updated_count += 1,
-                    Err(err) => failed.push(json!({
-                        "rowNumber": row.row_number,
-                        "email": row.email,
-                        "error": err.to_string(),
-                    })),
-                }
-            } else if create_missing_users {
-                let new_id = Uuid::new_v4();
-                let slug = Slug::get_slug(&email_lower, Some(100));
-                let res = sqlx::query(
-                    r#"INSERT INTO "User" (
-                           "_id", "email", "slug", "name", "companyPhoneNumber",
-                           "isCompanyPhoneNumberAddedByAdmin", "timezone", "language",
-                           "isEmailVerified", "isBlocked", "isMasterAdmin",
-                           "enableTwoFactorAuth", "isPasswordGenerated",
-                           "createdByUserId", "version", "createdAt", "updatedAt"
-                       ) VALUES (
-                           $1, $2, $3, $4, $5, $6, $7, $8,
-                           false, false, false, false, false,
-                           $9, 1, now(), now()
-                       )"#,
-                )
-                .bind(new_id)
-                .bind(&email_lower)
-                .bind(slug)
-                .bind(row.name.as_deref())
-                .bind(row.phone.as_deref())
-                .bind(row.phone.is_some())
-                .bind(row.timezone.as_deref())
-                .bind(normalized_language.as_deref())
-                .bind(actor_uid)
-                .execute(pool)
-                .await;
-                match res {
-                    Ok(_) => {
-                        created_count += 1;
-                        state.config.operator_slack.notify_user_created(
-                            &UserCreatedNotice {
-                                email: Some(email_lower.clone()),
-                                name: row.name.clone(),
-                                company_phone_number: row.phone.clone(),
-                                ..UserCreatedNotice::default()
-                            },
-                            Some(&new_id.to_string()),
-                        );
-                    }
-                    Err(err) => failed.push(json!({
-                        "rowNumber": row.row_number,
-                        "email": row.email,
-                        "error": err.to_string(),
-                    })),
-                }
-            } else {
-                skipped_count += 1;
-            }
-        } else if let Some(mut user) = state.store.find_user_by_email(&email_lower).await? {
-            let mut changed = false;
-            if let Some(ref name) = row.name {
-                if name != &user.name {
-                    user.name = name.clone();
-                    changed = true;
-                }
-            }
-            if let Some(ref tz) = row.timezone {
-                if user.timezone.as_deref() != Some(tz.as_str()) {
-                    user.timezone = Some(tz.clone());
-                    changed = true;
-                }
-            }
-            if !changed && row.phone.is_none() && normalized_language.is_none() {
-                skipped_count += 1;
-                continue;
-            }
-            state.store.upsert_user(user).await?;
-            updated_count += 1;
-        } else if create_missing_users {
-            let mut created = UserRecord::new(
-                Uuid::new_v4().to_string(),
+            apply_bulk_profile_row_pg(
+                &state,
+                pool,
+                &row,
                 &email_lower,
-                row.name.as_deref().unwrap_or(""),
-            );
-            created.timezone = row.timezone.clone();
-            state.store.upsert_user(created).await?;
-            created_count += 1;
+                normalized_language.as_deref(),
+                create_missing_users,
+                actor_uid,
+                &actor_description,
+                &mut outcome,
+            )
+            .await?;
         } else {
-            skipped_count += 1;
+            apply_bulk_profile_row_store(
+                &state,
+                &row,
+                &email_lower,
+                normalized_language.as_deref(),
+                create_missing_users,
+                props.user_id.as_deref(),
+                &actor_description,
+                &mut outcome,
+            )
+            .await?;
         }
     }
 
     Ok(no_cache_json(json!({
-        "updatedCount": updated_count,
-        "createdCount": created_count,
-        "skippedCount": skipped_count,
-        "failed": failed,
+        "updatedCount": outcome.updated_count,
+        "createdCount": outcome.created_count,
+        "skippedCount": outcome.skipped_count,
+        "failed": outcome.failed,
     })))
+}
+
+struct BulkProfileImportOutcome {
+    updated_count: usize,
+    created_count: usize,
+    skipped_count: usize,
+    failed: Vec<Value>,
+}
+
+impl BulkProfileImportOutcome {
+    fn push_error(&mut self, row: &CsvProfileRow, error: String) {
+        self.failed.push(json!({
+            "rowNumber": row.row_number,
+            "email": row.email,
+            "error": error,
+        }));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_bulk_profile_row_pg(
+    state: &CoreDomainState,
+    pool: &sqlx::PgPool,
+    row: &CsvProfileRow,
+    email_lower: &str,
+    normalized_language: Option<&str>,
+    create_missing_users: bool,
+    actor_uid: Option<Uuid>,
+    actor_description: &str,
+    outcome: &mut BulkProfileImportOutcome,
+) -> Result<(), DomainError> {
+    let existing = sqlx::query(
+        r#"SELECT "_id", "name", "companyPhoneNumber", "timezone", "language"
+           FROM "User"
+           WHERE lower("email") = $1 AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(email_lower)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+    if let Some(existing_row) = existing {
+        let existing_id: Uuid = existing_row
+            .try_get("_id")
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        let cur_name: String = existing_row
+            .try_get::<Option<String>, _>("name")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let cur_phone: String = existing_row
+            .try_get::<Option<String>, _>("companyPhoneNumber")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let cur_tz: String = existing_row
+            .try_get::<Option<String>, _>("timezone")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let cur_lang: String = existing_row
+            .try_get::<Option<String>, _>("language")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+
+        let new_name = row.name.as_deref().filter(|n| *n != cur_name.as_str());
+        let new_phone = row.phone.as_deref().filter(|p| *p != cur_phone.as_str());
+        let new_tz = row.timezone.as_deref().filter(|t| *t != cur_tz.as_str());
+        let new_lang = normalized_language.filter(|l| *l != cur_lang.as_str());
+
+        let mut changed_fields: Vec<&'static str> = Vec::new();
+        if new_name.is_some() {
+            changed_fields.push("Name");
+        }
+        if new_phone.is_some() {
+            changed_fields.push("Phone Number");
+        }
+        if new_tz.is_some() {
+            changed_fields.push("Timezone");
+        }
+        if new_lang.is_some() {
+            changed_fields.push("Language");
+        }
+        if changed_fields.is_empty() {
+            outcome.skipped_count += 1;
+            return Ok(());
+        }
+
+        let res = sqlx::query(
+            r#"UPDATE "User"
+               SET "name" = COALESCE($2, "name"),
+                   "companyPhoneNumber" = COALESCE($3, "companyPhoneNumber"),
+                   "isCompanyPhoneNumberAddedByAdmin" = CASE WHEN $3 IS NOT NULL THEN true ELSE "isCompanyPhoneNumberAddedByAdmin" END,
+                   "timezone" = COALESCE($4, "timezone"),
+                   "language" = COALESCE($5, "language"),
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(existing_id)
+        .bind(new_name)
+        .bind(new_phone)
+        .bind(new_tz)
+        .bind(new_lang)
+        .execute(pool)
+        .await;
+        match res {
+            Ok(_) => {
+                outcome.updated_count += 1;
+                let is_self = actor_uid.is_some_and(|a| a == existing_id);
+                if !is_self {
+                    send_bulk_profile_updated_email(
+                        state,
+                        Some(pool),
+                        email_lower,
+                        actor_description,
+                        &changed_fields,
+                    )
+                    .await;
+                }
+            }
+            Err(err) => outcome.push_error(row, err.to_string()),
+        }
+        return Ok(());
+    }
+
+    if !create_missing_users {
+        outcome.skipped_count += 1;
+        return Ok(());
+    }
+    if let Err(err) = state
+        .seat_limit_checker
+        .assert_seat_available_for_new_user()
+        .await
+    {
+        outcome.push_error(row, err.to_string());
+        return Ok(());
+    }
+    let new_id = Uuid::new_v4();
+    let slug = Slug::get_slug(email_lower, Some(100));
+    let res = sqlx::query(
+        r#"INSERT INTO "User" (
+               "_id", "email", "slug", "name", "companyPhoneNumber",
+               "isCompanyPhoneNumberAddedByAdmin", "timezone", "language",
+               "isEmailVerified", "isBlocked", "isMasterAdmin",
+               "enableTwoFactorAuth", "isPasswordGenerated",
+               "createdByUserId", "version", "createdAt", "updatedAt"
+           ) VALUES (
+               $1, $2, $3, $4, $5, $6, $7, $8,
+               false, false, false, false, false,
+               $9, 1, now(), now()
+           )"#,
+    )
+    .bind(new_id)
+    .bind(email_lower)
+    .bind(slug)
+    .bind(row.name.as_deref())
+    .bind(row.phone.as_deref())
+    .bind(row.phone.is_some())
+    .bind(row.timezone.as_deref())
+    .bind(normalized_language)
+    .bind(actor_uid)
+    .execute(pool)
+    .await;
+    match res {
+        Ok(_) => {
+            outcome.created_count += 1;
+            state.config.operator_slack.notify_user_created(
+                &UserCreatedNotice {
+                    email: Some(email_lower.to_string()),
+                    name: row.name.clone(),
+                    company_phone_number: row.phone.clone(),
+                    ..UserCreatedNotice::default()
+                },
+                Some(&new_id.to_string()),
+            );
+        }
+        Err(err) => outcome.push_error(row, err.to_string()),
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_bulk_profile_row_store(
+    state: &CoreDomainState,
+    row: &CsvProfileRow,
+    email_lower: &str,
+    normalized_language: Option<&str>,
+    create_missing_users: bool,
+    actor_user_id: Option<&str>,
+    actor_description: &str,
+    outcome: &mut BulkProfileImportOutcome,
+) -> Result<(), DomainError> {
+    if let Some(mut user) = state.store.find_user_by_email(email_lower).await? {
+        let mut changed_fields: Vec<&'static str> = Vec::new();
+        if let Some(ref name) = row.name {
+            if name != &user.name {
+                user.name = name.clone();
+                changed_fields.push("Name");
+            }
+        }
+        if row.phone.is_some() {
+            changed_fields.push("Phone Number");
+        }
+        if let Some(ref tz) = row.timezone {
+            if user.timezone.as_deref() != Some(tz.as_str()) {
+                user.timezone = Some(tz.clone());
+                changed_fields.push("Timezone");
+            }
+        }
+        if normalized_language.is_some() {
+            changed_fields.push("Language");
+        }
+        if changed_fields.is_empty() {
+            outcome.skipped_count += 1;
+            return Ok(());
+        }
+        let target_id = user.id.clone();
+        state.store.upsert_user(user).await?;
+        outcome.updated_count += 1;
+        let is_self = actor_user_id.is_some_and(|a| a.trim().eq_ignore_ascii_case(&target_id));
+        if !is_self {
+            send_bulk_profile_updated_email(
+                state,
+                None,
+                email_lower,
+                actor_description,
+                &changed_fields,
+            )
+            .await;
+        }
+        return Ok(());
+    }
+    if !create_missing_users {
+        outcome.skipped_count += 1;
+        return Ok(());
+    }
+    if let Err(err) = state
+        .seat_limit_checker
+        .assert_seat_available_for_new_user()
+        .await
+    {
+        outcome.push_error(row, err.to_string());
+        return Ok(());
+    }
+    let mut created = UserRecord::new(
+        Uuid::new_v4().to_string(),
+        email_lower,
+        row.name.as_deref().unwrap_or(""),
+    );
+    created.timezone = row.timezone.clone();
+    state.store.upsert_user(created).await?;
+    outcome.created_count += 1;
+    Ok(())
+}
+
+async fn describe_bulk_actor(state: &CoreDomainState, actor_user_id: Option<&str>) -> String {
+    let Some(actor_id) = actor_user_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "An administrator".to_string();
+    };
+    match state.store.get_user(actor_id).await {
+        Ok(Some(actor)) => {
+            let name = actor.name.trim();
+            let name = if name.is_empty() {
+                "An administrator"
+            } else {
+                name
+            };
+            let email = actor.email.trim();
+            let email = if email.is_empty() { actor_id } else { email };
+            format!("{name} ({email})")
+        }
+        _ => format!("An administrator ({actor_id})"),
+    }
+}
+
+async fn send_bulk_profile_updated_email(
+    state: &CoreDomainState,
+    pool: Option<&sqlx::PgPool>,
+    target_email: &str,
+    actor_description: &str,
+    changed_fields: &[&str],
+) {
+    if target_email.trim().is_empty() || changed_fields.is_empty() {
+        return;
+    }
+    let home = public_base_url_of(state);
+    let mail = match &state.mail {
+        Some(mail) => Arc::clone(mail),
+        None => {
+            let Some(pool) = pool else {
+                return;
+            };
+            let env = EnvSource::from_process_env().unwrap_or_default();
+            build_live_mail_service(state, pool, &env, state.config.billing_enabled, &home)
+        }
+    };
+    let (subject, message) =
+        admin_profile_updated_email_content(actor_description, changed_fields, &home);
+    let vars = Map::from_iter([
+        ("homeURL".to_string(), json!(home)),
+        ("homeUrl".to_string(), json!(home)),
+        ("productName".to_string(), json!(PRODUCT_NAME)),
+        ("subject".to_string(), json!(subject)),
+        ("message".to_string(), json!(message)),
+    ]);
+    let outgoing = OutgoingEmail {
+        to_email: target_email.to_string(),
+        envelope: EmailEnvelope {
+            subject: subject.to_string(),
+            is_subject_literal: true,
+            template_type: Some("SimpleMessage.hbs".to_string()),
+            vars,
+            ..EmailEnvelope::default()
+        },
+        ..OutgoingEmail::default()
+    };
+    if let Err(error) = mail.send(&outgoing, &EmailSendOptions::default()).await {
+        tracing::warn!(%error, "Failed to send admin bulk profile updated email");
+    }
 }
 
 /// The picture of a person with none (`Common/UI/Images/users/blank-profile.svg`), and of one

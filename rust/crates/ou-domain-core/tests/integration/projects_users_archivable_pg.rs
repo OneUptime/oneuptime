@@ -11,6 +11,8 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use chrono::Utc;
 use http_body_util::BodyExt;
+use ou_auth::server_sending::SeatLimitChecker;
+use ou_auth::AuthError;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_billing::{
     BillingError, BillingProvider, BillingSubscription, Invoice, InvoiceCharge,
@@ -26,6 +28,9 @@ use ou_db_pg::{
 };
 use ou_domain_core::hooks::TeamMemberHooks;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStore};
+use ou_model_hooks::{
+    register_model_hooks as register_base_model_hooks, ModelHookDeps, UserSeatLimitChecker,
+};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_log::EmailLogRow;
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -1557,5 +1562,136 @@ async fn admin_set_password_and_sign_in_clearing_clear_magic_link_token_on_postg
     .await?;
     assert_eq!((tok, exp), (None, None));
 
+    Ok(())
+}
+
+#[derive(Debug)]
+struct FullEnterpriseSeatLimit(&'static str);
+
+#[async_trait]
+impl SeatLimitChecker for FullEnterpriseSeatLimit {
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), AuthError> {
+        Err(AuthError::BadData(self.0.to_string()))
+    }
+}
+
+#[async_trait]
+impl UserSeatLimitChecker for FullEnterpriseSeatLimit {
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), DbError> {
+        Err(DbError::BadData(self.0.to_string()))
+    }
+}
+
+/// `#16133`: Enterprise seat limit blocks TeamMember invites for new emails (via
+/// `AccountWriteHooks::on_before_create`) and `bulk-update-profiles` (`createMissingUsers: true`),
+/// while `bulk-update-profiles` emails updated non-self accounts and skips self.
+#[tokio::test]
+async fn seat_limit_enforced_on_team_member_invite_and_bulk_update_profiles_emails_non_self(
+) -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    const SEAT_MSG: &str = "Your Enterprise license has reached its user seat limit.";
+    let mail_store = Arc::new(StubInviteEmailStore::default());
+    let transports = Arc::new(CapturingInviteTransports::default());
+    let mail = Arc::new(MailService::new(
+        mail_store,
+        transports.clone(),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    ));
+
+    let h = seed_and_build_with(&pool, None, |state| {
+        state.seat_limit_checker = Arc::new(FullEnterpriseSeatLimit(SEAT_MSG));
+        state.mail = Some(Arc::clone(&mail));
+    })
+    .await?;
+
+    // 1. TeamMember invite for a NEW email goes through `PgService::create_with("User")` ->
+    //    `AccountWriteHooks::on_before_create` refuses with SEAT_MSG and inserts neither User nor TeamMember.
+    let deps = ModelHookDeps::new()
+        .with_postgres(pool.clone())
+        .with_seat_limit_checker(Arc::new(FullEnterpriseSeatLimit(SEAT_MSG)));
+    let mut hooks = PgHookRegistry::new();
+    register_base_model_hooks(&mut hooks, &deps)?;
+    hooks.register(
+        "TeamMember",
+        Arc::new(TeamMemberHooks::default().with_mail_service(Arc::clone(&mail))),
+    )?;
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let tm_table = find_table("TeamMember").ok_or("TeamMember table")?;
+    let mut tm_data = Map::new();
+    tm_data.insert("projectId".to_string(), json!(PROJECT_A));
+    tm_data.insert("teamId".to_string(), json!(TEAM_BETA));
+    tm_data.insert("hasAcceptedInvitation".to_string(), json!(false));
+    let mut create_by = CreateBy::new(tm_data, InteractionProps::root());
+    create_by
+        .misc_data_props
+        .insert("email".to_string(), json!("capped-new@acme.test"));
+    let invite_err = svc
+        .create_with(tm_table, create_by)
+        .await
+        .err()
+        .ok_or("inviting a new email must fail when Enterprise seat limit is reached")?;
+    assert_eq!(invite_err.to_string(), SEAT_MSG);
+    let created_user_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "User" WHERE lower("email") = 'capped-new@acme.test'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(created_user_count, 0);
+
+    // 2. `POST /api/user/bulk-update-profiles` with `createMissingUsers: true`:
+    //    - missing user row fails into `failed` with SEAT_MSG (createdCount == 0),
+    //    - non-self existing user (`target@acme.test`) updates AND receives admin profile email,
+    //    - self (`master@acme.test`) updates AND receives NO email.
+    let (st, bulk_res) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/user/bulk-update-profiles",
+        Some(&h.master_jwt),
+        None,
+        Some(json!({
+            "csvText": "email,name,companyPhoneNumber,timezone,language\ntarget@acme.test,Taylor Bulk,+14155550177,America/New_York,fr\nmaster@acme.test,Master Self,,,\nbrandnew-capped@acme.test,Capped User,,UTC,en\n",
+            "createMissingUsers": true,
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "bulk-update-profiles failed: {bulk_res}"
+    );
+    assert_eq!(bulk_res["updatedCount"], 2);
+    assert_eq!(bulk_res["createdCount"], 0);
+    let failed_rows = bulk_res["failed"].as_array().ok_or("failed array")?;
+    assert_eq!(failed_rows.len(), 1, "{bulk_res}");
+    assert_eq!(failed_rows[0]["email"], "brandnew-capped@acme.test");
+    assert_eq!(failed_rows[0]["error"], SEAT_MSG);
+
+    let missing_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "User" WHERE lower("email") = 'brandnew-capped@acme.test'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(missing_count, 0);
+
+    let sent = transports.sent.lock();
+    assert_eq!(
+        sent.len(),
+        1,
+        "only non-self user should be emailed: {sent:?}"
+    );
+    assert_eq!(sent[0].0, "target@acme.test");
+    assert_eq!(sent[0].1, "Your profile was updated by an administrator");
+    assert!(sent[0].2.contains("Master Admin (master@acme.test)"));
+    assert!(sent[0].2.contains("Name, Phone Number, Timezone, Language"));
+    assert!(sent[0].2.contains("marked as added by an administrator"));
     Ok(())
 }

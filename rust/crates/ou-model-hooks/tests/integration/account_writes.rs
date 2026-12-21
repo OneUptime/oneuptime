@@ -16,10 +16,10 @@ use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
-    AccessChange, AccessChangeAnnouncer, AccessChangeRelay, PgHookRegistry, PgServiceConfig,
-    SqlxPgExecutor,
+    find_table, AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CreateBy, DbError,
+    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
-use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
+use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps, UserSeatLimitChecker};
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -632,4 +632,73 @@ async fn changes_to_how_people_sign_in_wait_for_a_confirmation_and_end_what_they
     an_account_is_deleted_once_it_is_in_no_project_and_its_person_confirmed(&world).await?;
     no_password_is_set_while_single_sign_on_manages_the_sign_in(&world).await?;
     the_servers_sign_in_settings_wait_for_a_master_admins_confirmation(&world).await
+}
+
+#[derive(Debug)]
+struct FullSeatCap(&'static str);
+
+#[async_trait]
+impl UserSeatLimitChecker for FullSeatCap {
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), DbError> {
+        Err(DbError::BadData(self.0.to_string()))
+    }
+}
+
+/// `#16133`: `AccountWriteHooks::on_before_create` enforces the Enterprise seat limit
+/// on `POST /api/user` AND on `InteractionProps::root()` creates (e.g. team invitations).
+#[tokio::test]
+async fn seat_limit_checker_blocks_user_create_even_as_root() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    const SEAT_MSG: &str = "Your Enterprise license has reached its user seat limit.";
+    let deps = ModelHookDeps::new()
+        .with_postgres(pool.clone())
+        .with_seat_limit_checker(Arc::new(FullSeatCap(SEAT_MSG)));
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(&mut hooks, &deps)?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let user_table = find_table("User").ok_or("User table")?;
+
+    // 1. Root create (mirrors TeamMember invite creating an unclaimed placeholder User).
+    let mut root_data = serde_json::Map::new();
+    root_data.insert("email".to_string(), json!("root-invite@example.com"));
+    root_data.insert("slug".to_string(), json!("root-invite"));
+    let root_err = service
+        .create_with(
+            user_table,
+            CreateBy::new(root_data, InteractionProps::root()),
+        )
+        .await
+        .err()
+        .ok_or("root create must be refused when seat limit is reached")?;
+    assert_eq!(root_err.to_string(), SEAT_MSG);
+
+    // 2. Master admin create (`POST /api/user`).
+    let mut admin_data = serde_json::Map::new();
+    admin_data.insert("email".to_string(), json!("admin-created@example.com"));
+    admin_data.insert("slug".to_string(), json!("admin-created"));
+    let admin_err = service
+        .create_with(
+            user_table,
+            CreateBy::new(
+                admin_data,
+                InteractionProps::master_admin(Some(&Uuid::new_v4().to_string())),
+            ),
+        )
+        .await
+        .err()
+        .ok_or("master admin create must be refused when seat limit is reached")?;
+    assert_eq!(admin_err.to_string(), SEAT_MSG);
+
+    let count: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "User""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(count, 0, "no User row may be inserted when seat cap blocks");
+    Ok(())
 }
