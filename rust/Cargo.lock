@@ -4315,6 +4315,7 @@ dependencies = [
  "ou-domain-incidents",
  "ou-http-kit",
  "ou-jobs",
+ "ou-log-redaction",
  "ou-mcp",
  "ou-model-hooks",
  "ou-monitor",

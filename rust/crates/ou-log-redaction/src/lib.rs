@@ -20,7 +20,7 @@ mod text;
 
 use serde_json::{Map, Value};
 
-pub use text::redact_log_string;
+pub use text::{redact_log_string, redact_strict_text};
 
 /// What a redacted value is replaced with (`REDACTED`).
 pub const REDACTED: &str = "[REDACTED]";
