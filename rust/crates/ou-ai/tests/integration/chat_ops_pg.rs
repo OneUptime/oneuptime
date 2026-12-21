@@ -1188,19 +1188,21 @@ async fn microsoft_teams_personal_channel_ai_store_compliance_and_feedback() -> 
     let bf_calls_after = bot_framework.calls();
     assert_eq!(
         bf_calls_after.len(),
-        4,
-        "expected placeholder POST + in-place PUT update"
+        5,
+        "expected team-details backfill GET + placeholder POST + in-place PUT update: {bf_calls_after:?}"
     );
-    assert_eq!(bf_calls_after[2].method, "POST");
-    let ph_payload: Value = serde_json::from_str(&bf_calls_after[2].body)?;
+    assert_eq!(bf_calls_after[2].method, "GET");
+    assert_eq!(bf_calls_after[2].path, "/v3/teams/team-123");
+    assert_eq!(bf_calls_after[3].method, "POST");
+    let ph_payload: Value = serde_json::from_str(&bf_calls_after[3].body)?;
     assert_eq!(ph_payload["text"], "Looking into it…");
-    assert_eq!(bf_calls_after[3].method, "PUT");
+    assert_eq!(bf_calls_after[4].method, "PUT");
     assert!(
-        bf_calls_after[3].path.ends_with("/activities/teams-msg-3"),
+        bf_calls_after[4].path.ends_with("/activities/teams-msg-3"),
         "{}",
-        bf_calls_after[3].path
+        bf_calls_after[4].path
     );
-    let updated_payload: Value = serde_json::from_str(&bf_calls_after[3].body)?;
+    let updated_payload: Value = serde_json::from_str(&bf_calls_after[4].body)?;
     assert_eq!(
         updated_payload["entities"][0]["additionalType"],
         json!(["AIGeneratedContent"])

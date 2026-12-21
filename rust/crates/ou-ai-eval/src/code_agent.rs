@@ -409,7 +409,7 @@ fn package_json(name: &str) -> String {
             "name": name,
             "version": "1.0.0",
             "private": true,
-            "scripts": { "test": "node --test test/" }
+            "scripts": { "test": "node --test" }
         }))
         .unwrap_or_default()
     )
@@ -1155,7 +1155,10 @@ async fn run_hidden_check(repo_path: &Path, script: &str) -> CodeAgentBenchmarkC
 }
 
 async fn run_repository_tests(repo_path: &Path) -> CodeAgentBenchmarkCheck {
-    let args = vec!["--test".to_string(), "test/".to_string()];
+    // Pass no directory argument: Node 22 treats positional `--test` arguments as globs/files
+    // (failing on `test/` with `Cannot find module '.../test'`), whereas bare `node --test`
+    // discovers `test/**/*.js` and `*.test.js` uniformly across Node 18 through 26+.
+    let args = vec!["--test".to_string()];
     let (code, output) = run_node(&args, repo_path).await;
     CodeAgentBenchmarkCheck {
         passed: code == 0,
@@ -2050,6 +2053,26 @@ mod tests {
             serialized.contains(&key),
             "loaded telemetry leak cases should hydrate the synthetic key at runtime"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn benchmark_tasks_use_node_22_compatible_test_script() -> Result<(), String> {
+        for task in load_code_agent_tasks()? {
+            let files = task.files();
+            if let Some(pkg) = files.get("package.json") {
+                assert!(
+                    !pkg.contains("node --test test/"),
+                    "task {} package.json must not pass directory `test/` to `node --test` (fails on Node 22): {pkg}",
+                    task.id
+                );
+                assert!(
+                    pkg.contains("\"test\": \"node --test\""),
+                    "task {} package.json must invoke bare `node --test`: {pkg}",
+                    task.id
+                );
+            }
+        }
         Ok(())
     }
 }

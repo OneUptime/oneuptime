@@ -212,7 +212,7 @@ fn risky_plan(cluster: Uuid) -> Value {
             "kubernetesClusterId": cluster.to_string(),
             "command": RISKY_COMMAND,
             "policyVerdict": "RequiresApproval",
-            "tier": "RiskyWrite"
+            "kubectlTier": "RiskyWrite"
         }]
     })
 }
