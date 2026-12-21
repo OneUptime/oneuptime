@@ -365,3 +365,83 @@ fn over_long_text_and_slow_markdown_complex_constructs() {
     assert!(neutralized.contains("```text"), "{neutralized}");
     assert!(!neutralized.contains("```mermaid"), "{neutralized}");
 }
+
+#[test]
+fn link_text_blocks_and_slow_markdown_deep_edge_paths() {
+    let data_img = EmailLogo::data_url();
+
+    // Exercise HtmlMatcher inline forms (PI, <!-->, <!--->, <!--c-->, CDATA, <!DOCTYPE>, </tag>,
+    // unquoted/single/double attrs, ForwardSearch cache hits) and multi-line link ref labels.
+    let inline_html_md = format!(
+        concat!(
+            "a <?pi x?> b <!--> c <!---> d <!-- mid --> e <![CDATA[raw]]> f <!DOCTYPE html> g </span> ",
+            "<a href='x' title=\"y\" data=z/> <not!tag> <!123> ",
+            "<!-- unclosed-comment <?unclosed-pi <![CDATA[unclosed <!DOCTYPE-unclosed ",
+            "![hit]({img})\n\n",
+            "[multi\n  line\tlabel]: <{img}>\n  \"multi\n  title\"\n\n",
+            "![use-multi][multi line label]\n",
+            "![esc\\]bad\\n][bad]\n",
+            "```lang\ninside fenced ![skip]({img})\n```\n",
+            "~~~\ninside tilde ![skip]({img})\n~~~\n",
+            "Heading\n-------\n",
+            "   === not setext\n",
+            "> quoted ![q]({img})\n",
+            ">   \n",
+            "> 1. list in quote ![ql]({img})\n\n",
+            "| h1 | h2 |\n| :-: | --- |\n| c1 | c2 | extra |\n| short |\n",
+        ),
+        img = data_img,
+    );
+    let found = MarkdownDataUrls::find(&inline_html_md);
+    assert!(found.uses.len() >= 4, "got {}", found.uses.len());
+
+    // Over-long text crossing collapsed [label][], full [text][ref], backtick-in-label [text][`bad`],
+    // backslash-at-end, unescaped [ in label, and bare www. / ftp:// URLs near middle_end.
+    for (suffix_case, prefix_len) in [
+        ("[collapsed_ref][] ", 69_750),
+        ("[full link text][ref_id] ", 69_740),
+        ("[label_with_bt][`code`] ", 69_740),
+        ("[nested [bracket]][ref] ", 69_740),
+        ("[trailing_esc\\] ", 69_740),
+        ("[link with \\] esc](https://ex.test/p) ", 69_740),
+        ("www.example.com/path/with/segments ", 69_740),
+        ("ftp://files.example.com/archive.tar.gz ", 69_740),
+        ("[open_top_label_crossing_end", 69_780),
+    ] {
+        let input = format!(
+            "{}{}{}",
+            "a".repeat(prefix_len),
+            suffix_case,
+            "b".repeat(1_200)
+        );
+        for parser in [OverLongTextParser::Remark, OverLongTextParser::Marked] {
+            let mut held = 0usize;
+            let out = hold_back_over_long_text_for(
+                &input,
+                |m| {
+                    held += 1;
+                    format!("[H:{held}:{}]", m.len())
+                },
+                parser,
+            );
+            assert!(held >= 1, "case {suffix_case} for {parser:?}");
+            assert!(out.len() < input.len());
+        }
+    }
+
+    // Slow markdown adversarial patterns for both Marked and Remark paths:
+    // repeated punctuation/emphasis/brackets/pipes/backticks/angles and nested blockquotes.
+    let slow_inputs = [
+        "*_".repeat(4_000),
+        "[(".repeat(4_000),
+        "| a ".repeat(4_000),
+        "`".repeat(4_000),
+        "<a ".repeat(4_000),
+        "> ".repeat(500) + "deep quote",
+        "1. ".repeat(500) + "deep list",
+    ];
+    let hold = |s: &str| format!("[HELD:{}]", s.len());
+    for s in slow_inputs {
+        let _ = hold_back_slow_markdown(&s, VIEWER_SLOW_MARKDOWN_LIMITS, hold, hold);
+    }
+}

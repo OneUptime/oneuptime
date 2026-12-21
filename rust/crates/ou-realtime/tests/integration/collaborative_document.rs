@@ -1270,5 +1270,58 @@ fn collaborative_document_attributes_markdown_yjs_and_merge_edge_cases() -> Test
         ),
         ""
     );
+
+    // 7. Markdown soft breaks, bare URLs (http/https + trailing punct + inside links),
+    // code mark overriding other marks, adjacent identical-mark text joining, and rich block round-trips.
+    let rich_md = concat!(
+        "Line one\n  line two\n\n",
+        "See http://a.example.com/x(1). and https://b.example.com/y?k=1, inside [link](https://c.example.com).\n\n",
+        "***`code-wins`*** ~~strike~~ **bold** *italic* ![alt](https://img.example.com/a.png \"title\")\n\n",
+        "---\n\n",
+        "1. first\n   1. nested\n2. second\n\n",
+        "- [x] done\n- [ ] todo\n\n",
+        "> quoted\n> continued\n\n",
+        "| Col A | Col B |\n| --- | --- |\n| `c` | **b** |\n",
+    );
+    let rich_doc = markdown_to_document(rich_md);
+    let rich_ydoc = create_ydoc_from_markdown(rich_md);
+    let rt_doc = ydoc_to_document(&rich_ydoc);
+    assert_eq!(rt_doc.content.len(), rich_doc.content.len());
+    let rt_md = document_to_markdown(&rt_doc);
+    assert!(rt_md.contains("http://a.example.com/x(1)"));
+    assert!(rt_md.contains("https://b.example.com/y?k=1"));
+    assert!(rt_md.contains("`code-wins`"));
+    assert!(rt_md.contains("Line one line two"));
+
+    // Explicit adjacent text nodes with identical marks & empty text node join cleanly.
+    let mut joined_doc = create_document(vec![para(vec![
+        create_text_node("a", vec![DocumentMark::simple(mark_type::BOLD)]),
+        create_text_node("", vec![DocumentMark::simple(mark_type::BOLD)]),
+        create_text_node("b", vec![DocumentMark::simple(mark_type::BOLD)]),
+    ])]);
+    let joined_ydoc = Doc::new();
+    assert!(apply_document_to_y_fragment(&joined_ydoc, &joined_doc));
+    assert_eq!(ydoc_to_markdown(&joined_ydoc), "**ab**");
+
+    // Unknown/custom XML element and mention node with context extraction.
+    let mut m_attrs = Map::new();
+    m_attrs.insert(
+        "id".to_string(),
+        json!("22222222-2222-2222-2222-222222222222"),
+    );
+    m_attrs.insert("label".to_string(), json!("Alice"));
+    joined_doc.content.push(para(vec![
+        text("Paging "),
+        DocumentNode::with_attrs_and_content(node_type::MENTION, m_attrs, Vec::new()),
+        text(" now."),
+    ]));
+    let mention_ydoc = Doc::new();
+    assert!(apply_document_to_y_fragment(&mention_ydoc, &joined_doc));
+    let mention_state = encode_ydoc_state(&mention_ydoc);
+    let ctx = get_mention_context(
+        &mention_state,
+        &["22222222-2222-2222-2222-222222222222".to_string()],
+    );
+    assert!(ctx.contains("Alice"), "{ctx}");
     Ok(())
 }

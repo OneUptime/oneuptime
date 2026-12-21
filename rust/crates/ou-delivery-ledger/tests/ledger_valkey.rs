@@ -320,5 +320,16 @@ async fn read_last_hour_installed_and_valkey_atomic_timing_take_work() -> TestRe
         Some((PageStartKind::RecordCreated, now.timestamp_millis()))
     );
     assert_eq!(second, None);
+
+    // Exercise with_prefix and read_last_hour on empty prefix.
+    let no_colon = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix("ou-dl-no-colon");
+    assert!(no_colon.minutes_key(0).starts_with("ou-dl-no-colon"));
+    let empty_prefix = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix("");
+    assert!(!empty_prefix.minutes_key(0).is_empty());
+    let empty_read = DeliveryLedger::new(Arc::clone(&valkey))
+        .with_prefix(&format!("ou-dl-empty:{}:", Uuid::new_v4()))
+        .read_last_hour(now)
+        .await?;
+    assert!(empty_read.is_empty());
     Ok(())
 }
