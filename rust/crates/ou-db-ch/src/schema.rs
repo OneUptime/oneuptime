@@ -123,6 +123,74 @@ impl BaselineObject {
     pub fn statement(&self) -> &str {
         &self.statement
     }
+
+    /// Finds a column definition by exact column name.
+    pub fn find_column_def(&self, name: &str) -> Option<&BaselineColumnDef> {
+        self.column_definitions.iter().find(|c| c.name == name)
+    }
+
+    /// Finds a skip index definition by exact index name.
+    pub fn find_skip_index(&self, name: &str) -> Option<&BaselineSkipIndex> {
+        self.skip_indexes.iter().find(|i| i.name == name)
+    }
+
+    /// The table's `TTL ...` expression, if its baseline statement declares one.
+    pub fn ttl_expression(&self) -> Option<&str> {
+        self.statement
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("TTL "))
+            .map(str::trim)
+            .filter(|expr| !expr.is_empty())
+    }
+
+    /// For a materialized view, its `SELECT ...` body (with `__OU_DATABASE__`
+    /// placeholders intact so [`ClusterTarget::render_sql`] fills them in).
+    pub fn materialized_view_select(&self) -> Option<&str> {
+        if self.kind != ObjectKind::MaterializedView {
+            return None;
+        }
+        let marker = "\nAS SELECT";
+        if let Some(pos) = self.statement.find(marker) {
+            return Some(self.statement[pos + 4..].trim());
+        }
+        let inline = " AS SELECT";
+        self.statement
+            .find(inline)
+            .map(|pos| self.statement[pos + 4..].trim())
+    }
+}
+
+impl BaselineColumnDef {
+    /// Extracts the `DEFAULT <expr>` expression from this column definition,
+    /// stopping before any trailing `CODEC(...)` clause.
+    pub fn default_expression(&self) -> Option<&str> {
+        let pos = self.definition.find(" DEFAULT ")?;
+        let after = &self.definition[pos + " DEFAULT ".len()..];
+        let end = after.find(" CODEC(").unwrap_or(after.len());
+        let expr = after[..end].trim();
+        (!expr.is_empty()).then_some(expr)
+    }
+
+    /// Extracts the inner codec specification from `CODEC(...)`, if present.
+    pub fn codec(&self) -> Option<&str> {
+        let pos = self.definition.find("CODEC(")?;
+        let after = &self.definition[pos + "CODEC(".len()..];
+        let mut depth = 1usize;
+        for (idx, ch) in after.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let inner = after[..idx].trim();
+                        return (!inner.is_empty()).then_some(inner);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
 }
 
 /// Whether `name` is a table OneUptime writes rows to by that name: one of the
@@ -240,6 +308,11 @@ impl ClickHouseBaseline {
     /// Its tables and materialized views, in the order they are created.
     pub fn objects(&self) -> &[BaselineObject] {
         &self.objects
+    }
+
+    /// Finds an object in the baseline by exact table or view name.
+    pub fn find_object(&self, name: &str) -> Option<&BaselineObject> {
+        self.objects.iter().find(|o| o.name == name)
     }
 }
 

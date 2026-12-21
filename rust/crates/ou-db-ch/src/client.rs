@@ -933,23 +933,59 @@ impl ClickHouseClient {
             .await
     }
 
+    /// Executes a raw DDL/DML statement against ClickHouse with extra HTTP query
+    /// settings (such as `materialize_ttl_after_modify=0`, `alter_sync=0`, or
+    /// `mutations_sync=0`).
+    pub async fn execute_with_settings(
+        &self,
+        sql: &str,
+        settings: &[(&str, &str)],
+    ) -> Result<String, ClickHouseError> {
+        self.post_with_settings(
+            &format!("/?database={}", self.config.database),
+            sql,
+            settings,
+        )
+        .await
+    }
+
     /// Executes a statement outside the configured database: one that names
     /// its database itself, or creates it.
     pub async fn execute_on_server(&self, sql: &str) -> Result<String, ClickHouseError> {
         self.post("/", sql).await
     }
 
+    /// Executes a statement outside the configured database with extra HTTP
+    /// query settings.
+    pub async fn execute_on_server_with_settings(
+        &self,
+        sql: &str,
+        settings: &[(&str, &str)],
+    ) -> Result<String, ClickHouseError> {
+        self.post_with_settings("/", sql, settings).await
+    }
+
     pub(super) async fn post(&self, path: &str, sql: &str) -> Result<String, ClickHouseError> {
+        self.post_with_settings(path, sql, &[]).await
+    }
+
+    pub(super) async fn post_with_settings(
+        &self,
+        path: &str,
+        sql: &str,
+        extra_settings: &[(&str, &str)],
+    ) -> Result<String, ClickHouseError> {
         let op = db_metrics::summarize_sql_operation(sql);
         let started = Instant::now();
         let result = async {
             let _turn = self.request_turn().await?;
-            let resp = self
+            let mut req = self
                 .statement_post(path, sql)
-                .query(&self.config.statement_settings)
-                .body(sql.to_string())
-                .send()
-                .await?;
+                .query(&self.config.statement_settings);
+            if !extra_settings.is_empty() {
+                req = req.query(extra_settings);
+            }
+            let resp = req.body(sql.to_string()).send().await?;
             let status = resp.status();
             let text = resp.text().await?;
             if status.is_success() {
