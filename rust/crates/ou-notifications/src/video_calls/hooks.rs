@@ -1,4 +1,5 @@
 use super::*;
+use ou_config::EnvSource;
 
 pub(super) async fn create_meeting_with_loaded_connection(
     pool: &PgPool,
@@ -247,6 +248,10 @@ pub(super) async fn create_meeting_with_loaded_connection(
     }
 }
 
+pub(super) fn previous_encryption_secret_from_env(env: &EnvSource) -> Option<String> {
+    env.previous_encryption_secret()
+}
+
 /// Starts a call through the saved `VideoCallConnection` (`VideoCallConnectionService.startMeeting`):
 /// a new meeting of its provider (Zoom, Google Meet, Microsoft Teams), or the standing link of a
 /// Meeting link connection. Always records `lastCallStartedAt` (clearing `lastError`) on success,
@@ -261,9 +266,9 @@ pub async fn create_meeting_for_connection(
     request: &VideoCallMeetingRequest,
 ) -> Result<CreatedVideoCall, String> {
     let conn = load_connection(service, connection_id, project_id).await?;
-    let previous_secret = std::env::var("PREVIOUS_ENCRYPTION_SECRET")
+    let previous_secret = EnvSource::from_process_env()
         .ok()
-        .filter(|s| !s.is_empty());
+        .and_then(|env| previous_encryption_secret_from_env(&env));
     let mut token_store = UnifiedVideoCallTokenStore::new(
         endpoints.clone(),
         service.encryption_secret(),
