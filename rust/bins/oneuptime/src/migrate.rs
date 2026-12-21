@@ -380,6 +380,7 @@ async fn check_version(run: &Run<'_>) -> Result<(Option<String>, Option<String>)
 struct Prepared {
     messaging: Result<serde_json::Map<String, Value>, String>,
     capacity: CapacitySeed,
+    encryption_secret: String,
     baseline: Baseline,
     schema_migrations: Vec<String>,
     clickhouse: ClickHouseClient,
@@ -417,6 +418,7 @@ impl Prepared {
         Ok(Self {
             messaging,
             capacity,
+            encryption_secret: setup.encryption.secret.clone(),
             baseline,
             schema_migrations,
             clickhouse,
@@ -444,6 +446,7 @@ impl Prepared {
                 messaging: self.messaging.as_ref().map_err(String::as_str),
                 capacity: &self.capacity,
             },
+            encryption_secret: &self.encryption_secret,
             clickhouse: Some(ClickHouseMigrationContext {
                 client: &self.clickhouse,
                 baseline: self.clickhouse_baseline,
