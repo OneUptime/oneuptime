@@ -7,12 +7,9 @@
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_ai::AI_DISABLED_MESSAGE;
-use ou_db_pg::workspace_messaging::{
-    WorkspaceEventType, WorkspaceMessage, WorkspaceRecord, WorkspaceUpdateKind,
-};
-use ou_model_hooks::incident_feed::{
-    post_incident_feed_item, IncidentFeedEventType, IncidentFeedItem,
-};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
+use ou_model_hooks::incident_feed::IncidentFeedEventType;
+use ou_model_hooks::record_entries::RecordEntry;
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -238,21 +235,19 @@ impl CallTranscripts {
         };
         let (project, incident) = (call.project_id.to_string(), call.incident_id.to_string());
         let markdown = reading_markdown(call, summary);
-        let item = IncidentFeedItem::new(
-            &incident,
-            &project,
-            IncidentFeedEventType::VIDEO_CALL_SUMMARY,
-            markdown.clone(),
-        )
-        .display_color(feed::READING_COLOR);
-        let Some(posted) = post_incident_feed_item(&self.service, item).await else {
+        let record = WorkspaceRecord::new(project, WorkspaceEventType::Incident, incident);
+        let entry = RecordEntry::new(IncidentFeedEventType::VIDEO_CALL_SUMMARY.as_str(), markdown)
+            .color(feed::READING_COLOR)
+            .posted();
+        let Some(posted) = self
+            .feeds
+            .write_and_post_entry(&self.service, &record, entry)
+            .await
+        else {
             return post;
         };
         post.feed_id = Some(posted.feed_id);
-        let record = WorkspaceRecord::new(project, WorkspaceEventType::Incident, incident);
-        let mut message = WorkspaceMessage::new(record, markdown);
-        message.update_kinds = Some(vec![WorkspaceUpdateKind::Ai]);
-        post.messages = self.messaging.post_message(&message).await;
+        post.messages = posted.messages;
         post
     }
 

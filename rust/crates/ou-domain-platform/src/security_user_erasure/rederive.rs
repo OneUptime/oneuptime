@@ -17,16 +17,16 @@ use crate::security_signals::{
     ocsf_severity_for_confidence, ERASED_THREAT_INTEL_SEVERITY, SEVERITY_CRITICAL, SEVERITY_HIGH,
 };
 use chrono::{DateTime, Utc};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::PgService;
 use ou_domain_incidents::rules::{
     recalculate_sla_for_incident, refresh_reminder_schedule, ReminderRecordKind,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg};
-use ou_model_hooks::alert_feed::{create_alert_feed_item, AlertFeedEventType, AlertFeedItem};
+use ou_model_hooks::alert_feed::AlertFeedEventType;
 use ou_model_hooks::feed::GRAY_500;
-use ou_model_hooks::incident_feed::{
-    create_incident_feed_item, IncidentFeedEventType, IncidentFeedItem,
-};
+use ou_model_hooks::incident_feed::IncidentFeedEventType;
+use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -640,14 +640,14 @@ async fn rederive_one_series_severity(
 
     match kind {
         SecurityRecordKind::Alert => {
-            let item = AlertFeedItem::new(
-                &record_str,
-                &project_str,
-                AlertFeedEventType::ALERT_UPDATED,
-                markdown,
-            )
-            .display_color(GRAY_500);
-            if let Err(error) = create_alert_feed_item(service, item).await {
+            let record_ref =
+                WorkspaceRecord::new(project_str, WorkspaceEventType::Alert, record_str);
+            let entry = RecordEntry::new(AlertFeedEventType::ALERT_UPDATED.as_str(), markdown)
+                .color(GRAY_500);
+            if let Err(error) = RecordFeeds::default()
+                .write_checked(service, &record_ref, entry)
+                .await
+            {
                 tracing::warn!(
                     %project_id,
                     alert_id = %record.id,
@@ -672,14 +672,15 @@ async fn rederive_one_series_severity(
             }
         }
         SecurityRecordKind::Incident => {
-            let item = IncidentFeedItem::new(
-                &record_str,
-                &project_str,
-                IncidentFeedEventType::INCIDENT_UPDATED,
-                markdown,
-            )
-            .display_color(GRAY_500);
-            if let Err(error) = create_incident_feed_item(service, item).await {
+            let record_ref =
+                WorkspaceRecord::new(project_str, WorkspaceEventType::Incident, record_str);
+            let entry =
+                RecordEntry::new(IncidentFeedEventType::INCIDENT_UPDATED.as_str(), markdown)
+                    .color(GRAY_500);
+            if let Err(error) = RecordFeeds::default()
+                .write_checked(service, &record_ref, entry)
+                .await
+            {
                 tracing::warn!(
                     %project_id,
                     incident_id = %record.id,

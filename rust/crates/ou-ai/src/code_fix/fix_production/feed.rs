@@ -3,12 +3,12 @@
 //! so the incident's own timeline shows whether its fix worked. Posted as the other notes
 //! OneUptime's fixes leave, with no chat message: the incident is usually long resolved.
 
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::PgService;
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
-use ou_model_hooks::alert_feed::{create_alert_feed_item, AlertFeedEventType, AlertFeedItem};
-use ou_model_hooks::incident_feed::{
-    create_incident_feed_item, IncidentFeedEventType, IncidentFeedItem,
-};
+use ou_model_hooks::alert_feed::AlertFeedEventType;
+use ou_model_hooks::incident_feed::IncidentFeedEventType;
+use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use uuid::Uuid;
 
 use super::recurrence_verdict::RecurrenceSubjectKind;
@@ -42,34 +42,21 @@ pub async fn post_note(
     color: &str,
     markdown: MarkdownText,
 ) {
-    let written = match kind {
-        RecurrenceSubjectKind::Incident => {
-            create_incident_feed_item(
-                db,
-                IncidentFeedItem::new(
-                    &subject_id.to_string(),
-                    &project_id.to_string(),
-                    IncidentFeedEventType::AUTO_REMEDIATION,
-                    markdown.into_string(),
-                )
-                .display_color(color),
-            )
-            .await
-        }
-        RecurrenceSubjectKind::Alert => {
-            create_alert_feed_item(
-                db,
-                AlertFeedItem::new(
-                    &subject_id.to_string(),
-                    &project_id.to_string(),
-                    AlertFeedEventType::AUTO_REMEDIATION,
-                    markdown.into_string(),
-                )
-                .display_color(color),
-            )
-            .await
-        }
+    let (event_type, feed_event) = match kind {
+        RecurrenceSubjectKind::Incident => (
+            WorkspaceEventType::Incident,
+            IncidentFeedEventType::AUTO_REMEDIATION.as_str(),
+        ),
+        RecurrenceSubjectKind::Alert => (
+            WorkspaceEventType::Alert,
+            AlertFeedEventType::AUTO_REMEDIATION.as_str(),
+        ),
     };
+    let record = WorkspaceRecord::new(project_id.to_string(), event_type, subject_id.to_string());
+    let entry = RecordEntry::new(feed_event, markdown.into_string()).color(color);
+    let written = RecordFeeds::default()
+        .write_checked(db, &record, entry)
+        .await;
     if let Err(error) = written {
         tracing::error!(
             "Fix verification: could not post the verdict of fix pull request {fix_id} on {} {subject_id}: {error}",

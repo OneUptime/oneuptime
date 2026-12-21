@@ -810,22 +810,25 @@ pub(super) async fn tell_flapping(
     let Some(alerts) = flapping.entered_with else {
         return;
     };
-    let item = AlertEpisodeFeedItem::new(
-        &episode_id.to_string(),
-        &project_id.to_string(),
-        AlertEpisodeFeedEventType::EPISODE_UPDATED,
+    let record = WorkspaceRecord::new(
+        project_id.to_string(),
+        WorkspaceEventType::AlertEpisode,
+        episode_id.to_string(),
+    );
+    let entry = RecordEntry::new(
+        AlertEpisodeFeedEventType::EPISODE_UPDATED.as_str(),
         format!(
             "⚠️ **Flapping detected** — {alerts} alerts arrived within {} minutes.",
             rule.flapping_window_minutes.max(1)
         ),
     )
-    .more_information(format!(
+    .more_information(Some(format!(
         "Auto-resolve will wait at least **{} minutes** after all alerts resolve, and extra reopen notifications are dampened until this episode stabilizes.",
         rule.flapping_cooldown_minutes.max(1)
-    ))
-    .display_color(YELLOW_500);
+    )))
+    .color(YELLOW_500);
     // A failure is logged by the writer, and fails no grouping.
-    let _ = create_alert_episode_feed_item(service, item).await;
+    let _ = RecordFeeds::default().write(service, &record, entry).await;
 }
 
 pub(super) async fn copy_rule_relations_to_episode_in_tx(

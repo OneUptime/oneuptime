@@ -62,6 +62,8 @@ use ou_domain_platform::security_case_step_checks::{
     SecurityCaseStepCheckExecutor, CHECK_RESPONSE_STEPS_JOB, CHECK_RESPONSE_STEPS_NOW_JOB,
 };
 use ou_frontend_host::spa::ProductBrandingProvider;
+use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::DashboardUrl;
 use ou_monitor::edge::KnownKeys;
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
 use ou_monitor::incoming_email_sweep::IncomingEmailOnlineStatusExecutor;
@@ -500,12 +502,18 @@ async fn register_ai_and_code_executors(
         pool: pool.clone(),
         project_llm: Arc::clone(ai_service) as Arc<dyn ProjectLlm>,
         server_products: server_products.clone(),
-        drafter: Arc::new(PostmortemDrafter::new(
-            pool.clone(),
-            composition.database.service(),
-            Arc::clone(ai_service) as Arc<dyn ProjectLlm>,
-            crate::keys::encryption_secret(env),
-        )),
+        drafter: Arc::new(
+            PostmortemDrafter::new(
+                pool.clone(),
+                composition.database.service(),
+                Arc::clone(ai_service) as Arc<dyn ProjectLlm>,
+                crate::keys::encryption_secret(env),
+            )
+            .with_feeds(RecordFeeds::new(
+                DashboardUrl::from_env(env),
+                Arc::clone(&deps.workspace_messaging),
+            )),
+        ),
         is_drafting: Arc::default(),
     });
     for job in AI_RUN_QUEUE_JOBS {
@@ -736,13 +744,14 @@ pub async fn start_with_auth(
         PagingFeed::new(
             pool.clone(),
             composition.database.service(),
-            ou_model_hooks::DashboardUrl::from_env(env),
+            DashboardUrl::from_env(env),
         )
         .with_run_messages(RunMessageConfig {
             encryption_secret: crate::keys::encryption_secret(env),
             previous_encryption_secret: env.previous_encryption_secret(),
             ..RunMessageConfig::default()
         })
+        .with_workspace_messaging(Arc::clone(&deps.workspace_messaging))
         .with_cache(Arc::clone(&cache)),
     ));
     composition

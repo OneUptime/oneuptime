@@ -13,6 +13,7 @@
 use super::actions::{said, Outcome, StepContext};
 use super::engine::{ai_name, Run, EVENT_NOTIFICATION};
 use chrono::{DateTime, Utc};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{find_table, InteractionProps};
 use ou_domain_platform::security_case_incident_links::{
     apply_linked_resources, incident_declared_from_case_markdown, read_case_incident_links,
@@ -21,12 +22,12 @@ use ou_domain_platform::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
-use ou_model_hooks::incident_feed::{
-    create_incident_feed_item, IncidentFeedEventType, IncidentFeedItem,
-};
+use ou_model_hooks::incident_feed::IncidentFeedEventType;
+use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_model_hooks::DashboardUrl;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// A case's timeline line of an incident declared for it (`IncidentDeclared`).
@@ -483,16 +484,20 @@ impl StepContext<'_> {
         .await;
         let from_case: MarkdownText =
             incident_declared_from_case_markdown(case_number, &case_url, &linked);
-        let _ = create_incident_feed_item(
-            &self.deps.service,
-            IncidentFeedItem::new(
-                &incident_id.to_string(),
-                &self.case.project_id.to_string(),
-                IncidentFeedEventType::INCIDENT_UPDATED,
-                from_case.as_str(),
-            ),
-        )
-        .await;
+        let feeds = RecordFeeds::new(
+            DashboardUrl::from_env(&self.deps.env),
+            Arc::clone(&self.deps.workspace_messaging),
+        );
+        let record = WorkspaceRecord::new(
+            self.case.project_id.to_string(),
+            WorkspaceEventType::Incident,
+            incident_id.to_string(),
+        );
+        let entry = RecordEntry::new(
+            IncidentFeedEventType::INCIDENT_UPDATED.as_str(),
+            from_case.as_str(),
+        );
+        let _ = feeds.write(&self.deps.service, &record, entry).await;
         Ok(
             Outcome::succeeded(said(&["Declared incident **", "**."], &[&incident_number]))
                 .written(),

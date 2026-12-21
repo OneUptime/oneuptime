@@ -10,9 +10,11 @@ use super::{
 use crate::live_notifications::{
     normalize_external_calendar_link, HOLIDAYS_PER_CALENDAR, HOLIDAY_MAX_LENGTH_IN_DAYS,
 };
+use crate::paging_feed::effects::refresh_run_message;
 use crate::paging_feed::run_text::is_run_status_feed_news;
 use crate::paging_feed::runs::tell_run;
 use crate::paging_feed::{PagingFeedDeps, RunFeedNews};
+use crate::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
 use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use crate::schedule_math::{move_moment_to_timezone, move_restriction_times_json_to_timezone};
 use async_trait::async_trait;
@@ -22,7 +24,7 @@ use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, SecondsF
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::relation_id::{read as read_id, read_consistent, stamp};
-use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessaging, WorkspaceRecord};
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService, PgServiceConfig,
@@ -187,6 +189,17 @@ pub(super) fn register(
         Arc::new(RunHooks {
             postgres: deps.postgres.clone(),
             dashboard_url: deps.dashboard_url.clone(),
+            run_messages: deps.postgres.clone().map(|pool| {
+                RunMessageRefresher::new(
+                    pool,
+                    RunMessageConfig {
+                        encryption_secret: deps.encryption_secret.clone(),
+                        previous_encryption_secret: deps.previous_encryption_secret.clone(),
+                        ..RunMessageConfig::default()
+                    },
+                )
+            }),
+            workspace_messaging: Arc::new(deps.workspace_messaging.clone()),
             cache: deps.cache.clone(),
         }),
     )?;

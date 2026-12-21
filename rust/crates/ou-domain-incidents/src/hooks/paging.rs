@@ -18,6 +18,7 @@ use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_cache::CacheBackend;
+use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{
     CarryForward, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate, OnUpdate,
     PgHookRegistry, PgRow, PgService, UpdateBy,
@@ -48,6 +49,7 @@ pub(super) fn register(
                 },
             )
         }),
+        workspace_messaging: Arc::new(deps.workspace_messaging.clone()),
         cache: deps.cache.clone(),
     });
     registry.register(
@@ -72,6 +74,7 @@ struct FeedOfPages {
     pool: Option<PgPool>,
     dashboard_url: DashboardUrl,
     run_messages: Option<RunMessageRefresher>,
+    workspace_messaging: Arc<dyn WorkspaceMessaging>,
     cache: Option<Arc<dyn CacheBackend>>,
 }
 
@@ -94,6 +97,7 @@ impl FeedOfPages {
             service,
             dashboard_url: &self.dashboard_url,
             run_messages: self.run_messages.as_ref(),
+            workspace_messaging: Some(self.workspace_messaging.as_ref()),
             cache: self.cache.as_deref(),
         })
     }

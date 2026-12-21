@@ -1,14 +1,14 @@
-//! The incident episode feed writer (`incident_episode_feed`), over a real PostgreSQL holding the
-//! Node release's schema (`OU_TEST_PG_URL`; skipped without it unless
-//! `OU_TEST_REQUIRE_SERVICES=1`), with what Node's
-//! `IncidentEpisodeFeedService.createIncidentEpisodeFeedItem` writes.
+//! Incident episode feed writes through [`RecordFeeds`], over a real PostgreSQL holding the Node
+//! release's schema (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`),
+//! covering DB columns, error handling, and workspace posting.
 
 use chrono::{TimeZone, Utc};
+use ou_db_pg::testing::RecordedChannels;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, WorkspaceUpdateKind};
 use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_model_hooks::incident_episode_feed::{
-    create_incident_episode_feed_item, IncidentEpisodeFeedEventType, IncidentEpisodeFeedItem,
-    INCIDENT_EPISODE_FEED,
-};
+use ou_model_hooks::incident_episode_feed::{IncidentEpisodeFeedEventType, INCIDENT_EPISODE_FEED};
+use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
+use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -75,38 +75,38 @@ async fn entries(pool: &PgPool) -> Result<Vec<Entry>, sqlx::Error> {
     .await
 }
 
-/// What `createIncidentEpisodeFeedItem` writes: Blue500 and now unless told otherwise, the person
-/// the entry is by, and the chat message it was saved from.
+/// What `RecordFeeds` writes for an incident episode: Blue500 and now unless told otherwise, the
+/// person the entry is by, the chat message it was saved from, and workspace posting.
 #[tokio::test]
 async fn an_entry_is_written_as_node_writes_it() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let service = seeded(&pool).await?;
+    let channels = Arc::new(RecordedChannels::default());
+    let feeds = RecordFeeds::new(DashboardUrl::default(), Arc::clone(&channels) as _);
+    let record = WorkspaceRecord::new(PROJECT, WorkspaceEventType::IncidentEpisode, RECORD);
     let before = Utc::now();
 
-    let plain = IncidentEpisodeFeedItem::new(
-        RECORD,
-        PROJECT,
-        IncidentEpisodeFeedEventType::EPISODE_CREATED,
+    let plain = RecordEntry::new(
+        IncidentEpisodeFeedEventType::EPISODE_CREATED.as_str(),
         "Created.",
     );
-    create_incident_episode_feed_item(&service, plain).await?;
+    assert!(feeds.write(&service, &record, plain).await);
     let at = Utc
         .with_ymd_and_hms(2026, 3, 1, 9, 30, 0)
         .single()
         .ok_or("no such moment")?;
     let saved = json!({"workspaceType": "Slack", "authorName": "Bo"});
-    let full = IncidentEpisodeFeedItem::new(
-        RECORD,
-        PROJECT,
-        IncidentEpisodeFeedEventType::PRIVATE_NOTE,
+    let full = RecordEntry::new(
+        IncidentEpisodeFeedEventType::PRIVATE_NOTE.as_str(),
         "Ada posted a note.",
     )
-    .more_information("The note.")
-    .display_color("#ef4444")
-    .user(USER)
-    .posted_at(at)
-    .saved_from_chat_message(saved.clone());
-    create_incident_episode_feed_item(&service, full).await?;
+    .more_information(Some("The note.".to_string()))
+    .color("#ef4444")
+    .by_user(USER)
+    .at(at)
+    .saved_from(saved.clone())
+    .posted();
+    assert!(feeds.write(&service, &record, full).await);
 
     let written = entries(&pool).await?;
     let [plain, full] = written.as_slice() else {
@@ -150,43 +150,59 @@ async fn an_entry_is_written_as_node_writes_it() -> TestResult {
             "2026-03-01T09:30:00.000Z",
         )
     );
+    let posted = channels.posted();
+    assert_eq!(posted.len(), 1);
+    assert_eq!(
+        posted[0].update_kinds,
+        Some(vec![WorkspaceUpdateKind::PrivateNotes])
+    );
     Ok(())
 }
 
-/// An entry that can't be written is logged and fails nothing - unless its writer asks to hear of
-/// it, in Node's words.
+/// An entry that can't be written is logged and fails nothing via `write` - unless its writer uses
+/// `write_checked`.
 #[tokio::test]
 async fn an_entry_that_cannot_be_written_fails_its_writer_only_when_asked() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let service = seeded(&pool).await?;
-    let entry = |record: &str, project: &str, markdown: &str| {
-        IncidentEpisodeFeedItem::new(
-            record,
-            project,
-            IncidentEpisodeFeedEventType::EPISODE_CREATED,
-            markdown,
-        )
-    };
+    let feeds = RecordFeeds::default();
     let refusals = [
         (
-            entry("", PROJECT, "Created."),
-            "Incident Episode ID is required",
+            WorkspaceRecord::new(PROJECT, WorkspaceEventType::IncidentEpisode, ""),
+            "Created.",
+            "A feed item needs its incidentEpisodeId.",
         ),
-        (entry(RECORD, PROJECT, ""), "Log in markdown is required"),
-        (entry(RECORD, "", "Created."), "Project ID is required"),
+        (
+            WorkspaceRecord::new(PROJECT, WorkspaceEventType::IncidentEpisode, RECORD),
+            "",
+            "A feed item needs its feedInfoInMarkdown.",
+        ),
+        (
+            WorkspaceRecord::new("", WorkspaceEventType::IncidentEpisode, RECORD),
+            "Created.",
+            "A feed item needs its projectId.",
+        ),
     ];
-    for (item, refusal) in refusals {
-        create_incident_episode_feed_item(&service, item.clone()).await?;
+    for (record, markdown, refusal) in refusals {
+        let entry = RecordEntry::new(
+            IncidentEpisodeFeedEventType::EPISODE_CREATED.as_str(),
+            markdown,
+        );
+        assert!(!feeds.write(&service, &record, entry.clone()).await);
         assert_eq!(
-            create_incident_episode_feed_item(&service, item.throw_if_not_written()).await,
+            feeds.write_checked(&service, &record, entry).await,
             Err(DbError::BadData(refusal.to_string()))
         );
     }
 
     // An incident episode that isn't there: the database refuses the entry.
-    let missing = entry(NO_RECORD, PROJECT, "Created.");
-    create_incident_episode_feed_item(&service, missing.clone()).await?;
-    let refused = create_incident_episode_feed_item(&service, missing.throw_if_not_written()).await;
+    let missing = WorkspaceRecord::new(PROJECT, WorkspaceEventType::IncidentEpisode, NO_RECORD);
+    let entry = RecordEntry::new(
+        IncidentEpisodeFeedEventType::EPISODE_CREATED.as_str(),
+        "Created.",
+    );
+    assert!(!feeds.write(&service, &missing, entry.clone()).await);
+    let refused = feeds.write_checked(&service, &missing, entry).await;
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(entries(&pool).await?, Vec::new());
     Ok(())

@@ -10,12 +10,12 @@
 use crate::alert_episode_feed::ALERT_EPISODE_FEED;
 use crate::alert_feed::ALERT_FEED;
 use crate::feed::{
-    create_feed_item, find_by_id, labelled_markdown_link, record_markdown_link, text_of, FeedItem,
-    FeedTable, ON_CALL_DUTY_POLICY_FEED, SCHEDULED_MAINTENANCE_FEED,
+    find_by_id, labelled_markdown_link, record_markdown_link, text_of, try_create_feed_item,
+    FeedItem, FeedTable, ON_CALL_DUTY_POLICY_FEED, SCHEDULED_MAINTENANCE_FEED,
 };
 use crate::feed_posts::{entry_message, EntryAuthor};
 use crate::incident_episode_feed::INCIDENT_EPISODE_FEED;
-use crate::incident_feed::{FeedApiKeyActor, INCIDENT_FEED};
+use crate::incident_feed::{FeedApiKeyActor, INCIDENT_FEED, UNNAMED_API_KEY_NAME};
 use crate::monitor_owner_feeds::MONITOR_FEED;
 use crate::DashboardUrl;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -202,7 +202,21 @@ impl RecordEntry {
     /// Of a change made by a person, or by `api_key` when no person is named.
     #[must_use]
     pub fn made_by_actor(mut self, user_id: Option<String>, api_key: FeedApiKeyActor) -> Self {
-        self.user_id = user_id;
+        self.user_id = user_id.filter(|id| !id.is_empty());
+        self.api_key = api_key;
+        self
+    }
+
+    /// Of a change made by `user_id` (ignored when empty).
+    #[must_use]
+    pub fn by_user(mut self, user_id: &str) -> Self {
+        self.user_id = (!user_id.is_empty()).then(|| user_id.to_string());
+        self
+    }
+
+    /// Of a change made with `api_key`, named when no person is.
+    #[must_use]
+    pub fn by_api_key(mut self, api_key: FeedApiKeyActor) -> Self {
         self.api_key = api_key;
         self
     }
@@ -309,6 +323,17 @@ fn is_shown_on_card(record: WorkspaceEventType, entry_type: &str) -> bool {
     }
 }
 
+/// What writing and posting a record's feed entry did (`IncidentFeedItemPosted`): the feed row
+/// created, and each message it went out as in the record's channels (empty for feed-only entries).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PostedRecordEntry {
+    /// The feed row written.
+    pub feed_id: String,
+    /// The messages posted to the record's channels.
+    pub messages: Vec<WorkspacePostedMessage>,
+}
+
 /// What records' feeds are written, and their channels told, with.
 #[derive(Debug, Clone)]
 pub struct RecordFeeds {
@@ -392,7 +417,9 @@ impl RecordFeeds {
         record: &WorkspaceRecord,
         entry: RecordEntry,
     ) -> bool {
-        self.write_and_post(service, record, entry).await.is_some()
+        self.write_and_post_entry(service, record, entry)
+            .await
+            .is_some()
     }
 
     /// [`Self::write`]: the messages posted, none when the entry could not be written.
@@ -402,7 +429,38 @@ impl RecordFeeds {
         record: &WorkspaceRecord,
         entry: RecordEntry,
     ) -> Option<Vec<WorkspacePostedMessage>> {
-        let kind = kind_of(record.event_type)?;
+        self.write_and_post_entry(service, record, entry)
+            .await
+            .map(|posted| posted.messages)
+    }
+
+    /// [`Self::write`]: the feed row id and messages posted, none when the entry could not be
+    /// written (Node's `IncidentFeedService.postIncidentFeedItem`).
+    pub async fn write_and_post_entry(
+        &self,
+        service: &PgService,
+        record: &WorkspaceRecord,
+        entry: RecordEntry,
+    ) -> Option<PostedRecordEntry> {
+        self.write_checked(service, record, entry).await.ok()
+    }
+
+    /// [`Self::write`] for a caller that retries when the row could not be written (Node's
+    /// `throwIfNotWritten`): logs and returns the write error when the feed row fails; once the
+    /// row is written, posts to the record's channels (when requested) and redraws its Created card
+    /// where applicable, returning the feed row id and posted messages.
+    pub async fn write_checked(
+        &self,
+        service: &PgService,
+        record: &WorkspaceRecord,
+        entry: RecordEntry,
+    ) -> Result<PostedRecordEntry, DbError> {
+        let Some(kind) = kind_of(record.event_type) else {
+            return Err(DbError::BadData(format!(
+                "Record kind {:?} has no feed.",
+                record.event_type
+            )));
+        };
         let RecordEntry {
             event_type,
             markdown,
@@ -415,6 +473,7 @@ impl RecordFeeds {
             ai_run_id,
             post,
         } = entry;
+        let user_id = user_id.filter(|id| !id.is_empty());
         let is_saved = saved_from_chat_message.is_some();
         let mut extra = Map::new();
         if let Some(message) = saved_from_chat_message {
@@ -429,12 +488,17 @@ impl RecordFeeds {
         if let Some(key) = api_key
             .api_key_id
             .as_ref()
-            .filter(|_| keeps_keys && user_id.is_none())
+            .filter(|key| !key.is_empty() && keeps_keys && user_id.is_none())
         {
+            let name = api_key
+                .api_key_name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(UNNAMED_API_KEY_NAME);
             extra.insert("apiKeyId".to_string(), json!(key));
-            extra.insert("apiKeyName".to_string(), json!(api_key.api_key_name));
+            extra.insert("apiKeyName".to_string(), json!(name));
         }
-        create_feed_item(
+        let created = match try_create_feed_item(
             service,
             kind.feed,
             FeedItem {
@@ -449,7 +513,24 @@ impl RecordFeeds {
                 extra,
             },
         )
-        .await?;
+        .await
+        {
+            Ok(row) => row,
+            Err(error) => {
+                tracing::error!(
+                    "{}: a feed item was not written (project {}, record {}): {error}",
+                    kind.feed.table,
+                    record.project_id,
+                    record.id
+                );
+                return Err(error);
+            }
+        };
+        let feed_id = created
+            .get("_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
         let mut posted = Vec::new();
         if let Some(post) = post {
             // A note saved from a chat message says who wrote it itself.
@@ -476,7 +557,10 @@ impl RecordFeeds {
                 .refresh_announcement_card(record)
                 .await;
         }
-        Some(posted)
+        Ok(PostedRecordEntry {
+            feed_id,
+            messages: posted,
+        })
     }
 }
 

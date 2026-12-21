@@ -1122,6 +1122,7 @@ pub(super) fn run_feed<'a>(
         service: ctx.service,
         dashboard_url: &feeds.dashboard_url,
         run_messages: None,
+        workspace_messaging: Some(feeds.workspace_messaging.as_ref()),
         cache,
     }
 }
