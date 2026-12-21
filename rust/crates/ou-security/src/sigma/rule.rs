@@ -307,6 +307,9 @@ fn parse_selection(name: &str, value: &YamlValue) -> Result<SigmaSelection, Stri
                         field_maps.push(fields);
                     }
                 }
+                if field_maps.is_empty() {
+                    return Err(format!("Sigma detection: selection \"{name}\" is empty."));
+                }
                 return Ok(of_maps(field_maps));
             }
             match items.iter().map(scalar).collect::<Option<Vec<_>>>() {
@@ -639,6 +642,14 @@ detection:
             (
                 with_detection("  s: [a, {b: c}]\n  condition: s"),
                 "Sigma detection: selection \"s\" mixes maps and scalars — use either a field map list or a keyword list.",
+            ),
+            (
+                with_detection("  s: [{}]\n  condition: s"),
+                "Sigma detection: selection \"s\" is empty.",
+            ),
+            (
+                with_detection("  s: [{}, {}]\n  condition: s"),
+                "Sigma detection: selection \"s\" is empty.",
             ),
             (
                 with_detection("  s:\n    user|expand: vip_users\n  condition: s"),
