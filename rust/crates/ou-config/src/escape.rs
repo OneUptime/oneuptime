@@ -92,6 +92,7 @@ mod tests {
     #[test]
     fn html_and_xml_escaping_cover_all_special_characters() {
         assert_eq!(escape_html("plain text"), "plain text");
+        assert_eq!(escape_html_basic("plain text"), "plain text");
         assert_eq!(
             escape_html(r#"<a href="x" title='y'>&</a>"#),
             "&lt;a href=&quot;x&quot; title=&#39;y&#39;&gt;&amp;&lt;/a&gt;"

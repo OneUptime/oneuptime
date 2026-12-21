@@ -270,6 +270,11 @@ impl BlobStore {
                 })
             }
             BlobBackendConfig::Gcs { bucket } => {
+                if bucket.trim().is_empty() {
+                    return Err(BlobError::Config(
+                        "GCS bucket name must not be empty".to_string(),
+                    ));
+                }
                 let store = GoogleCloudStorageBuilder::new()
                     .with_bucket_name(bucket)
                     .build()
@@ -308,6 +313,7 @@ impl BlobStore {
         if key.is_empty()
             || key.starts_with('/')
             || key.contains('\0')
+            || key.contains('\\')
             || key
                 .split('/')
                 .any(|seg| seg == ".." || seg == "." || seg.is_empty())
@@ -602,5 +608,40 @@ mod tests {
         let az_dbg = format!("{az:?}");
         assert!(az_dbg.contains("[REDACTED]"));
         assert!(!az_dbg.contains("AZURE_SUPER_SECRET"));
+
+        let local = BlobBackendConfig::LocalFs {
+            root_dir: PathBuf::from("/tmp/blobs"),
+        };
+        assert!(format!("{local:?}").contains("/tmp/blobs"));
+        assert_eq!(format!("{:?}", BlobBackendConfig::Memory), "Memory");
+        let gcs = BlobBackendConfig::Gcs {
+            bucket: "my-gcs-bucket".into(),
+        };
+        assert!(format!("{gcs:?}").contains("my-gcs-bucket"));
+
+        // Backslash keys are refused across all platforms.
+        assert!(matches!(
+            BlobStore::parse_key(r"a\..\b"),
+            Err(BlobError::InvalidKey(_))
+        ));
+        assert!(matches!(
+            BlobStore::parse_key(r"folder\file.txt"),
+            Err(BlobError::InvalidKey(_))
+        ));
+        // Empty GCS bucket and malformed Azure access key fail config validation cleanly.
+        assert!(matches!(
+            BlobStore::from_config(&BlobBackendConfig::Gcs {
+                bucket: String::new(),
+            }),
+            Err(BlobError::Config(_))
+        ));
+        assert!(matches!(
+            BlobStore::from_config(&BlobBackendConfig::Azure {
+                account: "acct".into(),
+                container: "c".into(),
+                access_key: Some("not-valid-base64!!!".into()),
+            }),
+            Err(BlobError::Config(_))
+        ));
     }
 }

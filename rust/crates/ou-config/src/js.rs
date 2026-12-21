@@ -623,6 +623,29 @@ mod tests {
         assert_eq!(trim("   "), "");
         assert!(is_whitespace('\u{2005}'));
         assert!(!is_whitespace('x'));
+        assert!(is_whitespace_utf16(b' ' as u16));
+        assert!(is_whitespace_utf16(0xfeff));
+        assert!(!is_whitespace_utf16(b'a' as u16));
+        assert!(!is_whitespace_utf16(0xd800));
+        assert_eq!(utf16_prefix("abc", 5), "abc");
+        assert_eq!(utf16_prefix("a😀b", 2), "a");
+        // Wide hex literal (> 128 bits) exercises radix sticky-bit & exponent shift.
+        let wide_hex = format!("0x1{}1", "0".repeat(36));
+        assert!(number(&wide_hex).is_finite() && number(&wide_hex) > 1e40);
+        assert_eq!(number("1e+2"), 100.0);
+        assert_eq!(number("1e-2"), 0.01);
+        assert_eq!(parse_int("+42", Some(10)), 42.0);
+        assert_eq!(parse_int("0X1f", Some(16)), 31.0);
+        assert_eq!(parse_int("0X1f", None), 31.0);
+        assert_eq!(parse_float("1.5e+2"), 150.0);
+        assert_eq!(parse_float("1.5e-2"), 0.015);
+        assert_eq!(parse_float("1."), 1.0);
+        assert_eq!(value_to_string(&serde_json::Value::Null), "null");
+        assert_eq!(value_to_string(&serde_json::Value::Bool(true)), "true");
+        assert_eq!(value_to_string(&serde_json::Value::Bool(false)), "false");
+        assert!(is_valid_email_strict(r#""a\"b"@example.com"#));
+        assert!(!is_valid_email_strict("\"a\nb\"@example.com"));
+        assert!(!is_valid_email_strict(r#""unclosed@example.com"#));
     }
 
     #[test]

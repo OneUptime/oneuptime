@@ -641,16 +641,9 @@ mod tests {
         Ok(())
     }
 
-    /// Holds consolidated crates to one integration test binary (`tests/integration/main.rs`)
-    /// so Rust Test's instrumented coverage job does not run out of disk building hundreds of
-    /// separately linked test binaries (#15509).
-    #[test]
-    fn integration_test_binaries_are_consolidated() -> Result<(), Box<dyn std::error::Error>> {
-        let rust_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(std::path::Path::parent)
-            .ok_or("ou-testkit lives under rust/crates/")?;
-
+    fn find_unconsolidated_test_binaries(
+        rust_root: &std::path::Path,
+    ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         // Individual top-level `tests/*.rs` binaries pinned by external CI workflows or scripts.
         let pinned_standalone = [
             ("ou-ingest", "host_collector_install_sends_data.rs"),
@@ -699,11 +692,44 @@ mod tests {
             }
         }
         violations.sort();
+        Ok(violations)
+    }
+
+    /// Holds consolidated crates to one integration test binary (`tests/integration/main.rs`)
+    /// so Rust Test's instrumented coverage job does not run out of disk building hundreds of
+    /// separately linked test binaries (#15509).
+    #[test]
+    fn integration_test_binaries_are_consolidated() -> Result<(), Box<dyn std::error::Error>> {
+        let rust_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(std::path::Path::parent)
+            .ok_or("ou-testkit lives under rust/crates/")?;
+
+        let violations = find_unconsolidated_test_binaries(rust_root)?;
         assert!(
             violations.is_empty(),
             "Unconsolidated Rust integration test binaries found (#15509):\n{}",
             violations.join("\n")
         );
+
+        // Verify both violation branches on a synthetic workspace tree.
+        let tmp =
+            std::env::temp_dir().join(format!("ou_testkit_guard_{}", Uuid::new_v4().simple()));
+        let consolidated_tests = tmp.join("crates").join("demo-a").join("tests");
+        std::fs::create_dir_all(consolidated_tests.join("integration"))?;
+        std::fs::write(consolidated_tests.join("integration").join("main.rs"), "")?;
+        std::fs::write(consolidated_tests.join("stray.rs"), "")?;
+
+        let unconsolidated_tests = tmp.join("crates").join("demo-b").join("tests");
+        std::fs::create_dir_all(&unconsolidated_tests)?;
+        for name in ["a.rs", "b.rs", "c.rs", "d.rs"] {
+            std::fs::write(unconsolidated_tests.join(name), "")?;
+        }
+        let synth = find_unconsolidated_test_binaries(&tmp)?;
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(synth.len(), 2, "{synth:?}");
+        assert!(synth[0].contains("demo-a") && synth[0].contains("stray.rs"));
+        assert!(synth[1].contains("demo-b") && synth[1].contains("4 top-level"));
         Ok(())
     }
 
