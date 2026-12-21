@@ -355,7 +355,6 @@ async fn viewer_scoped_pg_reads_enforce_privacy_and_labels_before_limit_past_ind
             user_id: Some(member_id),
             ai_run_id: None,
             allow_mutations: false,
-            allowed_label_ids: Vec::new(),
             shared_report_of: None,
         },
     )
@@ -450,7 +449,6 @@ async fn viewer_scoped_pg_reads_enforce_privacy_and_labels_before_limit_past_ind
             user_id: Some(label_viewer_id),
             ai_run_id: None,
             allow_mutations: false,
-            allowed_label_ids: Vec::new(),
             shared_report_of: None,
         },
     )
@@ -655,7 +653,6 @@ async fn lookup_context_attribute_keys_enforces_telemetry_scopes_and_company_ai_
             user_id: None,
             ai_run_id: None,
             allow_mutations: false,
-            allowed_label_ids: Vec::new(),
             shared_report_of: None,
         },
     )

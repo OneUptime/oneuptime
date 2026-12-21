@@ -29,8 +29,6 @@
 //!
 //! And the commits OneUptime suspects of the exceptions and hot functions, read from the
 //! repository's history on its host when a [`CommitReader`] is given ([`crate::suspect_commits`]).
-//!
-//! Nothing uses the findings yet: production reviews keep refusing (#14464).
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;

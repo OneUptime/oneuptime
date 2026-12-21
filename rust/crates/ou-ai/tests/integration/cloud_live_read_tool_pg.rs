@@ -64,7 +64,6 @@ async fn a_cloud_accounts_reads_are_read_live_and_framed_as_the_clouds_data() ->
             user_id: None,
             ai_run_id: None,
             allow_mutations: false,
-            allowed_label_ids: Vec::new(),
             shared_report_of: None,
         },
     )

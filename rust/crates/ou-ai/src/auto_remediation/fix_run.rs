@@ -212,7 +212,6 @@ async fn prepare_fix_step_request(
                     user_id: None,
                     ai_run_id: Some(run_id),
                     allow_mutations: false,
-                    allowed_label_ids: Vec::new(),
                     shared_report_of: Some(subject_id),
                 },
             )),

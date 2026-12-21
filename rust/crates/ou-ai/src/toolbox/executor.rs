@@ -28,8 +28,6 @@ pub struct ToolCallerContext {
     pub ai_run_id: Option<Uuid>,
     /// Whether mutating tools may execute (`false` in autonomous investigations).
     pub allow_mutations: bool,
-    /// Optional user-permitted label IDs (empty = unrestricted in project).
-    pub allowed_label_ids: Vec<Uuid>,
     /// The incident or alert a run reports on, when everyone who may read it reads the report:
     /// the other private incidents and alerts of the project are then left out.
     pub shared_report_of: Option<Uuid>,
@@ -802,7 +800,6 @@ impl ObservabilityToolExecutor for ProjectScopedToolExecutor {
                 user_id: None,
                 ai_run_id: None,
                 allow_mutations: false,
-                allowed_label_ids: Vec::new(),
                 shared_report_of: None,
             },
         );

@@ -255,7 +255,6 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
             user_id: None,
             ai_run_id: None,
             allow_mutations: false,
-            allowed_label_ids: Vec::new(),
             shared_report_of: None,
         },
     );
