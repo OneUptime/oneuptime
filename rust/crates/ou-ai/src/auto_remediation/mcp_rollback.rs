@@ -633,3 +633,89 @@ pub fn feed_markdown(rollback: &RollbackPlan) -> String {
     let parts: Vec<MarkdownArg<'_>> = lines.iter().map(MarkdownArg::Markdown).collect();
     FeedMarkdown::join(&parts, "\n").into_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Map;
+
+    fn sample_step(seq: i64, status: StepStatus, err: Option<String>) -> RollbackStep {
+        RollbackStep {
+            rollback_sequence: seq,
+            forward_sequence: seq,
+            server_id: Uuid::new_v4().to_string(),
+            server_name_snapshot: "Deploy MCP".to_string(),
+            forward_tool_name: "set_replicas".to_string(),
+            undo_tool_name: "restore_replicas".to_string(),
+            undo_arguments: Map::new(),
+            expected_undo_tool_fingerprint: None,
+            status,
+            result_text: None,
+            error_message: err,
+            started_at: None,
+            completed_at: None,
+        }
+    }
+
+    #[test]
+    fn redacted_cap_and_feed_markdown_cover_all_outcomes_and_truncation() {
+        assert_eq!(redacted_cap("short ok", 50), "short ok");
+        let long = "x".repeat(400);
+        let capped = redacted_cap(&long, 50);
+        assert!(capped.contains("[truncated]"));
+
+        let ok_plan = RollbackPlan {
+            status: RollbackStatus::Succeeded,
+            outcome: Some(RollbackOutcome::Succeeded),
+            started_at: Some("2026-01-01T00:00:00Z".to_string()),
+            completed_at: Some("2026-01-01T00:00:05Z".to_string()),
+            summary: None,
+            error_message: None,
+            steps: vec![sample_step(1, StepStatus::Succeeded, None)],
+            skipped_calls: Vec::new(),
+        };
+        let md_ok = feed_markdown(&ok_plan);
+        assert!(md_ok.contains("MCP rollback succeeded"));
+        assert!(md_ok.contains("**Succeeded**"));
+
+        let partial_plan = RollbackPlan {
+            status: RollbackStatus::PartialFailure,
+            outcome: Some(RollbackOutcome::PartialFailure),
+            started_at: None,
+            completed_at: None,
+            summary: None,
+            error_message: None,
+            steps: vec![
+                sample_step(1, StepStatus::Succeeded, None),
+                sample_step(
+                    2,
+                    StepStatus::Failed,
+                    Some("error timeout on worker ".repeat(20)),
+                ),
+                sample_step(3, StepStatus::Failed, None),
+            ],
+            skipped_calls: Vec::new(),
+        };
+        let md_partial = feed_markdown(&partial_plan);
+        assert!(md_partial.contains("partially failed"));
+        assert!(md_partial.contains("truncated"));
+
+        let failed_plan = RollbackPlan {
+            status: RollbackStatus::Failed,
+            outcome: Some(RollbackOutcome::Failed),
+            started_at: None,
+            completed_at: None,
+            summary: None,
+            error_message: Some("boom".to_string()),
+            steps: vec![sample_step(
+                1,
+                StepStatus::Failed,
+                Some("timeout".to_string()),
+            )],
+            skipped_calls: Vec::new(),
+        };
+        let md_fail = feed_markdown(&failed_plan);
+        assert!(md_fail.contains("MCP rollback failed"));
+        assert!(md_fail.contains("timeout"));
+    }
+}

@@ -387,8 +387,12 @@ impl PgClickHouseToolExecutor {
         }
         let limit = arg_limit(args, 25, 100);
         let rows = sqlx::query(
-            r#"SELECT "_id", "name", "description", "targetPercentage", "sloStatus",
-                      "currentCompliancePercentage", "remainingErrorBudgetPercentage"
+            r#"SELECT "_id", "name", "description",
+                      "targetPercentage"::float8 AS "targetPercentage",
+                      "sloStatus",
+                      "currentSliPercentage"::float8 AS "currentSliPercentage",
+                      "errorBudgetRemainingPercentage"::float8 AS "errorBudgetRemainingPercentage",
+                      "currentBurnRate"::float8 AS "currentBurnRate"
                FROM "ServiceLevelObjective"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
                ORDER BY "createdAt" DESC
@@ -402,14 +406,17 @@ impl PgClickHouseToolExecutor {
         let items: Vec<Value> = rows
             .iter()
             .map(|r| {
+                let status = r.try_get::<Option<String>, _>("sloStatus").ok().flatten();
                 json!({
                     "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
                     "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
                     "description": r.try_get::<Option<String>, _>("description").ok().flatten(),
-                    "status": r.try_get::<Option<String>, _>("sloStatus").ok().flatten(),
+                    "status": status,
+                    "sloStatus": status,
                     "targetPercentage": r.try_get::<Option<f64>, _>("targetPercentage").ok().flatten(),
-                    "currentCompliancePercentage": r.try_get::<Option<f64>, _>("currentCompliancePercentage").ok().flatten(),
-                    "remainingErrorBudgetPercentage": r.try_get::<Option<f64>, _>("remainingErrorBudgetPercentage").ok().flatten(),
+                    "currentSliPercentage": r.try_get::<Option<f64>, _>("currentSliPercentage").ok().flatten(),
+                    "errorBudgetRemainingPercentage": r.try_get::<Option<f64>, _>("errorBudgetRemainingPercentage").ok().flatten(),
+                    "currentBurnRate": r.try_get::<Option<f64>, _>("currentBurnRate").ok().flatten(),
                 })
             })
             .collect();
@@ -430,12 +437,13 @@ impl PgClickHouseToolExecutor {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let rows = sqlx::query(
-            r#"SELECT "_id", "exceptionType", "message", "occurrenceCount",
+            r#"SELECT "_id", "exceptionType", "message",
+                      "occuranceCount"::bigint AS "occuranceCount",
                       "firstSeenAt", "lastSeenAt", "isResolved"
                FROM "TelemetryException"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
                  AND ($2 = TRUE OR COALESCE("isResolved", FALSE) = FALSE)
-               ORDER BY "occurrenceCount" DESC NULLS LAST, "lastSeenAt" DESC NULLS LAST
+               ORDER BY "occuranceCount" DESC NULLS LAST, "lastSeenAt" DESC NULLS LAST
                LIMIT $3"#,
         )
         .bind(self.caller.project_id)
@@ -452,7 +460,7 @@ impl PgClickHouseToolExecutor {
                     "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
                     "exceptionType": r.try_get::<Option<String>, _>("exceptionType").ok().flatten(),
                     "message": r.try_get::<Option<String>, _>("message").ok().flatten(),
-                    "occurrenceCount": r.try_get::<Option<i64>, _>("occurrenceCount").ok().flatten(),
+                    "occurrenceCount": r.try_get::<Option<i64>, _>("occuranceCount").ok().flatten(),
                     "isResolved": r.try_get::<Option<bool>, _>("isResolved").ok().flatten(),
                     "lastSeenAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("lastSeenAt").ok().flatten().map(|t| t.to_rfc3339()),
                 })
@@ -526,7 +534,8 @@ impl PgClickHouseToolExecutor {
         }
         let limit = arg_limit(args, 20, 100);
         let rows = sqlx::query(
-            r#"SELECT "_id", "title", "insightType", "status", "severity", "summary", "createdAt"
+            r#"SELECT "_id", "title", "insightType", "status", "severity",
+                      "triageSummaryMarkdown", "detailMarkdown", "createdAt"
                FROM "AIInsight"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
                ORDER BY "createdAt" DESC
@@ -540,13 +549,19 @@ impl PgClickHouseToolExecutor {
         let items: Vec<Value> = rows
             .iter()
             .map(|r| {
+                let triage_summary = r
+                    .try_get::<Option<String>, _>("triageSummaryMarkdown")
+                    .ok()
+                    .flatten();
                 json!({
                     "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
                     "title": r.try_get::<Option<String>, _>("title").ok().flatten(),
                     "insightType": r.try_get::<Option<String>, _>("insightType").ok().flatten(),
                     "status": r.try_get::<Option<String>, _>("status").ok().flatten(),
                     "severity": r.try_get::<Option<String>, _>("severity").ok().flatten(),
-                    "summary": r.try_get::<Option<String>, _>("summary").ok().flatten(),
+                    "summary": triage_summary,
+                    "triageSummaryMarkdown": triage_summary,
+                    "detailMarkdown": r.try_get::<Option<String>, _>("detailMarkdown").ok().flatten(),
                     "createdAt": r.try_get::<chrono::DateTime<Utc>, _>("createdAt").ok().map(|t| t.to_rfc3339()),
                 })
             })

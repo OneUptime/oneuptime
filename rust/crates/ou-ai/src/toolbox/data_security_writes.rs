@@ -293,10 +293,10 @@ fn map_data_type_to_scrub_pattern(data_type_id: &str) -> &'static str {
         "ssn"
     } else if lower.contains("phone") {
         "phoneNumber"
-    } else if lower.contains("ip") {
-        "ipAddress"
     } else if lower.contains("postal") || lower.contains("zip") {
         "postalCode"
+    } else if lower.contains("ip") {
+        "ipAddress"
     } else if lower.contains("coord") || lower.contains("lat") || lower.contains("geo") {
         "coordinates"
     } else if lower.contains("secret") || lower.contains("token") || lower.contains("key") {
@@ -1761,5 +1761,186 @@ impl PgClickHouseToolExecutor {
             }),
             1,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn affected_kind_spec_maps_all_17_resource_kinds_and_rejects_unknown() {
+        let expected: &[(&str, &str, &str, Option<&str>, &str)] = &[
+            ("Host", "Host", "IncidentHost", Some("AlertHost"), "hostId"),
+            (
+                "Service",
+                "Service",
+                "IncidentService",
+                Some("AlertService"),
+                "serviceId",
+            ),
+            (
+                "TelemetryService",
+                "Service",
+                "IncidentService",
+                Some("AlertService"),
+                "serviceId",
+            ),
+            ("Monitor", "Monitor", "IncidentMonitor", None, "monitorId"),
+            (
+                "KubernetesCluster",
+                "KubernetesCluster",
+                "IncidentKubernetesCluster",
+                Some("AlertKubernetesCluster"),
+                "kubernetesClusterId",
+            ),
+            (
+                "DockerHost",
+                "DockerHost",
+                "IncidentDockerHost",
+                Some("AlertDockerHost"),
+                "dockerHostId",
+            ),
+            (
+                "PodmanHost",
+                "PodmanHost",
+                "IncidentPodmanHost",
+                Some("AlertPodmanHost"),
+                "podmanHostId",
+            ),
+            (
+                "DockerSwarmCluster",
+                "DockerSwarmCluster",
+                "IncidentDockerSwarmCluster",
+                Some("AlertDockerSwarmCluster"),
+                "dockerSwarmClusterId",
+            ),
+            (
+                "ProxmoxCluster",
+                "ProxmoxCluster",
+                "IncidentProxmoxCluster",
+                Some("AlertProxmoxCluster"),
+                "proxmoxClusterId",
+            ),
+            (
+                "OpenStackCloud",
+                "OpenStackCloud",
+                "IncidentOpenStackCloud",
+                Some("AlertOpenStackCloud"),
+                "openStackCloudId",
+            ),
+            (
+                "VMwareVCenter",
+                "VMwareVCenter",
+                "IncidentVMwareVCenter",
+                Some("AlertVMwareVCenter"),
+                "vmwareVCenterId",
+            ),
+            (
+                "XcpNgPool",
+                "XcpNgPool",
+                "IncidentXcpNgPool",
+                Some("AlertXcpNgPool"),
+                "xcpNgPoolId",
+            ),
+            (
+                "CephCluster",
+                "CephCluster",
+                "IncidentCephCluster",
+                Some("AlertCephCluster"),
+                "cephClusterId",
+            ),
+            (
+                "StorageArray",
+                "StorageArray",
+                "IncidentStorageArray",
+                Some("AlertStorageArray"),
+                "storageArrayId",
+            ),
+            (
+                "IoTFleet",
+                "IoTFleet",
+                "IncidentIoTFleet",
+                Some("AlertIoTFleet"),
+                "iotFleetId",
+            ),
+            (
+                "DatabaseServer",
+                "DatabaseServer",
+                "IncidentDatabaseServer",
+                Some("AlertDatabaseServer"),
+                "databaseServerId",
+            ),
+            (
+                "CloudResource",
+                "CloudResource",
+                "IncidentCloudResource",
+                Some("AlertCloudResource"),
+                "cloudResourceId",
+            ),
+            (
+                "NetworkDevice",
+                "NetworkDevice",
+                "IncidentNetworkDevice",
+                Some("AlertNetworkDevice"),
+                "networkDeviceId",
+            ),
+        ];
+        for &(raw, table, inc_join, alert_join, fk) in expected {
+            let spec = affected_kind_spec(raw);
+            assert!(spec.is_some(), "missing spec for {raw}");
+            if let Some(s) = spec {
+                assert_eq!(s.resource_table, table);
+                assert_eq!(s.incident_join_table, inc_join);
+                assert_eq!(s.alert_join_table, alert_join);
+                assert_eq!(s.target_fk_col, fk);
+                assert!(!s.relation_prop.is_empty());
+            }
+        }
+        assert!(affected_kind_spec("kubernetes-cluster").is_some());
+        assert!(affected_kind_spec("UnknownWidget").is_none());
+    }
+
+    #[test]
+    fn scrub_patterns_dates_and_helpers_cover_edges() {
+        assert_eq!(map_data_type_to_scrub_pattern("EmailAddress"), "email");
+        assert_eq!(
+            map_data_type_to_scrub_pattern("CreditCardPan"),
+            "creditCard"
+        );
+        assert_eq!(map_data_type_to_scrub_pattern("US_SSN"), "ssn");
+        assert_eq!(map_data_type_to_scrub_pattern("PhoneNumber"), "phoneNumber");
+        assert_eq!(map_data_type_to_scrub_pattern("IPv4"), "ipAddress");
+        assert_eq!(map_data_type_to_scrub_pattern("ZipCode"), "postalCode");
+        assert_eq!(map_data_type_to_scrub_pattern("GeoCoord"), "coordinates");
+        assert_eq!(
+            map_data_type_to_scrub_pattern("ApiSecretToken"),
+            "sensitiveKeys"
+        );
+        assert_eq!(map_data_type_to_scrub_pattern("CustomField"), "namedKeys");
+
+        assert_eq!(
+            clean_reason(Some("  spaced   out \n line ")),
+            "spaced out line"
+        );
+        assert_eq!(clean_reason(None), "");
+        assert_eq!(
+            clean_reason(Some(&"a".repeat(600))).len(),
+            MAX_REASON_LENGTH
+        );
+
+        let now = Utc::now();
+        assert!(parse_accepted_until(None, now).is_ok());
+        assert!(parse_accepted_until(Some("2000-01-01"), now).is_err());
+        assert!(parse_accepted_until(Some("2099-01-01"), now).is_err());
+        assert!(parse_accepted_until(Some("not-a-date"), now).is_err());
+
+        assert!(validate_optional_regex("name", None).is_ok());
+        assert!(validate_optional_regex("name", Some("^prod-")).is_ok());
+        assert!(validate_optional_regex("name", Some("[unclosed")).is_err());
+
+        let args = json!({ "items": ["  a ", "", "b", 123, "c"] });
+        assert_eq!(string_array_arg(&args, "items", 2), vec!["a", "b"]);
+        assert!(string_array_arg(&args, "missing", 5).is_empty());
     }
 }
