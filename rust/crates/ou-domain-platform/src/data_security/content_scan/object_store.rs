@@ -1626,3 +1626,882 @@ impl ObjectStoreReader for GcsObjectStoreReader {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_security::content_scan::setup::{finder_of, ScanLimits};
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+    use axum::body::Bytes;
+    use axum::extract::{Path, Query};
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use axum::routing::{any, get, post};
+    use axum::Router;
+    use base64::Engine as _;
+    use ou_data_classifier::custom_data_type_detector::{
+        CustomDataTypeDefinition, CustomDataTypeValidator,
+    };
+    use ou_data_classifier::data_confidence::DataConfidence;
+    use ou_data_classifier::finding_tally::DataTypeTallyJson;
+    use ou_data_classifier::ner_model::{
+        EntityRecognizer, ModelBudget, ModelScanContext, ModelStoreBudget,
+    };
+    use ou_data_classifier::recognized_entity::{RecognizedDataType, RecognizedEntity};
+    use ou_data_classifier::shadow_count::{compile_shadow_detectors, ShadowDraft};
+    use ou_data_classifier::{Scanner, ScannerOptions};
+    use ou_domain_core::cloud_savings::aws::AwsKeys;
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+    fn conn_settings(provider: &str, config: Value, secrets: Value) -> ConnectionSettings {
+        ConnectionSettings {
+            project_id: uuid::Uuid::new_v4(),
+            connection_id: uuid::Uuid::new_v4(),
+            provider: provider.to_string(),
+            config: config.as_object().cloned().unwrap_or_default(),
+            secrets: secrets.as_object().cloned().unwrap_or_default(),
+        }
+    }
+
+    fn test_aws_keys() -> AwsKeys {
+        AwsKeys {
+            access_key_id: "SERVERKEY".to_string(),
+            secret_access_key: "SERVERSECRET".to_string(),
+            session_token: None,
+        }
+    }
+
+    fn make_gcp_sa_json() -> TestResult<String> {
+        let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)
+            .map_err(|e| format!("rsa key: {e:?}"))?;
+        let der: Pkcs8V1Der<'static> = key.as_der().map_err(|e| format!("der: {e:?}"))?;
+        let body = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+        let pem = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n");
+        Ok(json!({
+            "type": "service_account",
+            "project_id": "demo-proj",
+            "private_key_id": "k1",
+            "client_email": "reader@demo-proj.iam.gserviceaccount.com",
+            "private_key": pem,
+            "token_uri": "https://oauth2.googleapis.com/token"
+        })
+        .to_string())
+    }
+
+    #[derive(Debug)]
+    struct FakeRecognizer;
+
+    impl EntityRecognizer for FakeRecognizer {
+        fn recognize(
+            &self,
+            texts: &[String],
+            _budget: &ModelStoreBudget,
+        ) -> Result<HashMap<String, Vec<RecognizedEntity>>, String> {
+            let mut out = HashMap::new();
+            for t in texts {
+                let entities = if let Some(pos) = t.find("Alice Example") {
+                    vec![RecognizedEntity {
+                        data_type: RecognizedDataType::PersonName,
+                        start: pos,
+                        end: pos + "Alice Example".len(),
+                        score: 0.99,
+                    }]
+                } else {
+                    Vec::new()
+                };
+                out.insert(t.clone(), entities);
+            }
+            Ok(out)
+        }
+    }
+
+    fn make_setup(
+        max_objects: usize,
+        max_bytes_per_object: usize,
+        max_bytes_total: u64,
+        deadline: DateTime<Utc>,
+        model: Option<ModelScanContext>,
+        with_shadow: bool,
+    ) -> ScanSetup {
+        let shadow_detectors = if with_shadow {
+            let def = CustomDataTypeDefinition {
+                data_type_id: "shadow-badge".to_string(),
+                pattern: Some(r"EMP-[0-9]{6}".to_string()),
+                ignore_case: false,
+                keywords: Vec::new(),
+                requires_keyword: false,
+                name_hints: Vec::new(),
+                validator: CustomDataTypeValidator::None,
+            };
+            compile_shadow_detectors(
+                &[ShadowDraft {
+                    key: "prop-1".to_string(),
+                    definition: def,
+                }],
+                &std::collections::HashSet::new(),
+                finder_of,
+            )
+        } else {
+            Vec::new()
+        };
+        ScanSetup {
+            scanner: Scanner::new(ScannerOptions::default()),
+            limits: ScanLimits {
+                max_objects,
+                max_bytes_per_object,
+                max_bytes_total,
+                max_rows_per_table: 100,
+                max_tables: 10,
+                deadline,
+            },
+            fingerprint_key: "obj-fp-key".to_string(),
+            custom_types: HashMap::new(),
+            keeps_masked_samples: true,
+            interval_in_hours: 24,
+            wants_model: model.is_some(),
+            wants_telemetry_model: false,
+            model,
+            is_telemetry_scan_enabled: true,
+            telemetry_sample_size: 100,
+            custom_detectors: Vec::new(),
+            disabled_data_type_ids: HashSet::new(),
+            allowed_values: HashSet::new(),
+            extra_hints: Vec::new(),
+            shadow_detectors,
+        }
+    }
+
+    struct FakeObjectReader {
+        desc: String,
+        pages: Vec<Result<ObjectStoreListPage, String>>,
+        bodies: HashMap<String, Result<Vec<u8>, String>>,
+        list_delay_ms: u64,
+        read_delay_ms: u64,
+    }
+
+    #[async_trait]
+    impl ObjectStoreReader for FakeObjectReader {
+        fn description(&self) -> &str {
+            &self.desc
+        }
+
+        async fn list_objects(
+            &self,
+            next_token: Option<&str>,
+            _max_keys: usize,
+        ) -> Result<ObjectStoreListPage, String> {
+            if self.list_delay_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(self.list_delay_ms)).await;
+            }
+            let idx = next_token
+                .and_then(|t| t.parse::<usize>().ok())
+                .unwrap_or(0);
+            self.pages
+                .get(idx)
+                .cloned()
+                .unwrap_or_else(|| Ok(ObjectStoreListPage::default()))
+        }
+
+        async fn read_object_start(&self, key: &str, _max_bytes: usize) -> Result<Vec<u8>, String> {
+            if self.read_delay_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(self.read_delay_ms)).await;
+            }
+            self.bodies
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| Err("missing object".to_string()))
+        }
+    }
+
+    fn make_cls(
+        dt: &str,
+        match_count: u64,
+        value_count: u64,
+        confidence: DataConfidence,
+        samples: &[&str],
+        distinct: u64,
+    ) -> FieldClassification {
+        FieldClassification {
+            found: DataTypeTallyJson {
+                data_type_id: dt.to_string(),
+                match_count,
+                test_value_count: 0,
+                confidence,
+                masked_samples: samples.iter().map(|s| (*s).to_string()).collect(),
+                distinct_values: distinct,
+                distinct_values_capped: false,
+            },
+            match_ratio: 0.5,
+            value_count: value_count as usize,
+            values_with_match: match_count as usize,
+            is_free_text: false,
+            name_hinted: false,
+            found_by_name: true,
+            found_by_context: false,
+            found_by_model: false,
+            matched_value_indexes: None,
+        }
+    }
+
+    #[test]
+    fn pure_object_store_helpers_cover_extensions_etags_merges_and_validators() {
+        let unread_exts = [
+            "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff", "heic", "mp4", "mov",
+            "avi", "mkv", "webm", "mp3", "wav", "flac", "ogg", "m4a", "parquet", "avro", "orc",
+            "arrow", "feather", "pdf", "tar", "tgz", "7z", "rar", "bz2", "xz", "zst", "exe", "dll",
+            "so", "dylib", "class", "jar", "war", "pyc", "wasm", "iso", "dmg", "woff", "woff2",
+            "ttf", "otf",
+        ];
+        for ext in unread_exts {
+            assert!(unread_extension_format(ext).is_some(), "expected {ext}");
+        }
+        assert!(unread_extension_format("csv").is_none());
+
+        let mut prev_map = Map::new();
+        prev_map.insert(
+            "etags".to_string(),
+            json!({
+                "legacy.csv": "etag-1",
+                "modern.csv": {"etag": "etag-2", "readAt": "2026-12-20T00:00:00.000Z", "modelPending": true},
+                "ignored": 42
+            }),
+        );
+        let etags = read_previous_etags(Some(&prev_map));
+        assert_eq!(
+            etags.get("legacy.csv").map(|e| e.etag.as_str()),
+            Some("etag-1")
+        );
+        assert_eq!(etags.get("modern.csv").map(|e| e.model_pending), Some(true));
+        assert!(!etags.contains_key("ignored"));
+
+        let long = format!("{}\nsecond line", "x".repeat(300));
+        assert_eq!(describe_error(&long).len(), MAX_ERROR_LENGTH);
+
+        let a_zero = make_cls("email-address", 0, 0, DataConfidence::Low, &["a@***"], 1);
+        let b_high = make_cls(
+            "email-address",
+            5,
+            10,
+            DataConfidence::High,
+            &["a@***", "b@***", "c@***", "d@***", "e@***", "f@***"],
+            MAX_COUNTED_DISTINCT_VALUES as u64 + 5,
+        );
+        let m1 = merge_classifications(&a_zero, &b_high);
+        assert_eq!(m1.found.confidence, DataConfidence::High);
+        assert!(m1.found.distinct_values_capped);
+        assert_eq!(m1.found.masked_samples.len(), MAX_MASKED_SAMPLES);
+        let m2 = merge_classifications(&b_high, &a_zero);
+        assert_eq!(m2.found.confidence, DataConfidence::High);
+        let m3 = merge_classifications(&a_zero, &a_zero);
+        assert_eq!(m3.match_ratio, 0.0);
+        let m4 = merge_classifications(&b_high, &b_high);
+        assert_eq!(m4.found.match_count, 10);
+
+        let loc_empty = LocationFindings {
+            location: String::new(),
+            location_kind: DataStoreLocationKind::Text,
+            classifications: vec![b_high.clone()],
+            sample_records: None,
+        };
+        assert_eq!(
+            pattern_location("logs/*.txt", &loc_empty),
+            ("logs/*.txt".to_string(), DataStoreLocationKind::Object)
+        );
+        let loc_text = LocationFindings {
+            location: "body".to_string(),
+            location_kind: DataStoreLocationKind::Text,
+            classifications: vec![b_high],
+            sample_records: None,
+        };
+        assert_eq!(
+            pattern_location("logs/*.txt", &loc_text),
+            (
+                "logs/*.txt › body".to_string(),
+                DataStoreLocationKind::Object
+            )
+        );
+        let mut acc = FindingsAcc::new();
+        acc.add("logs/*.txt", &loc_text);
+        acc.add("logs/*.txt", &loc_text);
+        let merged_locs = acc.into_locations();
+        assert_eq!(merged_locs.len(), 1);
+        assert_eq!(merged_locs[0].classifications[0].found.match_count, 10);
+
+        assert!(validate_azure_account_name("ab").is_err());
+        assert!(validate_azure_account_name("bad_acct").is_err());
+        assert_eq!(
+            validate_azure_account_name("Acct01").ok().as_deref(),
+            Some("acct01")
+        );
+        assert_eq!(
+            validate_azure_container_name("$web").ok().as_deref(),
+            Some("$web")
+        );
+        assert_eq!(
+            validate_azure_container_name("my-data-1").ok().as_deref(),
+            Some("my-data-1")
+        );
+        assert!(validate_azure_container_name("bad--name").is_err());
+        assert_eq!(decode_s3_url_key("dir/a+b%20c.csv"), "dir/a b c.csv");
+        assert_eq!(unquote("\"abc\""), "abc");
+        assert_eq!(encode_blob_path("dir/a b/c.csv"), "dir/a%20b/c.csv");
+
+        let bad_tenant = conn_settings("azure", json!({"tenantId":"bad"}), json!({}));
+        assert!(validate_azure_settings(&bad_tenant).is_err());
+        let bad_client = conn_settings(
+            "azure",
+            json!({"tenantId":"contoso.onmicrosoft.com","clientId":"not-a-guid"}),
+            json!({}),
+        );
+        assert!(validate_azure_settings(&bad_client).is_err());
+        let no_secret = conn_settings(
+            "azure",
+            json!({"tenantId":"contoso.onmicrosoft.com","clientId":"11111111-2222-3333-4444-555555555555"}),
+            json!({}),
+        );
+        assert!(validate_azure_settings(&no_secret).is_err());
+        let gov_ok = conn_settings(
+            "azure",
+            json!({"tenantId":"contoso.onmicrosoft.com","clientId":"11111111-2222-3333-4444-555555555555","cloud":"usgov"}),
+            json!({"clientSecret":"topsecret"}),
+        );
+        assert_eq!(
+            validate_azure_settings(&gov_ok).ok(),
+            Some((true, "topsecret".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn sample_object_store_and_storage_account_cover_incremental_caps_errors_and_model(
+    ) -> TestResult {
+        let now = Utc::now();
+        let csv_body = b"email,password,badge,note,mystery\nalice@example.com,PlainSecretPass123!,EMP-123456,Call Alice Example now,some random value\nbob@example.com,PlainSecretPass456!,EMP-654321,Another row,val2\n".to_vec();
+
+        let err_reader = FakeObjectReader {
+            desc: "s3://broken".to_string(),
+            pages: vec![Err("AccessDenied\nmore detail".to_string())],
+            bodies: HashMap::new(),
+            list_delay_ms: 0,
+            read_delay_ms: 0,
+        };
+        let setup_ok = make_setup(5, 4096, 100_000, now + Duration::minutes(5), None, false);
+        let res_err = sample_object_store(&err_reader, &[], None, &setup_ok).await;
+        assert!(!res_err.is_complete);
+        assert!(res_err
+            .warnings
+            .iter()
+            .any(|w| w.contains("Could not list")));
+
+        let setup_expired = make_setup(5, 4096, 100_000, now - Duration::seconds(5), None, false);
+        let res_exp = sample_object_store(&err_reader, &[], None, &setup_expired).await;
+        assert!(!res_exp.is_complete);
+        assert!(res_exp
+            .warnings
+            .iter()
+            .any(|w| w.contains("time limit while listing")));
+
+        let slow_list_reader = FakeObjectReader {
+            desc: "s3://slow-list".to_string(),
+            pages: vec![Ok(ObjectStoreListPage::default())],
+            bodies: HashMap::new(),
+            list_delay_ms: 150,
+            read_delay_ms: 0,
+        };
+        let setup_short = make_setup(
+            5,
+            4096,
+            100_000,
+            Utc::now() + Duration::milliseconds(30),
+            None,
+            false,
+        );
+        let res_to = sample_object_store(&slow_list_reader, &[], None, &setup_short).await;
+        assert!(!res_to.is_complete);
+        assert!(res_to
+            .warnings
+            .iter()
+            .any(|w| w.contains("time limit while listing")));
+
+        let mut bodies = HashMap::new();
+        bodies.insert("pending/p1.csv".to_string(), Ok(csv_body.clone()));
+        bodies.insert("exports/2026-01-01.csv".to_string(), Ok(csv_body.clone()));
+        bodies.insert(
+            "exports/2026-01-02.csv".to_string(),
+            Err("ReadDenied\ndetail".to_string()),
+        );
+        let full_reader = FakeObjectReader {
+            desc: "s3://prod-bucket".to_string(),
+            pages: vec![
+                Ok(ObjectStoreListPage {
+                    objects: vec![
+                        ObjectStoreObject {
+                            key: String::new(),
+                            size_in_bytes: 10,
+                            last_modified: Some(now),
+                            etag: None,
+                        },
+                        ObjectStoreObject {
+                            key: "folder/".to_string(),
+                            size_in_bytes: 0,
+                            last_modified: Some(now),
+                            etag: None,
+                        },
+                        ObjectStoreObject {
+                            key: "excluded/skip.csv".to_string(),
+                            size_in_bytes: 100,
+                            last_modified: Some(now),
+                            etag: Some("e0".to_string()),
+                        },
+                        ObjectStoreObject {
+                            key: "media/photo.png".to_string(),
+                            size_in_bytes: 500,
+                            last_modified: Some(now),
+                            etag: Some("e1".to_string()),
+                        },
+                        ObjectStoreObject {
+                            key: "pending/p1.csv".to_string(),
+                            size_in_bytes: (csv_body.len() as u64) * 3,
+                            last_modified: Some(now - Duration::hours(2)),
+                            etag: Some("etag-pending".to_string()),
+                        },
+                    ],
+                    next_token: Some("1".to_string()),
+                }),
+                Ok(ObjectStoreListPage {
+                    objects: vec![
+                        ObjectStoreObject {
+                            key: "unchanged/u1.csv".to_string(),
+                            size_in_bytes: 100,
+                            last_modified: Some(now),
+                            etag: Some("etag-same".to_string()),
+                        },
+                        ObjectStoreObject {
+                            key: "exports/2026-01-01.csv".to_string(),
+                            size_in_bytes: csv_body.len() as u64,
+                            last_modified: Some(now),
+                            etag: Some("etag-exp1".to_string()),
+                        },
+                        ObjectStoreObject {
+                            key: "exports/2026-01-02.csv".to_string(),
+                            size_in_bytes: csv_body.len() as u64,
+                            last_modified: Some(now - Duration::minutes(1)),
+                            etag: Some("etag-exp2".to_string()),
+                        },
+                        ObjectStoreObject {
+                            key: "unsampled/z1.csv".to_string(),
+                            size_in_bytes: 100,
+                            last_modified: Some(now - Duration::days(3)),
+                            etag: Some("etag-z1".to_string()),
+                        },
+                        ObjectStoreObject {
+                            key: "extra/w1.csv".to_string(),
+                            size_in_bytes: 100,
+                            last_modified: Some(now - Duration::days(4)),
+                            etag: Some("etag-w1".to_string()),
+                        },
+                    ],
+                    next_token: None,
+                }),
+            ],
+            bodies,
+            list_delay_ms: 0,
+            read_delay_ms: 0,
+        };
+        let mut prev_state = Map::new();
+        prev_state.insert(
+            "etags".to_string(),
+            json!({
+                "unchanged/u1.csv": {"etag": "etag-same", "readAt": now.to_rfc3339_opts(SecondsFormat::Millis, true)},
+                "pending/p1.csv": {"etag": "etag-pending", "readAt": now.to_rfc3339_opts(SecondsFormat::Millis, true), "modelPending": true},
+                "vanished.csv": {"etag": "old", "readAt": now.to_rfc3339_opts(SecondsFormat::Millis, true)}
+            }),
+        );
+        let model = ModelScanContext {
+            recognizer: Arc::new(FakeRecognizer),
+            budget: ModelBudget::new(10_000.0, 10_000.0),
+        };
+        let setup_full = make_setup(
+            3,
+            csv_body.len() - 10,
+            100_000,
+            now + Duration::minutes(5),
+            Some(model),
+            true,
+        );
+        let res_full = sample_object_store(
+            &full_reader,
+            &["/excluded/".to_string()],
+            Some(&prev_state),
+            &setup_full,
+        )
+        .await;
+        assert!(!res_full.is_complete);
+        assert!(res_full
+            .warnings
+            .iter()
+            .any(|w| w.contains("PNG image is not supported")));
+        assert!(res_full
+            .warnings
+            .iter()
+            .any(|w| w.contains("patterns were not sampled")));
+        assert!(res_full
+            .warnings
+            .iter()
+            .any(|w| w.contains("Could not read")));
+        assert_eq!(res_full.objects_read, 2);
+        assert!(res_full.estimated_records.is_some());
+        assert!(!res_full.shadow_counts.is_empty());
+        assert!(!res_full.plaintext_password_fields.is_empty());
+        let next_etags = res_full
+            .next_state
+            .as_ref()
+            .and_then(|s| s.get("etags"))
+            .and_then(Value::as_object);
+        assert!(next_etags.is_some_and(|m| !m.contains_key("vanished.csv")));
+
+        let mut two_bodies = HashMap::new();
+        two_bodies.insert("a/1.csv".to_string(), Ok(csv_body.clone()));
+        two_bodies.insert("b/2.csv".to_string(), Ok(csv_body.clone()));
+        let budget_reader = FakeObjectReader {
+            desc: "s3://budget".to_string(),
+            pages: vec![Ok(ObjectStoreListPage {
+                objects: vec![
+                    ObjectStoreObject {
+                        key: "a/1.csv".to_string(),
+                        size_in_bytes: csv_body.len() as u64,
+                        last_modified: Some(now),
+                        etag: None,
+                    },
+                    ObjectStoreObject {
+                        key: "b/2.csv".to_string(),
+                        size_in_bytes: csv_body.len() as u64,
+                        last_modified: Some(now),
+                        etag: None,
+                    },
+                ],
+                next_token: None,
+            })],
+            bodies: two_bodies,
+            list_delay_ms: 0,
+            read_delay_ms: 0,
+        };
+        let setup_tiny = make_setup(10, 4096, 10, now + Duration::minutes(5), None, false);
+        let res_tiny = sample_object_store(&budget_reader, &[], None, &setup_tiny).await;
+        assert!(!res_tiny.is_complete);
+        assert!(res_tiny
+            .warnings
+            .iter()
+            .any(|w| w.contains("read its 10 bytes")));
+
+        let containers: Vec<String> = (1..=11).map(|i| format!("c{i}")).collect();
+        let mut acct_prev = Map::new();
+        acct_prev.insert("modelResumeAt".to_string(), json!("c2"));
+        acct_prev.insert(
+            "containers".to_string(),
+            json!({"c1": {"etags": {"x.csv": {"etag": "e1", "readAt": now.to_rfc3339_opts(SecondsFormat::Millis, true)}}}}),
+        );
+        let acct_model = ModelScanContext {
+            recognizer: Arc::new(FakeRecognizer),
+            budget: ModelBudget::new(10_000.0, 10_000.0),
+        };
+        let setup_acct = make_setup(
+            5,
+            4096,
+            100_000,
+            now + Duration::minutes(5),
+            Some(acct_model),
+            true,
+        );
+        let acct_res = sample_storage_account(
+            &containers,
+            &[],
+            Some(&acct_prev),
+            &setup_acct,
+            |container| {
+                let mut map = HashMap::new();
+                map.insert("data.csv".to_string(), Ok(csv_body.clone()));
+                Ok(Box::new(FakeObjectReader {
+                    desc: format!("https://acct.blob/{container}"),
+                    pages: vec![Ok(ObjectStoreListPage {
+                        objects: vec![ObjectStoreObject {
+                            key: "data.csv".to_string(),
+                            size_in_bytes: csv_body.len() as u64,
+                            last_modified: Some(now),
+                            etag: Some(format!("etag-{container}")),
+                        }],
+                        next_token: None,
+                    })],
+                    bodies: map,
+                    list_delay_ms: 0,
+                    read_delay_ms: 0,
+                }))
+            },
+        )
+        .await?;
+        assert!(!acct_res.is_complete);
+        assert_eq!(acct_res.objects_read, 10);
+        assert!(acct_res.next_state.is_some());
+        assert!(!acct_res.shadow_counts.is_empty());
+        assert!(!acct_res.plaintext_password_fields.is_empty());
+        assert!(acct_res.estimated_records.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cloud_object_store_readers_cover_s3_azure_blob_and_gcs_http_paths() -> TestResult {
+        let app = Router::new()
+            .route(
+                "/aws/sts/{region}/",
+                any(|body: Bytes| async move {
+                    let text = String::from_utf8_lossy(&body);
+                    if text.contains("Policy=") || !text.contains("ExternalId=") {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            "<ErrorResponse><Error><Code>AccessDenied</Code><Message>ExternalId required</Message></Error></ErrorResponse>",
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        "<AssumeRoleResponse><AssumeRoleResult><Credentials>\
+                         <AccessKeyId>AKIA1</AccessKeyId><SecretAccessKey>SEC1</SecretAccessKey>\
+                         <SessionToken>TOK1</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration>\
+                         </Credentials></AssumeRoleResult></AssumeRoleResponse>",
+                    )
+                }),
+            )
+            .route(
+                "/aws/s3/{region}/{bucket}",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    if q.get("continuation-token").map(String::as_str) == Some("tok2") {
+                        return (
+                            StatusCode::OK,
+                            "<ListBucketResult><IsTruncated>false</IsTruncated>\
+                             <Contents><Key>plain.csv</Key><Size>12</Size><ETag>\"e2\"</ETag><StorageClass>STANDARD</StorageClass></Contents>\
+                             </ListBucketResult>",
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>true</IsTruncated>\
+                         <NextContinuationToken>tok2</NextContinuationToken>\
+                         <Contents><Key>dir/a+b%20c.csv</Key><Size>50</Size><LastModified>2026-12-01T00:00:00.000Z</LastModified><ETag>\"e1\"</ETag><StorageClass>STANDARD</StorageClass></Contents>\
+                         <Contents><Key>cold/archive.csv</Key><Size>99</Size><StorageClass>GLACIER</StorageClass></Contents>\
+                         </ListBucketResult>",
+                    )
+                }),
+            )
+            .route(
+                "/aws/s3/{region}/{bucket}/{*key}",
+                get(|Path((_, _, key)): Path<(String, String, String)>| async move {
+                    if key == "empty.csv" {
+                        return (
+                            StatusCode::RANGE_NOT_SATISFIABLE,
+                            "<Error><Code>InvalidRange</Code></Error>",
+                        )
+                            .into_response();
+                    }
+                    if key == "denied.csv" {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            "<Error><Code>AccessDenied</Code><Message>denied</Message></Error>",
+                        )
+                            .into_response();
+                    }
+                    (StatusCode::PARTIAL_CONTENT, "0123456789ABCDEF").into_response()
+                }),
+            )
+            .route(
+                "/azure-login/{tenant}/oauth2/v2.0/token",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        r#"{"access_token":"az-tok","expires_in":3600}"#,
+                    )
+                }),
+            )
+            .route(
+                "/azure-blob/{account}/",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    if q.get("marker").map(String::as_str) == Some("m2") {
+                        return (
+                            StatusCode::OK,
+                            "<EnumerationResults><Containers><Container><Name>ctr2</Name></Container></Containers><NextMarker/></EnumerationResults>",
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        "<EnumerationResults><Containers><Container><Name>ctr1</Name></Container></Containers><NextMarker>m2</NextMarker></EnumerationResults>",
+                    )
+                }),
+            )
+            .route(
+                "/azure-blob/{account}/{container}",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    let next = if q.contains_key("marker") { "" } else { "bm2" };
+                    (
+                        StatusCode::OK,
+                        format!(
+                            "<EnumerationResults><Blobs>\
+                             <Blob><Name>dir</Name><Properties><ResourceType>directory</ResourceType><Content-Length>0</Content-Length></Properties></Blob>\
+                             <Blob><Name>a/b.csv</Name><Properties><Content-Length>20</Content-Length><Last-Modified>Tue, 01 Dec 2026 00:00:00 GMT</Last-Modified><Etag>\"az1\"</Etag></Properties></Blob>\
+                             </Blobs><NextMarker>{next}</NextMarker></EnumerationResults>"
+                        ),
+                    )
+                }),
+            )
+            .route(
+                "/azure-blob/{account}/{container}/{*key}",
+                get(|Path((_, _, key)): Path<(String, String, String)>| async move {
+                    if key == "empty.csv" {
+                        return (StatusCode::RANGE_NOT_SATISFIABLE, "").into_response();
+                    }
+                    if key == "denied.csv" {
+                        return (StatusCode::FORBIDDEN, "denied").into_response();
+                    }
+                    (StatusCode::PARTIAL_CONTENT, "hello-azure-blob").into_response()
+                }),
+            )
+            .route(
+                "/gcp-token",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        r#"{"access_token":"gcp-tok","expires_in":3600}"#,
+                    )
+                }),
+            )
+            .route(
+                "/gcp-storage/b/{bucket}/o",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    if q.get("pageToken").map(String::as_str) == Some("p2") {
+                        return (
+                            StatusCode::OK,
+                            json!({"items": [{"name": "second.csv", "size": 7}]}).to_string(),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        json!({
+                            "items": [
+                                {"name": "", "size": "1"},
+                                {"name": "first.csv", "size": "42", "updated": "2026-12-01T00:00:00.000Z", "etag": "g1"}
+                            ],
+                            "nextPageToken": "p2"
+                        })
+                        .to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/gcp-storage/b/{bucket}/o/{key}",
+                get(|Path((_, key)): Path<(String, String)>| async move {
+                    if key == "empty.csv" {
+                        return (StatusCode::RANGE_NOT_SATISFIABLE, "").into_response();
+                    }
+                    if key == "denied.csv" {
+                        return (StatusCode::FORBIDDEN, "denied").into_response();
+                    }
+                    (StatusCode::PARTIAL_CONTENT, "hello-gcs-object").into_response()
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+        let clouds = Clouds::local(&base, test_aws_keys())?;
+
+        let aws_settings = conn_settings(
+            "aws",
+            json!({"roleArn": "arn:aws:iam::111122223333:role/ReadOnly", "externalId": "ext-1"}),
+            json!({}),
+        );
+        assert!(AwsS3ObjectStoreReader::new(
+            clouds.clone(),
+            aws_settings.clone(),
+            "BAD_BUCKET",
+            "us-east-1",
+            "111122223333"
+        )
+        .is_err());
+        assert!(AwsS3ObjectStoreReader::new(
+            clouds.clone(),
+            aws_settings.clone(),
+            "valid-bucket",
+            "not-a-region",
+            "111122223333"
+        )
+        .is_err());
+        let s3 = AwsS3ObjectStoreReader::new(
+            clouds.clone(),
+            aws_settings,
+            "valid-bucket",
+            "",
+            "111122223333",
+        )?;
+        assert_eq!(s3.description(), "s3://valid-bucket");
+        let p1 = s3.list_objects(None, 100).await?;
+        assert_eq!(p1.objects.len(), 1);
+        assert_eq!(p1.objects[0].key, "dir/a b c.csv");
+        assert_eq!(p1.next_token.as_deref(), Some("tok2"));
+        let p2 = s3.list_objects(p1.next_token.as_deref(), 100).await?;
+        assert_eq!(p2.objects[0].key, "plain.csv");
+        assert!(p2.next_token.is_none());
+        assert!(s3.read_object_start("ok.csv", 0).await?.is_empty());
+        assert!(s3.read_object_start("a/../b.csv", 10).await.is_err());
+        assert_eq!(s3.read_object_start("ok.csv", 5).await?, b"01234");
+        assert!(s3.read_object_start("empty.csv", 10).await?.is_empty());
+        assert!(s3.read_object_start("denied.csv", 10).await.is_err());
+
+        let az_settings = conn_settings(
+            "azure",
+            json!({"tenantId": "contoso.onmicrosoft.com", "clientId": "11111111-2222-3333-4444-555555555555"}),
+            json!({"clientSecret": "az-secret"}),
+        );
+        let containers = list_azure_blob_containers(&clouds, &az_settings, "acmedata01").await?;
+        assert_eq!(containers, vec!["ctr1", "ctr2"]);
+        let az =
+            AzureBlobObjectStoreReader::new(clouds.clone(), az_settings, "acmedata01", "ctr1")?;
+        assert!(az.description().ends_with("/ctr1"));
+        let ap1 = az.list_objects(None, 100).await?;
+        assert_eq!(ap1.objects.len(), 1);
+        assert_eq!(ap1.objects[0].key, "a/b.csv");
+        assert_eq!(ap1.next_token.as_deref(), Some("bm2"));
+        let ap2 = az.list_objects(Some("bm2"), 100).await?;
+        assert!(ap2.next_token.is_none());
+        assert!(az.read_object_start("a/b.csv", 0).await?.is_empty());
+        assert_eq!(az.read_object_start("a/b.csv", 5).await?, b"hello");
+        assert!(az.read_object_start("empty.csv", 10).await?.is_empty());
+        assert!(az.read_object_start("denied.csv", 10).await.is_err());
+
+        let gcp_settings = conn_settings(
+            "gcp",
+            json!({"projectId": "demo-proj"}),
+            json!({"serviceAccountKey": make_gcp_sa_json()?}),
+        );
+        assert!(GcsObjectStoreReader::new(clouds.clone(), gcp_settings.clone(), "BAD").is_err());
+        let gcs = GcsObjectStoreReader::new(clouds, gcp_settings, "demo-bucket")?;
+        assert_eq!(gcs.description(), "gs://demo-bucket");
+        let gp1 = gcs.list_objects(None, 100).await?;
+        assert_eq!(gp1.objects.len(), 1);
+        assert_eq!(gp1.objects[0].key, "first.csv");
+        assert_eq!(gp1.objects[0].size_in_bytes, 42);
+        assert_eq!(gp1.next_token.as_deref(), Some("p2"));
+        let gp2 = gcs.list_objects(Some("p2"), 100).await?;
+        assert_eq!(gp2.objects[0].size_in_bytes, 7);
+        assert!(gcs.read_object_start("..", 10).await.is_err());
+        assert!(gcs.read_object_start("first.csv", 0).await?.is_empty());
+        assert_eq!(gcs.read_object_start("first.csv", 5).await?, b"hello");
+        assert!(gcs.read_object_start("empty.csv", 10).await?.is_empty());
+        assert!(gcs.read_object_start("denied.csv", 10).await.is_err());
+
+        server.abort();
+        Ok(())
+    }
+}

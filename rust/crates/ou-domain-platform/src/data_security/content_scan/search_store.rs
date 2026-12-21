@@ -1418,11 +1418,30 @@ pub async fn sample_search_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data_security::content_scan::setup::{finder_of, ScanLimits};
     use async_trait::async_trait;
-    use std::net::IpAddr;
+    use axum::extract::{Path, Query, State};
+    use axum::http::{header, HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use axum::Router;
+    use chrono::Duration as ChronoDuration;
+    use ou_data_classifier::custom_data_type_detector::{
+        CustomDataTypeDefinition, CustomDataTypeValidator,
+    };
+    use ou_data_classifier::ner_model::{
+        EntityRecognizer, ModelBudget, ModelScanContext, ModelStoreBudget,
+    };
+    use ou_data_classifier::recognized_entity::{RecognizedDataType, RecognizedEntity};
+    use ou_data_classifier::shadow_count::{compile_shadow_detectors, ShadowDraft};
+    use ou_data_classifier::{Scanner, ScannerOptions};
+    use std::net::{IpAddr, Ipv4Addr};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
     #[derive(Debug)]
     struct EmptyApprovedGuard;
@@ -1436,6 +1455,427 @@ mod tests {
         async fn approved_addresses(&self, _host: &str) -> Result<Vec<IpAddr>, String> {
             Ok(Vec::new())
         }
+    }
+
+    #[derive(Debug)]
+    struct LocalhostGuard;
+
+    #[async_trait]
+    impl DatabaseHostGuard for LocalhostGuard {
+        async fn refusal(&self, _host: &str) -> Option<String> {
+            None
+        }
+
+        async fn approved_addresses(&self, _host: &str) -> Result<Vec<IpAddr>, String> {
+            Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
+        }
+    }
+
+    #[derive(Debug)]
+    struct FakeRecognizer;
+
+    impl EntityRecognizer for FakeRecognizer {
+        fn recognize(
+            &self,
+            texts: &[String],
+            _budget: &ModelStoreBudget,
+        ) -> Result<HashMap<String, Vec<RecognizedEntity>>, String> {
+            let mut out = HashMap::new();
+            for t in texts {
+                let entities = if let Some(pos) = t.find("Alice Example") {
+                    vec![RecognizedEntity {
+                        data_type: RecognizedDataType::PersonName,
+                        start: pos,
+                        end: pos + "Alice Example".len(),
+                        score: 0.99,
+                    }]
+                } else {
+                    Vec::new()
+                };
+                out.insert(t.clone(), entities);
+            }
+            Ok(out)
+        }
+    }
+
+    fn make_setup(
+        max_tables: usize,
+        max_rows_per_table: usize,
+        max_bytes_total: u64,
+        deadline: chrono::DateTime<Utc>,
+        with_model: bool,
+        with_shadow: bool,
+    ) -> ScanSetup {
+        let model = with_model.then(|| ModelScanContext {
+            recognizer: Arc::new(FakeRecognizer),
+            budget: ModelBudget::new(10_000.0, 10_000.0),
+        });
+        let shadow_detectors = if with_shadow {
+            let def = CustomDataTypeDefinition {
+                data_type_id: "shadow-badge".to_string(),
+                pattern: Some(r"EMP-[0-9]{6}".to_string()),
+                ignore_case: false,
+                keywords: Vec::new(),
+                requires_keyword: false,
+                name_hints: Vec::new(),
+                validator: CustomDataTypeValidator::None,
+            };
+            compile_shadow_detectors(
+                &[ShadowDraft {
+                    key: "prop-1".to_string(),
+                    definition: def,
+                }],
+                &std::collections::HashSet::new(),
+                finder_of,
+            )
+        } else {
+            Vec::new()
+        };
+        ScanSetup {
+            scanner: Scanner::new(ScannerOptions::default()),
+            limits: ScanLimits {
+                max_objects: 100,
+                max_bytes_per_object: 65_536,
+                max_bytes_total,
+                max_rows_per_table,
+                max_tables,
+                deadline,
+            },
+            fingerprint_key: "test-fp-key".to_string(),
+            custom_types: HashMap::new(),
+            keeps_masked_samples: true,
+            interval_in_hours: 24,
+            wants_model: with_model,
+            wants_telemetry_model: false,
+            model,
+            is_telemetry_scan_enabled: true,
+            telemetry_sample_size: 100,
+            custom_detectors: Vec::new(),
+            disabled_data_type_ids: HashSet::new(),
+            allowed_values: HashSet::new(),
+            extra_hints: Vec::new(),
+            shadow_detectors,
+        }
+    }
+
+    async fn spawn_router(
+        app: Router,
+    ) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), String> {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| e.to_string())?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok((addr, handle))
+    }
+
+    #[test]
+    fn pure_search_helpers_cover_patterns_globs_mappings_errors_and_secrets() {
+        // push_warning dedup + cap
+        let mut warnings = Vec::new();
+        for i in 0..=MAX_WARNINGS + 3 {
+            push_warning(&mut warnings, format!("warn-{i}"));
+        }
+        push_warning(&mut warnings, "warn-0".to_string());
+        assert_eq!(warnings.len(), MAX_WARNINGS);
+
+        // to_index_pattern & collapse_star_runs
+        assert_eq!(to_index_pattern("logs-2026.01.02"), "logs-*");
+        assert_eq!(to_index_pattern("events-1-2026-01-01-3"), "events-*");
+        assert_eq!(to_index_pattern("orders_v2_2026_03"), "orders_v*");
+        assert_eq!(collapse_star_runs("a1-*_2-**"), "a*_**");
+
+        // matches_glob
+        assert!(matches_glob("Users-Prod", "users-prod"));
+        assert!(!matches_glob("Users-Prod", "other"));
+        assert!(matches_glob("app-logs-2026-01", "app-*-2026-*"));
+        assert!(!matches_glob("app-logs", "app-*-2026-*"));
+        assert!(!matches_glob("ab", "abc*def"));
+        assert!(!matches_glob("abc-zzz-def", "abc*mid*def"));
+        assert!(!matches_glob("abc-def-mid", "abc*mid*def"));
+
+        // is_backing_index
+        assert!(is_backing_index(".ds-logs-app-2026.01.01-000001"));
+        assert!(!is_backing_index("logs-app-000001"));
+        assert!(!is_backing_index(".ds-123"));
+        assert!(!is_backing_index(".ds-logs-abcdef"));
+
+        // read_listed_indices
+        let listed = read_listed_indices(Some(&json!([
+            {"index": "orders-2026.01", "status": "open", "docs.count": "120", "creation.date": "1700000000"},
+            {"index": "orders-2026.02", "status": "open", "docs.count": 50, "creation.date": 1700005000},
+            {"index": "closed-idx", "status": "close", "docs.count": null, "creation.date": null},
+            {"index": "", "status": "open"},
+            "not-an-object"
+        ])));
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[0].documents, 120);
+        assert_eq!(listed[1].documents, 50);
+        assert!(!listed[2].is_open);
+
+        // read_data_streams & group_indices
+        let streams = read_data_streams(Some(&json!({
+            "data_streams": [
+                {
+                    "name": ".internal-stream",
+                    "indices": [{"index_name": ".ds-internal-000001"}]
+                },
+                {
+                    "name": "empty-stream",
+                    "indices": [{"index_name": "missing-backing"}]
+                },
+                {
+                    "name": "app-events",
+                    "indices": [
+                        {"index_name": ".ds-app-events-000001"},
+                        {"index_name": ".ds-app-events-000002"}
+                    ],
+                    "timestamp_field": {"name": "event_time"}
+                },
+                {"name": ""}
+            ]
+        })));
+        assert_eq!(streams.len(), 3);
+        let all_indices = vec![
+            ListedIndex {
+                name: ".ds-internal-000001".to_string(),
+                is_open: true,
+                documents: 10,
+                created_at: 100,
+            },
+            ListedIndex {
+                name: ".ds-app-events-000001".to_string(),
+                is_open: true,
+                documents: 10,
+                created_at: 100,
+            },
+            ListedIndex {
+                name: ".ds-app-events-000002".to_string(),
+                is_open: true,
+                documents: 25,
+                created_at: 200,
+            },
+            ListedIndex {
+                name: ".kibana".to_string(),
+                is_open: true,
+                documents: 5,
+                created_at: 300,
+            },
+            ListedIndex {
+                name: ".ds-orphan-000001".to_string(),
+                is_open: true,
+                documents: 5,
+                created_at: 300,
+            },
+            ListedIndex {
+                name: "orders-2026.01".to_string(),
+                is_open: true,
+                documents: 120,
+                created_at: 100,
+            },
+            ListedIndex {
+                name: "orders-2026.02".to_string(),
+                is_open: true,
+                documents: 0,
+                created_at: 200,
+            },
+            ListedIndex {
+                name: "closed-idx".to_string(),
+                is_open: false,
+                documents: 10,
+                created_at: 100,
+            },
+        ];
+        let groups = group_indices(&all_indices, &streams);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].name, "app-events");
+        assert_eq!(groups[0].mapping_index, ".ds-app-events-000002");
+        assert_eq!(groups[0].documents, 35);
+        assert_eq!(groups[0].timestamp_field.as_deref(), Some("event_time"));
+        assert_eq!(groups[1].name, "orders-*");
+        assert_eq!(groups[1].target, "orders-2026.01");
+
+        // read_mapping_fields: legacy ES6 wrapper, nested properties, depth > 12 cutoff, default type
+        let mut deep = json!({"leaf": {"type": "keyword"}});
+        for i in 0..14 {
+            deep = json!({format!("l{i}"): {"properties": deep}});
+        }
+        let mapping = json!({
+            "orders-2026.01": {
+                "mappings": {
+                    "_doc": {
+                        "properties": {
+                            "user": {
+                                "properties": {
+                                    "email": {"type": "keyword"},
+                                    "meta": {}
+                                }
+                            },
+                            "bad": "ignored",
+                            "deep": {"properties": deep}
+                        }
+                    }
+                }
+            }
+        });
+        let fields = read_mapping_fields(Some(&mapping));
+        assert!(fields.contains(&("user.email".to_string(), "keyword".to_string())));
+        assert!(fields.contains(&("user.meta".to_string(), "object".to_string())));
+        assert!(!fields.iter().any(|(p, _)| p.ends_with(".leaf")));
+        assert!(read_mapping_fields(None).is_empty());
+
+        // build_search_path: normal, with excludes, and over MAX_SEARCH_URL_LENGTH
+        let p1 = build_search_path("idx,idx2", 10, 50, Some("@timestamp"), &["vec".to_string()]);
+        assert!(p1.contains("_source_excludes=vec"));
+        assert!(p1.contains("sort=%40timestamp%3Adesc"));
+        let huge_excludes: Vec<String> = (0..300).map(|i| format!("field_{i:04}")).collect();
+        let p2 = build_search_path("idx", 0, 10, None, &huge_excludes);
+        assert!(!p2.contains("_source_excludes="));
+        assert!(p2.contains("sort=_doc"));
+
+        // serde_to_classifier_json & read_hit_sources
+        let hits = read_hit_sources(Some(&json!({
+            "hits": {
+                "hits": [
+                    {"_source": {"n": null, "b": true, "num": 42, "s": "hi", "arr": [1, "a"], "obj": {"k": "v"}}},
+                    {"_id": "no-source"},
+                    "skip"
+                ]
+            }
+        })));
+        assert_eq!(hits.len(), 2);
+
+        // read_search_engine
+        assert_eq!(
+            read_search_engine(
+                Some(&json!({"version": {"distribution": "opensearch"}})),
+                "Elasticsearch"
+            ),
+            "opensearch"
+        );
+        assert_eq!(
+            read_search_engine(
+                Some(&json!({"version": {"distribution": "elasticsearch"}})),
+                "OpenSearch"
+            ),
+            "elasticsearch"
+        );
+        assert_eq!(
+            read_search_engine(Some(&json!({"version": {"number": "8.14"}})), "OpenSearch"),
+            "elasticsearch"
+        );
+        assert_eq!(read_search_engine(None, "OpenSearch"), "opensearch");
+        assert_eq!(read_search_engine(None, "Elasticsearch"), "elasticsearch");
+
+        // plaintext_url_of
+        assert_eq!(
+            plaintext_url_of("https://search.example.com:9200/"),
+            Some("http://search.example.com:9200".to_string())
+        );
+        assert_eq!(
+            plaintext_url_of("https://search.example.com"),
+            Some("http://search.example.com:443".to_string())
+        );
+        assert_eq!(plaintext_url_of("not a url"), None);
+
+        // format_search_http_error
+        assert_eq!(
+            format_search_http_error(403, r#"{"error":"forbidden"}"#),
+            "HTTP 403: forbidden"
+        );
+        assert_eq!(
+            format_search_http_error(
+                400,
+                r#"{"error":{"type":"parsing_exception","reason":"bad query"}}"#
+            ),
+            "HTTP 400: parsing_exception: bad query"
+        );
+        assert_eq!(
+            format_search_http_error(500, "plain failure"),
+            "HTTP 500: plain failure"
+        );
+        assert_eq!(format_search_http_error(502, ""), "HTTP 502");
+
+        // read_access_control
+        assert_eq!(read_access_control(None, ""), SearchAccessControl::Unknown);
+        assert_eq!(
+            read_access_control(Some(401), ""),
+            SearchAccessControl::CredentialsRequired
+        );
+        assert_eq!(
+            read_access_control(Some(403), ""),
+            SearchAccessControl::CredentialsRequired
+        );
+        assert_eq!(
+            read_access_control(Some(200), "{}"),
+            SearchAccessControl::AnonymousAllowed
+        );
+        assert_eq!(
+            read_access_control(Some(404), ""),
+            SearchAccessControl::None
+        );
+        assert_eq!(
+            read_access_control(Some(500), "Security is not enabled"),
+            SearchAccessControl::None
+        );
+        assert_eq!(
+            read_access_control(Some(500), "unexpected crash"),
+            SearchAccessControl::Unknown
+        );
+
+        // read_total_hits
+        assert_eq!(
+            read_total_hits(Some(&json!({"hits": {"total": 7}}))),
+            Some(7)
+        );
+        assert_eq!(
+            read_total_hits(Some(&json!({"hits": {"total": {"value": 12}}}))),
+            Some(12)
+        );
+        assert_eq!(read_total_hits(None), None);
+
+        // search_connection_secrets
+        let conn_auth = SearchConnection {
+            base_url: "https://es.example.com:9200".to_string(),
+            authorization: Some("ApiKey my-secret-token".to_string()),
+            tls: ClusterTls::Default,
+        };
+        let secrets_json = search_connection_secrets(
+            r#"{"url":"https://es.example.com:9200","password":"pw1","apiKey":"ak1"}"#,
+            &conn_auth,
+        );
+        assert!(secrets_json.contains(&"my-secret-token".to_string()));
+        assert!(secrets_json.contains(&"pw1".to_string()));
+        assert!(secrets_json.contains(&"ak1".to_string()));
+        let secrets_url = search_connection_secrets(
+            "https://elastic:urlpw@es.example.com:9200?api_key=urlak",
+            &conn_auth,
+        );
+        assert!(secrets_url.contains(&"urlpw".to_string()));
+        assert!(secrets_url.contains(&"urlak".to_string()));
+
+        // field & group exclusions
+        let grp = IndexGroup {
+            name: "orders-*".to_string(),
+            target: "orders-2026".to_string(),
+            mapping_index: "orders-2026".to_string(),
+            documents: 10,
+            timestamp_field: None,
+        };
+        assert!(is_search_group_excluded(&grp, &["orders-*".to_string()]));
+        assert!(!is_search_group_excluded(&grp, &["users-*".to_string()]));
+        assert!(is_search_field_excluded(
+            &grp,
+            "items[].secret_note",
+            &["orders-*.items.secret_note".to_string()]
+        ));
+        assert!(is_search_field_excluded(
+            &grp,
+            "user.email",
+            &["orders-2026 › user.email".to_string()]
+        ));
     }
 
     #[tokio::test]
@@ -1456,17 +1896,155 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn search_get_aborts_chunked_response_exceeding_max_bytes_incrementally() {
-        let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
-            return;
+    async fn build_search_http_client_handles_tls_modes_and_invalid_inputs() -> TestResult {
+        let bad_url = SearchConnection {
+            base_url: "not a url".to_string(),
+            authorization: None,
+            tls: ClusterTls::Default,
         };
-        let Ok(addr) = listener.local_addr() else {
-            return;
+        assert!(build_search_http_client(&bad_url, &LocalhostGuard, &[])
+            .await
+            .is_err());
+
+        let unverified = SearchConnection {
+            base_url: "https://search.example.com:9200".to_string(),
+            authorization: None,
+            tls: ClusterTls::Unverified,
         };
-        let total_chunks_planned: usize = 32; // 32 * 512 KiB = 16 MiB (> 8 MiB cap)
+        assert!(build_search_http_client(&unverified, &LocalhostGuard, &[])
+            .await
+            .is_ok());
+
+        let bad_ca = SearchConnection {
+            base_url: "https://search.example.com:9200".to_string(),
+            authorization: None,
+            tls: ClusterTls::Ca(
+                "-----BEGIN CERTIFICATE-----\n!!!not-base64!!!\n-----END CERTIFICATE-----\n"
+                    .to_string(),
+            ),
+        };
+        assert!(build_search_http_client(&bad_ca, &LocalhostGuard, &[])
+            .await
+            .is_err());
+
+        let cert = rcgen::generate_simple_self_signed(vec!["search.example.com".to_string()])?;
+        let good_ca = SearchConnection {
+            base_url: "https://search.example.com:9200".to_string(),
+            authorization: None,
+            tls: ClusterTls::Ca(cert.cert.pem()),
+        };
+        assert!(build_search_http_client(&good_ca, &LocalhostGuard, &[])
+            .await
+            .is_ok());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn search_get_covers_content_length_cap_timeout_auth_and_chunked_abort() -> TestResult {
+        let app = Router::new()
+            .route(
+                "/too-big-header",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        [(
+                            header::CONTENT_LENGTH,
+                            (MAX_SEARCH_RESPONSE_BYTES + 1).to_string(),
+                        )],
+                        "",
+                    )
+                }),
+            )
+            .route(
+                "/slow",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    (StatusCode::OK, "{}")
+                }),
+            )
+            .route(
+                "/echo-auth",
+                get(|headers: HeaderMap| async move {
+                    let auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    (StatusCode::OK, auth)
+                }),
+            );
+        let (addr, server) = spawn_router(app).await?;
+        let client = ou_http_kit::trusting_process_roots(Client::builder()).build()?;
+
+        // Content-Length header exceeding MAX_SEARCH_RESPONSE_BYTES via raw TCP (Axum overrides Content-Length on empty bodies)
+        let hdr_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let hdr_addr = hdr_listener.local_addr()?;
+        let hdr_server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = hdr_listener.accept().await {
+                let mut req = [0u8; 512];
+                let _ = sock.read(&mut req).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    MAX_SEARCH_RESPONSE_BYTES + 1
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        assert!(matches!(
+            search_get(
+                &client,
+                &format!("http://{hdr_addr}/too-big-header"),
+                None,
+                Duration::from_secs(5)
+            )
+            .await,
+            Err(SearchGetError::TooLarge)
+        ));
+        hdr_server.abort();
+        assert!(matches!(
+            search_get(
+                &client,
+                &format!("http://{addr}/slow"),
+                None,
+                Duration::from_millis(40)
+            )
+            .await,
+            Err(SearchGetError::Timeout(_))
+        ));
+        let (status, body) = search_get(
+            &client,
+            &format!("http://{addr}/echo-auth"),
+            Some("Bearer tok123"),
+            Duration::from_secs(5),
+        )
+        .await
+        .map_err(|_| "echo-auth failed")?;
+        assert_eq!(status, 200);
+        assert_eq!(body, "Bearer tok123");
+        server.abort();
+
+        // Transport error against a closed listener port
+        let closed = TcpListener::bind("127.0.0.1:0").await?;
+        let closed_addr = closed.local_addr()?;
+        drop(closed);
+        assert!(matches!(
+            search_get(
+                &client,
+                &format!("http://{closed_addr}/"),
+                None,
+                Duration::from_secs(2)
+            )
+            .await,
+            Err(SearchGetError::Transport(_))
+        ));
+
+        // Chunked > 8 MiB abort
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let chunk_addr = listener.local_addr()?;
+        let total_chunks_planned: usize = 32;
         let chunks_sent = Arc::new(AtomicUsize::new(0));
         let chunks_sent_server = Arc::clone(&chunks_sent);
-        let server = tokio::spawn(async move {
+        let chunk_server = tokio::spawn(async move {
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
@@ -1477,9 +2055,9 @@ mod tests {
                 return;
             }
             let payload = vec![b'a'; 512 * 1024];
-            let header = format!("{:x}\r\n", payload.len());
+            let header_line = format!("{:x}\r\n", payload.len());
             for _ in 0..total_chunks_planned {
-                if stream.write_all(header.as_bytes()).await.is_err()
+                if stream.write_all(header_line.as_bytes()).await.is_err()
                     || stream.write_all(&payload).await.is_err()
                     || stream.write_all(b"\r\n").await.is_err()
                 {
@@ -1490,20 +2068,573 @@ mod tests {
             let _ = stream.write_all(b"0\r\n\r\n").await;
         });
 
-        let client = ou_http_kit::trusting_process_roots(Client::builder()).build();
-        assert!(client.is_ok());
-        if let Ok(client) = client {
-            let url = format!("http://{addr}/_search");
-            let res = search_get(&client, &url, None, Duration::from_secs(10)).await;
-            assert!(
-                matches!(res, Err(SearchGetError::TooLarge)),
-                "chunked >8 MiB response must fail with TooLarge"
-            );
+        let res = search_get(
+            &client,
+            &format!("http://{chunk_addr}/_search"),
+            None,
+            Duration::from_secs(10),
+        )
+        .await;
+        assert!(matches!(res, Err(SearchGetError::TooLarge)));
+        let _ = chunk_server.await;
+        assert!(chunks_sent.load(Ordering::SeqCst) < total_chunks_planned);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn check_search_endpoint_covers_all_access_control_and_tls_modes() -> TestResult {
+        #[derive(Clone)]
+        struct EndpointState {
+            auth_status: StatusCode,
+            auth_body: String,
+            search_status: StatusCode,
+            search_body: String,
         }
-        let _ = server.await;
-        assert!(
-            chunks_sent.load(Ordering::SeqCst) < total_chunks_planned,
-            "client should abort before reading all 16 MiB"
+
+        let state = Arc::new(Mutex::new(EndpointState {
+            auth_status: StatusCode::UNAUTHORIZED,
+            auth_body: "{}".to_string(),
+            search_status: StatusCode::OK,
+            search_body: r#"{"hits":{"total":{"value":5}}}"#.to_string(),
+        }));
+        let app = Router::new()
+            .route(
+                "/_security/_authenticate",
+                get(|State(s): State<Arc<Mutex<EndpointState>>>| async move {
+                    let g = s.lock().map(|g| (g.auth_status, g.auth_body.clone()));
+                    g.unwrap_or((StatusCode::INTERNAL_SERVER_ERROR, String::new()))
+                }),
+            )
+            .route(
+                "/_plugins/_security/authinfo",
+                get(|State(s): State<Arc<Mutex<EndpointState>>>| async move {
+                    let g = s.lock().map(|g| (g.auth_status, g.auth_body.clone()));
+                    g.unwrap_or((StatusCode::INTERNAL_SERVER_ERROR, String::new()))
+                }),
+            )
+            .route(
+                "/_search",
+                get(|State(s): State<Arc<Mutex<EndpointState>>>| async move {
+                    let g = s.lock().map(|g| (g.search_status, g.search_body.clone()));
+                    g.unwrap_or((StatusCode::INTERNAL_SERVER_ERROR, String::new()))
+                }),
+            )
+            .with_state(Arc::clone(&state));
+        let (addr, server) = spawn_router(app).await?;
+        let client = ou_http_kit::trusting_process_roots(Client::builder()).build()?;
+        let conn = SearchConnection {
+            base_url: format!("http://{addr}"),
+            authorization: None,
+            tls: ClusterTls::Default,
+        };
+
+        // 1. CredentialsRequired on OpenSearch + Internet
+        let p = check_search_endpoint(&client, &conn, "opensearch", "Internet", Some(10)).await;
+        assert_eq!(p.get("anonymousRead"), Some(&json!(false)));
+        assert_eq!(p.get("publicRead"), Some(&json!(false)));
+        assert_eq!(p.get("publicNetworkAccess"), Some(&json!(true)));
+        assert_eq!(p.get("encryptionInTransitEnforced"), Some(&json!(false)));
+
+        // 2. AccessControl::None + _search 200 (served) + Private
+        if let Ok(mut g) = state.lock() {
+            g.auth_status = StatusCode::NOT_FOUND;
+            g.search_status = StatusCode::OK;
+        }
+        let p = check_search_endpoint(&client, &conn, "elasticsearch", "Private", Some(10)).await;
+        assert_eq!(p.get("anonymousRead"), Some(&json!(true)));
+        assert_eq!(p.get("anonymousWrite"), Some(&json!(true)));
+        assert_eq!(p.get("publicRead"), Some(&Value::Null));
+        assert_eq!(p.get("publicNetworkAccess"), Some(&Value::Null));
+
+        // 3. AccessControl::None + _search 401 (refused)
+        if let Ok(mut g) = state.lock() {
+            g.search_status = StatusCode::UNAUTHORIZED;
+        }
+        let p = check_search_endpoint(&client, &conn, "elasticsearch", "Private", Some(10)).await;
+        assert_eq!(p.get("anonymousRead"), Some(&json!(false)));
+        assert_eq!(p.get("anonymousWrite"), Some(&Value::Null));
+
+        // 4. AccessControl::None + _search 500
+        if let Ok(mut g) = state.lock() {
+            g.search_status = StatusCode::INTERNAL_SERVER_ERROR;
+        }
+        let p = check_search_endpoint(&client, &conn, "elasticsearch", "Private", Some(10)).await;
+        assert_eq!(p.get("anonymousRead"), Some(&Value::Null));
+
+        // 5. AnonymousAllowed + hits > 0
+        if let Ok(mut g) = state.lock() {
+            g.auth_status = StatusCode::OK;
+            g.search_status = StatusCode::OK;
+            g.search_body = r#"{"hits":{"total":{"value":4}}}"#.to_string();
+        }
+        let p = check_search_endpoint(&client, &conn, "elasticsearch", "Private", Some(10)).await;
+        assert_eq!(p.get("anonymousRead"), Some(&json!(true)));
+        assert_eq!(p.get("anonymousWrite"), Some(&Value::Null));
+
+        // 6. AnonymousAllowed + hits == 0 with docs > 0 -> false
+        if let Ok(mut g) = state.lock() {
+            g.search_body = r#"{"hits":{"total":{"value":0}}}"#.to_string();
+        }
+        let p = check_search_endpoint(&client, &conn, "elasticsearch", "Private", Some(10)).await;
+        assert_eq!(p.get("anonymousRead"), Some(&json!(false)));
+
+        // 7. AnonymousAllowed + hits == 0 with docs == 0 -> null
+        let p = check_search_endpoint(&client, &conn, "elasticsearch", "Private", Some(0)).await;
+        assert_eq!(p.get("anonymousRead"), Some(&Value::Null));
+
+        // 8. AnonymousAllowed + _search 403 -> false
+        if let Ok(mut g) = state.lock() {
+            g.search_status = StatusCode::FORBIDDEN;
+        }
+        let p = check_search_endpoint(&client, &conn, "elasticsearch", "Private", Some(0)).await;
+        assert_eq!(p.get("anonymousRead"), Some(&json!(false)));
+
+        // 9. Unknown (503) + HTTPS plaintext probe (same port speaks plain HTTP -> enforced=false)
+        if let Ok(mut g) = state.lock() {
+            g.auth_status = StatusCode::SERVICE_UNAVAILABLE;
+        }
+        let https_conn = SearchConnection {
+            base_url: format!("https://{addr}"),
+            authorization: None,
+            tls: ClusterTls::Unverified,
+        };
+        let p = check_search_endpoint(&client, &https_conn, "elasticsearch", "Private", None).await;
+        assert_eq!(p.get("anonymousRead"), Some(&Value::Null));
+        // Plain HTTP GET / returns 404 on our router, so served=false -> encryptionInTransitEnforced=true
+        assert_eq!(p.get("encryptionInTransitEnforced"), Some(&json!(true)));
+        server.abort();
+
+        // HTTPS plaintext check when server returns 200 on plain HTTP `/`
+        let plain_ok_app = Router::new().route("/", get(|| async { (StatusCode::OK, "{}") }));
+        let (plain_addr, plain_server) = spawn_router(plain_ok_app).await?;
+        let https_plain = SearchConnection {
+            base_url: format!("https://{plain_addr}"),
+            authorization: None,
+            tls: ClusterTls::Unverified,
+        };
+        let p =
+            check_search_endpoint(&client, &https_plain, "elasticsearch", "Private", None).await;
+        assert_eq!(p.get("encryptionInTransitEnforced"), Some(&json!(false)));
+        plain_server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sample_search_store_covers_connect_errors_pagination_fallback_model_and_caps(
+    ) -> TestResult {
+        // 1. Invalid connection string & expired deadline
+        let setup_ok = make_setup(
+            10,
+            10,
+            10_000_000,
+            Utc::now() + ChronoDuration::minutes(5),
+            false,
+            false,
         );
+        assert!(sample_search_store(
+            "Elasticsearch",
+            "not-valid",
+            &LocalhostGuard,
+            "Private",
+            &[],
+            None,
+            &setup_ok
+        )
+        .await
+        .is_err());
+
+        let setup_expired = make_setup(
+            10,
+            10,
+            10_000_000,
+            Utc::now() - ChronoDuration::seconds(5),
+            false,
+            false,
+        );
+        let expired_res = sample_search_store(
+            "Elasticsearch",
+            "http://127.0.0.1:9200",
+            &LocalhostGuard,
+            "Private",
+            &[],
+            None,
+            &setup_expired,
+        )
+        .await?;
+        assert!(!expired_res.is_complete);
+        assert!(expired_res.warnings[0].contains("time limit"));
+
+        // 2. Root connection errors (401, 500, TooLarge, _cat/indices 403)
+        let root_mode = Arc::new(AtomicUsize::new(0));
+        let root_app = Router::new()
+            .route(
+                "/",
+                get(|State(m): State<Arc<AtomicUsize>>| async move {
+                    match m.load(Ordering::SeqCst) {
+                        0 => (StatusCode::UNAUTHORIZED, r#"{"error":"bad secretpw"}"#)
+                            .into_response(),
+                        1 => (StatusCode::INTERNAL_SERVER_ERROR, r#"{"error":"boom"}"#)
+                            .into_response(),
+                        2 => (StatusCode::OK, "x".repeat(MAX_SEARCH_RESPONSE_BYTES + 10))
+                            .into_response(),
+                        _ => (
+                            StatusCode::OK,
+                            r#"{"version":{"distribution":"opensearch"}}"#,
+                        )
+                            .into_response(),
+                    }
+                }),
+            )
+            .route(
+                "/_cat/indices",
+                get(|| async { (StatusCode::FORBIDDEN, r#"{"error":"cat_denied"}"#) }),
+            )
+            .route(
+                "/_plugins/_security/authinfo",
+                get(|| async { (StatusCode::UNAUTHORIZED, "{}") }),
+            )
+            .with_state(Arc::clone(&root_mode));
+        let (root_addr, root_srv) = spawn_router(root_app).await?;
+        let conn_str = format!("http://elastic:secretpw@{root_addr}");
+
+        let err401 = sample_search_store(
+            "Elasticsearch",
+            &conn_str,
+            &LocalhostGuard,
+            "Private",
+            &[],
+            None,
+            &setup_ok,
+        )
+        .await
+        .err()
+        .unwrap_or_default();
+        assert!(err401.contains("refused the user or API key"));
+        assert!(!err401.contains("secretpw"));
+
+        root_mode.store(1, Ordering::SeqCst);
+        let err500 = sample_search_store(
+            "Elasticsearch",
+            &conn_str,
+            &LocalhostGuard,
+            "Private",
+            &[],
+            None,
+            &setup_ok,
+        )
+        .await
+        .err()
+        .unwrap_or_default();
+        assert!(err500.contains("HTTP 500"));
+
+        root_mode.store(2, Ordering::SeqCst);
+        let err_big = sample_search_store(
+            "Elasticsearch",
+            &conn_str,
+            &LocalhostGuard,
+            "Private",
+            &[],
+            None,
+            &setup_ok,
+        )
+        .await
+        .err()
+        .unwrap_or_default();
+        assert!(err_big.contains("response too large"));
+
+        root_mode.store(3, Ordering::SeqCst);
+        let cat_err = sample_search_store(
+            "Elasticsearch",
+            &conn_str,
+            &LocalhostGuard,
+            "Private",
+            &[],
+            None,
+            &setup_ok,
+        )
+        .await?;
+        assert!(!cat_err.is_complete);
+        assert!(cat_err
+            .warnings
+            .iter()
+            .any(|w| w.contains("Could not list the indices")));
+        root_srv.abort();
+
+        // 3. Full sampling: data stream + regular indices + exclusion + zero-doc + max_tables cap
+        //    + 400 sort fallback + TooLarge page halving + model turn + shadow + password field
+        let page_hits = Arc::new(AtomicUsize::new(0));
+        let full_app = Router::new()
+            .route(
+                "/",
+                get(|| async { (StatusCode::OK, r#"{"version":{"number":"8.14.0"}}"#) }),
+            )
+            .route(
+                "/_security/_authenticate",
+                get(|| async { (StatusCode::UNAUTHORIZED, "{}") }),
+            )
+            .route(
+                "/_cat/indices",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        json!([
+                            {"index": ".ds-app-logs-000001", "status": "open", "docs.count": 5, "creation.date": 1000},
+                            {"index": "customers-2026.01", "status": "open", "docs.count": 10, "creation.date": 1000},
+                            {"index": "fallback-idx", "status": "open", "docs.count": 4, "creation.date": 1000},
+                            {"index": "halving-idx", "status": "open", "docs.count": 4, "creation.date": 1000},
+                            {"index": "empty-idx", "status": "open", "docs.count": 0, "creation.date": 1000},
+                            {"index": "excluded-idx", "status": "open", "docs.count": 5, "creation.date": 1000},
+                            {"index": "extra-cap-idx", "status": "open", "docs.count": 2, "creation.date": 1000}
+                        ])
+                        .to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/_data_stream",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        json!({
+                            "data_streams": [{
+                                "name": "app-logs",
+                                "indices": [{"index_name": ".ds-app-logs-000001"}],
+                                "timestamp_field": {"name": "@timestamp"}
+                            }]
+                        })
+                        .to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/{index}/_mapping",
+                get(|Path(index): Path<String>| async move {
+                    if index == "customers-2026.01" || index == "fallback-idx" {
+                        (
+                            StatusCode::OK,
+                            json!({
+                                index: {
+                                    "mappings": {
+                                        "properties": {
+                                            "@timestamp": {"type": "date"},
+                                            "embedding": {"type": "dense_vector"},
+                                            "email": {"type": "keyword"}
+                                        }
+                                    }
+                                }
+                            })
+                            .to_string(),
+                        )
+                    } else {
+                        (StatusCode::OK, "{}".to_string())
+                    }
+                }),
+            )
+            .route(
+                "/{index}/_search",
+                get(
+                    |Path(index): Path<String>,
+                     Query(q): Query<HashMap<String, String>>,
+                     State(counter): State<Arc<AtomicUsize>>| async move {
+                        let sort = q.get("sort").cloned().unwrap_or_default();
+                        let size: usize = q.get("size").and_then(|s| s.parse().ok()).unwrap_or(10);
+                        if index == "fallback-idx" {
+                            if sort.contains("@timestamp") {
+                                return (StatusCode::BAD_REQUEST, r#"{"error":"bad sort"}"#)
+                                    .into_response();
+                            }
+                            return (
+                                StatusCode::OK,
+                                json!({"hits":{"hits":[{"_source":{"note":"plain fallback"}}]}}).to_string(),
+                            )
+                                .into_response();
+                        }
+                        if index == "halving-idx" {
+                            if size > 1 {
+                                return (
+                                    StatusCode::OK,
+                                    [(
+                                        header::CONTENT_LENGTH,
+                                        (MAX_SEARCH_RESPONSE_BYTES + 1).to_string(),
+                                    )],
+                                    "",
+                                )
+                                    .into_response();
+                            }
+                            return (
+                                StatusCode::OK,
+                                json!({"hits":{"hits":[]}}).to_string(),
+                            )
+                                .into_response();
+                        }
+                        if index == "customers-2026.01" {
+                            let n = counter.fetch_add(1, Ordering::SeqCst);
+                            let hits = if n == 0 {
+                                json!([
+                                    {"_source": {
+                                        "email": "alice@example.com",
+                                        "skip_me": "bob@example.com",
+                                        "password": "SuperSecretPassword123!",
+                                        "badge": "EMP-123456",
+                                        "bio": "Contact Alice Example about account",
+                                        "mystery_val": "some unplaced text"
+                                    }},
+                                    {"_source": {
+                                        "email": "carol@example.com",
+                                        "password": "AnotherPlainPassword99!",
+                                        "badge": "EMP-654321"
+                                    }}
+                                ])
+                            } else {
+                                json!([
+                                    {"_source": {"email": "dave@example.com"}}
+                                ])
+                            };
+                            return (StatusCode::OK, json!({"hits":{"hits": hits}}).to_string())
+                                .into_response();
+                        }
+                        (
+                            StatusCode::OK,
+                            json!({"hits":{"hits":[{"_source":{"email":"stream@example.com"}}]}}).to_string(),
+                        )
+                            .into_response()
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&page_hits));
+        let (full_addr, full_srv) = spawn_router(full_app).await?;
+
+        let setup_full = make_setup(
+            5, // excludes 1 eligible index to test max_tables cap
+            3,
+            10_000_000,
+            Utc::now() + ChronoDuration::minutes(5),
+            true,
+            true,
+        );
+        let mut prev_state = Map::new();
+        prev_state.insert("modelResumeAt".to_string(), json!("customers-*"));
+        let res = sample_search_store(
+            "Elasticsearch",
+            &format!("http://{full_addr}"),
+            &LocalhostGuard,
+            "Private",
+            &["excluded-*".to_string(), "customers-*.skip_me".to_string()],
+            Some(&prev_state),
+            &setup_full,
+        )
+        .await?;
+        assert!(!res.is_complete, "max_tables cap should mark incomplete");
+        assert!(res.warnings.iter().any(|w| w.contains("not sampled")));
+        assert!(res.objects_read >= 4);
+        assert!(res.estimated_records.is_some());
+        assert!(res.next_state.is_some());
+        assert!(res
+            .locations
+            .iter()
+            .any(|l| l.location.contains("customers-*") && l.location.contains("email")));
+        assert!(!res.locations.iter().any(|l| l.location.contains("skip_me")));
+        assert!(!res.shadow_counts.is_empty());
+        assert!(!res.plaintext_password_fields.is_empty());
+        full_srv.abort();
+
+        // 4. Consecutive failure cutoff + max_bytes_total cutoff
+        let fail_app = Router::new()
+            .route("/", get(|| async { (StatusCode::OK, "{}") }))
+            .route(
+                "/_security/_authenticate",
+                get(|| async { (StatusCode::UNAUTHORIZED, "{}") }),
+            )
+            .route(
+                "/_cat/indices",
+                get(|| async {
+                    let list: Vec<Value> = (0..7)
+                        .map(|i| json!({"index": format!("fail-{i}"), "status": "open", "docs.count": 5, "creation.date": 1000}))
+                        .collect();
+                    (StatusCode::OK, Value::Array(list).to_string())
+                }),
+            )
+            .route("/_data_stream", get(|| async { (StatusCode::NOT_FOUND, "{}") }))
+            .route("/{index}/_mapping", get(|| async { (StatusCode::OK, "{}") }))
+            .route(
+                "/{index}/_search",
+                get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, r#"{"error":"shard_failed"}"#) }),
+            );
+        let (fail_addr, fail_srv) = spawn_router(fail_app).await?;
+        let res_fail = sample_search_store(
+            "Elasticsearch",
+            &format!("http://{fail_addr}"),
+            &LocalhostGuard,
+            "Private",
+            &[],
+            None,
+            &setup_ok,
+        )
+        .await?;
+        assert!(!res_fail.is_complete);
+        assert!(res_fail
+            .warnings
+            .iter()
+            .any(|w| w.contains("5 indices in a row")));
+        fail_srv.abort();
+
+        // max_bytes_total cutoff
+        let bytes_app = Router::new()
+            .route("/", get(|| async { (StatusCode::OK, "{}") }))
+            .route(
+                "/_security/_authenticate",
+                get(|| async { (StatusCode::UNAUTHORIZED, "{}") }),
+            )
+            .route(
+                "/_cat/indices",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        json!([
+                            {"index": "b1", "status": "open", "docs.count": 5, "creation.date": 1000},
+                            {"index": "b2", "status": "open", "docs.count": 5, "creation.date": 1000}
+                        ])
+                        .to_string(),
+                    )
+                }),
+            )
+            .route("/_data_stream", get(|| async { (StatusCode::NOT_FOUND, "{}") }))
+            .route("/{index}/_mapping", get(|| async { (StatusCode::OK, "{}") }))
+            .route(
+                "/{index}/_search",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        json!({"hits":{"hits":[{"_source":{"msg":"0123456789abcdef"}}]}}).to_string(),
+                    )
+                }),
+            );
+        let (bytes_addr, bytes_srv) = spawn_router(bytes_app).await?;
+        let setup_tiny_bytes = make_setup(
+            10,
+            10,
+            10, // smaller than first search response
+            Utc::now() + ChronoDuration::minutes(5),
+            false,
+            false,
+        );
+        let res_bytes = sample_search_store(
+            "Elasticsearch",
+            &format!("http://{bytes_addr}"),
+            &LocalhostGuard,
+            "Private",
+            &[],
+            None,
+            &setup_tiny_bytes,
+        )
+        .await?;
+        assert!(!res_bytes.is_complete);
+        assert!(res_bytes
+            .warnings
+            .iter()
+            .any(|w| w.contains("read its 10 bytes")));
+        bytes_srv.abort();
+
+        Ok(())
     }
 }

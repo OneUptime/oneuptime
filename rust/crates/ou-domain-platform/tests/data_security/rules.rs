@@ -6,6 +6,10 @@ use crate::support::{at, TestResult};
 use ou_domain_platform::data_security::checks::{
     check_of, evaluate_checks, CheckInput, CheckResult, DATA_SECURITY_CHECKS,
 };
+use ou_domain_platform::data_security::exposure::breach_law_table::{
+    BreachCondition, BreachDataElement, BreachDeadlineStart, BreachDeadlineUnit, BreachLawFamily,
+    BreachLawId, BreachPlace, BREACH_LAW_RULES,
+};
 use ou_domain_platform::data_security::grouping::{group_issues, GroupIssue, GroupStore};
 use ou_domain_platform::data_security::kinds::{
     exposure_check_of, infer_environment, ExposureCheck,
@@ -328,4 +332,74 @@ fn issues_are_grouped_as_node_groups_them() -> TestResult {
     }
     assert!(grouped > 20, "{grouped}");
     Ok(())
+}
+
+#[test]
+fn breach_law_table_enums_roundtrip_and_rules_are_well_formed() {
+    let mut place_codes = HashSet::new();
+    for place in BreachPlace::ALL {
+        let code = place.as_str();
+        assert!(place_codes.insert(code), "duplicate place code {code}");
+        assert_eq!(BreachPlace::parse(code), Some(place));
+        assert!(!place.words().is_empty());
+        assert!(!place.choice().is_empty());
+    }
+    assert_eq!(BreachPlace::parse("NO-SUCH-PLACE"), None);
+
+    let mut element_codes = HashSet::new();
+    for element in BreachDataElement::ALL {
+        let code = element.as_str();
+        assert!(element_codes.insert(code), "duplicate element code {code}");
+        assert_eq!(BreachDataElement::parse(code), Some(element));
+        assert!(!element.words().is_empty());
+        let _ = element.data_types();
+    }
+    assert_eq!(BreachDataElement::parse("NoSuchElement"), None);
+
+    let mut condition_codes = HashSet::new();
+    for cond in BreachCondition::ALL {
+        let code = cond.as_str();
+        assert!(condition_codes.insert(code), "duplicate condition {code}");
+        assert_eq!(BreachCondition::parse(code), Some(cond));
+        assert!(!cond.words().is_empty());
+    }
+    assert_eq!(BreachCondition::parse("NoSuchCondition"), None);
+
+    for unit in BreachDeadlineUnit::ALL {
+        assert_eq!(BreachDeadlineUnit::parse(unit.as_str()), Some(unit));
+    }
+    assert_eq!(BreachDeadlineUnit::parse("Decades"), None);
+
+    for start in BreachDeadlineStart::ALL {
+        assert_eq!(BreachDeadlineStart::parse(start.as_str()), Some(start));
+    }
+    assert_eq!(BreachDeadlineStart::parse("Never"), None);
+
+    let mut family_codes = HashSet::new();
+    for family in BreachLawFamily::ALL {
+        let code = family.as_str();
+        assert!(family_codes.insert(code), "duplicate family {code}");
+        assert_eq!(BreachLawFamily::parse(code), Some(family));
+    }
+    assert_eq!(BreachLawFamily::parse("NoSuchFamily"), None);
+
+    let mut id_codes = HashSet::new();
+    for id in BreachLawId::ALL {
+        let code = id.as_str();
+        assert!(id_codes.insert(code), "duplicate id {code}");
+        assert_eq!(BreachLawId::parse(code), Some(id));
+    }
+    assert_eq!(BreachLawId::parse("no-such-id"), None);
+
+    assert_eq!(BREACH_LAW_RULES.len(), BreachLawId::ALL.len());
+    for rule in &BREACH_LAW_RULES {
+        assert!(!rule.law.is_empty());
+        assert!(!rule.provision.is_empty());
+        assert!(!rule.data_elements.is_empty());
+        assert_eq!(BreachLawId::parse(rule.id.as_str()), Some(rule.id));
+        assert_eq!(
+            BreachLawFamily::parse(rule.family.as_str()),
+            Some(rule.family)
+        );
+    }
 }

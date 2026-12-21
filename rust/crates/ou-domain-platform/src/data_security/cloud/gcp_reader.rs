@@ -1616,6 +1616,54 @@ pub async fn read_gcp_data_security(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+    use axum::extract::{Path, Query, State};
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+    use axum::Router;
+    use base64::Engine as _;
+    use ou_domain_core::cloud_savings::aws::AwsKeys;
+    use std::sync::{Arc, Mutex};
+    use tokio::net::TcpListener;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+    fn test_aws_keys() -> AwsKeys {
+        AwsKeys {
+            access_key_id: "K".to_string(),
+            secret_access_key: "S".to_string(),
+            session_token: None,
+        }
+    }
+
+    fn conn_settings(config: Value, secrets: Value) -> ConnectionSettings {
+        ConnectionSettings {
+            project_id: uuid::Uuid::new_v4(),
+            connection_id: uuid::Uuid::new_v4(),
+            provider: "gcp".to_string(),
+            config: config.as_object().cloned().unwrap_or_default(),
+            secrets: secrets.as_object().cloned().unwrap_or_default(),
+        }
+    }
+
+    fn make_sa_json(project_id: &str) -> TestResult<String> {
+        let key =
+            PrivateDecryptingKey::generate(KeySize::Rsa2048).map_err(|e| format!("rsa: {e:?}"))?;
+        let der: Pkcs8V1Der<'static> = key.as_der().map_err(|e| format!("der: {e:?}"))?;
+        let body = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+        let pem = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n");
+        Ok(json!({
+            "type": "service_account",
+            "project_id": project_id,
+            "private_key_id": "k1",
+            "client_email": "reader@my-proj.iam.gserviceaccount.com",
+            "private_key": pem,
+            "token_uri": "https://oauth2.googleapis.com/token"
+        })
+        .to_string())
+    }
 
     #[test]
     fn recognizes_google_service_account_emails_without_domain_spoofing() {
@@ -1625,6 +1673,8 @@ mod tests {
         assert!(is_service_account_email("app@gserviceaccount.com"));
         assert!(!is_service_account_email("app@evilgserviceaccount.com"));
         assert!(!is_service_account_email("alice@acme-corp.io"));
+        assert!(!is_service_account_email("@gserviceaccount.com"));
+        assert!(!is_service_account_email("no-at-sign"));
     }
 
     #[test]
@@ -1634,6 +1684,10 @@ mod tests {
             Some("other-proj")
         );
         assert_eq!(
+            service_account_project("my-app@appspot.gserviceaccount.com").as_deref(),
+            Some("my-app")
+        );
+        assert_eq!(
             service_account_project("service-123456@gcp-sa-storage.iam.gserviceaccount.com"),
             None
         );
@@ -1641,5 +1695,580 @@ mod tests {
             service_account_project("123456-compute@developer.gserviceaccount.com"),
             None
         );
+        assert_eq!(service_account_project("@bad"), None);
+        assert_eq!(
+            service_account_project("x@gcp-sa-foo.iam.gserviceaccount.com"),
+            None
+        );
+        assert_eq!(service_account_project("x@example.com"), None);
+    }
+
+    #[test]
+    fn pure_gcp_helpers_cover_roles_members_issues_replication_and_store_builders() {
+        // Roles
+        assert!(bucket_role("roles/storage.objectViewer").is_some_and(|r| r.reads && !r.writes));
+        assert!(bucket_role("roles/storage.objectCreator").is_some_and(|r| !r.reads && r.writes));
+        assert!(bucket_role("roles/storage.objectAdmin").is_some_and(|r| r.reads && r.writes));
+        assert!(bucket_role("roles/storage.admin").is_some_and(|r| r.level == level::ADMIN));
+        assert!(bucket_role("roles/unknown").is_none());
+
+        assert!(sql_role("roles/cloudsql.client").is_some_and(|r| r.reads && !r.writes));
+        assert!(sql_role("roles/cloudsql.editor").is_some_and(|r| r.reads && r.writes));
+        assert!(sql_role("roles/cloudsql.admin").is_some_and(|r| r.level == level::ADMIN));
+        assert!(sql_role("roles/unknown").is_none());
+
+        assert!(dataset_role("READER").is_some_and(|r| r.reads && !r.writes));
+        assert!(dataset_role("WRITER").is_some_and(|r| r.reads && r.writes));
+        assert!(dataset_role("OWNER").is_some_and(|r| r.level == level::ADMIN));
+        assert!(dataset_role("NOPE").is_none());
+
+        // Basic parsers & describe_places
+        assert_eq!(flag_at(Some(&json!(true))), Some(true));
+        assert_eq!(flag_at(Some(&json!("true"))), Some(true));
+        assert_eq!(flag_at(Some(&json!("false"))), Some(false));
+        assert_eq!(flag_at(Some(&json!(1))), None);
+        assert_eq!(number_or_null(Some(&json!(7))), Some(7.0));
+        assert_eq!(number_or_null(Some(&json!("12.5"))), Some(12.5));
+        assert_eq!(number_or_null(Some(&json!(""))), None);
+        assert!(is_all_addresses_cidr("0.0.0.0/0"));
+        assert!(is_all_addresses_cidr("::/0"));
+        assert!(!is_all_addresses_cidr("10.0.0.0/8"));
+
+        let many: Vec<String> = (1..=7).map(|i| format!("p{i}")).collect();
+        assert_eq!(describe_places(&many), "p1, p2, p3, p4, p5 and 2 more");
+
+        // GcpReadIssues: Refused, Disabled (multi-place), Failed
+        let mut issues = GcpReadIssues::default();
+        issues.record(
+            PROJECTS_API,
+            "org-1",
+            &CloudError {
+                kind: FailureKind::Permission,
+                status: Some(403),
+                message: "denied".to_string(),
+                body: String::new(),
+            },
+        );
+        issues.record(
+            RESOURCES_API,
+            "proj-a",
+            &CloudError {
+                kind: FailureKind::Settings,
+                status: Some(403),
+                message: "disabled".to_string(),
+                body: String::new(),
+            },
+        );
+        issues.record(
+            RESOURCES_API,
+            "proj-b",
+            &CloudError {
+                kind: FailureKind::Settings,
+                status: Some(403),
+                message: "disabled".to_string(),
+                body: String::new(),
+            },
+        );
+        issues.record(
+            POLICIES_API,
+            "proj-a",
+            &CloudError {
+                kind: FailureKind::Unavailable,
+                status: Some(500),
+                message: "boom".to_string(),
+                body: String::new(),
+            },
+        );
+        let warns = issues.get_warnings();
+        assert_eq!(warns.len(), 3);
+        assert!(warns[0].contains("roles/browser"));
+        assert!(warns[1].contains("and the same for each of the others"));
+        assert!(warns[2].contains("boom"));
+
+        // read_member variants
+        assert!(read_member("").is_none());
+        assert!(read_member("deleted:user:a@b.com").is_none());
+        assert!(read_member("allUsers").is_some_and(|m| m.is_public));
+        assert!(read_member("allAuthenticatedUsers").is_some_and(|m| m.is_public));
+        assert_eq!(
+            read_member("user:a@b.com").map(|m| m.principal_type),
+            Some(principal_type::USER)
+        );
+        assert_eq!(
+            read_member("group:g@b.com").map(|m| m.principal_type),
+            Some(principal_type::GROUP)
+        );
+        assert_eq!(
+            read_member("domain:b.com").map(|m| m.principal_type),
+            Some(principal_type::GROUP)
+        );
+        assert_eq!(
+            read_member("serviceAccount:s@ext.iam.gserviceaccount.com").and_then(|m| m.project),
+            Some("ext".to_string())
+        );
+        assert_eq!(
+            read_member("projectOwner:p1").map(|m| m.principal_type),
+            Some(principal_type::ROLE)
+        );
+        assert_eq!(
+            read_member("principal://iam.googleapis.com/x").map(|m| m.principal_type),
+            Some(principal_type::USER)
+        );
+        assert_eq!(
+            read_member("principalSet://iam.googleapis.com/x").map(|m| m.principal_type),
+            Some(principal_type::GROUP)
+        );
+        assert_eq!(
+            read_member("custom-service").map(|m| m.principal_type),
+            Some(principal_type::SERVICE)
+        );
+
+        // dataset_access_member variants
+        for (entry_val, expected_prefix) in [
+            (
+                json!({"userByEmail": "sa@ext.iam.gserviceaccount.com"}),
+                "serviceAccount:",
+            ),
+            (json!({"userByEmail": "alice@acme.io"}), "user:"),
+            (json!({"groupByEmail": "devs@acme.io"}), "group:"),
+            (json!({"domain": "acme.io"}), "domain:"),
+            (
+                json!({"specialGroup": "allAuthenticatedUsers"}),
+                "allAuthenticatedUsers",
+            ),
+            (json!({"specialGroup": "projectOwners"}), "projectOwner:"),
+            (json!({"specialGroup": "projectWriters"}), "projectEditor:"),
+            (json!({"specialGroup": "projectReaders"}), "projectViewer:"),
+            (json!({"iamMember": "user:bob@acme.io"}), "user:"),
+            (
+                json!({"view": {"projectId": "ext-p", "datasetId": "ds", "tableId": "t1"}}),
+                "view:",
+            ),
+            (
+                json!({"routine": {"projectId": "ext-p", "datasetId": "ds", "routineId": "r1"}}),
+                "routine:",
+            ),
+            (
+                json!({"dataset": {"dataset": {"projectId": "ext-p", "datasetId": "ds"}}}),
+                "dataset:",
+            ),
+        ] {
+            let obj = entry_val.as_object().cloned().unwrap_or_default();
+            let member = dataset_access_member(&obj, "my-proj");
+            assert!(
+                member
+                    .as_ref()
+                    .is_some_and(|m| m.principal.starts_with(expected_prefix)),
+                "expected {expected_prefix} for {entry_val}"
+            );
+        }
+        assert!(dataset_access_member(&Map::new(), "my-proj").is_none());
+
+        // bucket_replication_regions
+        let custom = json!({"customPlacementConfig": {"dataLocations": ["US-EAST1", "US-WEST1"]}})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            bucket_replication_regions(&custom),
+            vec!["us-east1", "us-west1"]
+        );
+        for (loc, loc_type, expected) in [
+            ("nam4", "dual-region", vec!["us-central1", "us-east1"]),
+            ("eur4", "dual-region", vec!["europe-north1", "europe-west4"]),
+            (
+                "asia1",
+                "dual-region",
+                vec!["asia-northeast1", "asia-northeast2"],
+            ),
+            ("US", "multi-region", vec!["us"]),
+            ("us-central1", "region", vec![]),
+        ] {
+            let m = json!({"location": loc, "locationType": loc_type})
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(bucket_replication_regions(&m), expected);
+        }
+
+        // configured_projects: array, csv string, single projectId, fallback
+        assert_eq!(
+            configured_projects(
+                &conn_settings(json!({"projectIds": ["p1", "p2", "p1"]}), json!({})),
+                "fb"
+            ),
+            vec!["p1", "p2"]
+        );
+        assert_eq!(
+            configured_projects(
+                &conn_settings(json!({"projectIds": "p3, p4"}), json!({})),
+                "fb"
+            ),
+            vec!["p3", "p4"]
+        );
+        assert_eq!(
+            configured_projects(&conn_settings(json!({"projectId": "p5"}), json!({})), "fb"),
+            vec!["p5"]
+        );
+        assert_eq!(
+            configured_projects(&conn_settings(json!({}), json!({})), "fb"),
+            vec!["fb"]
+        );
+
+        // Build stores without policies -> readWarnings populated; and with ACLs + replicas + datasets
+        let ours: HashSet<String> = ["my-proj".to_string()].into_iter().collect();
+        let assets = vec![
+            json!({
+                "assetType": BUCKET_TYPE,
+                "name": "//storage.googleapis.com/bkt-open",
+                "resource": {
+                    "location": "US",
+                    "data": {
+                        "locationType": "multi-region",
+                        "iamConfiguration": {
+                            "publicAccessPrevention": "inherited",
+                            "bucketPolicyOnly": {"enabled": false}
+                        },
+                        "acl": [{"entity": "allUsers", "role": "READER"}],
+                        "defaultObjectAcl": [{"entity": "allAuthenticatedUsers", "role": "WRITER"}],
+                        "softDeletePolicy": {"retentionDurationSeconds": "604800"},
+                        "logging": {"logBucket": "audit-logs"},
+                        "versioning": {"enabled": true},
+                        "encryption": {"defaultKmsKeyName": "projects/my-proj/locations/us/keyRings/r/cryptoKeys/k"}
+                    }
+                }
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            json!({
+                "assetType": SQL_INSTANCE_TYPE,
+                "name": "//sqladmin.googleapis.com/projects/my-proj/instances/primary-db",
+                "resource": {
+                    "location": "us-central1",
+                    "data": {
+                        "replicaNames": ["my-proj:rep-east", "other-proj:skip", "rep-east"],
+                        "settings": {
+                            "ipConfiguration": {
+                                "ipv4Enabled": true,
+                                "authorizedNetworks": [{"value": "0.0.0.0/0"}],
+                                "requireSsl": true
+                            },
+                            "backupConfiguration": {
+                                "enabled": true,
+                                "binaryLogEnabled": true,
+                                "backupRetentionSettings": {"retentionUnit": "COUNT", "retainedBackups": "7.5"}
+                            },
+                            "deletionProtectionEnabled": true
+                        }
+                    }
+                }
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            json!({
+                "assetType": SQL_INSTANCE_TYPE,
+                "name": "//sqladmin.googleapis.com/projects/my-proj/instances/rep-east",
+                "resource": {
+                    "location": "us-east1",
+                    "data": {
+                        "settings": {
+                            "ipConfiguration": {"ipv4Enabled": false, "sslMode": "ENCRYPTED_ONLY"},
+                            "backupConfiguration": {
+                                "enabled": true,
+                                "backupRetentionSettings": {"retentionUnit": "DAYS", "retainedBackups": 7}
+                            }
+                        }
+                    }
+                }
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            json!({
+                "assetType": DATASET_TYPE,
+                "name": "//bigquery.googleapis.com/projects/my-proj/datasets/analytics",
+                "resource": {
+                    "location": "EU",
+                    "data": {}
+                }
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        ];
+
+        let no_pol =
+            build_project_stores(&assets, "my-proj", "2026-12-20T00:00:00.000Z", None, &ours);
+        assert_eq!(no_pol.len(), 4);
+        assert_eq!(no_pol[0].posture.get("publicRead"), Some(&json!(true)));
+        assert_eq!(no_pol[0].posture.get("publicWrite"), Some(&json!(true)));
+        assert!(no_pol[0].posture.get("readWarnings").is_some());
+        assert_eq!(
+            no_pol[1].posture.get("openToAllAddresses"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            no_pol[1].posture.get("backupRetentionDays"),
+            Some(&json!(7.5))
+        );
+        assert_eq!(
+            no_pol[1].posture.get("replicationRegions"),
+            Some(&json!(["us-east1"]))
+        );
+        assert!(no_pol[1].posture.get("readWarnings").is_some());
+        assert_eq!(
+            no_pol[2].posture.get("encryptionInTransitEnforced"),
+            Some(&json!(true))
+        );
+        assert!(no_pol[3].posture.get("readWarnings").is_some());
+        assert_eq!(
+            no_pol[3].posture.get("replicationRegions"),
+            Some(&json!(["eu"]))
+        );
+    }
+
+    #[tokio::test]
+    async fn read_gcp_data_security_covers_org_search_pagination_policies_warnings_and_budget(
+    ) -> TestResult {
+        #[derive(Default)]
+        struct GcpMock {
+            org_status: u16,
+            policy_status: u16,
+            assets_status: u16,
+        }
+        let st = Arc::new(Mutex::new(GcpMock {
+            org_status: 200,
+            policy_status: 200,
+            assets_status: 200,
+        }));
+        let app = Router::new()
+            .route(
+                "/gcp-token",
+                post(|| async { (StatusCode::OK, r#"{"access_token":"tok","expires_in":3600}"#) }),
+            )
+            .route(
+                "/gcp-resource-manager/projects:search",
+                get(|State(st): State<Arc<Mutex<GcpMock>>>| async move {
+                    let code = st.lock().map(|g| g.org_status).unwrap_or(500);
+                    if code != 200 {
+                        return (
+                            StatusCode::from_u16(code).unwrap_or(StatusCode::FORBIDDEN),
+                            r#"{"error":{"code":403,"message":"denied","status":"PERMISSION_DENIED"}}"#,
+                        )
+                            .into_response();
+                    }
+                    (
+                        StatusCode::OK,
+                        json!({"projects": [
+                            {"projectId": "proj-one", "displayName": "One", "state": "ACTIVE"},
+                            {"projectId": "proj-empty", "displayName": "Empty", "state": "ACTIVE"}
+                        ]})
+                        .to_string(),
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/gcp-asset/projects/{project}/assets",
+                get(
+                    |Path(project): Path<String>,
+                     Query(q): Query<HashMap<String, String>>,
+                     State(st): State<Arc<Mutex<GcpMock>>>| async move {
+                        let ctype = q.get("contentType").map(String::as_str).unwrap_or("");
+                        let (a_code, p_code) = st
+                            .lock()
+                            .map(|g| (g.assets_status, g.policy_status))
+                            .unwrap_or((500, 500));
+                        if ctype == "RESOURCE" {
+                            if a_code != 200 {
+                                return (
+                                    StatusCode::from_u16(a_code).unwrap_or(StatusCode::FORBIDDEN),
+                                    r#"{"error":{"code":403,"message":"Cloud Asset API has not been used","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED"}]}}"#,
+                                )
+                                    .into_response();
+                            }
+                            if project == "proj-empty" {
+                                return (StatusCode::OK, json!({"assets": []}).to_string()).into_response();
+                            }
+                            if q.get("pageToken").map(String::as_str) == Some("p2") {
+                                return (
+                                    StatusCode::OK,
+                                    json!({
+                                        "assets": [{
+                                            "assetType": DATASET_TYPE,
+                                            "name": "//bigquery.googleapis.com/projects/proj-one/datasets/sales",
+                                            "resource": {
+                                                "location": "US",
+                                                "data": {
+                                                    "datasetReference": {"projectId": "proj-one", "datasetId": "sales"},
+                                                    "access": [
+                                                        {"role": "READER", "specialGroup": "allAuthenticatedUsers"},
+                                                        {"userByEmail": "sa@ext-proj.iam.gserviceaccount.com"}
+                                                    ]
+                                                }
+                                            }
+                                        }]
+                                    })
+                                    .to_string(),
+                                )
+                                    .into_response();
+                            }
+                            return (
+                                StatusCode::OK,
+                                json!({
+                                    "assets": [
+                                        {
+                                            "assetType": BUCKET_TYPE,
+                                            "name": "//storage.googleapis.com/bkt-one",
+                                            "resource": {
+                                                "location": "us-central1",
+                                                "data": {
+                                                    "name": "bkt-one",
+                                                    "location": "us-central1",
+                                                    "iamConfiguration": {"publicAccessPrevention": "enforced", "uniformBucketLevelAccess": {"enabled": true}}
+                                                }
+                                            }
+                                        },
+                                        {
+                                            "assetType": SQL_INSTANCE_TYPE,
+                                            "name": "//sqladmin.googleapis.com/projects/proj-one/instances/db1",
+                                            "resource": {"location": "us-central1", "data": {"name": "db1", "region": "us-central1", "settings": {"backupConfiguration": {"enabled": true, "pointInTimeRecoveryEnabled": true, "backupRetentionSettings": {"retainedBackups": 14}}}}}
+                                        }
+                                    ],
+                                    "nextPageToken": "p2"
+                                })
+                                .to_string(),
+                            )
+                                .into_response();
+                        }
+                        if p_code != 200 {
+                            return (
+                                StatusCode::from_u16(p_code).unwrap_or(StatusCode::FORBIDDEN),
+                                r#"{"error":{"code":403,"message":"denied","status":"PERMISSION_DENIED"}}"#,
+                            )
+                                .into_response();
+                        }
+                        (
+                            StatusCode::OK,
+                            json!({
+                                "assets": [
+                                    {
+                                        "assetType": PROJECT_TYPE,
+                                        "name": "//cloudresourcemanager.googleapis.com/projects/proj-one",
+                                        "iamPolicy": {
+                                            "bindings": [{
+                                                "role": "roles/storage.objectViewer",
+                                                "members": ["allUsers", "serviceAccount:ext@external-p.iam.gserviceaccount.com"],
+                                                "condition": {"expression": "true"}
+                                            }]
+                                        }
+                                    },
+                                    {
+                                        "assetType": BUCKET_TYPE,
+                                        "name": "//storage.googleapis.com/bkt-one",
+                                        "iamPolicy": {
+                                            "bindings": [{"role": "roles/storage.objectAdmin", "members": ["user:alice@acme.io"]}]
+                                        }
+                                    }
+                                ]
+                            })
+                            .to_string(),
+                        )
+                            .into_response()
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&st));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let clouds = Clouds::local(&format!("http://{addr}"), test_aws_keys())?;
+        let sa = make_sa_json("proj-one")?;
+
+        // 1. Organization scope full read with pagination + policies + empty project
+        let org_settings = conn_settings(
+            json!({"readScope": "organization"}),
+            json!({"serviceAccountKey": sa}),
+        );
+        let res = read_gcp_data_security(
+            &clouds,
+            &org_settings,
+            GcpDataSecurityReadOptions {
+                connected_project_ids: vec!["proj-one".to_string()],
+                now: Utc::now(),
+                budget: None,
+            },
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(res.complete);
+        assert_eq!(res.stores.len(), 3);
+        assert_eq!(res.stores[0].posture.get("publicRead"), Some(&json!(false)));
+        assert_eq!(res.stores[2].posture.get("publicRead"), Some(&json!(true)));
+
+        // 2. Policy failure & invalid project ID & org failure
+        {
+            let mut g = st.lock().map_err(|_| "lock")?;
+            g.policy_status = 403;
+            g.org_status = 403;
+        }
+        let res_fail_org = read_gcp_data_security(
+            &clouds,
+            &org_settings,
+            GcpDataSecurityReadOptions {
+                connected_project_ids: vec![],
+                now: Utc::now(),
+                budget: None,
+            },
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(!res_fail_org.complete);
+        assert!(!res_fail_org.warnings.is_empty());
+
+        let bad_proj_settings = conn_settings(
+            json!({"projectIds": ["INVALID_PROJ!", "proj-one"]}),
+            json!({"serviceAccountKey": make_sa_json("proj-one")?}),
+        );
+        let res_bad = read_gcp_data_security(
+            &clouds,
+            &bad_proj_settings,
+            GcpDataSecurityReadOptions {
+                connected_project_ids: vec![],
+                now: Utc::now(),
+                budget: None,
+            },
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(!res_bad.complete);
+        assert!(!res_bad.warnings.is_empty());
+
+        // 3. Exhausted budget
+        let tiny_budget = ReadBudget::new(0, Duration::from_secs(60));
+        let res_budget = read_gcp_data_security(
+            &clouds,
+            &org_settings,
+            GcpDataSecurityReadOptions {
+                connected_project_ids: vec![],
+                now: Utc::now(),
+                budget: Some(&tiny_budget),
+            },
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        assert!(!res_budget.complete);
+        assert!(res_budget
+            .warnings
+            .iter()
+            .any(|w| w.contains("reached its limit")));
+
+        server.abort();
+        Ok(())
     }
 }
