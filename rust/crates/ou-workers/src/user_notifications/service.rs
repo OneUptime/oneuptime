@@ -1389,3 +1389,124 @@ async fn load_personal_webhook_record(
     }
     None
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn derive_push_entity_data_covers_own_vars_explicit_vars_and_all_about_entities() {
+        let proj = Uuid::new_v4();
+        let make_req = |vars: Map<String, Value>| SendUserNotificationRequest {
+            project_id: proj,
+            user_id: Uuid::new_v4(),
+            event_type: EVENT_INCIDENT_CREATED_OWNER.to_string(),
+            channels: NotificationChannelsScope::All,
+            email_envelope: EmailEnvelope {
+                vars,
+                ..EmailEnvelope::default()
+            },
+            sms_message: String::new(),
+            call_message: String::new(),
+            push_title: String::new(),
+            push_body: String::new(),
+            push_url: None,
+            whatsapp: None,
+            telegram_html: None,
+            workspace_markdown: None,
+            about: NotificationAbout::default(),
+        };
+
+        // 1. Explicit PUSH_DATA_VAR passthrough
+        let mut own_vars = Map::new();
+        own_vars.insert(
+            crate::owner_words::PUSH_DATA_VAR.to_string(),
+            json!({ "customKey": "customVal", "ignoredNum": 42 }),
+        );
+        let own = derive_push_entity_data(&make_req(own_vars), &NotificationAbout::default());
+        assert_eq!(own.get("customKey").map(String::as_str), Some("customVal"));
+        assert!(!own.contains_key("ignoredNum"));
+
+        // 2. pushEntityType + pushEntityId
+        let mut exp_vars = Map::new();
+        exp_vars.insert("pushEntityType".to_string(), json!("ExceptionInstance"));
+        exp_vars.insert("pushEntityId".to_string(), json!("exc-1"));
+        let exp = derive_push_entity_data(&make_req(exp_vars), &NotificationAbout::default());
+        assert_eq!(
+            exp.get("entityType").map(String::as_str),
+            Some("ExceptionInstance")
+        );
+        assert_eq!(exp.get("entityId").map(String::as_str), Some("exc-1"));
+
+        // 3. All 8 NotificationAbout entity arms
+        let id = Uuid::new_v4();
+        let empty = make_req(Map::new());
+        let cases: Vec<(NotificationAbout, &str)> = vec![
+            (
+                NotificationAbout {
+                    incident_id: Some(id),
+                    ..NotificationAbout::default()
+                },
+                "Incident",
+            ),
+            (
+                NotificationAbout {
+                    alert_id: Some(id),
+                    ..NotificationAbout::default()
+                },
+                "Alert",
+            ),
+            (
+                NotificationAbout {
+                    incident_episode_id: Some(id),
+                    ..NotificationAbout::default()
+                },
+                "IncidentEpisode",
+            ),
+            (
+                NotificationAbout {
+                    alert_episode_id: Some(id),
+                    ..NotificationAbout::default()
+                },
+                "AlertEpisode",
+            ),
+            (
+                NotificationAbout {
+                    scheduled_maintenance_id: Some(id),
+                    ..NotificationAbout::default()
+                },
+                "ScheduledMaintenance",
+            ),
+            (
+                NotificationAbout {
+                    monitor_id: Some(id),
+                    ..NotificationAbout::default()
+                },
+                "Monitor",
+            ),
+            (
+                NotificationAbout {
+                    status_page_announcement_id: Some(id),
+                    ..NotificationAbout::default()
+                },
+                "StatusPageAnnouncement",
+            ),
+            (
+                NotificationAbout {
+                    status_page_id: Some(id),
+                    ..NotificationAbout::default()
+                },
+                "StatusPage",
+            ),
+        ];
+        for (about, expected_type) in cases {
+            let data = derive_push_entity_data(&empty, &about);
+            assert_eq!(
+                data.get("entityType").map(String::as_str),
+                Some(expected_type)
+            );
+            assert_eq!(data.get("entityId"), Some(&id.to_string()));
+        }
+    }
+}

@@ -1323,9 +1323,179 @@ pub(crate) fn stalled_count(payload: &Value) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cron::{FnJobHandler, WorkerJobContext};
+    use crate::runtime::WorkerConfig;
+    use ou_config::EnvSource;
+    use ou_jobs::EnqueueJob;
     use ou_runtime::app_metrics::database::{
         QUEUE_JOB_CONNECTIONS_RUNNING, QUEUE_JOB_CONNECTIONS_WAITING,
     };
+    use std::sync::atomic::AtomicUsize;
+
+    #[tokio::test]
+    async fn raw_queue_driver_renew_lock_unfinished_drain_and_helpers() {
+        let mut env = EnvSource::new();
+        env.set("WORKER_QUEUES", "Worker");
+        let cfg = WorkerConfig::from_env(&env);
+        let rt = Arc::new(WorkerRuntime::in_memory(cfg));
+        let opened = rt.open_boot_gate(true, true);
+        assert!(opened.is_ok());
+
+        let ran = Arc::new(AtomicUsize::new(0));
+        let slow_started = Arc::new(Notify::new());
+        let slow_release = Arc::new(Notify::new());
+        let ran_clone = Arc::clone(&ran);
+        let started_clone = Arc::clone(&slow_started);
+        let release_clone = Arc::clone(&slow_release);
+
+        rt.dictionary().register_handler(
+            "RawDriverTestJob",
+            Some(5_000),
+            FnJobHandler::new("RawDriverTestJob", move |ctx: WorkerJobContext| {
+                let ran_clone = Arc::clone(&ran_clone);
+                let started_clone = Arc::clone(&started_clone);
+                let release_clone = Arc::clone(&release_clone);
+                async move {
+                    ran_clone.fetch_add(1, Ordering::SeqCst);
+                    if ctx.payload.get("slow").and_then(Value::as_bool) == Some(true) {
+                        started_clone.notify_one();
+                        release_clone.notified().await;
+                    }
+                    Ok(())
+                }
+            }),
+        );
+        rt.also_work_raw_queue("raw-driver-test", QueueName::Worker, "RawDriverTestJob");
+
+        // Enqueue a fast raw job + a slow raw job on the auxiliary raw queue.
+        let fast_id = rt
+            .queue_backend()
+            .enqueue(&EnqueueJob {
+                queue: "raw-driver-test".to_string(),
+                payload: json!({ "slow": false }),
+                priority: 10,
+                max_attempts: 2,
+                delay: Duration::ZERO,
+                idempotency_key: None,
+                waiting_dedup_key: None,
+            })
+            .await;
+        assert!(fast_id.is_ok());
+        let slow_id = rt
+            .queue_backend()
+            .enqueue(&EnqueueJob {
+                queue: "raw-driver-test".to_string(),
+                payload: json!({ "slow": true }),
+                priority: 5,
+                max_attempts: 2,
+                delay: Duration::ZERO,
+                idempotency_key: None,
+                waiting_dedup_key: None,
+            })
+            .await;
+        assert!(slow_id.is_ok());
+
+        // Also enqueue a delayed job on QueueName::Worker to exercise time_to_look_again.
+        let _ = rt
+            .queue_backend()
+            .enqueue(&EnqueueJob {
+                queue: QueueName::Worker.as_str().to_string(),
+                payload: json!({ "jobName": "RawDriverTestJob", "slow": false }),
+                priority: 0,
+                max_attempts: 1,
+                delay: Duration::from_millis(200),
+                idempotency_key: None,
+                waiting_dedup_key: None,
+            })
+            .await;
+        let look = rt
+            .time_to_look_again(QueueName::Worker, Duration::from_secs(10))
+            .await;
+        assert!(look <= Duration::from_secs(1));
+
+        // Run the driver with a 200ms lease (renews at 100ms) and 40ms drain; shut down at 130ms
+        // while the slow raw job is still blocked on `slow_release` so both lease renewal and
+        // unfinished-job drain warning fire deterministically under any CPU load.
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let settings = DriverSettings {
+            drain: Duration::from_millis(40),
+            claim_refresh_every: Duration::from_secs(30),
+            stalled_check_every: Some(Duration::from_millis(500)),
+            lock_duration: Some(Duration::from_millis(200)),
+            max_concurrent_jobs: Some(2),
+        };
+        let driver_rt = Arc::clone(&rt);
+        let handle = tokio::spawn(async move {
+            driver_rt
+                .run(settings, async move {
+                    let _ = stop_rx.await;
+                })
+                .await
+        });
+
+        // Wait until the slow raw job is running and at least one renewal tick (~100ms) has happened.
+        slow_started.notified().await;
+        tokio::time::sleep(Duration::from_millis(130)).await;
+        let _ = stop_tx.send(());
+        let report = handle.await;
+        assert!(report.is_ok());
+        if let Ok(Ok(rep)) = report {
+            assert!(rep.jobs_taken >= 2);
+            assert!(!rep.unfinished.is_empty());
+        }
+        slow_release.notify_waiters();
+        assert!(ran.load(Ordering::SeqCst) >= 2);
+
+        // check_raw_queue directly + renew_lock lost-lease cancellation
+        rt.check_raw_queue(crate::NamedQueueBinding {
+            raw_queue: "raw-driver-test",
+            parent_queue: QueueName::Worker,
+            default_job_name: "RawDriverTestJob",
+        })
+        .await;
+        let lease_dl = JobDeadline::none();
+        assert!(
+            !rt.renew_lock(
+                QueueName::Worker,
+                999_999,
+                Duration::from_secs(5),
+                &lease_dl
+            )
+            .await
+        );
+        assert!(lease_dl.has_passed());
+
+        // Helper branches: say_stalled (failed & active), say_queue_error, job_name_of_on
+        say_stalled(
+            QueueName::Worker,
+            &StalledJob {
+                id: 1,
+                job_name: "Demo".to_string(),
+                failed: true,
+            },
+        );
+        say_stalled(
+            QueueName::Worker,
+            &StalledJob {
+                id: 2,
+                job_name: "Demo".to_string(),
+                failed: false,
+            },
+        );
+        say_queue_error(
+            QueueName::Worker,
+            &WorkerError::Queue("transient".to_string()),
+        );
+        assert_eq!(job_name_of_on(QueueName::Worker, &json!({})), "unknown");
+        assert_eq!(
+            job_name_of_on(QueueName::Telemetry, &json!({})),
+            QueueName::Telemetry.as_str()
+        );
+        assert_eq!(
+            job_name_of_on(QueueName::Telemetry, &json!({ "jobName": "Custom" })),
+            "Custom"
+        );
+    }
 
     #[tokio::test]
     async fn queue_job_slots_reports_running_and_waiting_connections() {

@@ -1394,5 +1394,400 @@ mod tests {
         assert!(any.matches(&values("api down", &["l2"])));
         assert!(!any.matches(&values("web down", &["l2"])));
         assert!(SummaryFilters::read(None, None).matches(&values("web", &[])));
+
+        // Exercise all condition_type & condition_value branches + SummaryKind parse/as_str.
+        for (raw, expected) in [
+            ("Incident", Some(SummaryKind::Incident)),
+            ("Alert", Some(SummaryKind::Alert)),
+            ("Incident Episode", Some(SummaryKind::IncidentEpisode)),
+            ("Alert Episode", Some(SummaryKind::AlertEpisode)),
+            ("Unknown", None),
+        ] {
+            assert_eq!(SummaryKind::parse(raw), expected);
+            if let Some(k) = expected {
+                assert_eq!(k.as_str(), raw);
+            }
+        }
+        let all_ops = json!([
+            { "checkOn": "A", "conditionType": "Equal To", "value": "x" },
+            { "checkOn": "A", "conditionType": "Not Equal To", "value": 1 },
+            { "checkOn": "A", "conditionType": "Greater Than", "value": true },
+            { "checkOn": "A", "conditionType": "Less Than", "value": [{ "_id": "id1" }, { "value": "v2" }] },
+            { "checkOn": "A", "conditionType": "Greater Than Or Equal To", "value": null },
+            { "checkOn": "A", "conditionType": "Less Than Or Equal To", "value": "1" },
+            { "checkOn": "A", "conditionType": "Contains All", "value": ["a"] },
+            { "checkOn": "A", "conditionType": "Not Contains", "value": "z" },
+            { "checkOn": "A", "conditionType": "Starts With", "value": "a" },
+            { "checkOn": "A", "conditionType": "Ends With", "value": "z" },
+            { "checkOn": "A", "conditionType": "Is Empty" },
+            { "checkOn": "A", "conditionType": "Is Not Empty" },
+            { "checkOn": "A", "conditionType": "True" },
+            { "checkOn": "A", "conditionType": "False" },
+            { "checkOn": "A", "conditionType": "NotARealOp", "value": "x" }
+        ]);
+        let parsed = SummaryFilters::read(Some(&all_ops), Some("Any"));
+        assert!(parsed.matches(&HashMap::from([(
+            "A",
+            ConditionValue::Text("x".to_string())
+        )])));
+    }
+
+    #[tokio::test]
+    async fn live_pg_build_summary_blocks_covers_all_four_kinds_filters_timelines_and_empty(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        let label_id = Uuid::new_v4();
+        let mon_id = Uuid::new_v4();
+        let inc_created_st = Uuid::new_v4();
+        let inc_ack_st = Uuid::new_v4();
+        let inc_res_st = Uuid::new_v4();
+        let inc_sev = Uuid::new_v4();
+        let alert_created_st = Uuid::new_v4();
+        let alert_res_st = Uuid::new_v4();
+        let alert_sev = Uuid::new_v4();
+
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "Project",
+            json!({ "_id": project_id, "name": "SumProj", "slug": "sumproj" }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "User",
+            json!({ "_id": user_id, "email": "oncall@sum.test", "name": "On Call", "slug": "oncall-sum" }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "Team",
+            json!({ "_id": team_id, "projectId": project_id, "name": "SRE", "slug": "sre" }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "Label",
+            json!({ "_id": label_id, "projectId": project_id, "name": "Tier1", "slug": "tier1", "color": "#ff0000" }),
+        )
+        .await?;
+        let mon_status_id = Uuid::new_v4();
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "MonitorStatus",
+            json!({ "_id": mon_status_id, "projectId": project_id, "name": "Up", "slug": "up", "color": "#22c55e", "priority": 1 }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "Monitor",
+            json!({ "_id": mon_id, "projectId": project_id, "name": "API Monitor", "slug": "api-mon", "monitorType": "Website", "currentMonitorStatusId": mon_status_id }),
+        )
+        .await?;
+        sqlx::query(r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ($1, $2)"#)
+            .bind(mon_id)
+            .bind(label_id)
+            .execute(&pool)
+            .await?;
+
+        for (id, name, order, is_ack, is_res) in [
+            (inc_created_st, "Created", 1, false, false),
+            (inc_ack_st, "Acknowledged", 2, true, false),
+            (inc_res_st, "Resolved", 3, false, true),
+        ] {
+            crate::test_helpers::seed_row(
+                &pool,
+                &project_id.to_string(),
+                "IncidentState",
+                json!({
+                    "_id": id,
+                    "projectId": project_id,
+                    "name": name,
+                    "slug": name.to_lowercase(),
+                    "color": "#ef4444",
+                    "order": order,
+                    "isAcknowledgedState": is_ack,
+                    "isResolvedState": is_res,
+                }),
+            )
+            .await?;
+        }
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "IncidentSeverity",
+            json!({ "_id": inc_sev, "projectId": project_id, "name": "Critical", "slug": "critical", "color": "#ef4444", "order": 1 }),
+        )
+        .await?;
+        for (id, name, order, is_res) in [
+            (alert_created_st, "Triggered", 1, false),
+            (alert_res_st, "Resolved", 2, true),
+        ] {
+            crate::test_helpers::seed_row(
+                &pool,
+                &project_id.to_string(),
+                "AlertState",
+                json!({
+                    "_id": id,
+                    "projectId": project_id,
+                    "name": name,
+                    "color": "#ef4444",
+                    "order": order,
+                    "isResolvedState": is_res,
+                }),
+            )
+            .await?;
+        }
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "AlertSeverity",
+            json!({ "_id": alert_sev, "projectId": project_id, "name": "High", "slug": "high", "color": "#f97316", "order": 1 }),
+        )
+        .await?;
+
+        let now = Utc::now();
+        let from = now - chrono::Duration::days(7);
+        let all_items = vec![items::ALL.to_string()];
+
+        // 1. Empty periods across all 4 kinds.
+        for kind in [
+            SummaryKind::Incident,
+            SummaryKind::Alert,
+            SummaryKind::IncidentEpisode,
+            SummaryKind::AlertEpisode,
+        ] {
+            let blocks = build_summary_blocks(
+                &pool,
+                &SummaryContent {
+                    kind,
+                    project_id,
+                    items: &all_items,
+                    filters: &SummaryFilters::default(),
+                    from,
+                    zone: Tz::UTC,
+                    dashboard_url: "https://oneuptime.test/dashboard",
+                },
+                1,
+                now,
+                "",
+            )
+            .await?;
+            assert!(blocks.len() >= 4);
+        }
+
+        // 2. Seed Incident (with monitor, label, owner user+team, ack & resolve timelines), Alert, IncidentEpisode, AlertEpisode!
+        let inc_id = Uuid::new_v4();
+        let alert_id = Uuid::new_v4();
+        let inc_ep_id = Uuid::new_v4();
+        let alert_ep_id = Uuid::new_v4();
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "Incident",
+            json!({
+                "_id": inc_id,
+                "projectId": project_id,
+                "title": "API Outage",
+                "description": "500s everywhere",
+                "incidentNumber": 42,
+                "incidentNumberWithPrefix": "INC-42",
+                "incidentSeverityId": inc_sev,
+                "currentIncidentStateId": inc_res_st,
+                "declaredAt": (now - chrono::Duration::hours(2)).to_rfc3339(),
+            }),
+        )
+        .await?;
+        sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+            .bind(inc_id)
+            .bind(mon_id)
+            .execute(&pool)
+            .await?;
+        sqlx::query(r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ($1, $2)"#)
+            .bind(inc_id)
+            .bind(label_id)
+            .execute(&pool)
+            .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "IncidentOwnerUser",
+            json!({ "_id": Uuid::new_v4(), "projectId": project_id, "incidentId": inc_id, "userId": user_id }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "IncidentOwnerTeam",
+            json!({ "_id": Uuid::new_v4(), "projectId": project_id, "incidentId": inc_id, "teamId": team_id }),
+        )
+        .await?;
+        for (st, ago_mins) in [(inc_ack_st, 90_i64), (inc_res_st, 30_i64)] {
+            let tid = Uuid::new_v4();
+            crate::test_helpers::seed_row(
+                &pool,
+                &project_id.to_string(),
+                "IncidentStateTimeline",
+                json!({
+                    "_id": tid,
+                    "projectId": project_id,
+                    "incidentId": inc_id,
+                    "incidentStateId": st,
+                    "createdByUserId": user_id,
+                }),
+            )
+            .await?;
+            sqlx::query(
+                r#"UPDATE "IncidentStateTimeline" SET "createdAt" = NOW() - make_interval(mins => $2::int) WHERE "_id" = $1"#,
+            )
+            .bind(tid)
+            .bind(ago_mins as i32)
+            .execute(&pool)
+            .await?;
+        }
+
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "Alert",
+            json!({
+                "_id": alert_id,
+                "projectId": project_id,
+                "title": "High CPU",
+                "alertNumber": 7,
+                "alertSeverityId": alert_sev,
+                "currentAlertStateId": alert_created_st,
+                "monitorId": mon_id,
+            }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "IncidentEpisode",
+            json!({
+                "_id": inc_ep_id,
+                "projectId": project_id,
+                "title": "Checkout Episode",
+                "incidentSeverityId": inc_sev,
+                "currentIncidentStateId": inc_res_st,
+                "resolvedAt": now.to_rfc3339(),
+            }),
+        )
+        .await?;
+        crate::test_helpers::seed_row(
+            &pool,
+            &project_id.to_string(),
+            "AlertEpisode",
+            json!({
+                "_id": alert_ep_id,
+                "projectId": project_id,
+                "title": "",
+                "alertSeverityId": alert_sev,
+                "currentAlertStateId": alert_created_st,
+            }),
+        )
+        .await?;
+
+        // Filtered Incident summary exercising labels, owners, monitors, and monitor labels!
+        let inc_filters = SummaryFilters::read(
+            Some(&json!([
+                { "checkOn": "Incident Labels", "conditionType": "Contains Any", "value": [label_id.to_string()] },
+                { "checkOn": "Incident Owner", "conditionType": "Contains Any", "value": [user_id.to_string()] },
+                { "checkOn": "Monitors", "conditionType": "Contains Any", "value": [mon_id.to_string()] },
+                { "checkOn": "Monitor Labels", "conditionType": "Contains Any", "value": [label_id.to_string()] },
+            ])),
+            Some("All"),
+        );
+        let inc_blocks = build_summary_blocks(
+            &pool,
+            &SummaryContent {
+                kind: SummaryKind::Incident,
+                project_id,
+                items: &all_items,
+                filters: &inc_filters,
+                from,
+                zone: Tz::UTC,
+                dashboard_url: "https://oneuptime.test/dashboard/",
+            },
+            7,
+            now,
+            "Weekly Ops",
+        )
+        .await?;
+        assert!(inc_blocks.len() >= 8);
+
+        for kind in [
+            SummaryKind::Alert,
+            SummaryKind::IncidentEpisode,
+            SummaryKind::AlertEpisode,
+        ] {
+            let blocks = build_summary_blocks(
+                &pool,
+                &SummaryContent {
+                    kind,
+                    project_id,
+                    items: &all_items,
+                    filters: &SummaryFilters::default(),
+                    from,
+                    zone: Tz::UTC,
+                    dashboard_url: "https://oneuptime.test/dashboard",
+                },
+                7,
+                now,
+                "Digest",
+            )
+            .await?;
+            assert!(blocks.len() >= 6);
+        }
+
+        // Exercise `not_listed() > 0` ("And N more ... View all ...") across all 4 SummaryKind variants!
+        let overflow_tally = Tally {
+            total: 5,
+            ..Tally::default()
+        };
+        let rules = StateRules::default();
+        for kind in [
+            SummaryKind::Incident,
+            SummaryKind::Alert,
+            SummaryKind::IncidentEpisode,
+            SummaryKind::AlertEpisode,
+        ] {
+            let mut blocks = Vec::new();
+            let content = SummaryContent {
+                kind,
+                project_id,
+                items: &all_items,
+                filters: &SummaryFilters::default(),
+                from,
+                zone: Tz::UTC,
+                dashboard_url: "https://oneuptime.test/dashboard",
+            };
+            let is_ep = matches!(
+                kind,
+                SummaryKind::IncidentEpisode | SummaryKind::AlertEpisode
+            );
+            let tables = tables_of(kind);
+            append_kind_list_blocks(
+                &content,
+                &tables,
+                &rules,
+                &overflow_tally,
+                is_ep,
+                &mut blocks,
+            );
+            assert_eq!(blocks.len(), 2);
+        }
+        Ok(())
     }
 }

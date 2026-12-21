@@ -1012,3 +1012,441 @@ fn unwrap_data(payload: &Value) -> &Value {
     }
     payload
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::execution::JobDeadline;
+    use crate::queues::QueueName;
+    use crate::test_helpers::{seed_row, test_deps, unreachable_ch_client};
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use ou_cache::ValkeyCacheBackend;
+    use serde_json::json;
+    use std::io::Write;
+
+    #[test]
+    fn telemetry_consumer_pure_helpers_cover_all_types_encodings_and_rows() {
+        assert_eq!(
+            parse_telemetry_kind("Logs"),
+            Some(TelemetryKind::Otlp(BudgetSignal::Logs))
+        );
+        assert_eq!(
+            parse_telemetry_kind("traces"),
+            Some(TelemetryKind::Otlp(BudgetSignal::Traces))
+        );
+        assert_eq!(
+            parse_telemetry_kind("Metrics"),
+            Some(TelemetryKind::Otlp(BudgetSignal::Metrics))
+        );
+        assert_eq!(
+            parse_telemetry_kind("profiles"),
+            Some(TelemetryKind::Otlp(BudgetSignal::Profiles))
+        );
+        assert_eq!(
+            parse_telemetry_kind("SyslogStaged"),
+            Some(TelemetryKind::LogOrRows)
+        );
+        assert_eq!(
+            parse_telemetry_kind("fluentlogs"),
+            Some(TelemetryKind::LogOrRows)
+        );
+        assert!(matches!(
+            parse_telemetry_kind("security-events-staged"),
+            Some(TelemetryKind::RowsOnly {
+                table: "SecurityEventItemV1",
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_telemetry_kind("KubernetesCostIngest"),
+            Some(TelemetryKind::RowsOnly {
+                table: "KubernetesCostAllocationV1",
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_telemetry_kind("ProductAnalyticsEvents"),
+            Some(TelemetryKind::RowsOnly {
+                table: "RumProductAnalyticsEventV1",
+                ..
+            })
+        ));
+        assert_eq!(parse_telemetry_kind("UnknownKind"), None);
+
+        assert_eq!(target_clickhouse_table("Logs"), Some("LogItemV3"));
+        assert_eq!(target_clickhouse_table("Traces"), Some("SpanItemV3"));
+        assert_eq!(target_clickhouse_table("Metrics"), Some("MetricItemV3"));
+        assert_eq!(target_clickhouse_table("Profiles"), Some("ProfileItemV3"));
+        assert_eq!(
+            target_clickhouse_table("SecurityEvents"),
+            Some("SecurityEventItemV1")
+        );
+        assert_eq!(target_clickhouse_table("Nope"), None);
+
+        assert_eq!(signal_to_pillar(BudgetSignal::Logs), TelemetryPillar::Logs);
+        assert_eq!(
+            signal_to_pillar(BudgetSignal::SecurityEvents),
+            TelemetryPillar::Logs
+        );
+        assert_eq!(
+            signal_to_pillar(BudgetSignal::Traces),
+            TelemetryPillar::Traces
+        );
+        assert_eq!(
+            signal_to_pillar(BudgetSignal::Metrics),
+            TelemetryPillar::Metrics
+        );
+        assert_eq!(
+            signal_to_pillar(BudgetSignal::Profiles),
+            TelemetryPillar::Profiles
+        );
+
+        let mobile_val = json!({
+            "telemetryIngestionKeyId": "k1",
+            "pinnedServiceName": "  checkout ",
+            "isMobileKey": true,
+            "requestHeaders": { "X-OneUptime-Service-Name": "hdr-svc" }
+        });
+        let mobile_meta = extract_job_metadata(&mobile_val, "Logs", "proj-1");
+        assert_eq!(mobile_meta.key_type, TelemetryIngestionKeyType::Mobile);
+        assert_eq!(mobile_meta.pinned_service_name.as_deref(), Some("checkout"));
+        assert_eq!(mobile_meta.service_name_header.as_deref(), Some("hdr-svc"));
+
+        let browser_val = json!({ "isBrowserKey": true });
+        let browser_meta = extract_job_metadata(&browser_val, "Logs", "proj-1");
+        assert_eq!(browser_meta.key_type, TelemetryIngestionKeyType::Browser);
+
+        let server_val = json!({});
+        let server_meta = extract_job_metadata(&server_val, "Logs", "proj-1");
+        assert_eq!(server_meta.key_type, TelemetryIngestionKeyType::Server);
+
+        assert!(matches!(
+            resolve_content_encoding(&json!({}), &[0x1f, 0x8b, 0x08]),
+            Ok(ContentEncoding::Gzip)
+        ));
+        assert!(matches!(
+            resolve_content_encoding(&json!({}), &ZSTD_MAGIC),
+            Ok(ContentEncoding::Zstd)
+        ));
+        assert!(matches!(
+            resolve_content_encoding(&json!({}), b"{}"),
+            Ok(ContentEncoding::Identity)
+        ));
+        assert!(matches!(
+            resolve_content_encoding(&json!({ "contentEncoding": "gzip" }), b"{}"),
+            Ok(ContentEncoding::Gzip)
+        ));
+        assert!(resolve_content_encoding(&json!({ "bodyEncoding": "lz4-bogus" }), b"{}").is_err());
+
+        assert!(detect_protobuf(&json!({ "bodyFormat": "protobuf" }), b"{}"));
+        assert!(!detect_protobuf(
+            &json!({ "bodyFormat": "json" }),
+            &[0x0a, 0x01]
+        ));
+        assert!(detect_protobuf(
+            &json!({ "contentType": "application/x-protobuf" }),
+            b"{}"
+        ));
+        assert!(!detect_protobuf(
+            &json!({ "requestHeaders": { "Content-Type": "application/json" } }),
+            &[0x0a, 0x01]
+        ));
+        assert!(!detect_protobuf(&json!({}), b"  {\"a\":1}"));
+        assert!(detect_protobuf(&json!({}), &[0x0a, 0x02]));
+        assert!(!detect_protobuf(&json!({}), b""));
+
+        assert!(is_pre_normalized_row_envelope(&json!([{"body": "hi"}])));
+        assert!(is_pre_normalized_row_envelope(&json!({ "rows": [] })));
+        assert!(is_pre_normalized_row_envelope(&json!({ "events": [] })));
+        assert!(is_pre_normalized_row_envelope(
+            &json!({ "allocations": [] })
+        ));
+        assert!(!is_pre_normalized_row_envelope(
+            &json!({ "resourceLogs": [], "rows": [] })
+        ));
+        assert!(!is_pre_normalized_row_envelope(&json!("str")));
+
+        assert!(inline_payload_for_type(
+            "ProductAnalyticsEvents",
+            &json!({ "productAnalyticsEvents": [] })
+        )
+        .is_some());
+        assert!(inline_payload_for_type(
+            "KubernetesCostIngest",
+            &json!({ "kubernetesCostIngest": { "costPayload": { "allocations": [] } } })
+        )
+        .is_some());
+        assert!(inline_payload_for_type("Logs", &json!({ "requestBody": {} })).is_some());
+
+        assert!(is_storage_refusal(&ClickHouseError::Timeout(
+            "timed out".into()
+        )));
+        assert!(is_storage_refusal(&ClickHouseError::Http(
+            "HTTP 503 TOO_MANY_PARTS".into()
+        )));
+        assert!(!is_storage_refusal(&ClickHouseError::Http(
+            "HTTP 400 syntax error".into()
+        )));
+        assert!(is_wal_storage_refusal(&WalWriterError::Storage(
+            ClickHouseError::Http("connection refused".into())
+        )));
+
+        assert_eq!(
+            unwrap_data(&json!({ "jobName": "Telemetry", "data": { "type": "Logs" } }))["type"],
+            "Logs"
+        );
+        assert_eq!(unwrap_data(&json!({ "type": "Traces" }))["type"], "Traces");
+
+        // Exercise normalize_row across all 7 target tables.
+        for ty in [
+            "Logs",
+            "Traces",
+            "Metrics",
+            "Profiles",
+            "SecurityEvents",
+            "KubernetesCostIngest",
+            "ProductAnalyticsEvents",
+        ] {
+            let rows = extract_pre_normalized_rows(ty, "proj-1", &json!([{ "extra": 1 }]), 15);
+            assert_eq!(rows.len(), 1, "type={ty}");
+            assert_eq!(rows[0].get("projectId"), Some(&json!("proj-1")));
+        }
+        assert!(extract_pre_normalized_rows("Logs", "proj-1", &json!({}), 15).is_empty());
+        assert!(resolve_json_payload("Logs", Some(b"not-json"), None).is_err());
+    }
+
+    #[tokio::test]
+    async fn live_pg_ch_valkey_telemetry_consumer_handles_staged_otlp_pre_normalized_and_backpressure(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let (_ch_db, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+        let valkey_url = ou_testkit::or_skip!(std::env::var("OU_TEST_VALKEY_URL").ok());
+        let vk = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+
+        let project_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &project_id.to_string(),
+            "Project",
+            json!({ "_id": project_id, "name": "Tel Proj", "slug": "tel-proj" }),
+        )
+        .await?;
+
+        // 1. Missing ClickHouse client -> records backpressure key and returns error!
+        let deps_no_ch = test_deps(pool.clone());
+        let consumer_no_ch = TelemetryConsumer::new(deps_no_ch.clone());
+        // Missing type -> dropped cleanly even without CH.
+        consumer_no_ch
+            .run(WorkerJobContext::new(
+                TELEMETRY_HANDLER_NAME,
+                QueueName::Telemetry,
+                json!({}),
+                JobDeadline::none(),
+            ))
+            .await?;
+        // Unknown type -> error.
+        assert!(consumer_no_ch
+            .run(WorkerJobContext::new(
+                TELEMETRY_HANDLER_NAME,
+                QueueName::Telemetry,
+                json!({ "type": "TotallyUnknown" }),
+                JobDeadline::none(),
+            ))
+            .await
+            .is_err());
+        // Known type without CH -> error + backpressure set in cache!
+        assert!(consumer_no_ch
+            .run(WorkerJobContext::new(
+                TELEMETRY_HANDLER_NAME,
+                QueueName::Telemetry,
+                json!({ "type": "Logs", "projectId": project_id.to_string() }),
+                JobDeadline::none(),
+            ))
+            .await
+            .is_err());
+        assert!(deps_no_ch
+            .cache
+            .get(TELEMETRY_INSERT_BACKPRESSURE_KEY)
+            .await?
+            .is_some());
+
+        // 2. Full deps with live PG + live ClickHouse + live Valkey.
+        let deps = test_deps(pool.clone())
+            .with_clickhouse(ch.clone())
+            .with_valkey(Arc::clone(&vk));
+        let consumer = TelemetryConsumer::new(deps.clone());
+
+        // Missing staged bodyKey -> dropped Ok.
+        let missing_key = format!("test:tel:missing:{}", Uuid::new_v4());
+        consumer
+            .run(WorkerJobContext::new(
+                TELEMETRY_HANDLER_NAME,
+                QueueName::Telemetry,
+                json!({ "type": "Logs", "projectId": project_id.to_string(), "bodyKey": missing_key }),
+                JobDeadline::none(),
+            ))
+            .await?;
+
+        // Corrupt gzip staged bodyKey -> returns Err AND keeps bodyKey intact!
+        let bad_key = format!("test:tel:corrupt:{}", Uuid::new_v4());
+        let _: () = vk
+            .client()
+            .set(&bad_key, vec![0x1f_u8, 0x8b, 0x00, 0xff], None, None, false)
+            .await?;
+        assert!(consumer
+            .run(WorkerJobContext::new(
+                TELEMETRY_HANDLER_NAME,
+                QueueName::Telemetry,
+                json!({
+                    "type": "Logs",
+                    "projectId": project_id.to_string(),
+                    "bodyKey": bad_key,
+                    "contentEncoding": "gzip",
+                }),
+                JobDeadline::none(),
+            ))
+            .await
+            .is_err());
+        assert!(read_staged_body(&deps, &bad_key).await?.is_some());
+        delete_staged_body(&deps, &bad_key).await;
+
+        // Staged gzip OTLP Logs JSON -> persists to LogItemV3 and deletes staged key!
+        let now_ns = Utc::now().timestamp_nanos_opt().unwrap_or(0).to_string();
+        let otlp_logs = json!({
+            "resourceLogs": [{
+                "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "worker-consumer-svc" } }] },
+                "scopeLogs": [{
+                    "logRecords": [{
+                        "timeUnixNano": now_ns,
+                        "severityNumber": 9,
+                        "severityText": "INFO",
+                        "body": { "stringValue": "staged gzip log from telemetry consumer test" }
+                    }]
+                }]
+            }]
+        });
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&serde_json::to_vec(&otlp_logs)?)?;
+        let gz_bytes = gz.finish()?;
+        let ok_key = format!("test:tel:gzip:{}", Uuid::new_v4());
+        let _: () = vk
+            .client()
+            .set(&ok_key, gz_bytes, None, None, false)
+            .await?;
+        consumer
+            .run(WorkerJobContext::new(
+                TELEMETRY_HANDLER_NAME,
+                QueueName::Telemetry,
+                json!({
+                    "jobName": "Telemetry",
+                    "data": {
+                        "type": "Logs",
+                        "projectId": project_id.to_string(),
+                        "bodyKey": ok_key,
+                    }
+                }),
+                JobDeadline::none(),
+            ))
+            .await?;
+        assert!(read_staged_body(&deps, &ok_key).await?.is_none());
+
+        // Also test inline requestBody fallback without Valkey staging.
+        consumer
+            .run(WorkerJobContext::new(
+                TELEMETRY_HANDLER_NAME,
+                QueueName::Telemetry,
+                json!({
+                    "type": "Logs",
+                    "projectId": project_id.to_string(),
+                    "requestBody": otlp_logs,
+                }),
+                JobDeadline::none(),
+            ))
+            .await?;
+
+        // Inline OTLP Traces missing projectId -> returns error.
+        assert!(consumer
+            .run(WorkerJobContext::new(
+                TELEMETRY_HANDLER_NAME,
+                QueueName::Telemetry,
+                json!({ "type": "Traces", "requestBody": { "resourceSpans": [] } }),
+                JobDeadline::none(),
+            ))
+            .await
+            .is_err());
+
+        // Pre-normalized Syslog rows & SecurityEvents & ProductAnalyticsEvents & empty body.
+        consumer
+            .run(WorkerJobContext::new(
+                TELEMETRY_HANDLER_NAME,
+                QueueName::Telemetry,
+                json!({
+                    "type": "Syslog",
+                    "projectId": project_id.to_string(),
+                    "rows": [{ "body": "syslog line 1", "attributes": {} }]
+                }),
+                JobDeadline::none(),
+            ))
+            .await?;
+        consumer
+            .run(WorkerJobContext::new(
+                TELEMETRY_HANDLER_NAME,
+                QueueName::Telemetry,
+                json!({
+                    "type": "ProductAnalyticsEvents",
+                    "projectId": project_id.to_string(),
+                    "productAnalyticsEvents": [{
+                        "rumApplicationId": Uuid::new_v4().to_string(),
+                        "eventName": "$pageview",
+                        "visitorId": "v-1",
+                        "sessionId": "s-1"
+                    }]
+                }),
+                JobDeadline::none(),
+            ))
+            .await?;
+        consumer
+            .run(WorkerJobContext::new(
+                TELEMETRY_HANDLER_NAME,
+                QueueName::Telemetry,
+                json!({ "type": "Metrics", "projectId": project_id.to_string() }),
+                JobDeadline::none(),
+            ))
+            .await?;
+
+        // 3. Unreachable ClickHouse -> errors, sets backpressure, and preserves staged bodyKey!
+        let bad_ch = unreachable_ch_client()?;
+        let deps_bad_ch = test_deps(pool.clone()).with_clickhouse(bad_ch);
+        let kept_key = format!("test:tel:kept:{}", Uuid::new_v4());
+        deps_bad_ch
+            .cache
+            .set(
+                &kept_key,
+                json!([{ "body": "retry me" }]).to_string(),
+                Duration::from_secs(60),
+            )
+            .await?;
+        let consumer_bad_ch = TelemetryConsumer::new(deps_bad_ch.clone());
+        assert!(consumer_bad_ch
+            .run(WorkerJobContext::new(
+                TELEMETRY_HANDLER_NAME,
+                QueueName::Telemetry,
+                json!({
+                    "type": "SyslogStaged",
+                    "projectId": project_id.to_string(),
+                    "bodyKey": kept_key,
+                }),
+                JobDeadline::none(),
+            ))
+            .await
+            .is_err());
+        assert!(deps_bad_ch.cache.get(&kept_key).await?.is_some());
+        assert!(deps_bad_ch
+            .cache
+            .get(TELEMETRY_INSERT_BACKPRESSURE_KEY)
+            .await?
+            .is_some());
+        Ok(())
+    }
+}

@@ -268,3 +268,255 @@ pub async fn write_merged(
         .await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+    use uuid::Uuid;
+
+    #[test]
+    fn clamp_newest_iso_and_merge_unique_names_cover_all_branches() {
+        assert_eq!(clamp_stream_name("  aws/ec2  "), "aws/ec2");
+        let long = "a".repeat(CLOUD_STREAM_MAX_NAME_LENGTH + 25);
+        assert_eq!(clamp_stream_name(&long).len(), CLOUD_STREAM_MAX_NAME_LENGTH);
+
+        let t1 = "2026-06-01T10:00:00Z";
+        let t2 = "2026-06-01T12:00:00Z";
+        assert_eq!(newest_iso(Some(t2), Some(t1)).as_deref(), Some(t2));
+        assert_eq!(newest_iso(Some(t1), Some(t2)).as_deref(), Some(t2));
+        assert_eq!(newest_iso(Some(t1), Some("bad")).as_deref(), Some(t1));
+        assert_eq!(newest_iso(Some("bad"), Some(t2)).as_deref(), Some(t2));
+        assert_eq!(
+            newest_iso(Some("bad-a"), Some("bad-b")).as_deref(),
+            Some("bad-b")
+        );
+        assert_eq!(newest_iso(Some(t1), None).as_deref(), Some(t1));
+        assert_eq!(newest_iso(None, Some(t2)).as_deref(), Some(t2));
+        assert_eq!(newest_iso(None, None), None);
+
+        let merged = merge_unique_names(
+            &["  a ".to_string(), "".to_string(), "b".to_string()],
+            &["a".to_string(), "c".to_string(), "d".to_string()],
+            3,
+        );
+        assert_eq!(merged, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn merge_stream_summary_merges_fresh_sources_drops_stale_and_picks_newest_refusal() {
+        let now = Utc
+            .with_ymd_and_hms(2026, 6, 10, 12, 0, 0)
+            .single()
+            .unwrap_or_else(Utc::now);
+        let stale = "2026-06-01T00:00:00Z".to_string();
+        let older = "2026-06-09T10:00:00Z".to_string();
+        let newer = "2026-06-10T10:00:00Z".to_string();
+
+        let stored = CloudStreamSummary {
+            last_delivery_at: Some(older.clone()),
+            last_read_at: Some(newer.clone()),
+            metric_sources: vec![
+                CloudStreamMetricSource {
+                    account_id: "".to_string(),
+                    region: "us-east-1".to_string(),
+                    namespaces: vec!["AWS/EC2".to_string()],
+                    last_at: newer.clone(),
+                    template_version: None,
+                    every_metric: None,
+                },
+                CloudStreamMetricSource {
+                    account_id: "111".to_string(),
+                    region: "us-east-1".to_string(),
+                    namespaces: vec!["AWS/RDS".to_string()],
+                    last_at: stale.clone(),
+                    template_version: None,
+                    every_metric: None,
+                },
+                CloudStreamMetricSource {
+                    account_id: "222".to_string(),
+                    region: "us-east-1".to_string(),
+                    namespaces: vec!["AWS/EC2".to_string()],
+                    last_at: older.clone(),
+                    template_version: Some(1),
+                    every_metric: Some(false),
+                },
+                CloudStreamMetricSource {
+                    account_id: "333".to_string(),
+                    region: "eu-west-1".to_string(),
+                    namespaces: vec!["AWS/S3".to_string()],
+                    last_at: newer.clone(),
+                    template_version: Some(2),
+                    every_metric: Some(true),
+                },
+            ],
+            log_sources: vec![
+                CloudStreamLogSource {
+                    account_id: "111".to_string(),
+                    region: "us-east-1".to_string(),
+                    log_groups: vec!["/stale".to_string()],
+                    last_at: stale,
+                },
+                CloudStreamLogSource {
+                    account_id: "222".to_string(),
+                    region: "us-east-1".to_string(),
+                    log_groups: vec!["/app/old".to_string()],
+                    last_at: older.clone(),
+                },
+                CloudStreamLogSource {
+                    account_id: "333".to_string(),
+                    region: "eu-west-1".to_string(),
+                    log_groups: vec!["/app/newest".to_string()],
+                    last_at: newer.clone(),
+                },
+            ],
+            last_refusal: Some(CloudStreamRefusalNote {
+                at: older.clone(),
+                reason: "older refusal".to_string(),
+            }),
+        };
+
+        let seen = CloudStreamSummary {
+            last_delivery_at: Some(newer.clone()),
+            last_read_at: Some(older.clone()),
+            metric_sources: vec![
+                CloudStreamMetricSource {
+                    account_id: "222".to_string(),
+                    region: "us-east-1".to_string(),
+                    namespaces: vec!["AWS/Lambda".to_string()],
+                    last_at: newer.clone(),
+                    template_version: Some(3),
+                    every_metric: Some(true),
+                },
+                CloudStreamMetricSource {
+                    account_id: "333".to_string(),
+                    region: "eu-west-1".to_string(),
+                    namespaces: vec!["AWS/ELB".to_string()],
+                    last_at: older.clone(),
+                    template_version: Some(1),
+                    every_metric: Some(false),
+                },
+            ],
+            log_sources: vec![
+                CloudStreamLogSource {
+                    account_id: "222".to_string(),
+                    region: "us-east-1".to_string(),
+                    log_groups: vec!["/app/new".to_string()],
+                    last_at: newer.clone(),
+                },
+                CloudStreamLogSource {
+                    account_id: "333".to_string(),
+                    region: "eu-west-1".to_string(),
+                    log_groups: vec!["/app/older".to_string()],
+                    last_at: older.clone(),
+                },
+            ],
+            last_refusal: Some(CloudStreamRefusalNote {
+                at: newer.clone(),
+                reason: "newer refusal".to_string(),
+            }),
+        };
+
+        let merged = merge_stream_summary(&stored, &seen, now);
+        assert_eq!(merged.last_delivery_at.as_deref(), Some(newer.as_str()));
+        assert_eq!(merged.last_read_at.as_deref(), Some(newer.as_str()));
+        assert_eq!(merged.metric_sources.len(), 2);
+        let m222 = merged.metric_sources.iter().find(|s| s.account_id == "222");
+        assert_eq!(
+            m222.map(|s| s.namespaces.as_slice()),
+            Some(&["AWS/Lambda".to_string(), "AWS/EC2".to_string()][..])
+        );
+        assert_eq!(m222.and_then(|s| s.template_version), Some(3));
+        assert_eq!(m222.and_then(|s| s.every_metric), Some(true));
+        let m333 = merged.metric_sources.iter().find(|s| s.account_id == "333");
+        assert_eq!(
+            m333.map(|s| s.namespaces.as_slice()),
+            Some(&["AWS/S3".to_string(), "AWS/ELB".to_string()][..])
+        );
+        assert_eq!(merged.log_sources.len(), 2);
+        assert_eq!(
+            merged.last_refusal.as_ref().map(|r| r.reason.as_str()),
+            Some("newer refusal")
+        );
+
+        // Cover remaining refusal arms: stored newer, stored-only, seen-only, neither.
+        let stored_newer = merge_stream_summary(&seen, &stored, now);
+        assert_eq!(
+            stored_newer
+                .last_refusal
+                .as_ref()
+                .map(|r| r.reason.as_str()),
+            Some("newer refusal")
+        );
+        let empty = CloudStreamSummary::default();
+        assert_eq!(
+            merge_stream_summary(&stored, &empty, now)
+                .last_refusal
+                .as_ref()
+                .map(|r| r.reason.as_str()),
+            Some("older refusal")
+        );
+        assert_eq!(
+            merge_stream_summary(&empty, &seen, now)
+                .last_refusal
+                .as_ref()
+                .map(|r| r.reason.as_str()),
+            Some("newer refusal")
+        );
+        assert!(merge_stream_summary(&empty, &empty, now)
+            .last_refusal
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn write_merged_persists_summary_on_live_postgres_and_skips_missing_connection(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let now = Utc::now();
+        let missing_id = Uuid::new_v4();
+        let seen = CloudStreamSummary {
+            last_delivery_at: Some(now.to_rfc3339()),
+            metric_sources: vec![CloudStreamMetricSource {
+                account_id: "123456789012".to_string(),
+                region: "us-east-1".to_string(),
+                namespaces: vec!["AWS/EC2".to_string()],
+                last_at: now.to_rfc3339(),
+                template_version: Some(2),
+                every_metric: Some(true),
+            }],
+            ..CloudStreamSummary::default()
+        };
+        write_merged(&pool, &missing_id.to_string(), &seen, now).await?;
+
+        let project_id = Uuid::new_v4();
+        let conn_id = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudConnection"
+               ("_id", "projectId", "name", "provider", "isEnabled", "secrets", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'aws-prod', 'AWS', TRUE, '{}', 1, NOW(), NOW())"#,
+        )
+        .bind(conn_id)
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        write_merged(&pool, &conn_id.to_string(), &seen, now).await?;
+
+        let stored: Option<Value> = sqlx::query_scalar(READ_STREAM_SUMMARY_SQL)
+            .bind(conn_id.to_string())
+            .fetch_one(&pool)
+            .await?;
+        let parsed: CloudStreamSummary = serde_json::from_value(stored.unwrap_or(Value::Null))?;
+        assert_eq!(parsed.metric_sources.len(), 1);
+        assert_eq!(parsed.metric_sources[0].account_id, "123456789012");
+        assert_eq!(parsed.metric_sources[0].namespaces, vec!["AWS/EC2"]);
+        Ok(())
+    }
+}

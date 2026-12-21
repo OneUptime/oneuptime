@@ -644,4 +644,247 @@ mod tests {
             "SPAN_KIND_SERVER"
         );
     }
+
+    #[test]
+    fn obi_nats_bullmq_inspector_and_oslo_messaging_span_repairs_cover_all_branches() {
+        let obi_res = OtlpResource {
+            attributes: vec![KeyValue {
+                key: "telemetry.distro.name".to_string(),
+                value: AnyValue::String("opentelemetry-ebpf-instrumentation".to_string()),
+            }],
+            dropped_attributes_count: 0,
+        };
+
+        // 1. NATS process spans: equal ports -> SERVER; well-known server + ephemeral peer -> CONSUMER;
+        //    ephemeral server + well-known peer -> SERVER; peer service fallback -> SERVER.
+        let base_nats = || {
+            let mut m = BTreeMap::new();
+            m.insert(
+                "resource.telemetry.distro.name".to_string(),
+                "opentelemetry-ebpf-instrumentation".to_string(),
+            );
+            m.insert("messaging.system".to_string(), "nats".to_string());
+            m.insert(
+                "messaging.operation.name".to_string(),
+                "process".to_string(),
+            );
+            m
+        };
+        let mut a = base_nats();
+        a.insert("server.port".to_string(), "4222".to_string());
+        a.insert("network.peer.port".to_string(), "4222".to_string());
+        assert_eq!(
+            normalize_obi_receiving_side_messaging_span_kind("SPAN_KIND_CONSUMER", &a),
+            "SPAN_KIND_SERVER"
+        );
+        let mut b = base_nats();
+        b.insert("server.port".to_string(), "4222".to_string());
+        b.insert("network.peer.port".to_string(), "50000".to_string());
+        assert_eq!(
+            normalize_obi_receiving_side_messaging_span_kind("SPAN_KIND_CONSUMER", &b),
+            "SPAN_KIND_CONSUMER"
+        );
+        let mut c = base_nats();
+        c.insert("server.port".to_string(), "50000".to_string());
+        c.insert("network.peer.port".to_string(), "4222".to_string());
+        assert_eq!(
+            normalize_obi_receiving_side_messaging_span_kind("SPAN_KIND_CONSUMER", &c),
+            "SPAN_KIND_SERVER"
+        );
+        let mut d = base_nats();
+        d.insert("service.peer.name".to_string(), "nats-broker".to_string());
+        assert_eq!(
+            normalize_obi_receiving_side_messaging_span_kind("SPAN_KIND_CONSUMER", &d),
+            "SPAN_KIND_SERVER"
+        );
+        // Non-NATS Kafka different ports -> SERVER; equal ports -> unchanged; unsupported system -> unchanged.
+        let mut k = BTreeMap::new();
+        k.insert(
+            "resource.telemetry.distro.name".to_string(),
+            "opentelemetry-ebpf-instrumentation".to_string(),
+        );
+        k.insert("messaging.system".to_string(), "kafka".to_string());
+        k.insert("server.port".to_string(), "9092".to_string());
+        k.insert("network.peer.port".to_string(), "51000".to_string());
+        assert_eq!(
+            normalize_obi_receiving_side_messaging_span_kind("SPAN_KIND_CLIENT", &k),
+            "SPAN_KIND_SERVER"
+        );
+        k.insert("network.peer.port".to_string(), "9092".to_string());
+        assert_eq!(
+            normalize_obi_receiving_side_messaging_span_kind("SPAN_KIND_CLIENT", &k),
+            "SPAN_KIND_CLIENT"
+        );
+        k.insert("messaging.system".to_string(), "rabbitmq".to_string());
+        assert_eq!(
+            normalize_obi_receiving_side_messaging_span_kind("SPAN_KIND_CLIENT", &k),
+            "SPAN_KIND_CLIENT"
+        );
+
+        // 2. OBI Node.js inspector probe span is dropped (`apply_span_repairs` returns false).
+        let inspector = OtlpSpan {
+            trace_id: "0123456789abcdef0123456789abcdef".to_string(),
+            span_id: "3333333333333333".to_string(),
+            name: "GET /json/version".to_string(),
+            kind: 3,
+            attributes: vec![
+                KeyValue {
+                    key: "server.port".to_string(),
+                    value: AnyValue::Int(9229),
+                },
+                KeyValue {
+                    key: "url.path".to_string(),
+                    value: AnyValue::String("/json/version".to_string()),
+                },
+            ],
+            ..OtlpSpan::default()
+        };
+        let mut insp_row = span_to_row(&inspector, Some(&obi_res), None, &sample_ctx());
+        assert!(!apply_span_repairs(&mut insp_row));
+
+        // 3. OBI ClickHouse GET / with query= and BullMQ Redis evalsha (settle & enqueue).
+        let ch_get = OtlpSpan {
+            trace_id: "0123456789abcdef0123456789abcdef".to_string(),
+            span_id: "4444444444444444".to_string(),
+            name: "GET /".to_string(),
+            kind: 3,
+            attributes: vec![KeyValue {
+                key: "url.query".to_string(),
+                value: AnyValue::String("query=SELECT+1".to_string()),
+            }],
+            ..OtlpSpan::default()
+        };
+        let mut ch_row = span_to_row(&ch_get, Some(&obi_res), None, &sample_ctx());
+        assert!(apply_span_repairs(&mut ch_row));
+        assert_eq!(ch_row.name.as_deref(), Some("clickhouse SELECT"));
+
+        for (stmt, expected_name, expected_kind) in [
+            (
+                "EVALSHA bull:jobs:completed",
+                "bullmq settle",
+                "SPAN_KIND_CONSUMER",
+            ),
+            (
+                "EVALSHA bull:jobs:wait",
+                "bullmq enqueue",
+                "SPAN_KIND_CLIENT",
+            ),
+        ] {
+            let bull = OtlpSpan {
+                trace_id: "0123456789abcdef0123456789abcdef".to_string(),
+                span_id: "5555555555555555".to_string(),
+                name: "EVALSHA".to_string(),
+                kind: 3,
+                attributes: vec![
+                    KeyValue {
+                        key: "db.system".to_string(),
+                        value: AnyValue::String("redis".to_string()),
+                    },
+                    KeyValue {
+                        key: "db.statement".to_string(),
+                        value: AnyValue::String(stmt.to_string()),
+                    },
+                ],
+                ..OtlpSpan::default()
+            };
+            let mut bull_row = span_to_row(&bull, Some(&obi_res), None, &sample_ctx());
+            assert!(apply_span_repairs(&mut bull_row));
+            assert_eq!(bull_row.name.as_deref(), Some(expected_name));
+            assert_eq!(bull_row.kind.as_deref(), Some(expected_kind));
+        }
+
+        // 4. OpenStack OSProfiler DB, WSGI, `-start`, HTTP 500, error attr, and oslo.messaging.
+        let osprof_scope = InstrumentationScope {
+            name: OSPROFILER_DRIVER_SCOPE_NAME.to_string(),
+            ..InstrumentationScope::default()
+        };
+        let db_sp = OtlpSpan {
+            trace_id: "0123456789abcdef0123456789abcdef".to_string(),
+            span_id: "6666666666666666".to_string(),
+            name: "db-start".to_string(),
+            kind: 1,
+            attributes: vec![
+                KeyValue {
+                    key: "db.statement".to_string(),
+                    value: AnyValue::String("select * from instances".to_string()),
+                },
+                KeyValue {
+                    key: "status_code".to_string(),
+                    value: AnyValue::String("503".to_string()),
+                },
+            ],
+            ..OtlpSpan::default()
+        };
+        let mut db_row = span_to_row(&db_sp, None, Some(&osprof_scope), &sample_ctx());
+        assert!(apply_span_repairs(&mut db_row));
+        assert_eq!(db_row.name.as_deref(), Some("SQL SELECT"));
+        assert_eq!(db_row.status_code, Some(2));
+        assert_eq!(db_row.status_message.as_deref(), Some("HTTP 503"));
+
+        let wsgi_sp = OtlpSpan {
+            trace_id: "0123456789abcdef0123456789abcdef".to_string(),
+            span_id: "7777777777777777".to_string(),
+            name: "WSGI_GET_/v2/0123456789abcdef0123456789abcdef".to_string(),
+            kind: 1,
+            attributes: vec![KeyValue {
+                key: "error".to_string(),
+                value: AnyValue::String("boom".to_string()),
+            }],
+            ..OtlpSpan::default()
+        };
+        let mut wsgi_row = span_to_row(&wsgi_sp, None, Some(&osprof_scope), &sample_ctx());
+        assert!(apply_span_repairs(&mut wsgi_row));
+        assert_eq!(wsgi_row.name.as_deref(), Some("GET /v2/{id}"));
+        assert_eq!(wsgi_row.status_code, Some(2));
+
+        let start_sp = OtlpSpan {
+            trace_id: "0123456789abcdef0123456789abcdef".to_string(),
+            span_id: "8888888888888888".to_string(),
+            name: "rpc_call-start".to_string(),
+            kind: 1,
+            ..OtlpSpan::default()
+        };
+        let mut start_row = span_to_row(&start_sp, None, Some(&osprof_scope), &sample_ctx());
+        assert!(apply_span_repairs(&mut start_row));
+        assert_eq!(start_row.name.as_deref(), Some("rpc_call"));
+
+        let oslo_scope = InstrumentationScope {
+            name: OSLO_MESSAGING_SCOPE_NAME.to_string(),
+            ..InstrumentationScope::default()
+        };
+        for (op, expected_kind) in [
+            ("process", "SPAN_KIND_CONSUMER"),
+            ("publish", "SPAN_KIND_PRODUCER"),
+        ] {
+            let oslo_sp = OtlpSpan {
+                trace_id: "0123456789abcdef0123456789abcdef".to_string(),
+                span_id: "9999999999999999".to_string(),
+                name: "cast".to_string(),
+                kind: 1,
+                attributes: vec![
+                    KeyValue {
+                        key: "messaging.operation".to_string(),
+                        value: AnyValue::String(op.to_string()),
+                    },
+                    KeyValue {
+                        key: "args".to_string(),
+                        value: AnyValue::String("secret".to_string()),
+                    },
+                    KeyValue {
+                        key: "kwargs".to_string(),
+                        value: AnyValue::String("secret".to_string()),
+                    },
+                    KeyValue {
+                        key: "result".to_string(),
+                        value: AnyValue::String("secret".to_string()),
+                    },
+                ],
+                ..OtlpSpan::default()
+            };
+            let mut oslo_row = span_to_row(&oslo_sp, None, Some(&oslo_scope), &sample_ctx());
+            assert!(apply_span_repairs(&mut oslo_row));
+            assert_eq!(oslo_row.kind.as_deref(), Some(expected_kind));
+            assert!(!oslo_row.attributes.contains_key("args"));
+        }
+    }
 }

@@ -1875,4 +1875,201 @@ mod tests {
         assert!(!cache.should_skip_unchanged("p1", &attrs, &trimmed));
         assert!(cache.should_skip_unchanged("p1", &attrs, &trimmed));
     }
+
+    #[test]
+    fn special_logs_covers_openshift_proxmox_k8s_trim_metrickit_and_openstack_scrub() {
+        // 1. OpenShift ClusterOperator (Degraded, Unavailable, Progressing, Available, Unknown) & ClusterVersion.
+        for (res_name, body, expected_state) in [
+            (
+                "clusteroperators",
+                r#"{"metadata":{"name":"dns"},"status":{"conditions":[{"type":"Degraded","status":"True"},{"type":"Available","status":"True"},{"type":"Progressing","status":"False"},{"type":"Upgradeable","status":"True"}],"versions":[{"name":"operator","version":"4.16.1"}]}}"#,
+                "Degraded",
+            ),
+            (
+                "clusteroperators",
+                r#"{"metadata":{"name":"auth"},"status":{"conditions":[{"type":"Available","status":"False"}]}}"#,
+                "Unavailable",
+            ),
+            (
+                "clusteroperators",
+                r#"{"metadata":{"name":"ingress"},"status":{"conditions":[{"type":"Progressing","status":"True"}]}}"#,
+                "Progressing",
+            ),
+            (
+                "clusteroperators",
+                r#"{"metadata":{"name":"etcd"},"status":{"conditions":[{"type":"Available","status":"True"}]}}"#,
+                "Available",
+            ),
+            (
+                "clusteroperators",
+                r#"{"metadata":{"name":"misc"},"status":{"conditions":[]}}"#,
+                "Unknown",
+            ),
+            (
+                "clusterversions",
+                r#"{"metadata":{"name":"version"},"status":{"desired":{"version":"4.16.2"},"history":[{"state":"Completed","version":"4.16.1"}],"conditions":[{"type":"Failing","status":"True"},{"type":"Available","status":"True"},{"type":"Progressing","status":"False"},{"type":"Upgradeable","status":"True"}]}}"#,
+                "Failing",
+            ),
+            (
+                "clusterversions",
+                r#"{"metadata":{"name":"version"},"status":{"conditions":[{"type":"Progressing","status":"True"}]}}"#,
+                "Updating",
+            ),
+            (
+                "clusterversions",
+                r#"{"metadata":{"name":"version"},"status":{"conditions":[{"type":"Available","status":"True"}]}}"#,
+                "Available",
+            ),
+            (
+                "clusterversions",
+                r#"{"metadata":{"name":"version"},"status":{"conditions":[]}}"#,
+                "Unknown",
+            ),
+        ] {
+            let mut rec = OtlpLogRecord::default();
+            rec.attributes.push(KeyValue {
+                key: "k8s.resource.name".to_string(),
+                value: AnyValue::String(res_name.to_string()),
+            });
+            rec.body = Some(AnyValue::String(body.to_string()));
+            let mut row = log_record_to_row(&rec, None, None, &sample_ctx());
+            apply_special_log_parsers(&mut row, false);
+            assert_eq!(
+                row.attributes.get("openshift.state").map(String::as_str),
+                Some(expected_state),
+                "{res_name} {body}"
+            );
+        }
+
+        // 2. Proxmox backup table with all duration & size units, unnamed VM, and Total break.
+        let guests = parse_proxmox_backup_guests(
+            "VMID Name Status Time Size Filename\n\
+             100 web ok 1y 1M 1w 1d 2h 3m <5s 1.5 TiB a.vma\n\
+             101 ok 10s 512 KiB b.vma\n\
+             102 app failed 2s 100 MiB c.vma\n\
+             103 db todo 1s 2 GB d.vma\n\
+             bad line\n\
+             104 skip_no_status\n\
+             Total running time: 1m\n\
+             105 ignored ok 1s 1 B\n",
+        );
+        assert_eq!(guests.len(), 4);
+        assert_eq!(guests[1].name, "VM 101");
+        assert_eq!(guests[2].status, "failed");
+
+        // 3. K8s AnyValue trimming (direct & watch wrapper) + normal event timestamps.
+        let mut any_obj = AnyValue::KvList(vec![
+            KeyValue {
+                key: "type".to_string(),
+                value: AnyValue::String("ADDED".to_string()),
+            },
+            KeyValue {
+                key: "object".to_string(),
+                value: AnyValue::KvList(vec![KeyValue {
+                    key: "metadata".to_string(),
+                    value: AnyValue::KvList(vec![
+                        KeyValue {
+                            key: "name".to_string(),
+                            value: AnyValue::String("pod-1".to_string()),
+                        },
+                        KeyValue {
+                            key: "managedFields".to_string(),
+                            value: AnyValue::Array(vec![]),
+                        },
+                        KeyValue {
+                            key: "annotations".to_string(),
+                            value: AnyValue::KvList(vec![
+                                KeyValue {
+                                    key: "kubectl.kubernetes.io/last-applied-configuration"
+                                        .to_string(),
+                                    value: AnyValue::String("{}".to_string()),
+                                },
+                                KeyValue {
+                                    key: "keep".to_string(),
+                                    value: AnyValue::String("yes".to_string()),
+                                },
+                            ]),
+                        },
+                    ]),
+                }]),
+            },
+        ]);
+        trim_kubernetes_object_any_value(&mut any_obj);
+        if let AnyValue::KvList(ref top) = any_obj {
+            assert!(top.iter().any(|kv| kv.key == "object"));
+        }
+
+        // Normal k8s event with firstTimestamp & lastTimestamp updates row time & sets Info severity.
+        let mut norm_ev = OtlpLogRecord::default();
+        norm_ev.attributes.push(KeyValue {
+            key: "k8s.resource.name".to_string(),
+            value: AnyValue::String("events".to_string()),
+        });
+        norm_ev.body = Some(AnyValue::String(
+            r#"{"type":"Normal","reason":"Scheduled","message":"ok","firstTimestamp":"2026-06-01T10:00:00Z","lastTimestamp":"2026-06-01T10:05:00Z","involvedObject":{"kind":"Pod","name":"p1","namespace":"default"}}"#.to_string(),
+        ));
+        let mut ev_row = log_record_to_row(&norm_ev, None, None, &sample_ctx());
+        apply_special_log_parsers(&mut ev_row, false);
+        assert_eq!(ev_row.severity_text, "Information");
+        assert!(ev_row.attributes.contains_key("k8s.event.first_seen"));
+        assert!(ev_row.attributes.contains_key("k8s.event.last_seen"));
+
+        // 4. OpenStack secret scrubbing edge cases: ANSI strip, truncation, PEM key vs cert,
+        //    cut URL password vs port, JWT, escaped quotes, single quotes, CLI flag, Authorization Bearer,
+        //    non-secret literal, already redacted, JSON notification field removal + max depth.
+        assert_eq!(strip_ansi_codes("\x1b[31mred\x1b[0m text"), "red text");
+        let pem = "-----BEGIN RSA PRIVATE KEY-----\nABC\n-----END RSA PRIVATE KEY-----";
+        assert_eq!(scrub_openstack_secrets(pem), OPENSTACK_SCRUBBED_VALUE);
+        let cert = "-----BEGIN CERTIFICATE-----\nABC\n-----END CERTIFICATE-----";
+        assert!(scrub_openstack_secrets(cert).contains("CERTIFICATE"));
+
+        let cut_pw = scrub_openstack_secrets_cut("https://admin:topsecret", true);
+        assert_eq!(cut_pw, "https://admin:[REDACTED]");
+        let cut_port = scrub_openstack_secrets_cut("https://host:8443", true);
+        assert_eq!(cut_port, "https://host:8443");
+
+        let jwt = "hdr eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c end";
+        assert!(!scrub_openstack_secrets(jwt).contains("eyJhbG"));
+
+        let kvs = r#"\"password\":\"escSec\" 'api_key': 'sqSec' --token cliSec Authorization: Bearer myBearTok password=none secret=[REDACTED]"#;
+        let scrubbed_kvs = scrub_openstack_secrets(kvs);
+        assert!(!scrubbed_kvs.contains("escSec"));
+        assert!(!scrubbed_kvs.contains("sqSec"));
+        assert!(!scrubbed_kvs.contains("cliSec"));
+        assert!(!scrubbed_kvs.contains("myBearTok"));
+        assert!(scrubbed_kvs.contains("password=none"));
+
+        let long_msg = "x".repeat(MAX_OPENSTACK_LOG_BODY_LENGTH + 50);
+        assert!(scrub_openstack_secrets(&long_msg).contains("truncated by OneUptime"));
+
+        let msg_with_json = r#"prefix {"_context_auth_token":"drop","__proto__":"drop","attachments":[],"admin_password":"pw1","user_secret1":"secval1","keep":"****","null_secret":"null","nested":[{"token_id":"tokval1"}]} password=after_secret"#;
+        let notif = read_notification_message(msg_with_json);
+        assert!(notif.is_some());
+        if let Some(n) = notif {
+            assert!(!n.text.contains("pw1"));
+            assert!(!n.text.contains("secval1"));
+            assert!(!n.text.contains("tokval1"));
+            assert!(!n.rest.contains("after_secret"));
+        }
+        assert!(find_json_object_end("{unclosed", 0).is_none());
+
+        // Depth limit on remove_openstack_secret_fields.
+        let mut deep = serde_json::json!("leaf");
+        for _ in 0..40 {
+            deep = serde_json::json!({ "k": [deep] });
+        }
+        let cleaned_deep = remove_openstack_secret_fields(&deep, 0);
+        assert!(cleaned_deep.is_object());
+
+        // 5. MetricKit diagnostic event name stamping.
+        let mut mk_attrs = BTreeMap::new();
+        mk_attrs.insert("name".to_string(), "metrickit.diagnostic.crash".to_string());
+        assert!(stamp_metrickit_diagnostic_event_name(&mut mk_attrs));
+        assert_eq!(
+            mk_attrs.get(LOG_EVENT_NAME_ATTRIBUTE).map(String::as_str),
+            Some("metrickit.diagnostic.crash")
+        );
+        // Second call sees event.name already set.
+        assert!(!stamp_metrickit_diagnostic_event_name(&mut mk_attrs));
+    }
 }

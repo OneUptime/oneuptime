@@ -1744,3 +1744,136 @@ async fn record_server_alerts_standby(
         }
     }
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use chrono::TimeZone;
+    use ou_cache::LocalCacheBackend;
+
+    #[test]
+    fn cron_next_after_in_tz_handles_dst_gaps_ambiguous_hours_rollovers_and_dom_dow(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let ny: Tz = "America/New_York".parse()?;
+        let utc_tz: Tz = "UTC".parse()?;
+
+        // 1. Spring-forward gap: 2026-03-08 02:30 America/New_York does not exist (clocks jump 02:00 -> 03:00 EDT).
+        let spring_expr = CronExpression::parse("30 2 8 3 *")?;
+        let before = Utc
+            .with_ymd_and_hms(2026, 3, 8, 6, 0, 0)
+            .single()
+            .ok_or("bad dt")?;
+        let next = spring_expr.next_after_in_tz(before, ny);
+        assert!(next.is_some_and(|dt| dt > before));
+
+        // 2. Fall-back ambiguous hour: 2026-11-01 01:30 America/New_York occurs twice (05:30Z EDT & 06:30Z EST).
+        //    a) Fixed hour (01:30): fires on first occurrence (05:30Z), skips second pass (from 06:00Z) to 2027!
+        let fixed_fb = CronExpression::parse("30 1 1 11 *")?;
+        let before_first = Utc
+            .with_ymd_and_hms(2026, 11, 1, 5, 0, 0)
+            .single()
+            .ok_or("bad dt")?;
+        assert_eq!(
+            fixed_fb.next_after_in_tz(before_first, ny),
+            Utc.with_ymd_and_hms(2026, 11, 1, 5, 30, 0).single()
+        );
+        let start_second_pass = Utc
+            .with_ymd_and_hms(2026, 11, 1, 6, 0, 0)
+            .single()
+            .ok_or("bad dt")?;
+        let skipped = fixed_fb.next_after_in_tz(start_second_pass, ny);
+        assert!(skipped.is_some_and(|dt| dt.year() == 2027));
+
+        //    b) Fixed hour at 01:59:59 during second pass exercises second > 59 -> minute > 59 -> hour rollover!
+        let fixed_fb_sec = CronExpression::parse("59 59 1 1 11 *")?;
+        let sec_pass_late = Utc
+            .with_ymd_and_hms(2026, 11, 1, 6, 59, 50)
+            .single()
+            .ok_or("bad dt")?;
+        assert!(fixed_fb_sec
+            .next_after_in_tz(sec_pass_late, ny)
+            .is_some_and(|dt| dt.year() == 2027));
+
+        //    c) Every hour (*): fires on second pass of 01:30 EST (06:30Z)!
+        let every_hr = CronExpression::parse("30 * * * *")?;
+        assert_eq!(
+            every_hr.next_after_in_tz(start_second_pass, ny),
+            Utc.with_ymd_and_hms(2026, 11, 1, 6, 30, 0).single()
+        );
+
+        // 3. Year rollover (Dec -> Jan), month rollover (Dec 31 day>dim -> year+1, Feb 29), DOM/DOW, second/minute/hour rollover!
+        let jan_expr = CronExpression::parse("0 0 1 1 *")?;
+        let dec = Utc
+            .with_ymd_and_hms(2026, 12, 31, 23, 59, 59)
+            .single()
+            .ok_or("bad dt")?;
+        assert_eq!(
+            jan_expr.next_after_in_tz(dec, utc_tz),
+            Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).single()
+        );
+
+        // Dec 31 23:59:59 with a schedule that rolls day > 31 inside December (month 12 -> month 13 -> year + 1)
+        let dec_only = CronExpression::parse("0 0 0 15 12 *")?;
+        let dec31_late = Utc
+            .with_ymd_and_hms(2026, 12, 31, 23, 59, 0)
+            .single()
+            .ok_or("bad dt")?;
+        assert_eq!(
+            dec_only.next_after_in_tz(dec31_late, utc_tz),
+            Utc.with_ymd_and_hms(2027, 12, 15, 0, 0, 0).single()
+        );
+
+        let feb29 = CronExpression::parse("0 0 29 2 *")?;
+        let start_feb = Utc
+            .with_ymd_and_hms(2026, 2, 28, 12, 0, 0)
+            .single()
+            .ok_or("bad dt")?;
+        assert_eq!(
+            feb29.next_after_in_tz(start_feb, utc_tz),
+            Utc.with_ymd_and_hms(2028, 2, 29, 0, 0, 0).single()
+        );
+
+        let dow_only = CronExpression::parse("15 10 * * 1")?;
+        let sun = Utc
+            .with_ymd_and_hms(2026, 1, 4, 23, 50, 0)
+            .single()
+            .ok_or("bad dt")?;
+        assert_eq!(
+            dow_only.next_after_in_tz(sun, utc_tz),
+            Utc.with_ymd_and_hms(2026, 1, 5, 10, 15, 0).single()
+        );
+
+        let dom_and_dow = CronExpression::parse("10 0 15 1 1")?;
+        let jan1 = Utc
+            .with_ymd_and_hms(2026, 1, 1, 23, 59, 0)
+            .single()
+            .ok_or("bad dt")?;
+        assert!(dom_and_dow.next_after_in_tz(jan1, utc_tz).is_some());
+
+        // Six-field second > max_sec -> minute > 59 -> hour > 23 -> day + 1!
+        let six_field_late = CronExpression::parse("5 59 23 * * *")?;
+        let late_sec = Utc
+            .with_ymd_and_hms(2026, 1, 1, 23, 59, 30)
+            .single()
+            .ok_or("bad dt")?;
+        assert_eq!(
+            six_field_late.next_after_in_tz(late_sec, utc_tz),
+            Utc.with_ymd_and_hms(2026, 1, 2, 23, 59, 5).single()
+        );
+        assert_eq!(six_field_late.interval_seconds(), Some(86_400));
+
+        // Impossible date (Feb 31) returns None after exhausting max_year.
+        let impossible = CronExpression::parse("0 0 31 2 *")?;
+        let jan1_zero = Utc
+            .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+            .single()
+            .ok_or("bad dt")?;
+        assert_eq!(impossible.next_after_in_tz(jan1_zero, utc_tz), None);
+
+        // CacheServerAlertsCheckStore Debug & with_key
+        let store = CacheServerAlertsCheckStore::new(Arc::new(LocalCacheBackend::new(8)))
+            .with_key("custom:server-alerts:key");
+        assert!(format!("{store:?}").contains("custom:server-alerts:key"));
+        Ok(())
+    }
+}

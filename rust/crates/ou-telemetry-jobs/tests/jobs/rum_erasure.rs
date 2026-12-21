@@ -7,7 +7,9 @@
 //! `SessionReplayErasureClickhouse.test.ts`, `SessionReplayErasureTraceIds.test.ts`,
 //! `RumProductAnalyticsErasureJob.test.ts`, `SessionReplayErasureCoversTraits.test.ts`).
 
-use crate::common::{clickhouse_with, deps, run_job, write_unchecked, AnyError, TestResult};
+use crate::common::{
+    clickhouse_with, deps, run_job, unreachable_clickhouse, write_unchecked, AnyError, TestResult,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::ValkeyCacheBackend;
@@ -835,5 +837,110 @@ async fn without_valkey_nothing_is_erased_and_the_request_waits() -> TestResult 
         count(&ch, "RumSessionV1", &of_session(project, "s1")).await?,
         1
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn erasure_rejects_missing_targets_missing_clickhouse_and_unreachable_clickhouse(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+
+    // Without ClickHouse -> HandlerError::Failed.
+    let no_ch = ProcessSessionErasureRequests::new(deps(&pool).with_valkey(Arc::clone(&valkey)));
+    assert!(run_job(
+        &no_ch,
+        PROCESS_SESSION_ERASURE_REQUESTS,
+        JobDeadline::none()
+    )
+    .await?
+    .is_err());
+
+    let project = seed_project(&pool).await?;
+    let empty_user = request_erasure(
+        &pool,
+        project,
+        None,
+        "ByIdentifiedUserKey",
+        Some("  "),
+        None,
+        None,
+    )
+    .await?;
+    let empty_app = request_erasure(
+        &pool,
+        project,
+        None,
+        "ByRumApplication",
+        Some(""),
+        None,
+        None,
+    )
+    .await?;
+    let bad_ch_req = request_erasure(
+        &pool,
+        project,
+        None,
+        "BySessionId",
+        Some("sess-x"),
+        None,
+        None,
+    )
+    .await?;
+
+    let bad_ch = unreachable_clickhouse()?;
+    let job = ProcessSessionErasureRequests::new(
+        deps(&pool)
+            .with_valkey(Arc::clone(&valkey))
+            .with_clickhouse(bad_ch),
+    );
+    run_job(&job, PROCESS_SESSION_ERASURE_REQUESTS, JobDeadline::none()).await??;
+
+    let (_, _, _, _, _, r1) = request_state(&pool, empty_user).await?;
+    assert_eq!(
+        r1.as_deref(),
+        Some("ByIdentifiedUserKey erasure request has no user key")
+    );
+    let (_, _, _, _, _, r2) = request_state(&pool, empty_app).await?;
+    assert_eq!(
+        r2.as_deref(),
+        Some("ByRumApplication erasure request carries no application id")
+    );
+    let (status3, attempts3, _, _, _, r3) = request_state(&pool, bad_ch_req).await?;
+    assert_eq!((status3.as_str(), attempts3), ("Pending", 1));
+    assert!(r3.is_some());
+
+    // Invalid CLICKHOUSE_CLUSTER_NAME is refused before touching PG.
+    let mut bad_env = EnvSource::new();
+    bad_env.set("CLICKHOUSE_CLUSTER_NAME", "bad;cluster");
+    let bad_cluster_job = ProcessSessionErasureRequests::new(
+        deps(&pool)
+            .with_valkey(Arc::clone(&valkey))
+            .with_clickhouse(unreachable_clickhouse()?)
+            .with_env(bad_env),
+    );
+    assert!(run_job(
+        &bad_cluster_job,
+        PROCESS_SESSION_ERASURE_REQUESTS,
+        JobDeadline::none()
+    )
+    .await?
+    .is_err());
+
+    // Final attempt failure (`attempts = MAX_ERASURE_ATTEMPTS - 1`) marks request Failed and notifies project owners.
+    sqlx::query(r#"UPDATE "RumSessionErasureRequest" SET "attempts" = $2 WHERE "_id" = $1"#)
+        .bind(bad_ch_req)
+        .bind(MAX_ERASURE_ATTEMPTS - 1)
+        .execute(&pool)
+        .await?;
+    run_job(&job, PROCESS_SESSION_ERASURE_REQUESTS, JobDeadline::none()).await??;
+    let (status_final, attempts_final, _, _, _, _) = request_state(&pool, bad_ch_req).await?;
+    assert_eq!(status_final, "Failed");
+    assert_eq!(attempts_final, MAX_ERASURE_ATTEMPTS);
+
+    forget(&valkey, &[erased_sessions_key(&project.to_string())]).await?;
     Ok(())
 }

@@ -261,7 +261,7 @@ impl ChannelDispatcher {
         }
     }
 
-    fn resolve_sms_provider_label(
+    pub(super) fn resolve_sms_provider_label(
         &self,
         project_cfg: &Option<(ProjectCallSmsConfigRecord, Option<String>)>,
         server_cfg: Option<&ServerTelephonyConfig>,
@@ -296,7 +296,7 @@ impl ChannelDispatcher {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn dispatch_sms_provider(
+    pub(super) async fn dispatch_sms_provider(
         &self,
         project_cfg: &Option<(ProjectCallSmsConfigRecord, Option<String>)>,
         server_cfg: Option<&ServerTelephonyConfig>,
@@ -556,7 +556,7 @@ impl ChannelDispatcher {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn insert_sms_log(
+    pub(super) async fn insert_sms_log(
         &self,
         to_number: &str,
         from_number: Option<&str>,
@@ -622,7 +622,7 @@ impl ChannelDispatcher {
         Ok(id)
     }
 
-    async fn finalize_sms_log(
+    pub(super) async fn finalize_sms_log(
         &self,
         log_id: Uuid,
         status: &str,
@@ -903,7 +903,7 @@ impl ChannelDispatcher {
         }
     }
 
-    fn resolve_call_provider_label(
+    pub(super) fn resolve_call_provider_label(
         &self,
         project_cfg: &Option<(ProjectCallSmsConfigRecord, Option<String>)>,
         server_cfg: Option<&ServerTelephonyConfig>,
@@ -938,7 +938,7 @@ impl ChannelDispatcher {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn dispatch_call_provider(
+    pub(super) async fn dispatch_call_provider(
         &self,
         project_cfg: &Option<(ProjectCallSmsConfigRecord, Option<String>)>,
         server_cfg: Option<&ServerTelephonyConfig>,
@@ -1253,7 +1253,7 @@ impl ChannelDispatcher {
         }
     }
 
-    async fn finalize_call_log(
+    pub(super) async fn finalize_call_log(
         &self,
         log_id: Uuid,
         status: &str,
@@ -1305,7 +1305,7 @@ impl ChannelDispatcher {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn insert_call_log(
+    pub(super) async fn insert_call_log(
         &self,
         to_number: &str,
         from_number: Option<&str>,

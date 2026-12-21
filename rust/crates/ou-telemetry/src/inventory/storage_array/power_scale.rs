@@ -448,3 +448,379 @@ fn read_interface(reading: &Reading<'_>, array: &mut ArraySnapshot, node: &str) 
         },
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::otlp_codec::{AnyValue, KeyValue};
+    use chrono::Utc;
+
+    fn mk_reading<'a>(metric: &'a str, value: f64, labels: &'a [KeyValue]) -> Reading<'a> {
+        Reading {
+            scope: "",
+            metric,
+            value,
+            observed_at: Utc::now(),
+            is_stale: false,
+            labels,
+        }
+    }
+
+    fn map(pairs: &[(&str, &str)]) -> Vec<KeyValue> {
+        pairs
+            .iter()
+            .map(|(k, v)| KeyValue {
+                key: (*k).to_string(),
+                value: AnyValue::String((*v).to_string()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn powerscale_extracts_cluster_quotas_nodes_drives_sensors_and_interfaces() {
+        let mut array = ArraySnapshot::default();
+        let cases = vec![
+            (
+                "powerscale_cluster_health",
+                0.0,
+                vec![
+                    ("cluster", "isilon-a"),
+                    ("cluster_guid", "guid-1"),
+                    ("system_description", "Isilon OneFS v9.5.0.4"),
+                    ("configured_nodes", "1, 2, 2, bad"),
+                    ("offline_nodes", "2"),
+                ],
+            ),
+            ("powerscale_cluster_health", 1.0, vec![]),
+            ("powerscale_cluster_health", 2.0, vec![]),
+            ("powerscale_cluster_health", 3.0, vec![]),
+            ("powerscale_cluster_health", 9.0, vec![]),
+            ("powerscale_ifs_total_bytes", 10_000.0, vec![]),
+            ("powerscale_ifs_available_bytes", 4_000.0, vec![]),
+            ("powerscale_ifs_used_percent", 60.5, vec![]),
+            // Quotas: missing labels, explicit quota name, all quota types, statuses & details.
+            ("powerscale_quota_usage_bytes", 10.0, vec![]),
+            (
+                "powerscale_quota_usage_bytes",
+                1000.0,
+                vec![
+                    ("quota", "custom-quota"),
+                    ("path", "/ifs/custom"),
+                    ("type", "4"),
+                    ("hard_defined", "1"),
+                    ("hard_limit", "1000"),
+                    ("soft_defined", "1"),
+                    ("soft_limit", "800"),
+                    ("advisory_defined", "1"),
+                    ("advisory_limit", "500"),
+                    ("grace_period", "86400"),
+                    ("includes_snapshots", "1"),
+                    ("includes_overhead", "0"),
+                ],
+            ),
+            (
+                "powerscale_quota_usage_bytes",
+                850.0,
+                vec![
+                    ("path", "/ifs/u"),
+                    ("type", "1"),
+                    ("id", "1001"),
+                    ("soft_defined", "1"),
+                    ("soft_limit", "800"),
+                ],
+            ),
+            (
+                "powerscale_quota_usage_bytes",
+                600.0,
+                vec![
+                    ("path", "/ifs/g"),
+                    ("type", "3"),
+                    ("id", "2002"),
+                    ("advisory_defined", "1"),
+                    ("advisory_limit", "500"),
+                ],
+            ),
+            (
+                "powerscale_quota_usage_bytes",
+                100.0,
+                vec![("path", "/ifs/du"), ("type", "0")],
+            ),
+            (
+                "powerscale_quota_usage_bytes",
+                100.0,
+                vec![("path", "/ifs/dg"), ("type", "2")],
+            ),
+            (
+                "powerscale_quota_usage_bytes",
+                100.0,
+                vec![("path", "/ifs/sp"), ("type", "5")],
+            ),
+            (
+                "powerscale_quota_usage_bytes",
+                100.0,
+                vec![("path", "/ifs/ot"), ("type", "other")],
+            ),
+            (
+                "powerscale_quota_physical_bytes",
+                900.0,
+                vec![("path", "/ifs/u"), ("type", "1"), ("id", "1001")],
+            ),
+            (
+                "powerscale_quota_inodes",
+                42.0,
+                vec![("path", "/ifs/u"), ("type", "1"), ("id", "1001")],
+            ),
+            (
+                "powerscale_quota_used_percent",
+                85.126,
+                vec![
+                    ("path", "/ifs/u"),
+                    ("type", "1"),
+                    ("id", "1001"),
+                    ("limit", "soft"),
+                ],
+            ),
+            (
+                "powerscale_quota_other",
+                1.0,
+                vec![("path", "/ifs/u"), ("type", "4")],
+            ),
+            // Missing node label.
+            ("powerscale_node_health", 0.0, vec![]),
+            (
+                "powerscale_unknown_metric",
+                0.0,
+                vec![("node", "isilon-a-1")],
+            ),
+            // Node metrics and protocols.
+            (
+                "powerscale_protocol_operations_per_second",
+                12.0,
+                vec![("node", "isilon-a-1")],
+            ),
+            (
+                "powerscale_protocol_operations_per_second",
+                120.0,
+                vec![("node", "isilon-a-1"), ("protocol", "smb2")],
+            ),
+            (
+                "powerscale_protocol_latency_usec",
+                35.0,
+                vec![("node", "isilon-a-1"), ("protocol", "nfs3")],
+            ),
+            (
+                "powerscale_node_health",
+                0.0,
+                vec![
+                    ("node", "isilon-a-1"),
+                    ("system_description", "OneFS 9.5.0"),
+                ],
+            ),
+            ("powerscale_node_health", 1.0, vec![("node", "isilon-a-3")]),
+            ("powerscale_node_health", 2.0, vec![("node", "isilon-a-4")]),
+            ("powerscale_node_health", 9.0, vec![("node", "isilon-a-5")]),
+            ("powerscale_node_type", 1.0, vec![("node", "isilon-a-1")]),
+            ("powerscale_node_type", 0.0, vec![("node", "isilon-a-3")]),
+            (
+                "powerscale_node_read_only",
+                1.0,
+                vec![("node", "isilon-a-1")],
+            ),
+            (
+                "powerscale_node_ifs_read_bytes_per_second",
+                500.0,
+                vec![("node", "isilon-a-1")],
+            ),
+            (
+                "powerscale_node_ifs_write_bytes_per_second",
+                300.0,
+                vec![("node", "isilon-a-1")],
+            ),
+            (
+                "powerscale_node_cpu_busy_percent",
+                45.67,
+                vec![("node", "isilon-a-1")],
+            ),
+            (
+                "powerscale_chassis_service_light",
+                1.0,
+                vec![
+                    ("node", "isilon-a-1"),
+                    ("chassis_model", "F600"),
+                    ("chassis_serial", "SN1"),
+                    ("chassis_configuration", "CFG1"),
+                ],
+            ),
+            (
+                "powerscale_chassis_service_light",
+                -1.0,
+                vec![("node", "isilon-a-3")],
+            ),
+            ("powerscale_node_other", 1.0, vec![("node", "isilon-a-1")]),
+            // Drives.
+            (
+                "powerscale_drive_capacity_bytes",
+                1.0,
+                vec![("node", "isilon-a-1")],
+            ),
+            (
+                "powerscale_drive_capacity_bytes",
+                4_000_000.0,
+                vec![
+                    ("node", "isilon-a-1"),
+                    ("bay", "1"),
+                    ("status", "HEALTHY"),
+                    ("model", "SSD-1"),
+                    ("firmware", "FW1"),
+                    ("serial", "DRV1"),
+                    ("device", "/dev/nvme0n1"),
+                ],
+            ),
+            (
+                "powerscale_drive_operations_per_second",
+                250.0,
+                vec![("node", "isilon-a-1"), ("perf_bay", "1")],
+            ),
+            (
+                "powerscale_drive_capacity_bytes",
+                2_000_000.0,
+                vec![
+                    ("node", "isilon-a-1"),
+                    ("drive", "bay-2"),
+                    ("device", "/dev/da0"),
+                ],
+            ),
+            // Sensors.
+            (
+                "powerscale_fan_speed_rpm",
+                3200.0,
+                vec![("node", "isilon-a-1")],
+            ),
+            (
+                "powerscale_fan_speed_rpm",
+                3200.0,
+                vec![
+                    ("node", "isilon-a-1"),
+                    ("fan", "fan1"),
+                    ("fan_description", "Chassis Fan 1"),
+                ],
+            ),
+            (
+                "powerscale_temperature_celsius",
+                34.5,
+                vec![("node", "isilon-a-1"), ("sensor", "cpu0")],
+            ),
+            (
+                "powerscale_power_sensor_reading",
+                12.1,
+                vec![
+                    ("node", "isilon-a-1"),
+                    ("power_sensor", "v12"),
+                    ("power_sensor_description", "12V Rail"),
+                ],
+            ),
+            (
+                "powerscale_power_sensor_reading",
+                5.4,
+                vec![
+                    ("node", "isilon-a-1"),
+                    ("power_sensor", "i1"),
+                    ("power_sensor_description", "PSU Current"),
+                ],
+            ),
+            // Interfaces.
+            (
+                "powerscale_interface_status",
+                1.0,
+                vec![("node", "isilon-a-1")],
+            ),
+            (
+                "powerscale_interface_status",
+                1.0,
+                vec![
+                    ("node", "isilon-a-1"),
+                    ("interface", "ext-1"),
+                    ("interface_type", "6"),
+                    ("speed_mbps", "10000"),
+                ],
+            ),
+            (
+                "powerscale_interface_status",
+                2.0,
+                vec![
+                    ("node", "isilon-a-1"),
+                    ("interface", "virt-1"),
+                    ("interface_type", "53"),
+                ],
+            ),
+            (
+                "powerscale_interface_status",
+                3.0,
+                vec![
+                    ("node", "isilon-a-1"),
+                    ("interface", "vlan-1"),
+                    ("interface_type", "135"),
+                ],
+            ),
+            (
+                "powerscale_interface_status",
+                5.0,
+                vec![
+                    ("node", "isilon-a-1"),
+                    ("interface", "agg-1"),
+                    ("interface_type", "161"),
+                ],
+            ),
+            (
+                "powerscale_interface_status",
+                6.0,
+                vec![
+                    ("node", "isilon-a-1"),
+                    ("interface", "ib-1"),
+                    ("interface_type", "199"),
+                ],
+            ),
+            (
+                "powerscale_interface_status",
+                7.0,
+                vec![
+                    ("node", "isilon-a-1"),
+                    ("interface", "oth-1"),
+                    ("interface_type", "999"),
+                    ("admin_status", "2"),
+                ],
+            ),
+            (
+                "powerscale_interface_status",
+                99.0,
+                vec![("node", "isilon-a-1"), ("interface", "unk-1")],
+            ),
+        ];
+
+        for (metric, value, pairs) in &cases {
+            let labels = map(pairs);
+            let reading = mk_reading(metric, *value, &labels);
+            read(&reading, &mut array);
+        }
+
+        assert_eq!(array.reported_name.as_deref(), Some("isilon-a"));
+        assert_eq!(array.os_name.as_deref(), Some("OneFS"));
+        assert_eq!(array.os_version.as_deref(), Some("9.5.0.4"));
+        assert_eq!(array.capacity_bytes, Some(10_000.0));
+        assert_eq!(array.empty_bytes, Some(4_000.0));
+        assert_eq!(array.utilization_percent, Some(60.5));
+        assert_eq!(array.open_alerts.len(), 4);
+        assert!(array.complete_kinds.contains(NODE));
+        assert!(array.complete_kinds.contains(QUOTA));
+        let full_quota = array
+            .entries
+            .get(&(QUOTA, "custom-quota".to_string()))
+            .map(|row| row.status.as_deref());
+        assert_eq!(full_quota, Some(Some("full")));
+        let disabled_iface = array
+            .entries
+            .get(&(NETWORK_INTERFACE, "isilon-a-1/oth-1".to_string()))
+            .map(|row| row.status.as_deref());
+        assert_eq!(disabled_iface, Some(Some("disabled")));
+    }
+}

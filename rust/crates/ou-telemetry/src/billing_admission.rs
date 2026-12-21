@@ -724,6 +724,8 @@ impl TrialFeatureGate for PgBillingProjectAdmission {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_model_hooks::resource_rules::testing::seed;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -797,5 +799,275 @@ mod tests {
             usable_kept_payment_method(Some(false), Some(five_mins_ago), now, false),
             None
         );
+        // Expired kept approval returns None.
+        let two_days_ago = now - ChronoDuration::hours(48);
+        assert_eq!(
+            usable_kept_payment_method(Some(true), Some(two_days_ago), now, true),
+            None
+        );
+    }
+
+    #[test]
+    fn verdict_strings_and_shared_parsing_round_trip() {
+        for auth in [
+            PaymentAuthorization::PaymentMethod,
+            PaymentAuthorization::PaidPlan,
+            PaymentAuthorization::Reseller,
+            PaymentAuthorization::Marketplace,
+        ] {
+            let s = auth.as_verdict_str();
+            assert_eq!(PaymentAuthorization::from_verdict_str(s), Some(Some(auth)));
+            assert_eq!(
+                parse_shared_verdict(&format!("{s}|g1"), "g1"),
+                Some(Some(auth))
+            );
+            assert_eq!(parse_shared_verdict(&format!("{s}|g2"), "g1"), None);
+        }
+        assert_eq!(
+            PaymentAuthorization::from_verdict_str(NOT_AUTHORIZED),
+            Some(None)
+        );
+        assert_eq!(PaymentAuthorization::from_verdict_str("bogus"), None);
+        assert_eq!(parse_shared_verdict("no-pipe", "g1"), None);
+    }
+
+    #[tokio::test]
+    async fn billing_admission_evaluates_reseller_marketplace_paid_free_and_caches_on_live_pg(
+    ) -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let plans = SubscriptionPlans::from_env([
+            ("SUBSCRIPTION_PLAN_FREE", "Free,plan_free,0,0,0,0"),
+            ("SUBSCRIPTION_PLAN_GROWTH", "Growth,plan_growth,10,100,1,10"),
+        ]);
+        let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+        let gate = Arc::new(PgBillingProjectAdmission::new(
+            pool.clone(),
+            true,
+            plans.clone(),
+            None,
+            Some(Arc::clone(&cache)),
+            Arc::new(SystemClock),
+        ));
+        assert!(format!("{gate:?}").contains("PgBillingProjectAdmission"));
+        assert!(gate.is_billing_enabled());
+        let _pa = PgBillingProjectAdmission::project_admission(
+            pool.clone(),
+            false,
+            plans.clone(),
+            None,
+            None,
+        );
+        let _pa2 = Arc::clone(&gate).into_project_admission();
+
+        let p_reseller = Uuid::new_v4();
+        let reseller_id = Uuid::new_v4();
+        let reseller_plan_id = Uuid::new_v4();
+        let p_mkt_active = Uuid::new_v4();
+        let p_mkt_inactive = Uuid::new_v4();
+        let p_paid_trial = Uuid::new_v4();
+        let p_free_card = Uuid::new_v4();
+        let p_free_nocard = Uuid::new_v4();
+        let now = Utc::now();
+
+        for (pid, slug, plan, cust, status, has_pm, pm_at, mkt, r_id, r_plan) in [
+            (
+                p_reseller,
+                "p-res",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(reseller_id),
+                Some(reseller_plan_id),
+            ),
+            (
+                p_mkt_active,
+                "p-mkta",
+                None,
+                None,
+                Some("active"),
+                None,
+                None,
+                Some("aws"),
+                None,
+                None,
+            ),
+            (
+                p_mkt_inactive,
+                "p-mkti",
+                None,
+                None,
+                Some("canceled"),
+                None,
+                None,
+                Some("aws"),
+                None,
+                None,
+            ),
+            (
+                p_paid_trial,
+                "p-paid",
+                Some("plan_growth"),
+                None,
+                Some("trialing"),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ),
+            (
+                p_free_card,
+                "p-freec",
+                Some("plan_free"),
+                Some("cus_1"),
+                Some("active"),
+                Some(true),
+                Some(now),
+                None,
+                None,
+                None,
+            ),
+            (
+                p_free_nocard,
+                "p-freen",
+                Some("plan_free"),
+                Some("cus_2"),
+                Some("active"),
+                Some(false),
+                Some(now),
+                None,
+                None,
+                None,
+            ),
+        ] {
+            seed(
+                &pool,
+                &pid.to_string(),
+                "Project",
+                serde_json::json!({ "_id": pid, "name": slug, "slug": slug }),
+            )
+            .await?;
+            let mut tx = pool.begin().await?;
+            sqlx::query("SET LOCAL session_replication_role = replica")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                r#"UPDATE "Project"
+                   SET "paymentProviderPlanId" = $2,
+                       "paymentProviderCustomerId" = $3,
+                       "paymentProviderSubscriptionStatus" = $4,
+                       "paymentProviderHasPaymentMethod" = $5,
+                       "paymentProviderPaymentMethodReadAt" = $6,
+                       "billingMarketplace" = $7,
+                       "resellerId" = $8,
+                       "resellerPlanId" = $9
+                   WHERE "_id" = $1"#,
+            )
+            .bind(pid)
+            .bind(plan)
+            .bind(cust)
+            .bind(status)
+            .bind(has_pm)
+            .bind(pm_at)
+            .bind(mkt)
+            .bind(r_id)
+            .bind(r_plan)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+        }
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "PromoCode" ("_id", "promoCodeId", "projectId", "resellerId", "isPromoCodeUsed", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'PROMO-1', $2, $3, TRUE, 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(p_reseller)
+        .bind(reseller_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        // Reseller authorized + cached + held-back features allowed.
+        assert!(gate.can_use_pay_as_you_go(&p_reseller.to_string()).await?);
+        assert!(gate.can_use_pay_as_you_go(&p_reseller.to_string()).await?); // local cache hit
+        assert!(
+            gate.pays_for_held_back_features(&p_reseller.to_string())
+                .await?
+        );
+        gate.invalidate(&p_reseller.to_string()).await;
+
+        // Marketplace active vs inactive.
+        assert!(
+            gate.can_use_pay_as_you_go(&p_mkt_active.to_string())
+                .await?
+        );
+        assert!(
+            gate.pays_for_held_back_features(&p_mkt_active.to_string())
+                .await?
+        );
+        assert!(
+            !gate
+                .can_use_pay_as_you_go(&p_mkt_inactive.to_string())
+                .await?
+        );
+        assert!(
+            !gate
+                .pays_for_held_back_features(&p_mkt_inactive.to_string())
+                .await?
+        );
+
+        // Paid plan (trialing): PAYG allowed, held-back features denied until active/card.
+        assert!(
+            gate.can_use_pay_as_you_go(&p_paid_trial.to_string())
+                .await?
+        );
+        assert!(
+            !gate
+                .pays_for_held_back_features(&p_paid_trial.to_string())
+                .await?
+        );
+
+        // Free plan with card vs without card (plus require_live and PayAsYouGo::require).
+        gate.require_live(&p_free_card.to_string()).await?;
+        gate.require(&p_free_card.to_string()).await?;
+        assert!(
+            gate.pays_for_held_back_features(&p_free_card.to_string())
+                .await?
+        );
+        assert!(gate.require(&p_free_nocard.to_string()).await.is_err());
+        assert!(gate.require_live(&p_free_nocard.to_string()).await.is_err());
+        assert!(
+            !gate
+                .pays_for_held_back_features(&p_free_nocard.to_string())
+                .await?
+        );
+
+        // keep_payment_method CAS NULL -> EQ -> stale skip.
+        gate.keep_payment_method(p_paid_trial, true, now, None)
+            .await;
+        gate.keep_payment_method(
+            p_paid_trial,
+            false,
+            now + ChronoDuration::seconds(5),
+            Some(now),
+        )
+        .await;
+        gate.keep_payment_method(
+            p_paid_trial,
+            true,
+            now,
+            Some(now + ChronoDuration::seconds(5)),
+        )
+        .await;
+        Ok(())
     }
 }

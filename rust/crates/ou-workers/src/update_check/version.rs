@@ -837,7 +837,100 @@ mod tests {
             "1.0.0-01".to_string(),
             "1.0.0-1".to_string(),
             "0.9.0".to_string(),
+            "not-a-version".to_string(),
         ]);
         assert_eq!(sorted.first().map(String::as_str), Some("0.9.0"));
+    }
+
+    #[test]
+    fn version_and_range_edge_cases_cover_builds_prereleases_partials_and_caps() {
+        // Parse edge cases: bad build metadata, trailing chars, prerelease precedence
+        assert_eq!(parse("1.2.3+"), None);
+        assert_eq!(parse("1.2.3+a..b"), None);
+        assert_eq!(parse("1.2.3extra"), None);
+        assert_eq!(compare("1.0.0", "1.0.0"), Some(Ordering::Equal));
+        assert_eq!(compare("1.0.0-alpha", "1.0.0-alpha"), Some(Ordering::Equal));
+        assert_eq!(compare("1.0.0", "1.0.0-rc.1"), Some(Ordering::Greater));
+        assert_eq!(
+            compare("1.0.0-alpha.1", "1.0.0-alpha"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(compare("1.0.0-1", "1.0.0-rc"), Some(Ordering::Less));
+        assert_eq!(compare("1.0.0-alpha", "1.0.0-beta"), Some(Ordering::Less));
+        assert_eq!(
+            compare("1.0.0-beta", "1.0.0-alpha"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(compare("1.0.0-10", "1.0.0-2"), Some(Ordering::Greater));
+        assert_eq!(compare("1.0.0", "bad"), None);
+
+        // Update / major upgrade edge cases
+        assert!(!is_update_available("1.0.0", None));
+        assert!(!is_update_available("1.0.0", Some("bad")));
+        assert!(!is_major_upgrade("1.0.0", None));
+        assert!(!is_major_upgrade("1.0.0", Some("1.1.0")));
+        assert_eq!(
+            canonicalize_opt(Some("v2.3.4+meta")).as_deref(),
+            Some("2.3.4")
+        );
+        assert_eq!(canonicalize_opt(None), None);
+
+        // Partial versions & desugar across every operator and known count (0, 1, 2)
+        let takes =
+            |range: &str, ver: &str| parse_range(Some(range)).and_then(|r| matches(&r, ver));
+        assert_eq!(takes(">= 1.2", "1.2.0"), Some(true));
+        assert_eq!(takes("> 1.2", "1.3.0"), Some(true));
+        assert_eq!(takes("> 1.2", "1.2.9"), Some(false));
+        assert_eq!(takes("< 1.2", "1.1.9"), Some(true));
+        assert_eq!(takes("< 1.2", "1.2.0-0"), Some(false));
+        assert_eq!(takes("<= 1.2", "1.2.9"), Some(true));
+        assert_eq!(takes("= 1.2", "1.2.5"), Some(true));
+        assert_eq!(takes("> 1", "2.0.0"), Some(true));
+        assert_eq!(takes("< 2", "1.9.9"), Some(true));
+        assert_eq!(takes(">*", "99.0.0"), Some(false));
+        assert_eq!(takes(">= *", "0.0.1"), Some(true));
+        assert_eq!(takes("1.2 - 1.4", "1.4.9"), Some(true));
+        assert_eq!(takes("v1.2.3+meta", "1.2.3"), Some(true));
+        assert_eq!(parse_range(Some("1.x.3")), None);
+        assert_eq!(parse_range(Some("1.2-rc.1")), None);
+        assert_eq!(parse_range(Some("1.2.3-")), None);
+        assert_eq!(parse_range(Some("1.2.3+")), None);
+        assert_eq!(parse_range(Some("1.2.3extra")), None);
+        assert_eq!(parse_range(Some("   ")), None);
+        assert_eq!(parse_range(Some(",,,")), None);
+
+        // satisfies with an unparseable comparator bound returns false
+        let bad_range = VersionRange {
+            alternatives: vec![vec![Comparator {
+                operator: Operator::Equal,
+                version: "not-a-version".into(),
+            }]],
+            single_version: None,
+        };
+        assert_eq!(matches(&bad_range, "1.0.0"), Some(false));
+        assert_eq!(matches(&bad_range, "bad"), None);
+
+        // exclusive_upper_bound edge cases: multiple alternatives, multiple upper bounds, <= instead of <
+        if let Some(or_range) = parse_range(Some("< 1.0.0 || < 2.0.0")) {
+            assert_eq!(exclusive_upper_bound(&or_range), None);
+        }
+        if let Some(two_upper) = parse_range(Some("< 2.0.0, < 3.0.0")) {
+            assert_eq!(exclusive_upper_bound(&two_upper), None);
+        }
+        if let Some(lte) = parse_range(Some("<= 2.0.0")) {
+            assert_eq!(exclusive_upper_bound(&lte), None);
+        }
+
+        // parse_version_list caps at MAX_LISTED_VERSIONS (20)
+        let many = (1..=25)
+            .map(|i| format!("1.0.{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert_eq!(parse_version_list(Some(&many)).len(), MAX_LISTED_VERSIONS);
+        assert_eq!(parse_version_list(Some("1.2.3-alpha.1.2.")), ["1.2.3"]);
+        assert_eq!(
+            parse_version_list(Some("1.2.3-alpha.1.2 ")),
+            ["1.2.3-alpha.1.2"]
+        );
     }
 }

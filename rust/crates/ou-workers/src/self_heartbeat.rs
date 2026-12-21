@@ -374,6 +374,7 @@ mod tests {
     use chrono::Duration as ChronoDuration;
     use ou_cache::{CacheBackend, LocalCacheBackend};
     use ou_config::EnvSource;
+    use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_jobs::QueueWorkerRelease;
     use parking_lot::Mutex;
@@ -577,6 +578,165 @@ mod tests {
         assert_eq!(received.lock().len(), 1);
 
         server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_self_heartbeat_edge_cases_malformed_url_500_transport_and_ch_holdback(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Pure helper edge cases: invalid status code, whitespace error, long error truncation,
+        // single vs plural overdue jobs, secret scrubbing with surrounding spaces and long message.
+        assert_eq!(
+            read_self_heartbeat_attempt(
+                r#"{"at":"2026-12-04T12:00:00Z","statusCode":999,"error":null}"#
+            ),
+            None
+        );
+        assert_eq!(
+            read_self_heartbeat_attempt(
+                r#"{"at":"2026-12-04T12:00:00Z","statusCode":null,"error":"   "}"#
+            ),
+            None
+        );
+        let long_err = "e".repeat(MAX_HEARTBEAT_ERROR_CHARS + 50);
+        let parsed_long = read_self_heartbeat_attempt(
+            &json!({
+                "at": "2026-12-04T12:00:00Z",
+                "statusCode": null,
+                "error": long_err
+            })
+            .to_string(),
+        );
+        assert_eq!(
+            parsed_long.and_then(|a| a.error).map(|e| e.chars().count()),
+            Some(MAX_HEARTBEAT_ERROR_CHARS)
+        );
+        let scrubbed_long = scrub_secret_url(
+            &format!("{} https://h.example/p?q=s", "x".repeat(250)),
+            " https://h.example/p?q=s ",
+            None,
+        );
+        assert_eq!(scrubbed_long.chars().count(), MAX_HEARTBEAT_ERROR_CHARS);
+        let one_overdue = evaluate_queues_hold_back(&[QueueLivenessSnapshot {
+            queue: "WorkerCritical".into(),
+            workers: Some(1),
+            releases: Vec::new(),
+            overdue: Some(1),
+        }]);
+        assert!(one_overdue
+            .as_deref()
+            .unwrap_or("")
+            .contains("1 scheduled job"));
+        let two_overdue = evaluate_queues_hold_back(&[QueueLivenessSnapshot {
+            queue: "WorkerCritical".into(),
+            workers: Some(1),
+            releases: Vec::new(),
+            overdue: Some(2),
+        }]);
+        assert!(two_overdue
+            .as_deref()
+            .unwrap_or("")
+            .contains("2 scheduled jobs"));
+
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let jobs = PgJobQueue::new(pool.clone());
+        jobs.ensure_schema().await?;
+        let now = Utc::now();
+        jobs.heartbeat_queue_workers(
+            &["WorkerCritical", "WorkerNotifications", "Worker"],
+            "w-edge",
+            Some("18.8.0"),
+            Duration::from_secs(90),
+        )
+        .await?;
+
+        let cache = Arc::new(LocalCacheBackend::new(64));
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+
+        // 1. Blank URL returns None; malformed URL caches INVALID_HEARTBEAT_URL_ERROR.
+        let mut blank_env = EnvSource::new();
+        blank_env.set("SELF_HEARTBEAT_URL", "   ");
+        let blank_deps = ExecutorDeps::new(
+            pool.clone(),
+            Arc::clone(&pg_service),
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+        )
+        .with_env(blank_env);
+        assert!(send_self_heartbeat(&blank_deps, now).await.is_none());
+
+        let mut bad_env = EnvSource::new();
+        bad_env.set("SELF_HEARTBEAT_URL", "ftp://bad-scheme/secret");
+        let bad_deps = ExecutorDeps::new(
+            pool.clone(),
+            Arc::clone(&pg_service),
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+        )
+        .with_env(bad_env);
+        let bad_att = send_self_heartbeat(&bad_deps, now)
+            .await
+            .ok_or("expected bad url attempt")?;
+        assert_eq!(bad_att.error.as_deref(), Some(INVALID_HEARTBEAT_URL_ERROR));
+
+        // 2. Unreachable ClickHouse holds back heartbeat cleanly.
+        let dead_ch_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let dead_ch_addr = dead_ch_listener.local_addr()?;
+        drop(dead_ch_listener);
+
+        let app = Router::new().route(
+            "/hb/fail",
+            post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut ok_env = EnvSource::new();
+        ok_env.set("SELF_HEARTBEAT_URL", format!("http://{addr}/hb/fail"));
+        let ch_deps = ExecutorDeps::new(
+            pool.clone(),
+            Arc::clone(&pg_service),
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+        )
+        .with_env(ok_env.clone())
+        .with_clickhouse(ClickHouseClient::new(ClickHouseConfig::new(format!(
+            "http://{dead_ch_addr}"
+        )))?);
+        assert!(send_self_heartbeat(&ch_deps, now).await.is_none());
+
+        // 3. Non-2xx response (HTTP 500) records status_code = Some(500), !is_heartbeat_taken.
+        let fail_deps = ExecutorDeps::new(
+            pool.clone(),
+            Arc::clone(&pg_service),
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+        )
+        .with_env(ok_env);
+        let att500 = send_self_heartbeat(&fail_deps, now)
+            .await
+            .ok_or("expected 500 attempt")?;
+        assert_eq!(att500.status_code, Some(500));
+        assert!(!is_heartbeat_taken(&att500));
+        server.abort();
+
+        // 4. Transport error on unreachable port records scrubbed error without leaking token.
+        let mut dead_env = EnvSource::new();
+        dead_env.set(
+            "SELF_HEARTBEAT_URL",
+            format!("http://{dead_ch_addr}/hb/top-secret-tok"),
+        );
+        let dead_deps = ExecutorDeps::new(pool.clone(), pg_service, cache as Arc<dyn CacheBackend>)
+            .with_env(dead_env);
+        let dead_att = send_self_heartbeat(&dead_deps, now)
+            .await
+            .ok_or("expected transport attempt")?;
+        assert!(dead_att.status_code.is_none());
+        let err_text = dead_att.error.as_deref().unwrap_or("");
+        assert!(!err_text.contains("top-secret-tok"), "{err_text}");
         Ok(())
     }
 }

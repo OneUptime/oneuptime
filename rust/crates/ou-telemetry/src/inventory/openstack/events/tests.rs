@@ -269,3 +269,165 @@ fn the_newest_change_of_each_part_is_what_the_update_wants() -> Result<(), Strin
     assert_eq!(StateChange::from_json(&Value::Object(Map::new())), None);
     Ok(())
 }
+
+#[tokio::test]
+async fn live_pg_and_valkey_record_service_state_changes_pending_and_feed_summary(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some(valkey_url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+
+    let project_id = Uuid::new_v4();
+    let cloud_id = Uuid::new_v4();
+    ou_model_hooks::resource_rules::testing::seed(
+        &pool,
+        &project_id.to_string(),
+        "Project",
+        json!({ "_id": project_id, "name": "OS Events", "slug": "os-events" }),
+    )
+    .await?;
+    ou_model_hooks::resource_rules::testing::seed(
+        &pool,
+        &project_id.to_string(),
+        "OpenStackCloud",
+        json!({
+            "_id": cloud_id,
+            "projectId": project_id,
+            "name": "prod-cloud",
+        }),
+    )
+    .await?;
+    let now = Utc::now();
+    let svc_res_id = Uuid::new_v4();
+    ou_model_hooks::resource_rules::testing::seed(
+        &pool,
+        &project_id.to_string(),
+        "OpenStackResource",
+        json!({
+            "_id": svc_res_id,
+            "projectId": project_id,
+            "openStackCloudId": cloud_id,
+            "kind": kind::SERVICE,
+            "externalId": "RegionOne:nova-compute:compute-01",
+            "name": "nova-compute",
+            "facts": { "host": "compute-01" },
+            "lastSeenAt": now.to_rfc3339(),
+        }),
+    )
+    .await?;
+
+    let wal_dir = tempfile::tempdir()?;
+    let wal_cfg =
+        crate::wal_writer::WalBatcherConfig::new(ou_db_ch::WalConfig::new(wal_dir.path()));
+    let wal_writer = crate::wal_writer::WalBatchWriter::open(wal_cfg)?;
+    let sink = EventRecorder {
+        pool: &pool,
+        wal_writer: &wal_writer,
+        valkey: Some(Arc::clone(&valkey)),
+    };
+
+    // Write both a matched Service state change AND an unmatched Instance state change (queued to Valkey pending).
+    let mut svc_ev = recorded_of(
+        "service.update",
+        json!({ "binary": "nova-compute", "host": "compute-01", "disabled": true }),
+        json!({}),
+    )?;
+    svc_ev.time = now;
+    let mut inst_ev = recorded_of("instance.power_off.end", instance_fields(), json!({}))?;
+    inst_ev.time = now;
+
+    sink.write_state_changes(
+        &project_id.to_string(),
+        &cloud_id.to_string(),
+        &[svc_ev.clone(), inst_ev.clone()],
+        now,
+    )
+    .await?;
+
+    let svc_changed: Option<DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "stateChangedAt" FROM "OpenStackResource" WHERE "_id" = $1"#)
+            .bind(svc_res_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(svc_changed.is_some());
+
+    // Write more than FEED_LINES_PER_BATCH events so left_out > 0 and feed_summary_line is written!
+    let mut many_events = Vec::new();
+    for idx in 0..(FEED_LINES_PER_BATCH + 3) {
+        let mut ev = recorded_of(
+            "service.update",
+            json!({ "binary": "nova-compute", "host": format!("compute-{idx:02}"), "disabled": true }),
+            json!({ "message_id": format!("msg-{idx}") }),
+        )?;
+        ev.time = now;
+        many_events.push(ev);
+    }
+    sink.write_feed_lines(&project_id.to_string(), &cloud_id.to_string(), &many_events)
+        .await?;
+    // Duplicate batch is suppressed by FEED_RETRY_MEMORY key.
+    sink.write_feed_lines(&project_id.to_string(), &cloud_id.to_string(), &many_events)
+        .await?;
+    // Also exercise change event WAL writing + older/probe dedupe filters.
+    sink.write_change_events(
+        &project_id.to_string(),
+        &cloud_id.to_string(),
+        "prod-cloud",
+        &[svc_ev.clone()],
+        now,
+    )
+    .await?;
+    let _ = sink
+        .without_older_form(&cloud_id.to_string(), vec![inst_ev.clone()])
+        .await;
+    let _ = sink
+        .without_probe_repeats(&cloud_id.to_string(), vec![inst_ev])
+        .await;
+
+    // Apply pending state changes once before the Instance exists (kept in Valkey),
+    // then seed the Instance and apply again (drains and deletes the Valkey key!).
+    heartbeat::configure(Some(Arc::clone(&valkey)));
+    apply_pending_state_changes(&pool, &project_id.to_string(), &cloud_id.to_string(), now).await;
+
+    let inst_res_id = Uuid::new_v4();
+    ou_model_hooks::resource_rules::testing::seed(
+        &pool,
+        &project_id.to_string(),
+        "OpenStackResource",
+        json!({
+            "_id": inst_res_id,
+            "projectId": project_id,
+            "openStackCloudId": cloud_id,
+            "kind": kind::INSTANCE,
+            "externalId": INSTANCE,
+            "name": "web-1",
+            "lastSeenAt": now.to_rfc3339(),
+        }),
+    )
+    .await?;
+    apply_pending_state_changes(&pool, &project_id.to_string(), &cloud_id.to_string(), now).await;
+    heartbeat::configure(None);
+
+    let inst_changed: Option<DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "stateChangedAt" FROM "OpenStackResource" WHERE "_id" = $1"#)
+            .bind(inst_res_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(inst_changed.is_some());
+
+    let key = cache_key(PENDING_NAMESPACE, &cloud_id.to_string());
+    let _ = valkey.delete(&key).await;
+    let _ = valkey
+        .delete(&cache_key(FEED_NAMESPACE, &format!("hour:{cloud_id}")))
+        .await;
+    let _ = valkey
+        .delete(&cache_key(VERSIONED_NAMESPACE, &cloud_id.to_string()))
+        .await;
+    let _ = valkey
+        .delete(&cache_key(NOTIFIED_NAMESPACE, &cloud_id.to_string()))
+        .await;
+    Ok(())
+}

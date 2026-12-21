@@ -1682,3 +1682,547 @@ pub async fn poll_telegram_updates(
     .map_err(failed)?;
     Ok(result.handled_updates)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::execution::DeadlineReason;
+    use crate::test_helpers::{capture_mail_service, test_deps};
+    use axum::http::StatusCode;
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use ou_config::EnvSource;
+    use ou_crypto::encrypt;
+    use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+    use parking_lot::Mutex;
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+
+    #[derive(Debug, Default, Clone)]
+    struct MockChBehavior {
+        cluster_unknown: bool,
+        disk_error: bool,
+        disk_used_pct: u64,
+        parts_error: bool,
+        parts_rows: Vec<Value>,
+        reclaim_error: bool,
+        reclaim_parts: u64,
+        reclaim_bytes: u64,
+        fail_drop_after: Option<usize>,
+        drops_seen: usize,
+    }
+
+    async fn spawn_mock_clickhouse(
+        behavior: Arc<Mutex<MockChBehavior>>,
+    ) -> Result<(ClickHouseClient, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>> {
+        let state = Arc::clone(&behavior);
+        let app = Router::new().route(
+            "/",
+            post(move |body: String| {
+                let state = Arc::clone(&state);
+                async move {
+                    let mut st = state.lock();
+                    if body.contains("clusterAllReplicas") && st.cluster_unknown {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Code: 170. DB::Exception: UNKNOWN_CLUSTER: Requested cluster not found".to_string(),
+                        );
+                    }
+                    if body.contains("system.disks") {
+                        if st.disk_error {
+                            return (StatusCode::INTERNAL_SERVER_ERROR, "disk read failed".to_string());
+                        }
+                        let total: u64 = 1000;
+                        let free: u64 = total.saturating_sub(st.disk_used_pct * 10);
+                        let row = json!({
+                            "shard_num": 1,
+                            "host": "ch-node-1",
+                            "disk_name": "default",
+                            "path": "/var/lib/clickhouse",
+                            "free_space": free,
+                            "unreserved_space": free,
+                            "total_space": total
+                        });
+                        return (StatusCode::OK, format!("{row}\n"));
+                    }
+                    if body.contains("active = 0") {
+                        if st.reclaim_error {
+                            return (StatusCode::INTERNAL_SERVER_ERROR, "reclaim err".to_string());
+                        }
+                        let row = json!({
+                            "part_count": st.reclaim_parts,
+                            "bytes": st.reclaim_bytes
+                        });
+                        return (StatusCode::OK, format!("{row}\n"));
+                    }
+                    if body.contains("system.parts") {
+                        if st.parts_error {
+                            return (StatusCode::INTERNAL_SERVER_ERROR, "parts err".to_string());
+                        }
+                        let lines: Vec<String> =
+                            st.parts_rows.iter().map(Value::to_string).collect();
+                        return (StatusCode::OK, lines.join("\n"));
+                    }
+                    if body.contains("DROP PARTITION") {
+                        let idx = st.drops_seen;
+                        st.drops_seen += 1;
+                        if st.fail_drop_after.is_some_and(|n| idx >= n) {
+                            return (StatusCode::INTERNAL_SERVER_ERROR, "drop failed".to_string());
+                        }
+                        return (StatusCode::OK, String::new());
+                    }
+                    (StatusCode::OK, String::new())
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let cfg = ClickHouseConfig::new(format!("http://{addr}"));
+        let client = ClickHouseClient::new(cfg)?;
+        Ok((client, handle))
+    }
+
+    #[test]
+    fn pruning_pure_helpers_validation_planning_and_metadata_extraction() {
+        assert!(is_prunable_local_table("LogItemV3Local"));
+        assert!(!is_prunable_local_table("AuditLog"));
+        assert!(is_daily_partition_id("20260715"));
+        assert!(!is_daily_partition_id("202607"));
+        assert!(!is_daily_partition_id("2026071a"));
+
+        assert!(build_drop_partition_sql("db", "AuditLog", "20260715", None).is_err());
+        assert!(build_drop_partition_sql("db", "LogItemV3Local", "bad", None).is_err());
+        let sql_local = build_drop_partition_sql("db", "LogItemV3Local", "20260715", None);
+        assert!(sql_local.is_ok_and(|s| s.contains("DROP PARTITION ID '20260715'")));
+        let sql_cluster =
+            build_drop_partition_sql("db", "LogItemV3Local", "20260715", Some("oneuptime"));
+        assert!(sql_cluster.is_ok_and(|s| s.contains("ON CLUSTER 'oneuptime'")));
+
+        // select_prunable_candidates protects newest partition per table and ignores non-daily/non-prunable
+        let rows = vec![
+            ClickhousePartRow {
+                shard_num: 1,
+                host: "h1".to_string(),
+                disk_name: "default".to_string(),
+                table: "LogItemV3Local".to_string(),
+                partition: String::new(),
+                partition_id: "20260710".to_string(),
+                bytes: 200,
+            },
+            ClickhousePartRow {
+                shard_num: 1,
+                host: "h1".to_string(),
+                disk_name: "default".to_string(),
+                table: "LogItemV3Local".to_string(),
+                partition: "20260715".to_string(),
+                partition_id: "20260715".to_string(),
+                bytes: 300,
+            },
+            ClickhousePartRow {
+                shard_num: 1,
+                host: "h1".to_string(),
+                disk_name: "default".to_string(),
+                table: "AuditLog".to_string(),
+                partition: "20260701".to_string(),
+                partition_id: "20260701".to_string(),
+                bytes: 500,
+            },
+        ];
+        let candidates = select_prunable_candidates(&rows);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].partition_id, "20260710");
+
+        let disks = vec![ClickhouseDiskSnapshot {
+            shard_num: 1,
+            host: "h1".to_string(),
+            disk_name: "default".to_string(),
+            path: "/data".to_string(),
+            free_in_bytes: 50,
+            unreserved_in_bytes: 50,
+            total_in_bytes: 1000,
+            used_in_bytes: 950,
+            utilization_percent: 95.0,
+        }];
+        let plan = build_clickhouse_pruning_plan(&disks, &candidates, 80.0, 25);
+        assert_eq!(plan.partitions.len(), 1);
+        assert!(plan.target_reachable);
+        assert_eq!(disk_utilization_percent(0, 100), 0.0);
+
+        let extracted = extract_partitions_to_reconcile(&json!({
+            "droppedPartitions": [{"tableName": "LogItemV3Local", "partitionId": "20260710", "estimatedFreedBytes": "123"}],
+            "unconfirmedPartitions": [{"tableName": "SpanItemV3Local", "partitionId": "20260711", "estimatedFreedBytes": 456}]
+        }));
+        assert_eq!(extracted.len(), 2);
+        let fallback_ext = extract_partitions_to_reconcile(&json!({
+            "partitions": [{"tableName": "LogItemV3Local", "partitionId": "20260709", "estimatedFreedBytes": 50}]
+        }));
+        assert_eq!(fallback_ext.len(), 1);
+        assert!(is_unknown_cluster_error("There is no cluster foo"));
+    }
+
+    #[tokio::test]
+    async fn live_clickhouse_pruning_state_machine_and_platform_jobs(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let now = Utc::now();
+        let deadline = JobDeadline::with_timeout(Duration::from_secs(30));
+        let expired = JobDeadline::none();
+        expired.end(DeadlineReason::Timeout("expired".to_string()));
+
+        // Passed deadline returns 0 on all platform jobs
+        let base_deps = test_deps(pool.clone());
+        assert_eq!(
+            check_server_sending_credentials(&base_deps, &expired).await?,
+            0
+        );
+        assert_eq!(instance_check_in(&base_deps, &expired).await?, 0);
+        assert_eq!(evaluate_clickhouse_pruning(&base_deps, &expired).await?, 0);
+        assert_eq!(check_microsoft_teams_app(&base_deps, &expired).await?, 0);
+        assert_eq!(check_expo_push_receipts(&base_deps, &expired).await?, 0);
+        assert_eq!(poll_telegram_updates(&base_deps, &expired).await?, 0);
+        // No clickhouse client -> Ok(0)
+        assert_eq!(evaluate_clickhouse_pruning(&base_deps, &deadline).await?, 0);
+        // Instance check-in disabled when DISABLE_INSTANCE_CHECK_IN=true
+        let mut env_dis = EnvSource::new();
+        env_dis.set("DISABLE_INSTANCE_CHECK_IN", "true");
+        let mut deps_dis = base_deps.clone();
+        deps_dis.env = Arc::new(env_dis);
+        assert_eq!(instance_check_in(&deps_dis, &deadline).await?, 0);
+        // Baseline non-expired calls with empty config
+        assert_eq!(check_microsoft_teams_app(&base_deps, &deadline).await?, 0);
+        assert_eq!(check_expo_push_receipts(&base_deps, &deadline).await?, 0);
+        assert_eq!(poll_telegram_updates(&base_deps, &deadline).await?, 0);
+
+        // Set up mock ClickHouse server
+        let behavior = Arc::new(Mutex::new(MockChBehavior {
+            cluster_unknown: true,
+            disk_used_pct: 95,
+            parts_rows: vec![
+                json!({"shard_num": 1, "host": "ch-node-1", "disk_name": "default", "table": "LogItemV3Local", "partition": "20260710", "partition_id": "20260710", "bytes": 200}),
+                json!({"shard_num": 1, "host": "ch-node-1", "disk_name": "default", "table": "LogItemV3Local", "partition": "20260711", "partition_id": "20260711", "bytes": 200}),
+                json!({"shard_num": 1, "host": "ch-node-1", "disk_name": "default", "table": "LogItemV3Local", "partition": "20260715", "partition_id": "20260715", "bytes": 100}),
+            ],
+            ..MockChBehavior::default()
+        }));
+        let (ch, ch_handle) = spawn_mock_clickhouse(Arc::clone(&behavior)).await?;
+        let deps = base_deps.clone().with_clickhouse(ch);
+
+        // Enable pruning in GlobalConfig (90% threshold, 80% target)
+        sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "clickhouseDataPruningEnabled" = TRUE,
+                   "clickhouseDataPruningThresholdPercent" = 90,
+                   "clickhouseDataPruningTargetPercent" = 80
+               WHERE "_id" = $1"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .execute(&pool)
+        .await?;
+
+        // 1. Disk error returns 0 cleanly
+        behavior.lock().disk_error = true;
+        assert_eq!(evaluate_clickhouse_pruning(&deps, &deadline).await?, 0);
+        behavior.lock().disk_error = false;
+
+        // 2. Target >= threshold guard
+        sqlx::query(
+            r#"UPDATE "GlobalConfig" SET "clickhouseDataPruningTargetPercent" = 95 WHERE "_id" = $1"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .execute(&pool)
+        .await?;
+        assert_eq!(evaluate_clickhouse_pruning(&deps, &deadline).await?, 0);
+        sqlx::query(
+            r#"UPDATE "GlobalConfig" SET "clickhouseDataPruningTargetPercent" = 80 WHERE "_id" = $1"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .execute(&pool)
+        .await?;
+
+        // 3. Parts query failure -> inserts Failed log with cooldown, next run skips due to cooldown
+        behavior.lock().parts_error = true;
+        assert_eq!(evaluate_clickhouse_pruning(&deps, &deadline).await?, 0);
+        // Immediate re-run respects Failed nextCheckAt cooldown
+        assert_eq!(evaluate_clickhouse_pruning(&deps, &deadline).await?, 0);
+        behavior.lock().parts_error = false;
+        sqlx::query(
+            r#"DELETE FROM "InstanceHealthLog" WHERE "eventType" = 'ClickHouseDataPruning'"#,
+        )
+        .execute(&pool)
+        .await?;
+
+        // 4. Only newest partition -> TargetUnreachable
+        let saved_parts = behavior.lock().parts_rows.clone();
+        behavior.lock().parts_rows = vec![
+            json!({"shard_num": 1, "host": "ch-node-1", "disk_name": "default", "table": "LogItemV3Local", "partition": "20260715", "partition_id": "20260715", "bytes": 100}),
+        ];
+        assert_eq!(evaluate_clickhouse_pruning(&deps, &deadline).await?, 0);
+        let st_unreach: String = sqlx::query_scalar(
+            r#"SELECT "status" FROM "InstanceHealthLog" WHERE "eventType" = 'ClickHouseDataPruning' ORDER BY "createdAt" DESC LIMIT 1"#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st_unreach, "TargetUnreachable");
+        behavior.lock().parts_rows = saved_parts;
+        sqlx::query(
+            r#"DELETE FROM "InstanceHealthLog" WHERE "eventType" = 'ClickHouseDataPruning'"#,
+        )
+        .execute(&pool)
+        .await?;
+
+        // 5. Partial drop failure:
+        //    a) First drop fails (0 confirmed, 1 unconfirmed -> WaitingForReclaim with retry cooldown)
+        behavior.lock().fail_drop_after = Some(0);
+        behavior.lock().drops_seen = 0;
+        let dropped_zero = evaluate_clickhouse_pruning(&deps, &deadline).await?;
+        assert_eq!(dropped_zero, 0);
+        sqlx::query(
+            r#"DELETE FROM "InstanceHealthLog" WHERE "eventType" = 'ClickHouseDataPruning'"#,
+        )
+        .execute(&pool)
+        .await?;
+
+        //    b) First drop succeeds, second fails (2 partitions needed to drop from 95% -> 80%):
+        //       need bytes >= 15% of 1000 (=150); give two 100-byte old partitions so batch plans 2 drops!
+        let orig_parts = behavior.lock().parts_rows.clone();
+        behavior.lock().parts_rows = vec![
+            json!({"shard_num": 1, "host": "ch-node-1", "disk_name": "default", "table": "LogItemV3Local", "partition": "20260710", "partition_id": "20260710", "bytes": 100}),
+            json!({"shard_num": 1, "host": "ch-node-1", "disk_name": "default", "table": "LogItemV3Local", "partition": "20260711", "partition_id": "20260711", "bytes": 100}),
+            json!({"shard_num": 1, "host": "ch-node-1", "disk_name": "default", "table": "LogItemV3Local", "partition": "20260715", "partition_id": "20260715", "bytes": 100}),
+        ];
+        behavior.lock().fail_drop_after = Some(1);
+        behavior.lock().drops_seen = 0;
+        let dropped_partial = evaluate_clickhouse_pruning(&deps, &deadline).await?;
+        assert_eq!(dropped_partial, 1);
+        behavior.lock().parts_rows = orig_parts;
+
+        // 6. Reclaim reconciliation:
+        //    a) nextCheckAt in future -> skips
+        assert_eq!(evaluate_clickhouse_pruning(&deps, &deadline).await?, 0);
+        //    b) Backdate nextCheckAt; inactive parts remaining -> stays WaitingForReclaim
+        sqlx::query(
+            r#"UPDATE "InstanceHealthLog" SET "nextCheckAt" = NOW() - INTERVAL '1 hour' WHERE "eventType" = 'ClickHouseDataPruning'"#,
+        )
+        .execute(&pool)
+        .await?;
+        behavior.lock().reclaim_parts = 2;
+        behavior.lock().reclaim_bytes = 512;
+        assert_eq!(evaluate_clickhouse_pruning(&deps, &deadline).await?, 0);
+        //    c) Reclaim query error -> records reclaimReconciliationError
+        sqlx::query(
+            r#"UPDATE "InstanceHealthLog" SET "nextCheckAt" = NOW() - INTERVAL '1 hour' WHERE "eventType" = 'ClickHouseDataPruning'"#,
+        )
+        .execute(&pool)
+        .await?;
+        behavior.lock().reclaim_error = true;
+        assert_eq!(evaluate_clickhouse_pruning(&deps, &deadline).await?, 0);
+        behavior.lock().reclaim_error = false;
+        behavior.lock().reclaim_parts = 0;
+        behavior.lock().reclaim_bytes = 0;
+        //    d) Reclaimed and disk dropped <= target (75%) -> Succeeded!
+        sqlx::query(
+            r#"UPDATE "InstanceHealthLog" SET "nextCheckAt" = NOW() - INTERVAL '1 hour' WHERE "eventType" = 'ClickHouseDataPruning'"#,
+        )
+        .execute(&pool)
+        .await?;
+        behavior.lock().disk_used_pct = 75;
+        assert_eq!(evaluate_clickhouse_pruning(&deps, &deadline).await?, 0);
+        let st_succ: String = sqlx::query_scalar(
+            r#"SELECT "status" FROM "InstanceHealthLog" WHERE "eventType" = 'ClickHouseDataPruning' ORDER BY "createdAt" DESC LIMIT 1"#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st_succ, "Succeeded");
+
+        // 7. Full clean drop -> WaitingForReclaim, then disable pruning -> cancelAfterReclaim -> Partial + Resolved
+        sqlx::query(
+            r#"DELETE FROM "InstanceHealthLog" WHERE "eventType" = 'ClickHouseDataPruning'"#,
+        )
+        .execute(&pool)
+        .await?;
+        behavior.lock().disk_used_pct = 95;
+        behavior.lock().fail_drop_after = None;
+        behavior.lock().drops_seen = 0;
+        assert_eq!(evaluate_clickhouse_pruning(&deps, &deadline).await?, 1);
+
+        // Disable pruning while WaitingForReclaim -> marks cancelAfterReclaim, then after reclaim settles Partial + Resolved!
+        sqlx::query(
+            r#"UPDATE "GlobalConfig" SET "clickhouseDataPruningEnabled" = FALSE WHERE "_id" = $1"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"UPDATE "InstanceHealthLog" SET "nextCheckAt" = NOW() - INTERVAL '1 hour' WHERE "eventType" = 'ClickHouseDataPruning'"#,
+        )
+        .execute(&pool)
+        .await?;
+        assert_eq!(evaluate_clickhouse_pruning(&deps, &deadline).await?, 0);
+        let st_res: String = sqlx::query_scalar(
+            r#"SELECT "status" FROM "InstanceHealthLog" WHERE "eventType" = 'ClickHouseDataPruning' ORDER BY "createdAt" DESC LIMIT 1"#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st_res, "Resolved");
+
+        // 8. Interrupted Running batch recovery + WaitingForReclaim with missing metadata + Partial disabled -> Resolved + Partial below target -> Succeeded
+        sqlx::query(
+            r#"DELETE FROM "InstanceHealthLog" WHERE "eventType" = 'ClickHouseDataPruning'"#,
+        )
+        .execute(&pool)
+        .await?;
+        insert_pruning_health_log(
+            &pool,
+            now,
+            "Running",
+            "interrupted",
+            None,
+            None,
+            Some(95.0),
+            None,
+            90,
+            80,
+            None,
+            json!({}),
+        )
+        .await?;
+        assert_eq!(evaluate_clickhouse_pruning(&deps, &deadline).await?, 0);
+        // Now it's WaitingForReclaim with empty metadata -> hits PartitionMetadataMissing
+        sqlx::query(
+            r#"UPDATE "InstanceHealthLog" SET "nextCheckAt" = NOW() - INTERVAL '1 hour' WHERE "eventType" = 'ClickHouseDataPruning'"#,
+        )
+        .execute(&pool)
+        .await?;
+        assert_eq!(evaluate_clickhouse_pruning(&deps, &deadline).await?, 0);
+
+        // Partial + disabled -> inserts Resolved
+        sqlx::query(
+            r#"DELETE FROM "InstanceHealthLog" WHERE "eventType" = 'ClickHouseDataPruning'"#,
+        )
+        .execute(&pool)
+        .await?;
+        insert_pruning_health_log(
+            &pool,
+            now,
+            "Partial",
+            "partial",
+            Some(now),
+            None,
+            Some(95.0),
+            Some(85.0),
+            90,
+            80,
+            None,
+            json!({}),
+        )
+        .await?;
+        assert_eq!(evaluate_clickhouse_pruning(&deps, &deadline).await?, 0);
+
+        // Partial + enabled + disk <= target -> updates to Succeeded
+        sqlx::query(
+            r#"DELETE FROM "InstanceHealthLog" WHERE "eventType" = 'ClickHouseDataPruning'"#,
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"UPDATE "GlobalConfig" SET "clickhouseDataPruningEnabled" = TRUE WHERE "_id" = $1"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .execute(&pool)
+        .await?;
+        insert_pruning_health_log(
+            &pool,
+            now,
+            "Partial",
+            "partial",
+            Some(now),
+            None,
+            Some(95.0),
+            Some(85.0),
+            90,
+            80,
+            None,
+            json!({}),
+        )
+        .await?;
+        behavior.lock().disk_used_pct = 70;
+        assert_eq!(evaluate_clickhouse_pruning(&deps, &deadline).await?, 0);
+
+        // 9. check_due_server_credentials with mock HTTP endpoints for Twilio, WhatsApp, Telegram, Email
+        let cred_app = Router::new()
+            .route(
+                "/2010-04-01/Accounts/{sid}",
+                get(|| async { (StatusCode::OK, Json(json!({"status": "active"}))) }),
+            )
+            .route(
+                "/v23.0/{phone_id}",
+                get(|| async {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({"error": {"message": "bad token"}})),
+                    )
+                }),
+            )
+            .route(
+                "/{bot_seg}/getMe",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({"ok": true, "result": {"id": 1}})),
+                    )
+                }),
+            );
+        let cred_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let cred_addr = cred_listener.local_addr()?;
+        let cred_handle = tokio::spawn(async move {
+            let _ = axum::serve(cred_listener, cred_app).await;
+        });
+
+        let env_cred = EnvSource::new();
+        let enc_tok = encrypt("tw-tok-secret", &env_cred.encryption_secret_or_default());
+        sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "callAndSmsProvider" = 'Twilio',
+                   "twilioAccountSID" = 'AC_CHECK',
+                   "twilioAuthToken" = $2,
+                   "twilioPrimaryPhoneNumber" = '+15551112222',
+                   "metaWhatsAppAccessToken" = 'wa-check-tok',
+                   "metaWhatsAppPhoneNumberId" = '123456',
+                   "telegramBotToken" = 'tg-check-tok',
+                   "serverSendingHealth" = NULL
+               WHERE "_id" = $1"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .bind(&enc_tok)
+        .execute(&pool)
+        .await?;
+
+        let (mail_svc, _) = capture_mail_service(&pool, false);
+        let targets = CredentialsCheckTargets {
+            twilio: format!("http://{cred_addr}"),
+            whatsapp: format!("http://{cred_addr}"),
+            telegram: format!("http://{cred_addr}"),
+        };
+        let checked =
+            check_due_server_credentials(&pool, &env_cred, &targets, Some(mail_svc.as_ref()), now)
+                .await?;
+        assert!(checked.contains(&"Twilio"));
+        assert!(checked.contains(&"WhatsApp"));
+        assert!(checked.contains(&"Telegram"));
+
+        // Second immediate call -> nothing due
+        let checked_again =
+            check_due_server_credentials(&pool, &env_cred, &targets, Some(mail_svc.as_ref()), now)
+                .await?;
+        assert!(checked_again.is_empty());
+
+        cred_handle.abort();
+        ch_handle.abort();
+        Ok(())
+    }
+}

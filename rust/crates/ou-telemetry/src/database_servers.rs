@@ -909,6 +909,11 @@ impl DatabaseServerWrites<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_databases::endpoint::parse_endpoint;
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use ou_model_hooks::resource_rules::testing::seed;
+    use ou_model_hooks::DashboardUrl;
+    use std::sync::Arc;
 
     #[test]
     fn a_short_text_is_trimmed_clamped_and_none_when_empty() {
@@ -983,5 +988,215 @@ mod tests {
             ..row
         };
         assert!(!by_a_person.is_retired_for(DiscoverySource::ClientSpans, now));
+    }
+
+    #[tokio::test]
+    async fn database_server_writes_create_claim_engine_upgrade_and_restore_on_live_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        seed(
+            &pool,
+            &project_id.to_string(),
+            "Project",
+            serde_json::json!({ "_id": project_id, "name": "DBs", "slug": "dbs" }),
+        )
+        .await?;
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let dashboard = DashboardUrl::default();
+        let writes = DatabaseServerWrites {
+            pool: &pool,
+            service: &service,
+            dashboard: &dashboard,
+        };
+        assert!(format!("{writes:?}").contains("DatabaseServerWrites"));
+        let now = Utc::now();
+
+        let Some(ep) = parse_endpoint("pg.prod.example.com:5432", "postgresql", None, None) else {
+            return Err("expected valid endpoint".into());
+        };
+        let local_ep = ou_databases::endpoint::DatabaseEndpoint {
+            host: "127.0.0.1".to_string(),
+            port: Some(5432),
+            kubernetes_cluster_name: None,
+        };
+
+        // Empty system or non-global endpoint -> None.
+        assert!(writes
+            .create_row(
+                project_id,
+                NewDatabaseServer {
+                    system: "",
+                    endpoint: &ep,
+                    display_name: None,
+                    source: DiscoverySource::ClientSpans,
+                    collector: None,
+                },
+                now,
+            )
+            .await?
+            .is_none());
+        assert!(writes
+            .create_row(
+                project_id,
+                NewDatabaseServer {
+                    system: "postgresql",
+                    endpoint: &local_ep,
+                    display_name: None,
+                    source: DiscoverySource::ClientSpans,
+                    collector: None,
+                },
+                now,
+            )
+            .await?
+            .is_none());
+
+        // Create via Collector (Database Agent with version).
+        let created = writes
+            .create_row(
+                project_id,
+                NewDatabaseServer {
+                    system: "mysql",
+                    endpoint: &ep,
+                    display_name: None,
+                    source: DiscoverySource::Collector,
+                    collector: Some(CollectorReport {
+                        by_database_agent: true,
+                        agent_version: Some("1.4.0"),
+                        db_version: Some("8.0.36"),
+                    }),
+                },
+                now,
+            )
+            .await?;
+        let Some((row, was_created)) = created else {
+            return Err("expected created DatabaseServer".into());
+        };
+        assert!(was_created);
+
+        // Claiming again returns AlreadyOwnedByThis; another server gets OwnedByOther.
+        assert_eq!(
+            writes
+                .claim_endpoint(project_id, row.id, &ep.format(), true, now)
+                .await?,
+            Claim::AlreadyOwnedByThis
+        );
+        assert_eq!(
+            writes
+                .claim_endpoint(project_id, Uuid::new_v4(), &ep.format(), false, now)
+                .await?,
+            Claim::OwnedByOther
+        );
+
+        // Mark endpoint matched: workload skipped, fresh skipped, stale updated.
+        if let Some(owner) = writes.find_owner(project_id, &ep.format()).await? {
+            writes
+                .mark_endpoint_matched(
+                    &EndpointOwner {
+                        source: Some("workload".to_string()),
+                        ..owner.clone()
+                    },
+                    now,
+                )
+                .await;
+            writes
+                .mark_endpoint_matched(&owner, now + ChronoDuration::hours(2))
+                .await;
+        }
+
+        // Auto-archive and then re-discover via same identifier -> restores automatically!
+        sqlx::query(
+            r#"UPDATE "DatabaseServer" SET "isArchived" = true, "autoArchivedAt" = $2 WHERE _id = $1"#,
+        )
+        .bind(row.id)
+        .bind(now - ChronoDuration::days(1))
+        .execute(&pool)
+        .await?;
+
+        let found_again = writes
+            .create_row(
+                project_id,
+                NewDatabaseServer {
+                    system: "mysql",
+                    endpoint: &ep,
+                    display_name: None,
+                    source: DiscoverySource::Collector,
+                    collector: None,
+                },
+                now,
+            )
+            .await?;
+        assert_eq!(
+            found_again.as_ref().map(|(r, c)| (r.id, *c)),
+            Some((row.id, false))
+        );
+
+        // Creating under a different engine family for the same endpoint loses the endpoint,
+        // deletes its orphan, and returns the existing owner!
+        let raced = writes
+            .create_row(
+                project_id,
+                NewDatabaseServer {
+                    system: "mariadb",
+                    endpoint: &ep,
+                    display_name: None,
+                    source: DiscoverySource::Collector,
+                    collector: None,
+                },
+                now,
+            )
+            .await?;
+        assert_eq!(
+            raced.as_ref().map(|(r, c)| (r.id, *c)),
+            Some((row.id, false))
+        );
+
+        // find_owner_row hits existing owner + upgrades engine evidence (mariadb > mysql).
+        let via_owner = writes
+            .find_owner_row(
+                project_id,
+                &ep.format(),
+                "mariadb",
+                DiscoverySource::Collector,
+                now,
+            )
+            .await?;
+        assert_eq!(via_owner.map(|r| r.id), Some(row.id));
+
+        // Missing endpoint returns None; client-spans creation exercises client-spans feed text.
+        assert!(writes
+            .find_owner_row(
+                project_id,
+                "missing.internal:5432",
+                "postgresql",
+                DiscoverySource::ClientSpans,
+                now,
+            )
+            .await?
+            .is_none());
+        if let Some(ep2) = parse_endpoint("pg2.prod.example.com:5432", "postgresql", None, None) {
+            let res2 = writes
+                .create_row(
+                    project_id,
+                    NewDatabaseServer {
+                        system: "postgresql",
+                        endpoint: &ep2,
+                        display_name: Some("Orders DB"),
+                        source: DiscoverySource::ClientSpans,
+                        collector: None,
+                    },
+                    now,
+                )
+                .await?;
+            assert!(res2.is_some_and(|(_, created)| created));
+        }
+
+        let _ = Arc::new(service);
+        Ok(())
     }
 }

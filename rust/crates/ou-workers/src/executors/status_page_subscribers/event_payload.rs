@@ -314,7 +314,9 @@ async fn process_pending_subscriber_event_row(
     Ok(())
 }
 
-fn format_delivery_settlement(outcome: &Result<DeliveryReport, String>) -> (&'static str, String) {
+pub(super) fn format_delivery_settlement(
+    outcome: &Result<DeliveryReport, String>,
+) -> (&'static str, String) {
     match outcome {
         Ok(report) => {
             if report.unreached > 0 {
@@ -356,7 +358,7 @@ fn format_delivery_settlement(outcome: &Result<DeliveryReport, String>) -> (&'st
     }
 }
 
-async fn check_wait_vs_skip(
+pub(super) async fn check_wait_vs_skip(
     pool: &PgPool,
     kind: SubscriberNotificationJobKind,
     id: Uuid,

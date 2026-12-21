@@ -129,3 +129,131 @@ fn unwrap_event_payload(payload: &Value) -> &Value {
     }
     payload
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::execution::JobDeadline;
+    use crate::queues::QueueName;
+    use crate::test_helpers::test_deps;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::post;
+    use axum::Router;
+    use ou_config::EnvSource;
+    use serde_json::json;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    #[tokio::test]
+    async fn marketing_event_consumer_signs_posts_and_handles_missing_secret_and_failures(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let lazy_pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+
+        let captured: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let cap_ok = Arc::clone(&captured);
+        let app = Router::new()
+            .route(
+                "/ok",
+                post(move |headers: HeaderMap, body: String| {
+                    let cap_ok = Arc::clone(&cap_ok);
+                    async move {
+                        let sig = headers
+                            .get("x-oneuptime-signature-256")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        cap_ok.lock().await.push((sig, body));
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .route(
+                "/fail",
+                post(|| async { (StatusCode::BAD_GATEWAY, "upstream error") }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // 1. Unset env -> no-op Ok; URL without secret -> refuses unsigned webhook Ok.
+        let no_env = MarketingEventConsumer::new(test_deps(lazy_pool.clone()));
+        no_env
+            .run(WorkerJobContext::new(
+                MARKETING_EVENT_HANDLER_NAME,
+                QueueName::MarketingEvent,
+                json!({ "eventId": "e1", "eventType": "signup" }),
+                JobDeadline::none(),
+            ))
+            .await?;
+
+        let mut url_only = EnvSource::new();
+        url_only.set("MARKETING_WEBHOOK_URL", format!("http://{addr}/ok"));
+        let c_no_secret =
+            MarketingEventConsumer::new(test_deps(lazy_pool.clone()).with_env(url_only));
+        c_no_secret
+            .run(WorkerJobContext::new(
+                MARKETING_EVENT_HANDLER_NAME,
+                QueueName::MarketingEvent,
+                json!({ "eventId": "e1", "eventType": "signup" }),
+                JobDeadline::none(),
+            ))
+            .await?;
+        assert!(captured.lock().await.is_empty());
+
+        // 2. Valid URL + secret + wrapped jobName/data payload -> sends signed request!
+        let mut ok_env = EnvSource::new();
+        ok_env.set("MARKETING_WEBHOOK_URL", format!("http://{addr}/ok"));
+        ok_env.set("MARKETING_WEBHOOK_SECRET", "top-secret");
+        let c_ok = MarketingEventConsumer::new(test_deps(lazy_pool.clone()).with_env(ok_env));
+        c_ok.run(WorkerJobContext::new(
+            MARKETING_EVENT_HANDLER_NAME,
+            QueueName::MarketingEvent,
+            json!({
+                "jobName": "MarketingEvent",
+                "data": { "eventId": "ev-42", "eventType": "trial_started" }
+            }),
+            JobDeadline::none(),
+        ))
+        .await?;
+        let got = captured.lock().await;
+        assert_eq!(got.len(), 1);
+        let expected_sig = sign_marketing_webhook_body("top-secret", &got[0].1)?;
+        assert_eq!(got[0].0, expected_sig);
+        drop(got);
+
+        // 3. Non-2xx response -> HandlerError::Failed; transport error -> HandlerError::Failed.
+        let mut fail_env = EnvSource::new();
+        fail_env.set("MARKETING_WEBHOOK_URL", format!("http://{addr}/fail"));
+        fail_env.set("MARKETING_WEBHOOK_SECRET", "top-secret");
+        let c_fail = MarketingEventConsumer::new(test_deps(lazy_pool.clone()).with_env(fail_env));
+        assert!(c_fail
+            .run(WorkerJobContext::new(
+                MARKETING_EVENT_HANDLER_NAME,
+                QueueName::MarketingEvent,
+                json!({ "eventId": "ev-43", "eventType": "paid" }),
+                JobDeadline::none(),
+            ))
+            .await
+            .is_err());
+
+        let mut dead_env = EnvSource::new();
+        dead_env.set("MARKETING_WEBHOOK_URL", "http://127.0.0.1:1/unreachable");
+        dead_env.set("MARKETING_WEBHOOK_SECRET", "top-secret");
+        let c_dead = MarketingEventConsumer::new(test_deps(lazy_pool).with_env(dead_env));
+        assert!(c_dead
+            .run(WorkerJobContext::new(
+                MARKETING_EVENT_HANDLER_NAME,
+                QueueName::MarketingEvent,
+                json!({ "eventId": "ev-44", "eventType": "paid" }),
+                JobDeadline::none(),
+            ))
+            .await
+            .is_err());
+
+        server.abort();
+        Ok(())
+    }
+}

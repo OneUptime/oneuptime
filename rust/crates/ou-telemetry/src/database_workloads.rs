@@ -1580,7 +1580,12 @@ fn describe_container_workload(row: &WorkloadRow) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_databases::endpoint::parse_endpoint;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_model_hooks::resource_rules::testing::seed;
+    use ou_model_hooks::DashboardUrl;
     use serde_json::json;
+    use std::sync::Arc;
 
     fn at(text: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(text)
@@ -1634,5 +1639,259 @@ mod tests {
         assert_eq!(systems.first().map(String::as_str), Some("redis"));
         assert!(systems.iter().any(|system| system == "valkey"));
         assert!(systems.iter().any(|system| system == "keydb"));
+        assert!(systems_of_family("").is_empty());
+
+        let base_row = WorkloadRow {
+            row: DatabaseServerRow {
+                id: Uuid::nil(),
+                project_id: Uuid::nil(),
+                name: None,
+                db_system: None,
+                db_system_source: None,
+                discovery_source: None,
+                server_address: None,
+                server_port: None,
+                kubernetes_namespace: Some("data".to_string()),
+                workload_name: Some("pg".to_string()),
+                is_archived: false,
+                auto_archived_at: None,
+                workload_identifier: None,
+                workload_last_seen_at: None,
+                retain_telemetry_data_for_days: None,
+                telemetry_retention_config: None,
+            },
+            member_entity_keys: None,
+            db_version: None,
+            collector_last_seen_at: None,
+            instance_count: None,
+            workload_kind: Some("StatefulSet".to_string()),
+            kubernetes_cluster_id: None,
+            docker_host_id: None,
+            podman_host_id: None,
+            last_seen_at: None,
+        };
+        assert_eq!(
+            describe_kubernetes_workload(&base_row),
+            "the pods of StatefulSet data/pg"
+        );
+        assert_eq!(
+            describe_kubernetes_workload(&WorkloadRow {
+                workload_kind: Some("Pod".to_string()),
+                ..base_row.clone()
+            }),
+            "pod data/pg"
+        );
+        assert_eq!(
+            describe_kubernetes_workload(&WorkloadRow {
+                workload_kind: None,
+                ..base_row.clone()
+            }),
+            "the pods of data/pg"
+        );
+        assert_eq!(
+            describe_kubernetes_workload(&WorkloadRow {
+                row: DatabaseServerRow {
+                    kubernetes_namespace: None,
+                    workload_name: None,
+                    ..base_row.row.clone()
+                },
+                ..base_row.clone()
+            }),
+            "a Kubernetes workload's pods"
+        );
+        assert_eq!(
+            describe_container_workload(&WorkloadRow {
+                workload_kind: Some("Compose service".to_string()),
+                ..base_row.clone()
+            }),
+            "Compose service pg"
+        );
+        assert_eq!(
+            describe_container_workload(&WorkloadRow {
+                workload_kind: Some("Swarm service".to_string()),
+                row: DatabaseServerRow {
+                    workload_name: None,
+                    ..base_row.row.clone()
+                },
+                ..base_row.clone()
+            }),
+            "a Swarm service"
+        );
+        assert_eq!(describe_container_workload(&base_row), "container pg");
+        assert_eq!(
+            describe_container_workload(&WorkloadRow {
+                row: DatabaseServerRow {
+                    workload_name: None,
+                    ..base_row.row.clone()
+                },
+                ..base_row
+            }),
+            "a container"
+        );
+    }
+
+    #[tokio::test]
+    async fn upsert_workload_database_creates_updates_takes_over_and_releases_aliases_on_live_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        seed(
+            &pool,
+            &project_id.to_string(),
+            "Project",
+            json!({ "_id": project_id, "name": "Workloads", "slug": "workloads" }),
+        )
+        .await?;
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let dashboard = DashboardUrl::default();
+        let writes = DatabaseServerWrites {
+            pool: &pool,
+            service: &service,
+            dashboard: &dashboard,
+        };
+        let now = Utc::now();
+
+        // Empty identifier / invalid engine / allow_create = false all return None.
+        let mut req = WorkloadDatabase {
+            project_id,
+            workload_identifier: "",
+            db_system: "postgresql",
+            display_name: "pg-main",
+            discovery_source: WorkloadSource::Kubernetes,
+            aliases: &[],
+            member_keys_seen_now: &[],
+            instance_count: 1,
+            db_version: Some("16.2"),
+            kubernetes_cluster_id: None,
+            kubernetes_namespace: Some("data"),
+            workload_kind: "StatefulSet",
+            workload_name: "pg-main",
+            docker_host_id: None,
+            podman_host_id: None,
+            allow_create: false,
+            settings: WorkloadSettings::default(),
+        };
+        assert!(writes.upsert_workload_database(&req, now).await.is_none());
+        req.workload_identifier = "postgresql|k8s:prod/data/statefulset/pg-main";
+        assert!(writes.upsert_workload_database(&req, now).await.is_none());
+
+        // Seed an untouched trace-discovered duplicate holding alias `pg-main.data.svc.cluster.local:5432@prod`
+        // AND a user-owned endpoint that must NOT be taken over.
+        let trace_ep = parse_endpoint(
+            "pg-main.data.svc.cluster.local:5432",
+            "postgresql",
+            Some("prod"),
+            None,
+        )
+        .ok_or("expected cluster-scoped trace endpoint")?;
+        let user_ep = parse_endpoint("user-owned.example.com:5432", "postgresql", None, None)
+            .ok_or("expected user endpoint")?;
+        let _ = writes
+            .create_row(
+                project_id,
+                crate::database_servers::NewDatabaseServer {
+                    system: "postgresql",
+                    endpoint: &trace_ep,
+                    display_name: None,
+                    source: crate::database_servers::DiscoverySource::ClientSpans,
+                    collector: None,
+                },
+                now - ChronoDuration::hours(2),
+            )
+            .await?;
+        let (user_row, _) = writes
+            .create_row(
+                project_id,
+                crate::database_servers::NewDatabaseServer {
+                    system: "postgresql",
+                    endpoint: &user_ep,
+                    display_name: Some("Manual DB"),
+                    source: crate::database_servers::DiscoverySource::ClientSpans,
+                    collector: None,
+                },
+                now - ChronoDuration::hours(2),
+            )
+            .await?
+            .ok_or("expected user DatabaseServer")?;
+        sqlx::query(
+            r#"UPDATE "DatabaseServerEndpoint" SET source = 'user' WHERE "databaseServerId" = $1"#,
+        )
+        .bind(user_row.id)
+        .execute(&pool)
+        .await?;
+
+        // Create workload with allow_create = true, claiming new alias + taking over trace duplicate
+        // while leaving user-owned alias alone!
+        let aliases = vec![
+            "pg-new.data.svc.cluster.local:5432@prod".to_string(),
+            "pg-old.data.svc.cluster.local:5432@prod".to_string(),
+            trace_ep.format(),
+            user_ep.format(),
+        ];
+        let members = vec!["0123456789abcdef".to_string()];
+        req.allow_create = true;
+        req.aliases = &aliases;
+        req.member_keys_seen_now = &members;
+        let created = writes
+            .upsert_workload_database(&req, now)
+            .await
+            .ok_or("expected workload DatabaseServer")?;
+        assert_eq!(created.instance_count, Some(1));
+
+        // Second upsert 2 hours later drops `pg-old` -> releases stale Kubernetes workload alias
+        // and refreshes retained aliases, plus upgrades engine from mysql -> mariadb via docker source.
+        let later = now + ChronoDuration::hours(2);
+        let retained_aliases = vec!["pg-new.data.svc.cluster.local:5432".to_string()];
+        req.aliases = &retained_aliases;
+        req.instance_count = 2;
+        req.db_version = Some("16.3");
+        let updated = writes
+            .upsert_workload_database(&req, later)
+            .await
+            .ok_or("expected updated workload")?;
+        assert_eq!(updated.row.id, created.row.id);
+        assert_eq!(updated.instance_count, Some(2));
+
+        // Docker workload creation path exercises container feed copy too.
+        let docker_req = WorkloadDatabase {
+            workload_identifier: "redis|docker:host1/cache",
+            db_system: "redis",
+            display_name: "cache",
+            discovery_source: WorkloadSource::Docker,
+            aliases: &[],
+            member_keys_seen_now: &members,
+            instance_count: 1,
+            db_version: Some("7.2"),
+            kubernetes_cluster_id: None,
+            kubernetes_namespace: None,
+            workload_kind: "Compose service",
+            workload_name: "shop-cache",
+            docker_host_id: None,
+            podman_host_id: None,
+            allow_create: true,
+            settings: WorkloadSettings::default(),
+            ..req
+        };
+        let docker_row = writes
+            .upsert_workload_database(&docker_req, now)
+            .await
+            .ok_or("expected docker workload")?;
+        // Adopt same workload with more-specific engine in same family (valkey -> redis family).
+        let valkey_req = WorkloadDatabase {
+            workload_identifier: "valkey|docker:host1/cache",
+            db_system: "valkey",
+            ..docker_req
+        };
+        let adopted = writes
+            .upsert_workload_database(&valkey_req, later)
+            .await
+            .ok_or("expected adopted workload")?;
+        assert_eq!(adopted.row.id, docker_row.row.id);
+        Ok(())
     }
 }

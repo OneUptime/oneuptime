@@ -119,3 +119,17 @@ pub async fn clickhouse_with(
     ou_db_ch::apply_clickhouse_baseline(&client, &baseline, &target).await?;
     Ok(Some((db, client)))
 }
+
+/// A PostgreSQL pool pointed at a closed local port so every query fails fast.
+pub fn unreachable_pool() -> Result<PgPool, sqlx::Error> {
+    sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(200))
+        .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")
+}
+
+/// A ClickHouse client pointed at a closed local port so every query/insert fails fast.
+pub fn unreachable_clickhouse() -> Result<ou_db_ch::ClickHouseClient, AnyError> {
+    let mut cfg = ou_db_ch::ClickHouseConfig::new("http://127.0.0.1:1");
+    cfg.request_timeout = std::time::Duration::from_millis(250);
+    Ok(ou_db_ch::ClickHouseClient::new(cfg)?)
+}

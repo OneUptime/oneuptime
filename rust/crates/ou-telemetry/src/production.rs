@@ -389,3 +389,86 @@ pub async fn spawn_production_otlp_grpc_server(
 ) -> std::io::Result<OtlpGrpcServerHandle> {
     spawn_otlp_grpc_server_with_streams(addr, service, max_concurrent_streams).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_db_ch::WalConfig;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    #[tokio::test]
+    async fn production_otlp_config_apply_env_build_tasks_and_grpc_lifecycle(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let wal_dir = tempfile::tempdir()?;
+        let wal_dir_override = tempfile::tempdir()?;
+
+        let mut cfg = ProductionOtlpConfig::new(
+            pool.clone(),
+            None,
+            WalBatcherConfig::new(WalConfig::new(wal_dir.path().to_path_buf())),
+            "secret-current",
+            Some("secret-prev".to_string()),
+        );
+        let debug_cfg = format!("{cfg:?}");
+        assert!(debug_cfg.contains("ProductionOtlpConfig"));
+
+        let mut env = EnvSource::new();
+        env.set(
+            "TELEMETRY_WAL_DIR",
+            wal_dir_override.path().to_string_lossy(),
+        );
+        env.set("TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED", "false");
+        env.set("INGEST_SNAPSHOT_THROTTLE_MS", "2500");
+        env.set("OPENSTACK_INVENTORY_STALE_MINUTES", "45");
+        env.set("TELEMETRY_DECODE_MAX_INFLIGHT_BYTES", "0");
+        cfg.apply_env(&env);
+        assert!(!cfg.log_exception_extraction_enabled);
+        assert_eq!(cfg.snapshot_throttle_ms, 2500);
+        assert_eq!(cfg.openstack_stale_minutes.as_deref(), Some("45"));
+
+        // Build without Valkey, exercise Debug, background tasks, and gRPC server shutdown.
+        let runtime = build_production_otlp_router(cfg)?;
+        let debug_rt = format!("{runtime:?}");
+        assert!(debug_rt.contains("ProductionOtlpRuntime"));
+        assert!(runtime.backpressure.is_none());
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let clickhouse =
+            ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new("http://127.0.0.1:58123"))?;
+        let handles = runtime.spawn_background_tasks(clickhouse, shutdown_rx);
+        assert_eq!(handles.len(), 2);
+        let _ = shutdown_tx.send(true);
+        for handle in handles {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+        }
+
+        let grpc = runtime
+            .spawn_grpc_server(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await?;
+        assert_ne!(grpc.local_addr.port(), 0);
+        grpc.shutdown().await;
+
+        // Also build with a Valkey backend when available to cover backpressure/refusals wiring.
+        if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
+            let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+            let wal_dir_v = tempfile::tempdir()?;
+            let cfg_v = ProductionOtlpConfig::new(
+                pool,
+                Some(valkey),
+                WalBatcherConfig::new(WalConfig::new(wal_dir_v.path().to_path_buf())),
+                "secret-current",
+                None,
+            );
+            let runtime_v = build_production_otlp_router(cfg_v)?;
+            assert!(runtime_v.backpressure.is_some());
+            // Reset process-global Valkey hooks back to None for test isolation.
+            snapshot_throttle::configure(0, None);
+            crate::inventory::heartbeat::configure(None);
+            crate::apple_crash_register::configure(None);
+        }
+        Ok(())
+    }
+}

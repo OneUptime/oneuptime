@@ -1603,3 +1603,234 @@ async fn run_announcements(
     }
     Ok(processed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_helpers::{capture_mail_service, seed_row, test_deps};
+    use chrono::Duration as ChronoDuration;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn live_resume_gives_up_deleted_records_and_reads_episode_batches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let now = Utc::now();
+        let old_at = now - ChronoDuration::hours(2);
+        let proj_id = Uuid::parse_str(
+            &seed_row(&pool, "", "Project", json!({ "name": "ResumeEventsProj" })).await?,
+        )?;
+        let pid_str = proj_id.to_string();
+        let user_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                "",
+                "User",
+                json!({ "email": "evres@example.com", "name": "EvRes" }),
+            )
+            .await?,
+        )?;
+        let team_id = seed_row(&pool, &pid_str, "Team", json!({ "name": "Ops" })).await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "TeamMember",
+            json!({ "teamId": team_id, "userId": user_id, "hasAcceptedInvitation": true }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "UserEmail",
+            json!({ "userId": user_id, "email": "evres@example.com", "verificationCode": "1", "isVerified": true }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "UserNotificationSetting",
+            json!({
+                "userId": user_id,
+                "eventType": crate::user_notifications::EVENT_INCIDENT_ADDED_TO_EPISODE,
+                "alertByEmail": true
+            }),
+        )
+        .await?;
+
+        let (mail_svc, sent_emails) = capture_mail_service(&pool, false);
+        let deps = test_deps(pool.clone()).with_mail_service(mail_svc);
+        let deadline = JobDeadline::with_timeout(Duration::from_secs(30));
+
+        // 1. Deleted/missing incident -> resume invokes give_up (marks Pending -> Failed, feedStatus -> NotWritten)
+        let missing_id = Uuid::new_v4();
+        let d_gone = seed_row(
+            &pool,
+            &pid_str,
+            "OwnerNotificationDelivery",
+            json!({
+                "kind": OwnerNotificationKind::IncidentCreated.as_str(),
+                "resourceId": missing_id,
+                "eventId": missing_id,
+                "occurrence": 1,
+                "userId": user_id,
+                "isProjectOwner": false,
+                "status": "Pending",
+                "attempts": 1,
+                "attemptedAt": old_at,
+                "feedStatus": "Pending"
+            }),
+        )
+        .await?;
+        let taken = resume(
+            &deps,
+            &[OwnerNotificationKind::IncidentCreated],
+            now,
+            &deadline,
+        )
+        .await?;
+        assert_eq!(taken, 0);
+        let (st_gone, feed_gone): (String, String) = sqlx::query_as(
+            r#"SELECT "status", "feedStatus" FROM "OwnerNotificationDelivery" WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::parse_str(&d_gone)?)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st_gone, "Failed");
+        assert_eq!(feed_gone, "NotWritten");
+
+        // 2. Episode batch resume exercises episodes::read_batch & prepare_batch
+        let sev_id = seed_row(
+            &pool,
+            &pid_str,
+            "IncidentSeverity",
+            json!({ "name": "Sev1", "color": "#dc2626", "order": 1 }),
+        )
+        .await?;
+        let state_id = seed_row(
+            &pool,
+            &pid_str,
+            "IncidentState",
+            json!({ "name": "Open", "color": "#f59e0b", "order": 1 }),
+        )
+        .await?;
+        let inc_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "Incident",
+                json!({
+                    "title": "DB Read Spike",
+                    "incidentNumber": 21,
+                    "incidentSeverityId": sev_id,
+                    "currentIncidentStateId": state_id
+                }),
+            )
+            .await?,
+        )?;
+        let ep_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "IncidentEpisode",
+                json!({
+                    "title": "Storage Degradation",
+                    "episodeNumber": 5,
+                    "incidentSeverityId": sev_id,
+                    "currentIncidentStateId": state_id
+                }),
+            )
+            .await?,
+        )?;
+        let member_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "IncidentEpisodeMember",
+                json!({
+                    "incidentEpisodeId": ep_id,
+                    "incidentId": inc_id,
+                    "addedBy": "rule",
+                    "isFirstMembership": true,
+                    "isOwnerNotifiedOfIncidentAdded": true
+                }),
+            )
+            .await?,
+        )?;
+        let d_batch = seed_row(
+            &pool,
+            &pid_str,
+            "OwnerNotificationDelivery",
+            json!({
+                "kind": OwnerNotificationKind::IncidentEpisodeIncidentAdded.as_str(),
+                "resourceId": ep_id,
+                "eventId": member_id,
+                "occurrence": 1,
+                "userId": user_id,
+                "isProjectOwner": false,
+                "status": "Pending",
+                "attempts": 1,
+                "attemptedAt": old_at,
+                "feedStatus": "Pending"
+            }),
+        )
+        .await?;
+        let taken_batch = resume(
+            &deps,
+            &[OwnerNotificationKind::IncidentEpisodeIncidentAdded],
+            now,
+            &deadline,
+        )
+        .await?;
+        assert_eq!(taken_batch, 1);
+        assert_eq!(sent_emails.lock().await.len(), 1);
+        let st_batch: String = sqlx::query_scalar(
+            r#"SELECT "status" FROM "OwnerNotificationDelivery" WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::parse_str(&d_batch)?)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st_batch, "Sent");
+
+        // 3. give_up_owner directly
+        let d_owner = seed_row(
+            &pool,
+            &pid_str,
+            "OwnerNotificationDelivery",
+            json!({
+                "kind": OwnerNotificationKind::IncidentCreated.as_str(),
+                "resourceId": inc_id,
+                "eventId": inc_id,
+                "occurrence": 1,
+                "userId": user_id,
+                "isProjectOwner": false,
+                "status": "Pending",
+                "attempts": 1,
+                "attemptedAt": old_at,
+                "feedStatus": "NotWritten"
+            }),
+        )
+        .await?;
+        let notice = Notice::of(
+            OwnerNotificationKind::IncidentCreated,
+            proj_id,
+            inc_id,
+            inc_id,
+        );
+        give_up_owner(&pool, &notice, user_id, now).await;
+        let st_owner: String = sqlx::query_scalar(
+            r#"SELECT "status" FROM "OwnerNotificationDelivery" WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::parse_str(&d_owner)?)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st_owner, "Failed");
+
+        // Unknown job name returns error
+        assert!(run(&deps, "Unknown:OwnerJob", &deadline, now)
+            .await
+            .is_err());
+
+        Ok(())
+    }
+}

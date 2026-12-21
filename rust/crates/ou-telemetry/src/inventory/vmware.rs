@@ -1046,3 +1046,399 @@ fn read_swap_rates(
     }
     Ok(rates)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration as ChronoDuration;
+    use ou_model_hooks::resource_rules::testing::seed;
+    use uuid::Uuid;
+
+    fn kv(k: &str, v: &str) -> KeyValue {
+        KeyValue {
+            key: k.to_string(),
+            value: AnyValue::String(v.to_string()),
+        }
+    }
+
+    fn mk_reading<'a>(
+        metric: &'a str,
+        value: f64,
+        observed_at: DateTime<Utc>,
+        labels: &'a [KeyValue],
+    ) -> Reading<'a> {
+        Reading {
+            scope: "",
+            metric,
+            value,
+            observed_at,
+            is_stale: false,
+            labels,
+        }
+    }
+
+    #[test]
+    fn resolve_identity_and_value_text_cover_all_vmware_kinds_and_long_ids() {
+        assert_eq!(value_text(&AnyValue::Bool(true)).as_deref(), Some("true"));
+        assert_eq!(value_text(&AnyValue::Int(42)).as_deref(), Some("42"));
+        assert_eq!(value_text(&AnyValue::Double(3.5)).as_deref(), Some("3.5"));
+        assert_eq!(value_text(&AnyValue::Empty), None);
+        assert_eq!(value_text(&AnyValue::String("  ".to_string())), None);
+
+        let long_id = format!("vm/{}", "x".repeat(SHORT_TEXT_MAX_LENGTH + 40));
+        let bounded = bound_external_id(long_id);
+        assert!(bounded.encode_utf16().count() <= SHORT_TEXT_MAX_LENGTH);
+        assert!(bounded.contains('~'));
+
+        // VM by id + resource.* fallback + virtual_app path.
+        let vm = resolve_identity(&[
+            kv("resource.vcenter.datacenter.name", "dc1"),
+            kv("vcenter.cluster.name", "cl1"),
+            kv("vcenter.host.name", "esx1"),
+            kv("vcenter.virtual_app.name", "vapp1"),
+            kv("vcenter.virtual_app.inventory_path", "/dc1/vapp1"),
+            kv("vcenter.vm.id", "vm-101"),
+            kv("vcenter.vm.name", "app-01"),
+        ]);
+        assert!(vm.as_ref().is_some_and(|i| i.kind == VIRTUAL_MACHINE
+            && i.external_id == "vm/vm-101"
+            && has_swap_rate_metrics(i)));
+
+        // VM by name only (no id).
+        let vm_named = resolve_identity(&[
+            kv("vcenter.datacenter.name", "dc1"),
+            kv("vcenter.host.name", "esx1"),
+            kv("vcenter.vm.name", "app-02"),
+        ]);
+        assert_eq!(
+            vm_named.as_ref().map(|i| i.external_id.as_str()),
+            Some("vm/dc1/esx1/app-02")
+        );
+
+        // Template is not eligible for swap rate metrics.
+        let tmpl = resolve_identity(&[kv("vcenter.vm_template.name", "ubuntu-tmpl")]);
+        assert!(tmpl
+            .as_ref()
+            .is_some_and(|i| i.is_template == Some(true) && !has_swap_rate_metrics(i)));
+
+        // ResourcePool, Host, Datastore, Cluster, Datacenter, and empty.
+        let rp = resolve_identity(&[
+            kv("vcenter.resource_pool.name", "prod"),
+            kv("vcenter.resource_pool.inventory_path", "/dc1/prod"),
+        ]);
+        assert!(rp
+            .as_ref()
+            .is_some_and(|i| i.kind == RESOURCE_POOL && has_swap_rate_metrics(i)));
+        let host = resolve_identity(&[
+            kv("vcenter.datacenter.name", "dc1"),
+            kv("vcenter.host.name", "esx1"),
+        ]);
+        assert_eq!(host.as_ref().map(|i| i.kind), Some(HOST));
+        let ds = resolve_identity(&[
+            kv("vcenter.datacenter.name", "dc1"),
+            kv("vcenter.datastore.name", "ds1"),
+        ]);
+        assert_eq!(ds.as_ref().map(|i| i.kind), Some(DATASTORE));
+        let cl = resolve_identity(&[
+            kv("vcenter.datacenter.name", "dc1"),
+            kv("vcenter.cluster.name", "cl1"),
+        ]);
+        assert_eq!(cl.as_ref().map(|i| i.kind), Some(CLUSTER));
+        let dc = resolve_identity(&[kv("vcenter.datacenter.name", "dc1")]);
+        assert_eq!(dc.as_ref().map(|i| i.kind), Some(DATACENTER));
+        assert_eq!(resolve_identity(&[]), None);
+    }
+
+    #[test]
+    fn snapshot_observe_reads_all_metric_families_counts_and_swap_rate_metrics() {
+        let t1 = Utc::now();
+        let t2 = t1 + ChronoDuration::seconds(60);
+        let mut snap = VMwareSnapshot::default();
+        assert!(snap.is_empty());
+
+        let vm_id = resolve_identity(&[kv("vcenter.vm.id", "vm-1"), kv("vcenter.vm.name", "vm1")]);
+        let rp_id = resolve_identity(&[
+            kv("vcenter.resource_pool.name", "rp1"),
+            kv("vcenter.resource_pool.inventory_path", "/dc1/rp1"),
+        ]);
+        let host_id = resolve_identity(&[
+            kv("vcenter.datacenter.name", "dc1"),
+            kv("vcenter.host.name", "esx1"),
+        ]);
+        let ds_id = resolve_identity(&[
+            kv("vcenter.datacenter.name", "dc1"),
+            kv("vcenter.datastore.name", "ds1"),
+        ]);
+        let cl_id = resolve_identity(&[
+            kv("vcenter.datacenter.name", "dc1"),
+            kv("vcenter.cluster.name", "cl1"),
+        ]);
+        let dc_id = resolve_identity(&[kv("vcenter.datacenter.name", "dc1")]);
+
+        let (Some(vm_id), Some(rp_id), Some(host_id), Some(ds_id), Some(cl_id), Some(dc_id)) =
+            (vm_id, rp_id, host_id, ds_id, cl_id, dc_id)
+        else {
+            return;
+        };
+
+        // Mismatched kind ignored.
+        snap.observe(&vm_id, &mk_reading("vcenter.host.cpu.usage", 10.0, t1, &[]));
+        assert!(snap.is_empty());
+
+        // VM metrics (cpu + memory + swap + disk + negative swap rates).
+        for (m, v, lbls) in [
+            ("vcenter.vm.cpu.utilization", 25.0, vec![]),
+            ("vcenter.vm.cpu.usage", 1200.0, vec![]),
+            ("vcenter.vm.cpu.readiness", 1.5, vec![]),
+            ("vcenter.vm.memory.usage", 512.0, vec![]),
+            ("vcenter.vm.memory.utilization", 50.0, vec![]),
+            ("vcenter.vm.memory.ballooned", 16.0, vec![]),
+            ("vcenter.vm.memory.swapped", 32.0, vec![]),
+            ("vcenter.vm.memory.swap_out.rate", 1024.0, vec![]),
+            ("vcenter.vm.memory.swap_out.rate", -1.0, vec![]),
+            ("vcenter.vm.memory.swap_in.rate", 512.0, vec![]),
+            ("vcenter.vm.memory.swap_in.rate", -1.0, vec![]),
+            (
+                "vcenter.vm.disk.usage",
+                1000.0,
+                vec![kv("disk_state", "used")],
+            ),
+            (
+                "vcenter.vm.disk.usage",
+                2000.0,
+                vec![kv("disk_state", "available")],
+            ),
+            (
+                "vcenter.vm.disk.usage",
+                500.0,
+                vec![kv("disk_state", "unknown")],
+            ),
+            ("vcenter.vm.disk.utilization", 33.3, vec![]),
+            ("vcenter.vm.unknown", 1.0, vec![]),
+        ] {
+            snap.observe(&vm_id, &mk_reading(m, v, t1, &lbls));
+        }
+
+        // ResourcePool memory guest vs non-guest.
+        let guest = [kv("type", "guest")];
+        let overhead = [kv("type", "overhead")];
+        snap.observe(
+            &rp_id,
+            &mk_reading("vcenter.resource_pool.memory.usage", 10.0, t1, &overhead),
+        );
+        snap.observe(
+            &rp_id,
+            &mk_reading("vcenter.resource_pool.memory.usage", 20.0, t1, &guest),
+        );
+        snap.observe(
+            &rp_id,
+            &mk_reading("vcenter.resource_pool.cpu.usage", 500.0, t1, &[]),
+        );
+
+        // Host metrics.
+        snap.observe(
+            &host_id,
+            &mk_reading("vcenter.host.cpu.capacity", 32_000.0, t1, &[]),
+        );
+        snap.observe(
+            &host_id,
+            &mk_reading("vcenter.host.memory.capacity", 65_536.0, t1, &[]),
+        );
+
+        // Datastore metrics.
+        let used = [kv("disk_state", "used")];
+        let avail = [kv("disk_state", "available")];
+        snap.observe(
+            &ds_id,
+            &mk_reading("vcenter.datastore.disk.usage", 400.0, t1, &used),
+        );
+        snap.observe(
+            &ds_id,
+            &mk_reading("vcenter.datastore.disk.usage", 600.0, t1, &avail),
+        );
+
+        // Cluster limits + counts at t1 (summed) then t2 (replaced).
+        snap.observe(
+            &cl_id,
+            &mk_reading("vcenter.cluster.cpu.effective", 10_000.0, t1, &[]),
+        );
+        snap.observe(
+            &cl_id,
+            &mk_reading("vcenter.cluster.memory.limit", 100_000.0, t1, &[]),
+        );
+        snap.observe(
+            &cl_id,
+            &mk_reading("vcenter.cluster.memory.effective", 90_000.0, t1, &[]),
+        );
+        let eff_true = [kv("effective", "true")];
+        let eff_false = [kv("effective", "false")];
+        snap.observe(
+            &cl_id,
+            &mk_reading("vcenter.cluster.host.count", 2.0, t1, &eff_true),
+        );
+        snap.observe(
+            &cl_id,
+            &mk_reading("vcenter.cluster.host.count", 1.0, t1, &eff_false),
+        );
+        let p_on = [kv("power_state", "on")];
+        snap.observe(
+            &cl_id,
+            &mk_reading("vcenter.cluster.vm.count", 5.0, t1, &p_on),
+        );
+        snap.observe(
+            &cl_id,
+            &mk_reading("vcenter.cluster.vm_template.count", 2.0, t1, &[]),
+        );
+        snap.observe(
+            &cl_id,
+            &mk_reading("vcenter.cluster.host.count", 4.0, t2, &eff_true),
+        );
+
+        // Datacenter counts + disk space (derived disk_percent).
+        let dc_host_labels = [kv("power_state", "on"), kv("status", "red")];
+        let dc_warn_labels = [kv("power_state", "standby"), kv("status", "yellow")];
+        snap.observe(
+            &dc_id,
+            &mk_reading("vcenter.datacenter.host.count", 3.0, t1, &dc_host_labels),
+        );
+        snap.observe(
+            &dc_id,
+            &mk_reading("vcenter.datacenter.host.count", 1.0, t1, &dc_warn_labels),
+        );
+        snap.observe(
+            &dc_id,
+            &mk_reading("vcenter.datacenter.vm.count", 8.0, t1, &dc_host_labels),
+        );
+        snap.observe(
+            &dc_id,
+            &mk_reading("vcenter.datacenter.cluster.count", 2.0, t1, &dc_host_labels),
+        );
+        snap.observe(
+            &dc_id,
+            &mk_reading("vcenter.datacenter.datastore.count", 4.0, t1, &[]),
+        );
+        snap.observe(
+            &dc_id,
+            &mk_reading("vcenter.datacenter.disk.space", 250.0, t1, &used),
+        );
+        snap.observe(
+            &dc_id,
+            &mk_reading("vcenter.datacenter.disk.space", 750.0, t1, &avail),
+        );
+
+        let dc_entry = snap.entries.get("Datacenter|datacenter/dc1");
+        assert_eq!(
+            dc_entry.and_then(|e| e.column("latestDiskPercent")),
+            Some(25.0)
+        );
+        let vm_entry = snap.entries.get("VirtualMachine|vm/vm-1");
+        assert!(vm_entry.and_then(|e| e.column("maxMemoryBytes")).is_some());
+        assert_eq!(snap.extras().len(), 10);
+
+        let rate = SwapRate {
+            vcenter_id: "vc1".to_string(),
+            kind: VIRTUAL_MACHINE.to_string(),
+            external_id: "vm/vm-1".to_string(),
+            out: Some(128.0),
+            back_in: Some(64.0),
+            source: "vSphere".to_string(),
+            observed_at: t1,
+        };
+        assert_eq!(rate.metrics().len(), 2);
+        let derived = SwapRate {
+            kind: RESOURCE_POOL.to_string(),
+            source: "Derived".to_string(),
+            back_in: Some(-1.0),
+            ..rate
+        };
+        assert_eq!(derived.metrics().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn inventory_flush_upserts_vmware_resources_and_computes_swap_rates_on_live_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let vcenter_id = Uuid::new_v4();
+        seed(
+            &pool,
+            &project_id.to_string(),
+            "Project",
+            serde_json::json!({ "_id": project_id, "name": "VMware", "slug": "vmware" }),
+        )
+        .await?;
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "VMwareVCenter"
+               ("_id", "projectId", "name", "slug", "collectionMethod", "collectionIntervalInMinutes",
+                "collectionSettingsVersion", "isVCenterPasswordSet", "isArchived",
+                "isAiInvestigationEnabled", "aiRemediationMode", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'vc-test', 'vc-test', 'Probe', 5, 1, FALSE, FALSE, FALSE, 'Off', 1, NOW(), NOW())"#,
+        )
+        .bind(vcenter_id)
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        let Some(vm_id) = resolve_identity(&[
+            kv("vcenter.vm.id", "vm-swap-1"),
+            kv("vcenter.vm.name", "db"),
+        ]) else {
+            return Ok(());
+        };
+        let t1 = Utc::now();
+        let t2 = t1 + ChronoDuration::seconds(60);
+
+        // First flush with measured vSphere swap rate.
+        let mut snap1 = VMwareSnapshot::default();
+        snap1.observe(
+            &vm_id,
+            &mk_reading("vcenter.vm.memory.swapped", 10.0, t1, &[]),
+        );
+        snap1.observe(
+            &vm_id,
+            &mk_reading("vcenter.vm.memory.swap_out.rate", 2048.0, t1, &[]),
+        );
+        let mut inv1 = VMwareInventory::default();
+        inv1.vcenters.insert(vcenter_id.to_string(), snap1);
+        assert!(!inv1.is_empty());
+        let rates1 = inv1.flush(&pool, &project_id.to_string()).await;
+        assert_eq!(rates1.len(), 1);
+        assert_eq!(rates1[0].source, "vSphere");
+        assert_eq!(rates1[0].out, Some(2048.0));
+
+        // Second direct metric update at t2 derives swap rate from swapped bytes delta.
+        let mut snap2 = VMwareSnapshot::default();
+        snap2.observe(
+            &vm_id,
+            &mk_reading("vcenter.vm.memory.swapped", 70.0, t2, &[]),
+        );
+        let entries2: Vec<VMwareEntry> = snap2.entries.into_values().collect();
+        let rates2 = update_latest_metrics(
+            &pool,
+            &project_id.to_string(),
+            &vcenter_id.to_string(),
+            &entries2,
+        )
+        .await?;
+        assert_eq!(rates2.len(), 1);
+        assert_eq!(rates2[0].source, "Derived");
+
+        // Invalid UUID triggers logged error release branch without panicking.
+        let mut bad_snap = VMwareSnapshot::default();
+        bad_snap.observe(&vm_id, &mk_reading("vcenter.vm.cpu.usage", 50.0, t2, &[]));
+        let mut bad_inv = VMwareInventory::default();
+        bad_inv.vcenters.insert("not-a-uuid".to_string(), bad_snap);
+        bad_inv
+            .vcenters
+            .insert(Uuid::new_v4().to_string(), VMwareSnapshot::default());
+        assert!(bad_inv.flush(&pool, "not-a-uuid").await.is_empty());
+        Ok(())
+    }
+}

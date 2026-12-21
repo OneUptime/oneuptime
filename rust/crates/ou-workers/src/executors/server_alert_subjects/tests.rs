@@ -1735,3 +1735,393 @@ fn backups_turned_off_are_told_once_and_any_other_stop_again_a_day_on() -> TestR
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn live_subject_signals_wording_fallbacks_and_capacity_email_coverage() -> TestResult {
+    // 1. Wording fallbacks when optional signals are None or have specific queues/digits.
+    let (bt_ok, _) = background_work_text(false, "srv", None);
+    assert!(bt_ok.contains("runs again"));
+    let (_, bt_late1) = background_work_text(
+        true,
+        "srv",
+        Some(&BackgroundWorkSignal {
+            is_failing: true,
+            without_workers: Vec::new(),
+            overdue: Some(("Worker".into(), 1)),
+        }),
+    );
+    assert!(bt_late1.contains("1 scheduled job"));
+    let (_, bt_notif) = background_work_text(
+        true,
+        "srv",
+        Some(&BackgroundWorkSignal {
+            is_failing: true,
+            without_workers: vec![NOTIFICATIONS_QUEUE.into()],
+            overdue: None,
+        }),
+    );
+    assert!(bt_notif.contains("subscriber notifications wait"));
+    let (_, bt_other) = background_work_text(
+        true,
+        "srv",
+        Some(&BackgroundWorkSignal {
+            is_failing: true,
+            without_workers: vec!["Custom".into()],
+            overdue: None,
+        }),
+    );
+    assert!(bt_other.contains("their jobs wait"));
+    let (_, bt_empty) = background_work_text(true, "srv", None);
+    assert!(bt_empty.contains("No server takes OneUptime's background jobs"));
+
+    let (_, pg_none) = postgres_connections_text(true, "srv", None);
+    assert!(pg_none.contains("max_connections"));
+    let (_, pg_ok) = postgres_connections_text(false, "srv", None);
+    assert!(pg_ok.contains("safe limits"));
+
+    let (_, ch_none_fail) = clickhouse_disk_text(true, "srv", None);
+    assert!(ch_none_fail.contains("almost full"));
+    let (_, ch_none_ok) = clickhouse_disk_text(false, "srv", None);
+    assert!(ch_none_ok.contains("no longer almost full"));
+
+    // ClickHouse JSON number deserializer accepts numeric & string, rejects bool.
+    let parsed_num: ClickhouseDiskRow = serde_json::from_value(json!({
+        "host": "h1", "disk_name": "default", "free_space": "100", "total_space": 1000
+    }))?;
+    assert_eq!(parsed_num.free_space, 100.0);
+    assert!(serde_json::from_value::<ClickhouseDiskRow>(json!({
+        "host": "h1", "disk_name": "default", "free_space": true, "total_space": 1000
+    }))
+    .is_err());
+
+    // 2. Live PG capacity email coverage & signal readers.
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    assert!(
+        !is_told_by_capacity_email(
+            &pool,
+            ServerAlertSubject::Email,
+            ServerAlertCondition::Failing,
+            now
+        )
+        .await
+    );
+    assert!(
+        !is_told_by_capacity_email(
+            &pool,
+            ServerAlertSubject::ClickhouseDisk,
+            ServerAlertCondition::Failing,
+            now
+        )
+        .await
+    );
+    crate::test_helpers::seed_row(
+        &pool,
+        "",
+        "InstanceHealthLog",
+        json!({
+            "eventType": "ClickHouseCapacityNotification",
+            "status": "NotificationActive",
+            "message": "ClickHouse disk near capacity",
+            "metadata": {},
+            "createdAt": now.to_rfc3339()
+        }),
+    )
+    .await?;
+    assert!(
+        is_told_by_capacity_email(
+            &pool,
+            ServerAlertSubject::ClickhouseDisk,
+            ServerAlertCondition::Failing,
+            now
+        )
+        .await
+    );
+    // Postgres connection usage reader against live PG.
+    let _ = read_postgres_connections(&pool).await;
+    Ok(())
+}
+
+#[test]
+fn wording_covers_all_subjects_reminders_channels_backups_replicas_and_twilio_codes() {
+    let now = Utc::now();
+    let empty_sig = SubjectSignals::of_sending(ServerSendingStates::default());
+
+    // text() across Email, ClickhouseDisk, ClickhouseBackpressure, GlobalProbes & reminder without since
+    for (subject, condition, is_reminder) in [
+        (
+            ServerAlertSubject::ClickhouseBackpressure,
+            ServerAlertCondition::Failing,
+            false,
+        ),
+        (
+            ServerAlertSubject::ClickhouseBackpressure,
+            ServerAlertCondition::Working,
+            false,
+        ),
+        (
+            ServerAlertSubject::ClickhouseDisk,
+            ServerAlertCondition::Failing,
+            false,
+        ),
+        (
+            ServerAlertSubject::Email,
+            ServerAlertCondition::Failing,
+            false,
+        ),
+        (
+            ServerAlertSubject::Email,
+            ServerAlertCondition::Working,
+            false,
+        ),
+        (
+            ServerAlertSubject::GlobalProbes,
+            ServerAlertCondition::Failing,
+            true,
+        ),
+        (
+            ServerAlertSubject::GlobalProbes,
+            ServerAlertCondition::Working,
+            false,
+        ),
+    ] {
+        let msg = SubjectMessage {
+            subject,
+            condition,
+            is_reminder,
+            about: None,
+            since: None,
+            channels: Vec::new(),
+        };
+        let (title, body) = text(&msg, "srv.test", &empty_sig, now);
+        assert!(!title.is_empty() && !body.is_empty());
+        if is_reminder {
+            assert!(title.starts_with("Still: "));
+        }
+    }
+
+    // channel_text across Sms, Call, WhatsApp, Telegram, Push (failing without since & working)
+    for subj in [
+        ServerAlertSubject::Sms,
+        ServerAlertSubject::Call,
+        ServerAlertSubject::WhatsApp,
+        ServerAlertSubject::Telegram,
+        ServerAlertSubject::Push,
+    ] {
+        let (tf, bf) = channel_text(subj, true, "srv", None, now);
+        assert!(tf.contains("stopped working"));
+        assert!(!bf.is_empty());
+        let (tw, bw) = channel_text(subj, false, "srv", None, now);
+        assert!(tw.contains("again") && bw.contains("again"));
+    }
+
+    // custom_channels_text: 0 failing, 1 failing without reason & !pages_everyone, 2 failing (one without reason)
+    let (_, cc0) = custom_channels_text(true, "srv", &[]);
+    assert!(cc0.contains("A custom channel"));
+    let (_, cc1) = custom_channels_text(
+        true,
+        "srv",
+        &[CustomChannelFact {
+            id: "c1".into(),
+            name: "Ops".into(),
+            failing_since: Some(now),
+            last_delivered_at: None,
+            reason: None,
+            pages_everyone: false,
+        }],
+    );
+    assert!(cc1.contains("Pages through it do not arrive."));
+    let (_, cc2) = custom_channels_text(
+        true,
+        "srv",
+        &[
+            CustomChannelFact {
+                id: "c1".into(),
+                name: "A".into(),
+                failing_since: Some(now),
+                last_delivered_at: None,
+                reason: None,
+                pages_everyone: false,
+            },
+            CustomChannelFact {
+                id: "c2".into(),
+                name: "B".into(),
+                failing_since: Some(now),
+                last_delivered_at: None,
+                reason: Some("HTTP 503".into()),
+                pages_everyone: true,
+            },
+        ],
+    );
+    assert!(cc2.contains("B (HTTP 503) and A"));
+
+    // workspace_app_problem_words all arms
+    assert_eq!(
+        workspace_app_problem_words(WorkspaceAppProblem::SettingMissing),
+        None
+    );
+    for p in [
+        WorkspaceAppProblem::SigningSecretRefused,
+        WorkspaceAppProblem::ClientCredentialsRefused,
+        WorkspaceAppProblem::SecretExpired,
+        WorkspaceAppProblem::SecretInvalid,
+        WorkspaceAppProblem::AppNotFound,
+        WorkspaceAppProblem::TenantNotFound,
+        WorkspaceAppProblem::AppDisabled,
+        WorkspaceAppProblem::SignInRefused,
+        WorkspaceAppProblem::BotRefused,
+        WorkspaceAppProblem::BotAppIdMismatch,
+        WorkspaceAppProblem::BotCloudMismatch,
+    ] {
+        assert!(workspace_app_problem_words(p).is_some());
+    }
+
+    // backups_text edge arms (working without ago, Late without ago, stale without ago, failing without reason)
+    let (_, bk_ok) = backups_text(false, "srv", None, now);
+    assert!(bk_ok.contains("backed up again"));
+    let (_, bk_late_none) = backups_text(
+        true,
+        "srv",
+        Some(&BackupsSignal {
+            is_failing: true,
+            is_stale: true,
+            is_confirmed: false,
+            last_backup_at: None,
+            reason: None,
+            schedule_stop: Some(BackupScheduleStop::Late),
+        }),
+        now,
+    );
+    assert!(bk_late_none.contains("none ran when its schedule said"));
+    let (_, bk_stale_none) = backups_text(
+        true,
+        "srv",
+        Some(&BackupsSignal {
+            is_failing: true,
+            is_stale: true,
+            is_confirmed: false,
+            last_backup_at: None,
+            reason: None,
+            schedule_stop: None,
+        }),
+        now,
+    );
+    assert!(bk_stale_none.contains("Nothing has backed up srv for more than"));
+    let (_, bk_fail_none) = backups_text(true, "srv", None, now);
+    assert!(bk_fail_none.contains("the last backup did not finish"));
+
+    // probe_work_refused_text: 0/1 empty-name replica with 0 probes, and 2 replicas with 0 probes
+    let (_, pr0) = probe_work_refused_text(true, "srv", None, now);
+    assert!(pr0.contains("An App replica of srv"));
+    let two_rep = ProbeWorkRefusals {
+        replicas: vec![
+            ou_admin::probe_work_refusals::ProbeWorkRefusal {
+                replica: "app-1".into(),
+                since: now,
+                last_refusing_at: now,
+                is_refusing_now: true,
+                asked: 10,
+                refused: 8,
+                probes: 0,
+            },
+            ou_admin::probe_work_refusals::ProbeWorkRefusal {
+                replica: "app-2".into(),
+                since: now,
+                last_refusing_at: now,
+                is_refusing_now: true,
+                asked: 10,
+                refused: 8,
+                probes: 0,
+            },
+        ],
+        replicas_reporting: 2,
+    };
+    let (_, pr2) = probe_work_refused_text(true, "srv", Some(&two_rep), now);
+    assert!(pr2.contains("app-1 and app-2. So "));
+
+    // valkey_pressure_text None signal + global_runner_label (unnamed & already containing "Runner")
+    let (_, vp_none) = valkey_pressure_text(true, "srv", None);
+    assert!(vp_none.contains("memory or eviction pressure"));
+    let runner_id = Uuid::new_v4();
+    assert_eq!(
+        global_runner_label(&GlobalRunner {
+            id: runner_id,
+            name: Some("  ".into()),
+            last_alive: None,
+            marked_offline_at: None,
+        }),
+        format!("Global Runner {runner_id}")
+    );
+    assert_eq!(
+        global_runner_label(&GlobalRunner {
+            id: runner_id,
+            name: Some("EU Runner 1".into()),
+            last_alive: None,
+            marked_offline_at: None,
+        }),
+        "EU Runner 1"
+    );
+
+    // twilio_code_words edge cases (4-digit, leading 0, trailing alnum, unknown 5-digit)
+    assert_eq!(twilio_code_words(Some("Twilio error 1234")), None);
+    assert_eq!(twilio_code_words(Some("Twilio error 01234")), None);
+    assert_eq!(twilio_code_words(Some("Twilio error 21211x")), None);
+    assert_eq!(
+        twilio_code_words(Some("Twilio error 99999 failed")).as_deref(),
+        Some("Twilio error 99999.")
+    );
+
+    // clickhouse_disk_text with signal failing & working + capacity_event_of all arms
+    let disk_sig = ClickhouseDiskSignal {
+        host: "ch-1".into(),
+        disk_name: "default".into(),
+        percent: 94.7,
+        critical_percent: 90.0,
+        is_failing: true,
+    };
+    assert!(clickhouse_disk_text(true, "srv", Some(&disk_sig))
+        .1
+        .contains("94% full"));
+    assert!(clickhouse_disk_text(false, "srv", Some(&disk_sig))
+        .1
+        .contains("no longer almost full"));
+    assert_eq!(
+        capacity_event_of(ServerAlertSubject::ValkeyPressure),
+        Some("ValkeyCapacityNotification")
+    );
+    assert_eq!(
+        capacity_event_of(ServerAlertSubject::PostgresConnections),
+        Some("PostgresConnectionCapacityNotification")
+    );
+}
+
+#[tokio::test]
+async fn read_subject_signals_degrades_gracefully_when_pg_and_ch_are_unreachable(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let bad_pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(80))
+        .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+    let bad_ch = crate::test_helpers::unreachable_ch_client()?;
+    let mut env = ou_config::EnvSource::new();
+    env.set("SERVER_PRODUCTS", "monitors,on-call,runbooks");
+    let features = ou_db_pg::enterprise_features::CommunityEditionFeatures;
+    let sig = read_subject_signals(
+        &bad_pool,
+        Some(&bad_ch),
+        None,
+        &env,
+        &features,
+        ServerSendingStates::default(),
+        Utc::now(),
+    )
+    .await;
+    assert!(sig.global_probes.is_none());
+    assert!(sig.global_runners.is_none());
+    assert!(sig.clickhouse_disk.is_none());
+    assert!(sig.backups.is_none());
+    assert!(read_valkey_pressure(None, &env).await.is_none());
+    assert!(read_clickhouse_backpressure(None).await.is_none());
+    Ok(())
+}

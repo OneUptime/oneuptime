@@ -1962,6 +1962,13 @@ pub async fn tell_master_admins_server_alerts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::execution::DeadlineReason;
+    use crate::test_helpers::seed_row;
+    use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+    use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration as StdDuration;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -2279,6 +2286,28 @@ mod tests {
             ..plan.messages[0].clone()
         };
         assert_eq!(names(&two.items), "Title of clickhouse and Title of valkey");
+
+        // Multi-finding Cleared (>3 items -> "and 2 more") & <=3 items, plus multi-finding StillOpen!
+        let cleared_many = FindingAlertMessage {
+            change: FindingAlertChange::Cleared,
+            ..plan.messages[0].clone()
+        };
+        let (ct_many, cb_many) = text(&cleared_many, "OneUptime", now);
+        assert_eq!(ct_many, "5 things no longer to fix on OneUptime");
+        assert!(cb_many.contains("and 2 more"));
+        let cleared_two = FindingAlertMessage {
+            change: FindingAlertChange::Cleared,
+            ..two.clone()
+        };
+        let (_ct_two, cb_two) = text(&cleared_two, "OneUptime", now);
+        assert!(!cb_two.contains("more"));
+        let still_many = FindingAlertMessage {
+            change: FindingAlertChange::StillOpen,
+            ..plan.messages[0].clone()
+        };
+        let (st_many, sb_many) = text(&still_many, "OneUptime", now);
+        assert_eq!(st_many, "5 things still to fix on OneUptime");
+        assert!(sb_many.contains("for a day or more"));
         Ok(())
     }
 
@@ -2410,6 +2439,280 @@ mod tests {
             ServerAlertCondition::Failing,
             now
         ));
+        Ok(())
+    }
+
+    struct CountingSenders {
+        allow: bool,
+        pushes: AtomicUsize,
+        sms: AtomicUsize,
+        emails: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ServerAlertSenders for CountingSenders {
+        async fn push(&self, _title: &str, _body: &str, _click_action: &str) -> bool {
+            self.pushes.fetch_add(1, Ordering::SeqCst);
+            self.allow
+        }
+        async fn sms(&self, _to: &str, _text: &str) -> bool {
+            self.sms.fetch_add(1, Ordering::SeqCst);
+            self.allow
+        }
+        async fn email(&self, _to: &str, _title: &str, _body: &str) -> bool {
+            self.emails.fetch_add(1, Ordering::SeqCst);
+            self.allow
+        }
+    }
+
+    #[tokio::test]
+    async fn live_server_senders_tell_findings_tell_subjects_and_job_end_to_end() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pg_service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(128));
+        let mut deps = ExecutorDeps::new(pool.clone(), pg_service, cache);
+        if let Ok(ch_url) = std::env::var("OU_TEST_CLICKHOUSE_URL") {
+            if let Ok(ch) = ClickHouseClient::new(ClickHouseConfig::new(ch_url)) {
+                deps = deps.with_clickhouse(ch);
+            }
+        }
+        if let Ok(vk_url) = std::env::var("OU_TEST_VALKEY_URL") {
+            if let Ok(vk) = ValkeyCacheBackend::connect(&vk_url).await {
+                deps = deps.with_valkey(Arc::new(vk));
+            }
+        }
+        let now = Utc::now();
+
+        // 1. ServerSenders with no master-admin devices, then iOS + Android devices, SMS, Email.
+        let senders = ServerSenders::new(&deps);
+        assert!(format!("{senders:?}").contains("ServerSenders"));
+        let push_none = senders.send_push("T", "B", "/admin/health").await;
+        assert!(!push_none.took);
+
+        let admin_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            "",
+            "User",
+            json!({
+                "_id": admin_id,
+                "email": "master@example.com",
+                "name": "Master",
+                "isMasterAdmin": true,
+                "isDisabled": false,
+                "isBlocked": false
+            }),
+        )
+        .await?;
+        let push_proj_id = Uuid::new_v4();
+        let push_pid_str = push_proj_id.to_string();
+        seed_row(
+            &pool,
+            &push_pid_str,
+            "Project",
+            json!({ "_id": push_proj_id, "name": "PushProj", "slug": "push-proj" }),
+        )
+        .await?;
+        for (dtype, tok) in [
+            ("ios", "ExponentPushToken[ios]"),
+            ("android", "ExponentPushToken[and]"),
+        ] {
+            seed_row(
+                &pool,
+                &push_pid_str,
+                "UserPush",
+                json!({
+                    "userId": admin_id,
+                    "deviceToken": tok,
+                    "deviceType": dtype,
+                    "deviceName": "Phone",
+                    "isVerified": true
+                }),
+            )
+            .await?;
+        }
+        // Without Expo mock or SMS/SMTP configured, all three fail cleanly and exercise ServerSenders.
+        assert!(!senders.push("Title", "Body", "/admin/health").await);
+        assert!(!senders.sms("+15551234567", "Body").await);
+        assert!(!senders.email("master@example.com", "Title", "Body").await);
+        let admins = read_master_admins(&pool).await?;
+        assert_eq!(admins.len(), 1);
+        assert_eq!(admins[0].email, "master@example.com");
+
+        // 2. are_findings_told_by_email against live InstanceHealthLog.
+        assert!(!are_findings_told_by_email(&pool, &[], ServerAlertCondition::Failing, now).await);
+        assert!(
+            !are_findings_told_by_email(
+                &pool,
+                &["unknown-kind"],
+                ServerAlertCondition::Failing,
+                now
+            )
+            .await
+        );
+        seed_row(
+            &pool,
+            "",
+            "InstanceHealthLog",
+            json!({
+                "eventType": "QueueBacklogNotification",
+                "status": "NotificationActive",
+                "message": "Queue backlog notification active",
+                "metadata": {},
+                "createdAt": now.to_rfc3339()
+            }),
+        )
+        .await?;
+        assert!(
+            are_findings_told_by_email(
+                &pool,
+                &["queue-backlog"],
+                ServerAlertCondition::Failing,
+                now
+            )
+            .await
+        );
+        assert!(
+            !are_findings_told_by_email(
+                &pool,
+                &["queue-backlog"],
+                ServerAlertCondition::Working,
+                now
+            )
+            .await
+        );
+
+        // 3. Seed an open HealthFindingHistory period (check_count = 3) so tell_findings fires!
+        let opened = now - Duration::minutes(10);
+        let finding_json = json!({
+            "id": "tls-cert",
+            "level": "fix",
+            "title": "TLS cert expiring",
+            "sentence": "TLS cert expires tomorrow.",
+            "fixSentence": "Renew it.",
+            "adminPath": "/admin/health"
+        });
+        sqlx::query(
+            r#"INSERT INTO "InstanceHealthFindingPeriod"
+               ("_id", "findingKey", "findingId", "level", "lastLevel", "openedAt", "lastSeenAt",
+                "checkCount", "clearCheckCount", "worstFinding", "lastFinding", "version",
+                "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, 'fix', 'fix', $4, $5, 3, 0, $6::jsonb, $6::jsonb, 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind("tls-cert")
+        .bind("tls-cert")
+        .bind(opened)
+        .bind(now)
+        .bind(&finding_json)
+        .execute(&pool)
+        .await?;
+
+        // Configure GlobalConfig with SendGrid + SMS + Admin Email + Push enabled (and clear failing health recorded by step 1), and run tell_master_admins_with!
+        sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "serverAlertPhoneNumber" = '+15550001111',
+                   "isServerAlertPushOn" = TRUE,
+                   "adminNotificationEmail" = 'ops@example.com',
+                   "emailServerType" = 'Sendgrid',
+                   "sendgridApiKey" = 'sg-test-key',
+                   "sendgridFromEmail" = 'noreply@example.com',
+                   "sendgridFromName" = 'OneUptime',
+                   "serverSendingHealth" = NULL
+               WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+        )
+        .execute(&pool)
+        .await?;
+        let dest_sender = ServerAlertDestinationSender::new(&deps);
+        let ok_senders = CountingSenders {
+            allow: true,
+            pushes: AtomicUsize::new(0),
+            sms: AtomicUsize::new(0),
+            emails: AtomicUsize::new(0),
+        };
+        let told = tell_master_admins_with(&deps, &ok_senders, &dest_sender, now).await?;
+        assert!(told >= 1);
+        assert!(
+            ok_senders.pushes.load(Ordering::SeqCst)
+                + ok_senders.sms.load(Ordering::SeqCst)
+                + ok_senders.emails.load(Ordering::SeqCst)
+                >= 1
+        );
+
+        // Also exercise all-channels-refused branch in tell_findings + MasterAdmins fallback!
+        let fail_senders = CountingSenders {
+            allow: false,
+            pushes: AtomicUsize::new(0),
+            sms: AtomicUsize::new(0),
+            emails: AtomicUsize::new(0),
+        };
+        let settings = ServerAlertSettings::of(
+            Some("+15550001111".into()),
+            Some(true),
+            Some("ops@example.com".into()),
+            false,
+            None,
+        );
+        let out = FindingAlertsOut {
+            server_name: "OneUptime",
+            health_url: Some("https://status.example.com/admin/health"),
+            is_enterprise_edition: false,
+            senders: &fail_senders,
+        };
+        assert!(format!("{out:?}").contains("FindingAlertsOut"));
+        let mut dests = TellDestinations::new(
+            Vec::new(),
+            None,
+            &dest_sender,
+            "OneUptime",
+            DestinationLinks::of(&deps),
+            now,
+        );
+        let res_fail = tell_findings(
+            &pool,
+            None,
+            &settings,
+            &ServerSendingStates::default(),
+            out,
+            &mut dests,
+            now,
+        )
+        .await;
+        assert_eq!(res_fail.messages_told, 0);
+        assert!(res_fail.has_state_changed);
+        // Exercise Push, Sms, Email channels when all server sending states have no setup problem.
+        let working_all = ServerSendingStates {
+            email: crate::executors::server_sending_states::state_of(None, None),
+            sms: crate::executors::server_sending_states::state_of(None, None),
+            call: crate::executors::server_sending_states::state_of(None, None),
+            push: crate::executors::server_sending_states::state_of(None, None),
+        };
+        let out_ok = FindingAlertsOut {
+            senders: &ok_senders,
+            ..out
+        };
+        let res_ok = tell_findings(
+            &pool,
+            None,
+            &settings,
+            &working_all,
+            out_ok,
+            &mut dests,
+            now,
+        )
+        .await;
+        assert_eq!(res_ok.messages_told, 1);
+
+        // 4. tell_master_admins_server_alerts with expired deadline & live lease!
+        let expired = JobDeadline::with_timeout(StdDuration::from_secs(60));
+        expired.end(DeadlineReason::Timeout("expired".into()));
+        assert_eq!(tell_master_admins_server_alerts(&deps, &expired).await?, 0);
+        let _ = tell_master_admins_server_alerts(&deps, &JobDeadline::none()).await?;
         Ok(())
     }
 }

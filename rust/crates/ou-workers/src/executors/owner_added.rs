@@ -1576,6 +1576,12 @@ pub(crate) async fn send_owner_added(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_helpers::{capture_mail_service, seed_row, test_deps};
+    use chrono::Duration as ChronoDuration;
+    use ou_config::EnvSource;
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::time::Duration;
 
     #[test]
     fn records_are_named_by_number_and_title() {
@@ -1587,6 +1593,8 @@ mod tests {
         assert_eq!(record_identifier(None, None, "DB down"), "DB down");
         assert_eq!(number_label(None, Some(3)), "#3");
         assert_eq!(number_label(Some(""), None), "");
+        assert_eq!(or_no_description(None), "No description provided");
+        assert_eq!(or_no_description(Some("Custom".to_string())), "Custom");
     }
 
     #[test]
@@ -1616,5 +1624,455 @@ mod tests {
                 spec.record_column
             );
         }
+    }
+
+    #[tokio::test]
+    async fn live_owner_added_requests_for_every_words_variant_and_send_owner_added(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let now = Utc::now();
+
+        let proj_id = Uuid::parse_str(
+            &seed_row(&pool, "", "Project", json!({ "name": "OwnerAddedProj" })).await?,
+        )?;
+        let pid_str = proj_id.to_string();
+        let user_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                "",
+                "User",
+                json!({ "email": "oa@example.com", "name": "OA User" }),
+            )
+            .await?,
+        )?;
+        let non_member_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                "",
+                "User",
+                json!({ "email": "outsider@example.com", "name": "Outsider" }),
+            )
+            .await?,
+        )?;
+        let team_id = Uuid::parse_str(
+            &seed_row(&pool, &pid_str, "Team", json!({ "name": "Platform" })).await?,
+        )?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "TeamMember",
+            json!({ "teamId": team_id, "userId": user_id, "hasAcceptedInvitation": true }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "UserEmail",
+            json!({ "userId": user_id, "email": "oa@example.com", "verificationCode": "1", "isVerified": true }),
+        )
+        .await?;
+
+        let (mail_svc, sent_emails) = capture_mail_service(&pool, false);
+        let deps = test_deps(pool.clone()).with_mail_service(mail_svc);
+
+        // 1. Resource with ownership_note (OnCallDutyPolicy)
+        let ocp_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "OnCallDutyPolicy",
+                json!({ "name": "Primary On-Call", "description": "24/7 rotation" }),
+            )
+            .await?,
+        )?;
+        let ocp_spec =
+            find_owner_added_spec_by_job("OnCallDutyPolicyOwner:SendOwnerAddedNotification")
+                .ok_or("ocp spec missing")?;
+        let ocp_req = owner_added_request(&deps, ocp_spec, proj_id, ocp_id, user_id, None)
+            .await
+            .ok_or("expected ocp req")?;
+        assert!(ocp_req.email_envelope.vars.contains_key("ownershipNote"));
+        // Missing record returns None
+        assert!(
+            owner_added_request(&deps, ocp_spec, proj_id, Uuid::new_v4(), user_id, None)
+                .await
+                .is_none()
+        );
+
+        // 2. CloudResource: both "resource" and "environment" kinds
+        let cr_res_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "CloudResource",
+                json!({
+                    "name": "prod-vpc",
+                    "cloudResourceKind": "resource",
+                    "resourceIdentifier": "arn:aws:ec2:us-east-1:1:vpc/1"
+                }),
+            )
+            .await?,
+        )?;
+        let cr_env_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "CloudResource",
+                json!({
+                    "name": "staging-env",
+                    "cloudResourceKind": "environment",
+                    "resourceIdentifier": "env-staging-1"
+                }),
+            )
+            .await?,
+        )?;
+        let cr_spec = find_owner_added_spec_by_job("CloudResourceOwner:SendOwnerAddedNotification")
+            .ok_or("cr spec missing")?;
+        let cr_res_req =
+            owner_added_request(&deps, cr_spec, proj_id, cr_res_id, user_id, None).await;
+        let cr_env_req =
+            owner_added_request(&deps, cr_spec, proj_id, cr_env_id, user_id, None).await;
+        assert!(cr_res_req
+            .as_ref()
+            .is_some_and(|r| r.email_envelope.subject.contains("cloud resource")));
+        assert!(cr_env_req
+            .as_ref()
+            .is_some_and(|r| r.email_envelope.subject.contains("cloud environment")));
+
+        // 3. DataStore (DataSecurity on & off) + DataAsset (with schemaName & without) + DataPipeline (jobName & namespace fallback)
+        let ds_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "DataStore",
+                json!({
+                    "name": "Warehouse",
+                    "storeKey": "warehouse-1",
+                    "kind": "Postgres",
+                    "environment": "Production",
+                    "exposure": "Internal",
+                    "sensitivity": "Confidential"
+                }),
+            )
+            .await?,
+        )?;
+        let ds_spec = find_owner_added_spec_by_job("DataStoreOwner:SendOwnerAddedNotification")
+            .ok_or("ds spec missing")?;
+        let ds_req_on = owner_added_request(&deps, ds_spec, proj_id, ds_id, user_id, None).await;
+        assert!(ds_req_on
+            .as_ref()
+            .and_then(|r| r.email_envelope.vars.get("dataStoreViewLink"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.contains("data-security/stores")));
+
+        let mut env_off = EnvSource::new();
+        env_off.set("SERVER_PRODUCTS", "monitors");
+        let mut deps_off = deps.clone();
+        deps_off.env = Arc::new(env_off);
+        let ds_req_off =
+            owner_added_request(&deps_off, ds_spec, proj_id, ds_id, user_id, None).await;
+        assert!(ds_req_off
+            .as_ref()
+            .and_then(|r| r.email_envelope.vars.get("dataStoreViewLink"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.contains("data-observability/stores")));
+
+        let da_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "DataAsset",
+                json!({
+                    "name": "orders",
+                    "schemaName": "analytics",
+                    "dataStoreName": "Warehouse",
+                    "dataStoreId": ds_id,
+                    "assetKey": "analytics.orders",
+                    "assetKind": "Table"
+                }),
+            )
+            .await?,
+        )?;
+        let da_spec = find_owner_added_spec_by_job("DataAssetOwner:SendOwnerAddedNotification")
+            .ok_or("da spec missing")?;
+        let da_req = owner_added_request(&deps, da_spec, proj_id, da_id, user_id, None).await;
+        assert!(da_req
+            .as_ref()
+            .is_some_and(|r| r.email_envelope.subject.contains("analytics.orders")));
+
+        let dp_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "DataPipeline",
+                json!({
+                    "jobName": "",
+                    "jobNamespace": "etl.nightly",
+                    "pipelineKey": "etl.nightly"
+                }),
+            )
+            .await?,
+        )?;
+        let dp_spec = find_owner_added_spec_by_job("DataPipelineOwner:SendOwnerAddedNotification")
+            .ok_or("dp spec missing")?;
+        let dp_req = owner_added_request(&deps, dp_spec, proj_id, dp_id, user_id, None).await;
+        assert!(dp_req
+            .as_ref()
+            .is_some_and(|r| r.email_envelope.subject.contains("etl.nightly")));
+
+        // 4. SLO (Calendar Month & rolling)
+        let slo_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "ServiceLevelObjective",
+                json!({
+                    "name": "API Availability",
+                    "windowType": "Calendar Month",
+                    "windowDays": 30,
+                    "targetPercentage": 99.9,
+                    "atRiskThresholdPercentage": 20,
+                    "sliType": "MonitorAvailability",
+                    "sloStatus": "Healthy",
+                    "multiMonitorMode": "All"
+                }),
+            )
+            .await?,
+        )?;
+        let slo_spec = find_owner_added_spec_by_job("SloOwners:SendOwnerAddedNotification")
+            .ok_or("slo spec missing")?;
+        let slo_req = owner_added_request(&deps, slo_spec, proj_id, slo_id, user_id, None).await;
+        assert!(slo_req
+            .as_ref()
+            .and_then(|r| r.email_envelope.vars.get("message"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.contains("calendar month")));
+
+        // 5. Alert, IncidentEpisode, AlertEpisode, ScheduledMaintenance, Monitor
+        let inc_sev = seed_row(
+            &pool,
+            &pid_str,
+            "IncidentSeverity",
+            json!({ "name": "Sev1", "color": "#dc2626", "order": 1 }),
+        )
+        .await?;
+        let inc_state = seed_row(
+            &pool,
+            &pid_str,
+            "IncidentState",
+            json!({ "name": "Open", "color": "#f59e0b", "order": 1 }),
+        )
+        .await?;
+        let alrt_sev = seed_row(
+            &pool,
+            &pid_str,
+            "AlertSeverity",
+            json!({ "name": "High", "color": "#dc2626", "order": 1 }),
+        )
+        .await?;
+        let alrt_state = seed_row(
+            &pool,
+            &pid_str,
+            "AlertState",
+            json!({ "name": "Firing", "color": "#f59e0b", "order": 1 }),
+        )
+        .await?;
+        let sm_state = seed_row(
+            &pool,
+            &pid_str,
+            "ScheduledMaintenanceState",
+            json!({ "name": "Scheduled", "color": "#2563eb", "order": 1 }),
+        )
+        .await?;
+        let mon_status = seed_row(
+            &pool,
+            &pid_str,
+            "MonitorStatus",
+            json!({ "name": "Operational", "color": "#10b981", "priority": 1 }),
+        )
+        .await?;
+
+        let alert_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "Alert",
+                json!({
+                    "title": "Queue Lag",
+                    "alertNumber": 8,
+                    "alertNumberWithPrefix": "ALT-8",
+                    "alertSeverityId": alrt_sev,
+                    "currentAlertStateId": alrt_state
+                }),
+            )
+            .await?,
+        )?;
+        let inc_ep_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "IncidentEpisode",
+                json!({
+                    "title": "Payments Outage",
+                    "episodeNumber": 2,
+                    "episodeNumberWithPrefix": "IE-2",
+                    "incidentSeverityId": inc_sev,
+                    "currentIncidentStateId": inc_state
+                }),
+            )
+            .await?,
+        )?;
+        let alrt_ep_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "AlertEpisode",
+                json!({
+                    "title": "Cluster Alerts",
+                    "episodeNumber": 4,
+                    "alertSeverityId": alrt_sev,
+                    "currentAlertStateId": alrt_state
+                }),
+            )
+            .await?,
+        )?;
+        let sm_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "ScheduledMaintenance",
+                json!({
+                    "title": "DB Maintenance",
+                    "scheduledMaintenanceNumber": 11,
+                    "startsAt": now + ChronoDuration::hours(1),
+                    "endsAt": now + ChronoDuration::hours(2),
+                    "currentScheduledMaintenanceStateId": sm_state
+                }),
+            )
+            .await?,
+        )?;
+        let mon_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "Monitor",
+                json!({
+                    "name": "API Health",
+                    "monitorType": "API",
+                    "currentMonitorStatusId": mon_status
+                }),
+            )
+            .await?,
+        )?;
+
+        let ai_agent_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "AIAgent",
+                json!({
+                    "name": "FixBot",
+                    "description": "Automated code fixes",
+                    "key": "k-agent-1",
+                    "aiAgentVersion": "1.0.0"
+                }),
+            )
+            .await?,
+        )?;
+
+        for (job, rid, expected_tpl) in [
+            (
+                "AlertOwner:SendOwnerAddedEmail",
+                alert_id,
+                "AlertOwnerAdded.hbs",
+            ),
+            (
+                "IncidentEpisodeOwner:SendOwnerAddedEmail",
+                inc_ep_id,
+                "IncidentEpisodeOwnerAdded.hbs",
+            ),
+            (
+                "AlertEpisodeOwner:SendOwnerAddedEmail",
+                alrt_ep_id,
+                "AlertEpisodeOwnerAdded.hbs",
+            ),
+            (
+                "ScheduledMaintenanceOwner:SendOwnerAddedEmail",
+                sm_id,
+                "ScheduledMaintenanceOwnerAdded.hbs",
+            ),
+            (
+                "MonitorOwner:SendOwnerAddedEmail",
+                mon_id,
+                "MonitorOwnerAdded.hbs",
+            ),
+            (
+                "AIAgentOwner:SendOwnerAddedEmail",
+                ai_agent_id,
+                "AIAgentOwnerAdded.hbs",
+            ),
+        ] {
+            let sp = find_owner_added_spec_by_job(job).ok_or(format!("missing spec {job}"))?;
+            let req = owner_added_request(&deps, sp, proj_id, rid, user_id, None)
+                .await
+                .ok_or(format!("missing req for {job}"))?;
+            assert_eq!(
+                req.email_envelope.template_type.as_deref(),
+                Some(expected_tpl)
+            );
+        }
+
+        // 6. send_owner_added: team + duplicate user row + non-member row (ensures_setting = true on OnCallDutyPolicy)
+        seed_row(
+            &pool,
+            &pid_str,
+            "OnCallDutyPolicyOwnerTeam",
+            json!({ "onCallDutyPolicyId": ocp_id, "teamId": team_id, "isOwnerNotified": false }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "OnCallDutyPolicyOwnerUser",
+            json!({ "onCallDutyPolicyId": ocp_id, "userId": user_id, "isOwnerNotified": false }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "OnCallDutyPolicyOwnerUser",
+            json!({ "onCallDutyPolicyId": ocp_id, "userId": non_member_id, "isOwnerNotified": false }),
+        )
+        .await?;
+
+        // Also seed an owner row whose record is soft-deleted -> hits missing-record break & marks notified!
+        let gone_ocp = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "OnCallDutyPolicy",
+                json!({ "name": "Deleted Policy", "deletedAt": now }),
+            )
+            .await?,
+        )?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "OnCallDutyPolicyOwnerUser",
+            json!({ "onCallDutyPolicyId": gone_ocp, "userId": user_id, "isOwnerNotified": false }),
+        )
+        .await?;
+
+        let expired = JobDeadline::none();
+        expired.end(crate::execution::DeadlineReason::Timeout("expired".into()));
+        assert_eq!(send_owner_added(&deps, ocp_spec, &expired, now).await?, 0);
+
+        let deadline = JobDeadline::with_timeout(Duration::from_secs(30));
+        let processed = send_owner_added(&deps, ocp_spec, &deadline, now).await?;
+        assert_eq!(processed, 4);
+        // user_id was in both team + user rows -> emailed exactly ONCE! non_member_id & gone_ocp skipped!
+        assert_eq!(sent_emails.lock().await.len(), 1);
+
+        Ok(())
     }
 }

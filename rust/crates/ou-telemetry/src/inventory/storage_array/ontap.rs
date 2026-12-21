@@ -935,3 +935,668 @@ fn finish_capacity(array: &mut ArraySnapshot) {
         array.data_reduction_ratio = Some(logical / physical);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::otlp_codec::{AnyValue, KeyValue};
+    use chrono::Utc;
+
+    fn mk<'a>(metric: &'a str, value: f64, labels: &'a [KeyValue]) -> Reading<'a> {
+        Reading {
+            scope: "",
+            metric,
+            value,
+            observed_at: Utc::now(),
+            is_stale: false,
+            labels,
+        }
+    }
+
+    fn map(pairs: &[(&str, &str)]) -> Vec<KeyValue> {
+        pairs
+            .iter()
+            .map(|(k, v)| KeyValue {
+                key: (*k).to_string(),
+                value: AnyValue::String((*v).to_string()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn unit_version_fsx_and_fc_speed_helpers_cover_all_variants() {
+        assert_eq!(unit_of("netapp_metadata_collector_instances"), None);
+        assert_eq!(unit_of("netapp_node_labels"), None);
+        assert_eq!(unit_of("netapp_disk_stats_average_latency"), Some("ms"));
+        assert_eq!(unit_of("netapp_node_uptime"), Some("s"));
+        assert_eq!(unit_of("netapp_disk_power_on_hours"), Some("h"));
+        assert_eq!(unit_of("netapp_shelf_fan_rpm"), Some("rpm"));
+        assert_eq!(unit_of("netapp_shelf_temperature_reading"), Some("°C"));
+        assert_eq!(unit_of("netapp_shelf_power"), Some("W"));
+        assert_eq!(unit_of("netapp_nic_rx_bytes"), Some("bytes/s"));
+        assert_eq!(
+            unit_of("netapp_snapmirror_total_transfer_bytes"),
+            Some("bytes")
+        );
+        assert_eq!(unit_of("netapp_ems_events"), Some("count"));
+        assert_eq!(unit_of("netapp_health_ha_alerts"), Some("count"));
+        assert_eq!(unit_of("netapp_volume_read_latency"), Some("µs"));
+        assert_eq!(unit_of("netapp_volume_read_ops"), Some("ops/s"));
+        assert_eq!(unit_of("netapp_volume_read_data"), Some("bytes/s"));
+        assert_eq!(unit_of("netapp_node_cpu_busy"), Some("%"));
+        assert_eq!(unit_of("netapp_snapmirror_timestamp"), Some("s"));
+        assert_eq!(unit_of("netapp_nic_rx_total_errors"), Some("count"));
+        assert_eq!(
+            unit_of("netapp_aggr_logical_used_wo_snapshots"),
+            Some("bytes")
+        );
+        assert_eq!(unit_of("netapp_volume_size_total"), Some("bytes"));
+        assert_eq!(unit_of("netapp_aggr_efficiency_savings"), Some("bytes"));
+        assert_eq!(unit_of("netapp_something_else"), None);
+
+        assert_eq!(
+            version_of("NetApp Release 9.14.1P2: Mon Jan 01"),
+            Some("9.14.1P2".to_string())
+        );
+        assert_eq!(version_of("9.14.1"), Some("9.14.1".to_string()));
+        assert_eq!(version_of("unknown"), None);
+
+        assert!(is_fsx("FsxId0123456789abcdef0"));
+        assert!(!is_fsx("ontap-prod"));
+
+        assert_eq!(fc_speed("16Gb/s"), Some(2_000_000_000.0));
+        assert_eq!(fc_speed("1000Mb/s"), Some(125_000_000.0));
+        assert_eq!(fc_speed("auto"), None);
+        assert_eq!(fc_speed("0Gb/s"), None);
+    }
+
+    #[test]
+    fn ontap_extracts_all_objects_problems_ports_shelves_and_finishes_capacity() {
+        let mut array = ArraySnapshot::default();
+        let cases = vec![
+            (
+                "netapp_cluster_labels",
+                1.0,
+                vec![("cluster", "ontap-01"), ("uuid", "clu-uuid-1")],
+            ),
+            (
+                "netapp_cluster_new_status",
+                1.0,
+                vec![("cluster", "ontap-01")],
+            ),
+            (
+                "netapp_metadata_collector_instances",
+                5.0,
+                vec![("collector", "Rest"), ("object", "Health")],
+            ),
+            (
+                "netapp_metadata_component_status",
+                1.0,
+                vec![
+                    ("type", "collector"),
+                    ("name", "Rest"),
+                    ("target", "Lun"),
+                    ("reason", "no instances found"),
+                ],
+            ),
+            (
+                "netapp_health_ha_alerts",
+                1.0,
+                vec![
+                    ("node", "n1"),
+                    ("severity", "error"),
+                    ("state_description", "takeover disabled"),
+                ],
+            ),
+            ("netapp_health_ha_alerts", 0.0, vec![("node", "n1")]),
+            (
+                "netapp_health_disks_alerts",
+                1.0,
+                vec![("disk", "1.0.1"), ("severity", "warning")],
+            ),
+            (
+                "netapp_node_labels",
+                1.0,
+                vec![
+                    ("node", "n1"),
+                    ("model", "AFF-A400"),
+                    ("version", "NetApp Release 9.14.1P2: Jan"),
+                    ("ha_partner", "n2"),
+                    ("serial", "SN1"),
+                    ("location", "rack-1"),
+                    (
+                        "warnings",
+                        "There are no failed fans; 1 power supply failed",
+                    ),
+                ],
+            ),
+            ("netapp_node_new_status", 1.0, vec![("node", "n1")]),
+            ("netapp_node_avg_processor_busy", 42.5, vec![("node", "n1")]),
+            ("netapp_node_failed_fan", 0.0, vec![("node", "n1")]),
+            ("netapp_node_failed_power", 1.0, vec![("node", "n1")]),
+            ("netapp_node_uptime", 86400.0, vec![("node", "n1")]),
+            ("netapp_node_other", 1.0, vec![("node", "n1")]),
+            ("netapp_node_new_status", 0.0, vec![("node", "n2")]),
+            ("netapp_node_new_status", 1.0, vec![("node", "n3")]),
+            ("netapp_node_new_status", 1.0, vec![]),
+            (
+                "netapp_aggr_labels",
+                1.0,
+                vec![
+                    ("aggr", "aggr1"),
+                    ("node", "n1"),
+                    ("type", "ssd"),
+                    ("state", "online"),
+                    ("is_encrypted", "true"),
+                ],
+            ),
+            ("netapp_aggr_new_status", 1.0, vec![("aggr", "aggr1")]),
+            ("netapp_aggr_space_total", 10_000.0, vec![("aggr", "aggr1")]),
+            ("netapp_aggr_space_used", 4_000.0, vec![("aggr", "aggr1")]),
+            (
+                "netapp_aggr_space_available",
+                6_000.0,
+                vec![("aggr", "aggr1")],
+            ),
+            (
+                "netapp_aggr_inode_used_percent",
+                12.0,
+                vec![("aggr", "aggr1")],
+            ),
+            (
+                "netapp_aggr_logical_used_wo_snapshots_flexclones",
+                8_000.0,
+                vec![("aggr", "aggr1")],
+            ),
+            (
+                "netapp_aggr_physical_used_wo_snapshots_flexclones",
+                2_000.0,
+                vec![("aggr", "aggr1")],
+            ),
+            ("netapp_aggr_read_ops", 50.0, vec![("aggr", "aggr1")]),
+            ("netapp_aggr_space_total", 1.0, vec![]),
+            (
+                "netapp_svm_labels",
+                1.0,
+                vec![
+                    ("svm", "svm_data"),
+                    ("type", "data"),
+                    ("state", "running"),
+                    ("nfs_protocol_enabled", "true"),
+                    ("cifs_protocol_enabled", "true"),
+                    ("iscsi_service_enabled", "true"),
+                ],
+            ),
+            ("netapp_svm_new_status", 1.0, vec![("svm", "svm_data")]),
+            ("netapp_svm_vol_read_ops", 100.0, vec![("svm", "svm_data")]),
+            ("netapp_svm_other", 1.0, vec![("svm", "svm_data")]),
+            (
+                "netapp_svm_labels",
+                1.0,
+                vec![("svm", "svm_admin"), ("type", "admin")],
+            ),
+            ("netapp_svm_new_status", 0.0, vec![("svm", "svm_stopped")]),
+            ("netapp_svm_new_status", 1.0, vec![]),
+            (
+                "netapp_volume_labels",
+                1.0,
+                vec![
+                    ("volume", "vol1"),
+                    ("svm", "svm_data"),
+                    ("aggr", "aggr1"),
+                    ("node", "n1, n2"),
+                    ("style", "flexvol"),
+                    ("type", "rw"),
+                    ("state", "online"),
+                    ("junction_path", "/vol1"),
+                    ("snapshot_policy", "default"),
+                    ("svm_root", "true"),
+                ],
+            ),
+            (
+                "netapp_volume_new_status",
+                1.0,
+                vec![("volume", "vol1"), ("svm", "svm_data")],
+            ),
+            (
+                "netapp_volume_size_total",
+                5000.0,
+                vec![("volume", "vol1"), ("svm", "svm_data")],
+            ),
+            (
+                "netapp_volume_size_used",
+                2500.0,
+                vec![("volume", "vol1"), ("svm", "svm_data")],
+            ),
+            (
+                "netapp_volume_size_available",
+                2500.0,
+                vec![("volume", "vol1"), ("svm", "svm_data")],
+            ),
+            (
+                "netapp_volume_size_used_percent",
+                50.0,
+                vec![("volume", "vol1"), ("svm", "svm_data")],
+            ),
+            (
+                "netapp_volume_snapshots_size_used",
+                500.0,
+                vec![("volume", "vol1"), ("svm", "svm_data")],
+            ),
+            (
+                "netapp_volume_sis_total_saved_percent",
+                50.0,
+                vec![("volume", "vol1"), ("svm", "svm_data")],
+            ),
+            (
+                "netapp_volume_read_ops",
+                11.0,
+                vec![("volume", "vol1"), ("svm", "svm_data")],
+            ),
+            ("netapp_volume_size_total", 1.0, vec![]),
+            (
+                "netapp_lun_labels",
+                1.0,
+                vec![
+                    ("lun", "lun0"),
+                    ("volume", "vol1"),
+                    ("svm", "svm_data"),
+                    ("qtree", "q1"),
+                    ("node", "n1"),
+                    ("state", "online"),
+                    ("serial_hex", "deadbeef"),
+                ],
+            ),
+            (
+                "netapp_lun_new_status",
+                1.0,
+                vec![("lun", "lun0"), ("volume", "vol1"), ("svm", "svm_data")],
+            ),
+            (
+                "netapp_lun_size",
+                2048.0,
+                vec![("lun", "lun0"), ("volume", "vol1"), ("svm", "svm_data")],
+            ),
+            (
+                "netapp_lun_size_used",
+                1024.0,
+                vec![("lun", "lun0"), ("volume", "vol1"), ("svm", "svm_data")],
+            ),
+            (
+                "netapp_lun_read_ops",
+                5.0,
+                vec![("lun", "lun0"), ("volume", "vol1"), ("svm", "svm_data")],
+            ),
+            ("netapp_lun_size", 1.0, vec![]),
+            (
+                "netapp_disk_labels",
+                1.0,
+                vec![
+                    ("disk", "1.0.14"),
+                    ("model", "X356"),
+                    ("type", "SSD"),
+                    ("container_type", "broken"),
+                    ("owner_node", "n1"),
+                    ("outage", "media error"),
+                    ("serial_number", "DSK1"),
+                ],
+            ),
+            ("netapp_disk_new_status", 0.0, vec![("disk", "1.0.14")]),
+            (
+                "netapp_disk_usable_size",
+                1_000_000.0,
+                vec![("disk", "1.0.14")],
+            ),
+            ("netapp_disk_other", 1.0, vec![("disk", "1.0.14")]),
+            (
+                "netapp_disk_labels",
+                1.0,
+                vec![("disk", "1.0.2"), ("container_type", "spare")],
+            ),
+            (
+                "netapp_disk_labels",
+                1.0,
+                vec![("disk", "1.0.3"), ("container_type", "aggregate")],
+            ),
+            ("netapp_disk_new_status", 1.0, vec![("disk", "1.0.4")]),
+            ("netapp_disk_other", 1.0, vec![("disk", "1.0.5")]),
+            ("netapp_disk_usable_size", 1.0, vec![]),
+            (
+                "netapp_shelf_labels",
+                1.0,
+                vec![
+                    ("shelf", "1.0"),
+                    ("model", "DS224C"),
+                    ("state", "ok"),
+                    ("module_type", "iom12"),
+                    ("serial_number", "SH1"),
+                ],
+            ),
+            ("netapp_shelf_new_status", 1.0, vec![("shelf", "1.0")]),
+            ("netapp_shelf_disk_count", 24.0, vec![("shelf", "1.0")]),
+            ("netapp_shelf_other", 1.0, vec![("shelf", "1.0")]),
+            (
+                "netapp_shelf_psu_labels",
+                1.0,
+                vec![
+                    ("shelf", "1.0"),
+                    ("psu_id", "1"),
+                    ("status", "ok"),
+                    ("serial", "P1"),
+                    ("type", "AC"),
+                    ("location", "rear"),
+                ],
+            ),
+            (
+                "netapp_shelf_psu_status",
+                0.0,
+                vec![("shelf", "1.0"), ("psu_id", "2")],
+            ),
+            (
+                "netapp_shelf_fan_rpm",
+                4200.0,
+                vec![("shelf", "1.0"), ("fan_id", "1")],
+            ),
+            (
+                "netapp_shelf_temperature_reading",
+                31.0,
+                vec![("shelf", "1.0"), ("sensor_id", "1")],
+            ),
+            (
+                "netapp_shelf_voltage_reading",
+                12.1,
+                vec![("shelf", "1.0"), ("sensor_id", "2")],
+            ),
+            ("netapp_shelf_new_status", 1.0, vec![]),
+            (
+                "netapp_environment_sensor_status",
+                1.0,
+                vec![
+                    ("node", "n1"),
+                    ("sensor", "Temp0"),
+                    ("type", "thermal"),
+                    ("threshold_state", "normal"),
+                ],
+            ),
+            (
+                "netapp_environment_sensor_status",
+                0.0,
+                vec![
+                    ("node", "n1"),
+                    ("sensor", "Temp1"),
+                    ("threshold_state", "crit_high"),
+                ],
+            ),
+            (
+                "netapp_environment_sensor_threshold_value",
+                85.5,
+                vec![("node", "n1"), ("sensor", "Temp1"), ("unit", "C")],
+            ),
+            (
+                "netapp_environment_sensor_status",
+                0.0,
+                vec![
+                    ("node", "n1"),
+                    ("sensor", "Temp2"),
+                    ("discrete_state", "warn_low"),
+                ],
+            ),
+            (
+                "netapp_environment_sensor_status",
+                0.0,
+                vec![
+                    ("node", "n1"),
+                    ("sensor", "Fan1"),
+                    ("discrete_state", "fault"),
+                ],
+            ),
+            (
+                "netapp_environment_sensor_status",
+                0.0,
+                vec![
+                    ("node", "n1"),
+                    ("sensor", "Misc1"),
+                    ("discrete_state", "other"),
+                ],
+            ),
+            (
+                "netapp_environment_sensor_status",
+                1.0,
+                vec![("node", "n1"), ("sensor", "Plain1")],
+            ),
+            (
+                "netapp_environment_sensor_threshold_value",
+                10.0,
+                vec![("node", "n1"), ("sensor", "Plain1")],
+            ),
+            (
+                "netapp_environment_sensor_other",
+                1.0,
+                vec![("node", "n1"), ("sensor", "Plain1")],
+            ),
+            ("netapp_environment_sensor_status", 1.0, vec![]),
+            (
+                "netapp_net_port_status",
+                1.0,
+                vec![
+                    ("node", "n1"),
+                    ("port", "e0a"),
+                    ("op_speed", "10000"),
+                    ("role", "data"),
+                    ("port_type", "physical"),
+                ],
+            ),
+            (
+                "netapp_net_port_status",
+                0.0,
+                vec![("node", "n1"), ("port", "e0b"), ("admin_up", "false")],
+            ),
+            (
+                "netapp_net_port_status",
+                0.0,
+                vec![("node", "n1"), ("port", "e0c")],
+            ),
+            (
+                "netapp_nic_rx_bytes",
+                1000.0,
+                vec![("node", "n1"), ("nic", "e0a")],
+            ),
+            (
+                "netapp_nic_tx_bytes",
+                2000.0,
+                vec![("node", "n1"), ("nic", "e0a")],
+            ),
+            (
+                "netapp_nic_util_percent",
+                12.0,
+                vec![("node", "n1"), ("nic", "e0a")],
+            ),
+            (
+                "netapp_nic_rx_total_errors",
+                60.0,
+                vec![("node", "n1"), ("nic", "e0a")],
+            ),
+            (
+                "netapp_nic_tx_total_errors",
+                120.0,
+                vec![("node", "n1"), ("nic", "e0a")],
+            ),
+            (
+                "netapp_nic_other",
+                1.0,
+                vec![("node", "n1"), ("nic", "e0a")],
+            ),
+            ("netapp_nic_rx_bytes", 1.0, vec![]),
+            (
+                "netapp_fcp_labels",
+                1.0,
+                vec![
+                    ("node", "n1"),
+                    ("port", "0c"),
+                    ("state", "online"),
+                    ("speed", "32Gb/s"),
+                    ("fabric_name", "fab1"),
+                ],
+            ),
+            (
+                "netapp_fcp_labels",
+                1.0,
+                vec![
+                    ("node", "n1"),
+                    ("port", "0d"),
+                    ("state", "offlined_by_user"),
+                ],
+            ),
+            (
+                "netapp_fcp_write_data",
+                100.0,
+                vec![("node", "n1"), ("port", "0c")],
+            ),
+            (
+                "netapp_fcp_read_data",
+                200.0,
+                vec![("node", "n1"), ("port", "0c")],
+            ),
+            (
+                "netapp_fcp_util_percent",
+                15.0,
+                vec![("node", "n1"), ("port", "0c")],
+            ),
+            (
+                "netapp_fcp_link_failure",
+                60.0,
+                vec![("node", "n1"), ("port", "0c")],
+            ),
+            (
+                "netapp_fcp_other",
+                1.0,
+                vec![("node", "n1"), ("port", "0c")],
+            ),
+            ("netapp_fcp_labels", 1.0, vec![]),
+            (
+                "netapp_snapmirror_labels",
+                1.0,
+                vec![
+                    ("relationship_id", "sm-1"),
+                    ("destination_location", "svm_dr:vol1_dr"),
+                    ("source_location", "svm_data:vol1"),
+                    ("source_cluster", "ontap-01"),
+                    ("healthy", "false"),
+                    ("unhealthy_reason", "network unreachable"),
+                    ("schedule", "hourly"),
+                    ("relationship_state", "snapmirrored"),
+                    ("relationship_status", "idle"),
+                    ("policy_type", "async_mirror"),
+                    ("relationship_type", "extended_data_protection"),
+                ],
+            ),
+            (
+                "netapp_snapmirror_lag_time",
+                120.0,
+                vec![
+                    ("relationship_id", "sm-1"),
+                    ("destination_location", "svm_dr:vol1_dr"),
+                ],
+            ),
+            (
+                "netapp_snapmirror_schedule_seconds",
+                3600.0,
+                vec![
+                    ("relationship_id", "sm-1"),
+                    ("destination_location", "svm_dr:vol1_dr"),
+                ],
+            ),
+            (
+                "netapp_snapmirror_last_transfer_size",
+                4096.0,
+                vec![
+                    ("relationship_id", "sm-1"),
+                    ("destination_location", "svm_dr:vol1_dr"),
+                ],
+            ),
+            (
+                "netapp_snapmirror_last_transfer_duration",
+                12.0,
+                vec![
+                    ("relationship_id", "sm-1"),
+                    ("destination_location", "svm_dr:vol1_dr"),
+                ],
+            ),
+            (
+                "netapp_snapmirror_other",
+                1.0,
+                vec![
+                    ("relationship_id", "sm-1"),
+                    ("destination_location", "svm_dr:vol1_dr"),
+                ],
+            ),
+            (
+                "netapp_snapmirror_labels",
+                1.0,
+                vec![
+                    ("relationship_id", "sm-2"),
+                    ("destination_location", "svm_dr:vol2_dr"),
+                    ("healthy", "true"),
+                ],
+            ),
+            ("netapp_snapmirror_lag_time", 1.0, vec![]),
+        ];
+
+        for (metric, val, pairs) in cases {
+            let attrs = map(&pairs);
+            read(&mk(metric, val, &attrs), &mut array);
+        }
+        finish(&mut array);
+
+        assert_eq!(array.reported_name.as_deref(), Some("ontap-01"));
+        assert_eq!(array.os_version.as_deref(), Some("9.14.1P2"));
+        assert_eq!(array.capacity_bytes, Some(10_000.0));
+        assert_eq!(array.empty_bytes, Some(6_000.0));
+        assert_eq!(array.utilization_percent, Some(40.0));
+        assert_eq!(array.data_reduction_ratio, Some(4.0));
+        assert!(!array.open_alerts.is_empty());
+        assert!(array
+            .entries
+            .contains_key(&(AGGREGATE, "aggr1".to_string())));
+        assert!(array.entries.contains_key(&(SVM, "svm_data".to_string())));
+        assert!(!array.entries.contains_key(&(SVM, "svm_admin".to_string())));
+        assert!(array
+            .entries
+            .contains_key(&(VOLUME, "svm_data:vol1".to_string())));
+        assert!(array.entries.contains_key(&(DRIVE, "1.0.14".to_string())));
+        assert_eq!(
+            array.entries[&(CONTROLLER, "n1".to_string())]
+                .status
+                .as_deref(),
+            Some("degraded")
+        );
+        assert_eq!(
+            array.entries[&(CONTROLLER, "n2".to_string())]
+                .status
+                .as_deref(),
+            Some("unhealthy")
+        );
+        assert_eq!(
+            array.entries[&(CONTROLLER, "n3".to_string())]
+                .status
+                .as_deref(),
+            Some("healthy")
+        );
+
+        // FSx ONTAP finish with 0-capacity aggregate & FSx cluster id.
+        let mut fsx = ArraySnapshot {
+            reported_name: Some("FsxId0123456789abcdef0".to_string()),
+            ..ArraySnapshot::default()
+        };
+        let attrs = map(&[("aggr", "a0")]);
+        read(&mk("netapp_aggr_space_total", 0.0, &attrs), &mut fsx);
+        read(&mk("netapp_aggr_space_used", 0.0, &attrs), &mut fsx);
+        let meta = map(&[("collector", "Rest"), ("object", "Volume")]);
+        read(
+            &mk("netapp_metadata_collector_instances", 1.0, &meta),
+            &mut fsx,
+        );
+        finish(&mut fsx);
+        assert_eq!(fsx.utilization_percent, Some(0.0));
+    }
+}

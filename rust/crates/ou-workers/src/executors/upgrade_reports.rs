@@ -274,3 +274,100 @@ pub async fn record_upgrade_reports(
     }
     Ok(written)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_helpers::{capture_mail_service, seed_row, test_deps};
+    use ou_config::EnvSource;
+
+    #[tokio::test]
+    async fn live_pg_upgrade_reports_covers_starts_email_links_and_db_error_fallbacks(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let now = Utc::now();
+        let upgrade_at = now - Duration::hours(2);
+
+        // 1. upgrade_report_email_html & admin_dashboard_link with and without HOST
+        assert_eq!(
+            upgrade_report_email_html("Hi <admin>", ""),
+            "Hi &lt;admin&gt;"
+        );
+        assert!(upgrade_report_email_html("Hi", "https://ou.test/admin")
+            .contains("<a href=\"https://ou.test/admin\">"));
+        let deps_no_host = test_deps(pool.clone());
+        assert_eq!(
+            admin_dashboard_link(&deps_no_host, UPGRADE_REPORT_HEALTH_ROUTE),
+            ""
+        );
+        let mut env_host = EnvSource::new();
+        env_host.set("HOST", "ou.test");
+        env_host.set("HTTP_PROTOCOL", "https");
+        let (fail_mail, _) = capture_mail_service(&pool, true);
+        let deps = test_deps(pool.clone())
+            .with_env(env_host)
+            .with_mail_service(fail_mail);
+        assert_eq!(
+            admin_dashboard_link(&deps, UPGRADE_REPORT_HEALTH_ROUTE),
+            "https://ou.test/admin/health/instance-logs"
+        );
+
+        // 2. Seed a master admin + MigrationRun + BackupRun + settled version change event
+        seed_row(
+            &pool,
+            "",
+            "User",
+            json!({ "email": "admin-upg@example.com", "name": "Admin", "isMasterAdmin": true }),
+        )
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "MigrationRun" ("_id", "version", "appVersion", "runner", "status", "startedAt", "heartbeatAt")
+               VALUES ($1, 1, '14.0.99', 'test', 'completed', $2, $2)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(upgrade_at - Duration::minutes(10))
+        .execute(&pool)
+        .await?;
+        seed_row(
+            &pool,
+            "",
+            "BackupRun",
+            json!({
+                "kind": "backup",
+                "trigger": "before-upgrade",
+                "status": "completed",
+                "createdAt": (upgrade_at - Duration::minutes(15)).to_rfc3339(),
+                "runnerState": { "beforeUpgrade": { "toVersion": "14.0.99" } }
+            }),
+        )
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "InstanceChangeEvent"
+               ("_id", "occurredAt", "kind", "appVersion", "summary", "metadata", "version")
+               VALUES ($1, $2, 'version-changed', '14.0.99', 'Upgraded to 14.0.99',
+                       '{"fromVersion":"14.0.98","toVersion":"14.0.99"}'::jsonb, 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(upgrade_at)
+        .execute(&pool)
+        .await?;
+
+        // First run writes the upgrade report & attempts email (failure logged cleanly); second run skips as already reported!
+        assert_eq!(record_upgrade_reports(&deps, now).await?, 1);
+        assert_eq!(record_upgrade_reports(&deps, now).await?, 0);
+
+        // 3. Unreachable pool exercises read_upgrade_starts & read_reported graceful warning fallbacks!
+        let bad_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(100))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        assert!(
+            read_upgrade_starts(&bad_pool, upgrade_at - Duration::hours(1), now)
+                .await
+                .is_empty()
+        );
+        assert!(read_reported(&bad_pool, upgrade_at - Duration::hours(1))
+            .await
+            .is_empty());
+        Ok(())
+    }
+}

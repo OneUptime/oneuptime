@@ -511,3 +511,437 @@ fn read_file_system(reading: &Reading<'_>, array: &mut ArraySnapshot) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::otlp_codec::{AnyValue, KeyValue};
+    use chrono::Utc;
+
+    fn mk<'a>(metric: &'a str, value: f64, labels: &'a [KeyValue]) -> Reading<'a> {
+        Reading {
+            scope: "",
+            metric,
+            value,
+            observed_at: Utc::now(),
+            is_stale: false,
+            labels,
+        }
+    }
+
+    fn map(pairs: &[(&str, &str)]) -> Vec<KeyValue> {
+        pairs
+            .iter()
+            .map(|(k, v)| KeyValue {
+                key: (*k).to_string(),
+                value: AnyValue::String((*v).to_string()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn power_store_extracts_all_object_families_performance_errors_and_appliances() {
+        let mut array = ArraySnapshot::default();
+        let cases = vec![
+            (
+                "powerstore_cluster",
+                1.0,
+                vec![
+                    ("name", "ps-prod"),
+                    ("global_id", "clu-1"),
+                    ("scrape_endpoint", "cluster"),
+                ],
+            ),
+            (
+                "powerstore_appliance",
+                1.0,
+                vec![("appliance_id", "A1"), ("service_tag", "TAG1")],
+            ),
+            ("powerstore_appliance", 1.0, vec![]),
+            (
+                "powerstore_perf_avg_latency",
+                50.0,
+                vec![("appliance_id", "A1"), ("appliance_name", "App-1")],
+            ),
+            (
+                "powerstore_perf_avg_total_iops",
+                330.0,
+                vec![("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_perf_avg_total_bandwidth",
+                4096.0,
+                vec![("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_perf_avg_io_workload_cpu_utilization",
+                45.0,
+                vec![("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_perf_avg_io_size",
+                8192.0,
+                vec![("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_perf_avg_read_iops",
+                110.0,
+                vec![("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_perf_avg_unknown",
+                1.0,
+                vec![("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_cap_last_physical_total",
+                500.0,
+                vec![("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_cap_last_physical_used",
+                200.0,
+                vec![("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_cap_last_data_physical_used",
+                100.0,
+                vec![("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_cap_last_data_reduction",
+                4.0,
+                vec![("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_cap_last_logical_provisioned",
+                900.0,
+                vec![("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_cap_last_logical_used",
+                400.0,
+                vec![("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_cap_last_efficiency_ratio",
+                3.0,
+                vec![("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_cap_last_snapshot_savings",
+                1.5,
+                vec![("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_cap_last_thin_savings",
+                2.0,
+                vec![("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_cap_last_other",
+                1.0,
+                vec![("appliance_id", "A1")],
+            ),
+            ("powerstore_cap_last_other", 1.0, vec![]),
+            (
+                "powerstore_hardware_node_state",
+                1.0,
+                vec![
+                    ("name", "Node-A"),
+                    ("appliance_id", "A1"),
+                    ("state", "Healthy"),
+                    ("serial_number", "SN-A"),
+                ],
+            ),
+            (
+                "powerstore_hardware_fan_state",
+                0.0,
+                vec![("name", "Fan-0"), ("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_hardware_power_supply_state",
+                1.0,
+                vec![("name", "PSU-0")],
+            ),
+            (
+                "powerstore_hardware_battery_state",
+                1.0,
+                vec![("name", "BAT-0")],
+            ),
+            (
+                "powerstore_hardware_drive_state",
+                1.0,
+                vec![("name", "DRV-0"), ("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_hardware_drive_size",
+                3_840_000_000_000.0,
+                vec![
+                    ("name", "DRV-0"),
+                    ("appliance_id", "A1"),
+                    ("drive_type", "NVMe_SSD"),
+                ],
+            ),
+            (
+                "powerstore_wear_metrics_by_drive",
+                96.0,
+                vec![("name", "DRV-0"), ("appliance_id", "A1")],
+            ),
+            ("powerstore_hardware_unknown", 1.0, vec![("name", "X")]),
+            ("powerstore_hardware_unknown", 1.0, vec![]),
+            (
+                "powerstore_fc_port_is_link_up",
+                1.0,
+                vec![("fc_port_id", "FC0"), ("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_fc_port_is_link_up",
+                0.0,
+                vec![("fc_port_id", "FC1")],
+            ),
+            (
+                "powerstore_fc_port_current_speed",
+                32.0,
+                vec![("fc_port_id", "FC0")],
+            ),
+            (
+                "powerstore_metricfcport_avg_read_latency",
+                10.0,
+                vec![("fc_port_id", "FC0")],
+            ),
+            (
+                "powerstore_metricfcport_avg_write_latency",
+                20.0,
+                vec![("fc_port_id", "FC0")],
+            ),
+            (
+                "powerstore_metricfcport_avg_total_iops",
+                30.0,
+                vec![("fc_port_id", "FC0")],
+            ),
+            (
+                "powerstore_metricfcport_avg_total_bandwidth",
+                40.0,
+                vec![("fc_port_id", "FC0")],
+            ),
+            (
+                "powerstore_metricfcport_avg_invalid_crc_count_ps",
+                1.0,
+                vec![("fc_port_id", "FC0")],
+            ),
+            (
+                "powerstore_metricfcport_avg_link_failure_count_ps",
+                2.0,
+                vec![("fc_port_id", "FC0")],
+            ),
+            (
+                "powerstore_metricfcport_avg_loss_of_signal_count_ps",
+                3.0,
+                vec![("fc_port_id", "FC0")],
+            ),
+            (
+                "powerstore_metricfcport_avg_loss_of_sync_count_ps",
+                4.0,
+                vec![("fc_port_id", "FC0")],
+            ),
+            (
+                "powerstore_metricfcport_avg_invalid_tx_word_count_ps",
+                5.0,
+                vec![("fc_port_id", "FC0")],
+            ),
+            (
+                "powerstore_metricfcport_avg_prim_seq_prot_err_count_ps",
+                6.0,
+                vec![("fc_port_id", "FC0")],
+            ),
+            (
+                "powerstore_metricfcport_avg_dumped_frames_ps",
+                7.0,
+                vec![("fc_port_id", "FC0")],
+            ),
+            (
+                "powerstore_metricfcport_unknown",
+                1.0,
+                vec![("fc_port_id", "FC0")],
+            ),
+            ("powerstore_metricfcport_unknown", 1.0, vec![]),
+            (
+                "powerstore_eth_port_is_link_up",
+                1.0,
+                vec![("eth_port_id", "ETH0"), ("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_eth_port_is_link_up",
+                0.0,
+                vec![("eth_port_id", "ETH1")],
+            ),
+            (
+                "powerstore_eth_port_current_speed",
+                10.0,
+                vec![("eth_port_id", "ETH0")],
+            ),
+            (
+                "powerstore_metricethport_avg_bytes_rx_ps",
+                100.0,
+                vec![("eth_port_id", "ETH0")],
+            ),
+            (
+                "powerstore_metricethport_avg_bytes_tx_ps",
+                200.0,
+                vec![("eth_port_id", "ETH0")],
+            ),
+            (
+                "powerstore_metricethport_avg_pkt_rx_crc_error_ps",
+                1.0,
+                vec![("eth_port_id", "ETH0")],
+            ),
+            (
+                "powerstore_metricethport_avg_pkt_rx_no_buffer_error_ps",
+                2.0,
+                vec![("eth_port_id", "ETH0")],
+            ),
+            (
+                "powerstore_metricethport_avg_pkt_tx_error_ps",
+                3.0,
+                vec![("eth_port_id", "ETH0")],
+            ),
+            ("powerstore_eth_port_unknown", 1.0, vec![]),
+            (
+                "powerstore_volume_state",
+                1.0,
+                vec![("name", "db-vol"), ("appliance_id", "A1")],
+            ),
+            ("powerstore_volume_state", 0.0, vec![("name", "vol-down")]),
+            ("powerstore_volume_size", 4096.0, vec![("name", "db-vol")]),
+            (
+                "powerstore_volume_logical_used",
+                2048.0,
+                vec![("name", "db-vol")],
+            ),
+            (
+                "powerstore_metricvolume_avg_io_size",
+                4096.0,
+                vec![("volume_id", "db-vol")],
+            ),
+            (
+                "powerstore_metricvolume_avg_read_iops",
+                45.0,
+                vec![("volume_id", "db-vol")],
+            ),
+            ("powerstore_volume_unknown", 1.0, vec![("name", "db-vol")]),
+            ("powerstore_volume_unknown", 1.0, vec![]),
+            (
+                "powerstore_volumegroup_logical_provisioned",
+                8192.0,
+                vec![("name", "vg-prod"), ("appliance_id", "A1")],
+            ),
+            (
+                "powerstore_volumegroup_logical_used",
+                4096.0,
+                vec![("name", "vg-prod"), ("appliance_id", "A2")],
+            ),
+            (
+                "powerstore_metricvg_avg_write_iops",
+                33.0,
+                vec![("volume_group_id", "vg-prod")],
+            ),
+            ("powerstore_volumegroup_unknown", 1.0, vec![]),
+            (
+                "powerstore_nas_server_operational_status",
+                1.0,
+                vec![("name", "nas-prod")],
+            ),
+            (
+                "powerstore_nas_server_operational_status",
+                0.0,
+                vec![("name", "nas-down")],
+            ),
+            (
+                "powerstore_metricnas_avg_read_iops",
+                12.0,
+                vec![("nas_id", "nas-prod")],
+            ),
+            ("powerstore_nas_server_unknown", 1.0, vec![]),
+            (
+                "powerstore_filesystem_logical_provisioned",
+                16384.0,
+                vec![("name", "fs-prod")],
+            ),
+            (
+                "powerstore_filesystem_logical_used",
+                8192.0,
+                vec![("name", "fs-prod")],
+            ),
+            (
+                "powerstore_filesystem_thin_savings",
+                2.5,
+                vec![("name", "fs-prod")],
+            ),
+            (
+                "powerstore_metricfilesystem_avg_write_latency",
+                14.0,
+                vec![("name", "fs-prod")],
+            ),
+            (
+                "powerstore_filesystem_unknown",
+                1.0,
+                vec![("name", "fs-prod")],
+            ),
+            ("powerstore_filesystem_unknown", 1.0, vec![]),
+        ];
+
+        for (metric, val, pairs) in cases {
+            let attrs = map(&pairs);
+            read(&mk(metric, val, &attrs), &mut array);
+        }
+
+        assert_eq!(array.reported_name.as_deref(), Some("ps-prod"));
+        assert_eq!(array.capacity_bytes, Some(500.0));
+        assert_eq!(array.empty_bytes, Some(300.0));
+        assert_eq!(array.data_reduction_ratio, Some(4.0));
+        assert!(array.entries.contains_key(&(VOLUME, "db-vol".to_string())));
+        assert!(array
+            .entries
+            .contains_key(&(VOLUME_GROUP, "vg-prod".to_string())));
+        assert!(array
+            .entries
+            .contains_key(&(NAS_SERVER, "nas-prod".to_string())));
+        assert!(array
+            .entries
+            .contains_key(&(FILE_SYSTEM, "fs-prod".to_string())));
+
+        // Exercise weighted vs unweighted multi-appliance reduction in sum_appliances.
+        let mut weighted = ArraySnapshot::default();
+        let a1 = map(&[("appliance_id", "A1")]);
+        let a2 = map(&[("appliance_id", "A2")]);
+        read(
+            &mk("powerstore_cap_last_data_physical_used", 40.0, &a1),
+            &mut weighted,
+        );
+        read(
+            &mk("powerstore_cap_last_data_reduction", 2.0, &a1),
+            &mut weighted,
+        );
+        read(
+            &mk("powerstore_cap_last_data_physical_used", 60.0, &a2),
+            &mut weighted,
+        );
+        read(
+            &mk("powerstore_cap_last_data_reduction", 4.0, &a2),
+            &mut weighted,
+        );
+        assert_eq!(weighted.data_reduction_ratio, Some(3.2));
+
+        let mut unweighted = ArraySnapshot::default();
+        read(
+            &mk("powerstore_cap_last_data_reduction", 3.0, &a1),
+            &mut unweighted,
+        );
+        read(
+            &mk("powerstore_cap_last_data_reduction", 5.0, &a2),
+            &mut unweighted,
+        );
+        assert_eq!(unweighted.data_reduction_ratio, Some(4.0));
+    }
+}

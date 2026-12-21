@@ -1086,3 +1086,354 @@ async fn vms_that_ran_recently(
     .await?;
     Ok(ids.into_iter().collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    fn kv(k: &str, v: &str) -> KeyValue {
+        KeyValue {
+            key: k.to_string(),
+            value: AnyValue::String(v.to_string()),
+        }
+    }
+
+    fn mk_reading<'a>(
+        metric: &'a str,
+        value: f64,
+        observed_at: DateTime<Utc>,
+        is_stale: bool,
+        labels: &'a [KeyValue],
+    ) -> Reading<'a> {
+        Reading {
+            scope: "",
+            metric,
+            value,
+            observed_at,
+            is_stale,
+            labels,
+        }
+    }
+
+    #[test]
+    fn helpers_and_snapshot_observe_cover_all_xcp_ng_resource_kinds() {
+        assert!(is_snapshot_metric("xcp_host_status"));
+        assert!(!is_snapshot_metric("other_metric"));
+        let pid = "ABCDEF12-3456-7890-ABCD-EF1234567890";
+        let attrs = [
+            kv(POOL_ID_ATTRIBUTE, pid),
+            kv(POOL_NAME_ATTRIBUTE, "Prod Pool"),
+            kv(XEN_ORCHESTRA_NAME_ATTRIBUTE, "XO-1"),
+        ];
+        assert_eq!(
+            pool_identifier(&attrs).as_deref(),
+            Some("abcdef12-3456-7890-abcd-ef1234567890")
+        );
+        let names = ReportedNames::of(&attrs);
+        assert_eq!(names.pool.as_deref(), Some("Prod Pool"));
+        assert_eq!(names.xen_orchestra.as_deref(), Some("XO-1"));
+        // Pool name equal to UUID is ignored.
+        let same_name = [kv(POOL_ID_ATTRIBUTE, pid), kv(POOL_NAME_ATTRIBUTE, pid)];
+        assert_eq!(ReportedNames::of(&same_name).pool, None);
+        assert_eq!(default_pool_name(None, pid), "Pool ABCDEF12");
+        assert_eq!(default_pool_name(Some("MyPool"), pid), "MyPool");
+        assert_eq!(
+            name_to_follow("Pool abcdef12", "", "Prod", "abcdef12-0000"),
+            Some("Prod")
+        );
+        assert_eq!(
+            name_to_follow("Custom", "Old", "Prod", "abcdef12-0000"),
+            None
+        );
+        assert_eq!(name_to_follow("Prod", "", "Prod", "abcdef12-0000"), None);
+
+        let now = Utc::now();
+        let mut snap = XcpNgSnapshot::default();
+        snap.name(names);
+        // Stale reading ignored.
+        snap.observe(&mk_reading(
+            "xcp_host_status",
+            1.0,
+            now,
+            true,
+            &[kv("uuid", "h1")],
+        ));
+        assert!(!snap.was_read);
+
+        // Host readings + missing uuid ignored + unknown host metric ignored.
+        snap.observe(&mk_reading("xcp_host_status", 1.0, now, false, &[]));
+        let h_lbls = [
+            kv("uuid", "H1"),
+            kv("host_name", "xen-01"),
+            kv("power_state", "Running"),
+            kv("enabled", "true"),
+            kv("tags", "prod"),
+            kv("core", "0"),
+        ];
+        for (m, v) in [
+            ("xcp_host_status", 1.0),
+            ("xcp_host_cpu_average", 0.42),
+            ("xcp_host_cpu_core_usage", 0.5),
+            ("xcp_host_uptime_seconds", 3600.0),
+            ("xcp_host_memory_total_bytes", 10_000.0),
+            ("xcp_host_memory_free_bytes", 4_000.0),
+            ("xcp_host_running_vcpus", 8.0),
+            ("xcp_host_load_average", 1.25),
+            ("xcp_host_power_consumption_watts", 120.0),
+            ("xcp_host_unknown", 0.0),
+        ] {
+            snap.observe(&mk_reading(m, v, now, false, &h_lbls));
+        }
+
+        // VM readings (normal VM + control domain + missing uuid).
+        snap.observe(&mk_reading("xcp_vm_status", 1.0, now, false, &[]));
+        let vm_lbls = [
+            kv("uuid", "VM1"),
+            kv("vm_name", "app-vm"),
+            kv("power_state", "Running"),
+            kv("host_id", "H1"),
+            kv("host_name", "xen-01"),
+            kv("core", "0"),
+        ];
+        for (m, v) in [
+            ("xcp_vm_status", 1.0),
+            ("xcp_vm_uptime_seconds", 900.0),
+            ("xcp_vm_cpu_usage", 0.25),
+            ("xcp_vm_memory_bytes", 4096.0),
+            ("xcp_vm_memory_internal_free_bytes", 1024.0),
+            ("xcp_vm_power_consumption_watts", 20.0),
+            ("xcp_vm_cpu_core_usage", 0.25),
+            ("xcp_vm_other", 1.0),
+        ] {
+            snap.observe(&mk_reading(m, v, now, false, &vm_lbls));
+        }
+        let dom0 = [
+            kv("uuid", "DOM0"),
+            kv("vm_name", "Control domain"),
+            kv("is_control_domain", "true"),
+        ];
+        snap.observe(&mk_reading("xcp_vm_cpu_usage", 0.1, now, false, &dom0));
+
+        // Storage Repository (local + shared + missing sr_uuid).
+        snap.observe(&mk_reading(
+            "xcp_sr_physical_size_bytes",
+            1.0,
+            now,
+            false,
+            &[],
+        ));
+        let sr_lbls = [
+            kv("sr_uuid", "SR1"),
+            kv("sr_name", "local-lvm"),
+            kv("sr_type", "lvm"),
+            kv("content_type", "user"),
+            kv("host_id", "H1"),
+            kv("host_name", "xen-01"),
+        ];
+        for (m, v) in [
+            ("xcp_sr_physical_size_bytes", 100_000.0),
+            ("xcp_sr_physical_usage_bytes", 40_000.0),
+            ("xcp_sr_virtual_size_bytes", 60_000.0),
+            ("xcp_sr_other", 0.0),
+        ] {
+            snap.observe(&mk_reading(m, v, now, false, &sr_lbls));
+        }
+
+        // VDI (attached + missing vdi_uuid).
+        snap.observe(&mk_reading(
+            "xcp_vdi_virtual_size_bytes",
+            1.0,
+            now,
+            false,
+            &[],
+        ));
+        let vdi_lbls = [
+            kv("vdi_uuid", "VDI1"),
+            kv("vdi_name", "root-disk"),
+            kv("sr_uuid", "SR1"),
+            kv("sr_name", "local-lvm"),
+            kv("sr_type", "lvm"),
+            kv("vm_uuid", "VM1"),
+            kv("vm_name", "app-vm"),
+        ];
+        for (m, v) in [
+            ("xcp_vdi_virtual_size_bytes", 20_000.0),
+            ("xcp_vdi_physical_usage_bytes", 10_000.0),
+            ("xcp_vdi_other", 0.0),
+        ] {
+            snap.observe(&mk_reading(m, v, now, false, &vdi_lbls));
+        }
+
+        assert_eq!(snap.entries.len(), 5);
+        assert!(snap.was_read);
+    }
+
+    #[tokio::test]
+    async fn xcp_ng_flush_and_normalize_series_work_end_to_end_on_live_postgres(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let pool_id = Uuid::new_v4();
+        let other_pool_id = Uuid::new_v4();
+        let pool_ident = "11223344-5566-7788-99aa-bbccddeeff00";
+
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "XcpNgPool"
+               ("_id", "projectId", "name", "slug", "poolIdentifier", "collectionMethod",
+                "isArchived", "isAiInvestigationEnabled", "aiRemediationMode", "version", "createdAt", "updatedAt")
+               VALUES
+               ($1, $2, 'Pool 11223344', 'pool-1', $3, 'Probe', FALSE, FALSE, 'Off', 1, NOW(), NOW()),
+               ($4, $2, 'Prod Pool', 'pool-2', '99999999-0000-0000-0000-000000000000', 'Probe', FALSE, FALSE, 'Off', 1, NOW(), NOW())"#,
+        )
+        .bind(pool_id)
+        .bind(project_id)
+        .bind(pool_ident)
+        .bind(other_pool_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        let now = Utc::now();
+        let mut snap = XcpNgSnapshot::default();
+        snap.name(ReportedNames {
+            pool: Some("Prod Pool".to_string()),
+            xen_orchestra: Some("XO-Main".to_string()),
+        });
+        snap.observe(&mk_reading(
+            "xcp_host_status",
+            1.0,
+            now,
+            false,
+            &[
+                kv("uuid", "host-a"),
+                kv("host_name", "xen-a"),
+                kv("power_state", "Running"),
+                kv("enabled", "true"),
+            ],
+        ));
+        snap.observe(&mk_reading(
+            "xcp_vm_status",
+            1.0,
+            now,
+            false,
+            &[
+                kv("uuid", "vm-ran"),
+                kv("vm_name", "vm-ran"),
+                kv("power_state", "Running"),
+            ],
+        ));
+        let mut inv = XcpNgInventory::default();
+        inv.pools.insert(pool_id.to_string(), snap);
+        inv.pools
+            .insert(Uuid::new_v4().to_string(), XcpNgSnapshot::default());
+        assert!(!inv.is_empty());
+        inv.flush(&pool, &project_id.to_string()).await;
+
+        // Name collision with other_pool_id yields disambiguated name "Prod Pool (11223344)".
+        let updated_name: String =
+            sqlx::query_scalar(r#"SELECT "name" FROM "XcpNgPool" WHERE "_id" = $1"#)
+                .bind(pool_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(updated_name, "Prod Pool (11223344)");
+
+        // Normalize series: counter->gauge + derived host & vm_stopped_after_running metrics.
+        let mut rm = ResourceMetrics {
+            resource: None,
+            scope_metrics: vec![ScopeMetrics {
+                scope: None,
+                metrics: vec![
+                    OtlpMetric {
+                        name: "xcp_host_network_receive_bytes_total".to_string(),
+                        description: String::new(),
+                        unit: "By".to_string(),
+                        data: OtlpMetricData::Sum {
+                            data_points: vec![NumberDataPoint {
+                                attributes: vec![kv("uuid", "host-a")],
+                                value: Some(NumberValue::Double(128.0)),
+                                ..NumberDataPoint::default()
+                            }],
+                            aggregation_temporality: 2,
+                            is_monotonic: true,
+                        },
+                    },
+                    OtlpMetric {
+                        name: "xcp_host_status".to_string(),
+                        description: String::new(),
+                        unit: "1".to_string(),
+                        data: OtlpMetricData::Gauge(vec![NumberDataPoint {
+                            attributes: vec![
+                                kv("uuid", "host-a"),
+                                kv("power_state", "Running"),
+                                kv("enabled", "true"),
+                            ],
+                            value: Some(NumberValue::Double(1.0)),
+                            ..NumberDataPoint::default()
+                        }]),
+                    },
+                    OtlpMetric {
+                        name: "xcp_vm_status".to_string(),
+                        description: String::new(),
+                        unit: "1".to_string(),
+                        data: OtlpMetricData::Gauge(vec![NumberDataPoint {
+                            attributes: vec![kv("uuid", "vm-ran"), kv("power_state", "Halted")],
+                            value: Some(NumberValue::Double(0.0)),
+                            ..NumberDataPoint::default()
+                        }]),
+                    },
+                ],
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        };
+        normalize_series(
+            &pool,
+            &project_id.to_string(),
+            &pool_id.to_string(),
+            pool_ident,
+            &mut rm,
+        )
+        .await;
+        assert!(matches!(
+            rm.scope_metrics[0].metrics[0].data,
+            OtlpMetricData::Gauge(_)
+        ));
+        let derived_scope = rm.scope_metrics.iter().find(|s| {
+            s.scope.as_ref().map(|sc| sc.name.as_str()) == Some(DERIVED_SERIES_SCOPE_NAME)
+        });
+        assert!(derived_scope.is_some());
+        let stopped_metric = derived_scope.and_then(|s| {
+            s.metrics
+                .iter()
+                .find(|m| m.name == "xcp_ng.vm.stopped_after_running")
+        });
+        assert!(stopped_metric.is_some());
+
+        // Error branches: invalid UUIDs log and recover cleanly.
+        let mut bad_rm = rm.clone();
+        normalize_series(&pool, "bad-uuid", "bad-uuid", pool_ident, &mut bad_rm).await;
+        let mut bad_inv = XcpNgInventory::default();
+        let mut bad_snap = XcpNgSnapshot::default();
+        bad_snap.name(ReportedNames {
+            pool: Some("X".to_string()),
+            xen_orchestra: None,
+        });
+        bad_snap.observe(&mk_reading(
+            "xcp_host_status",
+            1.0,
+            now,
+            false,
+            &[kv("uuid", "h-err")],
+        ));
+        bad_inv.pools.insert("bad-uuid".to_string(), bad_snap);
+        bad_inv.flush(&pool, "bad-uuid").await;
+        Ok(())
+    }
+}

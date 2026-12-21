@@ -1020,6 +1020,51 @@ fn auto_create_budget() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::otlp_codec::ScalarEntityKeys;
+    use crate::service_resolution::PgTelemetryServiceStore;
+    use ou_cache::LocalCacheBackend;
+    use std::sync::Arc;
+
+    fn metric_row(name: &str, attributes: Attributes) -> MetricItemV3 {
+        MetricItemV3 {
+            id: String::new(),
+            created_at: String::new(),
+            project_id: String::new(),
+            primary_entity_id: String::new(),
+            primary_entity_type: None,
+            name: name.to_string(),
+            aggregation_temporality: None,
+            metric_point_type: None,
+            time: String::new(),
+            start_time: None,
+            time_unix_nano: 0,
+            start_time_unix_nano: None,
+            attributes,
+            attribute_keys: Vec::new(),
+            monitor_step_id: String::new(),
+            entity_keys: Vec::new(),
+            scalar_entity_keys: ScalarEntityKeys::default(),
+            is_monotonic: None,
+            count: None,
+            sum: None,
+            value: None,
+            min: None,
+            max: None,
+            bucket_counts: Vec::new(),
+            explicit_bounds: Vec::new(),
+            scale: None,
+            zero_count: None,
+            positive_offset: None,
+            positive_bucket_counts: Vec::new(),
+            negative_offset: None,
+            negative_bucket_counts: Vec::new(),
+            summary_quantiles: Vec::new(),
+            summary_values: Vec::new(),
+            trace_id: None,
+            span_id: None,
+            retention_date: String::new(),
+        }
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1119,6 +1164,114 @@ mod tests {
             .fetch_one(&pool)
             .await?;
         assert_eq!(made, 1);
+
+        // ListedColumns + record_listing + mark_listed_unchanged + record_sighting + keep_monitored_resources.
+        let listed_res = MonitoredResource::listed(
+            "aws",
+            "AWS::EC2::VPC",
+            "vpc-main",
+            "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-123",
+            "123456789012",
+            "us-east-1",
+            "aws|123456789012|us-east-1|AWS::EC2::VPC|VpcId=vpc-123",
+            Map::new(),
+        )
+        .named("VPC Main");
+        assert!(listed_res.has_its_own_id());
+        assert!(!listed_res.identity_key().is_empty());
+        let listed_cols = ListedColumns {
+            tags: serde_json::json!({ "env": "prod" }),
+            properties: serde_json::json!({ "cidr": "10.0.0.0/16" }),
+            relationships: serde_json::json!([]),
+            endpoints: serde_json::json!([]),
+            fingerprint: "fp-1".to_string(),
+        };
+        let created = find_or_create_listed(&pool, project, &listed_res, Some(&listed_cols))
+            .await?
+            .ok_or("expected listed resource")?;
+        assert!(created.created);
+        let now = chrono::Utc::now();
+        record_listing(&pool, created.id, &listed_res, &listed_cols, now).await?;
+        let marked =
+            mark_listed_unchanged(&pool, Uuid::parse_str(project)?, &[created.id], now).await?;
+        assert_eq!(marked, 1);
+        record_sighting(&pool, &created.id.to_string(), &listed_res).await;
+
+        let mut collector = MonitoredResources::default();
+        assert!(collector.is_empty());
+        collector.observe(&metric_row("Percentage CPU", attributes.clone()));
+        assert!(!collector.is_empty());
+        let resolver = TelemetryServiceResolver::new(
+            Arc::new(PgTelemetryServiceStore::new(pool.clone())),
+            Arc::new(LocalCacheBackend::new(64)),
+        );
+        resolver.keep_monitored_resources(project, collector).await;
+        // Bad project id exercises error logging without panicking.
+        let mut bad_collector = MonitoredResources::default();
+        bad_collector.observe(&metric_row("Percentage CPU", attributes));
+        resolver
+            .keep_monitored_resources("not-a-uuid", bad_collector)
+            .await;
         Ok(())
+    }
+
+    #[test]
+    fn cloud_monitored_helpers_cover_catalog_slots_partitions_and_google_labels() {
+        assert_eq!(
+            canonical_cloud_resource_type("aws", "aws::ec2::instance"),
+            "AWS::EC2::Instance"
+        );
+        assert_eq!(canonical_cloud_resource_type("aws", " Custom "), "Custom");
+        assert!(is_catalogued_type("aws", "AWS::EC2::Instance"));
+        assert!(!is_catalogued_type("aws", "NotAType"));
+
+        assert_eq!(partition_of("cn-north-1"), "aws-cn");
+        assert_eq!(partition_of("us-gov-west-1"), "aws-us-gov");
+        assert_eq!(partition_of("us-east-1"), "aws");
+
+        assert_eq!(
+            google_label(r#"string_value: "hello \"world\"""#),
+            r#"hello "world""#
+        );
+        assert_eq!(
+            google_label(r#"string_value: "bad\"#),
+            r#"string_value: "bad\"#
+        );
+        assert_eq!(
+            google_label(r#"string_value: "a"b""#),
+            r#"string_value: "a"b""#
+        );
+        assert_eq!(google_label("plain"), "plain");
+
+        assert!(clamp_name(&"a".repeat(20), 10).ends_with('…'));
+
+        let vals = |k: &str| match k {
+            "bus" => "default".to_string(),
+            "custom_bus" => "orders".to_string(),
+            "lb" => "app/web/1234".to_string(),
+            "lb_plain" => "single".to_string(),
+            "arn" => "arn:aws:svc:r:a:part/tail".to_string(),
+            "pair" => "proj:inst".to_string(),
+            "proj" => "projects/my-p".to_string(),
+            _ => String::new(),
+        };
+        assert_eq!(fill("{bus:bus}rule", &vals).as_deref(), Some("rule"));
+        assert_eq!(
+            fill("{custom_bus:bus}rule", &vals).as_deref(),
+            Some("orders/rule")
+        );
+        assert_eq!(fill("{lb:balancer}", &vals).as_deref(), Some("web"));
+        assert_eq!(
+            fill("{lb_plain:balancer}", &vals).as_deref(),
+            Some("single")
+        );
+        assert_eq!(fill("{arn:tail}", &vals).as_deref(), Some("tail"));
+        assert_eq!(fill("{arn:last}", &vals).as_deref(), Some("tail"));
+        assert_eq!(fill("{pair:after_colon}", &vals).as_deref(), Some("inst"));
+        assert_eq!(fill("{pair:before_colon}", &vals).as_deref(), Some("proj"));
+        assert_eq!(fill("{proj:project}", &vals).as_deref(), Some("my-p"));
+        assert_eq!(fill("{proj:path}", &vals).as_deref(), Some("projects/my-p"));
+        assert_eq!(fill("{proj:unknown}", &vals), None);
+        assert_eq!(fill("{missing|lb_plain}", &vals).as_deref(), Some("single"));
     }
 }

@@ -1313,5 +1313,205 @@ mod tests {
             "The Runner \"build-box\" this repository picks is not online. Check that its container is running, or pick another Runner in the repository's settings in Code."
         );
         assert_eq!(cut("abcdef", 4), "abc…");
+        assert!(repository_runner_offline_detail(None).contains("not online"));
+        assert!(repository_runner_takes_no_code_fixes_detail(Some("box")).contains("box"));
+        assert!(repository_runner_takes_no_code_fixes_detail(None).contains("code fixes"));
+        assert!(project_default_runner_offline_detail(Some("def")).contains("def"));
+        assert!(project_default_runner_offline_detail(None).contains("default Runner"));
+        assert!(project_default_runner_takes_no_code_fixes_detail(Some("def")).contains("def"));
+        assert!(project_default_runner_takes_no_code_fixes_detail(None).contains("code fixes"));
+
+        // describe_repository_runner_status across all decision + kept_off + takes_no_code_fixes variants
+        for (decision, takes_no, kept_off) in [
+            (RunnerDecision::Custom(Uuid::new_v4()), true, None),
+            (RunnerDecision::Custom(Uuid::new_v4()), false, None),
+            (RunnerDecision::ProjectDefault(Uuid::new_v4()), true, None),
+            (RunnerDecision::ProjectDefault(Uuid::new_v4()), false, None),
+            (
+                RunnerDecision::Global,
+                false,
+                Some(KeptOffReason::TokenNotMinted),
+            ),
+            (
+                RunnerDecision::Global,
+                false,
+                Some(KeptOffReason::ConnectionToken),
+            ),
+            (RunnerDecision::Global, true, None),
+            (RunnerDecision::Global, false, None),
+            (RunnerDecision::NoRunner, false, None),
+        ] {
+            let st = RepositoryRunnerStatus {
+                decision,
+                is_online: false,
+                takes_no_code_fixes: takes_no,
+                kept_off_reason: kept_off,
+                runner_name: Some("r1".to_string()),
+            };
+            assert!(describe_repository_runner_status(&st).is_some());
+        }
+        assert!(describe_repository_runner_status(&RepositoryRunnerStatus {
+            decision: RunnerDecision::Global,
+            is_online: true,
+            takes_no_code_fixes: false,
+            kept_off_reason: None,
+            runner_name: None,
+        })
+        .is_none());
+    }
+
+    #[tokio::test]
+    async fn live_why_nothing_takes_run_covers_custom_default_global_and_project_scans(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let now = Utc::now();
+        let proj_id = Uuid::parse_str(
+            &crate::test_helpers::seed_row(
+                &pool,
+                "",
+                "Project",
+                json!({ "name": "CodeFixScanProj" }),
+            )
+            .await?,
+        )?;
+        let pid_str = proj_id.to_string();
+
+        // 1. No repository, no runners -> returns NO_RUNNER_ONLINE_FOR_PROJECT_DETAIL
+        let none_reason = why_nothing_takes_run(&pool, proj_id, None, false, now).await?;
+        assert_eq!(
+            none_reason.as_deref(),
+            Some(NO_RUNNER_ONLINE_FOR_PROJECT_DETAIL)
+        );
+
+        // 2. Custom runner online with takesCodeFixes = false, then true
+        let custom_runner = Uuid::parse_str(
+            &crate::test_helpers::seed_row(
+                &pool,
+                &pid_str,
+                "Runner",
+                json!({
+                    "name": "CustomBox",
+                    "key": "rk-1",
+                    "isGlobalRunner": false,
+                    "isProjectDefault": false,
+                    "canRunRunbooks": true,
+                    "canRunAiCommands": true,
+                    "canRunCodeFixes": true,
+                    "takesCodeFixes": false,
+                    "lastAlive": now
+                }),
+            )
+            .await?,
+        )?;
+        let repo_custom = Uuid::parse_str(
+            &crate::test_helpers::seed_row(
+                &pool,
+                &pid_str,
+                "CodeRepository",
+                json!({
+                    "name": "backend",
+                    "organizationName": "acme",
+                    "repositoryName": "backend",
+                    "repositoryHostedAt": "GitHub",
+                    "runnerId": custom_runner
+                }),
+            )
+            .await?,
+        )?;
+        let r_no_fixes =
+            why_nothing_takes_run(&pool, proj_id, Some(repo_custom), false, now).await?;
+        assert!(r_no_fixes
+            .as_deref()
+            .is_some_and(|s| s.contains("CustomBox")));
+
+        // Turn takesCodeFixes = true -> both repo-specific AND project-wide (None) become online!
+        sqlx::query(r#"UPDATE "Runner" SET "takesCodeFixes" = TRUE WHERE "_id" = $1"#)
+            .bind(custom_runner)
+            .execute(&pool)
+            .await?;
+        assert!(
+            why_nothing_takes_run(&pool, proj_id, Some(repo_custom), false, now)
+                .await?
+                .is_none()
+        );
+        assert!(why_nothing_takes_run(&pool, proj_id, None, false, now)
+            .await?
+            .is_none());
+
+        // 3. Project default runner + repo without explicit runner
+        let def_runner = Uuid::parse_str(
+            &crate::test_helpers::seed_row(
+                &pool,
+                &pid_str,
+                "Runner",
+                json!({
+                    "name": "DefaultBox",
+                    "key": "rk-2",
+                    "isGlobalRunner": false,
+                    "isProjectDefault": true,
+                    "canRunRunbooks": true,
+                    "canRunAiCommands": true,
+                    "canRunCodeFixes": true,
+                    "takesCodeFixes": true,
+                    "lastAlive": now
+                }),
+            )
+            .await?,
+        )?;
+        let repo_def = Uuid::parse_str(
+            &crate::test_helpers::seed_row(
+                &pool,
+                &pid_str,
+                "CodeRepository",
+                json!({
+                    "name": "frontend",
+                    "organizationName": "acme",
+                    "repositoryName": "frontend",
+                    "repositoryHostedAt": "GitLab",
+                    "mintedTokenRefusedAt": now
+                }),
+            )
+            .await?,
+        )?;
+        assert!(
+            why_nothing_takes_run(&pool, proj_id, Some(repo_def), false, now)
+                .await?
+                .is_none()
+        );
+        // Offline default runner + online project AI agent -> still online via AI agent fallback!
+        sqlx::query(r#"UPDATE "Runner" SET "lastAlive" = $2 WHERE "_id" IN ($1, $3)"#)
+            .bind(def_runner)
+            .bind(now - ChronoDuration::hours(1))
+            .bind(custom_runner)
+            .execute(&pool)
+            .await?;
+        let def_off = why_nothing_takes_run(&pool, proj_id, Some(repo_def), false, now).await?;
+        assert!(def_off.as_deref().is_some_and(|s| s.contains("DefaultBox")));
+
+        crate::test_helpers::seed_row(
+            &pool,
+            &pid_str,
+            "AIAgent",
+            json!({
+                "name": "ProjAgent",
+                "key": "ak-1",
+                "aiAgentVersion": "1.0.0",
+                "isDefault": true,
+                "isGlobalAIAgent": false,
+                "connectionStatus": "connected",
+                "lastAlive": now
+            }),
+        )
+        .await?;
+        assert!(
+            why_nothing_takes_run(&pool, proj_id, Some(repo_def), false, now)
+                .await?
+                .is_none()
+        );
+        assert!(why_nothing_takes_run(&pool, proj_id, None, false, now)
+            .await?
+            .is_none());
+
+        Ok(())
     }
 }

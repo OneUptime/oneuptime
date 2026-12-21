@@ -782,3 +782,458 @@ pub fn to_apple_symbol_display_name(symbol: &str) -> String {
     }
     demangle_swift_symbol(name).unwrap_or_else(|| name.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Arena(Vec<Node>);
+
+    impl Arena {
+        fn new() -> Self {
+            Self(Vec::new())
+        }
+
+        fn push(
+            &mut self,
+            kind: Kind,
+            text: Option<&str>,
+            index: Option<i64>,
+            children: Vec<Id>,
+        ) -> Id {
+            let id = self.0.len();
+            self.0.push(Node {
+                kind,
+                text: text.map(str::to_string),
+                index,
+                children,
+            });
+            id
+        }
+
+        fn ident(&mut self, name: &str) -> Id {
+            self.push(Kind::Identifier, Some(name), None, vec![])
+        }
+
+        fn module(&mut self, name: &str) -> Id {
+            self.push(Kind::Module, Some(name), None, vec![])
+        }
+
+        fn print(&self, root: Id) -> Result<String, NotReadable> {
+            let p = SimplifiedPrinter::new(&self.0);
+            p.print_root(root)
+        }
+    }
+
+    #[test]
+    fn printer_covers_accessors_operators_metatypes_protocols_generics_and_special_kinds() {
+        let mut a = Arena::new();
+        let m = a.module("App");
+        let cls_name = a.ident("Box");
+        let cls = a.push(Kind::Class, None, None, vec![m, cls_name]);
+        let ty_cls = a.push(Kind::Type, None, None, vec![cls]);
+        let proto_name = a.ident("Sendable");
+        let proto = a.push(Kind::Protocol, None, None, vec![m, proto_name]);
+        let ty_proto = a.push(Kind::Type, None, None, vec![proto]);
+        let fn_name = a.ident("run");
+        let void_tuple = a.push(Kind::Tuple, None, None, vec![]);
+        let void_ty = a.push(Kind::Type, None, None, vec![void_tuple]);
+        let arg_tuple = a.push(Kind::ArgumentTuple, None, None, vec![void_ty]);
+        let ret_ty = a.push(Kind::ReturnType, None, None, vec![void_ty]);
+        let fn_ty = a.push(Kind::FunctionType, None, None, vec![arg_tuple, ret_ty]);
+        let ty_fn = a.push(Kind::Type, None, None, vec![fn_ty]);
+        let func = a.push(Kind::Function, None, None, vec![cls, fn_name, ty_fn]);
+
+        // Prefix/attribute/operator/witness/metatype/protocol-list/concurrency/opaque kinds.
+        let nonobjc = a.push(Kind::NonObjCAttribute, None, None, vec![]);
+        let objc = a.push(Kind::ObjCAttribute, None, None, vec![]);
+        let super_attr = a.push(Kind::DirectMethodReferenceAttribute, None, None, vec![]);
+        let dyn_attr = a.push(Kind::DynamicAttribute, None, None, vec![]);
+        let infix = a.push(Kind::InfixOperator, Some("+"), None, vec![]);
+        let prefix = a.push(Kind::PrefixOperator, Some("!"), None, vec![]);
+        let postfix = a.push(Kind::PostfixOperator, Some("?"), None, vec![]);
+        let num = a.push(Kind::Number, None, Some(7), vec![]);
+        let idx = a.push(Kind::Index, None, Some(3), vec![]);
+        let dyn_self = a.push(Kind::DynamicSelf, None, None, vec![]);
+        let sendable = a.push(Kind::ConcurrentFunctionType, None, None, vec![]);
+        let isolated_any = a.push(Kind::IsolatedAnyFunctionType, None, None, vec![]);
+        let nonisolated = a.push(Kind::NonIsolatedCallerFunctionType, None, None, vec![]);
+        let global_actor = a.push(Kind::GlobalActorFunctionType, None, None, vec![ty_cls]);
+        let opaque_ret = a.push(Kind::OpaqueReturnType, None, None, vec![]);
+        let opaque_of = a.push(Kind::OpaqueReturnTypeOf, None, None, vec![func]);
+        let opaque_ty = a.push(Kind::OpaqueType, None, None, vec![opaque_of, idx]);
+
+        let rep = a.push(Kind::MetatypeRepresentation, Some("@thick"), None, vec![]);
+        let empty_tl = a.push(Kind::TypeList, None, None, vec![]);
+        let any_pl = a.push(Kind::ProtocolList, None, None, vec![empty_tl]);
+        let one_tl = a.push(Kind::TypeList, None, None, vec![ty_proto]);
+        let one_pl = a.push(Kind::ProtocolList, None, None, vec![one_tl]);
+        let ty_one_pl = a.push(Kind::Type, None, None, vec![one_pl]);
+        let meta = a.push(Kind::Metatype, None, None, vec![rep, ty_cls]);
+        let meta_proto = a.push(Kind::Metatype, None, None, vec![ty_one_pl]);
+        let exist_meta = a.push(Kind::ExistentialMetatype, None, None, vec![rep, ty_proto]);
+
+        let pl_cls = a.push(
+            Kind::ProtocolListWithClass,
+            None,
+            None,
+            vec![one_pl, ty_cls],
+        );
+        let pl_anyobj = a.push(Kind::ProtocolListWithAnyObject, None, None, vec![one_pl]);
+
+        let conformance = a.push(
+            Kind::ProtocolConformance,
+            None,
+            None,
+            vec![ty_cls, ty_proto, m],
+        );
+        let lazy_pwt = a.push(
+            Kind::LazyProtocolWitnessTableAccessor,
+            None,
+            None,
+            vec![ty_cls, conformance],
+        );
+        let proto_wit = a.push(Kind::ProtocolWitness, None, None, vec![conformance, func]);
+        let base_wit = a.push(
+            Kind::BaseWitnessTableAccessor,
+            None,
+            None,
+            vec![conformance, ty_proto],
+        );
+        let is_ser = a.push(Kind::IsSerialized, None, None, vec![]);
+        let kp_get = a.push(
+            Kind::KeyPathGetterThunkHelper,
+            None,
+            None,
+            vec![cls, ty_cls, is_ser],
+        );
+        let kp_set = a.push(
+            Kind::KeyPathSetterThunkHelper,
+            None,
+            None,
+            vec![cls, ty_cls],
+        );
+        let pa = a.push(Kind::PartialApplyForwarder, None, None, vec![func]);
+        let vw = a.push(
+            Kind::ValueWitness,
+            Some("assignWithCopy"),
+            None,
+            vec![ty_cls],
+        );
+        let dealloc_iso = a.push(Kind::IsolatedDeallocator, None, None, vec![cls]);
+        let ivar_init = a.push(Kind::IVarInitializer, None, None, vec![cls]);
+        let ivar_dest = a.push(Kind::IVarDestroyer, None, None, vec![cls]);
+        let gvo_list = a.push(
+            Kind::GlobalVariableOnceDeclList,
+            None,
+            None,
+            vec![cls_name, fn_name],
+        );
+        let gvo_fn = a.push(
+            Kind::GlobalVariableOnceFunction,
+            None,
+            None,
+            vec![m, gvo_list],
+        );
+
+        let label = a.push(Kind::TupleElementName, Some("items"), None, vec![]);
+        let variadic = a.push(Kind::VariadicMarker, None, None, vec![]);
+        let tup_elem = a.push(
+            Kind::TupleElement,
+            None,
+            None,
+            vec![label, ty_cls, variadic],
+        );
+        let tup = a.push(Kind::Tuple, None, None, vec![tup_elem]);
+        let ret_text = a.push(Kind::ReturnType, Some("Void"), None, vec![]);
+
+        let d_depth = a.push(Kind::Index, None, Some(0), vec![]);
+        let d_idx = a.push(Kind::Index, None, Some(0), vec![]);
+        let d_param = a.push(
+            Kind::DependentGenericParamType,
+            None,
+            None,
+            vec![d_depth, d_idx],
+        );
+        let assoc = a.push(
+            Kind::DependentAssociatedTypeRef,
+            None,
+            None,
+            vec![fn_name, ty_proto],
+        );
+        let d_mem = a.push(Kind::DependentMemberType, None, None, vec![d_param, assoc]);
+
+        let sub = a.push(Kind::Subscript, None, None, vec![cls, ty_fn]);
+        let init_expr = a.push(Kind::Initializer, None, None, vec![cls]);
+        let pw_back = a.push(
+            Kind::PropertyWrapperBackingInitializer,
+            None,
+            None,
+            vec![cls],
+        );
+        let pw_init = a.push(
+            Kind::PropertyWrappedFieldInitAccessor,
+            None,
+            None,
+            vec![cls],
+        );
+        let pw_proj = a.push(
+            Kind::PropertyWrapperInitFromProjectedValue,
+            None,
+            None,
+            vec![cls],
+        );
+
+        for (root, needle) in [
+            (nonobjc, "@nonobjc"),
+            (objc, "@objc"),
+            (super_attr, "super"),
+            (dyn_attr, "dynamic"),
+            (infix, "+ infix"),
+            (prefix, "! prefix"),
+            (postfix, "? postfix"),
+            (num, "7"),
+            (idx, "3"),
+            (dyn_self, "Self"),
+            (sendable, "@Sendable"),
+            (isolated_any, "@isolated(any)"),
+            (nonisolated, "nonisolated(nonsending)"),
+            (global_actor, "@Box"),
+            (opaque_ret, "some"),
+            (opaque_ty, "<<opaque return type of"),
+            (meta, "@thick Box.Type"),
+            (meta_proto, "Sendable.Protocol"),
+            (exist_meta, "@thick Sendable.Type"),
+            (any_pl, "Any"),
+            (pl_cls, "Box & Sendable"),
+            (pl_anyobj, "Sendable & Swift.AnyObject"),
+            (lazy_pwt, "lazy protocol witness table accessor"),
+            (proto_wit, "protocol witness for"),
+            (base_wit, "base witness table accessor"),
+            (kp_get, "key path getter"),
+            (kp_set, "key path setter"),
+            (pa, "partial apply for"),
+            (vw, "assignWithCopy for Box"),
+            (dealloc_iso, "__isolated_deallocating_deinit"),
+            (ivar_init, "__ivar_initializer"),
+            (ivar_dest, "__ivar_destroyer"),
+            (gvo_fn, "one-time initialization function for (Box, run)"),
+            (tup, "(items: Box...)"),
+            (ret_text, "Void"),
+            (d_mem, "A.Sendable.run"),
+            (sub, "Box.subscript"),
+            (init_expr, "variable initialization expression"),
+            (pw_back, "property wrapper backing initializer"),
+            (pw_init, "property wrapped field init accessor"),
+            (pw_proj, "property wrapper init from projected value"),
+        ] {
+            let g = a.push(Kind::Global, None, None, vec![root]);
+            let rendered = a.print(g).unwrap_or_default();
+            assert!(
+                rendered.contains(needle),
+                "expected {needle:?} in {rendered:?}"
+            );
+        }
+
+        // Exercise tree_depth cycle detection & deep tree printing on dedicated thread.
+        let mut cyc = Arena::new();
+        let n0 = cyc.push(Kind::Type, None, None, vec![1]);
+        let _n1 = cyc.push(Kind::Type, None, None, vec![n0]);
+        assert!(tree_depth(&cyc.0, n0).is_none());
+
+        let mut deep = Arena::new();
+        let mut cur = deep.ident("Leaf");
+        for _ in 0..(PRINTED_IN_PLACE_DEPTH + 4) {
+            cur = deep.push(Kind::Type, None, None, vec![cur]);
+        }
+        let deep_root = deep.push(Kind::Global, None, None, vec![cur]);
+        assert!(tree_depth(&deep.0, deep_root).is_some_and(|d| d > PRINTED_IN_PLACE_DEPTH));
+        assert_eq!(print_with_room(&deep.0, deep_root).as_deref(), Some("Leaf"));
+    }
+
+    #[test]
+    fn demangler_spec_covers_function_signature_specializations_and_display_name() {
+        assert_eq!(to_apple_symbol_display_name("   "), "   ");
+        assert_eq!(to_apple_symbol_display_name(" _main "), "_main");
+
+        // Function signature specializations with various param/return encodings & attributes (`Tf4...`, `Tg...`).
+        for mangled in [
+            "$s5MyApp3fooyyF",
+            "$s5MyApp3fooyyFTf4n_n",
+            "$s5MyApp3fooyyFTf4c_n",
+            "$s5MyApp3fooyyFTf4C0_n",
+            "$s5MyApp3fooyyFTf4pS_n",
+            "$s5MyApp3fooyyFTf4pf_n",
+            "$s5MyApp3fooyyFTf4pg_n",
+            "$s5MyApp3fooyyFTf4pi42_n",
+            "$s5MyApp3fooyyFTf4pd314_n",
+            "$s5MyApp3fooyyFTf4psb_n",
+            "$s5MyApp3fooyyFTf4psw_n",
+            "$s5MyApp3fooyyFTf4psc_n",
+            "$s5MyApp3fooyyFTf4pk_n",
+            "$s5MyApp3fooyyFTf4eDGOX_n",
+            "$s5MyApp3fooyyFTf4dGOX_n",
+            "$s5MyApp3fooyyFTf4gX_n",
+            "$s5MyApp3fooyyFTf4oX_n",
+            "$s5MyApp3fooyyFTf4x_n",
+            "$s5MyApp3fooyyFTf4i_n",
+            "$s5MyApp3fooyyFTf4s_n",
+            "$s5MyApp3fooyyFTf4r_n",
+            "$s5MyApp3fooyyFTfq4n_n",
+            "$s5MyApp3fooyyFTfa4n_n",
+            "$s5MyApp3fooyyFTfr4n_n",
+            "$s5MyApp3fooyyFTf4psZ_n",
+            "$s5MyApp3fooyyFTf4pi_n",
+            "$s5MyApp3fooyyFTf4Z_n",
+            "$s5MyApp3fooyyFTf9n_n",
+            "$s5MyApp3fooyyFTfXn_n",
+            "$s5MyApp3fooyyFTg0q4Si_TB5",
+            "$s5MyApp3fooyyFTg0a4Si_TB5",
+            "$s5MyApp3fooyyFTg0r4Si_TB5",
+        ] {
+            let _ = to_apple_symbol_display_name(mangled);
+        }
+        assert_eq!(to_apple_symbol_display_name("$s5MyApp3fooyyF"), "foo()");
+    }
+
+    #[test]
+    fn printer_covers_accessors_prefixes_conventions_and_keypaths() {
+        for kind in [
+            Kind::OwningAddressor,
+            Kind::OwningMutableAddressor,
+            Kind::NativeOwningAddressor,
+            Kind::NativeOwningMutableAddressor,
+            Kind::NativePinningAddressor,
+            Kind::NativePinningMutableAddressor,
+            Kind::UnsafeAddressor,
+            Kind::UnsafeMutableAddressor,
+            Kind::GlobalGetter,
+            Kind::Getter,
+            Kind::Setter,
+            Kind::MaterializeForSet,
+            Kind::WillSet,
+            Kind::DidSet,
+            Kind::ReadAccessor,
+            Kind::ModifyAccessor,
+            Kind::InitAccessor,
+        ] {
+            assert!(printer::accessor_name(kind).is_some());
+        }
+        assert!(printer::accessor_name(Kind::Identifier).is_none());
+
+        for kind in [
+            Kind::OutlinedRetain,
+            Kind::OutlinedRelease,
+            Kind::OutlinedInitializeWithTake,
+            Kind::OutlinedInitializeWithTakeNoValueWitness,
+            Kind::OutlinedInitializeWithCopy,
+            Kind::OutlinedInitializeWithCopyNoValueWitness,
+            Kind::OutlinedAssignWithTake,
+            Kind::OutlinedAssignWithTakeNoValueWitness,
+            Kind::OutlinedAssignWithCopy,
+            Kind::OutlinedAssignWithCopyNoValueWitness,
+            Kind::OutlinedDestroy,
+            Kind::OutlinedDestroyNoValueWitness,
+        ] {
+            assert!(printer::outlined_prefix(kind).is_some());
+        }
+        assert!(printer::outlined_prefix(Kind::Identifier).is_none());
+
+        for kind in [
+            Kind::Static,
+            Kind::CurryThunk,
+            Kind::DispatchThunk,
+            Kind::TypeMetadataAccessFunction,
+            Kind::TypeMetadataInstantiationFunction,
+            Kind::TypeMetadataCompletionFunction,
+            Kind::MethodLookupFunction,
+            Kind::InOut,
+            Kind::Isolated,
+            Kind::Sending,
+            Kind::Shared,
+            Kind::Owned,
+            Kind::Weak,
+            Kind::Unowned,
+            Kind::Unmanaged,
+        ] {
+            assert!(printer::prefix_then_child(kind).is_some());
+        }
+        assert!(printer::prefix_then_child(Kind::Identifier).is_none());
+
+        for kind in [
+            Kind::KeyPathGetterThunkHelper,
+            Kind::KeyPathSetterThunkHelper,
+            Kind::KeyPathUnappliedMethodThunkHelper,
+            Kind::KeyPathAppliedMethodThunkHelper,
+        ] {
+            assert!(printer::key_path_prefix(kind).is_some());
+        }
+        assert!(printer::key_path_prefix(Kind::Identifier).is_none());
+
+        // Print synthetic function types covering thin, c, block, escaping block, isolated(any), global actor, sendable, sending result, and generic type lists.
+        for fn_kind in [
+            Kind::ThinFunctionType,
+            Kind::CFunctionPointer,
+            Kind::ObjCBlock,
+            Kind::EscapingObjCBlock,
+            Kind::AutoClosureType,
+            Kind::EscapingAutoClosureType,
+        ] {
+            let mut a = Arena::new();
+            let int_ident = a.ident("Int");
+            let int_ty = a.push(Kind::Type, None, None, vec![int_ident]);
+            let arg_tuple = a.push(Kind::ArgumentTuple, None, None, vec![int_ty]);
+            let ret_type = a.push(Kind::ReturnType, None, None, vec![int_ty]);
+            let sending_res = a.push(Kind::SendingResultFunctionType, None, None, vec![]);
+            let iso_any = a.push(Kind::IsolatedAnyFunctionType, None, None, vec![]);
+            let non_iso = a.push(Kind::NonIsolatedCallerFunctionType, None, None, vec![]);
+            let actor_t = a.push(Kind::GlobalActorFunctionType, None, None, vec![int_ty]);
+            let throws_ann = a.push(Kind::ThrowsAnnotation, None, None, vec![]);
+            let conc = a.push(Kind::ConcurrentFunctionType, None, None, vec![]);
+            let fty = a.push(
+                fn_kind,
+                None,
+                None,
+                vec![
+                    sending_res,
+                    iso_any,
+                    non_iso,
+                    actor_t,
+                    throws_ann,
+                    conc,
+                    arg_tuple,
+                    ret_type,
+                ],
+            );
+            let root = a.push(Kind::Global, None, None, vec![fty]);
+            let _ = print_with_room(&a.0, root);
+        }
+
+        // Prefix, outlined, and keypath wrappers in the printer.
+        for wrap in [
+            Kind::CurryThunk,
+            Kind::DispatchThunk,
+            Kind::OutlinedRetain,
+            Kind::OutlinedDestroy,
+            Kind::KeyPathGetterThunkHelper,
+            Kind::KeyPathSetterThunkHelper,
+            Kind::Weak,
+            Kind::Unowned,
+            Kind::Unmanaged,
+            Kind::InOut,
+            Kind::Isolated,
+            Kind::Sending,
+            Kind::Shared,
+            Kind::Owned,
+        ] {
+            let mut a = Arena::new();
+            let leaf = a.ident("Foo");
+            let wrapped = a.push(wrap, None, None, vec![leaf]);
+            let root = a.push(Kind::Global, None, None, vec![wrapped]);
+            assert!(
+                print_with_room(&a.0, root).is_some(),
+                "expected rendered output for {wrap:?}"
+            );
+        }
+    }
+}

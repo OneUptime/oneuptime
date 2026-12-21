@@ -767,4 +767,175 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn container_apps_app_engine_app_runner_and_ecs_dimensions_resolve_and_edge_cases() {
+        let t1 = Utc::now();
+        let t2 = t1 + chrono::Duration::seconds(30);
+
+        // Azure App Service slot with own slot ID, and empty site name -> None.
+        let slot_id = format!("{SITES}/checkout/slots/canary");
+        let slot_cand = Candidate {
+            last_seen_at: Some(t2),
+            region: "West Europe".to_string(),
+            ..candidate(10, APP_SERVICE_SLOT, &slot_id)
+        };
+        assert_eq!(
+            resolved(
+                &app("azure_app_service", "checkout", "canary", &slot_id),
+                std::slice::from_ref(&slot_cand)
+            ),
+            Some(10)
+        );
+        assert_eq!(
+            resolved(&app("azure_app_service", "", "", ""), &[slot_cand]),
+            None
+        );
+
+        // Azure Container Apps by region preference & latest last_seen_at.
+        let ca_path =
+            "/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.App/containerApps/api";
+        let ca1 = Candidate {
+            region: "East US".to_string(),
+            last_seen_at: Some(t1),
+            ..candidate(21, CONTAINER_APP, ca_path)
+        };
+        let ca2 = Candidate {
+            region: "West Europe".to_string(),
+            last_seen_at: Some(t2),
+            ..candidate(22, CONTAINER_APP, ca_path)
+        };
+        let ca_app = AppToLink {
+            account_id: "sub-1".to_string(),
+            region: "westeurope".to_string(),
+            ..app("azure_container_apps", "api", "", "")
+        };
+        assert_eq!(resolved(&ca_app, &[ca1, ca2]), Some(22));
+        assert_eq!(
+            resolved(&app("azure_container_apps", "", "", ""), &[]),
+            None
+        );
+
+        // GCP App Engine.
+        let gae = candidate(
+            31,
+            APP_ENGINE_SERVICE,
+            "//appengine.googleapis.com/apps/my-proj/services/default",
+        );
+        let gae_app = AppToLink {
+            account_id: "my-proj".to_string(),
+            ..app("gcp_app_engine", "default", "", "")
+        };
+        assert_eq!(resolved(&gae_app, std::slice::from_ref(&gae)), Some(31));
+        assert_eq!(
+            resolved(
+                &app("gcp_app_engine", "", "", &gae.provider_resource_id),
+                &[gae]
+            ),
+            Some(31)
+        );
+        assert_eq!(resolved(&app("gcp_app_engine", "", "", ""), &[]), None);
+
+        // AWS App Runner (ARN + CloudWatch dimensions).
+        let ar_arn = candidate(
+            41,
+            APP_RUNNER_SERVICE,
+            "arn:aws:apprunner:us-east-1:111111111111:service/web/abc123",
+        );
+        let ar_dim = Candidate {
+            account_id: "111111111111".to_string(),
+            region: "us-east-1".to_string(),
+            last_seen_at: Some(t2),
+            ..candidate(42, APP_RUNNER_SERVICE, "AWS/AppRunner ServiceName=web")
+        };
+        let ar_app = AppToLink {
+            account_id: "111111111111".to_string(),
+            region: "us-east-1".to_string(),
+            ..app("aws_app_runner", "web", "", "")
+        };
+        assert_eq!(resolved(&ar_app, &[ar_arn, ar_dim]), Some(42));
+
+        // AWS ECS CloudWatch dimensions + malformed dimensions/ARNs.
+        let ecs_dim = Candidate {
+            account_id: "111111111111".to_string(),
+            region: "us-east-1".to_string(),
+            properties: Some(json!({ "TaskDefinition": "arn:aws:ecs:no-slash" })),
+            ..candidate(
+                51,
+                ECS_SERVICE,
+                "AWS/ECS ClusterName=prod ServiceName=worker",
+            )
+        };
+        let ecs_app = AppToLink {
+            account_id: "111111111111".to_string(),
+            region: "us-east-1".to_string(),
+            ..app("aws_ecs", "worker", "prod", "")
+        };
+        assert_eq!(resolved(&ecs_app, &[ecs_dim]), Some(51));
+        assert_eq!(dimensions("WRONG k=v", "AWS/ECS", ["k"]), None);
+        assert_eq!(dimensions("AWS/ECS bad=v", "AWS/ECS", ["k"]), None);
+        assert_eq!(dimensions("AWS/ECS k=v extra=1", "AWS/ECS", ["k"]), None);
+        assert_eq!(path_parts::<1>("a/b", "a/b/c"), None);
+        assert_eq!(path_parts::<1>("a/b", "x/*"), None);
+    }
+
+    #[tokio::test]
+    async fn link_platform_resources_links_and_unlinks_apps_on_live_postgres(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let app_id = Uuid::new_v4();
+        let res_id = Uuid::new_v4();
+
+        // Empty project returns 0.
+        assert_eq!(link_platform_resources(&pool, project_id, None).await?, 0);
+
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudResource"
+               ("_id", "projectId", "name", "slug", "resourceIdentifier", "cloudProvider", "cloudResourceKind", "cloudResourceType",
+                "providerResourceId", "cloudAccountId", "cloudRegion", "isArchived",
+                "lastSeenAt", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'checkout', 'checkout', 'gcp:checkout', 'gcp', 'resource', 'cloud_run_revision',
+                       '//run.googleapis.com/projects/shop/locations/us-central1/services/checkout',
+                       'shop', 'us-central1', FALSE, NOW(), 1, NOW(), NOW())"#,
+        )
+        .bind(res_id)
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudApp"
+               ("_id", "projectId", "cloudResourceId", "appKey", "name", "cloudPlatform", "providerResourceId",
+                "lastSeenAt", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, 'gcp_cloud_run:checkout', 'checkout', 'gcp_cloud_run',
+                       '//run.googleapis.com/projects/shop/locations/us-central1/services/checkout',
+                       NOW(), 1, NOW(), NOW())"#,
+        )
+        .bind(app_id)
+        .bind(project_id)
+        .bind(res_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        let projects = project_ids_with_platform_resource_apps(&pool).await?;
+        assert!(projects.contains(&project_id));
+
+        assert_eq!(
+            link_platform_resources_safely(&pool, project_id, Some(&[app_id])).await,
+            1
+        );
+        // Second call sees no change.
+        assert_eq!(
+            link_platform_resources_safely(&pool, project_id, None).await,
+            0
+        );
+        Ok(())
+    }
 }

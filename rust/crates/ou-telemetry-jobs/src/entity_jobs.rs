@@ -837,3 +837,62 @@ pub fn entity_key_for_inventory_row(project_id: &str, entity_type: &str, row_id:
     ident.insert("oneuptime.resource.id".to_string(), row_id.to_string());
     compute_entity_key(project_id, entity_type, &ident)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_workers::execution::{DeadlineReason, JobDeadline};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    #[test]
+    fn entity_key_escapes_special_characters_and_json_str_handles_numbers_and_nulls() {
+        let mut attrs = BTreeMap::new();
+        attrs.insert("k|1=a\\b".to_string(), "V|2=c\\d".to_string());
+        attrs.insert("other".to_string(), "val".to_string());
+        let key = compute_entity_key("proj-1", "service", &attrs);
+        assert_eq!(key.len(), 16);
+        assert_eq!(
+            entity_key_for_inventory_row("proj-1", "host", "id-1").len(),
+            16
+        );
+        let obj = json!({ "s": "  hi ", "n": 42, "b": true });
+        assert_eq!(json_str(&obj, "s"), "hi");
+        assert_eq!(json_str(&obj, "n"), "42");
+        assert_eq!(json_str(&obj, "b"), "");
+        assert_eq!(json_str(&obj, "missing"), "");
+    }
+
+    #[tokio::test]
+    async fn sync_and_prune_respect_passed_deadline_and_handle_unreachable_db(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let bad_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(150))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(bad_pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let deps = ExecutorDeps::new(
+            bad_pool,
+            Arc::new(service),
+            Arc::new(ou_cache::LocalCacheBackend::new(32)),
+        );
+
+        let passed = JobDeadline::none();
+        passed.end(DeadlineReason::Shutdown("stop".into()));
+        assert_eq!(sync_inventory_entities(&deps, &passed).await?, 0);
+        assert_eq!(prune_stale_entities(&deps, &passed).await?, 0);
+
+        // Unreachable DB: sync warns and returns 0, prune returns Err.
+        assert_eq!(
+            sync_inventory_entities(&deps, &JobDeadline::none()).await?,
+            0
+        );
+        assert!(prune_stale_entities(&deps, &JobDeadline::none())
+            .await
+            .is_err());
+        Ok(())
+    }
+}

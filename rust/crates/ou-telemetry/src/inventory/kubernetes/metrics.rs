@@ -745,6 +745,7 @@ impl KubernetesMetricBatch {
 mod tests {
     use super::*;
     use crate::otlp_codec::{NumberDataPoint, OtlpMetric, OtlpResource, ScopeMetrics};
+    use uuid::Uuid;
 
     fn resource(pairs: &[(&str, &str)]) -> Option<OtlpResource> {
         Some(OtlpResource {
@@ -973,5 +974,145 @@ mod tests {
         let node = to_node_filesystem(entry(at, 100_000));
         assert_eq!(node.capacity_bytes, Some(100_000));
         assert_eq!(node.available_bytes, Some(40_000));
+    }
+
+    #[tokio::test]
+    async fn covers_allocatable_mean_container_folding_and_live_flush(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(is_separate_image_fs(0.0, 0.0, 100.0, 50.0), None);
+        assert_eq!(is_separate_image_fs(100.0, 50.0, 100.0, 10.0), Some(true));
+
+        let mut alloc = Allocatable::default();
+        alloc.update("c1", "", 4.0, 1000);
+        alloc.update("c1", "n1", -1.0, 1000);
+        alloc.update("c1", "n1", 4.0, 1000);
+        alloc.update("c1", "n2", 8.0, 1000);
+        // Unknown node falls back to fresh cluster mean (6.0); expired -> 0.0.
+        assert_eq!(alloc.lookup("c1", "n-other", 2000), 6.0);
+        assert_eq!(
+            alloc.lookup("c1", "n1", 1000 + NODE_ALLOCATABLE_TTL_MS + 1),
+            0.0
+        );
+
+        assert!(point_time(0, Utc::now()).timestamp_millis() > 0);
+
+        let mut batch = KubernetesMetricBatch::default();
+        assert!(batch.is_empty());
+        let cluster_id = Uuid::new_v4().to_string();
+        let now = Utc::now();
+        // Container + Pod (cronjob) + Node + Node FS + Volume + ignored non-snapshot metric.
+        batch.observe(
+            &cluster_id,
+            &metrics(
+                &[
+                    ("k8s.node.name", "node-1"),
+                    ("k8s.namespace.name", "ns"),
+                    ("k8s.pod.name", "job-0"),
+                    ("k8s.container.name", "main"),
+                    ("k8s.cronjob.name", "nightly"),
+                ],
+                vec![
+                    gauge("unknown.metric", "1", NumberValue::Double(1.0), AT),
+                    gauge(
+                        "container.cpu.utilization",
+                        "%",
+                        NumberValue::Double(12.5),
+                        AT,
+                    ),
+                    gauge(
+                        "container.memory.usage",
+                        "By",
+                        NumberValue::Int(4096),
+                        AT + 1,
+                    ),
+                    gauge(
+                        "k8s.pod.cpu.utilization",
+                        "%",
+                        NumberValue::Double(15.0),
+                        AT,
+                    ),
+                    gauge("k8s.pod.memory.usage", "By", NumberValue::Int(8192), AT + 1),
+                    gauge(
+                        K8S_NODE_FS_CAPACITY_METRIC,
+                        "By",
+                        NumberValue::Int(100_000),
+                        AT,
+                    ),
+                    gauge(
+                        K8S_NODE_FS_AVAILABLE_METRIC,
+                        "By",
+                        NumberValue::Int(50_000),
+                        AT,
+                    ),
+                    gauge(
+                        K8S_CONTAINER_FS_CAPACITY_METRIC,
+                        "By",
+                        NumberValue::Int(200_000),
+                        AT,
+                    ),
+                    gauge(
+                        K8S_CONTAINER_FS_AVAILABLE_METRIC,
+                        "By",
+                        NumberValue::Int(80_000),
+                        AT + 1,
+                    ),
+                ],
+            ),
+            None,
+            now,
+        );
+        batch.observe(
+            &cluster_id,
+            &metrics(
+                &[
+                    ("k8s.namespace.name", "ns"),
+                    ("k8s.persistentvolumeclaim.name", "pvc-1"),
+                ],
+                vec![
+                    gauge(K8S_VOLUME_INODES_METRIC, "1", NumberValue::Int(1000), AT),
+                    gauge(
+                        K8S_VOLUME_INODES_FREE_METRIC,
+                        "1",
+                        NumberValue::Int(800),
+                        AT + 1,
+                    ),
+                ],
+            ),
+            None,
+            now,
+        );
+        assert!(!batch.is_empty());
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4().to_string();
+        // Flush valid UUIDs against live PG (0 matching rows, exercises all 4 update queries).
+        batch.flush(&pool, &project_id).await;
+
+        // Flush invalid UUIDs exercises all 4 warning/release error branches.
+        let mut bad = KubernetesMetricBatch::default();
+        bad.observe(
+            "bad-cluster",
+            &metrics(
+                &[
+                    ("k8s.node.name", "n1"),
+                    ("k8s.namespace.name", "ns"),
+                    ("k8s.pod.name", "p1"),
+                    ("k8s.container.name", "c1"),
+                    ("k8s.persistentvolumeclaim.name", "pvc-1"),
+                ],
+                vec![
+                    gauge("container.memory.usage", "By", NumberValue::Int(1), AT),
+                    gauge("k8s.pod.memory.usage", "By", NumberValue::Int(1), AT),
+                    gauge(K8S_VOLUME_CAPACITY_METRIC, "By", NumberValue::Int(1), AT),
+                    gauge(K8S_NODE_FS_CAPACITY_METRIC, "By", NumberValue::Int(1), AT),
+                ],
+            ),
+            None,
+            now,
+        );
+        bad.flush(&pool, "bad-project").await;
+        Ok(())
     }
 }

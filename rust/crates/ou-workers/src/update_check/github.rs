@@ -846,4 +846,227 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn github_update_check_live_mock_covers_releases_stable_advisories_and_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = axum::Router::new()
+            .route(
+                "/ok/releases/latest",
+                axum::routing::get(|| async {
+                    axum::Json(json!({
+                        "tag_name": "v18.9.0",
+                        "published_at": "2026-12-01T00:00:00Z"
+                    }))
+                }),
+            )
+            .route(
+                "/ok/releases",
+                axum::routing::get(|| async {
+                    let marker = releases::STABLE_RELEASE_LABEL;
+                    axum::Json(json!([
+                        { "tag_name": "v18.10.0-rc.1", "draft": false, "prerelease": true, "body": marker },
+                        { "tag_name": "v18.9.5", "draft": true, "prerelease": false, "body": marker },
+                        { "tag_name": "v18.9.2", "draft": false, "prerelease": false, "published_at": "2026-12-03T00:00:00Z", "body": format!("{marker}\n\n### Breaking Changes\n- Drop old flag") },
+                        { "tag_name": "v18.9.1", "draft": false, "prerelease": false, "published_at": "2026-12-02T00:00:00Z", "body": marker },
+                        { "tag_name": "v18.8.0", "draft": false, "prerelease": false, "published_at": "2026-11-01T00:00:00Z", "body": "Old" },
+                        { "tag_name": "not-semver", "draft": false, "prerelease": false, "body": marker }
+                    ]))
+                }),
+            )
+            .route("/not-object", axum::routing::get(|| async { axum::Json(json!([1, 2])) }))
+            .route("/bad-tag", axum::routing::get(|| async { axum::Json(json!({"tag_name": "nope"})) }))
+            .route("/not-array", axum::routing::get(|| async { axum::Json(json!({"a": 1})) }))
+            .route("/no-releases", axum::routing::get(|| async { axum::Json(json!([{"foo": 1}])) }))
+            .route("/status-204", axum::routing::get(|| async { axum::http::StatusCode::NO_CONTENT }))
+            .route(
+                "/rate-limited",
+                axum::routing::get(|| async {
+                    let mut h = axum::http::HeaderMap::new();
+                    if let Ok(v) = "0".parse() {
+                        h.insert("x-ratelimit-remaining", v);
+                    }
+                    (axum::http::StatusCode::FORBIDDEN, h, axum::Json(json!({"message": "rate limit"})))
+                }),
+            )
+            .route(
+                "/advisories",
+                axum::routing::get(
+                    |axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+                        let mut h = axum::http::HeaderMap::new();
+                        if !params.contains_key("after") {
+                            if let Ok(v) = "<https://api.github.com/advisories?after=cur2>; rel=\"next\"".parse() {
+                                h.insert("link", v);
+                            }
+                            (
+                                axum::http::StatusCode::OK,
+                                h,
+                                axum::Json(json!([{
+                                    "ghsa_id": "GHSA-aaaa-bbbb-cccc",
+                                    "cve_id": "CVE-2026-1111",
+                                    "summary": "Page 1 vuln",
+                                    "severity": "high",
+                                    "html_url": "https://github.com/OneUptime/oneuptime/security/advisories/GHSA-aaaa-bbbb-cccc",
+                                    "published_at": "2026-12-01T00:00:00Z",
+                                    "state": "published",
+                                    "withdrawn_at": null,
+                                    "vulnerabilities": [{"vulnerable_version_range": "< 18.9.0", "patched_versions": "18.9.0"}]
+                                }])),
+                            )
+                        } else {
+                            (
+                                axum::http::StatusCode::OK,
+                                h,
+                                axum::Json(json!([
+                                    {
+                                        "ghsa_id": "GHSA-aaaa-bbbb-cccc",
+                                        "summary": "Dup",
+                                        "severity": "high",
+                                        "html_url": "https://github.com/OneUptime/oneuptime/security/advisories/GHSA-aaaa-bbbb-cccc",
+                                        "published_at": "2026-12-01T00:00:00Z",
+                                        "state": "published"
+                                    },
+                                    {
+                                        "ghsa_id": "GHSA-dddd-eeee-ffff",
+                                        "summary": "Page 2 vuln",
+                                        "severity": "critical",
+                                        "html_url": "https://github.com/OneUptime/oneuptime/security/advisories/GHSA-dddd-eeee-ffff",
+                                        "published_at": "2026-11-01T00:00:00Z",
+                                        "state": "published"
+                                    }
+                                ])),
+                            )
+                        }
+                    },
+                ),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+
+        let checker = GitHubUpdateCheck::new(JobDeadline::none())?;
+        // 1. fetch_latest_release & fetch_channel_release (Release + Stable + malformed URL).
+        let latest = checker
+            .fetch_channel_release(
+                ReleaseChannel::Release,
+                &format!("{base}/ok/releases/latest"),
+            )
+            .await
+            .map_err(|e| e.detail)?;
+        assert_eq!(latest.as_ref().map(|r| r.version.as_str()), Some("18.9.0"));
+        let stable = checker
+            .fetch_channel_release(
+                ReleaseChannel::Stable,
+                &format!("{base}/ok/releases/latest"),
+            )
+            .await
+            .map_err(|e| e.detail)?;
+        assert_eq!(stable.as_ref().map(|r| r.version.as_str()), Some("18.9.2"));
+        assert!(checker
+            .fetch_channel_release(ReleaseChannel::Stable, &format!("{base}/bad-suffix"))
+            .await
+            .is_err());
+
+        // 2. fetch_releases_above (valid + bad above version + malformed shapes).
+        let above = checker
+            .fetch_releases_above(&format!("{base}/ok/releases"), "18.8.0")
+            .await
+            .map_err(|e| e.detail)?;
+        assert!(above.is_complete);
+        assert_eq!(above.releases.len(), 2);
+        assert!(checker
+            .fetch_releases_above(&format!("{base}/ok/releases"), "not-a-ver")
+            .await
+            .is_err());
+        assert!(checker
+            .fetch_releases_above(&format!("{base}/not-array"), "18.8.0")
+            .await
+            .is_err());
+        assert!(checker
+            .fetch_releases_above(&format!("{base}/no-releases"), "18.8.0")
+            .await
+            .is_err());
+        assert!(checker
+            .fetch_newest_stable_release(&format!("{base}/no-releases"))
+            .await
+            .is_err());
+
+        // 3. fetch_published_security_advisories (Link pagination + dedupe + malformed shapes).
+        let advs = checker
+            .fetch_published_security_advisories(&format!("{base}/advisories"))
+            .await
+            .map_err(|e| e.detail)?;
+        assert_eq!(advs.len(), 2);
+        assert!(checker
+            .fetch_published_security_advisories(&format!("{base}/not-array"))
+            .await
+            .is_err());
+        assert!(checker
+            .fetch_published_security_advisories(&format!("{base}/no-releases"))
+            .await
+            .is_err());
+
+        // 4. Error responses: non-object, bad-tag, 204, 403 rate-limited, expired deadline, unreachable.
+        assert_eq!(
+            checker
+                .fetch_latest_release(&format!("{base}/not-object"))
+                .await
+                .err()
+                .map(|e| e.failure),
+            Some(UpdateCheckFailure::MalformedResponse)
+        );
+        assert_eq!(
+            checker
+                .fetch_latest_release(&format!("{base}/bad-tag"))
+                .await
+                .err()
+                .map(|e| e.failure),
+            Some(UpdateCheckFailure::MalformedResponse)
+        );
+        assert_eq!(
+            checker
+                .fetch_latest_release(&format!("{base}/status-204"))
+                .await
+                .err()
+                .map(|e| e.failure),
+            Some(UpdateCheckFailure::HttpError)
+        );
+        assert_eq!(
+            checker
+                .fetch_latest_release(&format!("{base}/rate-limited"))
+                .await
+                .err()
+                .map(|e| e.failure),
+            Some(UpdateCheckFailure::RateLimited)
+        );
+
+        let expired = JobDeadline::with_timeout(Duration::from_secs(60));
+        expired.end(crate::execution::DeadlineReason::Timeout("expired".into()));
+        let exp_checker = GitHubUpdateCheck::new(expired)?;
+        assert_eq!(
+            exp_checker
+                .fetch_latest_release(&format!("{base}/ok/releases/latest"))
+                .await
+                .err()
+                .map(|e| e.failure),
+            Some(UpdateCheckFailure::TimedOut)
+        );
+
+        srv.abort();
+        let dead_l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let dead_addr = dead_l.local_addr()?;
+        drop(dead_l);
+        assert_eq!(
+            checker
+                .fetch_latest_release(&format!("http://{dead_addr}/x"))
+                .await
+                .err()
+                .map(|e| e.failure),
+            Some(UpdateCheckFailure::Unreachable)
+        );
+        Ok(())
+    }
 }

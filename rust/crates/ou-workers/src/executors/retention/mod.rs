@@ -838,3 +838,82 @@ pub(super) async fn prune_installation_health_history(
     }
     deleted
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::execution::{CronRunReport, DeadlineReason, JobDeadline};
+    use ou_cache::{CacheBackend, LocalCacheBackend};
+    use ou_config::EnvSource;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn live_pg_retention_prunes_health_history_and_reads_source_map_env(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let mut env = EnvSource::new();
+        env.set("SOURCE_MAP_RETENTION_DAYS", "45");
+        let deps = ExecutorDeps::new(
+            pool.clone(),
+            pg_service,
+            Arc::new(LocalCacheBackend::new(32)) as Arc<dyn CacheBackend>,
+        )
+        .with_env(env);
+        assert_eq!(source_map_retention_days(&deps), 45);
+
+        let old_ts = Utc::now() - ChronoDuration::days(120);
+        sqlx::query(
+            r#"INSERT INTO "InstanceHealthFindingPeriod"
+               ("_id", "findingKey", "findingId", "level", "lastLevel", "openedAt", "lastSeenAt",
+                "clearedAt", "closedAt", "checkCount", "clearCheckCount", "worstFinding", "lastFinding", "version")
+               VALUES ($1, 'old-k', 'old-k', 'fix', 'fix', $2, $2, $2, $2, 1, 1, '{"id":"old-k"}'::jsonb, '{"id":"old-k"}'::jsonb, 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(old_ts)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "InstanceHealthCheckRun"
+               ("_id", "checkedAt", "fixCount", "warnCount", "isComplete", "version")
+               VALUES ($1, $2, 0, 0, TRUE, 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(old_ts)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "InstanceChangeEvent"
+               ("_id", "occurredAt", "kind", "summary", "version")
+               VALUES ($1, $2, 'config', 'old change', 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(old_ts)
+        .execute(&pool)
+        .await?;
+
+        let report = CronRunReport::new();
+        let expired = JobDeadline::with_timeout(Duration::from_secs(60));
+        expired.end(DeadlineReason::Timeout("expired".into()));
+        assert_eq!(
+            prune_installation_health_history(&pool, &expired, &report).await,
+            0
+        );
+
+        let deleted = prune_installation_health_history(&pool, &JobDeadline::none(), &report).await;
+        assert_eq!(deleted, 3);
+
+        // Exercise log_summary both info & error paths.
+        log_summary(&PurgeSummary::default(), "ok line");
+        let err_sum = PurgeSummary {
+            failed_tables: 1,
+            ..PurgeSummary::default()
+        };
+        log_summary(&err_sum, "err line");
+        Ok(())
+    }
+}

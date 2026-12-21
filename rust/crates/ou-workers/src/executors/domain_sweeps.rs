@@ -1166,3 +1166,248 @@ async fn refresh_k8s_compliance_summaries(
         ),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::find_job_spec;
+    use crate::execution::DeadlineReason;
+    use crate::queues::QueueName;
+    use crate::test_helpers::seed_row;
+    use ou_cache::{CacheBackend, LocalCacheBackend};
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_jobs::PgJobQueue;
+    use serde_json::json;
+    use std::time::Duration as StdDuration;
+
+    #[test]
+    fn openstack_service_kind_mapping_covers_every_service() {
+        for svc in [
+            "identity",
+            "compute",
+            "placement",
+            "network",
+            "volume",
+            "image",
+            "orchestration",
+            "container-infra",
+            "baremetal",
+            "sharev2",
+            "load-balancer",
+            "database",
+            "object-store",
+            "dns",
+        ] {
+            let (kinds, _) = openstack_kinds_and_worker_family(svc);
+            assert!(!kinds.is_empty(), "service {svc} should map kinds");
+        }
+        assert_eq!(
+            openstack_kinds_and_worker_family("unknown"),
+            (&[][..], None)
+        );
+    }
+
+    #[tokio::test]
+    async fn live_pg_domain_sweeps_receiving_cutoff_iot_openstack_storage_proxmox_and_k8s(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        PgJobQueue::new(pool.clone()).ensure_schema().await?;
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let deps = ExecutorDeps::new(
+            pool.clone(),
+            pg_service,
+            Arc::new(LocalCacheBackend::new(64)) as Arc<dyn CacheBackend>,
+        );
+        let exec = DomainSweepsExecutor::new(deps.clone());
+        let now = Utc::now();
+
+        // 1. compute_receiving_silence_cutoff with InstanceReceivingPeriod, InstanceIngestLossPeriod, and queued Telemetry backlog!
+        seed_row(
+            &pool,
+            "",
+            "InstanceReceivingPeriod",
+            json!({
+                "startedAt": (now - ChronoDuration::hours(2)).to_rfc3339(),
+                "lastReceivingAt": now.to_rfc3339()
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            "",
+            "InstanceIngestLossPeriod",
+            json!({
+                "startedAt": (now - ChronoDuration::minutes(5)).to_rfc3339(),
+                "lastLostAt": (now - ChronoDuration::minutes(3)).to_rfc3339()
+            }),
+        )
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "available_at")
+               VALUES ('Telemetry', '{}'::jsonb, 'queued', $1)"#,
+        )
+        .bind(now - ChronoDuration::minutes(5))
+        .execute(&pool)
+        .await?;
+        let cutoff = compute_receiving_silence_cutoff(&pool, 15, now).await;
+        assert!(cutoff < now - ChronoDuration::minutes(15));
+
+        // 2. Seed a Project + OpenStackCloud with Api row & stale compute Instance + stale StorageArrayResource + stale IoTDevice + Proxmox!
+        let pid = Uuid::new_v4();
+        let pid_str = pid.to_string();
+        seed_row(
+            &pool,
+            &pid_str,
+            "Project",
+            json!({ "_id": pid, "name": "SW", "slug": "sw" }),
+        )
+        .await?;
+
+        // OpenStack
+        let cloud_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "OpenStackCloud",
+            json!({ "_id": cloud_id, "name": "OS1", "slug": "os1", "otelCollectorStatus": "connected", "lastSeenAt": now.to_rfc3339() }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "OpenStackResource",
+            json!({
+                "openStackCloudId": cloud_id,
+                "kind": "Api",
+                "name": "compute",
+                "externalId": "api-compute",
+                "regionName": "RegionOne",
+                "status": "up",
+                "facts": { "previousVouchedAt": now.to_rfc3339(), "previousRefreshCycleMinutes": "2" },
+                "lastSeenAt": now.to_rfc3339()
+            }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "OpenStackResource",
+            json!({
+                "openStackCloudId": cloud_id,
+                "kind": "Instance",
+                "name": "vm-stale",
+                "externalId": "vm-stale-1",
+                "regionName": "RegionOne",
+                "lastSeenAt": (now - ChronoDuration::minutes(40)).to_rfc3339()
+            }),
+        )
+        .await?;
+        // Also an Api with missing vouchedAt & unknown service name -> cleanly skipped!
+        seed_row(
+            &pool,
+            &pid_str,
+            "OpenStackResource",
+            json!({
+                "openStackCloudId": cloud_id,
+                "kind": "Api",
+                "name": "mystery",
+                "externalId": "api-mystery",
+                "status": "up",
+                "facts": { "previousVouchedAt": now.to_rfc3339() },
+                "lastSeenAt": now.to_rfc3339()
+            }),
+        )
+        .await?;
+
+        // Proxmox cluster with both native-node-silence enabled & disabled branches!
+        let pve_cluster = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "ProxmoxCluster",
+            json!({ "_id": pve_cluster, "name": "PVE1", "slug": "pve1", "otelCollectorStatus": "connected", "lastSeenAt": now.to_rfc3339() }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "ProxmoxResource",
+            json!({ "proxmoxClusterId": pve_cluster, "kind": "Vm", "name": "fresh-vm", "externalId": "vm-1", "lastSeenAt": now.to_rfc3339() }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "ProxmoxResource",
+            json!({ "proxmoxClusterId": pve_cluster, "kind": "Vm", "name": "stale-vm-1", "externalId": "vm-2", "lastSeenAt": (now - ChronoDuration::minutes(40)).to_rfc3339() }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "ProxmoxResource",
+            json!({ "proxmoxClusterId": pve_cluster, "kind": "Node", "name": "stale-node", "externalId": "node-1", "isNativePush": true, "lastSeenAt": (now - ChronoDuration::minutes(40)).to_rfc3339() }),
+        )
+        .await?;
+
+        // Run OpenStack, StorageArray, IoT, XcpNg, Proxmox, Podman, Serverless, VMware, and Kubernetes:RefreshComplianceSummaries!
+        for job_name in [
+            "OpenStack:CleanupStaleResources",
+            "StorageArray:CleanupStaleResources",
+            "IoT:CleanupStaleResources",
+            "XcpNg:CleanupStaleResources",
+            "Proxmox:CleanupStaleResources",
+            "Podman:CleanupStaleResources",
+            "Serverless:CleanupStaleResources",
+            "VMware:CleanupStaleResources",
+            "Kubernetes:RefreshComplianceSummaries",
+        ] {
+            if let Some(spec) = find_job_spec(job_name, false) {
+                let ctx =
+                    WorkerJobContext::new(spec.name, spec.queue, json!({}), JobDeadline::none());
+                let res = exec.execute(spec, &ctx).await?;
+                if job_name == "OpenStack:CleanupStaleResources" {
+                    assert_eq!(res.records_processed, 1);
+                }
+            }
+        }
+        // Run Proxmox again with PVE_NATIVE_NODE_SILENCE_DETECTION=false -> deletes stale native Node too!
+        let mut pve_off_env = ou_config::EnvSource::new();
+        pve_off_env.set("PVE_NATIVE_NODE_SILENCE_DETECTION", "false");
+        let pve_off_deps = deps.clone().with_env(pve_off_env);
+        assert_eq!(
+            cleanup_stale_proxmox_resources(&pve_off_deps, &JobDeadline::none()).await?,
+            1
+        );
+
+        // Expired deadline early returns + refused domain-crate job!
+        let expired = JobDeadline::with_timeout(StdDuration::from_secs(60));
+        expired.end(DeadlineReason::Timeout("expired".into()));
+        assert_eq!(cleanup_stale_openstack_resources(&deps, &expired).await?, 0);
+        assert_eq!(cleanup_stale_iot_resources(&deps, &expired).await?, 0);
+        assert_eq!(
+            cleanup_stale_storage_array_resources(&deps, &expired).await?,
+            0
+        );
+        assert_eq!(cleanup_stale_xcp_ng_resources(&deps, &expired).await?, 0);
+        assert_eq!(
+            refresh_container_counts(&pool, &DOCKER_CONTAINER_COUNTS, &[]).await?,
+            0
+        );
+        if let Some(cloud_spec) = find_job_spec("Cloud:MoveOffRetiredCloudMetrics", false) {
+            let ctx = WorkerJobContext::new(
+                cloud_spec.name,
+                QueueName::Worker,
+                json!({}),
+                JobDeadline::none(),
+            );
+            assert!(exec.execute(cloud_spec, &ctx).await.is_err());
+        }
+        Ok(())
+    }
+}

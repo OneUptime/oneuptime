@@ -1456,6 +1456,19 @@ pub async fn build_scheduled_maintenance_reminder_request_by_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::find_job_spec;
+    use crate::cron::WorkerJobContext;
+    use crate::execution::DeadlineReason;
+    use crate::owner_dispatch::OwnerNotificationKind;
+    use crate::queues::QueueName;
+    use crate::test_helpers::{capture_mail_service, seed_row, test_deps, unreachable_pg_pool};
+    use crate::user_notifications::{
+        ChannelDispatcher, EVENT_INCIDENT_OWNER_ADDED, EVENT_MONITOR_OWNER_ADDED,
+    };
+    use chrono::Duration as ChronoDuration;
+    use ou_config::EnvSource;
+    use serde_json::json;
+    use std::time::Duration;
 
     #[test]
     fn all_65_owner_notification_jobs_have_real_delivery_handlers() {
@@ -1491,21 +1504,727 @@ mod tests {
 
     #[test]
     fn owner_added_specs_have_40_unique_entries_and_distinct_event_types() {
-        use crate::executors::owner_added::{find_owner_added_spec_by_job, OWNER_ADDED_SPECS};
-        use crate::user_notifications::{EVENT_ALERT_OWNER_ADDED, EVENT_INCIDENT_OWNER_ADDED};
-        assert_eq!(OWNER_ADDED_SPECS.len(), 40);
-        let job_names: HashSet<&str> = OWNER_ADDED_SPECS.iter().map(|s| s.job_name).collect();
+        assert_eq!(owner_added::OWNER_ADDED_SPECS.len(), 40);
+        let job_names: HashSet<&str> = owner_added::OWNER_ADDED_SPECS
+            .iter()
+            .map(|s| s.job_name)
+            .collect();
         assert_eq!(job_names.len(), 40);
-        let inc = find_owner_added_spec_by_job("IncidentOwner:SendOwnerAddedEmail");
+        let inc = owner_added::find_owner_added_spec_by_job("IncidentOwner:SendOwnerAddedEmail");
         assert_eq!(inc.map(|s| s.event_type), Some(EVENT_INCIDENT_OWNER_ADDED));
-        let alert = find_owner_added_spec_by_job("AlertOwner:SendOwnerAddedEmail");
-        assert_eq!(alert.map(|s| s.event_type), Some(EVENT_ALERT_OWNER_ADDED));
+        let mon = owner_added::find_owner_added_spec_by_job("MonitorOwner:SendOwnerAddedEmail");
+        assert_eq!(mon.map(|s| s.event_type), Some(EVENT_MONITOR_OWNER_ADDED));
     }
 
     #[test]
-    fn render_safe_markdown_neutralizes_raw_script_and_formats_markdown() {
+    fn render_safe_markdown_and_pure_formatters_work() {
         let html = render_safe_markdown("**Outage** <script>alert(1)</script>");
         assert!(html.contains("Outage"));
         assert!(!html.contains("<script>"));
+        assert_eq!(render_safe_markdown("   "), "");
+
+        assert_eq!(
+            format_open_duration(2 * 86_400 + 3 * 3_600 + 4 * 60 + 5),
+            "2\u{a0}days, 3\u{a0}hours, 4\u{a0}minutes, 5\u{a0}seconds"
+        );
+        assert_eq!(format_open_duration(0), "");
+        assert_eq!(format_open_duration(-50), "");
+        assert_eq!(
+            format_number_label(Some("INC-9".to_string()), Some(9)),
+            "INC-9"
+        );
+        assert_eq!(format_number_label(Some("  ".to_string()), Some(9)), "#9");
+        assert_eq!(format_number_label(None, None), "#");
+        assert_eq!(strip_leading_hash("#42"), "42");
+        assert_eq!(strip_leading_hash("INC-7"), "INC-7");
+        assert!(reminder_call_message("Still open.").contains("Still open."));
+        assert!(OwnerDeliveryOutcome::TransportFailed(None).is_transport_failure());
+        assert!(!OwnerDeliveryOutcome::AlreadySent.is_transport_failure());
+        let id = Uuid::new_v4();
+        assert_eq!(
+            OwnerDeliveryOutcome::Delivered(Some(id)).delivered_id(),
+            Some(id)
+        );
+        assert_eq!(OwnerDeliveryOutcome::AlreadyFailed.delivered_id(), None);
+    }
+
+    #[tokio::test]
+    async fn live_project_owners_deliver_to_owner_resume_and_reminders(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let now = Utc::now();
+
+        let proj_id = Uuid::parse_str(
+            &seed_row(&pool, "", "Project", json!({ "name": "OwnerNotifProj" })).await?,
+        )?;
+        let pid_str = proj_id.to_string();
+
+        // Users: alice (allowed, timezone/lang prefs), bob (blocked by unlabelled block), carol (label-blocked only -> still allowed!)
+        let alice = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                "",
+                "User",
+                json!({
+                    "email": "alice-on@example.com",
+                    "name": "Alice",
+                    "timezone": "America/New_York",
+                    "clockFormat": "24h",
+                    "language": "de"
+                }),
+            )
+            .await?,
+        )?;
+        let bob = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                "",
+                "User",
+                json!({ "email": "bob-on@example.com", "name": "Bob" }),
+            )
+            .await?,
+        )?;
+        let carol = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                "",
+                "User",
+                json!({ "email": "carol-on@example.com", "name": "Carol" }),
+            )
+            .await?,
+        )?;
+
+        // Exercise empty project owners before teams exist
+        assert!(resolve_project_owner_user_ids(&pool, proj_id)
+            .await?
+            .is_empty());
+
+        let allow_team = Uuid::parse_str(
+            &seed_row(&pool, &pid_str, "Team", json!({ "name": "Owners" })).await?,
+        )?;
+        let block_team = Uuid::parse_str(
+            &seed_row(&pool, &pid_str, "Team", json!({ "name": "BlockedOwners" })).await?,
+        )?;
+        let label_block_team = Uuid::parse_str(
+            &seed_row(&pool, &pid_str, "Team", json!({ "name": "LabelBlocked" })).await?,
+        )?;
+        let label_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "Label",
+                json!({ "name": "Restricted", "color": "#ff0000" }),
+            )
+            .await?,
+        )?;
+
+        for uid in [alice, bob, carol] {
+            seed_row(
+                &pool,
+                &pid_str,
+                "TeamMember",
+                json!({ "teamId": allow_team, "userId": uid, "hasAcceptedInvitation": true }),
+            )
+            .await?;
+        }
+        seed_row(
+            &pool,
+            &pid_str,
+            "TeamMember",
+            json!({ "teamId": block_team, "userId": bob, "hasAcceptedInvitation": true }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "TeamMember",
+            json!({ "teamId": label_block_team, "userId": carol, "hasAcceptedInvitation": true }),
+        )
+        .await?;
+
+        seed_row(
+            &pool,
+            &pid_str,
+            "TeamPermission",
+            json!({ "teamId": allow_team, "permission": "ProjectOwner", "isBlockPermission": false }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "TeamPermission",
+            json!({ "teamId": block_team, "permission": "ProjectOwner", "isBlockPermission": true }),
+        )
+        .await?;
+        let label_perm_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "TeamPermission",
+                json!({ "teamId": label_block_team, "permission": "ProjectOwner", "isBlockPermission": true }),
+            )
+            .await?,
+        )?;
+        sqlx::query(
+            r#"INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId") VALUES ($1, $2)"#,
+        )
+        .bind(label_perm_id)
+        .bind(label_id)
+        .execute(&pool)
+        .await?;
+
+        let owners = resolve_project_owner_user_ids(&pool, proj_id).await?;
+        assert!(owners.contains(&alice));
+        assert!(owners.contains(&carol));
+        assert!(!owners.contains(&bob));
+
+        // Locale prefs: existing user vs missing user
+        let alice_prefs = load_user_locale_prefs(&pool, alice).await;
+        assert_eq!(alice_prefs.timezone.as_deref(), Some("America/New_York"));
+        assert_eq!(alice_prefs.language.as_deref(), Some("de"));
+        let missing_prefs = load_user_locale_prefs(&pool, Uuid::new_v4()).await;
+        assert!(missing_prefs.timezone.is_none());
+
+        // 2. OwnerNotificationsExecutor::execute: Dispatch probe, unknown job, passed deadline, domain-crate reminder error
+        let deps = test_deps(pool.clone());
+        let executor = OwnerNotificationsExecutor::new(deps.clone());
+        let ctx_ok = WorkerJobContext::new(
+            OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME,
+            QueueName::Worker,
+            json!({}),
+            JobDeadline::with_timeout(Duration::from_secs(30)),
+        );
+        let dispatch_spec = find_job_spec(OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME, false)
+            .ok_or("dispatch spec missing")?;
+        let dispatch_res = executor.execute(dispatch_spec, &ctx_ok).await?;
+        assert!(dispatch_res.summary.contains("probed"));
+
+        let other_spec = find_job_spec("HardDelete:HardDeleteItemsInDatabase", false)
+            .ok_or("other spec missing")?;
+        assert!(executor.execute(other_spec, &ctx_ok).await.is_err());
+
+        // Passed deadline returns Ok(0)
+        let expired_dl = JobDeadline::none();
+        expired_dl.end(DeadlineReason::Timeout("expired".to_string()));
+        let expired_ctx = WorkerJobContext::new(
+            "IncidentOwner:SendOwnerAddedEmail",
+            QueueName::Worker,
+            json!({}),
+            expired_dl,
+        );
+        let inc_added_spec = find_job_spec("IncidentOwner:SendOwnerAddedEmail", false)
+            .ok_or("inc added spec missing")?;
+        let exp_res = executor.execute(inc_added_spec, &expired_ctx).await?;
+        assert_eq!(exp_res.records_processed, 0);
+
+        // Domain-crate reminder job returns explicit error
+        let inc_rem_spec = find_job_spec("IncidentOwner:SendUnresolvedReminderNotification", false)
+            .ok_or("inc reminder spec missing")?;
+        let rem_err = executor.execute(inc_rem_spec, &ctx_ok).await;
+        assert!(rem_err.is_err());
+
+        // 3. Seed Incident, Alert, ScheduledMaintenance and test all 3 reminder builders (found + missing)
+        let inc_sev = seed_row(
+            &pool,
+            &pid_str,
+            "IncidentSeverity",
+            json!({ "name": "Sev1", "color": "#dc2626", "order": 1 }),
+        )
+        .await?;
+        let inc_state = seed_row(
+            &pool,
+            &pid_str,
+            "IncidentState",
+            json!({ "name": "Identified", "color": "#f59e0b", "order": 1 }),
+        )
+        .await?;
+        let inc_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "Incident",
+                json!({
+                    "title": "Checkout 500s",
+                    "description": "Errors in **checkout**",
+                    "incidentNumber": 12,
+                    "incidentNumberWithPrefix": "INC-12",
+                    "declaredAt": now - ChronoDuration::hours(3),
+                    "incidentSeverityId": inc_sev,
+                    "currentIncidentStateId": inc_state
+                }),
+            )
+            .await?,
+        )?;
+        assert!(build_incident_reminder_request_by_id(
+            &pool,
+            "https://ou.test",
+            proj_id,
+            Uuid::new_v4(),
+            alice,
+            false,
+            now,
+        )
+        .await
+        .is_none());
+        let inc_rem = build_incident_reminder_request_by_id(
+            &pool,
+            "https://ou.test",
+            proj_id,
+            inc_id,
+            alice,
+            false,
+            now,
+        )
+        .await
+        .ok_or("expected incident reminder")?;
+        assert_eq!(inc_rem.event_type, EVENT_INCIDENT_REMINDER);
+        assert!(inc_rem.email_envelope.subject.contains("INC-12"));
+        assert_eq!(
+            inc_rem
+                .email_envelope
+                .vars
+                .get("isOwner")
+                .and_then(Value::as_str),
+            Some("true")
+        );
+        assert!(inc_rem.whatsapp.is_some());
+
+        let alrt_sev = seed_row(
+            &pool,
+            &pid_str,
+            "AlertSeverity",
+            json!({ "name": "High", "color": "#dc2626", "order": 1 }),
+        )
+        .await?;
+        let alrt_state = seed_row(
+            &pool,
+            &pid_str,
+            "AlertState",
+            json!({ "name": "Triggered", "color": "#f59e0b", "order": 1 }),
+        )
+        .await?;
+        let alrt_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "Alert",
+                json!({
+                    "title": "High Latency",
+                    "description": "p99 > 2s",
+                    "alertNumber": 5,
+                    "alertSeverityId": alrt_sev,
+                    "currentAlertStateId": alrt_state,
+                    "seriesLabels": { "service": "api", "env": "prod" }
+                }),
+            )
+            .await?,
+        )?;
+        assert!(build_alert_reminder_request_by_id(
+            &pool,
+            "https://ou.test",
+            proj_id,
+            Uuid::new_v4(),
+            alice,
+            true,
+            now,
+        )
+        .await
+        .is_none());
+        let alrt_rem = build_alert_reminder_request_by_id(
+            &pool,
+            "https://ou.test",
+            proj_id,
+            alrt_id,
+            alice,
+            true,
+            now,
+        )
+        .await
+        .ok_or("expected alert reminder")?;
+        assert_eq!(alrt_rem.event_type, EVENT_ALERT_REMINDER);
+        assert!(alrt_rem.email_envelope.subject.contains("#5"));
+        assert!(!alrt_rem.email_envelope.vars.contains_key("isOwner"));
+
+        let sm_state = seed_row(
+            &pool,
+            &pid_str,
+            "ScheduledMaintenanceState",
+            json!({ "name": "Ongoing", "color": "#2563eb", "order": 1 }),
+        )
+        .await?;
+        let sm_id = Uuid::parse_str(
+            &seed_row(
+                &pool,
+                &pid_str,
+                "ScheduledMaintenance",
+                json!({
+                    "title": "PG Upgrade",
+                    "description": "Major upgrade",
+                    "scheduledMaintenanceNumber": 3,
+                    "scheduledMaintenanceNumberWithPrefix": "SM-3",
+                    "startsAt": now - ChronoDuration::hours(2),
+                    "endsAt": now + ChronoDuration::hours(2),
+                    "currentScheduledMaintenanceStateId": sm_state
+                }),
+            )
+            .await?,
+        )?;
+        assert!(build_scheduled_maintenance_reminder_request_by_id(
+            &pool,
+            "https://ou.test",
+            proj_id,
+            Uuid::new_v4(),
+            alice,
+            false,
+            now,
+        )
+        .await
+        .is_none());
+        let sm_rem = build_scheduled_maintenance_reminder_request_by_id(
+            &pool,
+            "https://ou.test",
+            proj_id,
+            sm_id,
+            alice,
+            false,
+            now,
+        )
+        .await
+        .ok_or("expected scheduled maintenance reminder")?;
+        assert_eq!(sm_rem.event_type, EVENT_SCHEDULED_MAINTENANCE_REMINDER);
+        assert!(sm_rem.email_envelope.subject.contains("SM-3"));
+
+        // 4. deliver_to_owner state machine: NoEnabledChannels, Delivered, AlreadySent, AlreadyFailed, LeftByAStoppedRun, concurrent Sending, Pending->TransportFailed->Exhausted, Err->Exhausted
+        let (ok_mail, _) = capture_mail_service(&pool, false);
+        let (fail_mail, _) = capture_mail_service(&pool, true);
+        let ok_svc = UserNotificationService::new(ChannelDispatcher::new(
+            pool.clone(),
+            Some(ok_mail),
+            &EnvSource::new(),
+            false,
+            "https://ou.test",
+        ));
+        let fail_svc = UserNotificationService::new(ChannelDispatcher::new(
+            pool.clone(),
+            Some(fail_mail),
+            &EnvSource::new(),
+            false,
+            "https://ou.test",
+        ));
+        let db_err_svc = UserNotificationService::new(ChannelDispatcher::new(
+            unreachable_pg_pool()?,
+            None,
+            &EnvSource::new(),
+            false,
+            "https://ou.test",
+        ));
+
+        let ev_no_chan = Uuid::new_v4();
+        let params_no_chan = DeliveryRowParams {
+            project_id: proj_id,
+            kind: OwnerNotificationKind::IncidentOwnerAdded.as_str(),
+            resource_id: inc_id,
+            event_id: ev_no_chan,
+            occurrence: 1,
+            user_id: alice,
+            is_project_owner: false,
+            writes_feed: true,
+            now,
+        };
+        let out_no_chan = deliver_to_owner(&pool, &ok_svc, &params_no_chan, &inc_rem).await;
+        assert!(matches!(
+            out_no_chan,
+            OwnerDeliveryOutcome::NoEnabledChannels(Some(_))
+        ));
+        // Repeat hits AlreadySent
+        assert_eq!(
+            deliver_to_owner(&pool, &ok_svc, &params_no_chan, &inc_rem).await,
+            OwnerDeliveryOutcome::AlreadySent
+        );
+
+        // Give alice a verified email + verified SMS (unconfigured SMS always fails without rollup deferral)
+        seed_row(
+            &pool,
+            &pid_str,
+            "UserEmail",
+            json!({ "userId": alice, "email": "alice-on@example.com", "verificationCode": "1", "isVerified": true }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "UserSMS",
+            json!({ "userId": alice, "phone": "+15551230099", "verificationCode": "1", "isVerified": true }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "UserNotificationSetting",
+            json!({ "userId": alice, "eventType": EVENT_INCIDENT_REMINDER, "alertByEmail": false, "alertBySMS": true }),
+        )
+        .await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "UserNotificationSetting",
+            json!({ "userId": alice, "eventType": EVENT_INCIDENT_OWNER_ADDED, "alertByEmail": true }),
+        )
+        .await?;
+
+        // Fail -> Pending (attempts 1..4) -> Exhausted (attempt 5) -> AlreadyFailed
+        let ev_fail = Uuid::new_v4();
+        let params_fail = DeliveryRowParams {
+            project_id: proj_id,
+            kind: OwnerNotificationKind::IncidentReminder.as_str(),
+            resource_id: inc_id,
+            event_id: ev_fail,
+            occurrence: 1,
+            user_id: alice,
+            is_project_owner: false,
+            writes_feed: true,
+            now,
+        };
+        for _ in 1..MAX_DELIVERY_ATTEMPTS {
+            let r = deliver_to_owner(&pool, &fail_svc, &params_fail, &inc_rem).await;
+            assert!(matches!(r, OwnerDeliveryOutcome::TransportFailed(Some(_))));
+        }
+        let ex = deliver_to_owner(&pool, &fail_svc, &params_fail, &inc_rem).await;
+        assert!(matches!(ex, OwnerDeliveryOutcome::Exhausted(Some(_))));
+        assert_eq!(
+            deliver_to_owner(&pool, &fail_svc, &params_fail, &inc_rem).await,
+            OwnerDeliveryOutcome::AlreadyFailed
+        );
+
+        // DB error inside notif_service: Pending then Exhausted
+        let ev_dberr = Uuid::new_v4();
+        let params_dberr = DeliveryRowParams {
+            project_id: proj_id,
+            kind: OwnerNotificationKind::IncidentReminder.as_str(),
+            resource_id: inc_id,
+            event_id: ev_dberr,
+            occurrence: 2,
+            user_id: alice,
+            is_project_owner: false,
+            writes_feed: true,
+            now,
+        };
+        for _ in 1..MAX_DELIVERY_ATTEMPTS {
+            assert!(matches!(
+                deliver_to_owner(&pool, &db_err_svc, &params_dberr, &inc_rem).await,
+                OwnerDeliveryOutcome::TransportFailed(Some(_))
+            ));
+        }
+        assert!(matches!(
+            deliver_to_owner(&pool, &db_err_svc, &params_dberr, &inc_rem).await,
+            OwnerDeliveryOutcome::Exhausted(Some(_))
+        ));
+
+        // Stale Sending -> LeftByAStoppedRun; fresh Sending -> TransportFailed
+        let ev_stale = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "OwnerNotificationDelivery",
+            json!({
+                "kind": OwnerNotificationKind::IncidentReminder.as_str(),
+                "resourceId": inc_id,
+                "eventId": ev_stale,
+                "occurrence": 1,
+                "userId": alice,
+                "isProjectOwner": false,
+                "status": "Sending",
+                "attempts": 1,
+                "attemptedAt": now - ChronoDuration::hours(2),
+                "feedStatus": "NotWritten"
+            }),
+        )
+        .await?;
+        assert_eq!(
+            deliver_to_owner(
+                &pool,
+                &ok_svc,
+                &DeliveryRowParams {
+                    event_id: ev_stale,
+                    ..params_fail
+                },
+                &inc_rem,
+            )
+            .await,
+            OwnerDeliveryOutcome::LeftByAStoppedRun
+        );
+
+        let ev_fresh = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "OwnerNotificationDelivery",
+            json!({
+                "kind": OwnerNotificationKind::IncidentReminder.as_str(),
+                "resourceId": inc_id,
+                "eventId": ev_fresh,
+                "occurrence": 1,
+                "userId": alice,
+                "isProjectOwner": false,
+                "status": "Sending",
+                "attempts": 1,
+                "attemptedAt": now,
+                "feedStatus": "NotWritten"
+            }),
+        )
+        .await?;
+        assert!(matches!(
+            deliver_to_owner(
+                &pool,
+                &ok_svc,
+                &DeliveryRowParams {
+                    event_id: ev_fresh,
+                    ..params_fail
+                },
+                &inc_rem,
+            )
+            .await,
+            OwnerDeliveryOutcome::TransportFailed(Some(_))
+        ));
+
+        // 5. resume_owner_added: Delivered, NoLongerDeliverable (missing record & user without setting), TransportFailed -> Pending & Failed
+        let Some(owner_added_spec) =
+            owner_added::find_owner_added_spec_by_job("IncidentOwner:SendOwnerAddedEmail")
+        else {
+            return Err("spec missing".into());
+        };
+        let old_at = now - ChronoDuration::hours(2);
+        // Row A: valid incident + alice (has setting) -> Delivered (with capture mail)
+        let d_ok = seed_row(
+            &pool,
+            &pid_str,
+            "OwnerNotificationDelivery",
+            json!({
+                "kind": owner_added_spec.kind.as_str(),
+                "resourceId": inc_id,
+                "eventId": Uuid::new_v4(),
+                "occurrence": 1,
+                "userId": alice,
+                "isProjectOwner": false,
+                "status": "Pending",
+                "attempts": 1,
+                "attemptedAt": old_at,
+                "feedStatus": "Pending"
+            }),
+        )
+        .await?;
+        // Row B: deleted/missing incident -> Failed (NoLongerDeliverable)
+        let d_missing = seed_row(
+            &pool,
+            &pid_str,
+            "OwnerNotificationDelivery",
+            json!({
+                "kind": owner_added_spec.kind.as_str(),
+                "resourceId": Uuid::new_v4(),
+                "eventId": Uuid::new_v4(),
+                "occurrence": 1,
+                "userId": alice,
+                "isProjectOwner": false,
+                "status": "Pending",
+                "attempts": 1,
+                "attemptedAt": old_at,
+                "feedStatus": "NotWritten"
+            }),
+        )
+        .await?;
+        // Row C: valid incident + carol (no setting) -> Failed (NoLongerDeliverable)
+        let d_no_set = seed_row(
+            &pool,
+            &pid_str,
+            "OwnerNotificationDelivery",
+            json!({
+                "kind": owner_added_spec.kind.as_str(),
+                "resourceId": inc_id,
+                "eventId": Uuid::new_v4(),
+                "occurrence": 1,
+                "userId": carol,
+                "isProjectOwner": false,
+                "status": "Pending",
+                "attempts": 1,
+                "attemptedAt": old_at,
+                "feedStatus": "NotWritten"
+            }),
+        )
+        .await?;
+
+        let (mail_for_deps, _) = capture_mail_service(&pool, false);
+        let deps_ok = deps.clone().with_mail_service(mail_for_deps);
+        let deadline = JobDeadline::with_timeout(Duration::from_secs(30));
+        let resumed = resume_owner_added(&deps_ok, owner_added_spec, now, &deadline).await?;
+        assert_eq!(resumed, 3);
+        let st_ok: String = sqlx::query_scalar(
+            r#"SELECT "status" FROM "OwnerNotificationDelivery" WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::parse_str(&d_ok)?)
+        .fetch_one(&pool)
+        .await?;
+        let st_missing: String = sqlx::query_scalar(
+            r#"SELECT "status" FROM "OwnerNotificationDelivery" WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::parse_str(&d_missing)?)
+        .fetch_one(&pool)
+        .await?;
+        let st_no_set: String = sqlx::query_scalar(
+            r#"SELECT "status" FROM "OwnerNotificationDelivery" WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::parse_str(&d_no_set)?)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st_ok, "Sent");
+        assert_eq!(st_missing, "Failed");
+        assert_eq!(st_no_set, "Failed");
+
+        // Row D: failing mail -> Pending (under cap), then Failed (at cap)
+        let d_retry = seed_row(
+            &pool,
+            &pid_str,
+            "OwnerNotificationDelivery",
+            json!({
+                "kind": owner_added_spec.kind.as_str(),
+                "resourceId": inc_id,
+                "eventId": Uuid::new_v4(),
+                "occurrence": 1,
+                "userId": alice,
+                "isProjectOwner": false,
+                "status": "Pending",
+                "attempts": 3,
+                "attemptedAt": old_at,
+                "feedStatus": "NotWritten"
+            }),
+        )
+        .await?;
+        let (mail_fail_deps, _) = capture_mail_service(&pool, true);
+        let deps_fail = deps.with_mail_service(mail_fail_deps);
+        assert_eq!(
+            resume_owner_added(&deps_fail, owner_added_spec, now, &deadline).await?,
+            1
+        );
+        let st_retry1: String = sqlx::query_scalar(
+            r#"SELECT "status" FROM "OwnerNotificationDelivery" WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::parse_str(&d_retry)?)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st_retry1, "Pending");
+        // Advance now so it's left alone again -> reaches attempt 5 -> Failed
+        let later = now + ChronoDuration::hours(2);
+        assert_eq!(
+            resume_owner_added(&deps_fail, owner_added_spec, later, &deadline).await?,
+            1
+        );
+        let st_retry2: String = sqlx::query_scalar(
+            r#"SELECT "status" FROM "OwnerNotificationDelivery" WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::parse_str(&d_retry)?)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st_retry2, "Failed");
+
+        Ok(())
     }
 }

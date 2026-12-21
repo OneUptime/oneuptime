@@ -735,3 +735,221 @@ pub(crate) fn spawn_bounded_vault_flush(
         .await;
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::otlp_codec::ScalarEntityKeys;
+    use crate::pipelines::scrub_hash_token;
+    use crate::wal_writer::WalBatcherConfig;
+    use ou_db_ch::{IngestBuffer, WalConfig};
+    use serde_json::json;
+
+    #[test]
+    fn hashed_user_pair_log_tokens_and_recently_written_cache_cover_edge_cases() {
+        clear_vault_caches();
+        let secret = "test-secret";
+        let project = "proj-1";
+        let tok = scrub_hash_token(secret, project, "alice@example.com");
+
+        assert!(read_hashed_user_pair(secret, project, "", &tok).is_none());
+        assert!(read_hashed_user_pair(secret, project, "alice@example.com", "no-token").is_none());
+        assert!(
+            read_hashed_user_pair(secret, project, "alice@example.com", &format!("x{tok}y"))
+                .is_none()
+        );
+        let paired = read_hashed_user_pair(
+            secret,
+            project,
+            "user=alice@example.com done",
+            &format!("user={tok} done"),
+        );
+        assert_eq!(paired, Some((tok.clone(), "alice@example.com".to_string())));
+
+        // Percent-encoded email form.
+        let paired_pct = read_hashed_user_pair(
+            secret,
+            project,
+            "user=alice%40example.com done",
+            &format!("user={tok} done"),
+        );
+        assert_eq!(
+            paired_pct,
+            Some((tok.clone(), "alice@example.com".to_string()))
+        );
+
+        // Non-matching candidate returns None.
+        assert!(read_hashed_user_pair(secret, project, "bob@example.com", &tok).is_none());
+
+        // read_log_row_hash_tokens deduplicates body & attributes.
+        let mut attrs = BTreeMap::new();
+        attrs.insert("a".to_string(), tok.clone());
+        let tok2 = scrub_hash_token(secret, project, "bob@example.com");
+        attrs.insert("b".to_string(), tok2.clone());
+        let log = LogItemV3 {
+            id: String::new(),
+            created_at: String::new(),
+            project_id: project.to_string(),
+            primary_entity_id: String::new(),
+            primary_entity_type: None,
+            time: String::new(),
+            time_unix_nano: 0,
+            severity_text: String::new(),
+            severity_number: 0,
+            attributes: attrs,
+            attribute_keys: Vec::new(),
+            entity_keys: Vec::new(),
+            scalar_entity_keys: ScalarEntityKeys::default(),
+            trace_id: None,
+            span_id: None,
+            session_id: String::new(),
+            body: Some(format!("login {tok}")),
+            observed_time_unix_nano: None,
+            dropped_attributes_count: None,
+            flags: None,
+            retention_date: String::new(),
+        };
+        let found = read_log_row_hash_tokens(&log);
+        assert_eq!(found, vec![tok.clone(), tok2]);
+
+        // RecentlyWrittenCache expiry.
+        let mut cache = RecentlyWrittenCache {
+            entries: HashMap::new(),
+        };
+        let now = Instant::now();
+        cache.remember("p1", &tok, now);
+        assert!(cache.contains("p1", &tok, now));
+        assert!(!cache.contains(
+            "p1",
+            &tok,
+            now + VAULT_REWRITE_INTERVAL + Duration::from_secs(1)
+        ));
+
+        // Non-security log line short-circuits read_hashed_users_of_log_line.
+        let empty = read_hashed_users_of_log_line(
+            secret,
+            project,
+            "hello world",
+            &BTreeMap::new(),
+            &log,
+            Utc::now(),
+        );
+        assert!(empty.is_empty());
+    }
+
+    #[tokio::test]
+    async fn reads_project_telemetry_erased_tokens_and_vault_flush_work_on_live_postgres(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        clear_vault_caches();
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+
+        // Invalid UUID returns false / None.
+        assert!(!reads_project_telemetry(&pool, "not-a-uuid", SecurityVaultSignal::Log).await);
+        assert!(get_erased_tokens(&pool, "not-a-uuid").await.is_none());
+
+        let project_id = Uuid::new_v4();
+        let pid = project_id.to_string();
+        assert!(!reads_project_telemetry(&pool, &pid, SecurityVaultSignal::Log).await);
+        // Cached hit returns false immediately.
+        assert!(!reads_project_telemetry(&pool, &pid, SecurityVaultSignal::Log).await);
+
+        let erased_tok = scrub_hash_token("sec", &pid, "erased@example.com");
+        let kept_tok = scrub_hash_token("sec", &pid, "kept@example.com");
+        let addr_tok = scrub_hash_token("sec", &pid, "203.0.113.9");
+
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "SecurityLogSource" ("_id", "projectId", "isEnabled", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, TRUE, 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "SecurityTelemetrySource" ("_id", "projectId", "kind", "isEnabled", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'traces', TRUE, 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "SecurityUserErasureRequest"
+               ("_id", "projectId", "tokens", "status", "requestedAt", "attempts", "casesUnnamed", "eventsUnnamed", "proposalsWithdrawn", "vaultEntriesDeleted", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, 'Pending', NOW(), 0, 0, 0, 0, 0, 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(json!([erased_tok, "not-a-hash-token"]))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        clear_vault_caches();
+        assert!(reads_project_telemetry(&pool, &pid, SecurityVaultSignal::Log).await);
+        assert!(reads_project_telemetry(&pool, &pid, SecurityVaultSignal::Trace).await);
+
+        let erased = get_erased_tokens(&pool, &pid).await;
+        assert!(erased.as_ref().is_some_and(|s| s.contains(&erased_tok)));
+        // Cached hit + forget_erased_tokens reload.
+        assert!(get_erased_tokens(&pool, &pid).await.is_some());
+        forget_erased_tokens(&pid);
+        assert!(get_erased_tokens(&pool, &pid).await.is_some());
+
+        // Flush address & user vault rows to a temporary WAL, skipping erased token & deduplicating repeat flush.
+        let dir = tempfile::tempdir()?;
+        let wal = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(
+            WalConfig::new(dir.path().to_path_buf()),
+        ))?);
+        let addr_rows = vec![SecurityAddressVaultV1 {
+            project_id: pid.clone(),
+            token: addr_tok.clone(),
+            address: "203.0.113.9".to_string(),
+            first_seen_at: "2026-06-01 00:00:00.000000000".to_string(),
+            last_seen_at: "2026-06-01 00:00:00.000000000".to_string(),
+        }];
+        let user_rows = vec![
+            SecurityUserVaultV1 {
+                project_id: pid.clone(),
+                token: erased_tok.clone(),
+                user_value: "erased@example.com".to_string(),
+                first_seen_at: "2026-06-01 00:00:00.000000000".to_string(),
+                last_seen_at: "2026-06-01 00:00:00.000000000".to_string(),
+            },
+            SecurityUserVaultV1 {
+                project_id: pid.clone(),
+                token: kept_tok.clone(),
+                user_value: "kept@example.com".to_string(),
+                first_seen_at: "2026-06-01 00:00:00.000000000".to_string(),
+                last_seen_at: "2026-06-01 00:00:00.000000000".to_string(),
+            },
+        ];
+
+        // Fail-closed with pg_pool = None skips users, writes only addresses.
+        flush_security_vaults(wal.as_ref(), None, &pid, &addr_rows, &user_rows).await;
+        // Now with live pg_pool: addr is already deduped, erased_tok skipped, kept_tok written.
+        flush_security_vaults(wal.as_ref(), Some(&pool), &pid, &addr_rows, &user_rows).await;
+        // Repeat flush is fully deduplicated.
+        flush_security_vaults(wal.as_ref(), Some(&pool), &pid, &addr_rows, &user_rows).await;
+
+        // Exercise spawn_bounded_vault_flush (empty short-circuit + real spawn).
+        spawn_bounded_vault_flush(
+            Arc::clone(&wal),
+            Some(pool.clone()),
+            pid.clone(),
+            vec![],
+            vec![],
+        );
+        clear_vault_caches();
+        spawn_bounded_vault_flush(Arc::clone(&wal), Some(pool), pid, addr_rows, user_rows);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(wal.wal().buffered_bytes() > 0);
+        Ok(())
+    }
+}

@@ -1263,3 +1263,89 @@ impl WalBatchWriter {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_db_ch::ClickHouseConfig;
+
+    #[tokio::test]
+    async fn non_durable_batching_backpressure_and_background_flusher_lifecycle(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let mut cfg = WalBatcherConfig::new(WalConfig::new(dir.path().to_path_buf()));
+        cfg.durable_commit_on_accept = false;
+        cfg.max_batch_rows = 3;
+        cfg.max_batch_bytes = 512;
+        cfg.max_in_memory_bytes = 200;
+        cfg.flush_interval = Duration::from_millis(25);
+        cfg.retry_base_delay = Duration::from_millis(10);
+        cfg.retry_max_delay = Duration::from_millis(40);
+
+        let writer = Arc::new(WalBatchWriter::open(cfg)?);
+
+        // 1. Buffer 1 row below threshold -> staged in memory (returns 0 committed).
+        let r1 = writer
+            .commit_request_batches_for_project(
+                "proj-1",
+                vec![("LogItemV3".to_string(), b"{\"id\":1}\n".to_vec(), 1)],
+            )
+            .await?;
+        assert_eq!(r1, 0);
+        assert!(writer.stats().in_memory_bytes > 0);
+
+        // 2. Oversized batch exceeds max_in_memory_bytes -> Backpressure error.
+        let bp = writer
+            .commit_request_batches_for_project(
+                "proj-1",
+                vec![("LogItemV3".to_string(), vec![b'x'; 250], 1)],
+            )
+            .await;
+        assert!(matches!(bp, Err(WalWriterError::Backpressure { .. })));
+
+        // 3. Second batch pushes LogItemV3 to max_batch_rows (3) + adds a second table ->
+        //    triggers PlannedBatchCommit combining prefix + incoming atomically.
+        let r2 = writer
+            .commit_request_batches_for_project(
+                "proj-1",
+                vec![
+                    (
+                        "LogItemV3".to_string(),
+                        b"{\"id\":2}\n{\"id\":3}\n".to_vec(),
+                        2,
+                    ),
+                    ("SpanItemV3".to_string(), b"{\"s\":1}\n".to_vec(), 1),
+                ],
+            )
+            .await?;
+        assert_eq!(r2, 2);
+        assert_eq!(writer.stats().in_memory_bytes, 0);
+        assert!(writer.wal().buffered_bytes() > 0);
+
+        // 4. enqueue_raw_lines: empty is no-op, oversized hits backpressure.
+        assert_eq!(writer.enqueue_raw_lines("LogItemV3", b"", 0).await?, 0);
+        assert!(matches!(
+            writer
+                .enqueue_raw_lines("LogItemV3", &vec![b'a'; 250], 1)
+                .await,
+            Err(WalWriterError::Backpressure { .. })
+        ));
+
+        // 5. Background flusher drains against unreachable ClickHouse (exercises tick + notify
+        //    retry backoff + graceful shutdown flush & drain error path).
+        let dead_ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:9"))?;
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let handle = Arc::clone(&writer).spawn_background_flusher(dead_ch, rx);
+        let _ = writer
+            .commit_request_batches_for_project(
+                "proj-1",
+                vec![("LogItemV3".to_string(), b"{\"id\":4}\n".to_vec(), 1)],
+            )
+            .await?;
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        let _ = tx.send(true);
+        handle.await?;
+        assert!(writer.wal().buffered_bytes() > 0);
+        Ok(())
+    }
+}

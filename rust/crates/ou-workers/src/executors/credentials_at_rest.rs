@@ -715,8 +715,15 @@ pub async fn encrypt_credentials_at_rest(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::execution::DeadlineReason;
+    use crate::test_helpers::seed_row;
+    use ou_cache::{CacheBackend, LocalCacheBackend};
     use ou_db_pg::encrypted_json::is_encrypted_json;
     use ou_db_pg::metadata::{find_column, find_table};
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::time::Duration as StdDuration;
 
     #[test]
     fn every_column_is_one_the_schema_keeps_encrypted() {
@@ -747,5 +754,217 @@ mod tests {
         let said = describe(&error, &["hunter2".to_string(), String::new()]);
         assert!(!said.contains("hunter2"), "{said}");
         assert!(said.contains("value \"[REDACTED]\" is too long"), "{said}");
+        let h_err = described(error);
+        assert!(format!("{h_err:?}").contains("CredentialsAtRest:EncryptInPlace"));
+    }
+
+    #[tokio::test]
+    async fn live_pg_credentials_at_rest_encrypts_columns_json_and_masks_webhook_logs(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let pid_str = pid.to_string();
+        seed_row(
+            &pool,
+            &pid_str,
+            "Project",
+            json!({ "_id": pid, "name": "Creds", "slug": "creds" }),
+        )
+        .await?;
+        let uid = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "User",
+            json!({ "_id": uid, "email": "c@example.com", "name": "C" }),
+        )
+        .await?;
+
+        // 1. Plaintext string column (`GlobalConfig.twilioAuthToken`) + plaintext JSON column (`ProjectSmtpConfig` / `GlobalConfig` / `UserWebhook`).
+        sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "twilioAuthToken" = 'plain-twilio-token'
+               WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+        )
+        .execute(&pool)
+        .await?;
+
+        // 2. WebhookLog with secret path & statusMessage quoting URL + UserOnCallLogTimeline sending line with URL!
+        let wh_log_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "WebhookLog",
+            json!({
+                "_id": wh_log_id,
+                "webhookUrl": "https://hooks.example.com/services/T1/B2/SECRET_TOKEN",
+                "status": "Error",
+                "statusMessage": "Failed POST https://hooks.example.com/services/T1/B2/SECRET_TOKEN: 500"
+            }),
+        )
+        .await?;
+        let policy_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "OnCallDutyPolicy",
+            json!({ "_id": policy_id, "name": "P", "slug": "p" }),
+        )
+        .await?;
+        let rule_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "OnCallDutyPolicyEscalationRule",
+            json!({ "_id": rule_id, "onCallDutyPolicyId": policy_id, "name": "R", "order": 1, "escalateAfterInMinutes": 5 }),
+        )
+        .await?;
+        let exec_log_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "OnCallDutyPolicyExecutionLog",
+            json!({ "_id": exec_log_id, "onCallDutyPolicyId": policy_id, "status": "Started", "statusMessage": "go", "userNotificationEventType": "Incident Created" }),
+        )
+        .await?;
+        let exec_tl_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "OnCallDutyPolicyExecutionLogTimeline",
+            json!({
+                "_id": exec_tl_id,
+                "onCallDutyPolicyId": policy_id,
+                "onCallDutyPolicyEscalationRuleId": rule_id,
+                "onCallDutyPolicyExecutionLogId": exec_log_id,
+                "status": "Started",
+                "statusMessage": "go",
+                "userNotificationEventType": "Incident Created"
+            }),
+        )
+        .await?;
+        let user_log_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "UserOnCallLog",
+            json!({
+                "_id": user_log_id,
+                "userId": uid,
+                "onCallDutyPolicyId": policy_id,
+                "onCallDutyPolicyEscalationRuleId": rule_id,
+                "onCallDutyPolicyExecutionLogId": exec_log_id,
+                "onCallDutyPolicyExecutionLogTimelineId": exec_tl_id,
+                "status": "Executing",
+                "statusMessage": "go",
+                "userNotificationEventType": "Incident Created"
+            }),
+        )
+        .await?;
+        let tl_id = Uuid::new_v4();
+        seed_row(
+            &pool,
+            &pid_str,
+            "UserOnCallLogTimeline",
+            json!({
+                "_id": tl_id,
+                "userId": uid,
+                "onCallDutyPolicyId": policy_id,
+                "onCallDutyPolicyEscalationRuleId": rule_id,
+                "onCallDutyPolicyExecutionLogId": exec_log_id,
+                "onCallDutyPolicyExecutionLogTimelineId": exec_tl_id,
+                "userNotificationLogId": user_log_id,
+                "userNotificationEventType": "Incident Created",
+                "status": "Executing",
+                "statusMessage": "Sending webhook to https://hooks.example.com/secret-path"
+            }),
+        )
+        .await?;
+
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let deps = ExecutorDeps::new(
+            pool.clone(),
+            pg_service,
+            Arc::new(LocalCacheBackend::new(32)) as Arc<dyn CacheBackend>,
+        );
+
+        // Expired deadline cuts short immediately without writing.
+        let expired = JobDeadline::with_timeout(StdDuration::from_secs(60));
+        expired.end(DeadlineReason::Timeout("expired".into()));
+        assert_eq!(encrypt_credentials_at_rest(&deps, &expired).await?, 0);
+
+        // Live run encrypts GlobalConfig.twilioAuthToken AND masks WebhookLog + UserOnCallLogTimeline!
+        let written = encrypt_credentials_at_rest(&deps, &JobDeadline::none()).await?;
+        assert!(written >= 1);
+
+        let enc_tok: String = sqlx::query_scalar(
+            r#"SELECT "twilioAuthToken" FROM "GlobalConfig" WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(enc_tok.starts_with(ENCRYPTED_VALUE_PREFIX));
+
+        let (masked_url, masked_msg): (String, String) = sqlx::query_as(
+            r#"SELECT "webhookUrl"::text, "statusMessage" FROM "WebhookLog" WHERE "_id" = $1"#,
+        )
+        .bind(wh_log_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(!masked_url.contains("SECRET_TOKEN"), "{masked_url}");
+        assert!(!masked_msg.contains("SECRET_TOKEN"), "{masked_msg}");
+
+        let tl_msg: String = sqlx::query_scalar(
+            r#"SELECT "statusMessage" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
+        )
+        .bind(tl_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(tl_msg, SENDING_WEBHOOK_MESSAGE);
+
+        // Second run is idempotent (every group already recorded in DataMigrations).
+        assert_eq!(
+            encrypt_credentials_at_rest(&deps, &JobDeadline::none()).await?,
+            0
+        );
+
+        // Expired deadline & unreachable pool error paths on mask_webhook_logs, mask_sending_lines, and helpers
+        let now = Utc::now();
+        let day_ago = now - chrono::Duration::days(1);
+        assert!(!mask_webhook_logs(&pool, day_ago, &expired).await);
+        assert!(!mask_sending_lines(&pool, day_ago, &expired).await);
+
+        let bad_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(StdDuration::from_millis(100))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        assert!(!mask_webhook_logs(&bad_pool, day_ago, &JobDeadline::none()).await);
+        assert!(!mask_sending_lines(&bad_pool, day_ago, &JobDeadline::none()).await);
+        let bad_err = sqlx::query("SELECT 1").execute(&bad_pool).await.err();
+        if let Some(err) = bad_err {
+            let dummy_target = column("Twilio config", "ProjectCallSMSConfig", "twilioAuthToken");
+            let failed_pass =
+                could_not_read(ColumnPass::default(), "test-mig", &dummy_target, &err);
+            assert_eq!(failed_pass.failed, 1);
+            let mut write_pass = ColumnPass::default();
+            count_write(
+                &mut write_pass,
+                "test-mig",
+                &dummy_target,
+                Uuid::new_v4(),
+                Err(err),
+                &["secret-val".to_string()],
+            );
+            assert_eq!(write_pass.failed, 1);
+            let err2 = sqlx::query("SELECT 1").execute(&bad_pool).await;
+            if let Err(e2) = err2 {
+                let h_err = described(e2);
+                assert!(h_err.to_string().contains("encrypting the credentials"));
+            }
+        }
+        Ok(())
     }
 }

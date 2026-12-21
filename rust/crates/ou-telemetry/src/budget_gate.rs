@@ -1733,3 +1733,97 @@ impl IngestionBudgetGate for PgValkeyBudgetGate {
         self.settle_attribution_at(attribution, Utc::now()).await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn budget_day_dst_unit_conversions_and_limit_helpers_cover_all_branches() {
+        let defaults = InstanceBudgetSettings::default();
+        assert_eq!(defaults.reset_time, "00:00");
+        assert_eq!(defaults.timezone, "UTC");
+
+        // Normal day with reset_time after `now` rolls start back to previous day.
+        let now = Utc
+            .with_ymd_and_hms(2026, 6, 10, 8, 0, 0)
+            .single()
+            .unwrap_or_else(Utc::now);
+        let day = compute_budget_day(now, Some("12:30"), Some("UTC"));
+        assert!(day.starts_at <= now && day.resets_at > now);
+
+        // DST spring-forward gap (`America/New_York` 2026-03-08 02:30 does not exist).
+        let spring = Utc
+            .with_ymd_and_hms(2026, 3, 8, 12, 0, 0)
+            .single()
+            .unwrap_or_else(Utc::now);
+        let spring_day = compute_budget_day(spring, Some("02:30"), Some("America/New_York"));
+        assert!(spring_day.starts_at <= spring && spring_day.resets_at > spring);
+
+        // DST fall-back ambiguous (`America/New_York` 2026-11-01 01:30 occurs twice).
+        let fall = Utc
+            .with_ymd_and_hms(2026, 11, 1, 12, 0, 0)
+            .single()
+            .unwrap_or_else(Utc::now);
+        let fall_day = compute_budget_day(fall, Some("01:30"), Some("America/New_York"));
+        assert!(fall_day.starts_at <= fall && fall_day.resets_at > fall);
+
+        // Invalid reset time falls back to 00:00.
+        assert_eq!(parse_reset_time(Some("25:99")), None);
+        assert_eq!(parse_reset_time(Some("bad")), None);
+        assert_eq!(parse_reset_time(Some("06:15")), Some((6, 15)));
+
+        // Keys & members.
+        assert!(budget_day_key("20260610T0000Z", "project", "p1", "logs").contains("p1:logs"));
+        assert!(budget_rate_key("project", "p1", "logs").contains("p1:logs"));
+        assert!(budget_active_set_key("20260610T0000Z").contains("20260610T0000Z"));
+        assert_eq!(
+            budget_active_member("p1", "team", "t1", "traces"),
+            "p1|team|t1|traces"
+        );
+
+        // gb_to_bytes, mb_to_bytes, tighter, warning_bytes, resolve_project_limit.
+        assert_eq!(gb_to_bytes(0.0), None);
+        assert_eq!(gb_to_bytes(-1.0), None);
+        assert_eq!(gb_to_bytes(f64::NAN), None);
+        assert_eq!(gb_to_bytes(1e-12), None);
+        assert_eq!(gb_to_bytes(1e20), Some(u64::MAX));
+        assert_eq!(gb_to_bytes(1.0), Some(BYTES_PER_GIB));
+
+        assert_eq!(mb_to_bytes(0.0), None);
+        assert_eq!(mb_to_bytes(f64::INFINITY), None);
+        assert_eq!(mb_to_bytes(1e-12), None);
+        assert_eq!(mb_to_bytes(1e20), Some(u64::MAX));
+        assert_eq!(mb_to_bytes(2.0), Some(2 * BYTES_PER_MIB));
+
+        assert_eq!(tighter(Some(10), Some(5)), Some(5));
+        assert_eq!(tighter(Some(10), None), Some(10));
+        assert_eq!(tighter(None, Some(5)), Some(5));
+        assert_eq!(tighter(None, None), None);
+
+        assert_eq!(warning_bytes(None, 80), None);
+        assert_eq!(warning_bytes(Some(0), 80), None);
+        assert_eq!(warning_bytes(Some(1000), 80), Some(800));
+        assert_eq!(
+            resolve_project_limit(Some(2.0), Some(5.0), gb_to_bytes),
+            Some(2 * BYTES_PER_GIB)
+        );
+        assert_eq!(
+            resolve_project_limit(None, Some(3.0), gb_to_bytes),
+            Some(3 * BYTES_PER_GIB)
+        );
+
+        // format_amount branches: non-positive, NaN, whole numbers, fractional >= 1, rounding to whole, < 1 sig figs.
+        assert_eq!(format_amount(0.0), "0");
+        assert_eq!(format_amount(-5.0), "0");
+        assert_eq!(format_amount(f64::NAN), "0");
+        assert_eq!(format_amount(12_345.0), "12,345");
+        assert_eq!(format_amount(1234.5678), "1,234.568");
+        assert_eq!(format_amount(1234.9999), "1,235");
+        assert_eq!(format_amount(1234.5001), "1,234.5");
+        assert_eq!(format_amount(0.004567), "0.00457");
+        assert_eq!(format_amount(0.25), "0.25");
+        assert_eq!(format_amount(2e15), "2,000,000,000,000,000");
+    }
+}

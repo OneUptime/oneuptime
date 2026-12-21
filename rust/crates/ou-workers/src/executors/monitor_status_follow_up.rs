@@ -579,3 +579,67 @@ pub async fn follow_up_status_changes(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::execution::JobDeadline;
+    use crate::test_helpers::test_deps;
+
+    #[tokio::test]
+    async fn follow_up_jobs_emojis_empty_payloads_and_last_attempt_failure_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pid = Uuid::new_v4();
+        let m1 = Uuid::new_v4();
+        let s1 = Uuid::new_v4();
+        let m2 = Uuid::new_v4();
+        let s2 = Uuid::new_v4();
+
+        assert!(follow_up_together_job(pid, &[]).is_none());
+        let one = follow_up_together_job(pid, &[(m1, s1)]).ok_or("one job")?;
+        assert_eq!(one.idempotency_key.as_deref(), Some(queue_key(s1).as_str()));
+        let two = follow_up_together_job(pid, &[(m1, s1), (m2, s2)]).ok_or("two jobs")?;
+        assert!(two
+            .idempotency_key
+            .as_deref()
+            .is_some_and(|k| k.starts_with(TOGETHER_KEY_PREFIX)));
+
+        assert_eq!(state_emoji(true, false), "🟢");
+        assert_eq!(state_emoji(false, true), "🔴");
+        assert_eq!(state_emoji(false, false), "➡️");
+
+        let bad_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(100))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        let deps = test_deps(bad_pool);
+
+        // Dropped/empty payload paths return Ok(0) without touching DB!
+        for payload in [
+            json!({ "monitorStatusTimelineIds": [] }),
+            json!({}),
+            json!({ "monitorId": m1.to_string() }),
+        ] {
+            let ctx = WorkerJobContext::new(
+                MONITOR_STATUS_CHANGE_FOLLOW_UP_JOB,
+                QueueName::Worker,
+                payload,
+                JobDeadline::none(),
+            );
+            assert_eq!(follow_up_status_changes(&deps, &ctx).await?, 0);
+        }
+
+        // Last-attempt DB error returns HandlerError::Failed and logs final drop error!
+        let err_ctx = WorkerJobContext::new(
+            MONITOR_STATUS_CHANGE_FOLLOW_UP_JOB,
+            QueueName::Worker,
+            json!({ "monitorId": m1.to_string(), "monitorStatusTimelineId": s1.to_string() }),
+            JobDeadline::none(),
+        )
+        .with_attempt(JOB_ATTEMPTS, JOB_ATTEMPTS);
+        assert!(matches!(
+            follow_up_status_changes(&deps, &err_ctx).await,
+            Err(HandlerError::Failed(_))
+        ));
+        Ok(())
+    }
+}
