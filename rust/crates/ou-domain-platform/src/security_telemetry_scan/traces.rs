@@ -223,15 +223,15 @@ pub async fn prepare_events(
         }
     }
     if !web_attacks.is_empty() {
-        let _ = follow_events(deps, clickhouse, project_id, &mut web_attacks).await;
+        let _followed = follow_events(deps, clickhouse, project_id, &mut web_attacks).await;
         for (idx, updated) in web_attack_indices.into_iter().zip(web_attacks) {
             events[idx] = updated;
         }
     }
 
     keep_sensitive_file_outcomes(&mut events);
-    let _ = name_hashed_addresses(deps, clickhouse, project_id, &mut events).await;
-    let _ = name_hashed_users(&deps.pool, clickhouse, project_id, &mut events).await;
+    let _named_addresses = name_hashed_addresses(deps, clickhouse, project_id, &mut events).await;
+    let _named_users = name_hashed_users(&deps.pool, clickhouse, project_id, &mut events).await;
     name_scrub_rules(&deps.pool, project_id, &mut events).await;
     events
 }

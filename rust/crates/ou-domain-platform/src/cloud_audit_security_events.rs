@@ -199,10 +199,11 @@ pub async fn store_events(
     .await?;
 
     // A call OneUptime's own session made is marked as OneUptime's own (#10427).
-    let _ = mark_security_events(cache, &project_id.to_string(), &mut events).await;
+    let _marked = mark_security_events(cache, &project_id.to_string(), &mut events).await;
 
-    // Threat intel stamps its matches before the rows are built, as ingest does.
-    let _ = enrich_normalized_events(clickhouse, project_id, &mut events).await;
+    // Threat intel stamps its matches before the rows are built, as ingest does
+    // (logs internally on ClickHouse read failures).
+    let _enriched = enrich_normalized_events(clickhouse, project_id, &mut events).await;
 
     let SplitEvents { shared, rest } = split(events);
     let mut stored: Vec<NormalizedEvent> = Vec::new();

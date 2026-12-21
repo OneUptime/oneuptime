@@ -29,6 +29,7 @@ use ou_notifications::playbook_approval::{
     acts_on_entities, undo_action_of, word_action_text, word_evidence_text, word_target_text,
     word_undo_text, ApprovalEvidence, ApprovalTargetView,
 };
+use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
 use serde_json::Value;
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
@@ -1287,10 +1288,11 @@ impl<'a> Notifier<'a> {
                             })
                             .unwrap_or(0)
                     };
-                    rejected += count_of("Rejected");
-                    reached_app += count_of("ReachedApp");
-                    errored += count_of("Errored");
-                    reached_database += count_of("ReachedDatabase");
+                    rejected += count_of(SecurityEventRequestOutcome::Rejected.as_str());
+                    reached_app += count_of(SecurityEventRequestOutcome::ReachedApp.as_str());
+                    errored += count_of(SecurityEventRequestOutcome::Errored.as_str());
+                    reached_database +=
+                        count_of(SecurityEventRequestOutcome::ReachedDatabase.as_str());
                 }
             }
             if rejected + reached_app + errored + reached_database > 0 {
