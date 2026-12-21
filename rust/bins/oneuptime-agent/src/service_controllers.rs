@@ -2,6 +2,7 @@
 
 use super::*;
 use ou_agent::config::resolve_log_path;
+use ou_config::escape::escape_xml;
 use ou_config::EnvSource;
 use std::fs::{self};
 use std::path::{Path, PathBuf};
@@ -204,8 +205,8 @@ rc_cmd $1\n"
 /// standard error before it can (a panic, an unreadable environment), and
 /// drops standard output, which repeats the log.
 pub fn render_launchd_plist(exec_path: &Path, log_path: &Path) -> String {
-    let exe = exec_path.display();
-    let log = log_path.display();
+    let exe = escape_xml(&exec_path.display().to_string());
+    let log = escape_xml(&log_path.display().to_string());
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -1291,5 +1292,26 @@ pub(crate) fn default_service_controller(env: &EnvSource) -> Box<dyn ServiceCont
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         unix_service_controller(env, std::env::consts::OS)
+    }
+}
+
+#[cfg(test)]
+mod launchd_plist_tests {
+    use super::*;
+
+    #[test]
+    fn render_launchd_plist_escapes_xml_special_characters_in_paths() {
+        let exe = Path::new("/Library/R&D/<agent>/bin/oneuptime-agent");
+        let log = Path::new("/var/log/oneuptime&ops/<err>\"'log.txt");
+        let rendered = render_launchd_plist(exe, log);
+
+        assert!(rendered
+            .contains("<string>/Library/R&amp;D/&lt;agent&gt;/bin/oneuptime-agent</string>"));
+        assert!(rendered.contains(
+            "<string>/var/log/oneuptime&amp;ops/&lt;err&gt;&quot;&apos;log.txt</string>"
+        ));
+        assert!(!rendered.contains("R&D"));
+        assert!(!rendered.contains("<agent>"));
+        assert!(!rendered.contains("<err>"));
     }
 }

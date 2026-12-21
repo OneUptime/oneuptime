@@ -86,18 +86,15 @@ pub fn items(value: Option<&Value>) -> &[Value] {
     value.and_then(Value::as_array).map_or(&[], Vec::as_slice)
 }
 
-/// JavaScript's `parseInt(text)`: leading whitespace, an optional sign and the
-/// digits that follow; `None` (NaN) when there are none.
+/// JavaScript's `parseInt(text)` via [`ou_config::js::parse_int`]: skips leading
+/// JavaScript white space, parses an optional sign and `0x`/`0X` hex prefix, and
+/// returns `None` for `NaN` or values outside `i64`.
 pub fn parse_int(text: &str) -> Option<i64> {
-    let trimmed = text.trim_start();
-    let (negative, digits) = match trimmed.as_bytes().first() {
-        Some(b'-') => (true, &trimmed[1..]),
-        Some(b'+') => (false, &trimmed[1..]),
-        _ => (false, trimmed),
-    };
-    let len = digits.bytes().take_while(u8::is_ascii_digit).count();
-    let magnitude: i64 = digits[..len].parse().ok()?;
-    Some(if negative { -magnitude } else { magnitude })
+    let parsed = ou_config::js::parse_int(text, None);
+    if !parsed.is_finite() || parsed < (i64::MIN as f64) || parsed >= 9_223_372_036_854_775_808.0 {
+        return None;
+    }
+    Some(parsed as i64)
 }
 
 /// JavaScript's `String(n)` (ECMA-262 `Number::toString`): the shortest
@@ -236,6 +233,9 @@ mod tests {
         assert_eq!(parse_int("  404abc"), Some(404));
         assert_eq!(parse_int("-12"), Some(-12));
         assert_eq!(parse_int("+7"), Some(7));
+        assert_eq!(parse_int("0x10"), Some(16));
+        assert_eq!(parse_int("\u{00A0}42"), Some(42));
+        assert_eq!(parse_int("99999999999999999999999"), None);
         assert_eq!(parse_int("abc"), None);
         assert_eq!(parse_int(""), None);
         assert_eq!(integer(&json!(404)), Some(404));

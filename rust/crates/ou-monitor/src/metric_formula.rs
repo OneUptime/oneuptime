@@ -14,6 +14,7 @@
 //!   `sum`/`avg`/`min`/`max`/`count` with `by`/`without`, binary arithmetic,
 //!   and scalar constants).
 
+use crate::infra_scoping::{ch_quote, ch_ts};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
 use serde::{Deserialize, Serialize};
@@ -1833,17 +1834,6 @@ fn ms_to_rfc3339(ms: i64) -> String {
     DateTime::from_timestamp_millis(ms)
         .unwrap_or_else(Utc::now)
         .to_rfc3339()
-}
-
-fn ch_quote(raw: &str) -> String {
-    ou_db_ch::quote_clickhouse_string(raw)
-}
-
-fn ch_ts(dt: DateTime<Utc>) -> String {
-    format!(
-        "toDateTime64('{}', 6, 'UTC')",
-        dt.format("%Y-%m-%d %H:%M:%S%.6f")
-    )
 }
 
 #[cfg(test)]

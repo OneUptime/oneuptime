@@ -15,7 +15,7 @@
 use crate::criteria::{check_on, convert_to_number, filter_type, js_number, stored_id};
 use crate::criteria_types::extra_check_on;
 use crate::evaluation_summary::MonitorEvaluationCriteriaResult;
-use crate::infra_scoping::MAX_MONITOR_WINDOW_MINUTES;
+use crate::infra_scoping::{ch_quote, ch_ts, MAX_MONITOR_WINDOW_MINUTES};
 use crate::json::truthy;
 use crate::monitor_metrics::{
     names as metric_names, serialize_metric_points_ndjson, MonitorMetricPoint,
@@ -1836,17 +1836,6 @@ impl MonitorSeriesReader for InMemoryMonitorSeriesReader {
         }
         Ok(())
     }
-}
-
-fn ch_quote(raw: &str) -> String {
-    ou_db_ch::quote_clickhouse_string(raw)
-}
-
-fn ch_ts(dt: DateTime<Utc>) -> String {
-    format!(
-        "toDateTime64('{}', 9, 'UTC')",
-        dt.format("%Y-%m-%d %H:%M:%S%.9f")
-    )
 }
 
 fn json_u64(v: Option<&Value>) -> Option<u64> {

@@ -80,11 +80,13 @@ pub fn ch_in_list(values: &[String]) -> String {
     ou_db_ch::quote_clickhouse_in_list(values)
 }
 
-/// ClickHouse `DateTime64(6, 'UTC')` literal helper.
+/// ClickHouse `DateTime64(9, 'UTC')` literal matching OneUptime's nanosecond
+/// telemetry schemas (`MetricItemV3`, `LogItemV2`, `SpanItemV2`, `ExceptionInstance`,
+/// `ProfileItemV2`).
 pub fn ch_ts(dt: DateTime<Utc>) -> String {
     format!(
-        "toDateTime64('{}', 6, 'UTC')",
-        dt.format("%Y-%m-%d %H:%M:%S%.6f")
+        "toDateTime64('{}', 9, 'UTC')",
+        ou_db_ch::format_clickhouse_datetime64(dt)
     )
 }
 

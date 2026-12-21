@@ -177,32 +177,15 @@ pub fn js_number(value: f64) -> String {
 pub fn convert_to_number(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Number(number) => number.as_f64().filter(|n| !n.is_nan()),
-        Value::String(text) => parse_int(text),
+        Value::String(text) => parse_js_int(text),
         _ => None,
     }
 }
 
-/// JavaScript's `parseInt(text)`: leading blanks, a sign, then the longest run
-/// of digits (hexadecimal after `0x`); none is `NaN`.
-fn parse_int(text: &str) -> Option<f64> {
-    let trimmed = text.trim_start();
-    let (negative, unsigned) = match trimmed.as_bytes().first() {
-        Some(b'-') => (true, &trimmed[1..]),
-        Some(b'+') => (false, &trimmed[1..]),
-        _ => (false, trimmed),
-    };
-    let (radix, digits) = match unsigned.get(..2) {
-        Some("0x" | "0X") => (16, &unsigned[2..]),
-        _ => (10, unsigned),
-    };
-    let run: String = digits.chars().take_while(|c| c.is_digit(radix)).collect();
-    let magnitude =
-        run.chars()
-            .filter_map(|c| c.to_digit(radix))
-            .fold(None, |total: Option<f64>, digit| {
-                Some(total.unwrap_or(0.0) * f64::from(radix) + f64::from(digit))
-            })?;
-    Some(if negative { -magnitude } else { magnitude })
+/// JavaScript's `parseInt(text)` via [`ou_config::js::parse_int`], mapping `NaN` to `None`.
+fn parse_js_int(text: &str) -> Option<f64> {
+    let value = ou_config::js::parse_int(text, None);
+    (!value.is_nan()).then_some(value)
 }
 
 /// A JS value as `String(value)` writes a threshold.
@@ -437,7 +420,7 @@ pub fn heartbeat_minutes(value: Option<&Value>) -> Option<f64> {
         return None;
     }
     match value? {
-        Value::String(text) => parse_int(text),
+        Value::String(text) => parse_js_int(text),
         Value::Number(number) => number.as_f64(),
         _ => None,
     }
