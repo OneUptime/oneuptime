@@ -69,7 +69,7 @@ const EPISODE_SEVERITY_PASSES: &[EpisodeSeverityPass] = &[
 ];
 
 /// `RepairEpisodeNotificationRuleSeverity`.
-pub async fn repair_episode_notification_rule_severity(pool: &PgPool) -> Result<(), String> {
+pub(super) async fn repair_episode_notification_rule_severity(pool: &PgPool) -> Result<(), String> {
     let mut created_total: u64 = 0;
     let mut deleted_total: u64 = 0;
 
@@ -260,7 +260,7 @@ fn mint_unsubscribe_token_hex() -> String {
 /// `BackfillStatusPageSubscriberUnsubscribeColumns`: backfills encrypted
 /// unsubscribe tokens and `isAddedByTeam` across ALL `StatusPageSubscriber`
 /// rows (intentionally including soft-deleted rows).
-pub async fn backfill_status_page_subscriber_unsubscribe_columns(
+pub(super) async fn backfill_status_page_subscriber_unsubscribe_columns(
     pool: &PgPool,
     encryption_secret: &str,
 ) -> Result<(), String> {
@@ -353,7 +353,9 @@ pub async fn backfill_status_page_subscriber_unsubscribe_columns(
 // ============================================================================
 
 /// `BackfillIncidentCustomFieldVariableKeys`.
-pub async fn backfill_incident_custom_field_variable_keys(pool: &PgPool) -> Result<(), String> {
+pub(super) async fn backfill_incident_custom_field_variable_keys(
+    pool: &PgPool,
+) -> Result<(), String> {
     backfill_incident_custom_field_variable_keys_on_pool(
         pool,
         "BackfillIncidentCustomFieldVariableKeys",
@@ -368,7 +370,7 @@ pub async fn backfill_incident_custom_field_variable_keys(pool: &PgPool) -> Resu
 
 /// `NormalizeListOrder`: normalizes duplicate or NULL list-order values across
 /// all 40 non-numbered-list ordered tables in `LIST_ORDER_SPECS`.
-pub async fn normalize_list_order(pool: &PgPool) -> Result<(), String> {
+pub(super) async fn normalize_list_order(pool: &PgPool) -> Result<(), String> {
     let mut updated_rows: u64 = 0;
 
     for spec in LIST_ORDER_SPECS.iter().filter(|s| !s.is_numbered_list) {
@@ -476,7 +478,7 @@ pub async fn normalize_list_order(pool: &PgPool) -> Result<(), String> {
 const DROP_LEGACY_HUNTRESS_TABLES_SQL: &str = r#"DROP TABLE IF EXISTS "HuntressIncidentReport", "HuntressConnectionLabel", "HuntressConnectionOnCallDutyPolicy", "HuntressConnection""#;
 
 /// `DropLegacyHuntressTables`.
-pub async fn drop_legacy_huntress_tables(pool: &PgPool) -> Result<(), String> {
+pub(super) async fn drop_legacy_huntress_tables(pool: &PgPool) -> Result<(), String> {
     let (has_connection_table, has_report_table): (bool, bool) = sqlx::query_as(
         r#"SELECT to_regclass('"HuntressConnection"') IS NOT NULL,
                   to_regclass('"HuntressIncidentReport"') IS NOT NULL"#,
@@ -579,7 +581,7 @@ const PAGE_WENT_OUT_STATUSES: &[&str] = &[
 const FIRST_PAGED_BATCH_SIZE: i64 = 500;
 
 /// `BackfillFirstPagedAt` (intentionally includes soft-deleted rows).
-pub async fn backfill_first_paged_at(pool: &PgPool) -> Result<(), String> {
+pub(super) async fn backfill_first_paged_at(pool: &PgPool) -> Result<(), String> {
     for target in FIRST_PAGED_TARGETS {
         let select_sql = format!(
             r#"SELECT "_id" FROM "{}"
@@ -751,7 +753,7 @@ WHERE "Incident"."_id" = "batch"."incidentId"
   AND "Incident"."postmortemStatusId" IS NULL"#;
 
 /// `AddDefaultPostmortemStatusesToExistingProjects`.
-pub async fn add_default_postmortem_statuses_to_existing_projects(
+pub(super) async fn add_default_postmortem_statuses_to_existing_projects(
     pool: &PgPool,
 ) -> Result<(), String> {
     let mut after_id: Option<Uuid> = None;
@@ -878,7 +880,7 @@ const ARCHIVED_POLICY_STATUS_MESSAGE: &str =
     "Not executed: this on-call policy is archived, so it paged no one. Unarchive it to use it again.";
 
 /// `BackfillProjectMilestones` (intentionally includes soft-deleted rows).
-pub async fn backfill_project_milestones(pool: &PgPool) -> Result<(), String> {
+pub(super) async fn backfill_project_milestones(pool: &PgPool) -> Result<(), String> {
     let mut after_id: Option<Uuid> = None;
     let mut inserted_total: u64 = 0;
 
@@ -1218,7 +1220,7 @@ pub(crate) fn move_runbook_approvals_raw_json(steps_value: &Value) -> Option<Val
 }
 
 /// `MoveRunbookApprovalsBeforeTheirSteps`.
-pub async fn move_runbook_approvals_before_their_steps(pool: &PgPool) -> Result<(), String> {
+pub(super) async fn move_runbook_approvals_before_their_steps(pool: &PgPool) -> Result<(), String> {
     let rows = sqlx::query(
         r#"SELECT "_id", "steps"
            FROM "Runbook"
@@ -1316,7 +1318,7 @@ pub(crate) fn build_unambiguous_teams_cut_map(chat_ids: &HashSet<String>) -> Vec
 }
 
 /// `RestoreCutMicrosoftTeamsChatIds`.
-pub async fn restore_cut_microsoft_teams_chat_ids(pool: &PgPool) -> Result<(), String> {
+pub(super) async fn restore_cut_microsoft_teams_chat_ids(pool: &PgPool) -> Result<(), String> {
     let rows = sqlx::query(
         r#"SELECT "projectId", "miscData"->'availableChats' AS "availableChats"
            FROM "WorkspaceProjectAuthToken"

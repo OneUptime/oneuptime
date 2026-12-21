@@ -764,7 +764,7 @@ pub(crate) fn clickhouse_repair_statement(db: &str, cluster: &str) -> String {
 }
 
 /// `WithholdAuditRecordNamesInSecurityEvents` (`#10663`).
-pub async fn withhold_audit_record_names_in_security_events(
+pub(super) async fn withhold_audit_record_names_in_security_events(
     pool: &PgPool,
     ch: Option<ClickHouseMigrationContext<'_>>,
 ) -> Result<(), String> {

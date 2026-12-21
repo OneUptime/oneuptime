@@ -12,7 +12,7 @@ const HOST_FEED_EVENT_ARCHIVED: &str = "HostArchived";
 
 /// Why a host row is archived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NonHostTelemetrySource {
+pub(super) enum NonHostTelemetrySource {
     Kubernetes,
     ContainerEngine,
     Application,
@@ -20,14 +20,14 @@ pub enum NonHostTelemetrySource {
 
 /// Repair verdict for a single `Host` row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NonHostTelemetryRepair {
+pub(super) enum NonHostTelemetryRepair {
     Keep,
     Archive(NonHostTelemetrySource),
 }
 
 /// Pure facts of a `Host` row used to decide whether it should be archived.
 #[derive(Debug, Clone, Default)]
-pub struct NonHostTelemetryHostFacts {
+pub(super) struct NonHostTelemetryHostFacts {
     pub has_created_by_user_id: bool,
     pub has_collector_instance_uid: bool,
     pub has_collector_registered_at: bool,
@@ -48,7 +48,9 @@ fn is_non_empty_str(value: Option<&str>) -> bool {
 
 /// Decides whether a `Host` row is kept or archived (exact port of
 /// `getNonHostTelemetryRepair`).
-pub fn get_non_host_telemetry_repair(facts: &NonHostTelemetryHostFacts) -> NonHostTelemetryRepair {
+pub(super) fn get_non_host_telemetry_repair(
+    facts: &NonHostTelemetryHostFacts,
+) -> NonHostTelemetryRepair {
     if facts.has_created_by_user_id
         || facts.has_collector_instance_uid
         || facts.has_collector_registered_at
@@ -83,7 +85,7 @@ pub fn get_non_host_telemetry_repair(facts: &NonHostTelemetryHostFacts) -> NonHo
 }
 
 /// Feed text written when a host row is archived by the upgrade.
-pub fn archive_feed_markdown(source: NonHostTelemetrySource) -> &'static str {
+pub(super) fn archive_feed_markdown(source: NonHostTelemetrySource) -> &'static str {
     match source {
         NonHostTelemetrySource::Kubernetes => {
             "🗄️ Archived by the upgrade: this host was registered from Kubernetes telemetry. Kubernetes nodes and pods are listed under Kubernetes, not Hosts. Unarchive it to bring it back."
@@ -184,7 +186,9 @@ async fn has_container_host_of_same_name(
 }
 
 /// `ArchiveHostsRegisteredFromNonHostTelemetry` (`#11257`).
-pub async fn archive_hosts_registered_from_non_host_telemetry(pool: &PgPool) -> Result<(), String> {
+pub(super) async fn archive_hosts_registered_from_non_host_telemetry(
+    pool: &PgPool,
+) -> Result<(), String> {
     let mut cursor: Option<Uuid> = None;
     let mut archived_count: u64 = 0;
     let mut cleared_runtime_count: u64 = 0;

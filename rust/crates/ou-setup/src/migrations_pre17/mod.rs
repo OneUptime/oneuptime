@@ -7,15 +7,17 @@
 //! - 70 `NOOP` / ClickHouse-baseline-covered markers (recorded as executed)
 //! - 17 active ClickHouse / PG+CH migrations ([`clickhouse`])
 //! - 32 early PostgreSQL migrations ([`postgres_early`])
-//! - 24 access, notifications, files, keys, and rules migrations ([`postgres_access_files`])
-//! - 16 network, monitor, dashboard, and measurement migrations ([`postgres_network_monitors`])
+//! - 24 access, notifications, files, keys, and rules migrations ([`postgres_access_files`], [`postgres_keys_and_links`])
+//! - 16 network, monitor, dashboard, and measurement migrations ([`postgres_network`], [`postgres_monitors`])
 //! - 10 platform, runbook, milestone, and list-order migrations ([`postgres_platform`])
 //! - 30 domain-engine-backed migrations dispatched via [`DomainDataMigrationRunner`]
 
 mod clickhouse;
 mod postgres_access_files;
 mod postgres_early;
-mod postgres_network_monitors;
+mod postgres_keys_and_links;
+mod postgres_monitors;
+mod postgres_network;
 mod postgres_platform;
 mod url_scrubber_sql;
 
@@ -442,81 +444,78 @@ pub async fn run_pre17_data_migration(
                 .await,
         ),
         "RewriteFeedAttachmentLinks" => {
-            Some(postgres_access_files::rewrite_feed_attachment_links(pool).await)
+            Some(postgres_keys_and_links::rewrite_feed_attachment_links(pool).await)
         }
         "AddSecurityHuntNotificationSettingsForUsers" => Some(
             postgres_access_files::add_security_hunt_notification_settings_for_users(pool).await,
         ),
         "RecordApproversAskedAboutWaitingPublicNotes" => Some(
-            postgres_access_files::record_approvers_asked_about_waiting_public_notes(pool).await,
+            postgres_keys_and_links::record_approvers_asked_about_waiting_public_notes(pool).await,
         ),
         "HashMasterApiKey" => {
-            Some(postgres_access_files::hash_master_api_key(pool, encryption_secret).await)
+            Some(postgres_keys_and_links::hash_master_api_key(pool, encryption_secret).await)
         }
         "HashProjectApiKeys" => {
-            Some(postgres_access_files::hash_project_api_keys(pool, encryption_secret).await)
+            Some(postgres_keys_and_links::hash_project_api_keys(pool, encryption_secret).await)
         }
         "SwitchOffRulesLimitedOnlyToDeletedRecords" => Some(
-            postgres_access_files::switch_off_rules_limited_only_to_deleted_records(pool).await,
+            postgres_keys_and_links::switch_off_rules_limited_only_to_deleted_records(pool).await,
         ),
         "MoveLegacySnmpV3AuthToColumns" => {
-            Some(postgres_access_files::move_legacy_snmp_v3_auth_to_columns(pool).await)
+            Some(postgres_keys_and_links::move_legacy_snmp_v3_auth_to_columns(pool).await)
         }
         "HashPresentedKeysForLookup" => Some(
-            postgres_access_files::hash_presented_keys_for_lookup(pool, encryption_secret).await,
+            postgres_keys_and_links::hash_presented_keys_for_lookup(pool, encryption_secret).await,
         ),
 
         // Wave 4 self-contained PG (16)
-        "MoveNetworkDeviceMonitorCollectionToDevices" => Some(
-            postgres_network_monitors::move_network_device_monitor_collection_to_devices(pool)
-                .await,
-        ),
+        "MoveNetworkDeviceMonitorCollectionToDevices" => {
+            Some(postgres_network::move_network_device_monitor_collection_to_devices(pool).await)
+        }
         "BackfillNetworkSiteTypes" => {
-            Some(postgres_network_monitors::backfill_network_site_types(pool).await)
+            Some(postgres_network::backfill_network_site_types(pool).await)
         }
         "BackfillNetworkDeviceRoles" => {
-            Some(postgres_network_monitors::backfill_network_device_roles(pool).await)
+            Some(postgres_network::backfill_network_device_roles(pool).await)
         }
         "BackfillNetworkSiteTypeParents" => {
-            Some(postgres_network_monitors::backfill_network_site_type_parents(pool).await)
+            Some(postgres_network::backfill_network_site_type_parents(pool).await)
         }
         "NormalizeNetworkDeviceMonitoringMethod" => {
-            Some(postgres_network_monitors::normalize_network_device_monitoring_method(pool).await)
+            Some(postgres_network::normalize_network_device_monitoring_method(pool).await)
         }
-        "RepairKubernetesDashboardClusterCpuTile" => Some(
-            postgres_network_monitors::repair_kubernetes_dashboard_cluster_cpu_tile(pool).await,
-        ),
+        "RepairKubernetesDashboardClusterCpuTile" => {
+            Some(postgres_monitors::repair_kubernetes_dashboard_cluster_cpu_tile(pool).await)
+        }
         "RewriteMeasurementPointsInTheirUnit" => {
-            Some(postgres_network_monitors::rewrite_measurement_points_in_their_unit(pool).await)
+            Some(postgres_monitors::rewrite_measurement_points_in_their_unit(pool).await)
         }
         "AddMissingIdsToMonitorSteps" => {
-            Some(postgres_network_monitors::add_missing_ids_to_monitor_steps(pool).await)
+            Some(postgres_monitors::add_missing_ids_to_monitor_steps(pool).await)
         }
         "RecordContainerPercentMetricUnits" => {
-            Some(postgres_network_monitors::record_container_percent_metric_units(pool).await)
+            Some(postgres_monitors::record_container_percent_metric_units(pool).await)
         }
-        "FillSyntheticMonitorBrowsersAndScreenSizes" => Some(
-            postgres_network_monitors::fill_synthetic_monitor_browsers_and_screen_sizes(pool).await,
-        ),
+        "FillSyntheticMonitorBrowsersAndScreenSizes" => {
+            Some(postgres_monitors::fill_synthetic_monitor_browsers_and_screen_sizes(pool).await)
+        }
         "BindInfrastructureMonitorSteps" => {
-            Some(postgres_network_monitors::bind_infrastructure_monitor_steps(pool).await)
+            Some(postgres_monitors::bind_infrastructure_monitor_steps(pool).await)
         }
         "RestoreNamespaceMetricMonitorTotals" => {
-            Some(postgres_network_monitors::restore_namespace_metric_monitor_totals(pool).await)
+            Some(postgres_monitors::restore_namespace_metric_monitor_totals(pool).await)
         }
         "ClearMonitorGroupOnMonitorStatusPageResources" => Some(
-            postgres_network_monitors::clear_monitor_group_on_monitor_status_page_resources(pool)
-                .await,
+            postgres_monitors::clear_monitor_group_on_monitor_status_page_resources(pool).await,
         ),
-        "BackfillNetworkEndpointCoarseLastSeenAt" => Some(
-            postgres_network_monitors::backfill_network_endpoint_coarse_last_seen_at(pool).await,
-        ),
+        "BackfillNetworkEndpointCoarseLastSeenAt" => {
+            Some(postgres_monitors::backfill_network_endpoint_coarse_last_seen_at(pool).await)
+        }
         "BackfillMonitorFirstMeasuredAt" => {
-            Some(postgres_network_monitors::backfill_monitor_first_measured_at(pool).await)
+            Some(postgres_monitors::backfill_monitor_first_measured_at(pool).await)
         }
         "BackfillMonitorFirstMeasuredAtForUptimeHistory" => Some(
-            postgres_network_monitors::backfill_monitor_first_measured_at_for_uptime_history(pool)
-                .await,
+            postgres_monitors::backfill_monitor_first_measured_at_for_uptime_history(pool).await,
         ),
 
         // Wave 5 self-contained PG (10)
@@ -662,7 +661,7 @@ mod tests {
             .nth(1)
             .unwrap_or_default();
         let ch_dispatch_section = ch_src
-            .split("pub async fn run_pre17_clickhouse_migration")
+            .split("async fn run_pre17_clickhouse_migration")
             .nth(1)
             .unwrap_or_default();
 

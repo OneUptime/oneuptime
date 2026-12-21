@@ -750,7 +750,7 @@ fn matches_template_variable(variable: &Map<String, Value>, sig: &ScopedVariable
 
 /// Pure port of `TemplateVariableResourceScopeRepair.repair`. Returns `Some`
 /// with the repaired config when at least one variable gets a `resourceScope`.
-pub fn repair_template_variable_scopes(config: &Value) -> Option<Value> {
+pub(super) fn repair_template_variable_scopes(config: &Value) -> Option<Value> {
     let obj = config.as_object()?;
     let components = obj.get("components").and_then(Value::as_array)?;
     let variables = obj.get("variables").and_then(Value::as_array)?;
@@ -796,7 +796,7 @@ pub fn repair_template_variable_scopes(config: &Value) -> Option<Value> {
 
 /// Pure port of `HostsDashboardChartGroupingRepair.repair`. Returns `Some`
 /// with the repaired config when at least one host chart is regrouped.
-pub fn repair_hosts_dashboard_charts(config: &Value) -> Option<Value> {
+pub(super) fn repair_hosts_dashboard_charts(config: &Value) -> Option<Value> {
     let obj = config.as_object()?;
     let components = obj.get("components").and_then(Value::as_array)?;
 
@@ -921,7 +921,7 @@ async fn collect_dashboards_containing(
 }
 
 /// `ScopeTemplateDashboardVariablesToTheirResources` (`#11258`).
-pub async fn scope_template_dashboard_variables_to_their_resources(
+pub(super) async fn scope_template_dashboard_variables_to_their_resources(
     pool: &PgPool,
 ) -> Result<(), String> {
     let mut seen_sigs: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
@@ -996,7 +996,7 @@ pub async fn scope_template_dashboard_variables_to_their_resources(
 }
 
 /// `GroupHostsDashboardChartsByHost`.
-pub async fn group_hosts_dashboard_charts_by_host(pool: &PgPool) -> Result<(), String> {
+pub(super) async fn group_hosts_dashboard_charts_by_host(pool: &PgPool) -> Result<(), String> {
     let containment = json!({
         "components": [{
             "componentType": COMPONENT_TYPE_CHART,

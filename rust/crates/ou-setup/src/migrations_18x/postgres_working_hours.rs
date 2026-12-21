@@ -24,7 +24,7 @@ const LATEST_ZONE_OFFSET_MINUTES: i32 = 14 * 60;
 const MINUTES_IN_A_DAY: i32 = 24 * 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DayOfWeek {
+pub(crate) enum DayOfWeek {
     Sunday,
     Monday,
     Tuesday,
@@ -35,7 +35,7 @@ pub enum DayOfWeek {
 }
 
 impl DayOfWeek {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Sunday => "Sunday",
             Self::Monday => "Monday",
@@ -99,7 +99,7 @@ impl DayOfWeek {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StoredWindowState {
+pub(crate) enum StoredWindowState {
     Agrees,
     DaysFilledIn,
     MovedOntoItsDays,
@@ -134,7 +134,7 @@ pub(crate) struct StoredWindowsRepair {
 }
 
 #[derive(Debug, Clone)]
-pub struct StoredHoursRead {
+pub(crate) struct StoredHoursRead {
     pub stored: Option<Value>,
     pub pages_otherwise: bool,
     pub(crate) repair: StoredWindowsRepair,
@@ -254,7 +254,7 @@ fn ms_of_day_in_tz(dt: DateTime<Utc>, tz: Tz) -> u32 {
 }
 
 /// Whether `dt` falls on `wanted` in some timezone between UTC-12 and UTC+14.
-pub fn can_fall_on_day_in_some_timezone(dt: DateTime<Utc>, wanted: DayOfWeek) -> bool {
+pub(crate) fn can_fall_on_day_in_some_timezone(dt: DateTime<Utc>, wanted: DayOfWeek) -> bool {
     let minute_of_day = (dt.hour() * 60 + dt.minute()) as i32;
     let utc_day = dt.weekday().num_days_from_sunday() as i32;
     let wanted_idx = wanted.index_from_sunday();
@@ -270,7 +270,7 @@ pub fn can_fall_on_day_in_some_timezone(dt: DateTime<Utc>, wanted: DayOfWeek) ->
 
 /// Moves `dt` onto `wanted` day of week at the same wall-clock time in `tz`
 /// (exact port of `WeeklyWindowDays.moveOntoDay` + `OneUptimeDate.moveDateToTheDayOfWeek`).
-pub fn move_onto_day(dt: DateTime<Utc>, wanted: DayOfWeek, tz: Tz) -> DateTime<Utc> {
+pub(crate) fn move_onto_day(dt: DateTime<Utc>, wanted: DayOfWeek, tz: Tz) -> DateTime<Utc> {
     let local = dt.with_timezone(&tz);
     let time_of_day = ms_of_day_in_tz(dt, tz);
     let wall_time = local.time();
@@ -450,7 +450,7 @@ fn is_weekly_restriction_type(value: &Map<String, Value>) -> bool {
 
 /// Reads stored `RestrictionTimes` JSON in `timezone` (exact port of
 /// `readStoredHours`).
-pub fn read_stored_hours(raw: &Value, timezone: Option<&str>) -> Option<StoredHoursRead> {
+pub(crate) fn read_stored_hours(raw: &Value, timezone: Option<&str>) -> Option<StoredHoursRead> {
     let raw_obj = raw.as_object()?;
     if raw_obj.get("_type").and_then(Value::as_str) != Some("RestrictionTimes") {
         return None;
@@ -672,7 +672,9 @@ struct MigrationCounts {
 }
 
 /// `MoveWorkingAndActiveHoursOntoTheirDays` (`#11522`).
-pub async fn move_working_and_active_hours_onto_their_days(pool: &PgPool) -> Result<(), String> {
+pub(crate) async fn move_working_and_active_hours_onto_their_days(
+    pool: &PgPool,
+) -> Result<(), String> {
     let mut rules_counts = MigrationCounts::default();
     for table in RULE_TABLES {
         migrate_rules_table(pool, table, &mut rules_counts).await?;

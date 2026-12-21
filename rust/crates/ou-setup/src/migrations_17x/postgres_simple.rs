@@ -38,7 +38,7 @@ WHERE "_id" = ANY($1::uuid[])
   AND "deletedAt" IS NULL"#;
 
 /// `BackfillSecurityCaseNextStepCheckAt` (`#10340`).
-pub async fn backfill_security_case_next_step_check_at(pool: &PgPool) -> Result<(), String> {
+pub(crate) async fn backfill_security_case_next_step_check_at(pool: &PgPool) -> Result<(), String> {
     let mut last_id: Option<Uuid> = None;
     let mut scheduled: u64 = 0;
     let mut failed: usize = 0;
@@ -118,7 +118,7 @@ const SECURITY_CASE_NOTIFICATION_EVENT_TYPES: &[&str] = &[
 
 /// `AddSecurityCaseStepRegressedNotificationSettingsForUsers` and
 /// `AddSecurityCaseAiHandOffNotificationSettingsForUsers`.
-pub async fn add_security_case_notification_settings_for_members(
+pub(crate) async fn add_security_case_notification_settings_for_members(
     pool: &PgPool,
     migration_name: &str,
 ) -> Result<(), String> {
@@ -167,7 +167,7 @@ pub async fn add_security_case_notification_settings_for_members(
 
 /// `RequireTokenToAcknowledgeOnCallPages`: pure marker migration whose
 /// `DataMigrations` row records when the server started requiring tokens.
-pub fn require_token_to_acknowledge_on_call_pages() -> Result<(), String> {
+pub(crate) fn require_token_to_acknowledge_on_call_pages() -> Result<(), String> {
     Ok(())
 }
 
@@ -181,7 +181,9 @@ const LLM_ERROR_STATUS: &str = "Error";
 const LLM_ERROR_WITHOUT_DETAILS: &str = "The LLM provider request failed. Review the provider under Project Settings → AI → LLM Providers, then try again.";
 
 /// `RedactDataSecurityIssueExplanationLogs` (`#10361`).
-pub async fn redact_data_security_issue_explanation_logs(pool: &PgPool) -> Result<(), String> {
+pub(crate) async fn redact_data_security_issue_explanation_logs(
+    pool: &PgPool,
+) -> Result<(), String> {
     let mut after_id: Option<Uuid> = None;
     let mut written: u64 = 0;
 
@@ -269,7 +271,9 @@ pub async fn redact_data_security_issue_explanation_logs(pool: &PgPool) -> Resul
 // ============================================================================
 
 /// `DeleteStatusPageResourcesThatShowNothing`.
-pub async fn delete_status_page_resources_that_show_nothing(pool: &PgPool) -> Result<(), String> {
+pub(crate) async fn delete_status_page_resources_that_show_nothing(
+    pool: &PgPool,
+) -> Result<(), String> {
     let done = sqlx::query(
         r#"DELETE FROM "StatusPageResource"
            WHERE "monitorId" IS NULL AND "monitorGroupId" IS NULL"#,
@@ -318,7 +322,9 @@ const FROZEN_PHONE_AND_SSN_PATTERNS: &[(&str, &str)] = &[
 ];
 
 /// `MetricScrubRulesMatchTheirPatternType` (`#10934`).
-pub async fn metric_scrub_rules_match_their_pattern_type(pool: &PgPool) -> Result<(), String> {
+pub(crate) async fn metric_scrub_rules_match_their_pattern_type(
+    pool: &PgPool,
+) -> Result<(), String> {
     let (moved, failed) = migrate_metric_scrub_rules_for_patterns(
         pool,
         "MetricScrubRulesMatchTheirPatternType",
@@ -332,7 +338,7 @@ pub async fn metric_scrub_rules_match_their_pattern_type(pool: &PgPool) -> Resul
 }
 
 /// `MetricScrubRulesOfPhoneAndSsnMatchTheirPatternType` (`#11112`).
-pub async fn metric_scrub_rules_of_phone_and_ssn_match_their_pattern_type(
+pub(crate) async fn metric_scrub_rules_of_phone_and_ssn_match_their_pattern_type(
     pool: &PgPool,
 ) -> Result<(), String> {
     let (moved, failed) = migrate_metric_scrub_rules_for_patterns(
@@ -355,7 +361,7 @@ const REMOVED_SIGN_IN_ACCOUNT_PREFIX: &str = "removed-sign-in:";
 const ZOOM_SIGN_IN_REMOVED_MESSAGE: &str = "OneUptime was removed from the Zoom account this connection signed in with, so its sign-in was deleted. Reconnect Zoom in Project Settings > Workspace > Video Calls to start calls again.";
 
 /// `BackfillIncidentCallTranscriptSignInAccount` (`#9289`).
-pub async fn backfill_incident_call_transcript_sign_in_account(
+pub(crate) async fn backfill_incident_call_transcript_sign_in_account(
     pool: &PgPool,
 ) -> Result<(), String> {
     let named: i64 = sqlx::query_scalar(
@@ -509,7 +515,9 @@ pub(crate) fn pin_check_in_queries_to_android(monitor_steps: &mut Value) -> usiz
 }
 
 /// `KeepManagedDeviceCheckInMonitorsOnAndroid` (`#9837`).
-pub async fn keep_managed_device_check_in_monitors_on_android(pool: &PgPool) -> Result<(), String> {
+pub(crate) async fn keep_managed_device_check_in_monitors_on_android(
+    pool: &PgPool,
+) -> Result<(), String> {
     let mut last_id: Option<Uuid> = None;
     let mut pinned_monitors: usize = 0;
     let mut failed: usize = 0;
@@ -882,7 +890,9 @@ pub(crate) async fn insert_monitor_feed(
 }
 
 /// `RestoreContainerAppRequestMonitorTotals` (`#10837`).
-pub async fn restore_container_app_request_monitor_totals(pool: &PgPool) -> Result<(), String> {
+pub(crate) async fn restore_container_app_request_monitor_totals(
+    pool: &PgPool,
+) -> Result<(), String> {
     let mut last_id: Option<Uuid> = None;
     let mut moved: usize = 0;
     let mut failed: usize = 0;

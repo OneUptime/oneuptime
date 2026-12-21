@@ -25,7 +25,7 @@ const BRIGHT_COLORS: &[&str] = &[
 
 /// Runs one of the 32 self-contained early pre-17.0.0 PG data migrations,
 /// returning `None` if `name` is not handled here.
-pub async fn run_early_pg_migration(
+pub(super) async fn run_early_pg_migration(
     name: &str,
     pool: &PgPool,
     encryption_secret: &str,

@@ -127,7 +127,7 @@ const STRICT_METRIC_AGG_TARGETS: &[StrictMetricAggTarget] = &[
 
 /// Runs one of the 17 active pre-17.0.0 ClickHouse (or PG+CH) data migrations,
 /// returning `None` if `name` is not handled here.
-pub async fn run_pre17_clickhouse_migration(
+pub(super) async fn run_pre17_clickhouse_migration(
     name: &str,
     pool: &PgPool,
     ctx: ClickHouseMigrationContext<'_>,

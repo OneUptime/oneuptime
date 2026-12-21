@@ -102,7 +102,7 @@ async fn ensure_baseline_columns(
 }
 
 /// `AddAmortizedAndNetCostColumnsToCloudCost` (`#11007`).
-pub async fn add_amortized_and_net_cost_columns_to_cloud_cost(
+pub(super) async fn add_amortized_and_net_cost_columns_to_cloud_cost(
     ctx: ClickHouseMigrationContext<'_>,
 ) -> Result<(), String> {
     ensure_baseline_columns(
@@ -115,7 +115,7 @@ pub async fn add_amortized_and_net_cost_columns_to_cloud_cost(
 }
 
 /// `AddAuditLogWorkflowRunAsColumns` (`#9791`).
-pub async fn add_audit_log_workflow_run_as_columns(
+pub(super) async fn add_audit_log_workflow_run_as_columns(
     ctx: ClickHouseMigrationContext<'_>,
 ) -> Result<(), String> {
     ensure_baseline_columns(
@@ -150,7 +150,7 @@ pub(crate) fn copy_audit_log_giver_columns_statement(
 }
 
 /// `CopyAuditLogWorkflowRunAsGiverColumns` (`#9766`).
-pub async fn copy_audit_log_workflow_run_as_giver_columns(
+pub(super) async fn copy_audit_log_workflow_run_as_giver_columns(
     ctx: ClickHouseMigrationContext<'_>,
 ) -> Result<(), String> {
     const TABLE: &str = "AuditLogV2Local";
@@ -197,7 +197,7 @@ pub async fn copy_audit_log_workflow_run_as_giver_columns(
 }
 
 /// `MaterializeSecurityEventCreatedAtIndex` (`#10337`).
-pub async fn materialize_security_event_created_at_index(
+pub(super) async fn materialize_security_event_created_at_index(
     ctx: ClickHouseMigrationContext<'_>,
 ) -> Result<(), String> {
     let Some(index_def) = ctx
