@@ -435,7 +435,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
             "kubernetesClusterId": cluster_id.to_string(),
             "command": "kubectl rollout restart deployment/checkout -n default",
             "policyVerdict": "RequiresApproval",
-            "tier": "RiskyWrite"
+            "kubectlTier": "RiskyWrite"
         }]
     });
     let risky_sug_id: Uuid = sqlx::query_scalar(
