@@ -17,14 +17,14 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use clap::Args;
-use ou_crypto::{
-    decrypt_strict, encrypt, is_plausible_text, legacy_hash_bare, ENCRYPTED_VALUE_PREFIX,
-};
+use ou_crypto::{decrypt_strict, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_schema_ir::PG_TABLES;
 use rand::RngCore;
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
+
+mod rotation;
 
 use crate::compose::compose;
 use crate::console::Console;
@@ -542,6 +542,9 @@ async fn report_rehashed_on_use(
         }
         total_pending += count;
         console.say(&format!("  {}", describe_rehash_count(col, count)));
+        if col.kind == RehashedOnUseKind::Password {
+            continue;
+        }
         if has_begun {
             let name_expr = if col.has_name {
                 r#""row"."name"::text AS "name""#
@@ -595,101 +598,6 @@ async fn report_rehashed_on_use(
         } else {
             "Take ENCRYPTION_SECRET_PREVIOUS out once the rotation has finished and these are presented or reissued: after that, an API key or token listed is refused, and a user listed signs in only after resetting their password."
         });
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CipherDecision {
-    AlreadyCurrent,
-    Rotated,
-    Unreadable,
-}
-
-fn rotate_single_ciphertext(
-    ciphertext: &str,
-    current_secret: &str,
-    previous_secret: &str,
-) -> (Option<String>, Option<String>, CipherDecision) {
-    if !ciphertext.starts_with(ENCRYPTED_VALUE_PREFIX) {
-        return (None, None, CipherDecision::AlreadyCurrent);
-    }
-    let cur_plain = decrypt_strict(ciphertext, current_secret);
-    let prev_plain = decrypt_strict(ciphertext, previous_secret);
-    match (cur_plain, prev_plain) {
-        (Some(cur), None) => (None, Some(cur), CipherDecision::AlreadyCurrent),
-        (Some(cur), Some(_)) if is_plausible_text(&cur) => {
-            (None, Some(cur), CipherDecision::AlreadyCurrent)
-        }
-        (_, Some(prev)) => {
-            let re_encrypted = encrypt(&prev, current_secret);
-            (Some(re_encrypted), Some(prev), CipherDecision::Rotated)
-        }
-        (None, None) => (None, None, CipherDecision::Unreadable),
-    }
-}
-
-fn rotate_json_value(
-    value: &Value,
-    current_secret: &str,
-    previous_secret: &str,
-    rotated_count: &mut usize,
-    unreadable_count: &mut usize,
-) -> Option<Value> {
-    match value {
-        Value::String(text) if text.starts_with(ENCRYPTED_VALUE_PREFIX) => {
-            let (replacement, _, decision) =
-                rotate_single_ciphertext(text, current_secret, previous_secret);
-            match decision {
-                CipherDecision::Rotated => {
-                    *rotated_count += 1;
-                    replacement.map(Value::String)
-                }
-                CipherDecision::Unreadable => {
-                    *unreadable_count += 1;
-                    None
-                }
-                CipherDecision::AlreadyCurrent => None,
-            }
-        }
-        Value::Array(items) => {
-            let mut changed = false;
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                if let Some(updated) = rotate_json_value(
-                    item,
-                    current_secret,
-                    previous_secret,
-                    rotated_count,
-                    unreadable_count,
-                ) {
-                    out.push(updated);
-                    changed = true;
-                } else {
-                    out.push(item.clone());
-                }
-            }
-            changed.then_some(Value::Array(out))
-        }
-        Value::Object(map) => {
-            let mut changed = false;
-            let mut out = serde_json::Map::with_capacity(map.len());
-            for (k, v) in map {
-                if let Some(updated) = rotate_json_value(
-                    v,
-                    current_secret,
-                    previous_secret,
-                    rotated_count,
-                    unreadable_count,
-                ) {
-                    out.insert(k.clone(), updated);
-                    changed = true;
-                } else {
-                    out.insert(k.clone(), v.clone());
-                }
-            }
-            changed.then_some(Value::Object(out))
-        }
-        _ => None,
     }
 }
 
@@ -856,170 +764,6 @@ async fn record_rotation_start(
     true
 }
 
-async fn rotate_encrypted_table_pass(
-    pool: &PgPool,
-    table: &EncryptedTableSpec,
-    current_secret: &str,
-    prev_secret: &str,
-    console: &mut Console<'_>,
-) -> Option<(usize, usize)> {
-    let mut rotated = 0usize;
-    let mut changed_meanwhile = 0usize;
-    let mut after_id: Option<String> = None;
-    let any_non_null = table
-        .columns
-        .iter()
-        .map(|c| format!("{} IS NOT NULL", quote_ident(&c.column)))
-        .collect::<Vec<_>>()
-        .join(" OR ");
-    let mut select_cols = vec![
-        r#""_id"::text AS "__id""#.to_string(),
-        r#"xmin::text AS "__xmin""#.to_string(),
-    ];
-    for col in &table.columns {
-        select_cols.push(format!(
-            "{}::text AS {}",
-            quote_ident(&col.column),
-            quote_ident(&col.column)
-        ));
-        if let Some(hash_col) = &col.lookup_hash_column {
-            select_cols.push(format!(
-                "{}::text AS {}",
-                quote_ident(hash_col),
-                quote_ident(hash_col)
-            ));
-        }
-    }
-    let select_list = select_cols.join(", ");
-
-    loop {
-        let cmp = if after_id.is_none() { ">=" } else { ">" };
-        let cursor = after_id
-            .as_deref()
-            .unwrap_or("00000000-0000-0000-0000-000000000000");
-        let sql = format!(
-            "SELECT {select_list} FROM {} WHERE \"_id\" {cmp} $1::uuid AND ({any_non_null}) ORDER BY \"_id\" LIMIT {BATCH_SIZE}",
-            quote_ident(&table.table)
-        );
-        let rows = match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-        {
-            Ok(rows) => rows,
-            Err(err) => {
-                console.warn(&format!("Error reading {}: {err}", table.table));
-                return None;
-            }
-        };
-        if rows.is_empty() {
-            break;
-        }
-        for row in &rows {
-            let row_id: String = row.try_get("__id").unwrap_or_default();
-            let row_xmin: String = row.try_get("__xmin").unwrap_or_default();
-            after_id = Some(row_id.clone());
-
-            let mut updates: Vec<(String, String, bool)> = Vec::new();
-            for col in &table.columns {
-                let stored: Option<String> = row.try_get(col.column.as_str()).ok().flatten();
-                let Some(stored_text) = stored else {
-                    continue;
-                };
-                if col.is_json {
-                    if let Ok(parsed) = serde_json::from_str::<Value>(&stored_text) {
-                        let mut r_cnt = 0;
-                        let mut u_cnt = 0;
-                        if let Some(updated_val) = rotate_json_value(
-                            &parsed,
-                            current_secret,
-                            prev_secret,
-                            &mut r_cnt,
-                            &mut u_cnt,
-                        ) {
-                            if let Ok(serialized) = serde_json::to_string(&updated_val) {
-                                updates.push((col.column.clone(), serialized, true));
-                            }
-                        }
-                    }
-                } else {
-                    let (replacement, plaintext, decision) =
-                        rotate_single_ciphertext(&stored_text, current_secret, prev_secret);
-                    if decision == CipherDecision::Rotated {
-                        if let Some(new_ct) = replacement {
-                            updates.push((col.column.clone(), new_ct, false));
-                        }
-                    }
-                    if let Some(hash_col) = &col.lookup_hash_column {
-                        let key_text: Option<&str> = match plaintext.as_deref() {
-                            Some(plain) => Some(plain),
-                            None if !stored_text.starts_with(ENCRYPTED_VALUE_PREFIX) => {
-                                Some(stored_text.as_str())
-                            }
-                            None => None,
-                        };
-                        if let Some(plain) = key_text {
-                            let normalized = if col.is_object_id {
-                                plain.trim().to_ascii_lowercase()
-                            } else {
-                                plain.to_string()
-                            };
-                            if !normalized.is_empty() {
-                                let expected_hash = legacy_hash_bare(&normalized, current_secret);
-                                let stored_hash: Option<String> =
-                                    row.try_get(hash_col.as_str()).ok().flatten();
-                                if stored_hash
-                                    .as_deref()
-                                    .is_some_and(|h| !h.is_empty() && h != expected_hash)
-                                {
-                                    updates.push((hash_col.clone(), expected_hash, false));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if updates.is_empty() {
-                continue;
-            }
-            let mut set_clauses = Vec::with_capacity(updates.len());
-            for (idx, (col_name, _, is_json)) in updates.iter().enumerate() {
-                let cast = if *is_json { "::jsonb" } else { "" };
-                set_clauses.push(format!("{} = ${}{cast}", quote_ident(col_name), idx + 1));
-            }
-            let id_param = updates.len() + 1;
-            let xmin_param = updates.len() + 2;
-            let update_sql = format!(
-                "UPDATE {} SET {} WHERE \"_id\" = ${id_param}::uuid AND xmin::text = ${xmin_param}",
-                quote_ident(&table.table),
-                set_clauses.join(", ")
-            );
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(update_sql.as_str()));
-            for (_, val, _) in &updates {
-                query = query.bind(val);
-            }
-            query = query.bind(&row_id).bind(&row_xmin);
-            match query.execute(pool).await {
-                Ok(res) if res.rows_affected() == 1 => {
-                    rotated += 1;
-                }
-                Ok(_) => {
-                    changed_meanwhile += 1;
-                }
-                Err(err) => {
-                    console.warn(&format!(
-                        "Error updating {} row {row_id}: {err}",
-                        table.table
-                    ));
-                    return None;
-                }
-            }
-        }
-    }
-    Some((rotated, changed_meanwhile))
-}
-
 /// Runs `EncryptionSecretRotation` directly against a PostgreSQL pool.
 /// Returns exit code: `0` (Done), `3` (Refused), `4` (RunAgain), `1` (Error).
 pub async fn rotate_database(
@@ -1065,7 +809,7 @@ pub async fn rotate_database(
 
     if let Some(kc) = current_check {
         if is_finished && previous_secret.is_some() {
-            console.say("The database is already marked as encrypted with ENCRYPTION_SECRET.");
+            console.say("The database is marked as encrypted with ENCRYPTION_SECRET: the rotation has finished, and a run walks the tables again only to re-encrypt anything still encrypted with ENCRYPTION_SECRET_PREVIOUS.");
         } else if !reads_check(Some(kc), old_key) {
             console.warn(&format!(
                 "{old_key_name} does not match the database's key check: nothing was changed."
@@ -1084,6 +828,21 @@ pub async fn rotate_database(
     let tables = discover_encrypted_tables_in(&existing);
     let rehashed_on_use = discover_rehashed_on_use_columns(&existing);
     let has_pending_table = existing.contains_key(PENDING_REHASH_TABLE);
+
+    // Sample stored encrypted values before mutating anything so legacy databases
+    // without an InstanceEncryptionKeyCheck row refuse a wrong key (#16154).
+    if !rotation::check_sampled_keys(
+        pool,
+        &tables,
+        current_secret,
+        previous_secret,
+        current_check.is_some(),
+        console,
+    )
+    .await
+    {
+        return EXIT_REFUSED;
+    }
 
     if !apply {
         let has_begun = previous_secret.is_some()
@@ -1114,25 +873,35 @@ pub async fn rotate_database(
         return 1;
     }
 
-    // Walk all encrypted tables up to MOST_WALKS times until a walk finds 0 rows needing rotation
+    // Walk all encrypted tables up to MOST_WALKS times until a walk finds 0 values needing rotation
     for walk in 1..=MOST_WALKS {
-        let mut rotated_this_walk = 0usize;
-        let mut changed_meanwhile = 0usize;
+        console.say("");
+        console.say(&if walk == 1 {
+            "Re-encrypting, table by table:".to_string()
+        } else {
+            format!("Walking every table again (walk {walk}), for anything still encrypted with ENCRYPTION_SECRET_PREVIOUS:")
+        });
+        let mut left_this_walk = 0usize;
         for table in &tables {
-            let Some((rotated, changed)) =
-                rotate_encrypted_table_pass(pool, table, current_secret, prev_secret, console)
-                    .await
+            let Some(tally) = rotation::rotate_encrypted_table_pass(
+                pool,
+                table,
+                current_secret,
+                prev_secret,
+                console,
+            )
+            .await
             else {
                 return 1;
             };
-            rotated_this_walk += rotated;
-            changed_meanwhile += changed;
+            left_this_walk += tally.work_left();
+            if let Some(line) = rotation::format_table_tally_line(&table.table, &tally) {
+                console.say(&line);
+            }
         }
 
-        console.say(&format!(
-            "Pass {walk}: re-encrypted {rotated_this_walk} rows ({changed_meanwhile} changed concurrently)."
-        ));
-        if rotated_this_walk == 0 && changed_meanwhile == 0 {
+        if left_this_walk == 0 {
+            console.say("  Nothing is left encrypted with ENCRYPTION_SECRET_PREVIOUS.");
             let final_check = encrypt(ENCRYPTION_KEY_CHECK_TEXT, current_secret);
             // Keep rotationKeyCheck intact so subsequent dry-runs while ENCRYPTION_SECRET_PREVIOUS
             // remains set continue listing EncryptionSecretPendingRehash (RotationEnd clears it
@@ -1152,11 +921,20 @@ pub async fn rotate_database(
                 ));
                 return 1;
             }
-            console.say("Database key check updated to ENCRYPTION_SECRET.");
+            console.say("");
+            console.say("Done: every value ENCRYPTION_SECRET_PREVIOUS encrypted is encrypted with ENCRYPTION_SECRET, and the database is marked as encrypted with it. A OneUptime process started with only ENCRYPTION_SECRET_PREVIOUS now stops at start.");
+            let post_check = read_key_check_row(pool).await.ok().flatten();
+            let post_has_begun = has_pending_table
+                && reads_check(
+                    post_check.as_ref().and_then(|(_, rkc)| rkc.as_deref()),
+                    current_secret,
+                );
+            report_rehashed_on_use(pool, &rehashed_on_use, post_has_begun, console).await;
             return 0;
         }
     }
 
+    console.say("");
     console.say("Values encrypted with ENCRYPTION_SECRET_PREVIOUS were still being written, or changed while they were re-encrypted, so the database is not marked as encrypted with ENCRYPTION_SECRET yet: some OneUptime process may still run with only the previous key. Restart every OneUptime process with both keys, then run this again.");
     EXIT_RUN_AGAIN
 }

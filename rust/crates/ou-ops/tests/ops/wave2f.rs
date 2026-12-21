@@ -3140,6 +3140,24 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
         apply_term.said(),
         apply_term.warned()
     );
+    let apply_out = apply_term.said();
+    assert!(
+        apply_out.contains("TelemetryIngestionKey:"),
+        "expected per-table tally summary in apply output: {apply_out}"
+    );
+    assert!(
+        apply_out.contains("lookup hashes made again")
+            || apply_out.contains("lookup hash made again"),
+        "expected lookup hash tally in apply output: {apply_out}"
+    );
+    assert!(
+        apply_out.contains("Kept only as a hash of ENCRYPTION_SECRET_PREVIOUS"),
+        "expected post-rotation rehashed-on-use report after finish(): {apply_out}"
+    );
+    assert!(
+        !apply_out.contains(&user_id.to_string()),
+        "password row user _id must never be printed on stdout (#16154): {apply_out}"
+    );
     let (new_ct, new_hash): (String, String) = sqlx::query_as(
         r#"SELECT "secretKey", "secretKeyHash" FROM "TelemetryIngestionKey" WHERE "_id" = $1::uuid"#,
     )
@@ -3213,8 +3231,12 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
         "{post_dry_out}"
     );
     assert!(
-        post_dry_out.contains(&format!("Alice (id {user_id})")),
+        post_dry_out.contains("1 password (User.password)"),
         "{post_dry_out}"
+    );
+    assert!(
+        !post_dry_out.contains(&user_id.to_string()),
+        "password row user _id must never be printed on stdout (#16154): {post_dry_out}"
     );
     assert!(
         post_dry_out.contains(&format!("CI Key (id {api_key_id}, project {project_id})")),
@@ -3225,6 +3247,80 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
         "{post_dry_out}"
     );
 
+    // Legacy DB without InstanceEncryptionKeyCheck refuses wrong ENCRYPTION_SECRET_PREVIOUS via
+    // value sampling and mutates nothing; unreadable rows are tallied per table (#16154).
+    sqlx::query(r#"DELETE FROM "InstanceEncryptionKeyCheck""#)
+        .execute(&pool)
+        .await?;
+    let mut legacy_refuse_term = Terminal::default();
+    let mut legacy_refuse_console = legacy_refuse_term.console();
+    assert_eq!(
+        rotate_database(
+            &pool,
+            "fresh-next-key",
+            Some("completely-wrong-previous-key"),
+            true,
+            &mut legacy_refuse_console,
+        )
+        .await,
+        EXIT_REFUSED,
+        "legacy DB without keyCheck must refuse wrong previous key via sampling"
+    );
+    assert!(
+        legacy_refuse_term
+            .said()
+            .contains("None of them decrypts with ENCRYPTION_SECRET_PREVIOUS"),
+        "{}",
+        legacy_refuse_term.said()
+    );
+    let key_check_count: i64 =
+        sqlx::query_scalar(r#"SELECT count(*) FROM "InstanceEncryptionKeyCheck""#)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        key_check_count, 0,
+        "refused legacy DB rotation must not write InstanceEncryptionKeyCheck"
+    );
+
+    // Seed an unreadable ciphertext (encrypted under an unrelated third key) alongside valid rows
+    // and rotate with the real previous key: unreadable value is tallied and left untouched.
+    let unreadable_row_id = "66666666-6666-4666-8666-666666666666";
+    let unreadable_ct = ou_crypto::encrypt("lost-secret-token", "unrelated-third-key");
+    sqlx::query(
+        r#"INSERT INTO "TelemetryIngestionKey" ("_id", "name", "secretKey", "secretKeyHash") VALUES ($1::uuid, 'ingest-unreadable', $2, $3)"#,
+    )
+    .bind(unreadable_row_id)
+    .bind(&unreadable_ct)
+    .bind(ou_crypto::legacy_hash_bare("lost-secret-token", "unrelated-third-key"))
+    .execute(&pool)
+    .await?;
+    let next_key = "next-rotated-secret-key";
+    let mut tally_term = Terminal::default();
+    let mut tally_console = tally_term.console();
+    assert_eq!(
+        rotate_database(&pool, next_key, Some(new_key), true, &mut tally_console).await,
+        0,
+        "{}{}",
+        tally_term.said(),
+        tally_term.warned()
+    );
+    let tally_out = tally_term.said();
+    assert!(
+        tally_out.contains("1 value decrypts with neither key and stays as it is"),
+        "expected unreadable value tally in rotation output: {tally_out}"
+    );
+    let kept_unreadable: String = sqlx::query_scalar(
+        r#"SELECT "secretKey" FROM "TelemetryIngestionKey" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(unreadable_row_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(kept_unreadable, unreadable_ct);
+    sqlx::query(r#"DELETE FROM "TelemetryIngestionKey" WHERE "_id" = $1::uuid"#)
+        .bind(unreadable_row_id)
+        .execute(&pool)
+        .await?;
+
     // Adopt refused while previous key is set (exit 3)
     let mut ref_term = Terminal::default();
     let mut ref_console = ref_term.console();
@@ -3232,7 +3328,7 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
         adopt_database(
             &pool,
             "brand-new-lost-key",
-            Some(new_key),
+            Some(next_key),
             true,
             &mut ref_console
         )
