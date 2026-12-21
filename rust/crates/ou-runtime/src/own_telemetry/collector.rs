@@ -1184,3 +1184,249 @@ impl Visit for FieldCollectorVisitor {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::own_telemetry::{
+        describe_serve_failure, is_trace_id_under_ratio, is_trace_propagation_host, list_words,
+        normalize_propagation_host, notify_self_monitoring_changed, parse_traceparent,
+        read_bounded_usize, read_k8s_service_account_namespace, read_otlp_headers,
+        read_trace_sample_ratio, service_resource_attributes, DeltaTemporality, LogExportLimits,
+        OtlpResourceAttribute, OtlpSignal, UnreadableHeader,
+    };
+    use std::io::ErrorKind;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[test]
+    fn own_telemetry_helpers_cover_limits_ratios_headers_and_resources() {
+        let limits = LogExportLimits::default();
+        assert_eq!(limits.max_queue_size, 16_384);
+        assert_eq!(read_bounded_usize(None, 5, 1, 10), 5);
+        assert_eq!(read_bounded_usize(Some("nan"), 5, 1, 10), 5);
+        assert_eq!(read_bounded_usize(Some("-1"), 5, 1, 10), 5);
+
+        assert_eq!(read_trace_sample_ratio(None, 0.25), 0.25);
+        assert_eq!(read_trace_sample_ratio(Some("1.5"), 0.25), 1.0);
+        assert_eq!(read_trace_sample_ratio(Some("bad"), 0.25), 0.25);
+
+        assert!(
+            parse_traceparent("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01-extra")
+                .is_none()
+        );
+        assert!(
+            parse_traceparent("00-0123456789abcdef0123456789abcdef-0123456789abcdef-zz").is_none()
+        );
+        assert!(!is_trace_id_under_ratio("not-hex", 0.5));
+
+        assert_eq!(normalize_propagation_host("   "), None);
+        assert_eq!(
+            normalize_propagation_host("[::1]:4318").as_deref(),
+            Some("::1")
+        );
+        assert!(!is_trace_propagation_host(""));
+
+        notify_self_monitoring_changed();
+
+        let bad_hdr = read_otlp_headers(Some("x-test=bad\nvalue"));
+        assert!(bad_hdr
+            .unreadable
+            .iter()
+            .any(|(_, why)| *why == UnreadableHeader::ValueNotAllowed));
+        assert!(crate::own_telemetry::describe_unreadable_otlp_headers(&bad_hdr).is_some());
+
+        assert!(describe_serve_failure(
+            9090,
+            &std::io::Error::new(ErrorKind::PermissionDenied, "denied")
+        )
+        .contains("not allowed"));
+        assert!(
+            describe_serve_failure(9090, &std::io::Error::other("boom")).contains("cannot listen")
+        );
+
+        assert_eq!(OtlpSignal::Metrics.path_suffix(), "/v1/metrics");
+        assert_eq!(OtlpSignal::Logs.path_suffix(), "/v1/logs");
+        assert_eq!(list_words(&[], "and"), "");
+
+        // Numeric count in DeltaTemporality.
+        let mut delta = DeltaTemporality::default();
+        let metrics = vec![json!({
+            "name": "m",
+            "histogram": {
+                "aggregationTemporality": 2,
+                "dataPoints": [{
+                    "attributes": [],
+                    "count": 5,
+                    "sum": 10.0,
+                    "bucketCounts": ["5"],
+                    "explicitBounds": []
+                }]
+            }
+        })];
+        let out = delta.deltas(metrics, "100");
+        assert_eq!(out.len(), 1);
+
+        // K8s & non-k8s resource attributes.
+        let k8s_env = |key: &str| -> Option<String> {
+            match key {
+                "KUBERNETES_SERVICE_HOST" => Some("10.0.0.1".to_string()),
+                "POD_NAME" => Some("pod-1".to_string()),
+                "POD_NAMESPACE" => Some("ns-1".to_string()),
+                "NODE_NAME" => Some("node-1".to_string()),
+                "POD_UID" => Some("uid-1".to_string()),
+                "K8S_DEPLOYMENT_NAME" => Some("dep-1".to_string()),
+                "K8S_CLUSTER_NAME" => Some("cluster-1".to_string()),
+                _ => None,
+            }
+        };
+        let no_sa = || None;
+        let k8s_attrs = service_resource_attributes(
+            "svc",
+            "1.0.0",
+            Some("prod"),
+            "host-ignored",
+            &k8s_env,
+            &no_sa,
+        );
+        assert!(k8s_attrs.iter().any(|a| a.key == "k8s.pod.name"));
+        assert!(k8s_attrs.iter().any(|a| a.key == "k8s.cluster.name"));
+        let empty_env = |_: &str| None;
+        let non_k8s =
+            service_resource_attributes("svc", "1.0.0", None, "box-1", &empty_env, &no_sa);
+        assert!(non_k8s.iter().any(|a| a.key == "host.name"));
+        let _ = read_k8s_service_account_namespace();
+    }
+
+    #[test]
+    fn collector_export_logger_metrics_request_and_tee_subscriber_paths() {
+        let logger = SelfMonitoringFailureReporter::default();
+        let empty_msg = logger.record(OtlpSignal::Logs, "   ");
+        assert!(empty_msg
+            .as_deref()
+            .unwrap_or("")
+            .contains("no reason given"));
+        let long_reason = "x".repeat(260);
+        let long_msg = logger.record_at(
+            OtlpSignal::Metrics,
+            &long_reason,
+            Instant::now() + Duration::from_secs(120),
+        );
+        assert!(long_msg.as_deref().unwrap_or("").contains("..."));
+
+        let res = vec![OtlpResourceAttribute::string("service.name", "svc")];
+        let mut delta = DeltaTemporality::default();
+        let with_delta = otlp_metrics_request_with_attributes(
+            &res,
+            "scope",
+            Some("1.0.0"),
+            Vec::new(),
+            Some(&mut delta),
+            SystemTime::UNIX_EPOCH,
+        );
+        assert_eq!(
+            with_delta["resourceMetrics"][0]["scopeMetrics"][0]["scope"]["version"],
+            "1.0.0"
+        );
+        let without_delta = otlp_metrics_request_with_attributes(
+            &res,
+            "scope",
+            None,
+            Vec::new(),
+            None,
+            SystemTime::UNIX_EPOCH,
+        );
+        assert!(without_delta["resourceMetrics"].is_array());
+
+        // Collector default, capacity, flags, notify, dropped counts, noisy targets, TeeSubscriber.
+        let collector = Arc::new(OwnTelemetryCollector::default());
+        assert!(collector.log_queue_capacity() > 0);
+        assert!(!collector.logs_info_only());
+        let _notify = collector.notify_handle();
+        assert_eq!(collector.dropped_counts(), (0, 0));
+
+        for noisy in [
+            "h2::codec",
+            "hyper::proto",
+            "rustls::conn",
+            "mio::poll",
+            "want",
+            "tokio_tungstenite",
+            "tungstenite",
+            "fred::router",
+        ] {
+            assert!(is_noisy_library_span_target(noisy), "{noisy}");
+        }
+        assert!(!is_noisy_library_span_target("ou_runtime"));
+
+        collector.configure_with_ingest_ratio(true, true, false, 1.0, 1.0);
+        assert!(!collector.logs_info_only());
+
+        let inner = tracing_subscriber::Registry::default();
+        let tee = collector.tee_subscriber(inner.into());
+        tracing::subscriber::with_default(tee, || {
+            for kind in ["client", "producer", "consumer", "internal"] {
+                let s = tracing::info_span!(
+                    "op",
+                    otel.kind = kind,
+                    otel.status_error = tracing::field::Empty,
+                    k = "v1"
+                );
+                let _enter = s.enter();
+                s.record("otel.status_error", "boom");
+                s.record("k", "v2");
+                let child = tracing::info_span!("child");
+                child.follows_from(&s);
+            }
+            // Noisy target span skipped under filtered tee.
+            let _noisy = tracing::info_span!(target: "hyper::client", "req");
+            // Events with f64 / debug fields and without explicit message.
+            tracing::trace!(ratio = 0.5_f64, "trace line");
+            tracing::debug!(flag = true, "debug line");
+            tracing::warn!(count = 3_u64);
+            tracing::error!(target: "plain_target", detail = ?vec![1, 2]);
+        });
+
+        let drained_spans = collector.drain_spans(100);
+        assert!(!drained_spans.is_empty());
+        let drained_logs = collector.drain_logs(100);
+        assert!(!drained_logs.is_empty());
+
+        // Traces disabled path, non-owned span cloning, span queue saturation, and ingest ratio.
+        assert!((collector.trace_sample_ratio(true) - 1.0).abs() < f64::EPSILON);
+        for i in 0..=DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS {
+            collector.push_span(OtlpSpanRecord {
+                trace_id: format!("{i:032x}"),
+                span_id: format!("{i:016x}"),
+                parent_span_id: None,
+                name: "s".to_string(),
+                kind: 1,
+                start_time_unix_nano: "1".to_string(),
+                end_time_unix_nano: "2".to_string(),
+                attributes: Vec::new(),
+                status: OtlpSpanStatus::Unset,
+            });
+        }
+        assert!(collector.dropped_counts().1 >= 1);
+        let _ = collector.drain_spans(DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS + 1);
+
+        // Filtered inner subscriber (rejecting everything) exercises TeeSubscriber::enabled/register_callsite fallback branches.
+        collector.configure(true, true, false, 1.0);
+        let silent_inner = tracing_subscriber::Registry::default()
+            .with(tracing_subscriber::filter::LevelFilter::OFF);
+        let tee_silent = collector.tee_subscriber(silent_inner.into());
+        tracing::subscriber::with_default(tee_silent, || {
+            let _noisy = tracing::info_span!(target: "hyper::client", "req");
+            let _ok = tracing::info_span!(target: "ou_runtime::test", "work");
+            tracing::info!(target: "ou_runtime::test", "filtered event");
+        });
+
+        collector.configure(false, false, true, 0.0);
+        assert!(collector.logs_info_only());
+        let tee_off = collector.tee_subscriber(tracing_subscriber::Registry::default().into());
+        tracing::subscriber::with_default(tee_off, || {
+            let s = tracing::info_span!("untraced");
+            let cloned = s.clone();
+            drop(cloned);
+        });
+    }
+}

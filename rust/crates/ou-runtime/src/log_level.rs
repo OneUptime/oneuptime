@@ -491,3 +491,75 @@ pub fn apply_raised_log_level(raise: Option<&RaisedLogLevel>) -> RaiseApplied {
         None => RaiseApplied::NotSwitchable,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration as ChronoDuration;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[test]
+    fn level_parsing_service_names_debug_and_raise_transitions() {
+        for (raw, expected_name) in [
+            ("TRACE", "TRACE"),
+            ("DEBUG", "DEBUG"),
+            ("INFO", "INFO"),
+            ("WARN", "WARN"),
+            ("ERROR", "ERROR"),
+            ("OFF", "OFF"),
+        ] {
+            let parsed = level_of(raw);
+            assert_eq!(parsed.map(level_name), Some(expected_name));
+        }
+        assert_eq!(level_of("BOGUS"), None);
+
+        let now = Utc::now();
+        for (svc, label) in [
+            ("telemetry-writer", "telemetry writer"),
+            ("probe", "global probes"),
+            ("runner", "global Runner"),
+            ("app", "app"),
+        ] {
+            let r = RaisedLogLevel {
+                service: svc.to_string(),
+                level: "DEBUG".to_string(),
+                until: (now + ChronoDuration::minutes(5)).to_rfc3339(),
+                raised_at: now.to_rfc3339(),
+                raised_by_user_id: None,
+            };
+            assert_eq!(r.service_name(), label);
+        }
+
+        // Install a tracing subscriber so operator_notice! logs execute and cover all branches.
+        let (switch, layer) = LogLevelSwitch::new("[[invalid");
+        assert!(format!("{switch:?}").contains("LogLevelSwitch"));
+        let subscriber = tracing_subscriber::Registry::default().with(layer);
+        tracing::subscriber::with_default(subscriber, || {
+            let debug_raise = RaisedLogLevel {
+                service: "probe".to_string(),
+                level: "DEBUG".to_string(),
+                until: (now + ChronoDuration::minutes(10)).to_rfc3339(),
+                raised_at: now.to_rfc3339(),
+                raised_by_user_id: None,
+            };
+            assert_eq!(switch.apply(Some(&debug_raise)), RaiseApplied::Raised);
+            // Calling end_if_over while still active reschedules without clearing;
+            // calling with stale generation returns early.
+            let gen = switch.inner.applied.lock().generation;
+            switch.end_if_over(&debug_raise, gen.wrapping_add(99));
+            switch.end_if_over(&debug_raise, gen);
+            assert_eq!(switch.apply(None), RaiseApplied::Configured);
+
+            let (trace_switch, trace_layer) = LogLevelSwitch::new("trace");
+            let trace_sub = tracing_subscriber::Registry::default().with(trace_layer);
+            tracing::subscriber::with_default(trace_sub, || {
+                assert_eq!(
+                    trace_switch.apply(Some(&debug_raise)),
+                    RaiseApplied::AlreadyAsVerbose
+                );
+            });
+            // Dropping the subscriber before reload causes reload error warning branch.
+            assert_eq!(trace_switch.apply(None), RaiseApplied::Configured);
+        });
+    }
+}

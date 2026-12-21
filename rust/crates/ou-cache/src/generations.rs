@@ -711,4 +711,129 @@ mod tests {
         set_pubsub_subscribed(false);
         Ok(())
     }
+
+    struct ReconnectingPubSub {
+        attempt: AtomicU64,
+        tx: Mutex<Option<tokio::sync::mpsc::Sender<PubSubEvent>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl PubSubBackend for ReconnectingPubSub {
+        async fn publish(&self, _channel: &str, _payload: String) -> Result<(), CacheError> {
+            Ok(())
+        }
+        async fn subscribe(
+            &self,
+            _channel: &str,
+        ) -> Result<tokio::sync::mpsc::Receiver<String>, CacheError> {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            Ok(rx)
+        }
+        async fn subscribe_events(
+            &self,
+            _channel: &str,
+        ) -> Result<tokio::sync::mpsc::Receiver<PubSubEvent>, CacheError> {
+            match self.attempt.fetch_add(1, Ordering::SeqCst) {
+                0 | 2 => {
+                    let (tx, rx) = tokio::sync::mpsc::channel(8);
+                    *self.tx.lock() = Some(tx);
+                    Ok(rx)
+                }
+                _ => Err(CacheError::Backend("transient resubscribe err".to_string())),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn parse_bump_message_escapes_and_pubsub_resubscribe_recovery() -> Result<(), CacheError>
+    {
+        let parsed = parse_bump_message(r#"["a\/b\b\f\n\r\t","k\"\\","t\u0041"]"#)
+            .ok_or_else(|| CacheError::Backend("expected valid escapes".to_string()))?;
+        assert_eq!(
+            parsed,
+            (
+                "a/b\u{0008}\u{000C}\n\r\t".to_string(),
+                "k\"\\".to_string(),
+                "tA".to_string()
+            )
+        );
+        assert!(parse_bump_message(r#"["a","b","c"] trailing"#).is_none());
+        assert!(parse_bump_message(r#"["\x","b","c"]"#).is_none());
+        assert!(parse_bump_message("[\"\x01\",\"b\",\"c\"]").is_none());
+        assert!(parse_bump_message(r#"["unterminated"#).is_none());
+
+        // Dead Weak registration, unknown namespace dispatch, dead listener pruning, and default pubsub TTL.
+        let dead_weak: Weak<dyn GenerationBumpListener> = Weak::<RecordingListener>::new();
+        register_listener(dead_weak);
+        assert!(!dispatch_bump_message("not-json"));
+        assert!(dispatch_bump_message(r#"["never-registered-ns","k","t"]"#));
+        {
+            let temp = Arc::new(RecordingListener {
+                ns: "ephemeral-ns".to_string(),
+                bumps: Mutex::new(Vec::new()),
+                clears: AtomicU64::new(0),
+            });
+            register_listener(Arc::downgrade(&temp) as Weak<dyn GenerationBumpListener>);
+        }
+        assert!(dispatch_bump_message(r#"["ephemeral-ns","k","t"]"#));
+        {
+            let temp2 = Arc::new(RecordingListener {
+                ns: "ephemeral-ns-2".to_string(),
+                bumps: Mutex::new(Vec::new()),
+                clears: AtomicU64::new(0),
+            });
+            register_listener(Arc::downgrade(&temp2) as Weak<dyn GenerationBumpListener>);
+        }
+        clear_shared_on_all_listeners();
+        PUBSUB_SHARED_READ_TTL_MS.store(0, Ordering::Relaxed);
+        assert_eq!(pubsub_shared_read_ttl(), DEFAULT_PUBSUB_SHARED_READ_TTL);
+
+        let _guard = PROCESS_SETTINGS_LOCK.lock().await;
+        reset_process_settings();
+        let pubsub = Arc::new(ReconnectingPubSub {
+            attempt: AtomicU64::new(0),
+            tx: Mutex::new(None),
+        });
+        let listener = Arc::new(RecordingListener {
+            ns: "reconn-ns".to_string(),
+            bumps: Mutex::new(Vec::new()),
+            clears: AtomicU64::new(0),
+        });
+        register_listener(Arc::downgrade(&listener) as Weak<dyn GenerationBumpListener>);
+
+        // Disabled pubsub returns Ok(None).
+        set_pubsub_enabled(false);
+        assert!(connect_pubsub_subscriber_with_retry(
+            Arc::clone(&pubsub) as Arc<dyn PubSubBackend>,
+            Duration::from_millis(10),
+        )
+        .await?
+        .is_none());
+        set_pubsub_enabled(true);
+
+        let handle = connect_pubsub_subscriber_with_retry(
+            Arc::clone(&pubsub) as Arc<dyn PubSubBackend>,
+            Duration::from_millis(15),
+        )
+        .await?
+        .ok_or_else(|| CacheError::Backend("expected handle".to_string()))?;
+        assert!(is_pubsub_subscribed());
+        assert_eq!(listener.clears.load(Ordering::SeqCst), 1);
+
+        // Drop sender -> triggers disconnect clear, failed retry (attempt 1), then success (attempt 2).
+        drop(pubsub.tx.lock().take());
+        for _ in 0..80 {
+            if pubsub.attempt.load(Ordering::SeqCst) >= 3 && is_pubsub_subscribed() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(pubsub.attempt.load(Ordering::SeqCst) >= 3);
+        assert!(is_pubsub_subscribed());
+        assert!(listener.clears.load(Ordering::SeqCst) >= 3);
+
+        handle.abort();
+        set_pubsub_subscribed(false);
+        Ok(())
+    }
 }

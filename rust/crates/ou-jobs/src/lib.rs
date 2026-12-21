@@ -2391,4 +2391,83 @@ mod tests {
         assert_eq!(followup.payload["seq"], 2);
         Ok(())
     }
+
+    #[test]
+    fn worker_release_unknown_lease_truncation_and_collapse_without_key() {
+        assert_eq!(normalize_worker_release(Some("unknown")), None);
+        assert_eq!(normalize_worker_release(Some("UNKNOWN")), None);
+
+        let long_worker = "w".repeat(MAX_LEASE_NAME_LEN + 50);
+        let lease = queue_worker_lease_name("LongQueue", &long_worker);
+        assert_eq!(lease.len(), MAX_LEASE_NAME_LEN);
+        assert!(lease.starts_with("queue-worker:LongQueue:"));
+
+        let plain = EnqueueJob::new("Q", json!({ "n": 1 }));
+        let mut keyed = EnqueueJob::new("Q", json!({ "n": 2 }));
+        keyed.waiting_dedup_key = Some("k".to_string());
+        let collapsed = collapse_waiting_dedup_jobs(&[&plain, &keyed]);
+        assert_eq!(collapsed.len(), 2);
+        assert_eq!(collapsed[0].payload["n"], 1);
+        assert_eq!(collapsed[1].payload["n"], 2);
+    }
+
+    #[tokio::test]
+    async fn empty_queue_lists_overdue_overflow_batch_error_and_waiting_dedup_dead_letter_notify(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+
+        // 1. Empty queue slices are safe no-ops.
+        queue
+            .heartbeat_queue_workers(&[], "w1", Some("1.0.0"), Duration::from_secs(30))
+            .await?;
+        assert_eq!(queue.remove_queue_worker(&[], "w1").await?, 0);
+        assert!(queue
+            .queue_liveness(&[], Utc::now(), Duration::from_secs(60))
+            .await?
+            .is_empty());
+
+        // 2. Duration::MAX falls back to the 5-minute overdue cutoff rather than failing.
+        let liveness = queue
+            .queue_liveness(&["EmptyQ"], Utc::now(), Duration::MAX)
+            .await?;
+        assert_eq!(liveness.len(), 1);
+        assert_eq!(liveness[0].overdue, Some(0));
+
+        // 3. Dead-lettering a waiting_dedup_key job emits pg_notify so a waiting sibling can wake.
+        let mut listener = queue.listen().await?;
+        let mut dlq_job = EnqueueJob::new("DlqDedupNotify", json!({ "seq": 1 }));
+        dlq_job.waiting_dedup_key = Some("dlq-k".to_string());
+        dlq_job.max_attempts = 1;
+        let id = queue.enqueue(&dlq_job).await?.ok_or("enqueue dlq job")?;
+        let _ = tokio::time::timeout(Duration::from_secs(5), listener.recv()).await??;
+        let claimed = queue
+            .claim_next("DlqDedupNotify", "worker-dlq", Duration::from_secs(30))
+            .await?
+            .ok_or("claim dlq job")?;
+        assert_eq!(claimed.id, id);
+        let outcome = queue
+            .nack(
+                id,
+                "worker-dlq",
+                "permanent failure",
+                Duration::from_secs(1),
+                Duration::from_secs(10),
+            )
+            .await?;
+        assert_eq!(outcome, NackOutcome::DeadLettered);
+        let notice = tokio::time::timeout(Duration::from_secs(5), listener.recv()).await??;
+        assert_eq!(notice.payload(), "DlqDedupNotify");
+
+        // 4. enqueue_many records an error metric and returns Err when the pool is closed.
+        drop(listener);
+        pool.close().await;
+        let err = queue
+            .enqueue_many(&[EnqueueJob::new("ClosedPoolQ", json!({}))])
+            .await;
+        assert!(err.is_err());
+        Ok(())
+    }
 }

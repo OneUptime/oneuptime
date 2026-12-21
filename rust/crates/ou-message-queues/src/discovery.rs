@@ -462,3 +462,70 @@ pub fn discovered_message_queue_broker_address(
             .filter(|address| !address.is_empty())
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::MessageQueueIdentity;
+    use crate::resolver::{MessagingDirection, ResolvedMessagingDestination};
+    use std::collections::HashMap;
+
+    #[test]
+    fn auto_create_budget_invalid_resolved_and_empty_identifier_edges() {
+        assert_eq!(
+            message_queue_auto_create_budget(None),
+            DEFAULT_MESSAGE_QUEUE_AUTO_CREATE_BUDGET
+        );
+        assert_eq!(message_queue_auto_create_budget(Some("0")), 0);
+        assert_eq!(message_queue_auto_create_budget(Some("-5")), 0);
+        assert_eq!(message_queue_auto_create_budget(Some("25")), 25);
+        assert_eq!(
+            message_queue_auto_create_budget(Some("not-an-int")),
+            DEFAULT_MESSAGE_QUEUE_AUTO_CREATE_BUDGET
+        );
+
+        // add_resolved skips destinations that cannot form a valid identity.
+        let mut queues = Vec::new();
+        let blank_dest = ResolvedMessagingDestination {
+            system: "kafka".to_string(),
+            destination: "   ".to_string(),
+            broker_scope: String::new(),
+            broker_address: None,
+            direction: MessagingDirection::Publish,
+            consumer_group: None,
+            is_dead_letter: false,
+        };
+        add_resolved(&mut queues, EvidenceKind::Spans, &blank_dest, 1, 0, 100);
+        assert!(queues.is_empty());
+
+        // most_specific_system & finish fall back to identity fields when maps are empty.
+        let identity = MessageQueueIdentity {
+            system: "kafka".to_string(),
+            broker_scope: String::new(),
+            destination: "orders".to_string(),
+        };
+        let empty_acc = QueueAccumulator {
+            identity: identity.clone(),
+            identifier: "kafka||orders".to_string(),
+            systems: HashMap::new(),
+            destinations: HashMap::new(),
+            evidence: HashMap::new(),
+        };
+        let finished = finish(vec![empty_acc]);
+        assert_eq!(finished.len(), 1);
+        assert_eq!(finished[0].system, "kafka");
+        assert_eq!(finished[0].destination, "orders");
+
+        // merge_discovered_message_queues skips entries with an empty identifier.
+        let skipped = DiscoveredMessageQueue {
+            identity,
+            identifier: String::new(),
+            system: "kafka".to_string(),
+            destination: "orders".to_string(),
+            spans: None,
+            broker_metrics: None,
+            client_metrics: None,
+        };
+        assert!(merge_discovered_message_queues(&[vec![skipped]]).is_empty());
+    }
+}

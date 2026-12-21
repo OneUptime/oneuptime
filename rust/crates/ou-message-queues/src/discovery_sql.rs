@@ -574,3 +574,25 @@ pub fn build_messaging_metric_projects_sql(
         message_queue_discovery_query_settings()
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_system_spellings_and_settings_override_merging() {
+        assert_eq!(system_spellings("CustomBroker"), vec!["custombroker"]);
+
+        let merged = with_settings(
+            "SETTINGS max_threads = 2, max_threads = 4",
+            &[
+                ("max_threads", "8".to_string()),
+                ("timeout_overflow_mode", "'break'".to_string()),
+            ],
+        );
+        assert_eq!(
+            merged,
+            "SETTINGS max_threads = 8, timeout_overflow_mode = 'break'"
+        );
+    }
+}

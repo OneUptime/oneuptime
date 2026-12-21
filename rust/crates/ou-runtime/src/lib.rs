@@ -1957,6 +1957,20 @@ mod tests {
             ]) - unavailable_before,
             1.0
         );
+
+        // render_prometheus_metrics & ShutdownController/ShutdownSignal::is_triggered.
+        let state = RuntimeState::new("api", "OneUptime", "18.8.0", "sha");
+        assert!(state
+            .render_prometheus_metrics()
+            .contains("oneuptime_uptime_seconds"));
+
+        let controller = ShutdownController::new();
+        let rx = controller.subscribe();
+        assert!(!controller.is_triggered());
+        assert!(!rx.is_triggered());
+        controller.trigger(state.gate());
+        assert!(controller.is_triggered());
+        assert!(rx.is_triggered());
         Ok(())
     }
 }

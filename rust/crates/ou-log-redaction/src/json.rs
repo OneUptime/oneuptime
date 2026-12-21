@@ -311,14 +311,11 @@ pub(crate) fn parse(text: &str) -> Option<JsValue> {
                     Frame::Object(..) => reader.eat(b'}'),
                 };
                 if !empty {
-                    let object = matches!(frame, Frame::Object(..));
-                    stack.push(frame);
-                    if object {
-                        let key = read_key(&mut reader)?;
-                        if let Some(Frame::Object(_, pending)) = stack.last_mut() {
-                            *pending = Some(key);
-                        }
+                    let mut frame = frame;
+                    if let Frame::Object(_, ref mut pending) = frame {
+                        *pending = Some(read_key(&mut reader)?);
                     }
+                    stack.push(frame);
                     continue 'value;
                 }
                 close(frame)
@@ -524,9 +521,7 @@ pub(crate) fn number_text(n: f64) -> String {
             } else {
                 // The digit below is odd, so not 9: adding one carries nowhere.
                 let mut above = below.as_bytes().to_vec();
-                if let Some(last) = above.last_mut() {
-                    *last += 1;
-                }
+                above.iter_mut().rev().take(1).for_each(|last| *last += 1);
                 String::from_utf8_lossy(&above).into_owned()
             };
         }
@@ -660,5 +655,14 @@ mod tests {
         assert_eq!(stringify(&redacted), expected);
         assert_eq!(parse(&deep[..deep.len() - 1]), None);
         Ok(())
+    }
+
+    #[test]
+    fn truncated_value_redacts_and_stringifies_as_placeholder() {
+        assert_eq!(
+            redact(&JsValue::Truncated, 0),
+            JsValue::String(TRUNCATED.to_string())
+        );
+        assert_eq!(stringify(&JsValue::Truncated), format!("\"{TRUNCATED}\""));
     }
 }

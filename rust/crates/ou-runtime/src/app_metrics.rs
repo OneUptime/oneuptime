@@ -2378,4 +2378,219 @@ mod tests {
             ]) >= 1.0
         );
     }
+
+    #[test]
+    fn app_metrics_submodules_cover_enums_fallbacks_and_sql_summarizer() {
+        // Core Metric kind guards & overflow bucket.
+        static TEST_COUNTER: Metric = counter("test.counter", "{item}", &[], "desc");
+        static TEST_UDC: Metric = up_down_counter("test.udc", "{item}", &[], "desc");
+        static TEST_HIST: Metric = histogram("test.hist", "ms", &[], &[1.0, 10.0], "desc");
+        static TEST_GAUGE: Metric = gauge("test.gauge", "{item}", &[], "desc");
+        assert_eq!(TEST_COUNTER.kind, MetricKind::Counter);
+        assert_eq!(TEST_UDC.kind, MetricKind::UpDownCounter);
+        assert_eq!(TEST_HIST.kind, MetricKind::Histogram);
+        assert_eq!(TEST_GAUGE.kind, MetricKind::Gauge);
+        TEST_HIST.add(1.0, &[]); // ignored on histogram
+        TEST_COUNTER.observe(Vec::new); // ignored on counter
+        TEST_HIST.record(999.0, &[]); // falls into +Inf bucket
+        assert!(TEST_HIST.count_of(&[]) >= 1);
+
+        // Database enums, SQL verb catalog, comments, quoted escapes, and fallbacks.
+        assert_eq!(database::DbPoolRole::Replica.as_str(), "replica");
+        assert_eq!(database::SlowQueryCause::EventLoop.as_str(), "event_loop");
+        assert_eq!(
+            database::ReadReplicaOutcome::PrimaryRecentWrite.as_str(),
+            "primary_recent_write"
+        );
+        assert_eq!(
+            database::ReadReplicaOutcome::PrimaryReplicaBehind.as_str(),
+            "primary_replica_behind"
+        );
+        assert_eq!(
+            database::ReadReplicaOutcome::PrimaryMarksUnavailable.as_str(),
+            "primary_marks_unavailable"
+        );
+
+        database::record_operation(
+            database::DbSystem::Postgres,
+            "   ",
+            database::DbPoolRole::Replica,
+            true,
+            Duration::from_millis(2),
+        );
+        let multibyte_err = "é".repeat(120);
+        database::record_error(
+            database::DbSystem::Postgres,
+            "   ",
+            database::DbPoolRole::Primary,
+            "   ",
+        );
+        database::record_error(
+            database::DbSystem::Postgres,
+            "SELECT",
+            database::DbPoolRole::Primary,
+            &multibyte_err,
+        );
+        database::record_timeout(database::DbSystem::Postgres, "   ");
+        database::record_slow_query(
+            database::DbSystem::Postgres,
+            database::SlowQueryCause::EventLoop,
+        );
+        database::record_read_replica_read(database::ReadReplicaOutcome::PrimaryRecentWrite);
+
+        let multibyte_sql = format!("/* {} */ SELECT 1", "é".repeat(33_000));
+        assert_eq!(database::summarize_sql_operation(&multibyte_sql), "UNKNOWN");
+        assert_eq!(database::summarize_sql_operation("START"), "START");
+        assert_eq!(
+            database::summarize_sql_operation("WITH a AS (SELECT 'it''s \\'ok') SELECT * FROM a"),
+            "SELECT"
+        );
+        assert_eq!(
+            database::summarize_sql_operation("WITH a AS (SELECT 1) INSERT INTO b VALUES (1)"),
+            "INSERT"
+        );
+        assert_eq!(
+            database::summarize_sql_operation("WITH a AS (SELECT 1) UPDATE b SET x = 1"),
+            "UPDATE"
+        );
+        assert_eq!(
+            database::summarize_sql_operation("WITH a AS (SELECT 1) MERGE INTO b"),
+            "MERGE"
+        );
+        assert_eq!(
+            database::summarize_sql_operation("WITH a AS (SELECT 1) VALUES (1)"),
+            "WITH"
+        );
+        assert_eq!(
+            database::summarize_sql_operation("WITH a AS (SELECT 'unterminated"),
+            "WITH"
+        );
+        for (sql, expected) in [
+            ("UPDATE t SET a = 1", "UPDATE"),
+            ("DELETE FROM t", "DELETE"),
+            ("MERGE INTO t", "MERGE"),
+            ("CREATE TABLE t (a INT)", "CREATE"),
+            ("ALTER TABLE t ADD COLUMN b INT", "ALTER"),
+            ("DROP TABLE t", "DROP"),
+            ("BEGIN", "BEGIN"),
+            ("COMMIT", "COMMIT"),
+            ("ROLLBACK", "ROLLBACK"),
+            ("SHOW TABLES", "SHOW"),
+            ("SET x = 1", "SET"),
+            ("TRUNCATE t", "TRUNCATE"),
+            ("COPY t FROM STDIN", "COPY"),
+            ("EXPLAIN SELECT 1", "EXPLAIN"),
+            ("OPTIMIZE TABLE t", "OPTIMIZE"),
+            ("DESCRIBE t", "DESCRIBE"),
+            ("DESC t", "DESCRIBE"),
+            ("EXISTS TABLE t", "EXISTS"),
+            ("SYSTEM RELOAD DICTIONARY", "SYSTEM"),
+            ("VACUUM t", "UNKNOWN"),
+        ] {
+            assert_eq!(database::summarize_sql_operation(sql), expected, "{sql}");
+        }
+
+        // Realtime metrics.
+        realtime::count_events("Incident", "create", realtime::EventOutcome::Enqueued, 1);
+        realtime::count_events("Incident", "create", realtime::EventOutcome::Dropped, 1);
+        for outcome in [
+            realtime::BeforeWriteOutcome::NobodyCouldRead,
+            realtime::BeforeWriteOutcome::SomeoneCouldRead,
+            realtime::BeforeWriteOutcome::TimedOut,
+            realtime::BeforeWriteOutcome::Failed,
+        ] {
+            realtime::record_before_write_decision(
+                "Incident",
+                "update",
+                outcome,
+                Duration::from_millis(5),
+            );
+        }
+        realtime::count_before_write_decisions_skipped("Incident", "update", 0);
+        realtime::count_before_write_decisions_skipped("Incident", "update", 3);
+
+        // Notification enums & parsers.
+        for raw in ["monitor_data_received", "record_created", "page_started"] {
+            let parsed = notification::PageStartKind::parse(raw);
+            assert_eq!(parsed.map(notification::PageStartKind::as_str), Some(raw));
+        }
+        assert_eq!(notification::PageStartKind::parse("bogus"), None);
+        for raw in ["rule_wait", "repeat", "escalation", "policy_repeat"] {
+            let parsed = notification::SendSchedule::parse(raw);
+            assert_eq!(parsed.map(notification::SendSchedule::as_str), Some(raw));
+        }
+        assert_eq!(notification::SendSchedule::parse("bogus"), None);
+        for outcome in [
+            notification::ShiftReminderOutcome::Sent,
+            notification::ShiftReminderOutcome::SkippedLate,
+            notification::ShiftReminderOutcome::SkippedAlreadySent,
+            notification::ShiftReminderOutcome::SkippedInFlight,
+            notification::ShiftReminderOutcome::SkippedNoPolicy,
+            notification::ShiftReminderOutcome::ClaimCollision,
+            notification::ShiftReminderOutcome::ClaimRetry,
+            notification::ShiftReminderOutcome::SendFailed,
+            notification::ShiftReminderOutcome::MissingSettings,
+            notification::ShiftReminderOutcome::CatchUpSent,
+            notification::ShiftReminderOutcome::ReassignedSent,
+        ] {
+            assert!(!outcome.as_str().is_empty());
+        }
+        notification::record_time_to_send(
+            "email",
+            notification::PageStartKind::RecordCreated,
+            Some(notification::TriggerType::Incident),
+            Some(("cid-1", Some("Pager"))),
+            15.0,
+        );
+        notification::record_send_lag(
+            "sms",
+            notification::SendSchedule::Escalation,
+            Some(notification::TriggerType::Incident),
+            Some(("cid-2", Some("Ops"))),
+            12.0,
+        );
+
+        // Health fault classes, blank/multibyte truncation, and every HTTP status code.
+        health::record_fault(health::FaultClass::Unknown, "   ");
+        health::record_fault(health::FaultClass::CodeFault, &"é".repeat(120));
+        for code in [
+            200, 400, 401, 402, 403, 404, 405, 406, 408, 409, 413, 415, 418, 422, 429, 500, 502,
+            503, 504, 507,
+        ] {
+            let res = health::fault_for_http_status(code);
+            assert_eq!(res.is_some(), code >= 400, "status {code}");
+        }
+
+        // Telemetry ingest, access, http client, and worker enums.
+        telemetry_ingest::count_rejected("logs", "otlp", "over_limit");
+        for m in [
+            access::AuthMethod::Password,
+            access::AuthMethod::Passkey,
+            access::AuthMethod::MagicLink,
+            access::AuthMethod::SignUp,
+            access::AuthMethod::RefreshToken,
+        ] {
+            assert!(!m.as_str().is_empty());
+        }
+        assert_eq!(access::RateLimitGranularity::Address.as_str(), "address");
+        access::record_billing_metered_report_pass_finished(1.5);
+
+        for status in [200u16, 302, 404, 500] {
+            http::record_client_request(
+                "   ",
+                status,
+                http::ClientTarget::External,
+                "   ",
+                Duration::from_millis(4),
+            );
+        }
+        for outcome in [
+            worker::Outcome::Success,
+            worker::Outcome::Failure,
+            worker::Outcome::Timeout,
+            worker::Outcome::Delayed,
+        ] {
+            assert!(!outcome.as_str().is_empty());
+        }
+    }
 }
