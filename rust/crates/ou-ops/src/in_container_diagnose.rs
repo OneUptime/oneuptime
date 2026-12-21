@@ -957,7 +957,6 @@ async fn check_external_dns(hostname: &str, port: u16, out: &mut dyn Write) -> b
 }
 
 async fn check_external_https_cert(hostname: &str, port: u16, base: &str, out: &mut dyn Write) {
-    let cert_fix = "With cert-manager, kubectl describe certificate -A shows why it was not issued or renewed. With ssl.provision, the worker and app pod logs say why: look for CoreSSL.";
     match inspect_tls_cert(hostname, port).await {
         Err(err) => {
             say_ext(
@@ -973,121 +972,128 @@ async fn check_external_https_cert(hostname: &str, port: u16, base: &str, out: &
             );
         }
         Ok(captured) => {
-            let parsed = X509Certificate::from_der(&captured.leaf_der)
-                .ok()
-                .map(|(_, c)| c);
-            let issuer = parsed
-                .as_ref()
-                .and_then(|cert| {
-                    cert.issuer()
-                        .iter_organization()
-                        .next()
-                        .or_else(|| cert.issuer().iter_common_name().next())
-                        .and_then(|attr| attr.as_str().ok())
-                        .map(str::to_string)
-                })
-                .unwrap_or_else(|| "an unknown issuer".to_string());
-            let mut names: Vec<String> = Vec::new();
-            if let Some(cert) = parsed.as_ref() {
-                if let Ok(Some(san)) = cert.subject_alternative_name() {
-                    for general in &san.value.general_names {
-                        match general {
-                            GeneralName::DNSName(dns) => names.push((*dns).to_string()),
-                            GeneralName::IPAddress(bytes) => {
-                                if bytes.len() == 4 {
-                                    let ip = IpAddr::from([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                                    names.push(ip.to_string());
-                                } else if bytes.len() == 16 {
-                                    let mut arr = [0u8; 16];
-                                    arr.copy_from_slice(bytes);
-                                    names.push(IpAddr::from(arr).to_string());
-                                }
-                            }
-                            _ => {}
+            emit_captured_cert_finding(hostname, &captured, out);
+        }
+    }
+}
+
+fn emit_captured_cert_finding(hostname: &str, captured: &CapturedCert, out: &mut dyn Write) {
+    let cert_fix = "With cert-manager, kubectl describe certificate -A shows why it was not issued or renewed. With ssl.provision, the worker and app pod logs say why: look for CoreSSL.";
+    let parsed = X509Certificate::from_der(&captured.leaf_der)
+        .ok()
+        .map(|(_, c)| c);
+    let issuer = parsed
+        .as_ref()
+        .and_then(|cert| {
+            cert.issuer()
+                .iter_organization()
+                .next()
+                .or_else(|| cert.issuer().iter_common_name().next())
+                .and_then(|attr| attr.as_str().ok())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "an unknown issuer".to_string());
+    let mut names: Vec<String> = Vec::new();
+    if let Some(cert) = parsed.as_ref() {
+        if let Ok(Some(san)) = cert.subject_alternative_name() {
+            for general in &san.value.general_names {
+                match general {
+                    GeneralName::DNSName(dns) => names.push((*dns).to_string()),
+                    GeneralName::IPAddress(bytes) => {
+                        if bytes.len() == 4 {
+                            let ip = IpAddr::from([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                            names.push(ip.to_string());
+                        } else if bytes.len() == 16 {
+                            let mut arr = [0u8; 16];
+                            arr.copy_from_slice(bytes);
+                            names.push(IpAddr::from(arr).to_string());
                         }
                     }
+                    _ => {}
                 }
-            }
-            let now_ts = Utc::now().timestamp();
-            let not_before = parsed.as_ref().map(|c| c.validity().not_before.timestamp());
-            let not_after = parsed.as_ref().map(|c| c.validity().not_after.timestamp());
-            let until = not_after
-                .and_then(|ts| DateTime::from_timestamp(ts, 0))
-                .map(|dt| dt.format("%Y-%m-%d").to_string())
-                .unwrap_or_else(|| "an unknown date".to_string());
-            let day_secs: i64 = 24 * 60 * 60;
-            let days_left = not_after.map(|ts| (ts - now_ts).div_euclid(day_secs));
-            let warn_secs = match (not_before, not_after) {
-                (Some(nb), Some(na)) if na > nb && (na - nb) < 89 * day_secs => {
-                    (14.0 * day_secs as f64) * ((na - nb) as f64 / (90.0 * day_secs as f64))
-                }
-                _ => 14.0 * day_secs as f64,
-            };
-            let expiring_soon = not_after.is_some_and(|na| ((na - now_ts) as f64) < warn_secs);
-
-            if days_left.is_some_and(|d| d < 0) {
-                say_ext(
-                    out,
-                    "fix",
-                    "HTTPS",
-                    &format!("The certificate {hostname} presents expired on {until}, so browsers refuse it."),
-                    cert_fix,
-                    "certificate-expired",
-                );
-            } else if captured.wrong_name {
-                let covered = if names.is_empty() {
-                    "no host name".to_string()
-                } else {
-                    list_up_to_three(&names)
-                };
-                say_ext(
-                    out,
-                    "fix",
-                    "HTTPS",
-                    &format!("The certificate {hostname} presents is not for it: it is for {covered}, from {issuer}, so browsers refuse it."),
-                    &format!("Have a certificate issued for {hostname}: name it in the tls hosts of your Ingress, or set ssl.provision for host in your Helm values. {cert_fix}"),
-                    "certificate-wrong-name",
-                );
-            } else if !captured.authorized {
-                say_ext(
-                    out,
-                    "fix",
-                    "HTTPS",
-                    &format!(
-                        "Browsers do not trust the certificate {hostname} presents: {} (from {issuer}).",
-                        words_of_code(&captured.reason)
-                    ),
-                    &format!("If it comes from a certificate authority of your own, nothing is wrong for computers that trust it. Otherwise: {cert_fix}"),
-                    "certificate-untrusted",
-                );
-            } else if expiring_soon {
-                let remaining = match (days_left, not_after) {
-                    (Some(d), _) if d >= 1 => format!("{d} days"),
-                    (_, Some(na)) => format!("{} hours", (na - now_ts).max(0) / 3600),
-                    _ => "0 hours".to_string(),
-                };
-                say_ext(
-                    out,
-                    "warn",
-                    "HTTPS",
-                    &format!("The certificate for {hostname} expires on {until}, in {remaining}, and has not been renewed yet."),
-                    cert_fix,
-                    "certificate-expiring",
-                );
-            } else {
-                say_ext(
-                    out,
-                    "ok",
-                    "HTTPS",
-                    &format!(
-                        "The certificate for {hostname}, from {issuer}, covers {} and is valid until {until}.",
-                        list_up_to_three(&names)
-                    ),
-                    "",
-                    "certificate-valid",
-                );
             }
         }
+    }
+    let now_ts = Utc::now().timestamp();
+    let not_before = parsed.as_ref().map(|c| c.validity().not_before.timestamp());
+    let not_after = parsed.as_ref().map(|c| c.validity().not_after.timestamp());
+    let until = not_after
+        .and_then(|ts| DateTime::from_timestamp(ts, 0))
+        .map(|dt| dt.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|| "an unknown date".to_string());
+    let day_secs: i64 = 24 * 60 * 60;
+    let days_left = not_after.map(|ts| (ts - now_ts).div_euclid(day_secs));
+    let warn_secs = match (not_before, not_after) {
+        (Some(nb), Some(na)) if na > nb && (na - nb) < 89 * day_secs => {
+            (14.0 * day_secs as f64) * ((na - nb) as f64 / (90.0 * day_secs as f64))
+        }
+        _ => 14.0 * day_secs as f64,
+    };
+    let expiring_soon = not_after.is_some_and(|na| ((na - now_ts) as f64) < warn_secs);
+
+    if days_left.is_some_and(|d| d < 0) {
+        say_ext(
+            out,
+            "fix",
+            "HTTPS",
+            &format!(
+                "The certificate {hostname} presents expired on {until}, so browsers refuse it."
+            ),
+            cert_fix,
+            "certificate-expired",
+        );
+    } else if captured.wrong_name {
+        let covered = if names.is_empty() {
+            "no host name".to_string()
+        } else {
+            list_up_to_three(&names)
+        };
+        say_ext(
+            out,
+            "fix",
+            "HTTPS",
+            &format!("The certificate {hostname} presents is not for it: it is for {covered}, from {issuer}, so browsers refuse it."),
+            &format!("Have a certificate issued for {hostname}: name it in the tls hosts of your Ingress, or set ssl.provision for host in your Helm values. {cert_fix}"),
+            "certificate-wrong-name",
+        );
+    } else if !captured.authorized {
+        say_ext(
+            out,
+            "fix",
+            "HTTPS",
+            &format!(
+                "Browsers do not trust the certificate {hostname} presents: {} (from {issuer}).",
+                words_of_code(&captured.reason)
+            ),
+            &format!("If it comes from a certificate authority of your own, nothing is wrong for computers that trust it. Otherwise: {cert_fix}"),
+            "certificate-untrusted",
+        );
+    } else if expiring_soon {
+        let remaining = match (days_left, not_after) {
+            (Some(d), _) if d >= 1 => format!("{d} days"),
+            (_, Some(na)) => format!("{} hours", (na - now_ts).max(0) / 3600),
+            _ => "0 hours".to_string(),
+        };
+        say_ext(
+            out,
+            "warn",
+            "HTTPS",
+            &format!("The certificate for {hostname} expires on {until}, in {remaining}, and has not been renewed yet."),
+            cert_fix,
+            "certificate-expiring",
+        );
+    } else {
+        say_ext(
+            out,
+            "ok",
+            "HTTPS",
+            &format!(
+                "The certificate for {hostname}, from {issuer}, covers {} and is valid until {until}.",
+                list_up_to_three(&names)
+            ),
+            "",
+            "certificate-valid",
+        );
     }
 }
 
@@ -1573,12 +1579,16 @@ pub async fn run_diagnose_bundle(env: EnvLookup<'_>, out: &mut dyn Write) -> i32
 
 #[cfg(test)]
 mod tests {
-    use std::net::SocketAddr;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::{get, post};
     use axum::Router;
+    use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair, SanType};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
 
     use super::*;
 
@@ -1589,6 +1599,310 @@ mod tests {
             let _ = axum::serve(listener, router).await;
         });
         Ok(addr)
+    }
+
+    async fn unused_port() -> Result<u16, std::io::Error> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        drop(listener);
+        Ok(port)
+    }
+
+    fn make_self_signed_cert(
+        sans: Vec<SanType>,
+        org: Option<&str>,
+        cn: Option<&str>,
+        not_before_offset_secs: i64,
+        not_after_offset_secs: i64,
+    ) -> Result<(Vec<u8>, Vec<u8>), Box<dyn std::error::Error>> {
+        let mut params = CertificateParams::default();
+        params.subject_alt_names = sans;
+        let mut dn = DistinguishedName::new();
+        if let Some(o) = org {
+            dn.push(DnType::OrganizationName, o);
+        }
+        if let Some(c) = cn {
+            dn.push(DnType::CommonName, c);
+        }
+        params.distinguished_name = dn;
+        let now = std::time::SystemTime::now();
+        let shift = |offset: i64| {
+            if offset >= 0 {
+                now + Duration::from_secs(offset as u64)
+            } else {
+                now - Duration::from_secs(offset.unsigned_abs())
+            }
+        };
+        params.not_before = shift(not_before_offset_secs).into();
+        params.not_after = shift(not_after_offset_secs).into();
+        let key = KeyPair::generate()?;
+        let cert = params.self_signed(&key)?;
+        Ok((cert.der().to_vec(), key.serialize_der()))
+    }
+
+    async fn spawn_tls_once(
+        cert_der: Vec<u8>,
+        key_der: Vec<u8>,
+    ) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>> {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let server_config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(cert_der)],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der)),
+            )?;
+        let acceptor = TlsAcceptor::from(Arc::new(server_config));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let handle = tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                if let Ok(mut tls) = acceptor.accept(stream).await {
+                    let _ = tls.shutdown().await;
+                }
+            }
+        });
+        Ok((addr, handle))
+    }
+
+    #[test]
+    fn helpers_cover_clean_proof_public_url_words_and_host_port() {
+        assert_eq!(clean("  a | b \n\t c  "), "a b c");
+        assert_eq!(clean("|||   "), "");
+        assert!(!is_valid_address_proof("nodot"));
+        assert!(!is_valid_address_proof("abc.def"));
+        assert!(!is_valid_address_proof(&format!(
+            "{}.{}",
+            "g".repeat(32),
+            "b".repeat(64)
+        )));
+
+        let empty_env = |_: &str| None;
+        assert_eq!(public_url_from_env(&empty_env), None);
+        let loopback_v6 = |k: &str| (k == "HOST").then(|| "[::1]:8080".to_string());
+        assert_eq!(public_url_from_env(&loopback_v6), None);
+        let loopback_v4 = |k: &str| (k == "HOST").then(|| "127.0.0.1:3000".to_string());
+        assert_eq!(public_url_from_env(&loopback_v4), None);
+        let http_host = |k: &str| match k {
+            "HOST" => Some("status.example.com:8080".to_string()),
+            "HTTP_PROTOCOL" => Some("http".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            public_url_from_env(&http_host).as_deref(),
+            Some("http://status.example.com:8080")
+        );
+
+        for (code, expected) in [
+            ("ENOTFOUND", "the name does not resolve"),
+            ("EAI_AGAIN", "the name does not resolve"),
+            ("ECONNREFUSED", "connection refused"),
+            ("ETIMEDOUT", "no answer in time"),
+            ("ECONNRESET", "the connection was closed"),
+            ("EHOSTUNREACH", "the host cannot be reached"),
+            ("ENETUNREACH", "the network cannot be reached"),
+            ("DEPTH_ZERO_SELF_SIGNED_CERT", "it is self-signed"),
+            (
+                "SELF_SIGNED_CERT_IN_CHAIN",
+                "it is signed by a certificate authority of its own",
+            ),
+            (
+                "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+                "its issuer is not one browsers know, or the chain is incomplete",
+            ),
+            (
+                "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+                "its issuer is not one browsers know, or the chain is incomplete",
+            ),
+            ("   |  ", "no answer"),
+            ("CUSTOM|ERR", "CUSTOM ERR"),
+        ] {
+            assert_eq!(words_of_code(code), expected);
+        }
+
+        assert_eq!(parse_host_port("", 80), None);
+        assert_eq!(
+            parse_host_port("[::1]", 443),
+            Some(("::1".to_string(), 443))
+        );
+        assert_eq!(parse_host_port("[]", 443), None);
+        assert_eq!(parse_host_port("[::1]extra", 443), None);
+        assert_eq!(parse_host_port("[::1]:notaport", 443), None);
+        assert_eq!(parse_host_port("[zz]:443", 443), None);
+        assert_eq!(parse_host_port("bad_host", 80), None);
+        assert_eq!(parse_host_port(":80", 80), None);
+        assert_eq!(
+            parse_host_port("Example.COM", 443),
+            Some(("example.com".to_string(), 443))
+        );
+
+        assert_eq!(
+            list_up_to_three(&[
+                "a".to_string(),
+                "b".to_string(),
+                "c".to_string(),
+                "d".to_string(),
+                "e".to_string()
+            ]),
+            "a, b, c and 2 more"
+        );
+        assert_eq!(
+            describe_host_port("2001:db8::1", 4317),
+            "[2001:db8::1]:4317"
+        );
+        assert_eq!(
+            describe_host_port("[2001:db8::1]", 4317),
+            "[2001:db8::1]:4317"
+        );
+    }
+
+    #[test]
+    fn otlp_grpc_findings_and_status_names_cover_all_branches() {
+        for (code, expected) in [
+            ("0", "0 OK"),
+            ("1", "1 CANCELLED"),
+            ("2", "2 UNKNOWN"),
+            ("3", "3 INVALID_ARGUMENT"),
+            ("4", "4 DEADLINE_EXCEEDED"),
+            ("5", "5 NOT_FOUND"),
+            ("6", "6 ALREADY_EXISTS"),
+            ("7", "7 PERMISSION_DENIED"),
+            ("8", "8 RESOURCE_EXHAUSTED"),
+            ("9", "9 FAILED_PRECONDITION"),
+            ("10", "10 ABORTED"),
+            ("11", "11 OUT_OF_RANGE"),
+            ("12", "12 UNIMPLEMENTED"),
+            ("13", "13 INTERNAL"),
+            ("14", "14 UNAVAILABLE"),
+            ("15", "15 DATA_LOSS"),
+            ("16", "16 UNAUTHENTICATED"),
+            ("99", "99"),
+        ] {
+            assert_eq!(grpc_status_name(code), expected);
+        }
+
+        let zero_port = OtlpGrpcArgs {
+            mode: "cluster".to_string(),
+            address: String::new(),
+            port: 0,
+            release: String::new(),
+            namespace: String::new(),
+            kubectl: String::new(),
+            proxy_protocol: false,
+            http2_off: false,
+        };
+        assert_eq!(
+            otlp_grpc_finding_of(&zero_port, &OtlpGrpcAnswer::default()),
+            None
+        );
+
+        let base_from_here = OtlpGrpcArgs {
+            mode: "from-here".to_string(),
+            address: String::new(),
+            port: 4317,
+            release: String::new(),
+            namespace: String::new(),
+            kubectl: String::new(),
+            proxy_protocol: true,
+            http2_off: false,
+        };
+        assert_eq!(
+            otlp_grpc_finding_of(
+                &base_from_here,
+                &OtlpGrpcAnswer {
+                    http_status: Some(200),
+                    grpc_status: Some("0".to_string()),
+                    error: None,
+                },
+            )
+            .map(|f| f.id),
+            Some("otlp-grpc-answers-from-here")
+        );
+        assert_eq!(
+            otlp_grpc_finding_of(
+                &base_from_here,
+                &OtlpGrpcAnswer {
+                    http_status: Some(503),
+                    grpc_status: None,
+                    error: None,
+                },
+            )
+            .map(|f| f.id),
+            Some("otlp-grpc-ingest-down-from-here")
+        );
+        assert_eq!(
+            otlp_grpc_finding_of(
+                &base_from_here,
+                &OtlpGrpcAnswer {
+                    http_status: Some(404),
+                    grpc_status: None,
+                    error: None,
+                },
+            )
+            .map(|f| f.id),
+            Some("otlp-grpc-port-taken-from-here")
+        );
+        let unreach_pp =
+            otlp_grpc_finding_of(&base_from_here, &OtlpGrpcAnswer::failed("ECONNREFUSED"));
+        assert!(unreach_pp
+            .as_ref()
+            .is_some_and(|f| f.id == "otlp-grpc-unreachable-from-here"
+                && f.fix.contains("proxyProtocol.enabled")));
+        let mut from_here_no_pp = base_from_here.clone();
+        from_here_no_pp.proxy_protocol = false;
+        let unreach_no_pp = otlp_grpc_finding_of(&from_here_no_pp, &OtlpGrpcAnswer::default());
+        assert!(unreach_no_pp.as_ref().is_some_and(
+            |f| f.message.contains("no answer") && !f.fix.contains("proxyProtocol.enabled")
+        ));
+
+        let mut cluster = OtlpGrpcArgs {
+            mode: "cluster".to_string(),
+            address: "10.0.0.5".to_string(),
+            port: 4317,
+            release: "ou".to_string(),
+            namespace: "prod".to_string(),
+            kubectl: "kubectl --context prod".to_string(),
+            proxy_protocol: true,
+            http2_off: true,
+        };
+        assert_eq!(
+            otlp_grpc_finding_of(&cluster, &OtlpGrpcAnswer::failed("ERR_HTTP2")).map(|f| f.id),
+            Some("otlp-grpc-http2-off")
+        );
+        cluster.http2_off = false;
+        assert_eq!(
+            otlp_grpc_finding_of(
+                &cluster,
+                &OtlpGrpcAnswer {
+                    http_status: Some(502),
+                    grpc_status: None,
+                    error: None,
+                },
+            )
+            .map(|f| f.id),
+            Some("otlp-grpc-ingest-down")
+        );
+        assert_eq!(
+            otlp_grpc_finding_of(
+                &cluster,
+                &OtlpGrpcAnswer {
+                    http_status: Some(200),
+                    grpc_status: None,
+                    error: None,
+                },
+            )
+            .map(|f| f.id),
+            Some("otlp-grpc-port-taken")
+        );
+        let c_unreach_pp = otlp_grpc_finding_of(&cluster, &OtlpGrpcAnswer::failed("ETIMEDOUT"));
+        assert!(c_unreach_pp.as_ref().is_some_and(
+            |f| f.id == "otlp-grpc-unreachable" && f.fix.contains("restart deploy/ou-nginx")
+        ));
+        cluster.proxy_protocol = false;
+        let c_unreach = otlp_grpc_finding_of(&cluster, &OtlpGrpcAnswer::default());
+        assert!(c_unreach.as_ref().is_some_and(
+            |f| f.id == "otlp-grpc-unreachable" && !f.fix.contains("restart deploy/ou-nginx")
+        ));
     }
 
     #[tokio::test]
@@ -1616,6 +1930,19 @@ mod tests {
                                         "details": ["90% of maxmemory"]
                                     },
                                     {
+                                        "id": "disk-warn",
+                                        "level": "warn",
+                                        "title": "Disk",
+                                        "sentence": "Disk is getting full.",
+                                        "fixSentence": "Add disk."
+                                    },
+                                    {
+                                        "id": "info-note",
+                                        "level": "info",
+                                        "title": "Info",
+                                        "sentence": "All queues nominal."
+                                    },
+                                    {
                                         "id": "chart-configuration-old-default",
                                         "level": "warn",
                                         "title": "Helm chart",
@@ -1623,6 +1950,11 @@ mod tests {
                                         "fixSentence": "Fix values."
                                     }
                                 ],
+                                "products": {
+                                    "limited": true,
+                                    "enabled": ["status-pages", "monitors"],
+                                    "disabled": ["logs"]
+                                },
                                 "unchecked": [
                                     {
                                         "check": "queue-workers",
@@ -1645,7 +1977,28 @@ mod tests {
                     (
                         StatusCode::OK,
                         serde_json::json!({
-                            "findings": [],
+                            "findings": [
+                                {
+                                    "level": "fix",
+                                    "title": "WebSocket",
+                                    "sentence": "Blocked.",
+                                    "fixSentence": "Enable Upgrade.",
+                                    "id": "ws-blocked",
+                                    "guidePath": "/docs/ws"
+                                },
+                                {
+                                    "level": "warn",
+                                    "title": "Size",
+                                    "sentence": "Small body.",
+                                    "fixSentence": "Raise body size.",
+                                    "id": "body-small"
+                                },
+                                {
+                                    "level": "debug",
+                                    "title": "Ignored",
+                                    "sentence": "Skip me."
+                                }
+                            ],
                             "result": {
                                 "address": "https://oneuptime.example.com",
                                 "steps": [
@@ -1692,6 +2045,8 @@ mod tests {
         );
         let sf_text = String::from_utf8(sf_out)?;
         assert!(sf_text.contains("fix|Valkey|Valkey memory is at 90%.|Raise memory."));
+        assert!(sf_text.contains("warn|Disk|Disk is getting full.|Add disk.|disk-warn\n"));
+        assert!(sf_text.contains("info|Info|All queues nominal.||info-note\n"));
         assert!(sf_text.contains("DETAIL|90% of maxmemory"));
         assert!(!sf_text.contains("chart-configuration-old-default"));
         assert!(
@@ -1706,6 +2061,11 @@ mod tests {
         let mut ac_out = Vec::new();
         assert_eq!(run_address_check(&env, &mut ac_out).await, 0);
         let ac_text = String::from_utf8(ac_out)?;
+        assert!(ac_text.contains(
+            "fix|WebSocket|Blocked.|Enable Upgrade.|ws-blocked|https://oneuptime.com/docs/ws"
+        ));
+        assert!(ac_text.contains("warn|Size|Small body.|Raise body size.|body-small\n"));
+        assert!(!ac_text.contains("Skip me."));
         assert!(ac_text.contains("PASSED|Through https://oneuptime.example.com, WebSocket connections are passed on, requests of 50 MB get through and OTLP over gRPC is answered."));
 
         let mut b_out = Vec::new();
@@ -1731,11 +2091,305 @@ mod tests {
         let mut b_skip = Vec::new();
         assert_eq!(run_diagnose_bundle(&bad_env, &mut b_skip).await, 0);
         assert!(String::from_utf8(b_skip)?.starts_with("SKIP|"));
+
+        // Unreadable key file & shipped key file -> SKIP in both server_findings and diagnose_bundle
+        let dir = tempfile::tempdir()?;
+        let missing_path = dir.path().join("missing-secret").display().to_string();
+        let missing_file_env = |key: &str| match key {
+            "ONEUPTIME_SECRET_FILE" => Some(missing_path.clone()),
+            _ => None,
+        };
+        let mut out = Vec::new();
+        assert_eq!(
+            run_server_findings(false, "ns", "rel", &missing_file_env, &mut out).await,
+            0
+        );
+        assert!(String::from_utf8(out)?.contains("could not read the key file"));
+        let mut out = Vec::new();
+        assert_eq!(run_diagnose_bundle(&missing_file_env, &mut out).await, 0);
+        assert!(String::from_utf8(out)?.contains("could not read the key file"));
+
+        let shipped_path = dir.path().join("shipped-secret");
+        std::fs::write(&shipped_path, "secret\n")?;
+        let shipped_str = shipped_path.display().to_string();
+        let shipped_file_env = |key: &str| match key {
+            "ONEUPTIME_SECRET_FILE" => Some(shipped_str.clone()),
+            _ => None,
+        };
+        let mut out = Vec::new();
+        assert_eq!(
+            run_server_findings(false, "ns", "rel", &shipped_file_env, &mut out).await,
+            0
+        );
+        assert!(String::from_utf8(out)?.contains("is empty or still a value OneUptime ships"));
+        let mut out = Vec::new();
+        assert_eq!(run_diagnose_bundle(&shipped_file_env, &mut out).await, 0);
+        assert!(String::from_utf8(out)?.contains("is one OneUptime refuses from every caller"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn server_findings_address_check_and_diagnose_bundle_cover_error_and_edge_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Key refused with key_file + products fix/warn/note
+        let words = ServerWords::kubernetes("prod", "ou", "kubectl", "this script");
+        let refused: Asked = Ok(crate::http::Answer {
+            status: 401,
+            body: String::new(),
+            json: None,
+        });
+        let mut out = Vec::new();
+        emit_server_findings_lines(
+            &refused,
+            Some("/run/secrets/cluster-key"),
+            false,
+            None,
+            &words,
+            &mut out,
+        );
+        let text = String::from_utf8(out)?;
+        assert!(text.contains("HOST|warn|server-key-refused|"), "{text}");
+        assert!(text.contains("/run/secrets/cluster-key"), "{text}");
+
+        let conn_err: Asked = Err("ECONNREFUSED".to_string());
+        let mut out = Vec::new();
+        emit_server_findings_lines(&conn_err, None, false, None, &words, &mut out);
+        assert!(String::from_utf8(out)?.contains("HOST|fix|server-not-answering|"));
+
+        // Products warning (unknownNames) + note (switchedOff)
+        let products_ans: Asked = Ok(crate::http::Answer {
+            status: 200,
+            body: String::new(),
+            json: Some(serde_json::json!({
+                "findings": [],
+                "products": {
+                    "switchedOff": [{"title": "Logs", "product": "logs"}],
+                    "offByIngestion": [],
+                    "unknownNames": ["mystery"],
+                    "source": "env"
+                },
+                "checked": [],
+                "version": { "current": "18.8.0" }
+            })),
+        });
+        let mut out = Vec::new();
+        emit_server_findings_lines(&products_ans, None, false, None, &words, &mut out);
+        let text = String::from_utf8(out)?;
+        assert!(text.contains("PRODUCT_NOTE|"), "{text}");
+        assert!(text.contains("warn|Products|"), "{text}");
+
+        // 2. address_check: missing key returns silently
+        let no_key_env = |_: &str| None;
+        let mut out = Vec::new();
+        assert_eq!(run_address_check(&no_key_env, &mut out).await, 0);
+        assert!(out.is_empty());
+
+        // address_check & diagnose_bundle against dead port -> ERROR|...
+        let dead_port = unused_port().await?.to_string();
+        let dead_env = |k: &str| match k {
+            "PORT" => Some(dead_port.clone()),
+            "ONEUPTIME_SECRET" => Some("real-cluster-key-12345".to_string()),
+            "HOST" => Some("example.com".to_string()),
+            _ => None,
+        };
+        let mut out = Vec::new();
+        assert_eq!(run_address_check(&dead_env, &mut out).await, 0);
+        assert!(String::from_utf8(out)?.starts_with("ERROR|"));
+        let mut out = Vec::new();
+        assert_eq!(run_diagnose_bundle(&dead_env, &mut out).await, 0);
+        assert!(String::from_utf8(out)?.starts_with("ERROR|"));
+
+        // address_check 404 (silent) and diagnose_bundle 404 (older message)
+        let router_404 = Router::new()
+            .route(ADDRESS_CHECK_PATH, post(|| async { StatusCode::NOT_FOUND }))
+            .route(
+                SUPPORT_BUNDLE_PATH,
+                post(|| async { StatusCode::NOT_FOUND }),
+            );
+        let addr_404 = spawn_http(router_404).await?;
+        let port_404 = addr_404.port().to_string();
+        let env_404 = |k: &str| match k {
+            "PORT" => Some(port_404.clone()),
+            "ONEUPTIME_SECRET" => Some("real-cluster-key-12345".to_string()),
+            "HOST" => Some("example.com".to_string()),
+            _ => None,
+        };
+        let mut out = Vec::new();
+        assert_eq!(run_address_check(&env_404, &mut out).await, 0);
+        assert!(out.is_empty());
+        let mut out = Vec::new();
+        assert_eq!(run_diagnose_bundle(&env_404, &mut out).await, 0);
+        assert!(String::from_utf8(out)?.contains("HTTP 404, as a OneUptime older"));
+
+        // address_check 500 + diagnose_bundle 500
+        let router_500 = Router::new()
+            .route(
+                ADDRESS_CHECK_PATH,
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            )
+            .route(
+                SUPPORT_BUNDLE_PATH,
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            );
+        let addr_500 = spawn_http(router_500).await?;
+        let port_500 = addr_500.port().to_string();
+        let env_500 = |k: &str| match k {
+            "PORT" => Some(port_500.clone()),
+            "ONEUPTIME_SECRET" => Some("real-cluster-key-12345".to_string()),
+            "HOST" => Some("example.com".to_string()),
+            _ => None,
+        };
+        let mut out = Vec::new();
+        assert_eq!(run_address_check(&env_500, &mut out).await, 0);
+        assert!(String::from_utf8(out)?.contains("HTTP 500"));
+        let mut out = Vec::new();
+        assert_eq!(run_diagnose_bundle(&env_500, &mut out).await, 0);
+        assert!(String::from_utf8(out)?.contains("HTTP 500"));
+
+        // address_check & diagnose_bundle unreadable JSON
+        let router_bad_json = Router::new()
+            .route(
+                ADDRESS_CHECK_PATH,
+                post(|| async { (StatusCode::OK, "{bad") }),
+            )
+            .route(
+                SUPPORT_BUNDLE_PATH,
+                post(|| async { (StatusCode::OK, "{bad") }),
+            );
+        let addr_bad = spawn_http(router_bad_json).await?;
+        let port_bad = addr_bad.port().to_string();
+        let env_bad = |k: &str| match k {
+            "PORT" => Some(port_bad.clone()),
+            "ONEUPTIME_SECRET" => Some("real-cluster-key-12345".to_string()),
+            "HOST" => Some("example.com".to_string()),
+            _ => None,
+        };
+        let mut out = Vec::new();
+        assert_eq!(run_address_check(&env_bad, &mut out).await, 0);
+        assert!(String::from_utf8(out)?.contains("unreadable JSON"));
+        let mut out = Vec::new();
+        assert_eq!(run_diagnose_bundle(&env_bad, &mut out).await, 0);
+        assert!(String::from_utf8(out)?.contains("unreadable JSON from app"));
+
+        // address_check unreached DNS failed, DNS error, reach status, reach error, and bundle without doctor
+        let cases = [
+            (
+                serde_json::json!({
+                    "result": {
+                        "address": "http://example.com",
+                        "steps": [{"step": "dns", "outcome": "failed"}]
+                    }
+                }),
+                "the name does not resolve there",
+            ),
+            (
+                serde_json::json!({
+                    "result": {
+                        "address": "http://example.com",
+                        "steps": [{"step": "dns", "outcome": "error", "error": "ETIMEDOUT"}]
+                    }
+                }),
+                "no answer in time",
+            ),
+            (
+                serde_json::json!({
+                    "result": {
+                        "address": "http://example.com",
+                        "steps": [
+                            {"step": "dns", "outcome": "ok"},
+                            {"step": "reach", "outcome": "failed", "status": 502}
+                        ]
+                    }
+                }),
+                "HTTP 502, not this OneUptime",
+            ),
+            (
+                serde_json::json!({
+                    "result": {
+                        "address": "http://example.com",
+                        "steps": [
+                            {"step": "dns", "outcome": "ok"},
+                            {"step": "reach", "outcome": "error", "error": "ECONNREFUSED"}
+                        ]
+                    }
+                }),
+                "connection refused",
+            ),
+        ];
+        for (payload, expected) in cases {
+            let body = payload.to_string();
+            let router = Router::new()
+                .route(
+                    ADDRESS_CHECK_PATH,
+                    post(move || async move { (StatusCode::OK, body) }),
+                )
+                .route(
+                    SUPPORT_BUNDLE_PATH,
+                    post(|| async {
+                        (
+                            StatusCode::OK,
+                            serde_json::json!({"schemaVersion": 1}).to_string(),
+                        )
+                    }),
+                );
+            let addr = spawn_http(router).await?;
+            let port = addr.port().to_string();
+            let env = |k: &str| match k {
+                "PORT" => Some(port.clone()),
+                "ONEUPTIME_SECRET" => Some("real-cluster-key-12345".to_string()),
+                "HOST" => Some("example.com".to_string()),
+                _ => None,
+            };
+            let mut out = Vec::new();
+            assert_eq!(run_address_check(&env, &mut out).await, 0);
+            let txt = String::from_utf8(out)?;
+            assert!(
+                txt.contains("UNREACHED|") && txt.contains(expected),
+                "{txt}"
+            );
+            let mut bout = Vec::new();
+            assert_eq!(run_diagnose_bundle(&env, &mut bout).await, 0);
+            let btxt = String::from_utf8(bout)?;
+            assert!(btxt.starts_with("BUNDLE\n") && !btxt.contains("\nDOCTOR\n"));
+        }
         Ok(())
     }
 
     #[tokio::test]
     async fn otlp_grpc_h2c_and_proxy_protocol_work() -> Result<(), Box<dyn std::error::Error>> {
+        // port == 0 is a no-op
+        let mut zero_out = Vec::new();
+        let zero_args = OtlpGrpcArgs {
+            mode: "cluster".to_string(),
+            address: "127.0.0.1".to_string(),
+            port: 0,
+            release: "ou".to_string(),
+            namespace: "prod".to_string(),
+            kubectl: "kubectl".to_string(),
+            proxy_protocol: false,
+            http2_off: false,
+        };
+        assert_eq!(run_otlp_grpc(&zero_args, &mut zero_out).await, 0);
+        assert!(zero_out.is_empty());
+
+        // Refused port -> ECONNREFUSED
+        let dead = unused_port().await?;
+        let ans_dead = ask_otlp_grpc("127.0.0.1", dead, false).await;
+        assert_eq!(ans_dead.error.as_deref(), Some("ECONNREFUSED"));
+
+        // Plain non-HTTP/2 server closes -> ERR_HTTP2_SESSION or ERR_HTTP2_STREAM
+        let bad_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let bad_addr = bad_listener.local_addr()?;
+        let bad_task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = bad_listener.accept().await {
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        let bad_ans = ask_otlp_grpc("127.0.0.1", bad_addr.port(), false).await;
+        let _ = bad_task.await;
+        assert!(bad_ans.error.is_some());
+
         // Real h2c server replying with grpc-status: 16 in headers
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -1782,7 +2436,6 @@ mod tests {
         let seen_proxy_srv = Arc::clone(&seen_proxy);
         let pp_task = tokio::spawn(async move {
             if let Ok((mut stream, _)) = pp_listener.accept().await {
-                use tokio::io::AsyncReadExt;
                 let mut hdr = [0u8; 15];
                 if stream.read_exact(&mut hdr).await.is_ok() {
                     if let Ok(mut g) = seen_proxy_srv.lock() {
@@ -1826,8 +2479,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn external_address_handles_loopback_invalid_and_http_reach(
+    async fn external_address_dns_tls_cert_and_reachability_cover_all_outcomes(
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // Loopback, invalid, empty, and non-resolving external addresses
         let mut loop_out = Vec::new();
         let loop_env = |key: &str| match key {
             "HOST" => Some("localhost".to_string()),
@@ -1847,30 +2501,336 @@ mod tests {
         assert_eq!(run_external_address(None, &inv_env, &mut inv_out).await, 0);
         assert!(String::from_utf8(inv_out)?.contains("|host-invalid"));
 
-        // Verify reach endpoint returns address-reaches + proxy-rewrites-host check
+        let mut empty_out = Vec::new();
+        let empty_env = |_: &str| None;
+        assert_eq!(
+            run_external_address(None, &empty_env, &mut empty_out).await,
+            0
+        );
+        assert!(String::from_utf8(empty_out)?.contains("(empty)"));
+
+        // Non-loopback IP with no proof -> address-reach-unchecked
+        let mut no_proof_out = Vec::new();
+        let ip_env = |key: &str| match key {
+            "HOST" => Some("198.51.100.10:8080".to_string()),
+            "HTTP_PROTOCOL" => Some("http".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            run_external_address(None, &ip_env, &mut no_proof_out).await,
+            0
+        );
+        let txt = String::from_utf8(no_proof_out)?;
+        assert!(txt.contains("HOST|198.51.100.10:8080|http"));
+        assert!(txt.contains("|address-reach-unchecked"));
+
+        // DNS check: localhost resolves, .invalid does not
+        let mut dns_ok = Vec::new();
+        assert!(check_external_dns("localhost", 80, &mut dns_ok).await);
+        assert!(String::from_utf8(dns_ok)?.contains("|host-resolves"));
+
+        let mut dns_fail = Vec::new();
+        assert!(!check_external_dns("nonexistent.oneuptime.invalid", 80, &mut dns_fail).await);
+        assert!(String::from_utf8(dns_fail)?.contains("|host-does-not-resolve"));
+
+        // HTTPS cert check: connection refused -> https-not-answering
+        let dead = unused_port().await?;
+        let mut https_err = Vec::new();
+        check_external_https_cert("127.0.0.1", dead, "https://127.0.0.1", &mut https_err).await;
+        assert!(String::from_utf8(https_err)?.contains("|https-not-answering"));
+
+        // HTTPS cert check over real loopback TLS: untrusted self-signed cert
+        let (cert_der, key_der) = make_self_signed_cert(
+            vec![
+                SanType::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+                SanType::IpAddress(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+                SanType::DnsName("a.example.com".try_into()?),
+                SanType::DnsName("b.example.com".try_into()?),
+            ],
+            Some("TestOrg"),
+            None,
+            -86_400,
+            86_400 * 100,
+        )?;
+        let (tls_addr, tls_handle) = spawn_tls_once(cert_der.clone(), key_der).await?;
+        let mut untrusted_out = Vec::new();
+        check_external_https_cert(
+            "127.0.0.1",
+            tls_addr.port(),
+            "https://127.0.0.1",
+            &mut untrusted_out,
+        )
+        .await;
+        let _ = tls_handle.await;
+        let utxt = String::from_utf8(untrusted_out)?;
+        assert!(utxt.contains("|certificate-untrusted"), "{utxt}");
+        assert!(utxt.contains("from TestOrg"), "{utxt}");
+
+        // Real loopback TLS with wrong-name cert (DNS only for other.example.com, connecting to localhost)
+        let (wrong_der, wrong_key) = make_self_signed_cert(
+            vec![SanType::DnsName("other.example.com".try_into()?)],
+            None,
+            Some("CN Only Issuer"),
+            -86_400,
+            86_400 * 100,
+        )?;
+        let (wrong_addr, wrong_handle) = spawn_tls_once(wrong_der.clone(), wrong_key).await?;
+        let mut wrong_out = Vec::new();
+        check_external_https_cert(
+            "127.0.0.1",
+            wrong_addr.port(),
+            "https://127.0.0.1",
+            &mut wrong_out,
+        )
+        .await;
+        let _ = wrong_handle.await;
+        let wtxt = String::from_utf8(wrong_out)?;
+        assert!(
+            wtxt.contains("|certificate-untrusted") || wtxt.contains("|certificate-wrong-name"),
+            "{wtxt}"
+        );
+
+        // Direct emit_captured_cert_finding for expired, wrong_name (with & without SANs), expiring (days & hours, short-lived), valid
+        let (expired_der, _) = make_self_signed_cert(
+            vec![SanType::DnsName("example.com".try_into()?)],
+            Some("Expired CA"),
+            None,
+            -86_400 * 20,
+            -86_400 * 2,
+        )?;
+        let mut exp_out = Vec::new();
+        emit_captured_cert_finding(
+            "example.com",
+            &CapturedCert {
+                leaf_der: expired_der,
+                authorized: false,
+                reason: "expired".to_string(),
+                wrong_name: false,
+            },
+            &mut exp_out,
+        );
+        assert!(String::from_utf8(exp_out)?.contains("|certificate-expired"));
+
+        let mut wn_out = Vec::new();
+        emit_captured_cert_finding(
+            "example.com",
+            &CapturedCert {
+                leaf_der: wrong_der,
+                authorized: false,
+                reason: "NotValidForName".to_string(),
+                wrong_name: true,
+            },
+            &mut wn_out,
+        );
+        let wntxt = String::from_utf8(wn_out)?;
+        assert!(wntxt.contains("|certificate-wrong-name") && wntxt.contains("CN Only Issuer"));
+
+        let (no_san_der, _) = make_self_signed_cert(vec![], None, None, -86_400, 86_400 * 90)?;
+        let mut wn_empty_out = Vec::new();
+        emit_captured_cert_finding(
+            "example.com",
+            &CapturedCert {
+                leaf_der: no_san_der,
+                authorized: false,
+                reason: "NotValidForName".to_string(),
+                wrong_name: true,
+            },
+            &mut wn_empty_out,
+        );
+        assert!(String::from_utf8(wn_empty_out)?.contains("no host name"));
+
+        // Expiring in days (standard 90-day cert, 5 days left)
+        let (exp_days_der, _) = make_self_signed_cert(
+            vec![SanType::DnsName("example.com".try_into()?)],
+            Some("LetsEncrypt"),
+            None,
+            -86_400 * 85,
+            86_400 * 5 + 3600,
+        )?;
+        let mut ed_out = Vec::new();
+        emit_captured_cert_finding(
+            "example.com",
+            &CapturedCert {
+                leaf_der: exp_days_der,
+                authorized: true,
+                reason: String::new(),
+                wrong_name: false,
+            },
+            &mut ed_out,
+        );
+        let edtxt = String::from_utf8(ed_out)?;
+        assert!(edtxt.contains("|certificate-expiring") && edtxt.contains("days"));
+
+        // Expiring in hours (short-lived 6-day cert, 5 hours left)
+        let (exp_hrs_der, _) = make_self_signed_cert(
+            vec![SanType::DnsName("example.com".try_into()?)],
+            Some("ShortCA"),
+            None,
+            -86_400 * 5,
+            5 * 3600 + 60,
+        )?;
+        let mut eh_out = Vec::new();
+        emit_captured_cert_finding(
+            "example.com",
+            &CapturedCert {
+                leaf_der: exp_hrs_der,
+                authorized: true,
+                reason: String::new(),
+                wrong_name: false,
+            },
+            &mut eh_out,
+        );
+        let ehtxt = String::from_utf8(eh_out)?;
+        assert!(ehtxt.contains("|certificate-expiring") && ehtxt.contains("hours"));
+
+        // Valid authorized cert
+        let mut val_out = Vec::new();
+        emit_captured_cert_finding(
+            "127.0.0.1",
+            &CapturedCert {
+                leaf_der: cert_der,
+                authorized: true,
+                reason: String::new(),
+                wrong_name: false,
+            },
+            &mut val_out,
+        );
+        let valtxt = String::from_utf8(val_out)?;
+        assert!(valtxt.contains("|certificate-valid") && valtxt.contains("and 1 more"));
+
+        // Reachability checks against loopback HTTP server
         let proof = format!("{}.{}", "a".repeat(32), "b".repeat(64));
         let path = format!("/status-page-api/custom-domain-readiness/{proof}");
-        let router = Router::new().route(
+
+        // 1. Connection refused
+        let mut r_err = Vec::new();
+        check_external_reachability(
+            "example.com",
+            "http",
+            &format!("http://127.0.0.1:{dead}"),
+            &proof,
+            &mut r_err,
+        )
+        .await;
+        assert!(String::from_utf8(r_err)?.contains("|address-unreachable-from-cluster"));
+
+        // 2. Non-200 status -> address-not-this-oneuptime
+        let r_404 =
+            spawn_http(Router::new().route(&path, get(|| async { StatusCode::NOT_FOUND }))).await?;
+        let mut out_404 = Vec::new();
+        check_external_reachability(
+            "example.com",
+            "http",
+            &format!("http://127.0.0.1:{}", r_404.port()),
+            &proof,
+            &mut out_404,
+        )
+        .await;
+        assert!(String::from_utf8(out_404)?.contains("|address-not-this-oneuptime"));
+
+        // 3. 200 matching host
+        let r_ok = spawn_http(Router::new().route(
             &path,
             get(|| async {
                 (
                     StatusCode::OK,
-                    serde_json::json!({"request": {"host": "127.0.0.1", "isHttps": false}})
+                    serde_json::json!({"request": {"host": "example.com.", "isHttps": true}})
                         .to_string(),
                 )
             }),
+        ))
+        .await?;
+        let mut out_ok = Vec::new();
+        check_external_reachability(
+            "example.com",
+            "https",
+            &format!("http://127.0.0.1:{}", r_ok.port()),
+            &proof,
+            &mut out_ok,
+        )
+        .await;
+        let ok_txt = String::from_utf8(out_ok)?;
+        assert!(ok_txt.contains("|address-reaches") && !ok_txt.contains("proxy-rewrites-host"));
+
+        // 4. 200 host rewritten to localhost -> warn|proxy-rewrites-host + https isHttps:false -> warn|proxy-drops-forwarded-proto
+        let r_rw_warn = spawn_http(Router::new().route(
+            &path,
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    serde_json::json!({"request": {"host": "localhost", "isHttps": false}})
+                        .to_string(),
+                )
+            }),
+        ))
+        .await?;
+        let mut out_rw_warn = Vec::new();
+        check_external_reachability(
+            "example.com",
+            "https",
+            &format!("http://127.0.0.1:{}", r_rw_warn.port()),
+            &proof,
+            &mut out_rw_warn,
+        )
+        .await;
+        let rw_warn_txt = String::from_utf8(out_rw_warn)?;
+        assert!(
+            rw_warn_txt.contains("warn|Address|") && rw_warn_txt.contains("|proxy-rewrites-host")
         );
-        let addr = spawn_http(router).await?;
-        let reach_host = format!("127.0.0.1:{}", addr.port());
-        // 127.0.0.1 is loopback so test invalid/loopback already covered; verify parse_host_port directly
-        assert_eq!(
-            parse_host_port(&reach_host, 80),
-            Some(("127.0.0.1".to_string(), addr.port()))
+        assert!(rw_warn_txt.contains("|proxy-drops-forwarded-proto"));
+
+        // 5. 200 host empty -> fix|proxy-rewrites-host with "no host name it could read"
+        let r_rw_fix = spawn_http(Router::new().route(
+            &path,
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    serde_json::json!({"request": {"host": "", "isHttps": true}}).to_string(),
+                )
+            }),
+        ))
+        .await?;
+        let mut out_rw_fix = Vec::new();
+        check_external_reachability(
+            "example.com",
+            "http",
+            &format!("http://127.0.0.1:{}", r_rw_fix.port()),
+            &proof,
+            &mut out_rw_fix,
+        )
+        .await;
+        let rw_fix_txt = String::from_utf8(out_rw_fix)?;
+        assert!(
+            rw_fix_txt.contains("fix|Address|")
+                && rw_fix_txt.contains("with no host name it could read")
         );
-        assert_eq!(
-            parse_host_port("[2001:db8::1]:8443", 443),
-            Some(("2001:db8::1".to_string(), 8443))
-        );
+
+        // 6. Unresolvable DNS + unreachable reachability + abrupt TCP close on ask_otlp_grpc
+        let mut out_dns = Vec::new();
+        assert!(!check_external_dns("nonexistent.invalid.", 443, &mut out_dns).await);
+        assert!(String::from_utf8(out_dns)?.contains("host-does-not-resolve"));
+
+        let mut out_unreach = Vec::new();
+        check_external_reachability(
+            "127.0.0.1",
+            "http",
+            "http://127.0.0.1:1",
+            &proof,
+            &mut out_unreach,
+        )
+        .await;
+        assert!(String::from_utf8(out_unreach)?.contains("address-unreachable-from-cluster"));
+
+        let drop_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let drop_port = drop_listener.local_addr()?.port();
+        let drop_task = tokio::spawn(async move {
+            if let Ok((stream, _)) = drop_listener.accept().await {
+                drop(stream);
+            }
+        });
+        let dropped = ask_otlp_grpc("127.0.0.1", drop_port, false).await;
+        assert!(dropped.error.is_some());
+        drop_task.abort();
         Ok(())
     }
 }
