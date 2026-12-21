@@ -844,3 +844,154 @@ struct LoadedConnection {
     connected_account: Option<String>,
     config: Map<String, Value>,
 }
+
+#[cfg(test)]
+mod video_calls_mod_unit_tests {
+    use super::*;
+    use axum::routing::get;
+    use axum::Router;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn redaction_error_parsing_pem_google_sa_and_http_error_helpers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // PEM block redaction (closed and unclosed) + Bearer/Basic + JWT redaction
+        let pem_msg =
+            "oops -----BEGIN PRIVATE KEY-----\nMIIEvAIBADAN\n-----END PRIVATE KEY----- done";
+        assert_eq!(redact_video_call_error(pem_msg), "oops [REDACTED] done");
+        let unclosed_pem = "oops -----BEGIN PRIVATE KEY----- truncated";
+        assert_eq!(redact_video_call_error(unclosed_pem), unclosed_pem);
+        let auth_msg = "Header Bearer secret123 and Basic dXNlcjpwYXNz plus eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJ0ZXN0In0.abcdefghij1234";
+        let redacted = redact_video_call_error(auth_msg);
+        assert!(redacted.contains("Bearer [REDACTED]"));
+        assert!(redacted.contains("Basic [REDACTED]"));
+        assert!(!redacted.contains("secret123"));
+        assert!(!redacted.contains("eyJhbGciOiJSUzI1NiJ9"));
+        assert!(!looks_like_jwt("not.a.jwt"));
+
+        // format_last_error blank fallback
+        assert_eq!(format_last_error("   "), "The call could not be started.");
+        assert_eq!(format_last_error("Bearer xyz"), "Bearer [REDACTED]");
+
+        // zoom_api_base_url fallback for empty/non-zoom URLs
+        assert_eq!(
+            zoom_api_base_url(Some("not-a-url"), "https://api.zoom.us/v2"),
+            "https://api.zoom.us/v2"
+        );
+        assert_eq!(
+            zoom_api_base_url(
+                Some("https://evil.example.com/v2"),
+                "https://api.zoom.us/v2"
+            ),
+            "https://api.zoom.us/v2"
+        );
+
+        // summarize_error_body & read_error_code across all shapes
+        let empty_resp = ProviderHttpResponse {
+            status: 503,
+            ok: false,
+            body_text: "   ".to_owned(),
+            json: None,
+        };
+        assert_eq!(summarize_error_body(&empty_resp), "HTTP 503");
+        assert_eq!(read_error_code(None), "");
+
+        let plain_resp = ProviderHttpResponse {
+            status: 500,
+            ok: false,
+            body_text: "  gateway failure  ".to_owned(),
+            json: None,
+        };
+        assert_eq!(summarize_error_body(&plain_resp), "gateway failure");
+
+        let obj_str_code = json!({ "error": { "code": "ERR_STR", "message": "bad" } })
+            .as_object()
+            .cloned();
+        assert_eq!(read_error_code(obj_str_code.as_ref()), "ERR_STR");
+        let obj_num_code = json!({ "error": { "code": 403 } }).as_object().cloned();
+        assert_eq!(read_error_code(obj_num_code.as_ref()), "403");
+        let obj_status = json!({ "error": { "status": "PERMISSION_DENIED" } })
+            .as_object()
+            .cloned();
+        assert_eq!(read_error_code(obj_status.as_ref()), "PERMISSION_DENIED");
+        let top_str_code = json!({ "code": "TOP_CODE" }).as_object().cloned();
+        assert_eq!(read_error_code(top_str_code.as_ref()), "TOP_CODE");
+        let top_num_code = json!({ "code": 4711 }).as_object().cloned();
+        assert_eq!(read_error_code(top_num_code.as_ref()), "4711");
+        let empty_obj = json!({ "other": 1 }).as_object().cloned();
+        assert_eq!(read_error_code(empty_obj.as_ref()), "");
+
+        // non_empty_str wrapped {"value": ...} and parse_json_obj from string
+        let mut m = Map::new();
+        m.insert("wrapped".to_owned(), json!({ "value": "  ok  " }));
+        m.insert("blank".to_owned(), json!({ "value": "   " }));
+        assert_eq!(non_empty_str(&m, "wrapped"), Some("ok"));
+        assert_eq!(non_empty_str(&m, "blank"), None);
+        assert_eq!(
+            parse_json_obj(Some(&json!(r#"{"a":1}"#)))
+                .get("a")
+                .and_then(Value::as_i64),
+            Some(1)
+        );
+        assert!(parse_json_obj(Some(&json!("not-json"))).is_empty());
+
+        // decode_pem_block & parse_rsa_private_key error paths
+        assert!(decode_pem_block("no header", "PRIVATE KEY").is_err());
+        assert!(decode_pem_block("-----BEGIN PRIVATE KEY-----\nabc", "PRIVATE KEY").is_err());
+        assert!(decode_pem_block(
+            "-----BEGIN PRIVATE KEY-----\n!!!bad!!!\n-----END PRIVATE KEY-----",
+            "PRIVATE KEY"
+        )
+        .is_err());
+        assert!(parse_rsa_private_key(
+            "-----BEGIN RSA PRIVATE KEY-----\nAQID\n-----END RSA PRIVATE KEY-----"
+        )
+        .is_err());
+
+        // parse_google_service_account_json validation errors & google_delegation_hint
+        assert!(parse_google_service_account_json("[]")
+            .is_err_and(|e| e.contains("must be a JSON object")));
+        assert!(parse_google_service_account_json(
+            r#"{"client_email":"a@b.iam.gserviceaccount.com"}"#
+        )
+        .is_err_and(|e| e.contains("client_email and private_key")));
+        assert!(parse_google_service_account_json(
+            r#"{"client_email":"a@b.iam.gserviceaccount.com","private_key":"k","token_uri":"not a url"}"#
+        )
+        .is_err_and(|e| e.contains("absolute https URL")));
+        assert!(parse_google_service_account_json(
+            r#"{"client_email":"a@b.iam.gserviceaccount.com","private_key":"k","token_uri":"https://evil.example/token"}"#
+        )
+        .is_err_and(|e| e.contains("not on a Google host")));
+        assert!(google_delegation_hint("").contains("the service account's client ID"));
+        assert!(google_delegation_hint("12345").contains("client ID 12345"));
+
+        // send_provider_request network error & timeout
+        let client = http_client()?;
+        let net_err =
+            send_provider_request(client.get("http://127.0.0.1:1/fail"), "Video test request")
+                .await;
+        assert!(net_err.is_err_and(|e| e.contains("Video test request failed:")));
+
+        let slow_app = Router::new().route(
+            "/slow",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                "late"
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, slow_app).await;
+        });
+        let short_client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(30))
+            .build()?;
+        let timeout_err =
+            send_provider_request(short_client.get(format!("{base}/slow")), "Slow provider").await;
+        assert!(timeout_err.is_err_and(|e| e.contains("timed out")));
+        srv.abort();
+        Ok(())
+    }
+}

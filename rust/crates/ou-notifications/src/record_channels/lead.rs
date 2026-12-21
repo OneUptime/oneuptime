@@ -325,4 +325,17 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         assert!(LEAD_VERBS.iter().all(|verb| seen.insert(verb)));
     }
+
+    #[test]
+    fn names_cache_evicts_when_full() {
+        let names = Names::default();
+        for i in 0..(MOST_NAMES + 5) {
+            names.keep(format!("k-{i}"), Some(format!("User {i}")));
+        }
+        assert_eq!(
+            names.get(&format!("k-{}", MOST_NAMES + 4)),
+            Some(Some(format!("User {}", MOST_NAMES + 4)))
+        );
+        assert_eq!(names.get("k-0"), None);
+    }
 }

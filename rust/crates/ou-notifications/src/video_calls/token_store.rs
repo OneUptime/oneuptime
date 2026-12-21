@@ -1538,3 +1538,264 @@ async fn resolve_url_ips(raw_url: &str) -> Result<Vec<IpAddr>, String> {
     }
     Ok(ips)
 }
+
+#[cfg(test)]
+mod token_store_unit_tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::{Json, Router};
+    use ou_http_kit::ssrf::AllowlistEntry;
+    use serde_json::json;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn token_store_helpers_missing_tokens_lock_timeout_and_idle_failure(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // provider_display_name all arms
+        assert_eq!(provider_display_name("Zoom"), "Zoom");
+        assert_eq!(provider_display_name("GoogleMeet"), "Google Meet");
+        assert_eq!(provider_display_name("MicrosoftTeams"), "Microsoft Teams");
+        assert_eq!(provider_display_name("Custom"), "Custom");
+
+        // resolve_url_ips IP literal, localhost DNS, invalid DNS, invalid URL, no host
+        assert_eq!(
+            resolve_url_ips("http://127.0.0.1:8080/tok").await?,
+            vec!["127.0.0.1".parse::<IpAddr>()?]
+        );
+        assert!(!resolve_url_ips("http://localhost:8080/tok")
+            .await?
+            .is_empty());
+        assert!(
+            resolve_url_ips("https://nonexistent.invalid.oneuptime.test/tok")
+                .await
+                .is_err_and(|e| e.contains("DNS resolution failed"))
+        );
+        assert!(resolve_url_ips("not a url").await.is_err());
+        assert!(resolve_url_ips("mailto:a@b.com").await.is_err());
+
+        // Mock token endpoint that returns HTTP 200 `{}` (missing access_token)
+        let app = Router::new().fallback(any(|| async { (StatusCode::OK, Json(json!({}))) }));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            srv.abort();
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'VC Token Test', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project_id)
+        .bind(format!("vc-tok-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let secret = "0123456789abcdef0123456789abcdef";
+        let policy = SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: AllowlistEntry::parse("127.0.0.1")
+                .into_iter()
+                .chain(AllowlistEntry::parse("localhost"))
+                .collect(),
+            ..SsrfPolicy::default()
+        };
+        let endpoints = VideoCallProviderEndpoints {
+            zoom_client_id: Some("z-cid".to_owned()),
+            zoom_client_secret: Some("z-csec".to_owned()),
+            zoom_token_url: format!("{base}/zoom/token"),
+            google_client_id: Some("g-cid".to_owned()),
+            google_client_secret: Some("g-csec".to_owned()),
+            google_token_url: format!("{base}/google/token"),
+            microsoft_client_id: Some("m-cid".to_owned()),
+            microsoft_client_secret: Some("m-csec".to_owned()),
+            microsoft_sign_in_origin: base.clone(),
+            ..VideoCallProviderEndpoints::default()
+        };
+        let store = UnifiedVideoCallTokenStore::new(endpoints.clone(), secret, None)
+            .with_ssrf_policy(policy.clone())
+            .with_lock_timeouts(Duration::from_secs(5), Duration::from_millis(120));
+
+        // 1. NotFound on nonexistent connection
+        let missing = store
+            .get_access_token(&pool, Uuid::new_v4(), Some(project_id), Utc::now())
+            .await;
+        assert!(matches!(missing, Err(VideoCallTokenError::NotFound(_))));
+
+        let insert_conn = |id: Uuid,
+                           provider: &str,
+                           auth_method: &str,
+                           acct: Option<&str>,
+                           secrets_val: Value| {
+            let pool = pool.clone();
+            let provider = provider.to_owned();
+            let auth_method = auth_method.to_owned();
+            let acct = acct.map(str::to_owned);
+            async move {
+                let enc = ou_crypto::encrypt(&secrets_val.to_string(), secret);
+                sqlx::query(
+                    r#"INSERT INTO "VideoCallConnection"
+                       ("_id", "projectId", "name", "provider", "authMethod", "connectedAccountId", "secrets", "createdAt", "updatedAt", "version")
+                       VALUES ($1, $2, 'Test', $3, $4, $5, $6, NOW(), NOW(), 1)"#,
+                )
+                .bind(id)
+                .bind(project_id)
+                .bind(provider)
+                .bind(auth_method)
+                .bind(acct)
+                .bind(enc)
+                .execute(&pool)
+                .await?;
+                Ok::<_, Box<dyn std::error::Error>>(())
+            }
+        };
+
+        // 2. Blank provider -> MissingCredential
+        let blank_prov_id = Uuid::new_v4();
+        insert_conn(blank_prov_id, "   ", "OAuth", None, json!({})).await?;
+        assert!(matches!(
+            store
+                .get_access_token(&pool, blank_prov_id, Some(project_id), Utc::now())
+                .await,
+            Err(VideoCallTokenError::MissingCredential(_))
+        ));
+
+        // 3. OAuth missing refreshToken -> MissingCredential (uses provider_display_name)
+        let no_refresh_id = Uuid::new_v4();
+        insert_conn(
+            no_refresh_id,
+            "GoogleMeet",
+            "OAuth",
+            Some("g-acct-1"),
+            json!({}),
+        )
+        .await?;
+        assert!(matches!(
+            store
+                .get_access_token(&pool, no_refresh_id, Some(project_id), Utc::now())
+                .await,
+            Err(VideoCallTokenError::MissingCredential(_))
+        ));
+
+        // 4. Zoom / Google / Teams OAuth token endpoints returning 200 {} -> InvalidResponse
+        for (prov, acct) in [
+            ("Zoom", "z-empty"),
+            ("GoogleMeet", "g-empty"),
+            ("MicrosoftTeams", "m-empty"),
+        ] {
+            let cid = Uuid::new_v4();
+            insert_conn(
+                cid,
+                prov,
+                "OAuth",
+                Some(acct),
+                json!({ "refreshToken": "rt-1", "accessToken": "old", "accessTokenExpiresAt": "2020-01-01T00:00:00Z" }),
+            )
+            .await?;
+            let err = store
+                .get_access_token(&pool, cid, Some(project_id), Utc::now())
+                .await;
+            assert!(
+                matches!(err, Err(VideoCallTokenError::InvalidResponse(_))),
+                "expected InvalidResponse for {prov}, got {err:?}"
+            );
+        }
+
+        // 5. Google AppCredentials legacy refresh token returning 200 {} -> InvalidResponse
+        let g_app_id = Uuid::new_v4();
+        insert_conn(
+            g_app_id,
+            "GoogleMeet",
+            "AppCredentials",
+            None,
+            json!({ "refreshToken": "rt-app", "clientId": "c", "clientSecret": "s" }),
+        )
+        .await?;
+        assert!(matches!(
+            store
+                .get_access_token(&pool, g_app_id, Some(project_id), Utc::now())
+                .await,
+            Err(VideoCallTokenError::InvalidResponse(_))
+        ));
+
+        // 6. Teams OAuth not configured -> NotConfigured
+        let unconf_endpoints = VideoCallProviderEndpoints {
+            microsoft_client_id: None,
+            microsoft_client_secret: None,
+            ..endpoints.clone()
+        };
+        let unconf_store = UnifiedVideoCallTokenStore::new(unconf_endpoints, secret, None);
+        let m_unconf_id = Uuid::new_v4();
+        insert_conn(
+            m_unconf_id,
+            "MicrosoftTeams",
+            "OAuth",
+            Some("m-unconf"),
+            json!({ "refreshToken": "rt-1" }),
+        )
+        .await?;
+        assert!(matches!(
+            unconf_store
+                .get_access_token(&pool, m_unconf_id, Some(project_id), Utc::now())
+                .await,
+            Err(VideoCallTokenError::NotConfigured(_))
+        ));
+
+        // 7. PG advisory lock timeout while another connection holds the exact FNV-1a lock key
+        let locked_id = Uuid::new_v4();
+        insert_conn(
+            locked_id,
+            "Zoom",
+            "OAuth",
+            Some("z-contended"),
+            json!({ "refreshToken": "rt-locked" }),
+        )
+        .await?;
+        let sign_in_key = video_call_sign_in_key("Zoom", Some("z-contended"), locked_id);
+        let adv_key = fnv1a_i64(&format!("{VIDEO_CALL_OAUTH_LOCK_NAMESPACE}:{sign_in_key}"));
+        let mut holder = pool.acquire().await?;
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(adv_key)
+            .execute(&mut *holder)
+            .await?;
+        let lock_err = store
+            .get_access_token(&pool, locked_id, Some(project_id), Utc::now())
+            .await;
+        assert!(matches!(lock_err, Err(VideoCallTokenError::Lock(_))));
+
+        // 8. keep_idle_sign_ins_alive hits both lock-acquire failure (on z-contended) and refresh failure!
+        let stale_at = Utc::now() - ChronoDuration::days(30);
+        sqlx::query(r#"UPDATE "VideoCallConnection" SET "updatedAt" = $1 WHERE "projectId" = $2"#)
+            .bind(stale_at)
+            .bind(project_id)
+            .execute(&pool)
+            .await?;
+        let _summary = store.keep_sign_ins_alive(&pool, 10, Utc::now()).await?;
+
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(adv_key)
+            .execute(&mut *holder)
+            .await?;
+        drop(holder);
+
+        // 9. Network failure on closed port (with pinned-DNS SSRF client via localhost)
+        let dead_endpoints = VideoCallProviderEndpoints {
+            zoom_token_url: "http://localhost:1/zoom/token".to_owned(),
+            ..endpoints
+        };
+        let dead_store =
+            UnifiedVideoCallTokenStore::new(dead_endpoints, secret, None).with_ssrf_policy(policy);
+        let net_err = dead_store
+            .get_access_token(&pool, locked_id, Some(project_id), Utc::now())
+            .await;
+        assert!(matches!(net_err, Err(VideoCallTokenError::Network(_))));
+
+        srv.abort();
+        Ok(())
+    }
+}

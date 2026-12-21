@@ -260,3 +260,6 @@ impl RecordChannels {
         Ok(channel)
     }
 }
+
+#[cfg(test)]
+mod wave_d_tests;

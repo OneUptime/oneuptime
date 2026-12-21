@@ -649,3 +649,299 @@ pub(super) async fn create_teams_calendar_meeting(
         }
     }
 }
+
+#[cfg(test)]
+mod providers_unit_tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use axum::routing::{any, delete, patch, post};
+    use axum::{Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    fn resp(status: u16, body: Value) -> ProviderHttpResponse {
+        let body_text = body.to_string();
+        let json = body.as_object().cloned();
+        ProviderHttpResponse {
+            status,
+            ok: (200..300).contains(&status),
+            body_text,
+            json,
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_error_formatters_and_teams_calendar_failure_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // google_token_error all branches
+        let g1 = google_token_error(
+            &resp(
+                401,
+                json!({ "error": "unauthorized_client", "error_description": "dwd" }),
+            ),
+            "alice@example.com",
+            "hint",
+        );
+        assert!(g1.contains("act as alice@example.com"));
+        let g2 = google_token_error(
+            &resp(
+                400,
+                json!({ "error": "invalid_grant", "error_description": "Invalid JWT Signature" }),
+            ),
+            "alice@example.com",
+            "hint",
+        );
+        assert!(g2.contains("deleted or disabled"));
+        let g3 = google_token_error(
+            &resp(
+                400,
+                json!({ "error": "invalid_grant", "error_description": "unknown user" }),
+            ),
+            "alice@example.com",
+            "hint",
+        );
+        assert!(g3.contains("active user"));
+        let g4 = google_token_error(
+            &resp(502, json!({ "error": "server_error" })),
+            "alice@example.com",
+            "hint",
+        );
+        assert!(g4.contains("HTTP 502"));
+
+        // teams_token_error missing tenant & generic
+        let t1 = teams_token_error(&resp(
+            400,
+            json!({ "error_description": "AADSTS90002: Tenant not found" }),
+        ));
+        assert!(t1.contains("no tenant with this Directory"));
+        let t2 = teams_token_error(&resp(500, json!({ "error_description": "boom" })));
+        assert!(t2.contains("HTTP 500"));
+
+        // zoom_meeting_error S2S missing scope & rejected token
+        let z1 = zoom_meeting_error(
+            &resp(
+                400,
+                json!({ "code": 4711, "message": "Invalid access token, does not contain scopes" }),
+            ),
+            "host@example.com",
+            false,
+        );
+        assert!(z1.contains(ZOOM_MEETING_SCOPE));
+        let z2 = zoom_meeting_error(
+            &resp(
+                401,
+                json!({ "code": 124, "message": "Invalid access token" }),
+            ),
+            "host@example.com",
+            false,
+        );
+        assert!(z2.contains("Server-to-Server OAuth"));
+
+        // google_meeting_error SERVICE_DISABLED (sign-in & SA) + SA 403 delegation hint
+        let gm1 = google_meeting_error(
+            &resp(
+                403,
+                json!({ "error": { "status": "PERMISSION_DENIED", "message": "SERVICE_DISABLED" } }),
+            ),
+            "alice@example.com",
+            true,
+            None,
+        );
+        assert!(gm1.contains("server administrator"));
+        let gm2 = google_meeting_error(
+            &resp(
+                403,
+                json!({ "error": { "message": "API has not been used in project" } }),
+            ),
+            "alice@example.com",
+            false,
+            Some("delegate"),
+        );
+        assert!(gm2.contains("service account's Google Cloud project"));
+        let gm3 = google_meeting_error(
+            &resp(
+                403,
+                json!({ "error": { "code": 403, "message": "forbidden" } }),
+            ),
+            "alice@example.com",
+            false,
+            Some("enable DWD"),
+        );
+        assert!(gm3.contains("enable DWD"));
+
+        // teams_subject empty fallback
+        assert_eq!(teams_subject("   "), "Incident call");
+
+        let organizer = TeamsOrganizer {
+            path: "/me".to_owned(),
+            label: "alice@example.com".to_owned(),
+            is_sign_in: true,
+            client_id: None,
+        };
+        let req = VideoCallMeetingRequest {
+            title: "   ".to_owned(),
+            description: Some("desc".to_owned()),
+            record_and_transcribe: true,
+        };
+        let client = http_client()?;
+
+        // Network errors on closed port
+        assert!(find_teams_calendar_meeting_id(
+            &client,
+            "http://127.0.0.1:1",
+            "tok",
+            &organizer,
+            "https://teams.microsoft.com/l/meetup-join/1",
+            Duration::ZERO,
+        )
+        .await
+        .is_err_and(|e| e.message.contains("did not answer")));
+        assert!(set_teams_recorded_meeting_options(
+            &client,
+            "http://127.0.0.1:1",
+            "tok",
+            &organizer,
+            Some("everyone"),
+            "mtg-1",
+        )
+        .await
+        .is_err_and(|e| e.message.contains("did not answer")));
+        assert!(create_teams_calendar_meeting(
+            &client,
+            "http://127.0.0.1:1",
+            "tok",
+            &organizer,
+            None,
+            &req,
+            Duration::ZERO,
+            None,
+        )
+        .await
+        .is_err_and(|e| e.message.contains("did not answer")));
+
+        // Mock Graph server for missing joinWebUrl, lookup 403, calendar missing event id,
+        // calendar missing onlineMeeting.joinUrl (triggers DELETE cleanup!)
+        let mode = Arc::new(AtomicUsize::new(0));
+        let deletes = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/v1.0/me/onlineMeetings",
+                post(|| async { (StatusCode::OK, Json(json!({ "id": "m1" }))) }).get({
+                    let mode = Arc::clone(&mode);
+                    move || {
+                        let mode = Arc::clone(&mode);
+                        async move {
+                            if mode.load(Ordering::SeqCst) == 0 {
+                                (
+                                    StatusCode::FORBIDDEN,
+                                    Json(json!({ "error": { "message": "denied" } })),
+                                )
+                            } else {
+                                (StatusCode::OK, Json(json!({ "value": [] })))
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1.0/me/onlineMeetings/{id}",
+                patch(|| async {
+                    (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "error": { "message": "patch denied" } })),
+                    )
+                }),
+            )
+            .route(
+                "/v1.0/me/events",
+                post({
+                    let mode = Arc::clone(&mode);
+                    move || {
+                        let mode = Arc::clone(&mode);
+                        async move {
+                            match mode.load(Ordering::SeqCst) {
+                                0 => (StatusCode::OK, Json(json!({ "subject": "no-id" }))),
+                                _ => (
+                                    StatusCode::OK,
+                                    Json(json!({ "id": "ev-no-teams", "onlineMeeting": {} })),
+                                ),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1.0/me/events/{id}",
+                delete({
+                    let deletes = Arc::clone(&deletes);
+                    move || {
+                        let deletes = Arc::clone(&deletes);
+                        async move {
+                            deletes.fetch_add(1, Ordering::SeqCst);
+                            StatusCode::NO_CONTENT
+                        }
+                    }
+                }),
+            )
+            .fallback(any(|| async { StatusCode::NOT_FOUND }));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // Missing joinWebUrl on direct onlineMeeting
+        assert!(
+            create_teams_online_meeting(&client, &base, "tok", &organizer, None, &req, None,)
+                .await
+                .is_err_and(|e| e.contains("returned no join link"))
+        );
+
+        // Lookup HTTP 403 refusal
+        mode.store(0, Ordering::SeqCst);
+        assert!(find_teams_calendar_meeting_id(
+            &client,
+            &base,
+            "tok",
+            &organizer,
+            "https://teams.microsoft.com/l/meetup-join/1",
+            Duration::ZERO,
+        )
+        .await
+        .is_err());
+
+        // Calendar event returned without id
+        assert!(create_teams_calendar_meeting(
+            &client,
+            &base,
+            "tok",
+            &organizer,
+            None,
+            &req,
+            Duration::ZERO,
+            None,
+        )
+        .await
+        .is_err_and(|e| e.message.contains("returned no event")));
+
+        // Calendar event returned without Teams onlineMeeting.joinUrl -> cleans up via DELETE!
+        mode.store(1, Ordering::SeqCst);
+        assert!(create_teams_calendar_meeting(
+            &client,
+            &base,
+            "tok",
+            &organizer,
+            None,
+            &req,
+            Duration::ZERO,
+            None,
+        )
+        .await
+        .is_err_and(|e| e.message.contains("Microsoft Teams license")));
+        assert_eq!(deletes.load(Ordering::SeqCst), 1);
+
+        srv.abort();
+        Ok(())
+    }
+}
