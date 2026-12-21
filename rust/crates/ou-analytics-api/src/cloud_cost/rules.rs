@@ -1480,4 +1480,138 @@ mod tests {
         assert_eq!(none.sql, "((((0))))");
         Ok(())
     }
+
+    #[test]
+    fn field_names_operators_label_app_and_eb_predicates_cover_all_branches() -> Result<(), String>
+    {
+        for (field, name) in [
+            (Field::Account, "account"),
+            (Field::Provider, "provider"),
+            (Field::Service, "service"),
+            (Field::Region, "region"),
+            (Field::Resource, "resource"),
+            (Field::Tag, "tag"),
+            (Field::OwnerTeam, "ownerTeam"),
+            (Field::Label, "label"),
+            (Field::Environment, "environment"),
+            (Field::App, "app"),
+            (Field::KubernetesCluster, "kubernetesCluster"),
+            (Field::KubernetesNamespace, "kubernetesNamespace"),
+        ] {
+            assert_eq!(field.as_str(), name);
+            assert_eq!(Field::read(name), Some(field));
+        }
+        assert_eq!(Field::read("unknown"), None);
+
+        // Text operators: startsWith, endsWith, contains, doesNotContain, exists, doesNotExist
+        let text_rules = read_rules(Some(&json!([
+            {
+                "conditions": [
+                    { "field": "service", "operator": "startsWith", "values": ["Amazon"] },
+                    { "field": "region", "operator": "endsWith", "values": ["east-1"] },
+                    { "field": "resource", "operator": "contains", "values": ["prod"] },
+                    { "field": "kubernetesNamespace", "operator": "doesNotContain", "values": ["kube"] },
+                    { "field": "tag", "operator": "doesNotExist", "key": "temp" }
+                ]
+            }
+        ])))?;
+        let text_sql = rules_predicate(&text_rules, &Facts::default()).sql;
+        assert!(text_sql.contains("startsWith("));
+        assert!(text_sql.contains("endsWith("));
+        assert!(text_sql.contains("multiSearchAnyCaseInsensitiveUTF8("));
+        assert!(text_sql.contains("NOT ("));
+
+        // Label predicate matching both resource class_labels and account_labels
+        let lbl_id = "11111111-1111-4000-8000-000000000001";
+        let env_eb_id = "22222222-2222-4000-8000-000000000001";
+        let env_run_id = "22222222-2222-4000-8000-000000000002";
+        let app_eb_id = "33333333-3333-4000-8000-000000000001";
+        let app_run_id = "33333333-3333-4000-8000-000000000002";
+        let app_empty_id = "33333333-3333-4000-8000-000000000003";
+        let app_orphan_id = "33333333-3333-4000-8000-000000000004";
+
+        let mut facts = Facts {
+            class_labels: vec![vec![lbl_id.to_string()]],
+            account_labels: BTreeMap::from([("acct-1".to_string(), vec![lbl_id.to_string()])]),
+            environments: vec![
+                EnvironmentFact {
+                    id: env_eb_id.to_string(),
+                    platform: ELASTIC_BEANSTALK.to_string(),
+                    account_id: "1111".to_string(),
+                    region: "us-east-1".to_string(),
+                    services: Vec::new(),
+                    is_elastic_beanstalk: true,
+                    is_only_of_platform_in_account: false,
+                },
+                EnvironmentFact {
+                    id: env_run_id.to_string(),
+                    platform: "aws_app_runner".to_string(),
+                    account_id: "1111".to_string(),
+                    region: "us-west-2".to_string(),
+                    services: Vec::new(),
+                    is_elastic_beanstalk: false,
+                    is_only_of_platform_in_account: true,
+                },
+            ],
+            apps: vec![
+                AppFact {
+                    id: app_eb_id.to_string(),
+                    environment_id: env_eb_id.to_string(),
+                    resource_ids: Vec::new(),
+                    elastic_beanstalk_name: Some("eb-prod".to_string()),
+                },
+                AppFact {
+                    id: app_run_id.to_string(),
+                    environment_id: env_run_id.to_string(),
+                    resource_ids: vec!["res-1".to_string()],
+                    elastic_beanstalk_name: None,
+                },
+                AppFact {
+                    id: app_empty_id.to_string(),
+                    environment_id: env_run_id.to_string(),
+                    resource_ids: Vec::new(),
+                    elastic_beanstalk_name: None,
+                },
+                AppFact {
+                    id: app_orphan_id.to_string(),
+                    environment_id: "missing-env".to_string(),
+                    resource_ids: vec!["res-2".to_string()],
+                    elastic_beanstalk_name: None,
+                },
+            ],
+            ..Facts::default()
+        };
+        let complex_rules = read_rules(Some(&json!([
+            { "conditions": [{ "field": "label", "operator": "is", "values": [lbl_id] }] },
+            { "conditions": [{ "field": "environment", "operator": "is", "values": [env_eb_id, env_run_id] }] },
+            { "conditions": [{ "field": "app", "operator": "is", "values": [app_eb_id, app_run_id, app_empty_id, app_orphan_id] }] }
+        ])))?;
+        let complex_sql = rules_predicate(&complex_rules, &facts).sql;
+        assert!(complex_sql.contains("toString(factClass)"));
+        assert!(complex_sql.contains("lowerUTF8(toString(cloudAccountId))"));
+        assert!(complex_sql.contains("lowerUTF8(resourceId)"));
+        assert!(complex_sql.contains("lowerUTF8(tags["));
+
+        // Rule with empty conditions produces "0"
+        let empty_rule = vec![Rule {
+            conditions: Vec::new(),
+        }];
+        assert!(rules_predicate(&empty_rule, &facts).sql.contains('0'));
+        facts.environments.clear();
+        assert!(rules_predicate(&complex_rules, &facts)
+            .sql
+            .contains("factClass"));
+
+        // rules_json round-trip (with tag key and without)
+        let tag_rules = read_rules(Some(&json!([
+            { "conditions": [
+                { "field": "tag", "operator": "is", "key": "env", "values": ["prod"] },
+                { "field": "service", "operator": "is", "values": ["EC2"] }
+            ] }
+        ])))?;
+        let serialized = rules_json(&tag_rules);
+        assert_eq!(serialized[0]["conditions"][0]["key"], "env");
+        assert!(serialized[0]["conditions"][1].get("key").is_none());
+        Ok(())
+    }
 }

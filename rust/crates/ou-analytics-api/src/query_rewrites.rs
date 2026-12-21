@@ -1259,4 +1259,109 @@ mod tests {
             ]))
         );
     }
+
+    #[test]
+    fn simple_facet_specs_entity_keys_and_selections_cover_all_variants() {
+        let pid = "00000000-0000-0000-0000-000000000001";
+        for key in [
+            "hostId",
+            "dockerHostId",
+            "podmanHostId",
+            "kubernetesClusterId",
+            "dockerSwarmClusterId",
+            "proxmoxClusterId",
+            "openStackCloudId",
+            "vmwareVCenterId",
+            "xcpNgPoolId",
+            "cephClusterId",
+            "storageArrayId",
+            "serverlessFunctionId",
+            "iotFleetId",
+        ] {
+            let spec = simple_facet_spec(key);
+            assert!(spec.is_some(), "missing spec for {key}");
+            if let Some(s) = spec {
+                assert!(!s.pg_table.is_empty());
+                if let Some(f) = s.entity_key_fn {
+                    assert_eq!(f(pid, "example-name").len(), 16);
+                }
+            }
+        }
+        assert!(simple_facet_spec("unknownFacet").is_none());
+        assert_eq!(key_for_database_server_row(pid, "row-1").len(), 16);
+        assert!(
+            key_for_database_endpoint(pid, "db.internal:5432@prod-k8s", Some("postgresql"))
+                .is_some()
+        );
+        assert!(key_for_database_endpoint(pid, "", Some("postgresql")).is_none());
+
+        // parse_resource_filter_selections: array dedup, single string, unknown key, blanks
+        let sel = parse_resource_filter_selections(Some(&json!({
+            "hostId": [" a ", "a", "", "b"],
+            "serviceId": " svc-1 ",
+            "unknownId": ["x"],
+            "monitorId": 123
+        })));
+        assert_eq!(
+            sel.get("hostId"),
+            Some(&vec!["a".to_string(), "b".to_string()])
+        );
+        assert_eq!(sel.get("serviceId"), Some(&vec!["svc-1".to_string()]));
+        assert!(!sel.contains_key("unknownId"));
+        assert!(!sel.contains_key("monitorId"));
+        assert!(parse_resource_filter_selections(None).is_empty());
+
+        // extract_member_entity_keys: Object, Array of strings, Array of {key}, invalid
+        let k1 = "0123456789abcdef";
+        let k2 = "FEDCBA9876543210";
+        assert_eq!(
+            extract_member_entity_keys(&json!({ k1: true, "short": true })),
+            vec![k1.to_string()]
+        );
+        assert_eq!(
+            extract_member_entity_keys(&json!([k1, { "key": k2 }, "bad", 42])),
+            vec![k1.to_string(), k2.to_ascii_lowercase()]
+        );
+        assert!(extract_member_entity_keys(&json!(123)).is_empty());
+
+        // Watchlist name collection, CIDR check, LoadedWatchlist encoding & rewrite
+        let mut query = json!({
+            "and": [
+                { "src": { "_type": "OnWatchlist", "value": " Blocklist " } },
+                { "dst": { "_type": "NotOnWatchlist", "value": "Allowlist" } },
+                { "blank": { "_type": "OnWatchlist", "value": "   " } }
+            ]
+        });
+        let mut names = Vec::new();
+        collect_watchlist_names(&query, &mut names);
+        assert_eq!(names, vec!["Blocklist", "Allowlist"]);
+        assert!(!contains_bound_watchlist_operator(&query));
+
+        assert!(is_valid_ip_cidr("10.0.0.0/8"));
+        assert!(!is_valid_ip_cidr("10.0.0.0/33"));
+        assert!(is_valid_ip_cidr("2001:db8::/64"));
+        assert!(!is_valid_ip_cidr("2001:db8::/129"));
+        assert!(!is_valid_ip_cidr("not-a-cidr"));
+        assert!(!is_valid_ip_cidr("10.0.0.1/abc"));
+
+        let wl = LoadedWatchlist {
+            exact_values: vec!["1.2.3.4".to_string()],
+            patterns: vec!["*.evil.com".to_string()],
+            ranges: vec!["10.0.0.0/8".to_string()],
+            threat_intel_feed: Some(json!({ "id": "feed-1" })),
+        };
+        assert!(wl.estimated_url_bytes() > 0);
+        let mut loaded = HashMap::new();
+        loaded.insert(normalize_watchlist_name_key("Blocklist"), wl.clone());
+        loaded.insert(normalize_watchlist_name_key("Allowlist"), wl);
+        rewrite_watchlist_operators(&mut query, &loaded);
+        assert!(contains_bound_watchlist_operator(&query));
+
+        assert!(format_missing_watchlists_message(&["Alpha".to_string()])
+            .contains("Watchlist \"Alpha\""));
+        assert!(
+            format_missing_watchlists_message(&["A".to_string(), "B".to_string()])
+                .contains("Watchlists")
+        );
+    }
 }

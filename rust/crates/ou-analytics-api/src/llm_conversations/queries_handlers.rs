@@ -1406,3 +1406,91 @@ pub(crate) async fn llm_answer_stats(
     };
     Ok((StatusCode::OK, Json(resp)).into_response())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn llm_query_handler_parsers_cover_all_variants() {
+        let mut body = Map::new();
+        assert!(read_issue_filter(&body).is_none());
+        body.insert("issue".into(), json!("any"));
+        assert!(matches!(
+            read_issue_filter(&body),
+            Some(LlmIssueFilter::Any)
+        ));
+        body.insert("issue".into(), json!("failed"));
+        assert!(matches!(
+            read_issue_filter(&body),
+            Some(LlmIssueFilter::One(_))
+        ));
+        body.insert("issue".into(), json!("not-a-real-issue"));
+        assert!(read_issue_filter(&body).is_none());
+
+        assert_eq!(clamp_usize(Some(&json!(5)), 10, 1, 20), 5);
+        assert_eq!(clamp_usize(Some(&json!(0)), 10, 1, 20), 1);
+        assert_eq!(clamp_usize(Some(&json!(99)), 10, 1, 20), 20);
+        assert_eq!(clamp_usize(Some(&json!(7.9)), 10, 1, 20), 7);
+        assert_eq!(clamp_usize(Some(&json!(" 12 ")), 10, 1, 20), 12);
+        assert_eq!(clamp_usize(Some(&json!("bad")), 10, 1, 20), 10);
+        assert_eq!(clamp_usize(None, 10, 1, 20), 10);
+
+        let fallback = Utc::now();
+        assert_eq!(read_body_date(None, fallback), fallback);
+        let parsed = read_body_date(Some(&json!("2026-05-01T00:00:00Z")), fallback);
+        assert_ne!(parsed, fallback);
+
+        let uid = "11111111-1111-1111-1111-111111111111";
+        let svcs: Map<String, Value> = json!({
+            "serviceIds": [uid, { "value": uid }, "not-a-uuid", "  "]
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        assert_eq!(
+            read_service_ids(&svcs, "serviceIds"),
+            Some(vec![uid.to_string(), "not-a-uuid".to_string()])
+        );
+        assert_eq!(
+            read_valid_uuid_service_ids(&svcs, "serviceIds"),
+            Some(vec![uid.to_string()])
+        );
+        assert!(read_valid_uuid_service_ids(&Map::new(), "serviceIds").is_none());
+
+        // Row readers & partial JSON message extraction
+        let row: Map<String, Value> = json!({
+            "f_num": 1.5,
+            "f_int": -2,
+            "f_u": 4u64,
+            "f_str": " 3.25 ",
+            "f_blank": "  ",
+            "i_u": 9u64,
+            "i_s": " -11 ",
+            "i_f": 7.8,
+            "arr": ["a", "", "b"]
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        assert!((json_f64(&row, "f_num") - 1.5).abs() < 1e-9);
+        assert!((json_f64(&row, "f_int") + 2.0).abs() < 1e-9);
+        assert!((json_f64(&row, "f_u") - 4.0).abs() < 1e-9);
+        assert!((json_f64(&row, "f_str") - 3.25).abs() < 1e-9);
+        assert_eq!(json_opt_f64(None), None);
+        assert_eq!(json_opt_f64(Some(&Value::Null)), None);
+        assert_eq!(json_opt_f64(row.get("f_blank")), None);
+        assert_eq!(json_opt_f64(row.get("f_str")), Some(3.25));
+        assert_eq!(json_opt_f64(row.get("f_int")), Some(-2.0));
+        assert_eq!(json_i64(&row, "i_u"), 9);
+        assert_eq!(json_i64(&row, "i_s"), -11);
+        assert_eq!(json_i64(&row, "i_f"), 7);
+        assert_eq!(json_string_array(&row, "arr"), vec!["a", "b"]);
+        assert!(!format_epoch_ms_iso(1_700_000_000_000).is_empty());
+
+        let partial = r#"[{"role":"user","content":"Line1\nLine2\r\t\"quoted\"\\\/x"}]"#;
+        let extracted = extract_partial_json_message_text(partial);
+        assert_eq!(extracted.as_deref(), Some("Line1\nLine2\r\t\"quoted\"\\/x"));
+        assert!(extract_partial_json_message_text(r#"{"role":"user","content":"   "}"#).is_none());
+    }
+}

@@ -869,3 +869,293 @@ fn translate_prometheus_series(
     out.request = OtlpMetricsRequest { resource_metrics };
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::ProtoWriter;
+
+    fn zigzag64(v: i64) -> u64 {
+        ((v << 1) ^ (v >> 63)) as u64
+    }
+
+    fn zigzag32(v: i32) -> u64 {
+        u64::from(((v << 1) ^ (v >> 31)) as u32)
+    }
+
+    fn write_prom_label(w: &mut ProtoWriter, k: &str, v: &str) {
+        let mut lw = ProtoWriter::new();
+        lw.write_string_field(1, k);
+        lw.write_string_field(2, v);
+        w.write_bytes_field(1, &lw.into_bytes());
+    }
+
+    fn encode_span(offset: i32, length: u32) -> Vec<u8> {
+        let mut sw = ProtoWriter::new();
+        sw.write_varint_field(1, zigzag32(offset));
+        sw.write_varint_field(2, u64::from(length));
+        sw.into_bytes()
+    }
+
+    #[test]
+    fn decodes_prometheus_v1_metrics_metadata_exemplars_native_histograms_and_refusals() {
+        assert!(is_prometheus_v2_content_type(
+            "application/x-protobuf;proto=io.prometheus.write.v2.Request"
+        ));
+        assert!(!is_prometheus_v2_content_type("application/x-protobuf"));
+
+        let mut req = ProtoWriter::new();
+
+        // Series 1: Counter with exemplar, valid sample, negative ts sample, NaN staleness, and exponential histogram
+        let mut ts1 = ProtoWriter::new();
+        write_prom_label(&mut ts1, "__name__", "http_requests_total");
+        write_prom_label(&mut ts1, "job", "api");
+        write_prom_label(&mut ts1, "instance", "10.0.0.1:8080");
+        write_prom_label(&mut ts1, "le", "0.5");
+        // valid sample
+        let mut s1 = ProtoWriter::new();
+        s1.write_f64_field(1, 42.0);
+        s1.write_varint_field(2, 1_700_000_000_000);
+        ts1.write_bytes_field(2, &s1.into_bytes());
+        // NaN staleness sample (counted, skipped from points)
+        let mut s_nan = ProtoWriter::new();
+        s_nan.write_f64_field(1, f64::NAN);
+        s_nan.write_varint_field(2, 1_700_000_001_000);
+        ts1.write_bytes_field(2, &s_nan.into_bytes());
+        // negative ts sample (refused)
+        let mut s_neg = ProtoWriter::new();
+        s_neg.write_f64_field(1, 1.0);
+        s_neg.write_varint_field(2, (-5i64) as u64);
+        ts1.write_bytes_field(2, &s_neg.into_bytes());
+        // exemplar with trace_id & span_id
+        let mut ex = ProtoWriter::new();
+        write_prom_label(&mut ex, "trace_id", "0123456789abcdef0123456789abcdef");
+        write_prom_label(&mut ex, "span_id", "0123456789abcdef");
+        ex.write_f64_field(2, 0.25);
+        ex.write_varint_field(3, 1_700_000_000_000);
+        ts1.write_bytes_field(3, &ex.into_bytes());
+        // exponential native histogram (int deltas + negative float counts + multi-span gap)
+        let mut h1 = ProtoWriter::new();
+        h1.write_varint_field(1, 10);
+        h1.write_f64_field(3, 12.5);
+        h1.write_varint_field(4, zigzag32(2));
+        h1.write_f64_field(5, 0.001);
+        h1.write_varint_field(6, 2);
+        h1.write_bytes_field(11, &encode_span(1, 2));
+        h1.write_bytes_field(11, &encode_span(2, 1));
+        h1.write_varint_field(12, zigzag64(3));
+        h1.write_varint_field(12, zigzag64(-1));
+        h1.write_varint_field(12, zigzag64(2));
+        h1.write_bytes_field(8, &encode_span(0, 2));
+        h1.write_f64_field(10, 1.4);
+        h1.write_f64_field(10, -2.0);
+        h1.write_varint_field(15, 1_700_000_000_000);
+        h1.write_varint_field(17, 1_699_999_000_000);
+        ts1.write_bytes_field(4, &h1.into_bytes());
+        // custom-bucket histogram (schema == -53) + float count/zero_count + packed counts/bounds
+        let mut h2 = ProtoWriter::new();
+        h2.write_f64_field(2, 5.0);
+        h2.write_f64_field(3, 7.5);
+        h2.write_varint_field(4, zigzag32(-53));
+        h2.write_f64_field(7, 1.0);
+        h2.write_bytes_field(11, &encode_span(0, 2));
+        let mut packed_pos_counts = Vec::new();
+        packed_pos_counts.extend_from_slice(&2.0f64.to_le_bytes());
+        packed_pos_counts.extend_from_slice(&3.0f64.to_le_bytes());
+        h2.write_bytes_field(13, &packed_pos_counts);
+        let mut packed_bounds = Vec::new();
+        packed_bounds.extend_from_slice(&0.1f64.to_le_bytes());
+        packed_bounds.extend_from_slice(&1.0f64.to_le_bytes());
+        h2.write_bytes_field(16, &packed_bounds);
+        h2.write_varint_field(15, 1_700_000_000_000);
+        ts1.write_bytes_field(4, &h2.into_bytes());
+        // unreadable histogram (too few deltas for span length) + negative ts histogram
+        let mut h_bad = ProtoWriter::new();
+        h_bad.write_varint_field(4, zigzag32(0));
+        h_bad.write_bytes_field(11, &encode_span(0, 5));
+        h_bad.write_varint_field(15, 1_700_000_000_000);
+        ts1.write_bytes_field(4, &h_bad.into_bytes());
+        let mut h_bad_custom = ProtoWriter::new();
+        h_bad_custom.write_varint_field(4, zigzag32(-53));
+        h_bad_custom.write_bytes_field(11, &encode_span(0, 5));
+        h_bad_custom.write_varint_field(15, 1_700_000_000_000);
+        ts1.write_bytes_field(4, &h_bad_custom.into_bytes());
+        let mut h_neg = ProtoWriter::new();
+        h_neg.write_varint_field(15, (-1i64) as u64);
+        ts1.write_bytes_field(4, &h_neg.into_bytes());
+        req.write_bytes_field(1, &ts1.into_bytes());
+
+        // Series 2: non-monotonic _sum metric
+        let mut ts2 = ProtoWriter::new();
+        write_prom_label(&mut ts2, "__name__", "req_duration_sum");
+        let mut s2 = ProtoWriter::new();
+        s2.write_f64_field(1, 3.5);
+        s2.write_varint_field(2, 1_700_000_000_000);
+        ts2.write_bytes_field(2, &s2.into_bytes());
+        req.write_bytes_field(1, &ts2.into_bytes());
+
+        // Series 3: missing __name__ (refused)
+        let mut ts3 = ProtoWriter::new();
+        write_prom_label(&mut ts3, "env", "prod");
+        let mut s3 = ProtoWriter::new();
+        s3.write_f64_field(1, 1.0);
+        s3.write_varint_field(2, 1_700_000_000_000);
+        ts3.write_bytes_field(2, &s3.into_bytes());
+        req.write_bytes_field(1, &ts3.into_bytes());
+
+        // Series 4: unnamed label (refused)
+        let mut ts4 = ProtoWriter::new();
+        write_prom_label(&mut ts4, "__name__", "bad_lbl");
+        write_prom_label(&mut ts4, "", "oops");
+        let mut s4 = ProtoWriter::new();
+        s4.write_f64_field(1, 1.0);
+        s4.write_varint_field(2, 1_700_000_000_000);
+        ts4.write_bytes_field(2, &s4.into_bytes());
+        req.write_bytes_field(1, &ts4.into_bytes());
+
+        // Metadata entries covering Counter(1), Gauge(2), Histogram(3), Summary(5), Unknown(99)
+        for (kind, family, help, unit) in [
+            (1u64, "http_requests", "Total HTTP requests", "1"),
+            (2, "cpu_usage", "CPU", "%"),
+            (3, "req_duration", "Dur", "s"),
+            (5, "lat_summary", "Lat", "s"),
+            (99, "misc", "Misc", ""),
+        ] {
+            let mut m = ProtoWriter::new();
+            m.write_varint_field(1, kind);
+            m.write_string_field(2, family);
+            m.write_string_field(4, help);
+            m.write_string_field(5, unit);
+            req.write_bytes_field(3, &m.into_bytes());
+        }
+
+        let decoded = decode_prometheus_remote_write(&req.into_bytes(), false).ok();
+        assert!(decoded.is_some());
+        if let Some(d) = decoded {
+            assert_eq!(d.samples_written, 3);
+            assert_eq!(d.histograms_written, 2);
+            assert_eq!(d.exemplars_written, 1);
+            let refusal = d.refusal_text();
+            assert!(refusal.is_some());
+            if let Some(msg) = refusal {
+                assert!(msg.contains("negative timestamp"));
+                assert!(msg.contains("buckets cannot be read"));
+                assert!(msg.contains("no metric name"));
+                assert!(msg.contains("label that has no name"));
+            }
+        }
+    }
+
+    #[test]
+    fn decodes_prometheus_v2_wire_symbols_created_ts_exemplars_metadata_and_invalid_refs() {
+        let mut req = ProtoWriter::new();
+        // Symbol table (field 4): 0="", 1="__name__", 2="jobs_created", 3="jobs_active",
+        // 4="job", 5="worker", 6="trace_id", 7="abcdef0123456789abcdef0123456789", 8="help text", 9="items"
+        for sym in [
+            "",
+            "__name__",
+            "jobs_created",
+            "jobs_active",
+            "job",
+            "worker",
+            "trace_id",
+            "abcdef0123456789abcdef0123456789",
+            "help text",
+            "items",
+        ] {
+            req.write_string_field(4, sym);
+        }
+
+        // Valid v2 series with packed label_refs, sample + start_ts, exemplar, metadata, created_ts
+        let mut ts = ProtoWriter::new();
+        let mut packed_refs = ProtoWriter::new();
+        for r in [1u64, 3, 4, 5] {
+            packed_refs.write_raw_varint(r);
+        }
+        ts.write_bytes_field(1, &packed_refs.into_bytes());
+        let mut s = ProtoWriter::new();
+        s.write_f64_field(1, 9.0);
+        s.write_varint_field(2, 1_700_000_000_000);
+        s.write_varint_field(3, 0);
+        ts.write_bytes_field(2, &s.into_bytes());
+        let mut ex = ProtoWriter::new();
+        let mut ex_refs = ProtoWriter::new();
+        ex_refs.write_raw_varint(6);
+        ex_refs.write_raw_varint(7);
+        ex.write_bytes_field(1, &ex_refs.into_bytes());
+        ex.write_f64_field(2, 9.0);
+        ex.write_varint_field(3, 1_700_000_000_000);
+        ts.write_bytes_field(4, &ex.into_bytes());
+        let mut meta = ProtoWriter::new();
+        meta.write_varint_field(1, 2); // Gauge
+        meta.write_varint_field(3, 8);
+        meta.write_varint_field(4, 9);
+        ts.write_bytes_field(5, &meta.into_bytes());
+        ts.write_varint_field(6, 1_699_000_000_000);
+        req.write_bytes_field(5, &ts.into_bytes());
+
+        // Invalid odd label_refs + out-of-range symbol refs series
+        let mut bad_odd = ProtoWriter::new();
+        bad_odd.write_varint_field(1, 1);
+        let mut s_bad = ProtoWriter::new();
+        s_bad.write_f64_field(1, 1.0);
+        s_bad.write_varint_field(2, 1_700_000_000_000);
+        bad_odd.write_bytes_field(2, &s_bad.into_bytes());
+        req.write_bytes_field(5, &bad_odd.into_bytes());
+
+        let mut bad_oob = ProtoWriter::new();
+        bad_oob.write_varint_field(1, 99);
+        bad_oob.write_varint_field(1, 100);
+        bad_oob.write_varint_field(1, 0);
+        bad_oob.write_varint_field(1, 5);
+        let mut s_oob = ProtoWriter::new();
+        s_oob.write_f64_field(1, 1.0);
+        s_oob.write_varint_field(2, 1_700_000_000_000);
+        bad_oob.write_bytes_field(2, &s_oob.into_bytes());
+        req.write_bytes_field(5, &bad_oob.into_bytes());
+
+        let decoded = decode_prometheus_remote_write(&req.into_bytes(), true).ok();
+        assert!(decoded.is_some());
+        if let Some(d) = decoded {
+            assert_eq!(d.samples_written, 1);
+            assert_eq!(d.exemplars_written, 1);
+            assert!(d.refusal_text().is_some());
+            assert_eq!(d.request.resource_metrics.len(), 1);
+        }
+
+        // Bucket span overflow rejection (> 65_536 buckets & gap > 65_536)
+        assert!(decode_prom_buckets(
+            &[RawPromBucketSpan {
+                offset: 0,
+                length: 70_000
+            }],
+            &[],
+            &[]
+        )
+        .is_err());
+        assert!(decode_prom_buckets(
+            &[
+                RawPromBucketSpan {
+                    offset: 0,
+                    length: 1
+                },
+                RawPromBucketSpan {
+                    offset: 70_000,
+                    length: 1
+                }
+            ],
+            &[1, 1],
+            &[]
+        )
+        .is_err());
+        assert!(decode_prom_buckets(
+            &[RawPromBucketSpan {
+                offset: 0,
+                length: 2
+            }],
+            &[],
+            &[1.0]
+        )
+        .is_err());
+    }
+}

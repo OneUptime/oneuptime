@@ -259,6 +259,7 @@ mod tests {
             azure_namespace_from_host("-bad.servicebus.windows.net"),
             None
         );
+        assert!(!is_dns_label(""));
         assert!(is_dns_label("a"));
         assert!(is_dns_label(&"a".repeat(63)));
         assert!(!is_dns_label(&"a".repeat(64)));

@@ -1744,3 +1744,218 @@ pub fn wrap_scope_logs(
 
 /// Default retention days constant re-exported for secondary table row builders.
 pub const DEFAULT_SECONDARY_RETENTION_DAYS: i64 = DEFAULT_TELEMETRY_RETENTION_DAYS;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::ProtoWriter;
+    use serde_json::json;
+
+    #[test]
+    fn pyroscope_pprof_mqtt_mapper_and_wrap_scope_logs_cover_edges() {
+        let now = Utc::now();
+        assert!(decode_pyroscope_payload_to_otlp("svc", "gospy", "", &[], b"", 1024, now).is_err());
+
+        // Build full pprof protobuf with mappings, functions, locations, labels (str & num), period_type, default_sample_type
+        let mut pp = ProtoWriter::new();
+        for s in [
+            "",
+            "cpu",
+            "nanoseconds",
+            "/bin/app",
+            "main.work",
+            "main_work",
+            "main.go",
+            "thread",
+            "worker-1",
+            "pid",
+        ] {
+            pp.write_string_field(6, s);
+        }
+        // sample_type (field 1): cpu / nanoseconds
+        let mut st = ProtoWriter::new();
+        st.write_varint_field(1, 1);
+        st.write_varint_field(2, 2);
+        st.write_varint_field(99, 0);
+        pp.write_bytes_field(1, &st.into_bytes());
+        // period_type (field 11)
+        let mut pt = ProtoWriter::new();
+        pt.write_varint_field(1, 1);
+        pt.write_varint_field(2, 2);
+        pp.write_bytes_field(11, &pt.into_bytes());
+        pp.write_varint_field(9, 1_700_000_000_000_000_000);
+        pp.write_varint_field(10, 10_000_000_000);
+        pp.write_varint_field(12, 10_000_000);
+        pp.write_varint_field(15, 1); // default_sample_type = "cpu" (index 1)
+                                      // mapping (field 3)
+        let mut m = ProtoWriter::new();
+        m.write_varint_field(1, 1);
+        m.write_varint_field(2, 0x1000);
+        m.write_varint_field(3, 0x2000);
+        m.write_varint_field(4, 0);
+        m.write_varint_field(5, 3);
+        m.write_varint_field(99, 0);
+        pp.write_bytes_field(3, &m.into_bytes());
+        // function (field 5)
+        let mut f = ProtoWriter::new();
+        f.write_varint_field(1, 1);
+        f.write_varint_field(2, 4);
+        f.write_varint_field(3, 5);
+        f.write_varint_field(4, 6);
+        f.write_varint_field(5, 42);
+        f.write_varint_field(99, 0);
+        pp.write_bytes_field(5, &f.into_bytes());
+        // location (field 4)
+        let mut loc = ProtoWriter::new();
+        loc.write_varint_field(1, 10);
+        loc.write_varint_field(2, 1);
+        loc.write_varint_field(3, 0x1040);
+        let mut line = ProtoWriter::new();
+        line.write_varint_field(1, 1);
+        line.write_varint_field(2, 44);
+        line.write_varint_field(99, 0);
+        loc.write_bytes_field(4, &line.into_bytes());
+        loc.write_varint_field(99, 0);
+        pp.write_bytes_field(4, &loc.into_bytes());
+        // sample (field 2) with packed location_ids, packed values, string label, numeric label, empty-key label
+        let mut samp = ProtoWriter::new();
+        let mut loc_ids = ProtoWriter::new();
+        loc_ids.write_raw_varint(10);
+        samp.write_bytes_field(1, &loc_ids.into_bytes());
+        let mut vals = ProtoWriter::new();
+        vals.write_raw_varint(500);
+        samp.write_bytes_field(2, &vals.into_bytes());
+        let mut lbl_str = ProtoWriter::new();
+        lbl_str.write_varint_field(1, 7);
+        lbl_str.write_varint_field(2, 8);
+        lbl_str.write_varint_field(99, 0);
+        samp.write_bytes_field(3, &lbl_str.into_bytes());
+        let mut lbl_num = ProtoWriter::new();
+        lbl_num.write_varint_field(1, 9);
+        lbl_num.write_varint_field(3, 1234);
+        samp.write_bytes_field(3, &lbl_num.into_bytes());
+        let mut lbl_empty = ProtoWriter::new();
+        lbl_empty.write_varint_field(1, 0);
+        samp.write_bytes_field(3, &lbl_empty.into_bytes());
+        samp.write_varint_field(99, 0);
+        pp.write_bytes_field(2, &samp.into_bytes());
+        pp.write_varint_field(99, 0);
+
+        let res = decode_pyroscope_payload_to_otlp(
+            "billing",
+            "gospy",
+            "pprof",
+            &[("env".to_string(), "prod".to_string())],
+            &pp.into_bytes(),
+            1024 * 1024,
+            now,
+        );
+        assert!(res.is_ok());
+        if let Ok((req, count)) = res {
+            assert_eq!(count, 1);
+            assert_eq!(req.resource_profiles.len(), 1);
+        }
+
+        // MQTT timestamp & status / attributes variants
+        assert_eq!(mqtt_epoch_to_ns(-1.0), None);
+        assert_eq!(mqtt_epoch_to_ns(1e18), Some(1_000_000_000_000_000_000));
+        assert_eq!(mqtt_epoch_to_ns(1e15), Some(1_000_000_000_000_000_000));
+        assert_eq!(mqtt_epoch_to_ns(1e12), Some(1_000_000_000_000_000_000));
+        assert_eq!(
+            mqtt_epoch_to_ns(1_700_000_000.0),
+            Some(1_700_000_000_000_000_000)
+        );
+        assert!(parse_mqtt_timestamp_ns(Some(&json!("2026-01-01T00:00:00Z")), 1) > 1);
+        assert!(parse_mqtt_timestamp_ns(Some(&json!("1700000000")), 1) > 1);
+        assert_eq!(parse_mqtt_timestamp_ns(Some(&json!("bad")), 99), 99);
+
+        let status_json = br#"{"status": true, "timestamp": 1700000000, "attributes": {"": "skip", "zone": "a", "active": true, "rank": 2, "arr": []}}"#;
+        let m_status =
+            mqtt_payload_to_otlp_metrics("oneuptime/fleet-a/dev-1/status", status_json, None, now);
+        assert_eq!(m_status.resource_metrics.len(), 1);
+        let m_num = mqtt_payload_to_otlp_metrics(
+            "oneuptime/fleet-a/dev-1/status",
+            br#"{"status": 0}"#,
+            Some("stored-fleet"),
+            now,
+        );
+        assert_eq!(m_num.resource_metrics.len(), 1);
+        assert!(mqtt_payload_to_otlp_metrics("other", b"", None, now)
+            .resource_metrics
+            .is_empty());
+        assert!(mqtt_payload_to_otlp_metrics("other", &[0xff], None, now)
+            .resource_metrics
+            .is_empty());
+        assert!(wrap_scope_logs("s", None, Vec::new())
+            .resource_logs
+            .is_empty());
+
+        // parse_event_time + Kubernetes cost helpers & workload kinds
+        assert_ne!(
+            parse_event_time(Some(&json!("2026-05-01T10:00:00Z")), now),
+            now
+        );
+        assert_ne!(parse_event_time(Some(&json!(1_700_000_000)), now), now);
+        assert_eq!(parse_event_time(Some(&json!("not-a-time")), now), now);
+        assert_eq!(parse_event_time(None, now), now);
+        for (kind, expected) in [
+            ("Deployment", Some("resource.k8s.deployment.name")),
+            ("StatefulSet", Some("resource.k8s.statefulset.name")),
+            ("DaemonSet", Some("resource.k8s.daemonset.name")),
+            ("ReplicaSet", Some("resource.k8s.replicaset.name")),
+            ("Job", Some("resource.k8s.job.name")),
+            ("CronJob", Some("resource.k8s.cronjob.name")),
+            ("Unknown", None),
+        ] {
+            assert_eq!(k8s_workload_attr(kind), expected);
+        }
+        assert!(is_sentinel_k8s_namespace("__idle__"));
+        assert!(is_sentinel_k8s_namespace("__unallocated__"));
+        assert!(!is_sentinel_k8s_namespace("prod"));
+        let k8s_allocs = vec![
+            json!({
+                "windowStart": "2026-05-01T10:00:00Z",
+                "windowEnd": "2026-05-01T11:00:00Z",
+                "namespace": "prod",
+                "controllerKind": "StatefulSet",
+                "controllerName": "db-sts",
+                "podName": "db-0",
+                "containerName": "postgres",
+                "nodeName": "node-1",
+                "providerId": "aws:///us-east-1a/i-1",
+                "labels": { "app": "db", "ignored": 123 },
+                "cpuCost": 1.2,
+                "ramCost": 0.8,
+                "gpuCost": 0.0,
+                "pvCost": 0.5,
+                "networkCost": 0.1,
+                "loadBalancerCost": 0.2,
+                "sharedCost": 0.05,
+                "externalCost": 0.0,
+                "cpuEfficiency": 0.6,
+                "ramEfficiency": 0.7,
+                "totalEfficiency": 0.65
+            }),
+            json!({
+                "windowStart": 1_700_000_000,
+                "windowEnd": 1_700_003_600,
+                "namespace": "__idle__",
+                "cpuCost": 0.4,
+                "ramCost": 0.2
+            }),
+        ];
+        let mut payload = Map::new();
+        payload.insert("currency".to_string(), json!("USD"));
+        let (alloc_rows, cost_metrics) = build_kubernetes_cost_rows_and_metrics(
+            "00000000-0000-0000-0000-000000000001",
+            "00000000-0000-0000-0000-0000000000aa",
+            "prod-cluster",
+            &payload,
+            &k8s_allocs,
+            now,
+            30,
+        );
+        assert_eq!(alloc_rows.len(), 2);
+        assert!(!cost_metrics.resource_metrics.is_empty());
+    }
+}

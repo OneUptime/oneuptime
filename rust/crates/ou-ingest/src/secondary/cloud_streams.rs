@@ -1775,3 +1775,449 @@ pub(super) async fn vercel_log_drain_ingest(
 
     Ok((StatusCode::OK, Json(json!({ "ingested": total }))).into_response())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::{
+        CloudStreamConnection, CloudStreamLookup, GcpOidcVerifier, InMemoryTelemetryKeyStore,
+        IngestionKeyError, IoTDeviceCredential, OidcClaims, OidcVerifyError, TelemetryKeyPolicy,
+        TelemetryKeyStore,
+    };
+    use async_trait::async_trait;
+    use axum::http::header;
+    use ou_security::ClusterKeyAuthorization;
+    use ou_telemetry::auth::{InMemoryRpmLimiter, RpmRateLimiter};
+    use parking_lot::Mutex;
+
+    #[derive(Debug)]
+    struct ScriptedOidc {
+        peek: Option<String>,
+        verify: Result<OidcClaims, OidcVerifyError>,
+    }
+
+    #[async_trait]
+    impl GcpOidcVerifier for ScriptedOidc {
+        async fn verify(&self, _token: &str) -> Result<OidcClaims, String> {
+            match &self.verify {
+                Ok(c) => Ok(c.clone()),
+                Err(OidcVerifyError::Invalid(s)) | Err(OidcVerifyError::Unavailable(s)) => {
+                    Err(s.clone())
+                }
+            }
+        }
+        fn peek_audience(&self, _token: &str) -> Option<String> {
+            self.peek.clone()
+        }
+        async fn verify_for_stream(&self, _token: &str) -> Result<OidcClaims, OidcVerifyError> {
+            match &self.verify {
+                Ok(c) => Ok(c.clone()),
+                Err(OidcVerifyError::Invalid(s)) => Err(OidcVerifyError::Invalid(s.clone())),
+                Err(OidcVerifyError::Unavailable(s)) => {
+                    Err(OidcVerifyError::Unavailable(s.clone()))
+                }
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct ScriptedStreamKeyStore {
+        inner: InMemoryTelemetryKeyStore,
+        lookup: Mutex<Result<CloudStreamLookup, IngestionKeyError>>,
+        allowed: Mutex<Result<bool, IngestionKeyError>>,
+        admit: Mutex<Result<(), IngestionKeyError>>,
+        service: Mutex<Result<Option<String>, IngestionKeyError>>,
+        limiter: Arc<InMemoryRpmLimiter>,
+    }
+
+    impl ScriptedStreamKeyStore {
+        fn new(conn: CloudStreamConnection) -> Self {
+            Self {
+                inner: InMemoryTelemetryKeyStore::new(),
+                lookup: Mutex::new(Ok(CloudStreamLookup::Found(conn))),
+                allowed: Mutex::new(Ok(true)),
+                admit: Mutex::new(Ok(())),
+                service: Mutex::new(Ok(Some("Cloud".to_string()))),
+                limiter: Arc::new(InMemoryRpmLimiter::new()),
+            }
+        }
+    }
+
+    fn clone_key_err(err: &IngestionKeyError) -> IngestionKeyError {
+        match err {
+            IngestionKeyError::ProjectBlocked(s) => IngestionKeyError::ProjectBlocked(s.clone()),
+            IngestionKeyError::PaymentRequired(s) => IngestionKeyError::PaymentRequired(s.clone()),
+            IngestionKeyError::Unavailable(s) => IngestionKeyError::Unavailable(s.clone()),
+        }
+    }
+
+    #[async_trait]
+    impl TelemetryKeyStore for ScriptedStreamKeyStore {
+        async fn find_key_by_secret(
+            &self,
+            secret: &str,
+        ) -> Result<Option<TelemetryKeyPolicy>, IngestionKeyError> {
+            self.inner.find_key_by_secret(secret).await
+        }
+        async fn find_key_by_id(
+            &self,
+            id: &str,
+        ) -> Result<Option<TelemetryKeyPolicy>, IngestionKeyError> {
+            self.inner.find_key_by_id(id).await
+        }
+        async fn current_key(
+            &self,
+            id: &str,
+            secret_digest: &str,
+        ) -> Result<Option<TelemetryKeyPolicy>, IngestionKeyError> {
+            self.inner.current_key(id, secret_digest).await
+        }
+        async fn find_iot_device(
+            &self,
+            credential_id: &str,
+        ) -> Result<Option<IoTDeviceCredential>, IngestionKeyError> {
+            self.inner.find_iot_device(credential_id).await
+        }
+        async fn find_cloud_stream(
+            &self,
+            provider: &str,
+            access_key: &str,
+        ) -> Result<Option<CloudStreamConnection>, IngestionKeyError> {
+            self.inner.find_cloud_stream(provider, access_key).await
+        }
+        async fn lookup_cloud_stream(
+            &self,
+            _provider: &str,
+            _access_key: &str,
+        ) -> Result<CloudStreamLookup, IngestionKeyError> {
+            match &*self.lookup.lock() {
+                Ok(CloudStreamLookup::Found(c)) => Ok(CloudStreamLookup::Found(c.clone())),
+                Ok(CloudStreamLookup::WrongKeyForConnection(id)) => {
+                    Ok(CloudStreamLookup::WrongKeyForConnection(id.clone()))
+                }
+                Ok(CloudStreamLookup::NotFound) => Ok(CloudStreamLookup::NotFound),
+                Err(e) => Err(clone_key_err(e)),
+            }
+        }
+        async fn is_project_telemetry_allowed(
+            &self,
+            _project_id: &str,
+        ) -> Result<bool, IngestionKeyError> {
+            match &*self.allowed.lock() {
+                Ok(v) => Ok(*v),
+                Err(e) => Err(clone_key_err(e)),
+            }
+        }
+        async fn ensure_cloud_stream_service(
+            &self,
+            _connection_id: &str,
+        ) -> Result<Option<String>, IngestionKeyError> {
+            match &*self.service.lock() {
+                Ok(v) => Ok(v.clone()),
+                Err(e) => Err(clone_key_err(e)),
+            }
+        }
+        async fn admit_project(&self, _project_id: &str) -> Result<(), IngestionKeyError> {
+            match &*self.admit.lock() {
+                Ok(()) => Ok(()),
+                Err(e) => Err(clone_key_err(e)),
+            }
+        }
+        async fn mark_key_used(&self, key_id: &str) {
+            self.inner.mark_key_used(key_id).await;
+        }
+        async fn mark_device_connected(&self, credential_id: &str) {
+            self.inner.mark_device_connected(credential_id).await;
+        }
+        fn verify_cluster_key(&self, presented: &str) -> bool {
+            self.inner.verify_cluster_key(presented)
+        }
+        fn cluster_key_authorization(&self) -> Arc<ClusterKeyAuthorization> {
+            self.inner.cluster_key_authorization()
+        }
+        fn rate_limiter(&self) -> Arc<dyn RpmRateLimiter> {
+            self.limiter.clone()
+        }
+    }
+
+    fn sample_conn(enabled: bool, expected_sa: Option<&str>) -> CloudStreamConnection {
+        CloudStreamConnection {
+            connection_id: "conn-1".to_string(),
+            project_id: "proj-1".to_string(),
+            provider: "gcp".to_string(),
+            access_key_sha256: "aud-1".to_string(),
+            expected_service_account: expected_sa.map(ToString::to_string),
+            enabled,
+        }
+    }
+
+    fn bearer_headers() -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::AUTHORIZATION,
+            axum::http::HeaderValue::from_static("Bearer tok"),
+        );
+        h
+    }
+
+    #[tokio::test]
+    async fn gcp_pubsub_and_firehose_auth_cover_all_refusal_branches() {
+        let (base_state, _, _, _, _) = TelemetryState::in_memory();
+        let headers = bearer_headers();
+
+        // Missing bearer token -> 401
+        let err = authenticate_and_admit_pubsub_stream(&base_state, &HeaderMap::new()).await;
+        assert_eq!(
+            err.err().map(|r| r.status()),
+            Some(StatusCode::UNAUTHORIZED)
+        );
+
+        // Empty audience -> 401
+        let mut st = base_state.clone();
+        st.gcp_oidc = Arc::new(ScriptedOidc {
+            peek: Some("   ".to_string()),
+            verify: Err(OidcVerifyError::Invalid("bad".to_string())),
+        });
+        assert_eq!(
+            authenticate_and_admit_pubsub_stream(&st, &headers)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::UNAUTHORIZED)
+        );
+
+        let ks = Arc::new(ScriptedStreamKeyStore::new(sample_conn(
+            true,
+            Some("sa@proj.iam.gserviceaccount.com"),
+        )));
+        st.key_store = ks.clone();
+        st.gcp_oidc = Arc::new(ScriptedOidc {
+            peek: Some("aud-1".to_string()),
+            verify: Ok(OidcClaims {
+                email: "sa@proj.iam.gserviceaccount.com".to_string(),
+                audience: "aud-1".to_string(),
+            }),
+        });
+
+        // Lookup WrongKeyForConnection / NotFound / Err
+        *ks.lookup.lock() = Ok(CloudStreamLookup::WrongKeyForConnection(
+            "conn-1".to_string(),
+        ));
+        assert_eq!(
+            authenticate_and_admit_pubsub_stream(&st, &headers)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::UNAUTHORIZED)
+        );
+        *ks.lookup.lock() = Ok(CloudStreamLookup::NotFound);
+        assert_eq!(
+            authenticate_and_admit_pubsub_stream(&st, &headers)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::UNAUTHORIZED)
+        );
+        *ks.lookup.lock() = Err(IngestionKeyError::Unavailable("db".to_string()));
+        assert_eq!(
+            authenticate_and_admit_pubsub_stream(&st, &headers)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+        *ks.lookup.lock() = Ok(CloudStreamLookup::Found(sample_conn(
+            true,
+            Some("sa@proj.iam.gserviceaccount.com"),
+        )));
+
+        // OIDC verify Unavailable (503) & Invalid (401)
+        st.gcp_oidc = Arc::new(ScriptedOidc {
+            peek: Some("aud-1".to_string()),
+            verify: Err(OidcVerifyError::Unavailable("jwks".to_string())),
+        });
+        assert_eq!(
+            authenticate_and_admit_pubsub_stream(&st, &headers)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::SERVICE_UNAVAILABLE)
+        );
+        st.gcp_oidc = Arc::new(ScriptedOidc {
+            peek: Some("aud-1".to_string()),
+            verify: Err(OidcVerifyError::Invalid("sig".to_string())),
+        });
+        assert_eq!(
+            authenticate_and_admit_pubsub_stream(&st, &headers)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::UNAUTHORIZED)
+        );
+
+        // Audience mismatch & SA mismatch
+        st.gcp_oidc = Arc::new(ScriptedOidc {
+            peek: Some("aud-1".to_string()),
+            verify: Ok(OidcClaims {
+                email: "sa@proj.iam.gserviceaccount.com".to_string(),
+                audience: "other-aud".to_string(),
+            }),
+        });
+        assert_eq!(
+            authenticate_and_admit_pubsub_stream(&st, &headers)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::UNAUTHORIZED)
+        );
+        st.gcp_oidc = Arc::new(ScriptedOidc {
+            peek: Some("aud-1".to_string()),
+            verify: Ok(OidcClaims {
+                email: "wrong@proj.iam.gserviceaccount.com".to_string(),
+                audience: "aud-1".to_string(),
+            }),
+        });
+        assert_eq!(
+            authenticate_and_admit_pubsub_stream(&st, &headers)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::UNAUTHORIZED)
+        );
+
+        // Restore matching OIDC claims; test disabled connection
+        st.gcp_oidc = Arc::new(ScriptedOidc {
+            peek: Some("aud-1".to_string()),
+            verify: Ok(OidcClaims {
+                email: "sa@proj.iam.gserviceaccount.com".to_string(),
+                audience: "aud-1".to_string(),
+            }),
+        });
+        *ks.lookup.lock() = Ok(CloudStreamLookup::Found(sample_conn(false, None)));
+        assert_eq!(
+            authenticate_and_admit_pubsub_stream(&st, &headers)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::FORBIDDEN)
+        );
+        *ks.lookup.lock() = Ok(CloudStreamLookup::Found(sample_conn(true, None)));
+
+        // Plan not allowed & error
+        *ks.allowed.lock() = Ok(false);
+        assert_eq!(
+            authenticate_and_admit_pubsub_stream(&st, &headers)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::FORBIDDEN)
+        );
+        *ks.allowed.lock() = Err(IngestionKeyError::Unavailable("db".to_string()));
+        assert_eq!(
+            authenticate_and_admit_pubsub_stream(&st, &headers)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+        *ks.allowed.lock() = Ok(true);
+
+        // Project admission: Blocked (403), PaymentRequired (402), Unavailable (500)
+        *ks.admit.lock() = Err(IngestionKeyError::ProjectBlocked("blocked".to_string()));
+        assert_eq!(
+            authenticate_and_admit_pubsub_stream(&st, &headers)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::FORBIDDEN)
+        );
+        *ks.admit.lock() = Err(IngestionKeyError::PaymentRequired("pay".to_string()));
+        assert_eq!(
+            authenticate_and_admit_pubsub_stream(&st, &headers)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::PAYMENT_REQUIRED)
+        );
+        *ks.admit.lock() = Err(IngestionKeyError::Unavailable("db".to_string()));
+        assert_eq!(
+            authenticate_and_admit_pubsub_stream(&st, &headers)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+        *ks.admit.lock() = Ok(());
+
+        // ensure_cloud_stream_service returns None -> 500
+        *ks.service.lock() = Ok(None);
+        assert_eq!(
+            authenticate_and_admit_pubsub_stream(&st, &headers)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+        *ks.service.lock() = Ok(Some("Cloud".to_string()));
+
+        // Shedding -> 429
+        st.shedding.set_shed(IngestSignal::Logs, Some(30));
+        assert_eq!(
+            authenticate_and_admit_pubsub_stream(&st, &headers)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::TOO_MANY_REQUESTS)
+        );
+        st.shedding.set_shed(IngestSignal::Logs, None);
+
+        // Success!
+        let ok = authenticate_and_admit_pubsub_stream(&st, &headers).await;
+        assert!(ok.is_ok());
+
+        // Firehose refusal branches (plan error, unavailable, ensure_service None, malformed gzip)
+        let mut fh_headers = HeaderMap::new();
+        fh_headers.insert(
+            "x-amz-firehose-access-key",
+            axum::http::HeaderValue::from_static("aud-1"),
+        );
+        *ks.allowed.lock() = Err(IngestionKeyError::Unavailable("db".to_string()));
+        assert_eq!(
+            authorize_firehose_delivery(&st, &fh_headers, "req-1", false)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+        *ks.allowed.lock() = Ok(true);
+        *ks.admit.lock() = Err(IngestionKeyError::Unavailable("db".to_string()));
+        assert_eq!(
+            authorize_firehose_delivery(&st, &fh_headers, "req-1", true)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+        *ks.admit.lock() = Ok(());
+        *ks.service.lock() = Ok(None);
+        assert_eq!(
+            authorize_firehose_delivery(&st, &fh_headers, "req-1", false)
+                .await
+                .err()
+                .map(|r| r.status()),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+        *ks.service.lock() = Ok(Some("Cloud".to_string()));
+
+        // Firehose decode_firehose_envelope malformed encoding & invalid JSON
+        let conn = sample_conn(true, None);
+        let mut bad_enc = HeaderMap::new();
+        bad_enc.insert(
+            header::CONTENT_ENCODING,
+            axum::http::HeaderValue::from_static("gzip"),
+        );
+        let bad =
+            decode_firehose_envelope(&st, &conn, &bad_enc, Body::from("not-gzip"), "r1").await;
+        assert_eq!(bad.err().map(|r| r.status()), Some(StatusCode::BAD_REQUEST));
+    }
+}

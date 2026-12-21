@@ -5,6 +5,7 @@ use super::generations::{
 use super::local_backend::*;
 use super::valkey_backend::*;
 use super::*;
+use async_trait::async_trait;
 use fred::prelude::*;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -617,5 +618,422 @@ async fn valkey_hash_and_stream_helpers_operate_atomically() -> TestResult {
 
     valkey.delete(&hash_key).await?;
     valkey.delete(&stream_key).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn valkey_set_mget_info_config_slowlog_time_and_pubsub_events_work_live() -> TestResult {
+    let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") else {
+        return Ok(());
+    };
+    let valkey = ValkeyCacheBackend::connect(&url).await?;
+    assert!(valkey.as_valkey().is_some());
+
+    let prefix = format!("ou-cache-da22-{}", Uuid::new_v4().simple());
+    let set_key = format!("{prefix}:set");
+    let first_key = format!("{prefix}:first");
+    let k1 = format!("{prefix}:k1");
+    let k2 = format!("{prefix}:k2");
+
+    // Set operations (including empty remove no-op) + keep_first_with_expiry.
+    valkey
+        .set_add_with_expiry(&set_key, "m1", Duration::from_secs(60))
+        .await?;
+    valkey
+        .set_add_with_expiry(&set_key, "m2", Duration::from_secs(60))
+        .await?;
+    let mut members = valkey.set_members(&set_key).await?;
+    members.sort();
+    assert_eq!(members, vec!["m1".to_string(), "m2".to_string()]);
+    valkey.set_remove(&set_key, &[]).await?;
+    valkey.set_remove(&set_key, &["m1".to_string()]).await?;
+    assert_eq!(valkey.set_members(&set_key).await?, vec!["m2".to_string()]);
+
+    valkey
+        .keep_first_with_expiry(&first_key, "initial", Duration::from_secs(60))
+        .await?;
+    valkey
+        .keep_first_with_expiry(&first_key, "later", Duration::from_secs(60))
+        .await?;
+    assert_eq!(valkey.get(&first_key).await?.as_deref(), Some("initial"));
+
+    // get_many empty & mixed existing/missing.
+    assert!(valkey.get_many(&[]).await?.is_empty());
+    valkey
+        .set(&k1, "v1".to_string(), Duration::from_secs(60))
+        .await?;
+    assert_eq!(
+        valkey.get_many(&[k1.clone(), k2.clone()]).await?,
+        vec![Some("v1".to_string()), None]
+    );
+
+    // Server metadata commands: INFO, CONFIG GET, SLOWLOG GET, TIME.
+    assert!(!valkey.info().await?.is_empty());
+    assert!(!valkey.server_info().await?.is_empty());
+    let _maxmemory = valkey.config_get("maxmemory").await?;
+    let _slowlog = valkey.slowlog_get(10).await?;
+    assert!(valkey.server_time_ms().await? > 1_600_000_000_000);
+
+    // publish_counted & subscribe_events (plus channel filter + drop).
+    let ch = format!("{prefix}:ch");
+    let other_ch = format!("{prefix}:other");
+    let mut ev_rx = valkey.subscribe_events(&ch).await?;
+    let _other_rx = valkey.subscribe(&other_ch).await?;
+    let reached = valkey.publish_counted(&ch, "hello".to_string()).await?;
+    assert!(reached.unwrap_or(0) >= 1);
+    valkey.publish(&other_ch, "ignore-me".to_string()).await?;
+    let received = tokio::time::timeout(Duration::from_secs(5), ev_rx.recv()).await?;
+    assert_eq!(received, Some(PubSubEvent::Message("hello".to_string())));
+    drop(ev_rx);
+
+    valkey.delete(&set_key).await?;
+    valkey.delete(&first_key).await?;
+    valkey.delete(&k1).await?;
+    assert!(valkey
+        .increment_by_with_expiry(
+            &format!("{prefix}:overflow"),
+            (i64::MAX as u64) + 1,
+            Duration::from_secs(10),
+        )
+        .await
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn valkey_reply_parsers_and_sentinel_node_param_cover_edge_cases() -> TestResult {
+    assert_eq!(
+        valkey_reply_to_string(&fred::types::Value::String("ok".into())).as_deref(),
+        Some("ok")
+    );
+    assert_eq!(
+        valkey_reply_to_string(&fred::types::Value::Bytes(b"raw".as_slice().into())).as_deref(),
+        Some("raw")
+    );
+    assert_eq!(
+        valkey_reply_to_string(&fred::types::Value::Integer(42)).as_deref(),
+        Some("42")
+    );
+    assert_eq!(
+        valkey_reply_to_string(&fred::types::Value::Double(3.5)).as_deref(),
+        Some("3.5")
+    );
+    assert_eq!(
+        valkey_reply_to_string(&fred::types::Value::Boolean(true)).as_deref(),
+        Some("true")
+    );
+    assert_eq!(valkey_reply_to_string(&fred::types::Value::Null), None);
+
+    assert_eq!(
+        valkey_reply_to_i64(&fred::types::Value::Integer(7)),
+        Some(7)
+    );
+    assert_eq!(
+        valkey_reply_to_i64(&fred::types::Value::String(" 99 ".into())),
+        Some(99)
+    );
+    assert_eq!(
+        valkey_reply_to_i64(&fred::types::Value::Bytes(b"-5".as_slice().into())),
+        Some(-5)
+    );
+    assert_eq!(valkey_reply_to_i64(&fred::types::Value::Null), None);
+
+    let valid_entry = fred::types::Value::Array(vec![
+        fred::types::Value::Integer(1),
+        fred::types::Value::Integer(1_700_000_000),
+        fred::types::Value::Integer(12_500),
+        fred::types::Value::Array(vec![
+            fred::types::Value::String("GET".into()),
+            fred::types::Value::String("k".into()),
+        ]),
+        fred::types::Value::String("127.0.0.1:5000".into()),
+    ]);
+    let parsed = parse_slowlog_entry(valid_entry).ok_or("valid slowlog entry")?;
+    assert_eq!(parsed.id, 1);
+    assert_eq!(parsed.duration_us, 12_500);
+    assert_eq!(parsed.args, vec!["GET".to_string(), "k".to_string()]);
+    assert_eq!(parsed.client.as_deref(), Some("127.0.0.1:5000"));
+    assert!(parse_slowlog_entry(fred::types::Value::Null).is_none());
+
+    // Sentinel URL & node parameter edge cases.
+    let no_tls = ValkeyTls::default();
+    assert!(valkey_config("redis-sentinel://s1:26379", &no_tls).is_err());
+    assert!(valkey_config("valkey-sentinel://s1:26379?&node=s2:26379", &no_tls).is_err());
+    let valid_sentinel = valkey_config(
+        "valkey-sentinel://s1:26379?sentinelServiceName=mymaster&&node=s2:26379",
+        &no_tls,
+    )?;
+    if let ServerConfig::Sentinel { hosts, .. } = valid_sentinel.server {
+        assert_eq!(hosts.len(), 2);
+    } else {
+        return Err("expected Sentinel config".into());
+    }
+    for bad in [
+        "[::1",
+        "[::1]26379",
+        "[::1]:bad",
+        "[::1]:0",
+        "[]:26379",
+        "no-port",
+        ":26379",
+        "a:b:26379",
+        "host:bad",
+        "host:0",
+    ] {
+        assert!(
+            parse_sentinel_node_param(bad).is_err(),
+            "expected error for sentinel node {bad}"
+        );
+    }
+    Ok(())
+}
+
+struct MinimalBackend;
+
+#[async_trait]
+impl CacheBackend for MinimalBackend {
+    async fn get(&self, _key: &str) -> Result<Option<String>, CacheError> {
+        Ok(None)
+    }
+    async fn set(&self, _key: &str, _value: String, _ttl: Duration) -> Result<(), CacheError> {
+        Ok(())
+    }
+    async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl DistributedLock for MinimalBackend {
+    async fn acquire(&self, key: &str, _ttl: Duration) -> Result<Option<LockLease>, CacheError> {
+        Ok(Some(LockLease {
+            key: key.to_string(),
+            token: "tok".to_string(),
+        }))
+    }
+    async fn release(&self, _lease: &LockLease) -> Result<bool, CacheError> {
+        Ok(true)
+    }
+}
+
+#[async_trait]
+impl AtomicCacheBackend for MinimalBackend {
+    async fn set_if_absent(
+        &self,
+        _key: &str,
+        _value: String,
+        _ttl: Duration,
+    ) -> Result<bool, CacheError> {
+        Ok(true)
+    }
+    async fn take(&self, _key: &str) -> Result<Option<String>, CacheError> {
+        Ok(None)
+    }
+    async fn delete_if_value(&self, _key: &str, _expected: &str) -> Result<bool, CacheError> {
+        Ok(false)
+    }
+}
+
+#[async_trait]
+impl PubSubBackend for MinimalBackend {
+    async fn publish(&self, _channel: &str, _payload: String) -> Result<(), CacheError> {
+        Ok(())
+    }
+    async fn subscribe(
+        &self,
+        _channel: &str,
+    ) -> Result<tokio::sync::mpsc::Receiver<String>, CacheError> {
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let _ = tx.send("one".to_string()).await;
+        drop(tx);
+        Ok(rx)
+    }
+}
+
+#[tokio::test]
+async fn trait_default_methods_and_local_backend_error_and_lag_paths() -> TestResult {
+    let minimal = MinimalBackend;
+    assert!(minimal.as_valkey().is_none());
+    assert!(!minimal.supports_extend());
+    let lease = LockLease {
+        key: "k".to_string(),
+        token: "t".to_string(),
+    };
+    assert!(!minimal.extend(&lease, Duration::from_secs(1)).await?);
+    assert!(minimal
+        .increment_with_expiry("k", Duration::from_secs(1))
+        .await
+        .is_err());
+    assert!(minimal
+        .increment_if_below("k", 5, Duration::from_secs(1))
+        .await
+        .is_err());
+    assert!(minimal.increment_if_exists("k").await.is_err());
+    assert!(minimal
+        .set_if_changed("k", "v".to_string(), Duration::from_secs(1))
+        .await
+        .is_err());
+    assert!(minimal
+        .start_paced_attempt(
+            "k",
+            0,
+            &AttemptPace {
+                before_waiting: 3,
+                first_wait: Duration::from_secs(1),
+                longest_wait: Duration::from_secs(60),
+                forgotten_after: Duration::from_secs(60),
+            }
+        )
+        .await
+        .is_err());
+    assert!(minimal
+        .count_failed_sign_in(
+            "k",
+            0,
+            &FailedSignInBound {
+                window: Duration::from_secs(60),
+                recorded_per_window: 5,
+                kept_for: Duration::from_secs(60),
+            }
+        )
+        .await
+        .is_err());
+    assert_eq!(minimal.publish_counted("ch", "p".to_string()).await?, None);
+    let mut default_ev = minimal.subscribe_events("ch").await?;
+    assert_eq!(
+        default_ev.recv().await,
+        Some(PubSubEvent::Message("one".to_string()))
+    );
+    assert_eq!(default_ev.recv().await, None);
+
+    // LocalCacheBackend integer overflow & non-integer errors + subscribe_events lag -> ResyncRequired.
+    let local = LocalCacheBackend::new(1024);
+    local
+        .set("nan", "not-a-num".to_string(), Duration::from_secs(60))
+        .await?;
+    assert!(local
+        .increment_by_with_expiry("nan", 1, Duration::from_secs(60))
+        .await
+        .is_err());
+    assert!(local
+        .increment_if_below("nan", 10, Duration::from_secs(60))
+        .await
+        .is_err());
+    assert!(local.increment_if_exists("nan").await.is_err());
+
+    local
+        .set("max", i64::MAX.to_string(), Duration::from_secs(60))
+        .await?;
+    assert!(local
+        .increment_by_with_expiry("max", 1, Duration::from_secs(60))
+        .await
+        .is_err());
+    assert!(local.increment_if_exists("max").await.is_err());
+    local
+        .set(
+            "bad-int",
+            "not-a-number".to_string(),
+            Duration::from_secs(10),
+        )
+        .await?;
+    assert!(local
+        .increment_with_expiry("bad-int", Duration::from_secs(10))
+        .await
+        .is_err());
+    assert!(local
+        .increment_by_with_expiry("bad-int", 1, Duration::from_secs(10))
+        .await
+        .is_err());
+    assert!(local.increment_if_exists("bad-int").await.is_err());
+
+    let mut ev_rx = local.subscribe_events("lag-ch").await?;
+    for i in 0..300 {
+        local.publish("lag-ch", format!("m-{i}")).await?;
+    }
+    let mut saw_resync = false;
+    while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(50), ev_rx.recv()).await {
+        if ev == PubSubEvent::ResyncRequired {
+            saw_resync = true;
+            break;
+        }
+    }
+    assert!(saw_resync, "expected ResyncRequired after broadcast lag");
+    drop(ev_rx);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    Ok(())
+}
+
+struct FlakyExtendLock {
+    calls: AtomicU64,
+}
+
+#[async_trait]
+impl DistributedLock for FlakyExtendLock {
+    async fn acquire(&self, key: &str, _ttl: Duration) -> Result<Option<LockLease>, CacheError> {
+        Ok(Some(LockLease {
+            key: key.to_string(),
+            token: "tok".to_string(),
+        }))
+    }
+    async fn release(&self, _lease: &LockLease) -> Result<bool, CacheError> {
+        Ok(true)
+    }
+    async fn extend(&self, _lease: &LockLease, _ttl: Duration) -> Result<bool, CacheError> {
+        match self.calls.fetch_add(1, Ordering::SeqCst) {
+            0 => Err(CacheError::Backend("transient timeout".to_string())),
+            _ => Ok(false),
+        }
+    }
+    fn supports_extend(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn renewable_lock_debug_start_transient_error_and_default_loss_log() -> TestResult {
+    let lock = Arc::new(FlakyExtendLock {
+        calls: AtomicU64::new(0),
+    });
+    let opts = RenewableLockOptions {
+        refresh_interval: Some(Duration::from_millis(15)),
+        on_lock_lost: None,
+    };
+    assert!(format!("{opts:?}").contains("has_on_lock_lost: false"));
+
+    let lease = LockLease {
+        key: "flaky-key".to_string(),
+        token: "tok".to_string(),
+    };
+    let guard = RenewableLockGuard::start_with_options(
+        Arc::clone(&lock) as Arc<dyn DistributedLock>,
+        lease.clone(),
+        Duration::from_millis(50),
+        opts,
+    );
+    assert!(format!("{guard:?}").contains("flaky-key"));
+
+    for _ in 0..50 {
+        if guard.is_lost() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(guard.is_lost());
+    assert!(!guard.is_held());
+    assert!(lock.calls.load(Ordering::SeqCst) >= 2);
+
+    // RenewableLockGuard::start uses default 80% refresh interval and releases cleanly.
+    let local = Arc::new(LocalCacheBackend::new(1024));
+    let lease2 = local
+        .acquire("start-key", Duration::from_secs(5))
+        .await?
+        .ok_or("acquire")?;
+    let started = RenewableLockGuard::start(
+        Arc::clone(&local) as Arc<dyn DistributedLock>,
+        lease2,
+        Duration::from_secs(5),
+    );
+    assert!(started.is_held());
+    assert!(started.release().await?);
     Ok(())
 }

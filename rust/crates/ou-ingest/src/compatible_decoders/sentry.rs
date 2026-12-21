@@ -675,3 +675,177 @@ pub fn json_map_to_key_values(map: &Map<String, Value>) -> Vec<KeyValue> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sentry_translators_cover_errors_messages_transactions_logs_checkins_and_feedback() {
+        let now = Utc::now();
+        assert_eq!(normalize_hex_id("", 16), None);
+        assert_eq!(normalize_hex_id("0000", 16), None);
+        assert_eq!(normalize_hex_id("zzzz", 16), None);
+        assert_eq!(normalize_hex_id("AB-cd", 8).as_deref(), Some("0000abcd"));
+
+        let hdr = json!({ "release": "billing@2.1.0", "environment": "prod" });
+        let mut out = DecodedSentryPayload::default();
+
+        // 1. Exception event with RFC3339 timestamp, frames (with/without lineno/colno), tags, trace context
+        translate_sentry_event_value(
+            &json!({
+                "event_id": "ev1",
+                "platform": "node",
+                "server_name": "api-1",
+                "timestamp": "2026-01-02T03:04:05Z",
+                "tags": { "service.name": "checkout", "retries": 3, "empty": null },
+                "contexts": { "trace": { "trace_id": "11223344", "span_id": "aabb" } },
+                "exception": {
+                    "values": [
+                        {
+                            "type": "TypeError",
+                            "value": "boom",
+                            "stacktrace": {
+                                "frames": [
+                                    { "function": "f1", "filename": "a.js", "lineno": 10, "colno": 2 },
+                                    { "function": "f2", "abs_path": "/b.js", "lineno": 20 },
+                                    { "filename": "c.js" }
+                                ]
+                            }
+                        },
+                        { "type": "InnerError" }
+                    ]
+                }
+            }),
+            Some(&hdr),
+            now,
+            &mut out,
+        );
+        assert_eq!(out.traces.resource_spans.len(), 1);
+
+        // 2. Message event with float string timestamp & formatted message object
+        translate_sentry_event_value(
+            &json!({
+                "timestamp": "1700000000.5",
+                "level": "warning",
+                "message": { "formatted": "disk almost full" },
+                "contexts": { "trace": { "trace_id": "55667788", "span_id": "ccdd" } }
+            }),
+            Some(&hdr),
+            now,
+            &mut out,
+        );
+        // Invalid timestamp strings fall back to now
+        translate_sentry_event_value(
+            &json!({ "timestamp": "-1", "message": "neg" }),
+            None,
+            now,
+            &mut out,
+        );
+        translate_sentry_event_value(
+            &json!({ "timestamp": "bad-ts", "message": "bad" }),
+            None,
+            now,
+            &mut out,
+        );
+        assert_eq!(out.logs.resource_logs.len(), 3);
+
+        // 3. Transaction event with child spans (ok, error, default op/desc, numeric/bool/null data)
+        translate_sentry_event_value(
+            &json!({
+                "type": "transaction",
+                "transaction": "GET /orders",
+                "start_timestamp": 1_700_000_000.0,
+                "timestamp": 1_700_000_001.0,
+                "contexts": {
+                    "trace": {
+                        "trace_id": "aabbccdd",
+                        "span_id": "1122",
+                        "parent_span_id": "0011",
+                        "op": "http.server",
+                        "status": "ok"
+                    }
+                },
+                "spans": [
+                    "not-an-object",
+                    {
+                        "span_id": "3344",
+                        "op": "db.query",
+                        "description": "SELECT 1",
+                        "status": "internal_error",
+                        "data": { "rows": 5, "cached": true, "note": "fast", "skip": null }
+                    },
+                    { "op": "cache.get" },
+                    {}
+                ]
+            }),
+            Some(&hdr),
+            now,
+            &mut out,
+        );
+        assert_eq!(out.traces.resource_spans.len(), 2);
+        assert_eq!(out.traces.resource_spans[1].scope_spans[0].spans.len(), 4);
+
+        // 4. Sentry log items (nested attribute value object, plain string, number, severity_number & level fallback)
+        translate_sentry_log_item(
+            &json!({
+                "items": [
+                    "skip-non-obj",
+                    {
+                        "timestamp": 1_700_000_000.0,
+                        "severity_number": 17,
+                        "body": "db error",
+                        "trace_id": "11223344",
+                        "attributes": {
+                            "k1": { "value": "v1" },
+                            "k2": { "value": 42 },
+                            "k3": "plain",
+                            "k4": true
+                        }
+                    },
+                    { "level": "warn", "body": "warn msg" }
+                ]
+            }),
+            Some(&hdr),
+            now,
+            &mut out,
+        );
+        translate_sentry_log_item(&json!({}), None, now, &mut out);
+
+        // 5. Cron check-in (ok + error) and feedback
+        translate_sentry_check_in(
+            &json!({ "monitor_slug": "nightly", "status": "timeout", "check_in_id": "ci1", "duration": 12.5 }),
+            Some(&hdr),
+            now,
+            &mut out,
+        );
+        translate_sentry_check_in(
+            &json!({ "monitor_slug": "nightly", "status": "ok" }),
+            None,
+            now,
+            &mut out,
+        );
+        translate_sentry_feedback(
+            &json!({ "contexts": { "feedback": { "message": "love it", "associated_event_id": "ev1" } } }),
+            Some(&hdr),
+            now,
+            &mut out,
+        );
+
+        // 6. json_map_to_key_values covers string, bool, i64, f64, null, array
+        let map = json!({
+            "s": "str",
+            "b": true,
+            "i": 7,
+            "f": 2.5,
+            "n": null,
+            "a": [1, 2]
+        });
+        let kvs = map
+            .as_object()
+            .map(json_map_to_key_values)
+            .unwrap_or_default();
+        assert_eq!(kvs.len(), 5);
+    }
+}

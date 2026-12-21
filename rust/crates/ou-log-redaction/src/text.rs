@@ -657,4 +657,20 @@ mod tests {
         assert!(!is_js_space('\u{85}'));
         assert!(!is_js_space('x'));
     }
+
+    #[test]
+    fn zero_length_match_advances_past_character_without_looping() {
+        let zero_len = Pattern::new("^");
+        let out = replace_all("aba", &zero_len, |_, _| Some("X".to_string()));
+        assert_eq!(out, "Xaba");
+    }
+
+    #[test]
+    fn fractional_json_number_members_are_redacted_whole() {
+        let out = redact_log_string(r#"{\"secret\": 12.34, \"password\": -0.5, \"token\": 7.}"#);
+        assert_eq!(
+            out,
+            r#"{\"secret\": \"[REDACTED]\", \"password\": \"[REDACTED]\", \"token\": \"[REDACTED]\".}"#
+        );
+    }
 }

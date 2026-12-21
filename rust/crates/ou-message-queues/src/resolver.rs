@@ -1545,3 +1545,199 @@ pub fn resolve_messaging_metric_datapoint(
         },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn getter(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        move |k: &str| map.get(k).cloned()
+    }
+
+    #[test]
+    fn resolver_edge_cases_cover_azure_aws_rabbitmq_pulsar_addresses_and_metrics() {
+        // Azure provider mapping & excluded series attributes catalog.
+        assert_eq!(
+            azure_provider_system("microsoft.eventhub"),
+            Some("eventhubs")
+        );
+        assert_eq!(azure_provider_system("microsoft.unknown"), None);
+        let excluded = message_queue_metric_excluded_series_attributes();
+        assert!(!excluded.is_empty());
+
+        // SpanKind::Server parsing.
+        assert_eq!(normalize_span_kind(Some("SERVER")), Some(SpanKind::Server));
+
+        // AWS system inference from SQS URL, SNS ARN, and unknown rpc.service.
+        let unknown_rpc = getter(&[("rpc.system", "aws-api"), ("rpc.service", "DynamoDB")]);
+        assert_eq!(resolve_system(&unknown_rpc), None);
+        let sqs_url = getter(&[(
+            "aws.sqs.queue.url",
+            "https://sqs.us-east-1.amazonaws.com/123456789012/orders?foo=1#bar",
+        )]);
+        assert_eq!(resolve_system(&sqs_url).as_deref(), Some("aws_sqs"));
+        let sns_arn = getter(&[(
+            "aws.sns.topic.arn",
+            "arn:aws:sns:us-east-1:123456789012:events",
+        )]);
+        assert_eq!(resolve_system(&sns_arn).as_deref(), Some("aws.sns"));
+
+        // Scrubbed hashed / wildcard destinations and UUID replacement.
+        assert!(is_scrubbed_value("[hashed:0123456789abcdef]"));
+        assert!(!is_scrubbed_value("[hashed:not-hex]"));
+        assert!(is_scrubbed_value("***"));
+        assert_eq!(
+            template_destination("orders-550e8400-e29b-41d4-a716-446655440000-dlq"),
+            "orders-{uuid}-dlq"
+        );
+
+        // MassTransit process endpoint edge checks.
+        let oversized = "a".repeat(MESSAGE_QUEUE_DESTINATION_MAX_LENGTH + 5);
+        assert!(!is_masstransit_process_endpoint(&oversized));
+        assert!(!is_masstransit_process_endpoint("bus-host-notvalidid!"));
+        assert!(!is_masstransit_process_endpoint(
+            "host_app_svc_00000000000000000000000000"
+        ));
+
+        // URL query/fragment stripping & non-ARN resource rejection & Pulsar bare topic.
+        let url_span = getter(&[
+            ("messaging.system", "aws_sqs"),
+            (
+                "messaging.destination.name",
+                "https://sqs.us-east-1.amazonaws.com/123456789012/orders?Version=1#frag",
+            ),
+        ]);
+        let url_res = resolve_messaging_span(&url_span, Some("PRODUCER"));
+        assert_eq!(
+            url_res.as_ref().map(|r| r.destination.as_str()),
+            Some("orders")
+        );
+        assert_eq!(arn_resource("not-an-arn"), None);
+        let pulsar_two_part = getter(&[
+            ("messaging.system", "pulsar"),
+            ("messaging.destination.name", "tenant/topic"),
+        ]);
+        assert_eq!(
+            resolve_messaging_span(&pulsar_two_part, Some("PRODUCER")).map(|r| r.destination),
+            Some("tenant/topic".to_string())
+        );
+
+        // RabbitMQ comma & colon exchange+routing_key edge cases.
+        assert_eq!(rabbitmq_comma_name("ex,other", Some("rk")), "ex,other");
+        assert_eq!(rabbitmq_comma_name("amq.default,", Some("rk")), "rk");
+
+        let mk_naming = |rk: Option<&str>, consumer: bool| RabbitMqNaming {
+            routing_key: rk.map(str::to_string),
+            consumer_side: consumer,
+            routing_key_reported: false,
+            has_joined_naming: &|| false,
+        };
+        assert_eq!(
+            rabbitmq_queue("ex:rk:", &mk_naming(Some("rk"), false)),
+            "ex"
+        );
+        assert_eq!(
+            rabbitmq_queue("a:b:c:d", &mk_naming(None, false)),
+            "a:b:c:d"
+        );
+        assert_eq!(
+            rabbitmq_queue("amq.default:", &mk_naming(Some("rk"), false)),
+            "rk"
+        );
+        assert_eq!(rabbitmq_queue("ex:", &mk_naming(None, false)), "ex");
+        assert_eq!(
+            rabbitmq_queue("amq.default:rk", &mk_naming(Some("rk"), false)),
+            "rk"
+        );
+        assert_eq!(
+            rabbitmq_queue("amq.default:rk", &mk_naming(Some("other"), false)),
+            "amq.default:rk"
+        );
+        assert_eq!(
+            rabbitmq_queue("ex:rk", &mk_naming(Some("other"), true)),
+            "ex:rk"
+        );
+        assert_eq!(rabbitmq_queue("ex:rk", &mk_naming(None, false)), "ex:rk");
+
+        // normalize_destination_for_system scrubbed/empty, clamp_display control chars & long UTF-16.
+        assert!(normalize_destination_for_system("kafka", "   ", None).is_none());
+        assert!(normalize_destination_for_system("kafka", "***", None).is_none());
+        assert_eq!(clamp_display(Some("bad\x07value")), None);
+        let long_display = "x".repeat(DISPLAY_VALUE_MAX_LENGTH + 20);
+        assert_eq!(
+            clamp_display(Some(&long_display)).map(|s| s.len()),
+            Some(DISPLAY_VALUE_MAX_LENGTH)
+        );
+
+        // Address, port, quote, comma, slash, IPv6 bracket, and invalid address edge cases.
+        assert_eq!(valid_port(Some("abc")), None);
+        assert_eq!(valid_port(Some("123456")), None);
+        assert_eq!(strip_quotes("\""), "");
+        assert_eq!(strip_quotes("plain"), "plain");
+        assert_eq!(
+            parse_address("b1:9092,b2:9092"),
+            Some(("b1".to_string(), Some("9092".to_string())))
+        );
+        assert_eq!(
+            parse_address("broker:9092/vhost"),
+            Some(("broker".to_string(), Some("9092".to_string())))
+        );
+        assert_eq!(parse_address("   "), None);
+        assert_eq!(
+            parse_address("[::1]:9092"),
+            Some(("[::1]".to_string(), Some("9092".to_string())))
+        );
+        assert_eq!(parse_address("[broker:9092"), None);
+        assert_eq!(
+            parse_address("[\"broker:9092\""),
+            Some(("broker".to_string(), Some("9092".to_string())))
+        );
+        let bad_addr = getter(&[("server.address", "   "), ("net.peer.name", "kafka.local")]);
+        assert_eq!(
+            resolve_broker_address(&bad_addr, &MESSAGING_ADDRESS_ATTRIBUTES).as_deref(),
+            Some("kafka.local")
+        );
+
+        // Direction helpers: unknown op type, "event" op name, unknown AWS RPC, Unknown fallback.
+        assert_eq!(operation_type_direction("custom_op"), None);
+        assert_eq!(
+            operation_name_direction("event"),
+            Some(MessagingDirection::Publish)
+        );
+        assert_eq!(aws_rpc_method_direction("UnknownAction"), None);
+        let no_dir = getter(&[("messaging.system", "kafka")]);
+        assert_eq!(
+            resolve_direction(&no_dir, "kafka", None),
+            MessagingDirection::Unknown
+        );
+
+        // Metric datapoint resolution: empty metric name, settlement direction, system hint,
+        // and excluded finer-grained series attribute dropping a curated datapoint.
+        let empty_name_get = getter(&[
+            ("messaging.system", "kafka"),
+            ("messaging.destination.name", "orders"),
+        ]);
+        assert!(resolve_messaging_metric_datapoint("   ", &empty_name_get).is_some());
+
+        let sb_settle = getter(&[("messaging.destination.name", "payments")]);
+        let settled = resolve_messaging_metric_datapoint(
+            "messaging.servicebus.settlement.sequence_number",
+            &sb_settle,
+        );
+        assert_eq!(
+            settled.as_ref().map(|r| (r.system.as_str(), r.direction)),
+            Some(("servicebus", MessagingDirection::Settle))
+        );
+
+        let excluded_metric = getter(&[("topic", "orders"), ("consumer_name", "c1")]);
+        assert!(
+            resolve_messaging_metric_datapoint("pulsar_out_messages_total", &excluded_metric)
+                .is_none()
+        );
+    }
+}

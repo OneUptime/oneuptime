@@ -449,3 +449,55 @@ impl RumMetrics {
         self.write_all().await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::MemoryIngestBuffer;
+
+    #[tokio::test]
+    async fn rum_metrics_store_and_shutdown_loop_cover_all_paths() {
+        let buf = Arc::new(MemoryIngestBuffer::default());
+        let store = Arc::new(IngestRumMetricStore::new(buf.clone(), None));
+        assert!(format!("{store:?}").contains("IngestRumMetricStore"));
+
+        let app = Application {
+            project_id: "00000000-0000-0000-0000-000000000001".to_string(),
+            id: "00000000-0000-0000-0000-0000000000aa".to_string(),
+        };
+        assert_eq!(store.retention_days(&app).await, DEFAULT_RETENTION_DAYS);
+        store.register(&app.project_id, &[]).await;
+
+        assert!(!description(EVENTS).is_empty());
+        assert!(!description(SESSIONS).is_empty());
+        assert!(!description(PAGE_VIEWS).is_empty());
+        assert!(!description(SIGNAL_SESSIONS).is_empty());
+        assert_eq!(description("custom.metric"), "");
+
+        let metrics = Arc::new(RumMetrics::new(store));
+        assert!(format!("{metrics:?}").contains("RumMetrics"));
+
+        let now = Utc::now();
+        metrics
+            .count([
+                Counted::new(
+                    &app,
+                    EVENTS,
+                    [(EVENT_NAME_ATTRIBUTE, "purchase".to_string())],
+                    now - ChronoDuration::minutes(2),
+                ),
+                Counted::new(
+                    &app,
+                    SESSIONS,
+                    [(DEVICE_TYPE_ATTRIBUTE, "desktop".to_string())],
+                    now,
+                ),
+            ])
+            .await;
+        let (tx, rx) = watch::channel(false);
+        let runner = tokio::spawn(Arc::clone(&metrics).run(rx));
+        let _ = tx.send(true);
+        let _ = runner.await;
+        assert!(buf.rows_for_table("MetricItemV3").len() >= 2);
+    }
+}

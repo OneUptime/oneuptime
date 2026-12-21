@@ -230,3 +230,143 @@ impl CompatibleQueryRateLimit {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use ou_security::{DistinctRefusal, InMemoryRateLimitStore, RateLimitStoreError};
+    use std::sync::atomic::AtomicU64;
+
+    #[derive(Debug)]
+    struct FailingStore {
+        now: AtomicU64,
+    }
+
+    #[async_trait]
+    impl RateLimitStore for FailingStore {
+        fn now_ms(&self) -> u64 {
+            self.now.load(Ordering::Relaxed)
+        }
+        async fn get_count(&self, _key: &str) -> Result<u64, RateLimitStoreError> {
+            Err(RateLimitStoreError::Unavailable("down".into()))
+        }
+        async fn increment_by(
+            &self,
+            _key: &str,
+            _delta: u64,
+            _ttl_seconds: u64,
+        ) -> Result<u64, RateLimitStoreError> {
+            Err(RateLimitStoreError::Unavailable("down".into()))
+        }
+        async fn decrement_by(
+            &self,
+            _key: &str,
+            _delta: u64,
+            _ttl_seconds: u64,
+        ) -> Result<u64, RateLimitStoreError> {
+            Err(RateLimitStoreError::Unavailable("down".into()))
+        }
+        async fn check_and_add_distinct(
+            &self,
+            _address_key: &str,
+            _network_key: Option<&str>,
+            _value: Option<&str>,
+            _address_limit: u64,
+            _network_limit: u64,
+            _ttl_seconds: u64,
+        ) -> Result<DistinctRefusal, RateLimitStoreError> {
+            Err(RateLimitStoreError::Unavailable("down".into()))
+        }
+        async fn claim_once(
+            &self,
+            _key: &str,
+            _value: &str,
+            _ttl_seconds: u64,
+        ) -> Result<bool, RateLimitStoreError> {
+            Err(RateLimitStoreError::Unavailable("down".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn compatible_query_rate_limit_covers_env_refusal_and_unavailable_paths() {
+        let store = Arc::new(InMemoryRateLimitStore::new());
+        let mut warnings = Vec::new();
+        let env_valid = EnvSource::from_pairs([(COMPATIBLE_QUERY_RATE_LIMIT_SETTING, "2")]);
+        let lim = CompatibleQueryRateLimit::from_env(store.clone(), &env_valid, &mut warnings);
+        assert!(warnings.is_empty());
+        assert_eq!(lim.limit_per_minute(), 2);
+        assert_eq!(lim.request_limit_per_minute(), 20);
+        assert!(format!("{lim:?}").contains("CompatibleQueryRateLimit"));
+        assert_eq!(
+            Counted::Request(CompatibleQueryApi::Prometheus).scope_name(),
+            "prometheus_requests"
+        );
+        assert_eq!(
+            Counted::Request(CompatibleQueryApi::Loki).scope_name(),
+            "loki_requests"
+        );
+        assert_eq!(
+            Counted::Query(CompatibleQueryApi::Loki).scope_name(),
+            "loki"
+        );
+
+        let env_bad = EnvSource::from_pairs([(COMPATIBLE_QUERY_RATE_LIMIT_SETTING, "0")]);
+        let lim_default = CompatibleQueryRateLimit::from_env(store, &env_bad, &mut warnings);
+        assert_eq!(
+            lim_default.limit_per_minute(),
+            COMPATIBLE_QUERY_DEFAULT_LIMIT_PER_MINUTE
+        );
+        assert!(!warnings.is_empty());
+
+        // Invalid UUID is not counted.
+        assert!(lim
+            .consume(CompatibleQueryApi::Prometheus, "not-a-uuid")
+            .await
+            .is_ok());
+
+        // Within limit -> OK; over limit -> Err with retry_after >= 1; repeat refusal stays Err.
+        let pid = "11111111-1111-1111-1111-111111111111";
+        assert!(lim
+            .consume(CompatibleQueryApi::Prometheus, pid)
+            .await
+            .is_ok());
+        assert!(lim
+            .consume(CompatibleQueryApi::Prometheus, pid)
+            .await
+            .is_ok());
+        let refused = lim.consume(CompatibleQueryApi::Prometheus, pid).await;
+        assert!(refused.is_err());
+        let refused_again = lim.consume(CompatibleQueryApi::Prometheus, pid).await;
+        assert!(refused_again.is_err());
+
+        // Unavailable store allows through and throttles warning logs to once per minute.
+        let failing = Arc::new(FailingStore {
+            now: AtomicU64::new(100_000),
+        });
+        let lim_fail = CompatibleQueryRateLimit::new(failing.clone(), 1);
+        assert!(lim_fail
+            .consume(CompatibleQueryApi::Loki, pid)
+            .await
+            .is_ok());
+        // Within 60s window -> early return in log_counter_unavailable.
+        assert!(lim_fail
+            .consume(CompatibleQueryApi::Loki, pid)
+            .await
+            .is_ok());
+        // Past 60s window -> logs again.
+        failing.now.store(200_000, Ordering::Relaxed);
+        assert!(lim_fail
+            .consume(CompatibleQueryApi::Loki, pid)
+            .await
+            .is_ok());
+        // Exercise remaining FailingStore trait methods cleanly
+        assert!(failing.get_count("k").await.is_err());
+        assert!(failing.decrement_by("k", 1, 10).await.is_err());
+        assert!(failing
+            .check_and_add_distinct("k", None, None, 1, 1, 10)
+            .await
+            .is_err());
+        assert!(failing.claim_once("k", "v", 10).await.is_err());
+    }
+}

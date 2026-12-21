@@ -1515,3 +1515,48 @@ pub async fn profiles_trace_presence(
 
     Ok((StatusCode::OK, Json(json!({ "sampleCount": sample_count }))).into_response())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_node_builder_and_profile_param_helpers_cover_all_branches() {
+        let mut root = DiffNodeBuilder {
+            function_name: "(root)".into(),
+            ..DiffNodeBuilder::default()
+        };
+        // Empty frames on both baseline and comparison
+        root.insert_stack(&[], 10, false);
+        root.insert_stack(&[], 25, true);
+        // Nested frames on baseline and comparison, plus comparison-only & zero-only node
+        let stack_a = vec![
+            ("main".into(), "main.rs".into(), 10, "app".into()),
+            ("work".into(), "work.rs".into(), 20, "app".into()),
+        ];
+        let stack_b = vec![("new_fn".into(), "new.rs".into(), 5, "app".into())];
+        root.insert_stack(&stack_a, 100, false);
+        root.insert_stack(&stack_a, 150, true);
+        root.insert_stack(&stack_b, 40, true);
+        let j = root.to_json();
+        assert_eq!(j["baselineValue"], 110);
+        assert_eq!(j["comparisonValue"], 215);
+        assert_eq!(j["children"].as_array().map(Vec::len), Some(2));
+
+        let empty_node = DiffNodeBuilder::default();
+        assert_eq!(empty_node.to_json()["deltaPercent"], 0.0);
+
+        let body: Map<String, Value> = json!({
+            "profileTypes": ["cpu"],
+            "profileType": "heap",
+            "search": "  foo  ",
+            "blank": "   "
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        assert_eq!(extract_profile_types(&body), vec!["cpu", "heap"]);
+        assert_eq!(opt_non_empty_str(&body, "search").as_deref(), Some("foo"));
+        assert!(opt_non_empty_str(&body, "blank").is_none());
+    }
+}

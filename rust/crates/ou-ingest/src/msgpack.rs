@@ -425,4 +425,182 @@ mod tests {
             Err(MsgpackError::ElementLimitExceeded(5))
         );
     }
+
+    #[test]
+    fn decodes_all_msgpack_scalar_container_bin_and_ext_tags_and_rejects_malformed() {
+        // Accessor mismatches & conversions
+        assert_eq!(MsgpackValue::Nil.as_str(), None);
+        assert_eq!(MsgpackValue::Int(-1).as_u64(), None);
+        assert_eq!(MsgpackValue::Int(9).as_u64(), Some(9));
+        assert_eq!(MsgpackValue::Uint(u64::MAX).as_i64(), None);
+        assert_eq!(MsgpackValue::Uint(10).as_i64(), Some(10));
+        assert_eq!(MsgpackValue::Int(-4).as_i64(), Some(-4));
+        assert_eq!(MsgpackValue::Nil.as_i64(), None);
+        assert_eq!(MsgpackValue::Float(1.5).as_f64(), Some(1.5));
+        assert_eq!(MsgpackValue::Float(f64::NAN).as_f64(), None);
+        assert_eq!(MsgpackValue::Uint(3).as_f64(), Some(3.0));
+        assert_eq!(MsgpackValue::Int(-2).as_f64(), Some(-2.0));
+        assert_eq!(MsgpackValue::Bool(true).as_f64(), None);
+        assert_eq!(MsgpackValue::Nil.as_array(), None);
+        assert_eq!(MsgpackValue::Nil.as_map(), None);
+
+        // Simple scalars: nil, bools, neg fixint, uint8/16/32/64, int8/16/32/64, f32, f64
+        assert_eq!(decode_msgpack(&[0xc0], 10, 4), Ok(MsgpackValue::Nil));
+        assert_eq!(
+            decode_msgpack(&[0xc2], 10, 4),
+            Ok(MsgpackValue::Bool(false))
+        );
+        assert_eq!(decode_msgpack(&[0xc3], 10, 4), Ok(MsgpackValue::Bool(true)));
+        assert_eq!(decode_msgpack(&[0xff], 10, 4), Ok(MsgpackValue::Int(-1)));
+        assert_eq!(
+            decode_msgpack(&[0xcc, 200], 10, 4),
+            Ok(MsgpackValue::Uint(200))
+        );
+        assert_eq!(
+            decode_msgpack(&[0xcd, 0x01, 0x02], 10, 4),
+            Ok(MsgpackValue::Uint(258))
+        );
+        assert_eq!(
+            decode_msgpack(&[0xce, 0, 0, 0x01, 0x00], 10, 4),
+            Ok(MsgpackValue::Uint(256))
+        );
+        assert_eq!(
+            decode_msgpack(&[0xd0, (-5i8) as u8], 10, 4),
+            Ok(MsgpackValue::Int(-5))
+        );
+        assert_eq!(
+            decode_msgpack(&[0xd1, 0xff, 0xfe], 10, 4),
+            Ok(MsgpackValue::Int(-2))
+        );
+        assert_eq!(
+            decode_msgpack(&[0xd2, 0xff, 0xff, 0xff, 0xf6], 10, 4),
+            Ok(MsgpackValue::Int(-10))
+        );
+        assert_eq!(
+            decode_msgpack(
+                &[0xd3, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x9c],
+                10,
+                4
+            ),
+            Ok(MsgpackValue::Int(-100))
+        );
+        let mut f32_buf = vec![0xca];
+        f32_buf.extend_from_slice(&2.5f32.to_be_bytes());
+        assert_eq!(
+            decode_msgpack(&f32_buf, 10, 4),
+            Ok(MsgpackValue::Float(2.5))
+        );
+        let mut f64_buf = vec![0xcb];
+        f64_buf.extend_from_slice(&(-7.25f64).to_be_bytes());
+        assert_eq!(
+            decode_msgpack(&f64_buf, 10, 4),
+            Ok(MsgpackValue::Float(-7.25))
+        );
+
+        // bin8, bin16, bin32
+        assert_eq!(
+            decode_msgpack(&[0xc4, 2, b'a', b'b'], 10, 4),
+            Ok(MsgpackValue::Bin(vec![b'a', b'b']))
+        );
+        assert_eq!(
+            decode_msgpack(&[0xc5, 0, 1, 0xaa], 10, 4),
+            Ok(MsgpackValue::Bin(vec![0xaa]))
+        );
+        assert_eq!(
+            decode_msgpack(&[0xc6, 0, 0, 0, 1, 0xbb], 10, 4),
+            Ok(MsgpackValue::Bin(vec![0xbb]))
+        );
+
+        // ext8/16/32 and fixext1/2/4/8/16 all decode as Nil
+        assert_eq!(
+            decode_msgpack(&[0xc7, 1, 7, 0x01], 10, 4),
+            Ok(MsgpackValue::Nil)
+        );
+        assert_eq!(
+            decode_msgpack(&[0xc8, 0, 1, 7, 0x02], 10, 4),
+            Ok(MsgpackValue::Nil)
+        );
+        assert_eq!(
+            decode_msgpack(&[0xc9, 0, 0, 0, 1, 7, 0x03], 10, 4),
+            Ok(MsgpackValue::Nil)
+        );
+        assert_eq!(decode_msgpack(&[0xd4, 1, 2], 10, 4), Ok(MsgpackValue::Nil));
+        assert_eq!(
+            decode_msgpack(&[0xd5, 1, 2, 3], 10, 4),
+            Ok(MsgpackValue::Nil)
+        );
+        assert_eq!(
+            decode_msgpack(&[0xd6, 1, 2, 3, 4, 5], 10, 4),
+            Ok(MsgpackValue::Nil)
+        );
+        assert_eq!(
+            decode_msgpack(&[0xd7, 1, 2, 3, 4, 5, 6, 7, 8, 9], 10, 4),
+            Ok(MsgpackValue::Nil)
+        );
+        let mut fixext16 = vec![0xd8];
+        fixext16.extend_from_slice(&[0u8; 17]);
+        assert_eq!(decode_msgpack(&fixext16, 10, 4), Ok(MsgpackValue::Nil));
+
+        // str8/16/32, array16/32, map16/32
+        assert_eq!(
+            decode_msgpack(&[0xd9, 2, b'h', b'i'], 10, 4),
+            Ok(MsgpackValue::Str("hi".to_string()))
+        );
+        assert_eq!(
+            decode_msgpack(&[0xda, 0, 2, b'o', b'k'], 10, 4),
+            Ok(MsgpackValue::Str("ok".to_string()))
+        );
+        assert_eq!(
+            decode_msgpack(&[0xdb, 0, 0, 0, 1, b'z'], 10, 4),
+            Ok(MsgpackValue::Str("z".to_string()))
+        );
+        assert_eq!(
+            decode_msgpack(&[0xdc, 0, 1, 7], 10, 4),
+            Ok(MsgpackValue::Array(vec![MsgpackValue::Uint(7)]))
+        );
+        assert_eq!(
+            decode_msgpack(&[0xdd, 0, 0, 0, 1, 8], 10, 4),
+            Ok(MsgpackValue::Array(vec![MsgpackValue::Uint(8)]))
+        );
+        assert_eq!(
+            decode_msgpack(&[0xde, 0, 1, 1, 2], 10, 4),
+            Ok(MsgpackValue::Map(vec![(
+                MsgpackValue::Uint(1),
+                MsgpackValue::Uint(2)
+            )]))
+        );
+        assert_eq!(
+            decode_msgpack(&[0xdf, 0, 0, 0, 1, 3, 4], 10, 4),
+            Ok(MsgpackValue::Map(vec![(
+                MsgpackValue::Uint(3),
+                MsgpackValue::Uint(4)
+            )]))
+        );
+
+        // Error branches: empty EOF, reserved 0xc1, truncated slice, array/map length > remaining, map depth
+        assert!(matches!(
+            decode_msgpack(&[], 10, 4),
+            Err(MsgpackError::Malformed(_))
+        ));
+        assert!(matches!(
+            decode_msgpack(&[0xc1], 10, 4),
+            Err(MsgpackError::Malformed(_))
+        ));
+        assert!(matches!(
+            decode_msgpack(&[0xa5, b'a'], 10, 4),
+            Err(MsgpackError::Malformed(_))
+        ));
+        assert!(matches!(
+            decode_msgpack(&[0x95, 1], 10, 4),
+            Err(MsgpackError::Malformed(_))
+        ));
+        assert!(matches!(
+            decode_msgpack(&[0x85, 1, 2], 10, 4),
+            Err(MsgpackError::Malformed(_))
+        ));
+        assert_eq!(
+            decode_msgpack(&[0x81, 1, 0x81, 2, 3], 10, 1),
+            Err(MsgpackError::DepthExceeded(1))
+        );
+    }
 }

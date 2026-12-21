@@ -1547,3 +1547,29 @@ async fn eval_prom_transform_call(
 
     Ok(None)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_le_filter_and_parser_vector_matching_cover_all_operators() {
+        for (op, val, expected) in [
+            (MatchOp::Eq, "0.5", true),
+            (MatchOp::Eq, "1.0", false),
+            (MatchOp::Neq, "1.0", true),
+            (MatchOp::RegexEq, "0\\.[0-9]+", true),
+            (MatchOp::RegexNeq, "1\\..*", true),
+        ] {
+            let m = LabelMatcher {
+                name: "le".into(),
+                op,
+                value: val.into(),
+            };
+            assert_eq!(matches_le_filter("0.5", &m), expected);
+        }
+        assert!(parse_promql("a + on(job) group_left(env, region) b").is_ok());
+        assert!(parse_promql("a + ignoring(env) group_right() b").is_ok());
+        assert!(parse_promql("a + on() group_left b").is_ok());
+    }
+}

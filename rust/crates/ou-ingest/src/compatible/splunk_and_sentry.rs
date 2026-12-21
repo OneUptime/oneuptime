@@ -1063,3 +1063,67 @@ pub(super) fn parse_sentry_envelope(bytes: &[u8]) -> Result<DecodedSentryPayload
 
     Ok(parsed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn sentry_auth_key_and_envelope_parser_cover_all_item_types_and_errors() {
+        // sentry_auth_key variants: with Sentry prefix, without prefix, no space after Sentry, missing
+        let mut h = HeaderMap::new();
+        h.insert(
+            "x-sentry-auth",
+            HeaderValue::from_static("sentry_key=abc123"),
+        );
+        assert_eq!(sentry_auth_key(&h).as_deref(), Some("abc123"));
+        h.insert(
+            "x-sentry-auth",
+            HeaderValue::from_static("SentryX, sentry_key=xyz"),
+        );
+        assert_eq!(sentry_auth_key(&h).as_deref(), Some("xyz"));
+        assert_eq!(
+            extract_sentry_key(
+                &HeaderMap::new(),
+                &SentryQuery {
+                    sentry_key: Some("qkey".to_string())
+                }
+            )
+            .as_deref(),
+            Some("qkey")
+        );
+
+        // Multi-item envelope covering event, transaction, log, check_in, feedback, unknown, non-json payload
+        let log_body = r#"{"items":[{"body":"hello","level":"warn"}]}"#;
+        let envelope = format!(
+            "{{\"event_id\":\"11223344556677889900aabbccddeeff\"}}\n\
+             {{\"type\":\"transaction\"}}\n\
+             {{\"transaction\":\"GET /x\"}}\n\
+             {{\"type\":\"log\",\"length\":{}}}\n\
+             {}\n\
+             {{\"type\":\"check_in\"}}\n\
+             {{\"monitor_slug\":\"nightly\",\"status\":\"ok\"}}\n\
+             {{\"type\":\"feedback\"}}\n\
+             {{\"message\":\"nice\"}}\n\
+             {{\"type\":\"session\"}}\n\
+             {{\"sid\":\"1\"}}\n\
+             {{\"type\":\"attachment\"}}\n\
+             not-json\n",
+            log_body.len(),
+            log_body
+        );
+        let parsed = parse_sentry_envelope(envelope.as_bytes());
+        assert!(parsed.is_ok());
+        if let Ok(p) = parsed {
+            assert_eq!(p.traces.resource_spans.len(), 1);
+            assert_eq!(p.logs.resource_logs.len(), 3);
+        }
+
+        // Error cases: invalid item header, truncated item length
+        let bad_hdr = b"{}\nnot-json\n{}\n";
+        assert!(parse_sentry_envelope(bad_hdr).is_err());
+        let bad_len = b"{}\n{\"type\":\"event\",\"length\":9999}\n{}\n";
+        assert!(parse_sentry_envelope(bad_len).is_err());
+    }
+}

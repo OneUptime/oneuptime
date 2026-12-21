@@ -905,3 +905,56 @@ pub struct LlmAnswerStatsResponse {
     /// Window end (ISO 8601).
     pub end_time: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn conversation_key_and_answer_issue_round_trip_and_reject_invalid() {
+        let conv = LlmConversationKey {
+            kind: LlmConversationKeyKind::Conversation,
+            value: "conv-123".into(),
+        };
+        assert_eq!(conv.encode(), "c:conv-123");
+        assert_eq!(LlmConversationKey::decode(Some("c:conv-123")), Some(conv));
+
+        let tid = "0123456789abcdef0123456789abcdef";
+        let req = LlmConversationKey::decode(Some(&format!("t:{}", tid.to_uppercase())));
+        assert_eq!(
+            req,
+            Some(LlmConversationKey {
+                kind: LlmConversationKeyKind::Request,
+                value: tid.into(),
+            })
+        );
+        if let Some(r) = req {
+            assert_eq!(r.encode(), format!("t:{tid}"));
+        }
+
+        assert!(LlmConversationKey::decode(None).is_none());
+        assert!(LlmConversationKey::decode(Some("c:")).is_none());
+        assert!(LlmConversationKey::decode(Some("t:short")).is_none());
+        assert!(LlmConversationKey::decode(Some("x:other")).is_none());
+        let too_long = format!("c:{}", "a".repeat(LLM_CONVERSATION_KEY_MAX_LENGTH + 5));
+        assert!(LlmConversationKey::decode(Some(&too_long)).is_none());
+
+        for (raw, issue) in [
+            ("failed", LlmAnswerIssue::Failed),
+            ("refused", LlmAnswerIssue::Refused),
+            ("cut_off", LlmAnswerIssue::CutOff),
+            ("empty", LlmAnswerIssue::Empty),
+            ("flagged", LlmAnswerIssue::Flagged),
+        ] {
+            assert_eq!(LlmAnswerIssue::from_str_opt(raw), Some(issue));
+            assert_eq!(issue.as_str(), raw);
+        }
+        assert!(LlmAnswerIssue::from_str_opt("unknown").is_none());
+        let ordered = LlmAnswerIssue::from_values(Some(&json!([
+            "flagged", "failed", "failed", "bad", "empty", "refused", "cut_off"
+        ])));
+        assert_eq!(ordered.len(), 5);
+        assert!(LlmAnswerIssue::from_values(None).is_empty());
+    }
+}

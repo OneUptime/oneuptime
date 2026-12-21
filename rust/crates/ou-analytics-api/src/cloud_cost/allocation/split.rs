@@ -557,5 +557,15 @@ mod tests {
         let split = split_shared_groups(&groups, &amounts, &MonthWeights::new());
         assert!(split.given[0].is_empty());
         assert!(split.received[0].is_empty());
+        for (raw, s) in [
+            ("Even", SharedSplit::Even),
+            ("Proportional", SharedSplit::Proportional),
+            ("Fixed", SharedSplit::Fixed),
+            ("Kubernetes", SharedSplit::Kubernetes),
+        ] {
+            assert_eq!(SharedSplit::parse(raw), Some(s));
+            assert_eq!(s.as_str(), raw);
+        }
+        assert_eq!(SharedSplit::parse("Unknown"), None);
     }
 }

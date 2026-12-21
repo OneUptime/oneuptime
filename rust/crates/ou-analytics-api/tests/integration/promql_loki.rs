@@ -2356,3 +2356,512 @@ async fn promql_float_eq_metadata_multi_match_loki_window_and_error_propagation_
     pool.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn promql_eval_functions_mutable_metrics_and_metadata_cover_all_branches(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|req| {
+        if req.contains("MutableMetricItem") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "name": "oneuptime.monitor.status",
+                    "attributes": { "monitor": "api" },
+                    "tsMs": 1_700_000_000_000i64,
+                    "val": 1.0,
+                    "aggTemp": "Unspecified",
+                    "ptType": "Gauge"
+                })]),
+            );
+        }
+        if req.contains("FROM") && req.contains("MetricItemV3") && req.contains("tsMs") {
+            if req.contains("empty_metric") {
+                return (200, String::new());
+            }
+            if req.contains("http_dur_bucket") {
+                return (
+                    200,
+                    ndjson(&[
+                        json!({
+                            "name": "http_dur_bucket",
+                            "attributes": { "le": "0.5", "job": "api" },
+                            "tsMs": 1_700_000_000_000i64,
+                            "val": 5.0,
+                            "aggTemp": "Cumulative",
+                            "ptType": "Sum"
+                        }),
+                        json!({
+                            "name": "http_dur_bucket",
+                            "attributes": { "le": "+Inf", "job": "api" },
+                            "tsMs": 1_700_000_000_000i64,
+                            "val": 10.0,
+                            "aggTemp": "Cumulative",
+                            "ptType": "Sum"
+                        }),
+                    ]),
+                );
+            }
+            return (
+                200,
+                ndjson(&[
+                    json!({
+                        "name": "req_val",
+                        "attributes": { "job": "api", "env": "prod", "region": "us" },
+                        "tsMs": 1_699_999_940_000i64,
+                        "val": -4.2,
+                        "aggTemp": "Cumulative",
+                        "ptType": "Gauge"
+                    }),
+                    json!({
+                        "name": "req_val",
+                        "attributes": { "job": "api", "env": "prod", "region": "us" },
+                        "tsMs": 1_700_000_000_000i64,
+                        "val": 9.6,
+                        "aggTemp": "Cumulative",
+                        "ptType": "Gauge"
+                    }),
+                    json!({
+                        "name": "req_val",
+                        "attributes": { "job": "web", "env": "prod", "region": "eu" },
+                        "tsMs": 1_700_000_000_000i64,
+                        "val": 0.0,
+                        "aggTemp": "Cumulative",
+                        "ptType": "Gauge"
+                    }),
+                ]),
+            );
+        }
+        (
+            200,
+            ndjson(&[json!({
+                "name": "req_val",
+                "description": "Requests",
+                "unit": "1",
+                "metricPointType": "Gauge",
+                "val": "api",
+                "labelKey": "job"
+            })]),
+        )
+    })
+    .await?;
+
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+    let t = "1700000000";
+
+    // Exercise EVERY PromQL function & error path in promql_eval.rs
+    let ok_queries = [
+        "absent_over_time(empty_metric{job=\"api\"}[5m])",
+        "absent_over_time(req_val[5m])",
+        "quantile_over_time(0.5, req_val[5m])",
+        "predict_linear(req_val[5m], 60)",
+        "abs(req_val)",
+        "ceil(req_val)",
+        "floor(req_val)",
+        "sqrt(abs(req_val))",
+        "exp(req_val)",
+        "ln(abs(req_val) + 1)",
+        "log2(abs(req_val) + 1)",
+        "log10(abs(req_val) + 1)",
+        "sgn(req_val)",
+        "round(req_val)",
+        "round(req_val, 0.5)",
+        "clamp(req_val, 0, 5)",
+        "clamp(req_val, 10, 5)",
+        "clamp_min(req_val, 0)",
+        "clamp_max(req_val, 5)",
+        "absent(empty_metric{job=\"api\"})",
+        "absent(req_val)",
+        "time()",
+        "timestamp(req_val)",
+        "year()",
+        "month()",
+        "day_of_month()",
+        "day_of_week()",
+        "hour()",
+        "minute()",
+        "year(timestamp(req_val))",
+        "hour(timestamp(req_val))",
+        r#"label_replace(req_val, "dst", "$1-x", "job", "(.*)")"#,
+        r#"label_join(req_val, "joined", "-", "job", "env")"#,
+        "sort(req_val)",
+        "sort_desc(req_val)",
+        "scalar(req_val)",
+        "scalar(vector(42))",
+        "vector(42)",
+        "histogram_quantile(0.5, http_dur_bucket)",
+        "oneuptime_monitor_status",
+    ];
+    let pct = |s: &str| -> String {
+        let mut out = String::with_capacity(s.len());
+        for b in s.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                out.push(char::from(b));
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    };
+    for q in ok_queries {
+        let (st, body) = send_json(
+            &router,
+            Method::GET,
+            &format!("/prometheus/api/v1/query?query={}&time={t}", pct(q)),
+            &hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "query failed: {q} -> {body}");
+    }
+
+    // Invalid argument errors in PromQL calls -> 400
+    let bad_queries = [
+        r#"quantile_over_time("x", req_val[5m])"#,
+        "quantile_over_time(0.5, req_val)",
+        "predict_linear(req_val, 60)",
+        r#"predict_linear(req_val[5m], "x")"#,
+        "round(req_val, 0)",
+        r#"clamp(req_val, "a", 5)"#,
+        r#"clamp_min(req_val, "a")"#,
+        r#"clamp_max(req_val, "a")"#,
+        r#"label_replace(req_val, 1, "$1", "job", ".*")"#,
+        r#"label_join(req_val, 1, "-", "job")"#,
+        r#"histogram_quantile("bad", http_dur_bucket)"#,
+    ];
+    for q in bad_queries {
+        let (st, body) = send_json(
+            &router,
+            Method::GET,
+            &format!("/prometheus/api/v1/query?query={}&time={t}", pct(q)),
+            &hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400 for {q}: {body}");
+    }
+
+    // Prometheus metadata, buildinfo, rules, alerts, query_exemplars, labels, label values, series
+    for uri in [
+        "/prometheus/api/v1/metadata?metric=req_val&limit=10",
+        "/prometheus/api/v1/status/buildinfo",
+        "/prometheus/api/v1/rules",
+        "/prometheus/api/v1/alerts",
+        "/prometheus/api/v1/labels",
+        "/prometheus/api/v1/label/__name__/values",
+        "/prometheus/api/v1/label/job/values",
+        "/prometheus/api/v1/series?match%5B%5D=req_val%7Bjob%3D%22api%22%7D",
+        "/prometheus/api/v1/query_exemplars?query=req_val&start=1699999900&end=1700000100",
+        "/loki/loki/api/v1/status/buildinfo",
+        "/loki/loki/api/v1/labels",
+        "/loki/loki/api/v1/label/severity/values",
+        "/loki/loki/api/v1/series?match%5B%5D=%7Bjob%3D%22api%22%7D",
+    ] {
+        let (st, body) = send_json(&router, Method::GET, uri, &hdrs, None).await?;
+        assert_eq!(st, StatusCode::OK, "GET {uri} failed: {body}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn promql_mutable_metrics_and_loki_pipelines_cover_all_branches(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+    let pct = |s: &str| -> String {
+        let mut out = String::new();
+        for b in s.as_bytes() {
+            if b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_' | b'.' | b'~') {
+                out.push(*b as char);
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    };
+
+    // PromQL: MutableMetricItem + != / !~ matchers + colliding attribute keys (http.method & http_method)
+    mock.set_responder(|_| {
+        (
+            200,
+            ndjson(&[json!({
+                "name": "oneuptime.incident.count",
+                "time": "2023-11-14 22:13:00",
+                "metricPointType": "Gauge",
+                "value": 4.0,
+                "attributes": {
+                    "http.method": "GET",
+                    "http_method": "POST",
+                    "service.name": "api",
+                    "host.name": "node-1"
+                }
+            })]),
+        )
+    });
+    let (st_mut, body_mut) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/prometheus/api/v1/query?query={}&time=1700000000",
+            pct(r#"oneuptime_incident_count{env!~"dev",job!="bad"}"#)
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_mut, StatusCode::OK, "mutable promql: {body_mut}");
+
+    // Loki: line filters, json/logfmt/pattern parsers, label filters, unwrap, range + vector aggs
+    mock.set_responder(|req| {
+        if req.contains("count()") || req.contains("sum(") {
+            (
+                200,
+                ndjson(&[json!({
+                    "bucketMs": 1_700_000_000_000i64,
+                    "severityText": "ERROR",
+                    "primaryEntityId": "svc-1",
+                    "cnt": 10,
+                    "bytes": 1024,
+                    "val": 42.5,
+                    "attributes": { "service.name": "api", "env": "prod" }
+                })]),
+            )
+        } else {
+            (
+                200,
+                ndjson(&[
+                    json!({
+                        "timeUnixNano": "1700000000000000000",
+                        "body": r#"{"level":"error","latency":42,"msg":"timeout"} env=prod"#,
+                        "severityText": "ERROR",
+                        "primaryEntityId": "svc-1",
+                        "attributes": { "service.name": "api", "env": "prod" }
+                    }),
+                    json!({
+                        "timeUnixNano": "1700000005000000000",
+                        "body": "level=warn latency=12 msg=\"retry\"",
+                        "severityText": "WARN",
+                        "primaryEntityId": "svc-1",
+                        "attributes": { "service.name": "api", "env": "prod" }
+                    }),
+                ]),
+            )
+        }
+    });
+
+    for (q, instant_ok) in [
+        (
+            r#"{severity="ERROR"} |= "timeout" != "ok" |~ "lat.*" !~ "skip" | json | level="error" | level!="debug" | level=~"err.*" | level!~"skip""#,
+            false,
+        ),
+        (
+            r#"{severity!="DEBUG",service=~"api.*",env!~"dev"} | logfmt | level="warn" | line_format "{{.level}}: {{.msg}}""#,
+            false,
+        ),
+        (r#"rate({severity="ERROR"}[5m])"#, true),
+        (r#"count_over_time({severity="ERROR"}[5m])"#, true),
+        (r#"bytes_over_time({severity="ERROR"}[5m])"#, true),
+        (r#"bytes_rate({severity="ERROR"}[5m])"#, true),
+        (r#"sum by (severity) (rate({severity="ERROR"}[5m]))"#, true),
+        (
+            r#"avg without (env) (count_over_time({severity="ERROR"}[5m]))"#,
+            true,
+        ),
+        (r#"topk(5, count_over_time({severity="ERROR"}[5m]))"#, true),
+        (r#"bottomk(5, rate({severity="ERROR"}[5m]))"#, true),
+        (
+            r#"sum_over_time({severity="ERROR"} | json | unwrap latency [5m])"#,
+            true,
+        ),
+        (
+            r#"avg_over_time({severity="ERROR"} | logfmt | unwrap latency [5m])"#,
+            true,
+        ),
+        (
+            r#"min_over_time({severity="ERROR"} | json | unwrap latency [5m])"#,
+            true,
+        ),
+        (
+            r#"max_over_time({severity="ERROR"} | logfmt | unwrap latency [5m])"#,
+            true,
+        ),
+    ] {
+        let (st_i, b_i) = send_json(
+            &router,
+            Method::GET,
+            &format!("/loki/loki/api/v1/query?query={}&time=1700000010", pct(q)),
+            &hdrs,
+            None,
+        )
+        .await?;
+        let expected_i = if instant_ok {
+            StatusCode::OK
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        assert_eq!(st_i, expected_i, "loki instant {q}: {b_i}");
+
+        let (st_r, b_r) = send_json(
+            &router,
+            Method::GET,
+            &format!(
+                "/loki/loki/api/v1/query_range?query={}&start=1699999700&end=1700000060&step=60",
+                pct(q)
+            ),
+            &hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st_r, StatusCode::OK, "loki range {q}: {b_r}");
+    }
+
+    // PromQL: instance/job label matchers & calendar/vector/scalar functions
+    for q in [
+        r#"oneuptime_incident_count{instance="node-1",job="api"}"#,
+        r#"oneuptime_incident_count{instance=~"node.*",job!~"dev.*"}"#,
+        "scalar(oneuptime_incident_count)",
+        "vector(42)",
+        "time()",
+        "year()",
+        "month()",
+        "day_of_month()",
+        "day_of_week()",
+        "hour()",
+        "minute()",
+    ] {
+        let (st, b) = send_json(
+            &router,
+            Method::GET,
+            &format!("/prometheus/api/v1/query?query={}&time=1700000000", pct(q)),
+            &hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "promql {q}: {b}");
+    }
+
+    // PromQL: custom_attr matcher, sort/sort_desc with 2 series, absent on empty result, custom label values
+    mock.set_responder(|_| {
+        (
+            200,
+            ndjson(&[
+                json!({ "name": "req_val", "time": "2023-11-14 22:13:00", "value": 30.0, "attributes": { "custom_attr": "a" } }),
+                json!({ "name": "req_val", "time": "2023-11-14 22:13:00", "value": 10.0, "attributes": { "custom_attr": "b" } }),
+            ]),
+        )
+    });
+    for q in [
+        r#"req_val{custom_attr="a"}"#,
+        "sort(req_val)",
+        "sort_desc(req_val)",
+    ] {
+        let (st, b) = send_json(
+            &router,
+            Method::GET,
+            &format!("/prometheus/api/v1/query?query={}&time=1700000000", pct(q)),
+            &hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "promql {q}: {b}");
+    }
+    let (st_lv, _) = send_json(
+        &router,
+        Method::GET,
+        "/prometheus/api/v1/label/custom_attr/values",
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_lv, StatusCode::OK);
+
+    mock.set_responder(|_| (200, String::new()));
+    let (st_abs, b_abs) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/prometheus/api/v1/query?query={}&time=1700000000",
+            pct(r#"absent(missing_metric{job="api"})"#)
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_abs, StatusCode::OK, "absent: {b_abs}");
+
+    // Loki: logfmt escape sequences (\n\r\t\\) + grouped metric returning g0/g1 columns
+    mock.set_responder(|req| {
+        if req.contains("g0") {
+            (
+                200,
+                ndjson(&[json!({
+                    "bucketMs": 1_700_000_000_000i64,
+                    "g0": "ERROR",
+                    "g1": "prod",
+                    "cnt": 5
+                })]),
+            )
+        } else {
+            (
+                200,
+                ndjson(&[json!({
+                    "timeUnixNano": "1700000000000000000",
+                    "body": r#"msg="a\nb\rc\td\\e\"f" level=error"#,
+                    "severityText": "ERROR",
+                    "primaryEntityId": "svc-1",
+                    "attributes": { "env": "prod" }
+                })]),
+            )
+        }
+    });
+    let (st_lf, _) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/loki/loki/api/v1/query_range?query={}&start=1699999700&end=1700000060",
+            pct(r#"{severity="ERROR"} | logfmt | level="error""#)
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_lf, StatusCode::OK);
+    let (st_lg, _) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/loki/loki/api/v1/query?query={}&time=1700000010",
+            pct(r#"sum by (severity, env) (count_over_time({severity="ERROR"}[5m]))"#)
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_lg, StatusCode::OK);
+
+    // Loki invalid query -> 400 + forward direction & limit
+    let (st_fwd, _) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/loki/loki/api/v1/query_range?query={}&start=1699999700&end=1700000060&direction=forward&limit=5",
+            pct(r#"{severity="ERROR"}"#)
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_fwd, StatusCode::OK);
+    let (st_bad, _) = send_json(
+        &router,
+        Method::GET,
+        &format!("/loki/loki/api/v1/query?query={}", pct("{unclosed")),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_bad, StatusCode::BAD_REQUEST);
+
+    Ok(())
+}

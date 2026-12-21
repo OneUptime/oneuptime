@@ -1858,4 +1858,180 @@ mod tests {
             "missing gave-up warning: {logged}"
         );
     }
+
+    #[test]
+    fn probe_ingest_helpers_cover_store_failure_and_handlers_utilities() {
+        let resp = store_failure(&ProbeStoreError::Database(sqlx::Error::RowNotFound));
+        assert!(resp.status().as_u16() >= 400);
+        assert_eq!(
+            handlers_probe::read_named_probe_id(Some(&json!(" P1 "))).as_deref(),
+            Some("p1")
+        );
+        assert_eq!(
+            handlers_probe::read_named_probe_id(Some(
+                &json!({ "_type": "ObjectID", "value": " P2 " })
+            ))
+            .as_deref(),
+            Some("p2")
+        );
+        assert_eq!(handlers_probe::read_named_probe_id(Some(&json!({}))), None);
+        assert_eq!(
+            handlers_probe::work_store_failure(&sqlx::Error::RowNotFound).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(handlers_collection::attribute_text(json!("hi")), "hi");
+        assert_eq!(handlers_collection::attribute_text(json!(42)), "42");
+        assert!(handlers_collection::log_item_of(&json!({})).is_none());
+    }
+
+    #[tokio::test]
+    async fn probe_collection_and_discovery_handlers_cover_validation_and_fallback_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use axum::body::Body;
+        use axum::http::{Method, Request};
+        use tower::ServiceExt;
+
+        let (state, enqueuer, _buf) = ProbeIngestState::in_memory();
+        state.register_probe(ProbeRecord {
+            id: "00000000-0000-0000-0000-000000000011".to_string(),
+            key: "probe-key-1".to_string(),
+            project_id: Some("00000000-0000-0000-0000-000000000001".to_string()),
+            name: "p1".to_string(),
+            description: None,
+            is_global_probe: false,
+            last_alive: None,
+        });
+        let app = router(state);
+        let send = |uri: &'static str, body: Value| {
+            let app = app.clone();
+            async move {
+                let req = Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))?;
+                let resp = app.oneshot(req).await?;
+                Ok::<StatusCode, Box<dyn std::error::Error>>(resp.status())
+            }
+        };
+        let auth = |extra: Value| {
+            let mut m = extra.as_object().cloned().unwrap_or_default();
+            m.insert(
+                "probeId".to_string(),
+                json!("00000000-0000-0000-0000-000000000011"),
+            );
+            m.insert("probeKey".to_string(), json!("probe-key-1"));
+            Value::Object(m)
+        };
+
+        // packet_capture_ingest validation errors & enqueue fallbacks
+        let cap_id = "00000000-0000-0000-0000-000000000022";
+        assert_eq!(
+            send(
+                "/probe/packet-capture/response/ingest",
+                auth(json!({ "packetCaptureId": "not-uuid", "status": "Failed" }))
+            )
+            .await?,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(
+                "/probe/packet-capture/response/ingest",
+                auth(
+                    json!({ "packetCaptureId": cap_id, "statusMessage": 123, "status": "Failed" })
+                )
+            )
+            .await?,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(
+                "/probe/packet-capture/response/ingest",
+                auth(json!({ "packetCaptureId": cap_id, "status": "Bogus" }))
+            )
+            .await?,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send("/probe/packet-capture/response/ingest", auth(json!({ "packetCaptureId": cap_id, "status": "Completed", "pcapBase64": "!!!not-base64!!!" }))).await?,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(
+                "/probe/packet-capture/response/ingest",
+                auth(
+                    json!({ "packetCaptureId": cap_id, "status": "Completed", "pcapBase64": 999 })
+                )
+            )
+            .await?,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send("/probe/packet-capture/response/ingest", auth(json!({ "packetCaptureId": cap_id, "status": "Failed", "statusMessage": "no nic" }))).await?,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(
+                "/probe/packet-capture/response/ingest",
+                auth(json!({ "packetCaptureId": cap_id, "status": "Completed", "pcapBase64": "" }))
+            )
+            .await?,
+            StatusCode::OK
+        );
+
+        // snmp_trap_receiver without work_store
+        assert_eq!(
+            send("/probe/snmp-trap/receiver", auth(json!({}))).await?,
+            StatusCode::OK
+        );
+
+        // probe_network_flow validation errors
+        assert_eq!(
+            send("/probe/network-flow", auth(json!({ "flowRecords": [] }))).await?,
+            StatusCode::BAD_REQUEST
+        );
+        let too_many: Vec<Value> = (0..=MAX_NETWORK_FLOW_RECORDS).map(|_| json!({})).collect();
+        assert_eq!(
+            send(
+                "/probe/network-flow",
+                auth(json!({ "flowRecords": too_many }))
+            )
+            .await?,
+            StatusCode::BAD_REQUEST
+        );
+
+        // discovery_scan_list invalid excludeScanIds
+        assert_eq!(
+            send(
+                "/probe/discovery-scan/list",
+                auth(json!({ "excludeScanIds": ["not-uuid"] }))
+            )
+            .await?,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(
+                "/probe/discovery-scan/list",
+                auth(json!({ "excludeScanIds": "not-list" }))
+            )
+            .await?,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(
+                "/probe/discovery-scan/list",
+                auth(json!({ "excludeScanIds": [cap_id] }))
+            )
+            .await?,
+            StatusCode::OK
+        );
+
+        // network_device_list without work_store
+        assert_eq!(
+            send("/probe/network-device/list", auth(json!({}))).await?,
+            StatusCode::OK
+        );
+        assert!(enqueuer.snapshot().len() >= 2);
+        Ok(())
+    }
 }

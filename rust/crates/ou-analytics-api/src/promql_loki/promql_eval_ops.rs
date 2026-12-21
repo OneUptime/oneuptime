@@ -916,3 +916,384 @@ pub(super) fn interpolate_buckets(phi: f64, buckets: &[(f64, f64)]) -> Option<f6
     }
     buckets.last().map(|b| b.0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pt(ts_ms: i64, value: f64) -> SamplePoint {
+        SamplePoint { ts_ms, value }
+    }
+
+    fn series(labels: &[(&str, &str)], samples: Vec<SamplePoint>) -> EvalSeries {
+        EvalSeries {
+            labels: labels
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+            samples,
+        }
+    }
+
+    #[test]
+    fn scalar_absent_label_replace_quantile_and_regression_cover_all_branches() {
+        assert!(is_scalar_expr(&PromExpr::Number(1.0)));
+        assert!(is_scalar_expr(&PromExpr::UnaryNeg(Box::new(
+            PromExpr::Number(2.0)
+        ))));
+        assert!(is_scalar_expr(&PromExpr::Call {
+            name: "time".to_string(),
+            args: vec![],
+        }));
+        assert!(is_scalar_expr(&PromExpr::Binary {
+            op: BinaryOp::Add,
+            lhs: Box::new(PromExpr::Number(1.0)),
+            rhs: Box::new(PromExpr::Number(2.0)),
+            return_bool: false,
+            matching: None,
+        }));
+        assert!(!is_scalar_expr(&PromExpr::String("x".to_string())));
+
+        let sel = VectorSelector {
+            metric_name: Some("up".to_string()),
+            matchers: vec![
+                LabelMatcher {
+                    name: "__name__".to_string(),
+                    op: MatchOp::Eq,
+                    value: "up".to_string(),
+                },
+                LabelMatcher {
+                    name: "job".to_string(),
+                    op: MatchOp::Eq,
+                    value: "api".to_string(),
+                },
+                LabelMatcher {
+                    name: "env".to_string(),
+                    op: MatchOp::Neq,
+                    value: "dev".to_string(),
+                },
+            ],
+            offset_ms: 0,
+        };
+        let absent_lbls = absent_labels_from_selector(&sel);
+        assert_eq!(absent_lbls.get("job").map(String::as_str), Some("api"));
+        assert!(!absent_lbls.contains_key("__name__"));
+        assert!(!absent_lbls.contains_key("env"));
+
+        // apply_simple_label_replace: $0, $1, ${1}, named group, $$, trailing $, unclosed ${, non-match
+        assert_eq!(
+            apply_simple_label_replace(
+                "prod-api-01",
+                r"(?P<env>[a-z]+)-([a-z]+)-(\d+)",
+                "${env}:$2:$$:$0:$!:${unclosed"
+            ),
+            Some("prod:api:$:prod-api-01:$!:${unclosed".to_string())
+        );
+        assert_eq!(
+            apply_simple_label_replace("abc", r"(.*)", "$1$"),
+            Some("abc$".to_string())
+        );
+        assert_eq!(apply_simple_label_replace("nope", r"\d+", "$0"), None);
+
+        // sample_quantile: empty, NaN, <0, >1, single, interpolated
+        assert_eq!(sample_quantile(0.5, &mut []), None);
+        assert!(sample_quantile(f64::NAN, &mut [1.0]).is_some_and(f64::is_nan));
+        assert_eq!(sample_quantile(-0.1, &mut [1.0]), Some(f64::NEG_INFINITY));
+        assert_eq!(sample_quantile(1.1, &mut [1.0]), Some(f64::INFINITY));
+        assert_eq!(sample_quantile(0.5, &mut [7.0]), Some(7.0));
+        assert_eq!(sample_quantile(0.5, &mut [30.0, 10.0, 20.0]), Some(20.0));
+
+        // linear_regression: <2 pts, flat x (zero denom), normal slope
+        let p0 = pt(1000, 10.0);
+        let p1 = pt(2000, 20.0);
+        let p_same = pt(1000, 30.0);
+        assert!(linear_regression(&[&p0], 2000).is_none());
+        assert!(linear_regression(&[&p0, &p_same], 2000).is_none());
+        let reg = linear_regression(&[&p0, &p1], 2000);
+        assert!(reg.is_some());
+        if let Some((slope, intercept)) = reg {
+            assert!((slope - 10.0).abs() < 1e-6);
+            assert!((intercept - 20.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn range_functions_aggregations_binary_ops_and_histogram_quantiles_cover_all_branches() {
+        let p1 = pt(10_000, 10.0);
+        let p2 = pt(20_000, 20.0);
+        let p3 = pt(30_000, 5.0); // counter reset
+        let p4 = pt(40_000, 15.0);
+        let win = [&p1, &p2, &p3, &p4];
+        assert!(compute_range_fn("rate", &[], 60_000, false).is_none());
+        for func in [
+            "count_over_time",
+            "sum_over_time",
+            "avg_over_time",
+            "min_over_time",
+            "max_over_time",
+            "last_over_time",
+            "stdvar_over_time",
+            "stddev_over_time",
+            "changes",
+            "resets",
+            "delta",
+            "idelta",
+            "deriv",
+            "irate",
+            "rate",
+            "increase",
+        ] {
+            assert!(
+                compute_range_fn(func, &win, 60_000, false).is_some(),
+                "cum {func}"
+            );
+        }
+        // Delta counter & edge <2 / dt<=0 cases
+        assert!(compute_range_fn("irate", &[&p1], 60_000, true).is_some());
+        assert!(compute_range_fn("irate", &[&p1, &p2], 60_000, true).is_some());
+        assert!(compute_range_fn("rate", &[&p1, &p2], 60_000, true).is_some());
+        assert!(compute_range_fn("increase", &[&p1, &p2], 60_000, true).is_some());
+        assert!(compute_range_fn("delta", &[&p1], 60_000, false).is_none());
+        assert!(compute_range_fn("idelta", &[&p1], 60_000, false).is_none());
+        assert!(compute_range_fn("irate", &[&p1], 60_000, false).is_none());
+        assert!(compute_range_fn("rate", &[&p1], 60_000, false).is_none());
+        let p_dup = pt(10_000, 12.0);
+        assert!(compute_range_fn("delta", &[&p1, &p_dup], 60_000, false).is_none());
+        assert!(compute_range_fn("irate", &[&p1, &p_dup], 60_000, false).is_none());
+        assert!(compute_range_fn("rate", &[&p1, &p_dup], 60_000, false).is_none());
+
+        // Aggregations: Topk, Bottomk, CountValues, Sum/Avg/Min/Max/Count/Group/Stdvar/Stddev/Quantile with By/Without
+        let s1 = series(
+            &[("__name__", "m"), ("job", "api"), ("inst", "a")],
+            vec![pt(1000, 10.0)],
+        );
+        let s2 = series(
+            &[("__name__", "m"), ("job", "api"), ("inst", "b")],
+            vec![pt(1000, 30.0)],
+        );
+        let s3 = series(
+            &[("__name__", "m"), ("job", "web"), ("inst", "c")],
+            vec![pt(1000, 10.0)],
+        );
+        let input = vec![s1.clone(), s2.clone(), s3.clone()];
+
+        assert_eq!(
+            eval_aggregation(
+                PromAggOp::Topk,
+                None,
+                Some(&PromExpr::Number(2.0)),
+                input.clone()
+            )
+            .len(),
+            2
+        );
+        assert_eq!(
+            eval_aggregation(
+                PromAggOp::Bottomk,
+                Some(&Grouping::By(vec!["job".into()])),
+                Some(&PromExpr::Number(1.0)),
+                input.clone()
+            )
+            .len(),
+            2
+        );
+        assert!(eval_aggregation(PromAggOp::Topk, None, None, input.clone()).is_empty());
+        assert!(!eval_aggregation(
+            PromAggOp::CountValues,
+            None,
+            Some(&PromExpr::String("val".into())),
+            input.clone()
+        )
+        .is_empty());
+        for op in [
+            PromAggOp::Sum,
+            PromAggOp::Avg,
+            PromAggOp::Min,
+            PromAggOp::Max,
+            PromAggOp::Count,
+            PromAggOp::Group,
+            PromAggOp::Stdvar,
+            PromAggOp::Stddev,
+            PromAggOp::Quantile,
+        ] {
+            let res = eval_aggregation(
+                op,
+                Some(&Grouping::Without(vec!["inst".into()])),
+                Some(&PromExpr::Number(0.5)),
+                input.clone(),
+            );
+            assert_eq!(res.len(), 2, "agg {op:?}");
+        }
+
+        // Binary ops: set And/Or/Unless, scalar-scalar, scalar-vector (with & without bool), OneToOne (on & ignoring), ManyToOne (group_left), OneToMany (group_right), all arith & cmp ops
+        let left_v = vec![
+            series(&[("job", "api"), ("inst", "a")], vec![pt(1000, 10.0)]),
+            series(&[("job", "api"), ("inst", "b")], vec![pt(1000, 20.0)]),
+        ];
+        let right_one = vec![series(
+            &[("job", "api"), ("region", "us")],
+            vec![pt(1000, 2.0)],
+        )];
+        let right_extra = vec![
+            series(&[("job", "api"), ("inst", "a")], vec![pt(1000, 5.0)]),
+            series(&[("job", "web"), ("inst", "z")], vec![pt(1000, 7.0)]),
+        ];
+        let m_on = VectorMatching {
+            on: true,
+            labels: vec!["job".into()],
+            cardinality: MatchCardinality::OneToOne,
+        };
+        let m_ign = VectorMatching {
+            on: false,
+            labels: vec!["region".into()],
+            cardinality: MatchCardinality::OneToOne,
+        };
+        let m_left = VectorMatching {
+            on: true,
+            labels: vec!["job".into()],
+            cardinality: MatchCardinality::ManyToOne(vec!["region".into()]),
+        };
+        let m_right = VectorMatching {
+            on: true,
+            labels: vec!["job".into()],
+            cardinality: MatchCardinality::OneToMany(vec!["region".into()]),
+        };
+        assert_eq!(
+            eval_binary_op(
+                BinaryOp::And,
+                false,
+                None,
+                left_v.clone(),
+                false,
+                right_extra.clone(),
+                false
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            eval_binary_op(
+                BinaryOp::Unless,
+                false,
+                None,
+                left_v.clone(),
+                false,
+                right_extra.clone(),
+                false
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            eval_binary_op(
+                BinaryOp::Or,
+                false,
+                None,
+                left_v.clone(),
+                false,
+                right_extra.clone(),
+                false
+            )
+            .len(),
+            3
+        );
+
+        let gl = eval_binary_op(
+            BinaryOp::Mul,
+            false,
+            Some(&m_left),
+            left_v.clone(),
+            false,
+            right_one.clone(),
+            false,
+        );
+        assert_eq!(gl.len(), 2);
+        assert_eq!(gl[0].labels.get("region").map(String::as_str), Some("us"));
+
+        let gr = eval_binary_op(
+            BinaryOp::Add,
+            false,
+            Some(&m_right),
+            right_one.clone(),
+            false,
+            left_v.clone(),
+            false,
+        );
+        assert_eq!(gr.len(), 2);
+        assert_eq!(gr[0].labels.get("region").map(String::as_str), Some("us"));
+
+        assert_eq!(
+            eval_binary_op(
+                BinaryOp::Div,
+                false,
+                Some(&m_on),
+                vec![left_v[0].clone()],
+                false,
+                right_one.clone(),
+                false
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            eval_binary_op(
+                BinaryOp::Sub,
+                false,
+                Some(&m_ign),
+                vec![series(&[("job", "api")], vec![pt(1000, 5.0)])],
+                false,
+                right_one.clone(),
+                false
+            )
+            .len(),
+            1
+        );
+
+        let sc = vec![series(&[], vec![pt(1000, 15.0)])];
+        let sc2 = vec![series(&[], vec![pt(1000, 3.0)])];
+        for op in [
+            BinaryOp::Add,
+            BinaryOp::Sub,
+            BinaryOp::Mul,
+            BinaryOp::Div,
+            BinaryOp::Mod,
+            BinaryOp::Pow,
+            BinaryOp::Eq,
+            BinaryOp::Neq,
+            BinaryOp::Gt,
+            BinaryOp::Gte,
+            BinaryOp::Lt,
+            BinaryOp::Lte,
+        ] {
+            let _ = eval_binary_op(op, true, None, sc.clone(), true, sc2.clone(), true);
+            let _ = eval_binary_op(op, false, None, sc.clone(), true, left_v.clone(), false);
+            let _ = eval_binary_op(op, true, None, sc.clone(), true, left_v.clone(), false);
+            let _ = eval_binary_op(op, false, None, left_v.clone(), false, sc2.clone(), true);
+        }
+
+        // interpolate_buckets edge cases
+        assert!(interpolate_buckets(f64::NAN, &[(1.0, 1.0)]).is_some_and(f64::is_nan));
+        assert_eq!(
+            interpolate_buckets(-1.0, &[(1.0, 1.0)]),
+            Some(f64::NEG_INFINITY)
+        );
+        assert_eq!(interpolate_buckets(2.0, &[(1.0, 1.0)]), Some(f64::INFINITY));
+        assert_eq!(interpolate_buckets(0.5, &[(1.0, 1.0)]), None);
+        assert_eq!(
+            interpolate_buckets(0.5, &[(1.0, 0.0), (f64::INFINITY, 0.0)]),
+            None
+        );
+        assert_eq!(
+            interpolate_buckets(0.5, &[(1.0, 5.0), (2.0, 5.0), (f64::INFINITY, 10.0)]),
+            Some(1.0)
+        );
+        assert_eq!(
+            interpolate_buckets(0.0, &[(1.0, 0.0), (f64::INFINITY, 10.0)]),
+            Some(0.0)
+        );
+        assert_eq!(
+            interpolate_buckets(0.9, &[(1.0, 2.0), (f64::INFINITY, 10.0)]),
+            Some(1.0)
+        );
+    }
+}

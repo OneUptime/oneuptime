@@ -15,7 +15,8 @@ use axum::Router;
 use chrono::{Duration, Utc};
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
-use ou_analytics_api::{analytics_router, AnalyticsApiState};
+use ou_analytics_api::scope::ScopeError;
+use ou_analytics_api::{analytics_router, AnalyticsApiError, AnalyticsApiState};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
@@ -947,7 +948,7 @@ async fn da05_exception_merge_unmerge_merge_split_enforce_write_rbac_labels_and_
     );
     let ro_key_str = ro_api_key.to_string();
 
-    let router = build_live_router(ch_client, resolver, pool.clone(), false);
+    let router = build_live_router(ch_client, resolver.clone(), pool.clone(), false);
     let h_member = [
         ("authorization", u_member.as_str()),
         ("tenantid", TEST_TENANT_ID),
@@ -1119,6 +1120,1166 @@ async fn da05_exception_merge_unmerge_merge_split_enforce_write_rbac_labels_and_
     .fetch_one(&pool)
     .await?;
     assert_eq!(split_merged_into.as_deref(), Some(exc_a1.as_str()));
+
+    // Additional coverage: unmerge with formerFingerprintOfId child + remaining merged member,
+    // not-merged idempotent outcome, formerFingerprint direct unmerge 400, merge validation errors,
+    // dashboard-summary, ingest-status with PG RumApplication, reads::count_rows_as, metric_baseline,
+    // and cloud_cost::rules::{read_environments, read_apps, read_facts} + platforms::read_platform_lists.
+    let exc_surv = Uuid::new_v4().to_string();
+    let exc_child = Uuid::new_v4().to_string();
+    let exc_former = Uuid::new_v4().to_string();
+    let exc_remain = Uuid::new_v4().to_string();
+    for (eid, fp, merged_into, former_of, cnt, first_rel, last_rel) in [
+        (
+            &exc_surv,
+            "fp-surv",
+            None,
+            None,
+            10i64,
+            Some("1.0"),
+            Some("2.0"),
+        ),
+        (
+            &exc_child,
+            "fp-child",
+            Some(&exc_surv),
+            None,
+            3i64,
+            Some("1.1"),
+            Some("1.9"),
+        ),
+        (
+            &exc_former,
+            "fp-former",
+            Some(&exc_surv),
+            Some(&exc_child),
+            2i64,
+            Some("0.9"),
+            Some("2.1"),
+        ),
+        (
+            &exc_remain,
+            "fp-rem",
+            Some(&exc_surv),
+            None,
+            4i64,
+            Some("0.8"),
+            Some("2.5"),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TelemetryException"
+                ("_id", "createdAt", "updatedAt", "version", "projectId", "primaryEntityId",
+                 "fingerprint", "message", "exceptionType", "occuranceCount",
+                 "firstSeenAt", "lastSeenAt", "firstSeenInRelease", "lastSeenInRelease",
+                 "mergedIntoTelemetryExceptionId", "formerFingerprintOfTelemetryExceptionId")
+               VALUES ($1::uuid, NOW(), NOW(), 1, $2::uuid, $3::uuid, $4, 'msg', 'Err', $5,
+                       NOW() - INTERVAL '2 hours', NOW() - INTERVAL '1 hour', $6, $7,
+                       $8::uuid, $9::uuid)"#,
+        )
+        .bind(eid)
+        .bind(TEST_TENANT_ID)
+        .bind(SVC_A)
+        .bind(fp)
+        .bind(cnt)
+        .bind(first_rel)
+        .bind(last_rel)
+        .bind(merged_into)
+        .bind(former_of)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Direct unmerge of former fingerprint row -> 400
+    let (st_fp_u, _) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/unmerge/{exc_former}"),
+        &h_edit_a,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_fp_u, StatusCode::BAD_REQUEST);
+
+    // Unmerge of child with formerFingerprintOfId + remaining merged member -> 200
+    let (st_ch_u, body_ch_u) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/unmerge/{exc_child}"),
+        &h_edit_a,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_ch_u, StatusCode::OK, "unmerge child: {body_ch_u}");
+
+    // Unmerging already-unmerged row -> 200 not-merged
+    let (st_nm_u, body_nm_u) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/unmerge/{exc_child}"),
+        &h_edit_a,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_nm_u, StatusCode::OK, "not-merged: {body_nm_u}");
+    assert!(body_nm_u.contains("not-merged"));
+
+    // Merge validation errors (empty mergedExceptionIds, bad UUID) & dashboard-summary
+    let (st_me, _) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/merge/{exc_surv}"),
+        &h_edit_a,
+        Some(json!({ "mergedExceptionIds": [] })),
+    )
+    .await?;
+    assert_eq!(st_me, StatusCode::BAD_REQUEST);
+    let (st_ds, body_ds) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry-exception/dashboard-summary",
+        &h_edit_a,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_ds, StatusCode::OK, "dashboard-summary: {body_ds}");
+
+    // RUM ingest-status against live PG RumApplication & Project + missing app 400
+    let h_owner = add_user(
+        &resolver,
+        TEST_TENANT_ID,
+        &Uuid::new_v4().to_string(),
+        vec![perm("ProjectOwner", &[], false)],
+    )?;
+    let owner_hdrs = vec![
+        ("authorization", h_owner.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+    let (st_is, body_is) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/ingest-status",
+        &owner_hdrs,
+        Some(json!({ "rumApplicationId": APP_A })),
+    )
+    .await?;
+    assert_eq!(st_is, StatusCode::OK, "ingest-status: {body_is}");
+    let (st_is_miss, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/ingest-status",
+        &owner_hdrs,
+        Some(json!({ "rumApplicationId": APP_MISSING })),
+    )
+    .await?;
+    assert_eq!(st_is_miss, StatusCode::BAD_REQUEST);
+
+    // reads::count_rows_as (unknown table error + LogItemV3 + SecurityEventItemV1 missing watchlist)
+    let root_props = ou_db_pg::InteractionProps {
+        is_root: true,
+        tenant_id: Some(TEST_TENANT_ID.to_string()),
+        ..ou_db_pg::InteractionProps::default()
+    };
+    let mock_ch = MockClickHouse::start(|_| (200, r#"{"count":3,"sampleCount":10,"mean":50.0,"stddev":1.5,"median":50.0,"p95":52.0,"totalSamples":10,"oldestDay":"2026-05-01","rowDay":"2026-05-01","hourOfWeek":0,"minObserved":48.0,"maxObserved":52.0}"#.to_string()))
+        .await?;
+    let ch_client = ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new(mock_ch.url.clone()))?;
+    assert!(ou_analytics_api::reads::count_rows_as(
+        &ch_client,
+        &pool,
+        &root_props,
+        "NonExistentTable",
+        serde_json::Map::new(),
+        true,
+    )
+    .await
+    .is_err());
+    let cnt_logs = ou_analytics_api::reads::count_rows_as(
+        &ch_client,
+        &pool,
+        &root_props,
+        "LogItemV3",
+        serde_json::Map::new(),
+        false,
+    )
+    .await;
+    assert!(cnt_logs.is_ok());
+    let mut wl_query = serde_json::Map::new();
+    wl_query.insert(
+        "attributes".to_string(),
+        json!({ "source.ip": { "_type": "OnWatchlist", "value": "missing-wl-name" } }),
+    );
+    let wl_err = ou_analytics_api::reads::count_rows_as(
+        &ch_client,
+        &pool,
+        &root_props,
+        "SecurityEventItemV1",
+        wl_query,
+        true,
+    )
+    .await;
+    assert!(matches!(
+        wl_err,
+        Err(ou_analytics_api::reads::CountAsError::MissingWatchlists(_))
+    ));
+
+    // metric_baseline::hour_baseline + coverage + HourBaseline::band
+    let metric_of = ou_analytics_api::metric_baseline::MetricOf {
+        project_id: TEST_TENANT_ID,
+        metric: "cpu.usage",
+        entity_id: Some(SVC_A),
+    };
+    let _ = ou_analytics_api::metric_baseline::hour_baseline(&ch_client, metric_of, Utc::now(), 14)
+        .await;
+    let _ = ou_analytics_api::metric_baseline::coverage(&ch_client, metric_of).await;
+    let b_flat = ou_analytics_api::metric_baseline::HourBaseline {
+        sample_count: 10.0,
+        mean: 50.0,
+        stddev: 0.0,
+        median: 50.0,
+        p95: 50.0,
+        is_reliable: true,
+        left_flat_history: true,
+    };
+    assert!(b_flat.band(2.0).is_some());
+    let b_nan = ou_analytics_api::metric_baseline::HourBaseline {
+        stddev: f64::NAN,
+        ..b_flat.clone()
+    };
+    assert!(b_nan.band(2.0).is_none());
+    let b_still = ou_analytics_api::metric_baseline::HourBaseline {
+        left_flat_history: false,
+        ..b_flat
+    };
+    assert!(b_still.band(2.0).is_none());
+
+    // cloud_cost::rules live PG helpers + cloud_cost::platforms::read_platform_lists
+    let project_uuid = Uuid::parse_str(TEST_TENANT_ID)?;
+    let _ = ou_analytics_api::cloud_cost::rules::read_environments(&pool, project_uuid).await?;
+    let _ = ou_analytics_api::cloud_cost::rules::read_apps(&pool, project_uuid, &[]).await?;
+    let _ = ou_analytics_api::cloud_cost::rules::read_apps(
+        &pool,
+        project_uuid,
+        &[Uuid::new_v4().to_string()],
+    )
+    .await?;
+    let _ = ou_analytics_api::cloud_cost::platforms::read_platform_lists(
+        &pool,
+        TEST_TENANT_ID,
+        &root_props,
+    )
+    .await?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_pg_replay_exceptions_metadata_cloud_cost_and_audit_log_cover_all_branches(
+) -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed_labeled_project_resources(&pool, TEST_TENANT_ID).await?;
+
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let ch_client = ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new(mock.url.clone()))?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new("live-pg-batch-c-secret"));
+    resolver.add_project(ProjectAuthState {
+        project_id: TEST_TENANT_ID.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+
+    let owner_uid = "99990000-1111-4000-8000-000000000001";
+    let owned_uid = "99990000-1111-4000-8000-000000000002";
+    let unpriv_uid = "99990000-1111-4000-8000-000000000003";
+    let owner_bearer = add_user(
+        &resolver,
+        TEST_TENANT_ID,
+        owner_uid,
+        vec![perm("ProjectOwner", &[], false)],
+    )?;
+    let owned_bearer = add_user(
+        &resolver,
+        TEST_TENANT_ID,
+        owned_uid,
+        vec![
+            perm("ReadRumSessionReplay", &[], false),
+            UserPermission::allow("ReadRumSessionReplayIdentity")
+                .with_scope(ou_db_pg::PermissionScope::Owned),
+        ],
+    )?;
+    let unpriv_bearer = add_user(
+        &resolver,
+        TEST_TENANT_ID,
+        unpriv_uid,
+        vec![perm("ReadRumSessionReplay", &[], false)],
+    )?;
+
+    let master_key = Uuid::new_v4();
+    let master_key_str = master_key.to_string();
+    resolver.set_master_api_key(master_key, Some(owner_uid.to_string()));
+    let router = build_live_router(ch_client.clone(), resolver, pool.clone(), false);
+    let user_hdrs = [
+        ("authorization", owner_bearer.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+    let owned_hdrs = [
+        ("authorization", owned_bearer.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+    let unpriv_hdrs = [
+        ("authorization", unpriv_bearer.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+    let root_hdrs = [
+        ("apikey", master_key_str.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+
+    let ndjson = |rows: &[Value]| -> String {
+        rows.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    // Seed PG records: RumApplicationOwnerUser, TelemetryException merge/split cluster,
+    // MetricType catalog entries, CloudAccount + CloudAccountLabel + CloudResource + CloudResourceLabel + CloudApp, Monitor
+    let project_uuid = Uuid::parse_str(TEST_TENANT_ID)?;
+    let exc_surv = Uuid::new_v4();
+    let exc_child = Uuid::new_v4();
+    let exc_split = Uuid::new_v4();
+    let exc_third = Uuid::new_v4();
+    let cloud_acct = Uuid::new_v4();
+    let cloud_env = Uuid::new_v4();
+    let cloud_app = Uuid::new_v4();
+    let mon_id = Uuid::new_v4();
+    {
+        let mut conn = pool.acquire().await?;
+        sqlx::query("SET session_replication_role = replica")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "createdAt", "updatedAt", "version", "email", "name", "slug", "isEmailVerified", "isMasterAdmin", "isBlocked", "isDisabled")
+               VALUES ($1::uuid, NOW(), NOW(), 1, 'owner@example.com', 'Owner', 'owner-user', true, false, false, false)
+               ON CONFLICT ("_id") DO NOTHING"#,
+        )
+        .bind(owner_uid)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "RumApplicationOwnerUser" ("_id", "createdAt", "updatedAt", "version", "projectId", "rumApplicationId", "userId", "isOwnerNotified")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3::uuid, $4::uuid, false)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_uuid)
+        .bind(APP_A)
+        .bind(owned_uid)
+        .execute(&mut *conn)
+        .await?;
+
+        // TelemetryException cluster: exc_surv (older), exc_child (merged into exc_surv),
+        // exc_split (split from exc_surv, newer), exc_third (similar message)
+        for (id, fp, merged_into, split_from, msg, offset_hrs) in [
+            (
+                exc_surv,
+                "fp-surv",
+                None,
+                None,
+                "TypeError: cannot read property foo",
+                5i64,
+            ),
+            (
+                exc_child,
+                "fp-child",
+                Some(exc_surv),
+                None,
+                "TypeError: cannot read property bar",
+                4i64,
+            ),
+            (
+                exc_split,
+                "fp-split",
+                None,
+                Some(exc_surv),
+                "TypeError: cannot read property baz",
+                1i64,
+            ),
+            (
+                exc_third,
+                "fp-third",
+                None,
+                None,
+                "TypeError: cannot read property foo",
+                2i64,
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "TelemetryException"
+                   ("_id", "createdAt", "updatedAt", "version", "projectId", "primaryEntityId", "primaryEntityType",
+                    "fingerprint", "exceptionType", "message", "firstSeenAt", "lastSeenAt", "occuranceCount",
+                    "mergedIntoTelemetryExceptionId", "splitFromTelemetryExceptionId")
+                   VALUES ($1, NOW(), NOW(), 1, $2, $3::uuid, 'Service', $4, 'TypeError', $5,
+                           NOW() - ($6 || ' hours')::interval, NOW(), 10, $7, $8)"#,
+            )
+            .bind(id)
+            .bind(project_uuid)
+            .bind(SVC_A)
+            .bind(fp)
+            .bind(msg)
+            .bind(offset_hrs.to_string())
+            .bind(merged_into)
+            .bind(split_from)
+            .execute(&mut *conn)
+            .await?;
+        }
+
+        // MetricType catalog entries
+        for (name, desc, unit, mono) in [
+            ("http.server.duration", "Request latency", "ms", false),
+            ("pg.only.counter", "PG-only monotonic", "1", true),
+            ("pg.only.gauge", "PG-only gauge", "By", false),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "MetricType" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "description", "unit", "isMonotonic")
+                   VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_uuid)
+            .bind(name)
+            .bind(desc)
+            .bind(unit)
+            .bind(mono)
+            .execute(&mut *conn)
+            .await?;
+        }
+
+        // CloudAccount, CloudAccountLabel, CloudResource (EB environment), CloudResourceLabel, CloudApp
+        sqlx::query(
+            r#"INSERT INTO "CloudAccount" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "provider", "accountId", "environment", "aiRemediationMode", "isAiInvestigationEnabled", "isAiLogReadEnabled")
+               VALUES ($1, NOW(), NOW(), 1, $2, 'AWS Prod', 'aws', '123456789012', 'production', 'off', false, false)"#,
+        )
+        .bind(cloud_acct)
+        .bind(project_uuid)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudAccountLabel" ("cloudAccountId", "labelId") VALUES ($1, $2::uuid)"#,
+        )
+        .bind(cloud_acct)
+        .bind(LABEL_A)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "cloudResourceKind", "resourceIdentifier", "isArchived", "cloudProvider", "providerResourceId", "cloudPlatform", "cloudAccountId", "cloudRegion")
+               VALUES ($1, NOW(), NOW(), 1, $2, 'eb-prod', 'eb-prod', 'environment', 'arn:aws:eb:prod', false, 'aws', 'arn:aws:eb:prod', 'aws-elastic-beanstalk', '123456789012', 'us-east-1')"#,
+        )
+        .bind(cloud_env)
+        .bind(project_uuid)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudResourceLabel" ("cloudResourceId", "labelId") VALUES ($1, $2::uuid)"#,
+        )
+        .bind(cloud_env)
+        .bind(LABEL_A)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudApp" ("_id", "createdAt", "updatedAt", "version", "projectId", "cloudResourceId", "name", "appKey", "groupName", "lastSeenAt")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, 'web-app', 'eb-web-app', 'core', NOW())"#,
+        )
+        .bind(cloud_app)
+        .bind(project_uuid)
+        .bind(cloud_env)
+        .execute(&mut *conn)
+        .await?;
+
+        // Monitor for audit_log_access live PG reads
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId",
+               "disableActiveMonitoring", "disableActiveMonitoringBecauseOfManualIncident", "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
+               "isArchived", "isOwnerNotifiedOfResourceCreation", "keepMonitoringDuringIncidents", "keepResponseContent")
+               VALUES ($1, NOW(), NOW(), 1, $2, 'API Health', 'api-health', 'API', $3, false, false, false, false, false, false, false)"#,
+        )
+        .bind(mon_id)
+        .bind(project_uuid)
+        .bind(Uuid::new_v4())
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query("RESET session_replication_role")
+            .execute(&mut *conn)
+            .await?;
+    }
+
+    // 1. Session Replay manifest (inserts RumSessionReplayView + isRefresh reuse) + heartbeat + views + for-exception
+    mock.set_responder({
+        move |req| {
+            if req.contains("RumSessionChunkV1") {
+                (
+                    200,
+                    ndjson(&[json!({
+                        "tabId": "tab-1",
+                        "chunkIndex": 0,
+                        "chunkStartTime": "2026-06-01 00:00:00.000",
+                        "chunkEndTime": "2026-06-01 00:00:10.000",
+                        "startOffsetMs": 0,
+                        "endOffsetMs": 10_000,
+                        "eventCount": 12,
+                        "payloadBytes": 512,
+                        "hasFullSnapshot": true,
+                        "url": "/checkout",
+                        "routes": ["/checkout"],
+                        "errorCount": 0,
+                        "rageClickCount": 0,
+                        "deadClickCount": 0,
+                        "errorClickCount": 0,
+                        "refreshRageCount": 0,
+                        "customSignalFrustrationCount": 0
+                    })]),
+                )
+            } else {
+                (
+                    200,
+                    ndjson(&[json!({
+                        "sessionId": "sess-pg-1",
+                        "sRumApplicationId": APP_A,
+                        "sStartTime": "2026-06-01 00:00:00.000",
+                        "sEndTime": "2026-06-01 00:01:00.000",
+                        "sDurationMs": 60_000,
+                        "sIsFinalized": true,
+                        "sChunkCount": 1,
+                        "sMaxChunkIndex": 0,
+                        "sEventCount": 12,
+                        "sPayloadBytes": 512,
+                        "sEntryUrl": "/checkout"
+                    })]),
+                )
+            }
+        }
+    });
+    let (st_m1, body_m1) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/manifest",
+        &user_hdrs,
+        Some(json!({
+            "rumApplicationId": APP_A,
+            "sessionId": "sess-pg-1",
+            "accessReason": "Investigating checkout timeout",
+            "linkedExceptionFingerprint": "fp-surv"
+        })),
+    )
+    .await?;
+    assert_eq!(st_m1, StatusCode::OK, "manifest 1: {body_m1}");
+    let m1_json: Value = serde_json::from_str(&body_m1)?;
+    let view_id = m1_json["viewId"]
+        .as_str()
+        .ok_or("manifest must return viewId when PG is attached")?
+        .to_string();
+
+    // Refresh reuses the existing RumSessionReplayView row
+    let (st_m2, body_m2) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/manifest",
+        &user_hdrs,
+        Some(json!({
+            "rumApplicationId": APP_A,
+            "sessionId": "sess-pg-1",
+            "isRefresh": true,
+            "viewId": view_id
+        })),
+    )
+    .await?;
+    assert_eq!(st_m2, StatusCode::OK);
+    let m2_json: Value = serde_json::from_str(&body_m2)?;
+    assert_eq!(m2_json["viewId"].as_str(), Some(view_id.as_str()));
+
+    // Heartbeat: user update, root update, 404 unknown view, 403 unpriv, 400 non-numeric
+    let (st_hb1, body_hb1) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/heartbeat",
+        &user_hdrs,
+        Some(json!({ "viewId": view_id, "secondsWatched": 30 })),
+    )
+    .await?;
+    assert_eq!(st_hb1, StatusCode::OK, "hb user: {body_hb1}");
+    let (st_hb2, body_hb2) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/heartbeat",
+        &root_hdrs,
+        Some(json!({ "viewId": view_id, "secondsWatched": 60 })),
+    )
+    .await?;
+    assert_eq!(st_hb2, StatusCode::OK, "hb root: {body_hb2}");
+    let (st_hb_404, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/heartbeat",
+        &user_hdrs,
+        Some(json!({ "viewId": Uuid::new_v4().to_string(), "secondsWatched": 15 })),
+    )
+    .await?;
+    assert_eq!(st_hb_404, StatusCode::NOT_FOUND);
+    let (st_hb_403, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/heartbeat",
+        &unpriv_hdrs,
+        Some(json!({ "viewId": view_id, "secondsWatched": 15 })),
+    )
+    .await?;
+    assert_eq!(st_hb_403, StatusCode::UNPROCESSABLE_ENTITY);
+    let (st_hb_400, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/heartbeat",
+        &user_hdrs,
+        Some(json!({ "viewId": view_id, "secondsWatched": "bad" })),
+    )
+    .await?;
+    assert_eq!(st_hb_400, StatusCode::BAD_REQUEST);
+
+    // Views audit log read & for-exception (with and without primaryEntityId -> expands merged fingerprints in PG)
+    let (st_views, body_views) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/views",
+        &user_hdrs,
+        Some(json!({ "rumApplicationId": APP_A, "sessionId": "sess-pg-1" })),
+    )
+    .await?;
+    assert_eq!(st_views, StatusCode::OK, "views: {body_views}");
+    for payload in [
+        json!({ "fingerprint": "fp-surv", "primaryEntityId": SVC_A }),
+        json!({ "fingerprint": "fp-child" }),
+    ] {
+        let (st_fe, body_fe) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/for-exception",
+            &user_hdrs,
+            Some(payload),
+        )
+        .await?;
+        assert_eq!(st_fe, StatusCode::OK, "for-exception: {body_fe}");
+    }
+
+    // 2. Product Analytics PermissionScope::Owned owner check via RumApplicationOwnerUser
+    let (st_owned_pa, body_owned_pa) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/people",
+        &owned_hdrs,
+        Some(json!({
+            "rumApplicationId": APP_A,
+            "startTime": (Utc::now() - Duration::hours(2)).to_rfc3339(),
+            "endTime": Utc::now().to_rfc3339()
+        })),
+    )
+    .await?;
+    assert_eq!(st_owned_pa, StatusCode::OK, "owned pa: {body_owned_pa}");
+
+    // 3. TelemetryExceptionAPI live PG routes: list-stats, by-fingerprints, group-fingerprints, similar, merge-split
+    let start_iso = (Utc::now() - Duration::hours(6)).to_rfc3339();
+    let end_iso = Utc::now().to_rfc3339();
+    // list-stats: mock CH returns bucketCounts map too
+    mock.set_responder({
+        move |_| {
+            (
+                200,
+                ndjson(&[json!({
+                    "fingerprint": "fp-surv",
+                    "bucketCounts": { "0": 3, "1": 4, "bad": 1 },
+                    "bucketIndex": 0,
+                    "cnt": 5,
+                    "totalCount": 7
+                })]),
+            )
+        }
+    });
+    // list-stats: empty, non-existent, valid readable + merged, bad endTime <= startTime, invalid UUID, too-long timestamp
+    for (payload, expected) in [
+        (
+            json!({ "telemetryExceptionIds": [], "startTime": start_iso, "endTime": end_iso }),
+            StatusCode::OK,
+        ),
+        (
+            json!({ "telemetryExceptionIds": [Uuid::new_v4().to_string()], "startTime": start_iso, "endTime": end_iso }),
+            StatusCode::OK,
+        ),
+        (
+            json!({ "telemetryExceptionIds": [exc_surv.to_string()], "startTime": start_iso, "endTime": end_iso }),
+            StatusCode::OK,
+        ),
+        (
+            json!({ "telemetryExceptionIds": [exc_surv.to_string()], "startTime": end_iso, "endTime": start_iso }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "telemetryExceptionIds": ["not-a-uuid"], "startTime": start_iso, "endTime": end_iso }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "telemetryExceptionIds": [exc_surv.to_string()], "startTime": "x".repeat(70), "endTime": end_iso }),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (st, b) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry-exception/list-stats",
+            &user_hdrs,
+            Some(payload),
+        )
+        .await?;
+        assert_eq!(st, expected, "list-stats: {b}");
+    }
+
+    let (st_bf, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry-exception/by-fingerprints",
+        &user_hdrs,
+        Some(json!({ "fingerprints": ["fp-surv", "fp-child"] })),
+    )
+    .await?;
+    assert_eq!(st_bf, StatusCode::OK);
+    let (st_gf, _) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry-exception/group-fingerprints",
+        &user_hdrs,
+        Some(json!({ "telemetryExceptionIds": [exc_surv.to_string()] })),
+    )
+    .await?;
+    assert_eq!(st_gf, StatusCode::OK);
+    let (st_sim, _) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/similar/{exc_surv}"),
+        &user_hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_sim, StatusCode::OK);
+
+    // merge-split: first merges exc_split into exc_surv; second call hits already-merged branch!
+    let (st_ms1, b_ms1) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/merge-split/{exc_split}"),
+        &user_hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_ms1, StatusCode::OK, "merge-split 1: {b_ms1}");
+    let (st_ms2, b_ms2) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/merge-split/{exc_split}"),
+        &user_hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_ms2, StatusCode::OK, "merge-split 2: {b_ms2}");
+    // unmerge exc_surv (not merged -> not-merged), and unmerge exc_child (live PG unmerge without own_seen!)
+    let (st_um_nm, _) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/unmerge/{exc_surv}"),
+        &user_hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_um_nm, StatusCode::OK);
+    let (st_um_ok, b_um_ok) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/unmerge/{exc_child}"),
+        &user_hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_um_ok, StatusCode::OK, "unmerge child: {b_um_ok}");
+
+    // merge-split when splitFrom was merged into a third survivor (redirect path) AND split is older than survivor
+    let exc_redirect_split = Uuid::new_v4();
+    let exc_redirect_mid = Uuid::new_v4();
+    let exc_redirect_top = Uuid::new_v4();
+    {
+        let mut conn = pool.acquire().await?;
+        sqlx::query("SET session_replication_role = replica")
+            .execute(&mut *conn)
+            .await?;
+        for (id, fp, merged_into, split_from, offset_hrs) in [
+            (exc_redirect_top, "fp-r-top", None, None, 2i64),
+            (
+                exc_redirect_mid,
+                "fp-r-mid",
+                Some(exc_redirect_top),
+                None,
+                3i64,
+            ),
+            (
+                exc_redirect_split,
+                "fp-r-split",
+                None,
+                Some(exc_redirect_mid),
+                10i64,
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "TelemetryException"
+                   ("_id", "createdAt", "updatedAt", "version", "projectId", "primaryEntityId", "primaryEntityType",
+                    "fingerprint", "exceptionType", "message", "firstSeenAt", "lastSeenAt", "occuranceCount",
+                    "mergedIntoTelemetryExceptionId", "splitFromTelemetryExceptionId")
+                   VALUES ($1, NOW(), NOW(), 1, $2, $3::uuid, 'Service', $4, 'TypeError', 'redirect msg',
+                           NOW() - ($5 || ' hours')::interval, NOW(), 5, $6, $7)"#,
+            )
+            .bind(id)
+            .bind(project_uuid)
+            .bind(SVC_A)
+            .bind(fp)
+            .bind(offset_hrs.to_string())
+            .bind(merged_into)
+            .bind(split_from)
+            .execute(&mut *conn)
+            .await?;
+        }
+        sqlx::query("RESET session_replication_role")
+            .execute(&mut *conn)
+            .await?;
+    }
+    let (st_redir, b_redir) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/merge-split/{exc_redirect_split}"),
+        &user_hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st_redir, StatusCode::OK, "merge-split redirect: {b_redir}");
+    // Calling merge-split again on exc_redirect_split when exc_redirect_top is now merged into exc_redirect_split
+    let (st_redir2, b_redir2) = send_json(
+        &router,
+        Method::POST,
+        &format!("/telemetry-exception/merge-split/{exc_redirect_split}"),
+        &user_hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(
+        st_redir2,
+        StatusCode::OK,
+        "merge-split redirect already-merged: {b_redir2}"
+    );
+
+    // cloud_cost::accounts::read_cost_accounts against live PG
+    let root_props_acct = ou_db_pg::InteractionProps {
+        is_root: true,
+        tenant_id: Some(TEST_TENANT_ID.to_string()),
+        ..ou_db_pg::InteractionProps::default()
+    };
+    let accts = ou_analytics_api::cloud_cost::accounts::read_cost_accounts(
+        &pool,
+        TEST_TENANT_ID,
+        &root_props_acct,
+    )
+    .await?;
+    assert!(!accts.is_empty());
+    let apps = ou_analytics_api::cloud_cost::rules::read_apps(
+        &pool,
+        project_uuid,
+        &[cloud_app.to_string()],
+    )
+    .await?;
+    assert_eq!(apps.len(), 1);
+
+    // AnalyticsApiState builder helpers + read_scope_of + synthetic master-admin heartbeat (user_id=None)
+    let state_extra = Arc::new(
+        AnalyticsApiState::new(ch_client.clone(), Arc::new(crate::common::HeaderCallers))
+            .with_pg_pool(pool.clone())
+            .with_realtime_emitter(None)
+            .with_audit_log(None)
+            .with_source_map_max_bytes(4096)
+            .with_previous_encryption_secret(Some("prev-secret".into())),
+    );
+    assert_eq!(state_extra.source_map_max_bytes(), 4096);
+    assert_eq!(
+        state_extra.previous_encryption_secret().as_deref(),
+        Some("prev-secret")
+    );
+    let mut scope_hdrs = axum::http::HeaderMap::new();
+    scope_hdrs.insert("tenantid", TEST_TENANT_ID.parse()?);
+    scope_hdrs.insert("x-ou-is-master-admin", "true".parse()?);
+    let (sc_pid, _) = state_extra.read_scope_of(scope_hdrs, "LogItemV3").await?;
+    assert_eq!(sc_pid, TEST_TENANT_ID);
+
+    let synth_router = analytics_router(state_extra);
+    // Master admin without user_id -> hits `else if caller.is_root || caller.is_master_admin` in heartbeat!
+    let (st_hb_ma, b_hb_ma) = send_json(
+        &synth_router,
+        Method::POST,
+        "/telemetry/rum/session-replay/heartbeat",
+        &[
+            ("tenantid", TEST_TENANT_ID),
+            ("x-ou-is-master-admin", "true"),
+        ],
+        Some(json!({ "viewId": view_id, "secondsWatched": 90 })),
+    )
+    .await?;
+    assert_eq!(st_hb_ma, StatusCode::OK, "synth master admin hb: {b_hb_ma}");
+    // Non-root without user_id -> 404
+    let (st_hb_nou, _) = send_json(
+        &synth_router,
+        Method::POST,
+        "/telemetry/rum/session-replay/heartbeat",
+        &[
+            ("tenantid", TEST_TENANT_ID),
+            ("x-ou-permissions", "ProjectOwner"),
+        ],
+        Some(json!({ "viewId": view_id, "secondsWatched": 100 })),
+    )
+    .await?;
+    assert_eq!(st_hb_nou, StatusCode::NOT_FOUND);
+    // Synthetic caller (permission_rows empty) on merge -> hits defense-in-depth scope check in merge_summary.rs!
+    let (st_synth_empty, _) = send_json(
+        &synth_router,
+        Method::POST,
+        &format!("/telemetry-exception/merge/{exc_surv}"),
+        &[
+            ("tenantid", TEST_TENANT_ID),
+            ("x-ou-user-id", owner_uid),
+            (
+                "x-ou-permissions",
+                "ReadTelemetryException,EditTelemetryException",
+            ),
+        ],
+        Some(json!({ "mergedTelemetryExceptionIds": [] })),
+    )
+    .await?;
+    assert_eq!(st_synth_empty, StatusCode::BAD_REQUEST);
+    let (st_synth_merge, b_synth_merge) = send_json(
+        &synth_router,
+        Method::POST,
+        &format!("/telemetry-exception/merge/{exc_surv}"),
+        &[
+            ("tenantid", TEST_TENANT_ID),
+            ("x-ou-user-id", owner_uid),
+            (
+                "x-ou-permissions",
+                "ReadTelemetryException,EditTelemetryException",
+            ),
+        ],
+        Some(json!({ "mergedTelemetryExceptionIds": [exc_third.to_string()] })),
+    )
+    .await?;
+    assert_eq!(
+        st_synth_merge,
+        StatusCode::OK,
+        "synth merge: {b_synth_merge}"
+    );
+
+    // AnalyticsApiError::exception_code & From<ScopeError> coverage
+    for err in [
+        AnalyticsApiError::from(ScopeError::BadData("b".into())),
+        AnalyticsApiError::from(ScopeError::NotAuthenticated("u".into())),
+        AnalyticsApiError::from(ScopeError::NotAuthorized("a".into())),
+        AnalyticsApiError::NotFound("nf".into()),
+        AnalyticsApiError::Timeout("to".into()),
+        AnalyticsApiError::Internal("int".into()),
+    ] {
+        let _ = err.exception_code();
+    }
+
+    // 4. Prometheus /api/v1/metadata enriched from PG MetricType (CH match + PG-only monotonic/gauge)
+    mock.set_responder({
+        move |_| {
+            (
+                200,
+                ndjson(&[json!({
+                    "name": "http.server.duration",
+                    "pointType": "Histogram",
+                    "isMonotonic": false
+                })]),
+            )
+        }
+    });
+    let (st_meta, body_meta) = send_json(
+        &router,
+        Method::GET,
+        "/prometheus/api/v1/metadata",
+        &root_hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_meta, StatusCode::OK, "pg metadata: {body_meta}");
+    let meta_json: Value = serde_json::from_str(&body_meta)?;
+    assert!(meta_json["data"].get("pg.only.counter").is_some());
+    assert!(meta_json["data"].get("pg.only.gauge").is_some());
+
+    // 5. cloud_cost live PG load_facts (OwnerTeam, Label, Environment, App) + read_breakdown (Environment & App with EB)
+    let rules = vec![ou_analytics_api::cloud_cost::rules::Rule {
+        conditions: vec![
+            ou_analytics_api::cloud_cost::rules::Condition {
+                field: ou_analytics_api::cloud_cost::rules::Field::OwnerTeam,
+                operator: ou_analytics_api::cloud_cost::rules::Operator::Is,
+                key: None,
+                values: vec![Uuid::new_v4().to_string()],
+            },
+            ou_analytics_api::cloud_cost::rules::Condition {
+                field: ou_analytics_api::cloud_cost::rules::Field::Label,
+                operator: ou_analytics_api::cloud_cost::rules::Operator::Is,
+                key: None,
+                values: vec![LABEL_A.to_string()],
+            },
+            ou_analytics_api::cloud_cost::rules::Condition {
+                field: ou_analytics_api::cloud_cost::rules::Field::Environment,
+                operator: ou_analytics_api::cloud_cost::rules::Operator::Is,
+                key: None,
+                values: vec![cloud_env.to_string()],
+            },
+            ou_analytics_api::cloud_cost::rules::Condition {
+                field: ou_analytics_api::cloud_cost::rules::Field::App,
+                operator: ou_analytics_api::cloud_cost::rules::Operator::Is,
+                key: None,
+                values: vec![cloud_app.to_string()],
+            },
+        ],
+    }];
+    let facts =
+        ou_analytics_api::cloud_cost::rules::load_facts(&pool, project_uuid, &rules).await?;
+    assert!(!facts.environments.is_empty());
+    assert!(!facts.account_labels.is_empty());
+
+    let root_props = ou_db_pg::InteractionProps {
+        is_root: true,
+        tenant_id: Some(TEST_TENANT_ID.to_string()),
+        ..ou_db_pg::InteractionProps::default()
+    };
+    let lists = ou_analytics_api::cloud_cost::platforms::read_platform_lists(
+        &pool,
+        TEST_TENANT_ID,
+        &root_props,
+    )
+    .await?;
+    mock.set_responder({
+        move |req| {
+            if req.contains("AS tag") {
+                (
+                    200,
+                    ndjson(&[json!({
+                        "accountId": "123456789012",
+                        "region": "us-east-1",
+                        "tag": "eb-web-app",
+                        "amount": 25.0
+                    })]),
+                )
+            } else {
+                (
+                    200,
+                    ndjson(&[
+                        json!({
+                            "accountId": "123456789012",
+                            "region": "us-east-1",
+                            "service": "Amazon Elastic Compute Cloud - Compute",
+                            "resourceId": "arn:aws:eb:prod",
+                            "amount": 100.0
+                        }),
+                        json!({
+                            "accountId": "999999999999",
+                            "region": "eu-west-1",
+                            "service": "Amazon Simple Storage Service",
+                            "resourceId": "",
+                            "amount": 15.0
+                        }),
+                    ]),
+                )
+            }
+        }
+    });
+    let root_caller = ou_analytics_api::scope::CallerContext {
+        is_root: true,
+        tenant_id: Some(TEST_TENANT_ID.to_string()),
+        ..ou_analytics_api::scope::CallerContext::default()
+    };
+    let reader =
+        ou_analytics_api::cloud_cost::reader::CloudCostReader::new(&ch_client, &root_caller);
+    let cost_scope = ou_analytics_api::cloud_cost::reader::CostScope {
+        cloud_account_ids: None,
+        resource_id: None,
+        services: None,
+        currency: "USD".to_string(),
+        start: Utc::now() - Duration::days(7),
+        end: Utc::now(),
+        basis: ou_analytics_api::cloud_cost::reader::Basis::Billed,
+    };
+    let bd_env = ou_analytics_api::cloud_cost::breakdown::read_breakdown(
+        &reader,
+        &cost_scope,
+        ou_analytics_api::cloud_cost::breakdown::Dimension::Environment,
+        None,
+        Some(&lists),
+    )
+    .await?;
+    assert!(bd_env.total >= 0.0);
+    let bd_app = ou_analytics_api::cloud_cost::breakdown::read_breakdown(
+        &reader,
+        &cost_scope,
+        ou_analytics_api::cloud_cost::breakdown::Dimension::App,
+        None,
+        Some(&lists),
+    )
+    .await?;
+    assert!(bd_app.total >= 0.0);
+    let tot = reader.total(&cost_scope).await?;
+    assert!(tot >= 0.0);
+
+    // 6. audit_log_access live PG hold_entries_to_reader & read_related_record_names_for_held_entry
+    let reader_props = ou_db_pg::InteractionProps {
+        tenant_id: Some(TEST_TENANT_ID.to_string()),
+        user_id: Some(owner_uid.to_string()),
+        user_tenant_access_permission: std::collections::HashMap::from([(
+            TEST_TENANT_ID.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![
+                    UserPermission::allow("ReadMonitor"),
+                    UserPermission::allow("ReadLabel"),
+                ],
+                is_sso_sign_in_awaited: false,
+            },
+        )]),
+        ..ou_db_pg::InteractionProps::default()
+    };
+    let mut entries = vec![json!({
+        "projectId": TEST_TENANT_ID,
+        "resourceType": "Monitor",
+        "resourceId": mon_id.to_string(),
+        "resourceName": "API Health",
+        "changes": [{
+            "field": "labels",
+            "oldValue": [],
+            "newValue": [{ "_id": LABEL_A, "name": "team-a" }]
+        }]
+    })];
+    ou_analytics_api::audit_log_access::hold_entries_to_reader(
+        &mut entries,
+        &reader_props,
+        Some(&pool),
+    )
+    .await;
+    let related = ou_analytics_api::audit_log_access::read_related_record_names_for_held_entry(
+        &entries[0],
+        &reader_props,
+        Some(&pool),
+    )
+    .await;
+    assert!(related["fields"].is_object());
 
     Ok(())
 }

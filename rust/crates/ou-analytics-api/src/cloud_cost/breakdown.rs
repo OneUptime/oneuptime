@@ -1301,5 +1301,49 @@ mod tests {
             falls.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
             vec!["RDS"]
         );
+
+        // Dimension::as_str, read_body_date (number, {value}, invalid), parse_js_date formats
+        for d in [
+            Dimension::Service,
+            Dimension::Region,
+            Dimension::CloudAccountId,
+            Dimension::ResourceId,
+            Dimension::Tag,
+            Dimension::Environment,
+            Dimension::App,
+            Dimension::Group,
+        ] {
+            assert!(!d.as_str().is_empty());
+        }
+        assert!(read_body_date(Some(&json!(1_700_000_000_000i64)), "start").is_ok());
+        assert!(read_body_date(Some(&json!({ "value": "2026-11-01" })), "start").is_ok());
+        assert!(read_body_date(Some(&json!("2026-11-01T12:30")), "start").is_ok());
+        assert!(read_body_date(Some(&json!("2026-11-01 12:30:00")), "start").is_ok());
+        assert!(read_body_date(Some(&json!("not-a-date")), "start").is_err());
+        assert!(read_body_date(None, "start").is_err());
+
+        // Tie-breaking compare ordering
+        let tie_cur = Breakdown {
+            shares: vec![
+                Share {
+                    key: "B".into(),
+                    amount: 50.0,
+                },
+                Share {
+                    key: "A".into(),
+                    amount: 50.0,
+                },
+            ],
+            rest: Vec::new(),
+            total: 100.0,
+        };
+        let tie_prev = Breakdown {
+            shares: Vec::new(),
+            rest: Vec::new(),
+            total: 0.0,
+        };
+        let tie_cmp = compare(tie_cur, tie_prev);
+        assert_eq!(tie_cmp.shares[0].key, "A");
+        assert_eq!(tie_cmp.shares[1].key, "B");
     }
 }

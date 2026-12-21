@@ -1230,4 +1230,363 @@ mod tests {
             assert_eq!(started(uptime).as_deref(), Some("1970-01-01T00:00:00.000Z"));
         }
     }
+
+    #[tokio::test]
+    async fn heartbeat_parsers_stores_pruning_and_alive_answers_cover_all_paths() {
+        let now = Utc::now();
+
+        // Interface addresses edge cases: IPv4-mapped loopback, v6 vs v4 ordering, invalid prefix
+        let parsed_ips = parse_probe_interface_addresses(Some(&json!([
+            "::ffff:127.0.0.1",
+            "2001:db8::2/64",
+            "2001:db8::1",
+            "192.0.2.10",
+            "192.0.2.2/24",
+            "192.0.2.3/1234",
+            ""
+        ])));
+        assert_eq!(
+            parsed_ips,
+            Some(vec![
+                "192.0.2.2".to_string(),
+                "192.0.2.10".to_string(),
+                "2001:db8::1".to_string(),
+                "2001:db8::2".to_string()
+            ])
+        );
+
+        // Diagnostics edge cases: helmDeployment, invertedBatching inferred, invalid configEnvPrefix, egress clamping
+        assert!(parse_probe_replica_diagnostics(&json!({}), now).is_none());
+        let diag = parse_probe_replica_diagnostics(
+            &json!({
+                "instanceId": "rep-1",
+                "monitoringWorkers": 20,
+                "monitorFetchLimit": 5,
+                "configEnvPrefix": "GLOBAL_PROBE_0",
+                "helmDeployment": {
+                    "probeName": "us-east",
+                    "autoscaler": "hpa",
+                    "namespace": "obs",
+                    "releaseName": "ou",
+                    "minReplicas": 2,
+                    "maxReplicas": 8
+                },
+                "devShmFreeBytes": 4096,
+                "egress": {
+                    "reachable": true,
+                    "hasReached": true,
+                    "checkedAt": now.to_rfc3339(),
+                    "heldMonitorCount": 9_999_999,
+                    "holdsResults": false
+                }
+            }),
+            now,
+        );
+        assert!(diag.is_some());
+        if let Some(d) = diag {
+            assert_eq!(d["hostname"], "rep-1");
+            assert_eq!(d["invertedBatching"], true);
+            assert!(d.get("configEnvPrefix").is_none());
+            assert_eq!(d["helmDeployment"]["minReplicas"], 2);
+            assert_eq!(d["egress"]["heldMonitorCount"], 1_000_000);
+        }
+        assert!(read_probe_config_env_prefix(Some(&json!("GLOBAL_PROBE_1234"))).is_none());
+        assert!(read_probe_config_env_prefix(Some(&json!("GLOBAL_PROBE_1a"))).is_none());
+        assert!(read_probe_config_env_prefix(Some(&json!("OTHER_1"))).is_none());
+
+        // Redaction: URL userinfo, Bearer, key=value, headers, cut_text truncation
+        let redacted = redact_problem_text(
+            "https://alice:hunter2@example.com/a?probeKey=secret123&api_key=k9 authorization: Bearer tok_xyz",
+        );
+        assert!(!redacted.contains("hunter2"));
+        assert!(!redacted.contains("secret123"));
+        assert!(!redacted.contains("tok_xyz"));
+        assert!(redacted.contains("[REDACTED]@example.com"));
+
+        // Recent problems with selfTest stages, truncation, control chars, disconnections cap
+        let long_msg = "x".repeat(MAX_PROBE_RECENT_LOG_LINE_LENGTH + 50);
+        let rp = parse_recent_problems_report(
+            &json!({
+                "instanceId": "inst-a\x00",
+                "startupSettings": "  \x01  ",
+                "lines": [
+                    "bad-item",
+                    { "time": "not-a-time", "level": "ERROR", "message": "x" },
+                    { "time": now.to_rfc3339(), "level": "INFO", "message": "ignored" },
+                    { "time": now.to_rfc3339(), "level": "WARNING", "message": "  \x07 " },
+                    { "time": now.to_rfc3339(), "level": "FATAL", "message": long_msg }
+                ],
+                "disconnections": [
+                    "bad-disc",
+                    { "from": "bad", "to": now.to_rfc3339() },
+                    { "from": now.to_rfc3339(), "to": "bad" },
+                    {
+                        "from": now.to_rfc3339(),
+                        "to": now.to_rfc3339(),
+                        "failedRequestCount": 5,
+                        "stalledAt": "BogusStage",
+                        "selfTest": {
+                            "testedAt": now.to_rfc3339(),
+                            "throughProxy": true,
+                            "stages": [
+                                "skip",
+                                { "stage": "bogus", "outcome": "passed" },
+                                { "stage": "dns", "outcome": "bogus" },
+                                { "stage": "dns", "outcome": "passed", "elapsedInMs": 12 },
+                                { "stage": "tcp", "outcome": "failed", "elapsedInMs": 50, "error": "refused" },
+                                { "stage": "tls", "outcome": "skipped" },
+                                { "stage": "http", "outcome": "passed" }
+                            ]
+                        }
+                    }
+                ]
+            }),
+            now,
+        );
+        assert!(rp.is_some());
+        if let Some(report) = rp {
+            assert_eq!(report.lines.len(), 1);
+            assert!(report.lines[0].message.ends_with('\u{2026}'));
+            assert_eq!(report.disconnections[0].stalled_at, "Unknown");
+            assert_eq!(
+                report.disconnections[0]
+                    .self_test
+                    .as_ref()
+                    .map(|st| st.stages.len()),
+                Some(4)
+            );
+        }
+        // Empty report returns None
+        assert!(parse_recent_problems_report(&json!({ "instanceId": "empty" }), now).is_none());
+
+        // Check-in log lines (all 5 levels, future/expired filtering, truncation, reference)
+        let log_res = parse_check_in_log_lines(
+            &json!({
+                "hostname": "global-probe-1",
+                "lines": [
+                    "not-an-obj",
+                    { "time": "bad", "level": "ERROR", "message": "m" },
+                    { "time": (now - ChronoDuration::hours(48)).to_rfc3339(), "level": "ERROR", "message": "old" },
+                    { "time": (now + ChronoDuration::hours(1)).to_rfc3339(), "level": "ERROR", "message": "future" },
+                    { "time": now.to_rfc3339(), "level": "TRACE", "message": "skip" },
+                    { "time": now.to_rfc3339(), "level": "FATAL", "message": "f", "stack": "s", "reference": "ref-1" },
+                    { "time": now.to_rfc3339(), "level": "ERROR", "message": "e" },
+                    { "time": now.to_rfc3339(), "level": "WARNING", "message": "w" },
+                    { "time": now.to_rfc3339(), "level": "INFO", "message": "i" },
+                    { "time": now.to_rfc3339(), "level": "DEBUG", "message": "d".repeat(2100) }
+                ]
+            }),
+            now,
+        );
+        assert!(log_res.is_some());
+        if let Some((host, lines)) = log_res {
+            assert_eq!(host, "global-probe-1");
+            assert_eq!(lines.len(), 5);
+            assert!(lines[4].message.contains("(truncated)"));
+        }
+
+        // Raised log level validation: non-probe, invalid level, > 4h duration, expired, active
+        let until_ok = (now + ChronoDuration::minutes(30)).to_rfc3339();
+        let raised_at = now.to_rfc3339();
+        assert!(parse_active_raised_log_level(
+            &json!({ "service": "app", "level": "DEBUG", "raisedAt": raised_at, "until": until_ok }),
+            now
+        )
+        .is_none());
+        assert!(parse_active_raised_log_level(
+            &json!({ "service": "probe", "level": "NOPE", "raisedAt": raised_at, "until": until_ok }),
+            now
+        )
+        .is_none());
+        assert!(parse_active_raised_log_level(
+            &json!({ "service": "probe", "level": "DEBUG", "raisedAt": raised_at, "until": (now + ChronoDuration::hours(5)).to_rfc3339() }),
+            now
+        )
+        .is_none());
+        assert!(parse_active_raised_log_level(
+            &json!({ "service": "probe", "level": "DEBUG", "raisedAt": (now - ChronoDuration::minutes(10)).to_rfc3339(), "until": (now - ChronoDuration::minutes(1)).to_rfc3339() }),
+            now
+        )
+        .is_none());
+        let active_raise = parse_active_raised_log_level(
+            &json!({ "service": "probe", "level": "DEBUG", "raisedAt": raised_at, "until": until_ok, "raisedByUserId": "u1" }),
+            now,
+        );
+        assert!(active_raise.is_some());
+        if let Some(v) = &active_raise {
+            assert!(v["raisedByUserId"].is_null());
+        }
+
+        // Local stores, Debug impls, pruning, record_alive_now, build_alive_answer, build_pending_work_answer
+        let local_cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(256));
+        let mut stores = ProbeHeartbeatStores {
+            cache: Some(Arc::clone(&local_cache)),
+            ..ProbeHeartbeatStores::default()
+        };
+        assert!(format!("{stores:?}").contains("ProbeHeartbeatStores"));
+        assert!(
+            format!("{:?}", stores.replica_diagnostics).contains("ProbeReplicaDiagnosticsStore")
+        );
+        assert!(format!("{:?}", stores.recent_problems).contains("ProbeRecentProblemsStore"));
+        assert!(format!("{:?}", stores.self_monitoring).contains("SelfMonitoringKeyReader"));
+
+        // Local diagnostics & recent problems pruning over max entries
+        let mut local_map = HashMap::new();
+        local_map.insert(
+            "stale".to_string(),
+            json!({ "receivedAt": (now - ChronoDuration::hours(2)).to_rfc3339() }),
+        );
+        local_map.insert(
+            "old".to_string(),
+            json!({ "receivedAt": (now - ChronoDuration::seconds(30)).to_rfc3339() }),
+        );
+        local_map.insert(
+            "newer".to_string(),
+            json!({ "receivedAt": (now - ChronoDuration::seconds(10)).to_rfc3339() }),
+        );
+        local_map.insert(
+            "keep".to_string(),
+            json!({ "receivedAt": now.to_rfc3339() }),
+        );
+        prune_local_map(&mut local_map, now.timestamp_millis(), 300, 2, "keep");
+        assert_eq!(local_map.len(), 2);
+        assert!(local_map.contains_key("keep") && local_map.contains_key("newer"));
+
+        // Project probe heartbeat writes interface addresses (and second write hits cache), diagnostics, recent problems
+        let probe_id = Uuid::new_v4().to_string();
+        let body = json!({
+            "probeInterfaceAddresses": ["198.51.100.1"],
+            "diagnostics": { "instanceId": "p-rep-1", "hostname": "p-host", "reportedVersion": "18.8.0", "uptimeSeconds": 60 },
+            "recentProblems": { "instanceId": "p-rep-1", "lines": [{ "time": now.to_rfc3339(), "level": "ERROR", "message": "err" }] },
+            "recentLogLines": { "hostname": "g-host", "lines": [{ "time": now.to_rfc3339(), "level": "WARN", "message": "w" }, { "time": now.to_rfc3339(), "level": "INFO", "message": "i" }] }
+        });
+        stores.record_alive_now(&probe_id, false, &body, now).await;
+        stores.record_alive_now(&probe_id, false, &body, now).await;
+        assert_eq!(
+            stores
+                .replica_diagnostics
+                .read_for_probe(&probe_id, now)
+                .await
+                .len(),
+            1
+        );
+        assert_eq!(
+            stores
+                .recent_problems
+                .read_for_probe(&probe_id, now)
+                .await
+                .len(),
+            1
+        );
+
+        // Global probe heartbeat writes fleet process and fleet log lines
+        stores.record_alive_now(&probe_id, true, &body, now).await;
+        assert_eq!(stores.local_fleet_processes.lock().len(), 1);
+        assert_eq!(stores.local_fleet_log_lines.lock().len(), 2);
+
+        // Self-monitoring override, cache clear, raised log level from cache, pending work formatting
+        stores
+            .self_monitoring
+            .set_override(Some("ingest-secret".to_string()));
+        stores.self_monitoring.clear_cache();
+        let _ = local_cache
+            .set(
+                RAISED_LOG_LEVEL_PROBE_KEY,
+                json!({ "service": "probe", "level": "DEBUG", "raisedAt": raised_at, "until": until_ok }).to_string(),
+                Duration::from_secs(60),
+            )
+            .await;
+        let alive = stores.build_alive_answer(&probe_id, true, now).await;
+        assert_eq!(alive["selfMonitoring"]["ingestionKey"], "ingest-secret");
+        assert_eq!(alive["raisedLogLevel"]["level"], "DEBUG");
+
+        let mut pw = ProbePendingWork::default();
+        pw.flags.insert("monitors".to_string(), false);
+        pw.flags.insert("synthetic".to_string(), true);
+        pw.due_at_ms
+            .insert("monitors".to_string(), now.timestamp_millis() + 5_000);
+        let pw_fields = pending_work_to_response_fields(&pw, now.timestamp_millis());
+        assert_eq!(pw_fields["pendingWork"]["synthetic"], true);
+        assert_eq!(pw_fields["pendingWorkDueInMs"]["monitors"], 5_000);
+        assert!(pending_work_to_response_fields(&ProbePendingWork::default(), 0).is_empty());
+
+        let pw_key = ProbePendingWorkHints::key_for(&probe_id);
+        let pw_json = json!({
+            "flags": pw.flags,
+            "dueAtMs": pw.due_at_ms,
+        })
+        .to_string();
+        let _ = local_cache
+            .set(&pw_key, pw_json, Duration::from_secs(60))
+            .await;
+        let pw_ans = stores.build_pending_work_answer(&probe_id, now).await;
+        assert_eq!(pw_ans["pendingWork"]["synthetic"], true);
+
+        // Live Valkey path for diagnostics, recent problems, pruning, fleet logs, and fleet processes
+        if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
+            if let Ok(vb) = ou_cache::ValkeyCacheBackend::connect(&url).await {
+                let client = vb.client().clone();
+                let v_probe = format!("test-hb-{}", Uuid::new_v4().simple());
+                stores.valkey = Some(client.clone());
+                stores.replica_diagnostics =
+                    ProbeReplicaDiagnosticsStore::new(Some(client.clone()));
+                stores.recent_problems = ProbeRecentProblemsStore::new(Some(client.clone()));
+
+                stores.record_alive_now(&v_probe, true, &body, now).await;
+                let mut body2 = body.clone();
+                if let Some(obj) = body2.as_object_mut() {
+                    obj.insert(
+                        "recentProblems".to_string(),
+                        json!({
+                            "instanceId": "rep-2",
+                            "hostname": "probe-2",
+                            "lines": [{
+                                "time": now.to_rfc3339(),
+                                "level": "ERROR",
+                                "message": "dns timeout"
+                            }]
+                        }),
+                    );
+                }
+                stores
+                    .record_alive_now(&v_probe, true, &body2, now + ChronoDuration::seconds(5))
+                    .await;
+                // Second report for same instance merges into existing Valkey entry
+                stores
+                    .record_alive_now(&v_probe, true, &body, now + ChronoDuration::seconds(10))
+                    .await;
+                assert_eq!(
+                    stores
+                        .replica_diagnostics
+                        .read_for_probe(&v_probe, now)
+                        .await
+                        .len(),
+                    1
+                );
+                assert_eq!(
+                    stores
+                        .recent_problems
+                        .read_for_probe(&v_probe, now)
+                        .await
+                        .len(),
+                    2
+                );
+                let _ = prune_valkey_hash(
+                    &client,
+                    &ProbeReplicaDiagnosticsStore::key_for(&v_probe),
+                    now.timestamp_millis(),
+                    300,
+                    1,
+                    "other",
+                )
+                .await;
+                let _ = vb
+                    .delete(&ProbeReplicaDiagnosticsStore::key_for(&v_probe))
+                    .await;
+                let _ = vb
+                    .delete(&ProbeRecentProblemsStore::key_for(&v_probe))
+                    .await;
+            }
+        }
+    }
 }

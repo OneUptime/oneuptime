@@ -452,5 +452,107 @@ mod tests {
         };
         assert_eq!(focus.to_file_name(), "cloud-costs-focus-1.2-2026-11-02.csv");
         assert_eq!(file_name_part("--Prod / EU--"), "prod-eu");
+
+        // Group dimension + view_name + account_name
+        let grouped = FileName {
+            what: "cloud-costs",
+            dimension: Some(Dimension::Group),
+            view_name: Some("Platform View"),
+            account_name: Some("AWS Prod"),
+            ..FileName::default()
+        };
+        assert_eq!(
+            grouped.to_file_name(),
+            "cloud-costs-by-cost-group-platform-view-aws-prod.csv"
+        );
+    }
+
+    #[test]
+    fn share_names_csv_amounts_and_allocation_csv_cover_all_branches() {
+        use super::super::allocation::read::UnallocatedSpend;
+        use super::super::allocation::split::Interval;
+        use super::super::allocation::{Allocation, GroupAllocation};
+
+        let names = HashMap::new();
+        for (dim, expected) in [
+            (Dimension::Region, "No Region"),
+            (Dimension::ResourceId, "Not billed to a resource"),
+            (Dimension::Service, "Unnamed service"),
+            (Dimension::CloudAccountId, ""),
+        ] {
+            let ctx = CsvContext {
+                dimension: dim,
+                start: "2026-11-01",
+                last_day: "2026-11-30",
+                currency: "USD",
+                basis: Some("billed"),
+                tag_key: None,
+                names: &names,
+            };
+            assert_eq!(share_name("", &ctx), expected);
+            assert_eq!(share_name("k1", &ctx), "k1");
+        }
+        assert_eq!(csv_amount(f64::NAN), 0.0);
+        assert_eq!(csv_amount(-0.0), 0.0);
+        assert_eq!(csv_field(&Cell::from("=SUM(A1)")), "\"'=SUM(A1)\"");
+        assert_eq!(csv_field(&Cell::from(-60.0)), "\"-60\"");
+
+        let allocation = Allocation {
+            view_id: "v1".to_string(),
+            view_name: "Core".to_string(),
+            currency: "USD".to_string(),
+            basis: "billed".to_string(),
+            interval: Interval::Day,
+            start: "2026-11-01".to_string(),
+            last_day: "2026-11-30".to_string(),
+            previous_start: None,
+            previous_last_day: None,
+            buckets: vec!["2026-11-01".to_string()],
+            cloud: 120.0,
+            line_items: 15.0,
+            total: 135.0,
+            previous_total: None,
+            groups: vec![GroupAllocation {
+                id: "g1".to_string(),
+                name: "Payments".to_string(),
+                order: 0,
+                is_shared: false,
+                split: None,
+                team_id: None,
+                cloud: 100.0,
+                line_items: 10.0,
+                shared_in: 5.0,
+                shared_out: 0.0,
+                total: 115.0,
+                previous_total: None,
+                series: vec![115.0],
+                would_match: None,
+                covered_by_group_id: None,
+                shared_to: None,
+                shared_from: None,
+                top_services: None,
+                top_resources: None,
+                top_accounts: None,
+            }],
+            unallocated: UnallocatedSpend {
+                cloud: 20.0,
+                line_items: 5.0,
+                total: 25.0,
+                previous_total: None,
+                series: vec![25.0],
+                top_services: Vec::new(),
+                top_accounts: Vec::new(),
+                top_tag_values: Vec::new(),
+                top_owner_teams: Vec::new(),
+            },
+            read_at: "2026-11-30T00:00:00Z".to_string(),
+        };
+        let out = allocation_csv(&allocation);
+        assert!(out.contains("\"group\",\"group_id\",\"period_start\""));
+        assert!(out.contains("\"Payments\",\"g1\",\"2026-11-01\",\"USD\",\"billed\",\"115\",\"100\",\"10\",\"5\",\"0\""));
+        let unalloc_label = RestKind::NotInGroup.csv_name();
+        assert!(out.contains(&format!(
+            "\"{unalloc_label}\",\"\",\"2026-11-01\",\"USD\",\"billed\",\"25\",\"20\",\"5\",\"0\",\"0\""
+        )));
     }
 }

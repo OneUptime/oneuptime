@@ -488,5 +488,6 @@ mod tests {
         assert_eq!(receivers("servicebus"), vec!["azure_monitor"]);
         assert!(receivers("bullmq").is_empty());
         assert!(receivers("ibmmq").is_empty());
+        assert!(!is_well_formed_system(""));
     }
 }

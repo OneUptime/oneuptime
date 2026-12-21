@@ -109,5 +109,7 @@ mod tests {
         assert_eq!(trim("\u{85}x\u{85}"), "\u{85}x\u{85}");
         assert_eq!(canonical("  Orders-EU "), "orders-eu");
         assert_eq!(trim_end("a \u{feff}"), "a");
+        assert_eq!(truncate_to_length("a😀b", 2), "a");
+        assert_eq!(truncate_to_length("abc", 0), "");
     }
 }

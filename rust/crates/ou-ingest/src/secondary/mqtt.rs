@@ -1398,3 +1398,66 @@ pub(super) async fn mqtt_ws_upgrade(
     ws.protocols(["mqtt"])
         .on_upgrade(move |socket| async move { broker.handle_websocket(socket).await })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mqtt_config_from_env_and_packet_debug_and_roundtrip_cover_all_variants() {
+        let def = MqttTcpConfig::default();
+        assert!(def.enabled);
+        assert_eq!(def.port, DEFAULT_MQTT_INGEST_PORT);
+
+        let env = EnvSource::from_pairs([
+            ("MQTT_INGEST_ENABLED", "false"),
+            ("MQTT_INGEST_PORT", "1884"),
+            ("MQTT_MAX_CONNECTIONS", "invalid"),
+        ]);
+        let cfg = MqttTcpConfig::from_env(&env);
+        assert!(!cfg.enabled);
+        assert_eq!(cfg.port, 1884);
+        assert_eq!(cfg.max_connections, DEFAULT_MQTT_MAX_CONNECTIONS);
+
+        // Exercise Debug redaction and every variant's Debug formatting
+        let packets = [
+            MqttPacket::Connect {
+                client_id: "c1".to_string(),
+                username: Some("u".to_string()),
+                password: Some(b"secret-pw".to_vec()),
+                will: Some(("oneuptime/f/d/status".to_string(), b"offline".to_vec())),
+                keep_alive: 30,
+            },
+            MqttPacket::ConnAck {
+                session_present: false,
+                return_code: MQTT_CONNACK_ACCEPTED,
+            },
+            MqttPacket::Publish {
+                topic: "t".to_string(),
+                qos: 1,
+                packet_id: Some(7),
+                payload: b"1".to_vec(),
+            },
+            MqttPacket::PubAck { packet_id: 7 },
+            MqttPacket::PubRec { packet_id: 8 },
+            MqttPacket::PubRel { packet_id: 8 },
+            MqttPacket::PubComp { packet_id: 8 },
+            MqttPacket::Subscribe {
+                packet_id: 9,
+                topics: vec!["#".to_string()],
+            },
+            MqttPacket::SubAck {
+                packet_id: 9,
+                return_codes: vec![MQTT_SUBACK_FAILURE],
+            },
+            MqttPacket::PingReq,
+            MqttPacket::PingResp,
+            MqttPacket::Disconnect,
+        ];
+        let connect_dbg = format!("{:?}", packets[0]);
+        assert!(connect_dbg.contains("[REDACTED]") && !connect_dbg.contains("secret-pw"));
+        for pkt in &packets[1..] {
+            assert!(!format!("{pkt:?}").is_empty());
+        }
+    }
+}

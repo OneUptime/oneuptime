@@ -1048,3 +1048,74 @@ async fn read_next_tcp_syslog_frame<S: AsyncRead + Unpin>(
         reader.consume(take);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::BufReader;
+
+    #[tokio::test]
+    async fn fluent_timestamp_parser_and_syslog_tcp_reader_cover_edge_cases() {
+        assert_eq!(
+            parse_flexible_timestamp_ns(Some(&json!("1e18")), 9),
+            1_000_000_000_000_000_000
+        );
+        assert_eq!(
+            parse_flexible_timestamp_ns(Some(&json!("1e15")), 9),
+            1_000_000_000_000_000_000
+        );
+        assert_eq!(
+            parse_flexible_timestamp_ns(Some(&json!("1e12")), 9),
+            1_000_000_000_000_000_000
+        );
+        assert_eq!(
+            parse_flexible_timestamp_ns(Some(&json!("1700000000")), 9),
+            1_700_000_000_000_000_000
+        );
+        assert_eq!(parse_flexible_timestamp_ns(Some(&json!("bad")), 9), 9);
+        assert_eq!(
+            parse_flexible_timestamp_ns(Some(&json!(1e18_f64)), 9),
+            1_000_000_000_000_000_000
+        );
+        assert_eq!(
+            parse_flexible_timestamp_ns(Some(&json!(1e15_f64)), 9),
+            1_000_000_000_000_000_000
+        );
+        assert_eq!(
+            parse_flexible_timestamp_ns(Some(&json!(1e12_f64)), 9),
+            1_000_000_000_000_000_000
+        );
+        assert_eq!(
+            parse_flexible_timestamp_ns(Some(&json!(1_700_000_000_i64)), 9),
+            1_700_000_000_000_000_000
+        );
+        assert_eq!(parse_flexible_timestamp_ns(Some(&json!(-5)), 9), 9);
+
+        // RFC 6587 octet-counted, LF-framed without trailing newline, oversized line refusal, invalid UTF-8
+        let mut r_eof = BufReader::new(std::io::Cursor::new(b"".as_slice()));
+        assert_eq!(
+            read_next_tcp_syslog_frame(&mut r_eof, 64, Duration::from_secs(1))
+                .await
+                .ok(),
+            Some(None)
+        );
+        let mut r_no_nl = BufReader::new(std::io::Cursor::new(b"<14>hello".as_slice()));
+        assert_eq!(
+            read_next_tcp_syslog_frame(&mut r_no_nl, 64, Duration::from_secs(1))
+                .await
+                .ok(),
+            Some(Some("<14>hello".to_string()))
+        );
+        let mut r_too_big =
+            BufReader::new(std::io::Cursor::new(b"<14>0123456789abcdef\n".as_slice()));
+        assert!(matches!(
+            read_next_tcp_syslog_frame(&mut r_too_big, 8, Duration::from_secs(1)).await,
+            Err(WireCodecError::TooLarge { max_bytes: 8 })
+        ));
+        let mut r_big_no_nl = BufReader::new(std::io::Cursor::new(b"0123456789abcdef".as_slice()));
+        assert!(matches!(
+            read_next_tcp_syslog_frame(&mut r_big_no_nl, 8, Duration::from_secs(1)).await,
+            Err(WireCodecError::TooLarge { max_bytes: 8 })
+        ));
+    }
+}

@@ -633,3 +633,185 @@ pub fn bind_query_with_secret(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hashed_address_detectors_tokens_and_query_binding_cover_all_branches() {
+        assert_eq!(
+            HashedAddressSignal::from_table_name("LogItemV3"),
+            Some(HashedAddressSignal::Logs)
+        );
+        assert_eq!(
+            HashedAddressSignal::from_table_name("SpanItemV3"),
+            Some(HashedAddressSignal::Traces)
+        );
+        assert_eq!(
+            HashedAddressSignal::from_table_name("ExceptionItemV3"),
+            Some(HashedAddressSignal::Exceptions)
+        );
+        assert_eq!(HashedAddressSignal::from_table_name("Other"), None);
+        assert_eq!(
+            HashedAddressSignal::Traces.text_columns(),
+            &["name", "statusMessage"]
+        );
+        assert_eq!(
+            HashedAddressSignal::Exceptions.text_columns(),
+            &["message", "stackTrace"]
+        );
+
+        // token_hex_of: normal hex, all-digit chunks falling back to `f...`, short fallback
+        assert_eq!(
+            token_hex_of("0123456789012345abcdef0123456789"),
+            "abcdef0123456789"
+        );
+        assert_eq!(
+            token_hex_of("01234567890123450123456789012345"),
+            "f123456789012345"
+        );
+        assert_eq!(token_hex_of("1"), "f000000000000000");
+
+        // IPv4 & IPv6 scrubbed checks across every RFC range
+        for non_scrubbed in [
+            Ipv4Addr::new(0, 0, 0, 1),
+            Ipv4Addr::new(10, 1, 2, 3),
+            Ipv4Addr::new(100, 64, 0, 1),
+            Ipv4Addr::new(127, 0, 0, 1),
+            Ipv4Addr::new(169, 254, 169, 254),
+            Ipv4Addr::new(172, 16, 0, 1),
+            Ipv4Addr::new(192, 0, 0, 1),
+            Ipv4Addr::new(192, 168, 1, 1),
+            Ipv4Addr::new(198, 18, 0, 1),
+            Ipv4Addr::new(224, 0, 0, 1),
+            Ipv4Addr::new(255, 255, 255, 255),
+        ] {
+            assert!(!is_scrubbed_ipv4(non_scrubbed), "{non_scrubbed}");
+        }
+        assert!(is_scrubbed_ipv4(Ipv4Addr::new(203, 0, 113, 7)));
+
+        for non_v6 in [
+            "::",
+            "::1",
+            "ff02::1",
+            "fc00::1",
+            "fe80::1",
+            "fec0::1",
+            "::ffff:10.0.0.1",
+        ] {
+            if let Ok(ip) = non_v6.parse::<Ipv6Addr>() {
+                assert!(!is_scrubbed_ipv6(ip), "{non_v6}");
+            }
+        }
+        if let Ok(ip) = "2001:db8::1".parse::<Ipv6Addr>() {
+            assert!(is_scrubbed_ipv6(ip));
+        }
+        if let Ok(ip) = "::ffff:203.0.113.7".parse::<Ipv6Addr>() {
+            assert!(is_scrubbed_ipv6(ip));
+        }
+
+        // Canonicalization + trailing :: + IPv4:port + leading-zero rejection + invalid strings
+        assert_eq!(canonicalize_ip_address("::ffff:203.0.113.7"), "203.0.113.7");
+        assert_eq!(canonicalize_ip_address("2001:DB8::1"), "2001:db8::1");
+        assert_eq!(canonicalize_ip_address("not-an-ip"), "not-an-ip");
+        let ranges =
+            find_ip_address_ranges("src 203.0.113.7:443 and 2001:db8:: and 01.2.3.4 and a:b");
+        assert_eq!(ranges.len(), 2);
+        assert!(hashed_form_of("sec", "p1", "").is_none());
+        assert!(hashed_form_of("sec", "p1", "no ip here").is_none());
+        let extracted = extract_matched_addresses(
+            "sec",
+            "p1",
+            &[
+                "from 203.0.113.7:443".to_string(),
+                "again ::ffff:203.0.113.7".to_string(),
+            ],
+        );
+        assert_eq!(extracted, vec!["203.0.113.7"]);
+        assert!(holds_any_scrubbed_address(&["203.0.113.7".to_string()]));
+
+        // bind_query_value across String, Array (valid & mixed), EqualTo, NotEqual, Includes, IncludesNone, Search, NotContains, StartsWith, EndsWith, Wildcard, NotWildcard, unknown
+        let sec = "sec";
+        let pid = "proj-1";
+        let ip = "203.0.113.7";
+        assert_eq!(
+            bind_query_value(&json!(ip), sec, pid)["_type"],
+            json!("Includes")
+        );
+        assert_eq!(bind_query_value(&json!("plain"), sec, pid), json!("plain"));
+        assert_eq!(bind_query_value(&json!([]), sec, pid), json!([]));
+        assert_eq!(bind_query_value(&json!(["raw"]), sec, pid), json!(["raw"]));
+        let arr_ops = bind_query_value(
+            &json!([{ "_type": "EqualTo", "value": ip }, { "_type": "NotEqual", "value": ip }]),
+            sec,
+            pid,
+        );
+        assert_eq!(arr_ops[0]["_type"], json!("Includes"));
+        assert_eq!(arr_ops[1]["_type"], json!("IncludesNone"));
+        assert_eq!(
+            bind_query_value(&json!({ "_type": "Includes", "value": [ip, 42] }), sec, pid)["value"]
+                .as_array()
+                .map(Vec::len),
+            Some(3)
+        );
+        assert_eq!(
+            bind_query_value(&json!({ "_type": "IncludesNone", "value": [ip] }), sec, pid)["_type"],
+            json!("IncludesNone")
+        );
+        assert_eq!(
+            bind_query_value(
+                &json!({ "_type": "Search", "value": "ip 203.0.113.7*" }),
+                sec,
+                pid
+            )["_type"],
+            json!("Wildcard")
+        );
+        assert_eq!(
+            bind_query_value(&json!({ "_type": "NotContains", "value": ip }), sec, pid)["_type"],
+            json!("NotWildcard")
+        );
+        assert_eq!(
+            bind_query_value(&json!({ "_type": "StartsWith", "value": ip }), sec, pid)["_type"],
+            json!("Wildcard")
+        );
+        assert_eq!(
+            bind_query_value(&json!({ "_type": "EndsWith", "value": ip }), sec, pid)["_type"],
+            json!("Wildcard")
+        );
+        assert_eq!(
+            bind_query_value(
+                &json!({ "_type": "Wildcard", "value": "*203.0.113.7*" }),
+                sec,
+                pid
+            )["value"]
+                .as_array()
+                .map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            bind_query_value(&json!({ "_type": "NotWildcard", "value": [ip] }), sec, pid)["value"]
+                .as_array()
+                .map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            bind_query_value(&json!({ "_type": "Other", "value": ip }), sec, pid)["_type"],
+            json!("Other")
+        );
+        assert_eq!(bind_query_value(&json!(123), sec, pid), json!(123));
+
+        // bind_query_with_secret on text + map columns
+        let mut q = Map::new();
+        q.insert("body".into(), json!({ "_type": "Search", "value": ip }));
+        q.insert(
+            "attributes".into(),
+            json!({ "client.ip": { "_type": "EqualTo", "value": ip } }),
+        );
+        let texts = get_query_search_texts(&q, HashedAddressSignal::Logs);
+        assert_eq!(texts.len(), 2);
+        bind_query_with_secret(&mut q, sec, pid, HashedAddressSignal::Logs);
+        assert_eq!(q["body"]["_type"], json!("Wildcard"));
+        assert_eq!(q["attributes"]["client.ip"]["_type"], json!("Includes"));
+    }
+}
