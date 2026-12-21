@@ -184,7 +184,7 @@ async fn both_tools_are_offered_with_nodes_names_and_inputs() -> TestResult {
         GET_PULL_REQUEST_PRODUCTION_VERDICT_TOOL_NAME,
         WATCH_PULL_REQUEST_IN_PRODUCTION_TOOL_NAME,
     ] {
-        assert!(!TOOLS_NOT_OFFERED_YET.contains(&name), "{name}");
+        assert!(!RETIRED_LEGACY_TOOL_ALIASES.contains(&name), "{name}");
     }
     Ok(())
 }

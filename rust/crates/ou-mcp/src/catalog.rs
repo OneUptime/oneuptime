@@ -343,18 +343,18 @@ pub const CORE_TOOL_NAMES: &[&str] = &[
     "list_runbooks",
 ];
 
-/// What a tool of [`TOOLS_NOT_OFFERED_YET`] waits on: why this server does not offer it, and the
-/// open issue that tracks the work. #14784 ported every other one of Node's hand-written tools
-/// (it carried on from #14465).
+/// What a retired legacy alias in [`RETIRED_LEGACY_TOOL_ALIASES`] resolves to: why this server
+/// does not offer it, and any tracking issue if applicable. All 92 active Node hand-written MCP
+/// tools are offered directly; only the retired earlier Rust aliases remain in this list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WaitsOn {
     /// Why, in words an agent can pass on.
     pub why: &'static str,
-    /// The issue's address; none for a name this server offered before Node's came back.
+    /// The issue's address; none for a retired legacy alias superseded by its canonical name.
     pub issue: Option<&'static str>,
 }
 
-/// What the tool `name`, one of [`TOOLS_NOT_OFFERED_YET`], waits on.
+/// Explanation for a retired legacy alias in [`RETIRED_LEGACY_TOOL_ALIASES`].
 pub fn waits_on(name: &str) -> WaitsOn {
     let renamed = |why: &'static str| WaitsOn { why, issue: None };
     match name {
@@ -383,11 +383,14 @@ pub fn waits_on(name: &str) -> WaitsOn {
     }
 }
 
-/// Legacy tool names this server offered before Node's hand-written tool names came back
-/// (`SreIntelligenceTools`, `ClosedLoopTools`). None is listed; a call of one is answered with
-/// an error pointing to its canonical name (#14465).
-pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
-    // Names this server offered in place of Node's before it could run them
+/// Intentionally retired legacy tool aliases that this server offered before Node's canonical
+/// hand-written tool names (`SreIntelligenceTools`, `ClosedLoopTools`) were restored (#14465).
+///
+/// All 92 active Node hand-written MCP tools are now offered directly. None of these 7 legacy
+/// aliases is listed in `tools/list`; calling one returns an explicit in-band error pointing
+/// the caller to its canonical replacement name.
+pub const RETIRED_LEGACY_TOOL_ALIASES: &[&str] = &[
+    // Retired aliases superseded by Node's canonical tool names
     "sre_trace_waterfall",
     "sre_metric_anomaly",
     "sre_top_exceptions",
@@ -615,9 +618,9 @@ pub enum ToolCallRefusal {
         /// The closest names the request may call (`findClosestToolNames`).
         suggestions: Vec<String>,
     },
-    /// A tool OneUptime's MCP server offers that this server does not offer yet
-    /// ([`TOOLS_NOT_OFFERED_YET`]): answered in-band, as an error result, so the agent reads
-    /// that nothing was done and why.
+    /// A retired legacy tool alias ([`RETIRED_LEGACY_TOOL_ALIASES`]): answered in-band, as an
+    /// error result pointing to its canonical replacement name, so the agent reads that nothing
+    /// was done and why.
     NotOfferedYet {
         /// The tool asked for.
         name: String,
@@ -926,7 +929,7 @@ impl McpCatalog {
                 push_unique(tool);
             }
         }
-        let mut not_offered: BTreeMap<String, WaitsOn> = TOOLS_NOT_OFFERED_YET
+        let mut not_offered: BTreeMap<String, WaitsOn> = RETIRED_LEGACY_TOOL_ALIASES
             .iter()
             .map(|name| ((*name).to_string(), waits_on(name)))
             .collect();
@@ -1475,11 +1478,10 @@ fn static_tool(
     }
 }
 
-/// The hand-written tools this server offers: the helpers, `oneuptime_call_read_tool` (run by the
-/// server), the incident, alert and list tools of `workflow_tools`, the public status page tools
-/// and the docs tools (run by the backend). Node's other hand-written tools are not offered until
-/// they are ported ([`TOOLS_NOT_OFFERED_YET`]), so that none answers that it did what it did not
-/// do (#14465).
+/// All hand-written MCP tools offered by this server: helpers, `oneuptime_call_read_tool`,
+/// workflow/setup/closed-loop/SRE/data-security tools, public status page tools, and docs tools.
+/// Earlier superseded alias names are excluded via [`RETIRED_LEGACY_TOOL_ALIASES`] and return a
+/// clear error pointing to their canonical names (#14465).
 fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
     let empty_obj = json!({ "type": "object", "properties": {} });
 
