@@ -5,6 +5,11 @@
 //! at what the job reported.
 
 use async_trait::async_trait;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{Method, Uri};
+use axum::response::IntoResponse;
+use axum::{Json, Router};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
@@ -15,6 +20,7 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceUpdateKind,
 };
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -22,6 +28,9 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
+use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
@@ -34,6 +43,7 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -1004,6 +1014,213 @@ async fn alert_and_maintenance_reminders_tell_their_owners_and_post_their_cards(
     assert_eq!(
         posted[1].record.event_type,
         WorkspaceEventType::ScheduledMaintenance
+    );
+    Ok(())
+}
+
+/// An incident reminder posted through the real Teams workspace engine renders an Adaptive Card
+/// whose `Add Note` `Action.Submit` carries `AddIncidentNote` for that incident (the payload the
+/// Microsoft Teams bot route opens the note card on).
+#[tokio::test]
+async fn an_incident_reminder_posts_a_teams_adaptive_card_with_add_note_button() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, _ana) = seed_project(&pool, EVENT_INCIDENT_REMINDER).await?;
+    let created = insert_state(
+        &pool,
+        "IncidentState",
+        project_id,
+        "Created",
+        1,
+        "isCreatedState",
+    )
+    .await?;
+    let _resolved = insert_state(
+        &pool,
+        "IncidentState",
+        project_id,
+        "Resolved",
+        2,
+        "isResolvedState",
+    )
+    .await?;
+    let severity = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Sev 1', 'sev-1', '#dc2626', 1, NOW(), NOW(), 1)"#,
+    )
+    .bind(severity)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let incident = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident"
+           ("_id", "projectId", "title", "slug", "incidentNumber", "incidentNumberWithPrefix",
+            "currentIncidentStateId", "incidentSeverityId", "declaredAt",
+            "nextReminderNotificationAt", "reminderNotificationSentCount", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Checkout outage', 'checkout-outage', 11, '#11', $3, $4,
+                   NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 minute', 0,
+                   NOW() - INTERVAL '1 hour', NOW(), 1)"#,
+    )
+    .bind(incident)
+    .bind(project_id)
+    .bind(created)
+    .bind(severity)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentReminderRule"
+           ("_id", "projectId", "name", "order", "isEnabled", "reminderIntervalInMinutes",
+            "stopRemindersOnState", "reminderTarget", "reminderMessage", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Channels check-in', 1, TRUE, 30, 'Resolved', 'WorkspaceChannelsOnly',
+                   'Share current status.', NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let posted_cards: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let app =
+        Router::new()
+            .fallback(
+                |State(cards): State<Arc<Mutex<Vec<Value>>>>,
+                 method: Method,
+                 uri: Uri,
+                 body: Bytes| async move {
+                    let path = uri.path();
+                    if method == Method::POST && path.ends_with("/oauth2/v2.0/token") {
+                        return Json(json!({ "access_token": "bot-token", "expires_in": 3599 }))
+                            .into_response();
+                    }
+                    if method == Method::POST && path.starts_with("/v3/conversations/") {
+                        if let Ok(parsed) = serde_json::from_slice::<Value>(&body) {
+                            cards.lock().push(parsed);
+                        }
+                        return Json(json!({ "id": "activity-1" })).into_response();
+                    }
+                    Json(json!({})).into_response()
+                },
+            )
+            .with_state(Arc::clone(&posted_cards));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tenant = "11111111-2222-4333-8444-555555555555";
+    let team_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken"
+           ("_id", "projectId", "workspaceType", "authToken", "workspaceProjectId", "miscData",
+            "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'MicrosoftTeams', 'graph-token', $3, $4, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(tenant)
+    .bind(json!({
+        "botId": "app-id",
+        "teamId": team_id,
+        "installedTeams": {
+            team_id: {
+                "graphTeamId": team_id,
+                "teamsThreadId": "19:team@thread.tacv2",
+                "name": "Ops",
+                "serviceUrl": base,
+            }
+        }
+    }))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceNotificationRule"
+           ("_id", "projectId", "name", "eventType", "workspaceType", "notificationRule",
+            "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Teams reminders', 'Incident', 'MicrosoftTeams', $3, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(json!({
+        "shouldPostToExistingChannel": true,
+        "existingChannelNames": "ops",
+        "updateKinds": ["Reminders"]
+    }))
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Incident" SET "postUpdatesToWorkspaceChannels" = $2 WHERE "_id" = $1"#)
+        .bind(incident)
+        .bind(json!([{
+            "id": "19:ops@thread.tacv2",
+            "name": "ops",
+            "workspaceType": "MicrosoftTeams",
+            "teamId": team_id
+        }]))
+        .execute(&pool)
+        .await?;
+
+    let mailbox = Arc::new(Mailbox::default());
+    let channels = Arc::new(RecordedChannels::default());
+    let workflows = Arc::new(RecordingWorkflowEmitter::default());
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            workflow_emitter: Some(workflows.clone()),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let mut teams = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+    teams.sign_in_origin_override = Some(base.clone());
+    teams.graph_origin_override = Some(base.clone());
+    let engine = Arc::new(
+        LiveWorkspaceMessaging::new(
+            pool.clone(),
+            Arc::clone(&service),
+            "https://app.example.com",
+        )
+        .with_teams_client(teams)
+        .with_teams_app(TeamsAppCredentials::from_settings(|name| {
+            Some(
+                match name {
+                    "MICROSOFT_TEAMS_APP_CLIENT_ID" => "app-id",
+                    "MICROSOFT_TEAMS_APP_CLIENT_SECRET" => "app-secret",
+                    _ => tenant,
+                }
+                .to_string(),
+            )
+        }))
+        .with_ssrf_policy(SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+            ..SsrfPolicy::default()
+        })
+        .with_topic_settle_time(Duration::ZERO),
+    );
+    let deps = deps(&pool, &mailbox, &channels, &workflows)
+        .with_workspace_messaging(engine as Arc<dyn WorkspaceMessaging>);
+
+    assert_eq!(run(&deps, INCIDENT_JOB).await?, 1);
+
+    let activities = posted_cards.lock().clone();
+    assert_eq!(activities.len(), 1, "{activities:?}");
+    let card = &activities[0]["attachments"][0]["content"];
+    let actions = card["actions"]
+        .as_array()
+        .ok_or("Teams reminder card has actions")?;
+    assert!(
+        actions.iter().any(|action| {
+            action["type"] == "Action.Submit"
+                && action["title"] == "📄 Add Note"
+                && action["data"]
+                    == json!({
+                        "action": "AddIncidentNote",
+                        "actionValue": incident.to_string()
+                    })
+        }),
+        "Teams reminder Adaptive Card must attach AddIncidentNote Action.Submit: {card}"
     );
     Ok(())
 }
