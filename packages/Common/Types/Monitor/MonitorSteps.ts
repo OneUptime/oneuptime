@@ -5,7 +5,7 @@ import JSONFunctions from "../JSONFunctions";
 import { joinSerializableObjectDictionary } from "../JoinedSerializableObjects";
 import ObjectID from "../ObjectID";
 import { Translator } from "../Translator";
-import MonitorStep from "./MonitorStep";
+import MonitorStep, { MonitorStepValidationOptions } from "./MonitorStep";
 import MonitorStepLimit from "./MonitorStepLimit";
 import MonitorType from "./MonitorType";
 
@@ -147,6 +147,7 @@ export default class MonitorSteps extends DatabaseProperty {
   public static getValidationError(
     value: MonitorSteps | null | undefined,
     monitorType: MonitorType,
+    options?: MonitorStepValidationOptions,
   ): string | null {
     if (!value || !value.data) {
       return "Monitor Steps is required";
@@ -173,6 +174,7 @@ export default class MonitorSteps extends DatabaseProperty {
       const stepError: string | null = MonitorStep.getValidationError(
         step,
         monitorType,
+        options,
       );
 
       if (stepError) {

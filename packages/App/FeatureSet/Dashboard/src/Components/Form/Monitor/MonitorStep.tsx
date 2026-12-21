@@ -2431,9 +2431,14 @@ return {
       {props.monitorType === MonitorType.NetworkDevice && (
         <Card
           title="Network Device Monitor Configuration"
-          description="Pick the registered network device this monitor alerts on"
+          description={
+            props.isMonitorTemplate
+              ? "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync."
+              : "Pick the registered network device this monitor alerts on"
+          }
         >
           <NetworkDeviceMonitorStepForm
+            isMonitorTemplate={props.isMonitorTemplate}
             monitorStepNetworkDeviceMonitor={
               monitorStep.data?.networkDeviceMonitor ||
               MonitorStepNetworkDeviceMonitorUtil.getDefault()

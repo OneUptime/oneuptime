@@ -52,8 +52,12 @@ const DEVICES: Array<{ _id: string; name: string }> = [
 
 let onChange: MockFunction;
 
-const renderForm: (networkDeviceId?: string) => void = (
+const renderForm: (
   networkDeviceId?: string,
+  options?: { isMonitorTemplate?: boolean },
+) => void = (
+  networkDeviceId?: string,
+  options?: { isMonitorTemplate?: boolean },
 ): void => {
   const value: MonitorStepNetworkDeviceMonitor = {
     ...(networkDeviceId ? { networkDeviceId: networkDeviceId } : {}),
@@ -61,6 +65,7 @@ const renderForm: (networkDeviceId?: string) => void = (
 
   render(
     <NetworkDeviceMonitorStepForm
+      isMonitorTemplate={options?.isMonitorTemplate}
       monitorStepNetworkDeviceMonitor={value}
       onChange={(next: MonitorStepNetworkDeviceMonitor) => {
         onChange(next);
@@ -131,5 +136,37 @@ describe("a Network Device monitor's device", () => {
     expect(
       screen.queryByRole("button", { name: "Clear selection" }),
     ).toBeNull();
+  });
+});
+
+describe("a Network Device monitor template's device", () => {
+  test("picked, it shows Clear and clearing leaves networkDeviceId undefined", async () => {
+    renderForm(CORE_SWITCH_ID, { isMonitorTemplate: true });
+
+    expect(await screen.findByText("sw-core-01")).toBeInTheDocument();
+    const clearButton: HTMLElement = screen.getByRole("button", {
+      name: "Clear selection",
+    });
+
+    fireEvent.click(clearButton);
+
+    await waitFor(() => {
+      expect(onChange).toHaveBeenCalledWith(
+        expect.objectContaining({ networkDeviceId: undefined }),
+      );
+    });
+  });
+
+  test("with none picked yet, it marks the device optional rather than required", () => {
+    renderForm(undefined, { isMonitorTemplate: true });
+
+    expect(
+      screen.getByPlaceholderText("Select a network device"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.",
+      ),
+    ).toBeInTheDocument();
   });
 });

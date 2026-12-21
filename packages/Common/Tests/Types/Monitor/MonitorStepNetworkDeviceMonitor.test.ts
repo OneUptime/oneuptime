@@ -1,11 +1,14 @@
+import MonitorTemplate from "../../../Models/DatabaseModels/MonitorTemplate";
 import { JSONObject } from "../../../Types/JSON";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import MonitorStepNetworkDeviceMonitor, {
   MonitorStepNetworkDeviceMonitorUtil,
 } from "../../../Types/Monitor/MonitorStepNetworkDeviceMonitor";
+import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import SnmpOid from "../../../Types/Monitor/SnmpMonitor/SnmpOid";
 import ObjectID from "../../../Types/ObjectID";
+import NetworkAlertPolicyBootstrapUtil from "../../../Utils/NetworkDevice/NetworkAlertPolicyBootstrapUtil";
 
 const getNetworkDeviceMonitorStep: (
   overrides?: Partial<MonitorStepNetworkDeviceMonitor>,
@@ -289,6 +292,79 @@ describe("MonitorStepNetworkDeviceMonitorUtil", () => {
 
       expect(
         MonitorStep.getValidationError(monitorStep, MonitorType.NetworkDevice),
+      ).toBe("Network Device is required");
+    });
+
+    test("accepts an unbound Network Device step when validating a monitor template", () => {
+      const monitorStep: MonitorStep = getNetworkDeviceMonitorStep({
+        networkDeviceId: undefined,
+      });
+
+      expect(
+        MonitorStep.getValidationError(monitorStep, MonitorType.NetworkDevice, {
+          isMonitorTemplate: true,
+        }),
+      ).toBeNull();
+    });
+
+    test("accepts a fresh Network Device step with no networkDeviceMonitor block yet on a monitor template", () => {
+      const id: ObjectID = ObjectID.generate();
+      const monitorStep: MonitorStep = MonitorStep.getDefaultMonitorStep({
+        monitorName: "Network device template",
+        monitorType: MonitorType.NetworkDevice,
+        onlineMonitorStatusId: id,
+        offlineMonitorStatusId: id,
+        defaultIncidentSeverityId: id,
+        defaultAlertSeverityId: id,
+      });
+
+      expect(
+        MonitorStep.getValidationError(monitorStep, MonitorType.NetworkDevice, {
+          isMonitorTemplate: true,
+        }),
+      ).toBeNull();
+    });
+
+    test("still validates criteria on a Network Device monitor template", () => {
+      const monitorStep: MonitorStep = getNetworkDeviceMonitorStep({
+        networkDeviceId: undefined,
+      });
+      monitorStep.data!.monitorCriteria.data = {
+        monitorCriteriaInstanceArray: [],
+      };
+
+      expect(
+        MonitorStep.getValidationError(monitorStep, MonitorType.NetworkDevice, {
+          isMonitorTemplate: true,
+        }),
+      ).toBe("Criteria are required");
+    });
+
+    test("accepts the recommended Network device alert pack template steps when editing as a template", () => {
+      const id: ObjectID = ObjectID.generate();
+      const recommendedTemplate: MonitorTemplate =
+        NetworkAlertPolicyBootstrapUtil.buildRecommendedMonitorTemplate({
+          projectId: id,
+          incidentSeverityId: id,
+          alertSeverityId: id,
+          onlineMonitorStatusId: id,
+          offlineMonitorStatusId: id,
+        });
+
+      expect(
+        MonitorSteps.getValidationError(
+          recommendedTemplate.monitorSteps,
+          MonitorType.NetworkDevice,
+          { isMonitorTemplate: true },
+        ),
+      ).toBeNull();
+
+      // Concrete monitors created from the template still require a device.
+      expect(
+        MonitorSteps.getValidationError(
+          recommendedTemplate.monitorSteps,
+          MonitorType.NetworkDevice,
+        ),
       ).toBe("Network Device is required");
     });
   });

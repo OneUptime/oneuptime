@@ -19,6 +19,7 @@ import MonitorType, {
 } from "Common/Types/Monitor/MonitorType";
 import MonitorStepsForm from "../../../Components/Form/Monitor/MonitorSteps";
 import MonitorStepsType from "Common/Types/Monitor/MonitorSteps";
+import NetworkDeviceMonitorTemplateUtil from "Common/Utils/Monitor/NetworkDeviceMonitorTemplateUtil";
 import { getMonitoringIntervalOptions } from "../../../Utils/MonitorIntervalDropdownOptions";
 import {
   CustomElementProps,
@@ -72,6 +73,21 @@ const MonitorTemplates: FunctionComponent<PageComponentProps> = (
               }
             }
             item.monitorSteps = steps;
+          }
+
+          /*
+           * A Network Device template may be saved without picking a sample
+           * device; ensure every step still carries the networkDeviceMonitor
+           * block that discovery import and alert policies expect to rebind.
+           */
+          if (
+            item.monitorType === MonitorType.NetworkDevice &&
+            item.monitorSteps
+          ) {
+            item.monitorSteps =
+              NetworkDeviceMonitorTemplateUtil.ensureTemplateMonitorSteps(
+                item.monitorSteps,
+              );
           }
 
           return item;
@@ -234,6 +250,7 @@ const MonitorTemplates: FunctionComponent<PageComponentProps> = (
               return MonitorStepsType.getValidationError(
                 values.monitorSteps as MonitorStepsType | null | undefined,
                 values.monitorType as MonitorType,
+                { isMonitorTemplate: true },
               );
             },
             getCustomElement: (

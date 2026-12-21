@@ -382,6 +382,16 @@ export interface MonitorStepType {
   retrySlowResponses?: boolean | undefined;
 }
 
+export interface MonitorStepValidationOptions {
+  /*
+   * Monitor templates can leave instance-specific targets (such as a Network
+   * Device binding) unset because each provisioned monitor rebinds its own
+   * device (NetworkDeviceMonitorTemplateUtil.rebindMonitorSteps,
+   * NetworkAlertPolicyBootstrapUtil.buildRecommendedMonitorTemplate).
+   */
+  isMonitorTemplate?: boolean | undefined;
+}
+
 /*
  * What a step carries only on its way to a probe, filled in by the server
  * as it hands the step over: never written to the database
@@ -1044,6 +1054,7 @@ export default class MonitorStep extends DatabaseProperty {
   public static getValidationError(
     value: MonitorStep | null | undefined,
     monitorType: MonitorType,
+    options?: MonitorStepValidationOptions,
   ): string | null {
     if (!value || !value.data) {
       return "Monitor Step is required.";
@@ -1209,8 +1220,17 @@ export default class MonitorStep extends DatabaseProperty {
      * A Network Device monitor only needs to know WHICH device to alert
      * on. What gets collected (interface walks, endpoint discovery, health
      * OIDs) is configured on the NetworkDevice resource itself, not here.
+     *
+     * A Monitor Template is the exception: it is a reusable alerting
+     * blueprint (including "Network device alert pack (recommended)") whose
+     * device binding is populated per device on discovery import or alert
+     * policy sync, so leaving the device unset must remain valid when
+     * creating or editing the template.
      */
-    if (monitorType === MonitorType.NetworkDevice) {
+    if (
+      monitorType === MonitorType.NetworkDevice &&
+      !options?.isMonitorTemplate
+    ) {
       if (!value.data.networkDeviceMonitor?.networkDeviceId) {
         return "Network Device is required";
       }
