@@ -8,6 +8,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::Router;
+use base64::Engine as _;
 use flate2::read::GzDecoder;
 use ou_config::EnvSource;
 use serde_json::Value;
@@ -1259,4 +1260,57 @@ fn run_command_with_timeout_returns_output_and_kills_stalled_subprocesses() {
         "stalled subprocess should be killed promptly, took {:?}",
         started.elapsed()
     );
+
+    let err_with_stderr = run_command_with_timeout_result(
+        "/bin/sh",
+        &["-c", "echo boom >&2; exit 2"],
+        Duration::from_secs(5),
+    );
+    assert!(
+        err_with_stderr
+            .as_ref()
+            .is_err_and(|msg| msg.contains("boom")),
+        "expected stderr diagnostic, got {err_with_stderr:?}"
+    );
+}
+
+#[test]
+fn windows_metrics_probe_handles_bom_warning_lines_single_disk_and_encoded_ps_command() -> TestResult
+{
+    // 1. BOM + leading PowerShell warning line + single-object disks & processes (PS 5.1 quirk).
+    let noisy_json = "\u{feff}WARNING: module autoload took 2s\r\n{\"hostname\":\"runnervm6bgbx\",\"platform\":\"windows\",\"platformVersion\":\"10.0.26100\",\"kernelVersion\":\"26100\",\"uptimeSeconds\":120,\"cpu\":{\"percentUsed\":12.5,\"cores\":4},\"memory\":{\"total\":17179869184,\"free\":8589934592},\"disks\":{\"diskPath\":\"C:\",\"total\":107374182400,\"free\":53687091200,\"fstype\":\"NTFS\"},\"processes\":{\"pid\":400,\"name\":\"oneuptime-infrastructure-agent\",\"command\":\"oneuptime-infrastructure-agent\",\"memoryBytes\":33554432,\"threads\":8,\"cpuPercent\":0.0}}\r\n";
+    let (host, metrics, procs) =
+        parse_windows_cim_snapshot(noisy_json).ok_or("expected noisy snapshot to parse")?;
+    assert_eq!(host, "runnervm6bgbx");
+    assert_eq!(metrics.cpu_metrics.as_ref().map(|c| c.cores), Some(4));
+    assert_eq!(
+        metrics.memory_metrics.as_ref().map(|m| m.total),
+        Some(17_179_869_184)
+    );
+    let disks = metrics.disk_metrics.as_ref().ok_or("disks")?;
+    assert_eq!(disks.len(), 1);
+    assert_eq!(disks[0].disk_path, "C:");
+    assert_eq!(procs.len(), 1);
+    assert_eq!(procs[0].pid, 400);
+
+    // 2. PowerShell runner prefers native `pwsh` before Windows PowerShell 5.1 `powershell`,
+    //    uses a timeout strictly below the 30s report interval, and avoids blocking Win32_Processor.
+    let candidates = windows_powershell_candidates();
+    assert_eq!(candidates.first().copied(), Some("pwsh"));
+    assert_eq!(candidates.last().copied(), Some("powershell"));
+    assert!(WINDOWS_METRICS_CMD_TIMEOUT > HOST_METRICS_CMD_TIMEOUT);
+    assert!(WINDOWS_METRICS_CMD_TIMEOUT < DEFAULT_HOST_REPORT_INTERVAL);
+    assert!(WINDOWS_METRICS_PS_SCRIPT.contains("[Environment]::ProcessorCount"));
+    assert!(WINDOWS_METRICS_PS_SCRIPT.contains("[System.IO.DriveInfo]::GetDrives()"));
+    assert!(!WINDOWS_METRICS_PS_SCRIPT.contains("Win32_Processor"));
+
+    // 3. `-EncodedCommand` base64 UTF-16LE round-trips the full script losslessly.
+    let encoded = encode_powershell_command(WINDOWS_METRICS_PS_SCRIPT);
+    let raw = base64::engine::general_purpose::STANDARD.decode(&encoded)?;
+    let (pairs, remainder) = raw.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+    let decoded = String::from_utf16(&units)?;
+    assert_eq!(decoded, WINDOWS_METRICS_PS_SCRIPT);
+    Ok(())
 }

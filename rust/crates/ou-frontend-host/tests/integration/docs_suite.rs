@@ -3638,8 +3638,13 @@ Ein Begriff ohne Verweise in der deutschen Fassung.
         DocsAnalyticsEvent::search_found_nothing("alice@example.com", 17, "en", DocsEdition::Cloud);
     assert!(!all_pii_event.properties.contains_key("query"));
     assert_eq!(
-        DocsEdition::from_env(&EnvSource::from_pairs([("IS_BILLING_ENABLED", "true")])),
+        DocsEdition::from_env(&EnvSource::from_pairs([("BILLING_ENABLED", "true")])),
         DocsEdition::Cloud
+    );
+    // Regression check: unregistered `IS_BILLING_ENABLED` must not trigger Cloud edition.
+    assert_eq!(
+        DocsEdition::from_env(&EnvSource::from_pairs([("IS_BILLING_ENABLED", "true")])),
+        DocsEdition::Community
     );
     assert_eq!(
         DocsEdition::from_env(&EnvSource::from_pairs([(

@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -82,8 +82,8 @@ fn configure(path: &Path, unit_dir: &Path) -> TestResult {
     Ok(())
 }
 
-/// A running daemon and the rest of its log.
-type Daemon = (Child, Lines<BufReader<ChildStdout>>);
+/// A running daemon and the rest of its log (emitted on stderr).
+type Daemon = (Child, Lines<BufReader<ChildStderr>>);
 
 /// Starts the host daemon and returns once its health server is up. The signal
 /// handlers are installed before that, so the daemon can be signalled right away.
@@ -100,9 +100,9 @@ fn start_daemon(config: &Path) -> Result<Daemon, Box<dyn std::error::Error>> {
             "--health-port",
             "0",
         ])
-        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()?;
-    let mut lines = BufReader::new(child.stdout.take().ok_or("stdout is piped")?).lines();
+    let mut lines = BufReader::new(child.stderr.take().ok_or("stderr is piped")?).lines();
     let ready = lines
         .by_ref()
         .map_while(Result::ok)
@@ -122,7 +122,7 @@ fn stop_daemon_with(signal: &str) -> TestResult {
         .args([signal, &child.id().to_string()])
         .status()?
         .success());
-    // Drain the log until the daemon closes stdout on exit.
+    // Drain the log until the daemon closes stderr on exit.
     lines.for_each(drop);
     let status = child.wait()?;
     assert!(status.success(), "{signal}: {status}");
@@ -333,5 +333,41 @@ fn service_lifecycle_logging_and_resource_ai_parse_reach_via_binary() -> TestRes
     assert_eq!(parsed["route"], "server reboot", "{parsed}");
     assert_eq!(parsed["kind"], "changes", "{parsed}");
     assert_eq!(parsed["isComplete"], true, "{parsed}");
+    Ok(())
+}
+
+#[test]
+fn resource_ai_stdout_is_pure_json_even_when_tracing_logs_emit() -> TestResult {
+    // Setting an invalid ONEUPTIME_AI_INVESTIGATION value causes ResourceAiConfig::from_env
+    // to emit a `tracing::warn!` record. Diagnostic logs must go to stderr, never stdout,
+    // so callers such as `Tests/Ops/openstack-e2e/ai-agent-read.js` can `JSON.parse(stdout)`.
+    let out = Command::new(BIN)
+        .env("RUST_LOG", "info")
+        .env("ONEUPTIME_AI_INVESTIGATION", "not-a-bool")
+        .args([
+            "resource-ai",
+            "exec",
+            "--origin",
+            "AiInvestigation",
+            "--tier",
+            "Read",
+            "--resource-id",
+            "99999999-9999-4999-8999-999999999999",
+            "--prepare-only",
+            "--",
+            "openstack",
+            "server",
+            "list",
+        ])
+        .output()?;
+    assert!(out.status.success(), "{out:?}");
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert!(parsed.get("allowWrites").is_some(), "{parsed}");
+    assert!(parsed.get("refusal").is_some(), "{parsed}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("ONEUPTIME_AI_INVESTIGATION"),
+        "expected tracing warning on stderr, got: {stderr:?}"
+    );
     Ok(())
 }

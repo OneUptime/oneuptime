@@ -1,4 +1,5 @@
 use super::*;
+use ou_config::EnvSource;
 
 #[test]
 fn a_title_is_one_line_cut_to_the_column() {
@@ -163,4 +164,27 @@ fn a_huddle_is_its_channel_s() {
         ..InteractionProps::root()
     };
     assert!(!is_server_write(&in_a_project));
+}
+
+#[test]
+fn previous_encryption_secret_reads_registered_env_key_only() {
+    let with_registered = EnvSource::from_pairs([("ENCRYPTION_SECRET_PREVIOUS", "old-rot-key")]);
+    assert_eq!(
+        hooks::previous_encryption_secret_from_env(&with_registered).as_deref(),
+        Some("old-rot-key")
+    );
+
+    let with_empty = EnvSource::from_pairs([("ENCRYPTION_SECRET_PREVIOUS", "")]);
+    assert_eq!(
+        hooks::previous_encryption_secret_from_env(&with_empty),
+        None
+    );
+
+    // Regression check: unregistered `PREVIOUS_ENCRYPTION_SECRET` must not be read.
+    let with_unregistered =
+        EnvSource::from_pairs([("PREVIOUS_ENCRYPTION_SECRET", "wrong-var-name")]);
+    assert_eq!(
+        hooks::previous_encryption_secret_from_env(&with_unregistered),
+        None
+    );
 }

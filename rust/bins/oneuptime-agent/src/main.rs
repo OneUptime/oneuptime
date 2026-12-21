@@ -116,12 +116,12 @@ impl Write for ConsoleAndLogFile {
             // A log file that cannot be written must not stop the agent.
             let _ = append_rotated_log_bytes(path, bytes, MAX_LOG_FILE_BYTES);
         }
-        std::io::stdout().write_all(bytes)?;
+        std::io::stderr().write_all(bytes)?;
         Ok(bytes.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        std::io::stdout().flush()
+        std::io::stderr().flush()
     }
 }
 
@@ -904,7 +904,7 @@ pub(crate) fn main() -> ExitCode {
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
-        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_writer(|| ConsoleAndLogFile)
         .try_init();
 
@@ -962,8 +962,11 @@ pub(crate) async fn run_command() -> ExitCode {
             if let Some((name, _)) = &logged_as {
                 log(format!("{name} failed: {err}"));
             }
-            error!(error = %err, "oneuptime-agent failed");
-            eprintln!("{err}");
+            if HOST_LOG_FILE.get().is_some() {
+                error!(error = %err, "oneuptime-agent failed");
+            } else {
+                eprintln!("{err}");
+            }
             ExitCode::FAILURE
         }
     }
