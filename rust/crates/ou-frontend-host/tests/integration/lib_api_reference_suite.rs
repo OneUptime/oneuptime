@@ -1486,3 +1486,56 @@ async fn api_reference_header_links_meet_mobile_target_size_css() -> TestResult 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn api_reference_loads_locales_and_renders_diverse_column_types_and_categories() -> TestResult
+{
+    let dir = tempdir()?;
+    let static_dir = dir.path().join("Static");
+    let locales_dir = dir.path().join("Locales");
+    std::fs::create_dir_all(&static_dir)?;
+    std::fs::create_dir_all(&locales_dir)?;
+    std::fs::write(
+        locales_dir.join("en.json"),
+        serde_json::to_string(&json!({
+            "ui": { "guides": "Guides", "searchPlaceholder": "Search..." }
+        }))?,
+    )?;
+
+    let engine = Arc::new(ApiReferenceEngine::new(ORIGIN, true, Some(static_dir)));
+    let app = Arc::clone(&engine).into_router();
+    // Render resources spanning Recurring, Restriction Times, Positive Number, Route, URL, Port,
+    // Hostname, and ClickHouse/analytics resource paths so column-type slug & category branches execute.
+    for path in [
+        "/reference/en/resources/on-call-duty-policy-schedule-layer-user",
+        "/reference/en/resources/on-call-duty-policy",
+        "/reference/en/resources/scheduled-maintenance",
+        "/reference/en/resources/monitor",
+        "/reference/en/resources/status-page",
+        "/reference/en/resources/project-smtp-config",
+        "/reference/en/resources/log",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty())?)
+            .await?;
+        assert!(
+            resp.status() == StatusCode::OK || resp.status() == StatusCode::NOT_FOUND,
+            "{path}: {}",
+            resp.status()
+        );
+    }
+    // Render every catalog resource so all column-type slug mappings and category display labels execute.
+    let mut rendered = 0usize;
+    for res in &engine.catalog.resources {
+        let path = format!("/reference/en/{}", res.path);
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(&path).body(Body::empty())?)
+            .await?;
+        assert_eq!(resp.status(), StatusCode::OK, "{path}");
+        rendered += 1;
+    }
+    assert!(rendered >= 50);
+    Ok(())
+}

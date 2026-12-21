@@ -25,7 +25,7 @@ use axum::routing::{get, head, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine as _;
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Timelike, Utc};
 use ou_admin::certificate_order_failures::{CertificateOrderError, CertificateOrderFailureCause};
 use ou_admin::certificates::{
     CertificateRows, EncryptionSecrets, PgCertificateRows, ACME_ACCOUNT_KEY_RECORD_DOMAIN,
@@ -41,10 +41,15 @@ use ou_frontend_host::acme::{
     UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE, UPLOADED_KEY_HAS_PASSPHRASE_MESSAGE,
 };
 use ou_frontend_host::acme_order_error::{describe, OrderErrorFacts};
+use ou_frontend_host::acme_testing::{
+    executor_for, executor_proving_with, ChallengeCheck, MockAcmeServer,
+};
 use ou_frontend_host::dns01::{AcmeDnsProvider, AcmeDnsRecord};
 use ou_frontend_host::testing::{lets_encrypt_account_key_setting, Pages, Store};
 use ou_frontend_host::tls::{
-    compile_certified_key, generate_self_signed_with_window, AcmeChallengeStore, AcmeConfig,
+    certificate_covers_host, compile_certified_key, generate_self_signed_with_window,
+    normalize_hostname, parse_pem_blocks, parse_x509_der, AcmeChallengeStore, AcmeConfig,
+    ParsedX509Info, TlsError,
 };
 use ou_http_kit::ProxyConfig;
 use parking_lot::Mutex;
@@ -1941,5 +1946,885 @@ async fn the_mock_ca_refuses_a_request_another_key_signed() -> TestResult {
         .await?;
     assert_eq!(signed.status(), StatusCode::CREATED);
     assert_eq!(ca.account_jwks.lock().clone(), vec![jwk]);
+    Ok(())
+}
+
+#[test]
+fn tls_x509_der_pem_san_key_and_acme_config_edge_cases() -> TestResult {
+    // 1. ParsedX509Info::issuer_display and covered_names fallbacks
+    let now = Utc::now();
+    let info_cn = ParsedX509Info {
+        not_before: now,
+        not_after: now + ChronoDuration::days(10),
+        issuer_org: Some(String::new()),
+        issuer_cn: Some("Fallback Issuer CN".to_string()),
+        subject_cn: Some("cn-only.example.com".to_string()),
+        san_dns_names: Vec::new(),
+        san_ip_addrs: Vec::new(),
+    };
+    assert_eq!(info_cn.issuer_display(), "Fallback Issuer CN");
+    assert_eq!(info_cn.covered_names(), vec!["cn-only.example.com"]);
+    assert!(certificate_covers_host(&info_cn, "cn-only.example.com"));
+    assert!(!certificate_covers_host(&info_cn, ""));
+
+    let info_unnamed = ParsedX509Info {
+        not_before: now,
+        not_after: now + ChronoDuration::days(10),
+        issuer_org: None,
+        issuer_cn: None,
+        subject_cn: None,
+        san_dns_names: vec!["*.example.com".to_string(), "*.com".to_string()],
+        san_ip_addrs: vec!["127.0.0.1".parse()?, "::1".parse()?],
+    };
+    assert_eq!(info_unnamed.issuer_display(), "an unnamed issuer");
+    assert_eq!(
+        info_unnamed.covered_names(),
+        vec!["*.example.com", "*.com", "127.0.0.1", "::1"]
+    );
+    assert!(certificate_covers_host(&info_unnamed, "[::1]"));
+    assert!(!certificate_covers_host(&info_unnamed, "foo.com"));
+    assert!(!certificate_covers_host(&info_unnamed, "a.b.example.com"));
+    assert_eq!(normalize_hostname("[::1"), "[::1");
+
+    // 2. parse_pem_blocks edge cases: missing end of BEGIN, missing END marker, bad base64
+    assert!(parse_pem_blocks("-----BEGIN UNCLOSED").is_empty());
+    assert!(parse_pem_blocks("-----BEGIN CERTIFICATE-----\nAAAA").is_empty());
+    let bad_b64 = parse_pem_blocks("-----BEGIN CERTIFICATE-----\n@@@\n-----END CERTIFICATE-----");
+    assert_eq!(bad_b64.len(), 1);
+    assert!(bad_b64[0].1.is_err());
+
+    // 3. DER TLV and X.509 parsing errors + GeneralizedTime + 19xx UTCTime + IPv6 SAN + critical SAN
+    assert!(parse_x509_der(&[]).is_err());
+    assert!(parse_x509_der(&[0x30]).is_err());
+    assert!(parse_x509_der(&[0x30, 0x80, 0x00]).is_err());
+    assert!(parse_x509_der(&[0x30, 0x85, 0x01, 0x02, 0x03, 0x04, 0x05]).is_err());
+    assert!(parse_x509_der(&[0x30, 0x05, 0x01, 0x02]).is_err());
+    assert!(parse_x509_der(&[0x31, 0x00]).is_err());
+    assert!(parse_x509_der(&[0x30, 0x00, 0x00]).is_err());
+    // Single SEQUENCE with non-SEQUENCE TBS or no trailing signature after TBS
+    assert!(parse_x509_der(&[0x30, 0x02, 0x30, 0x00]).is_err());
+    assert!(parse_x509_der(&[0x30, 0x04, 0x02, 0x01, 0x01, 0x00]).is_err());
+
+    let tlv = |tag: u8, body: &[u8]| -> Vec<u8> {
+        let mut v = vec![tag];
+        if body.len() < 0x80 {
+            v.push(body.len() as u8);
+        } else if body.len() <= 0xff {
+            v.push(0x81);
+            v.push(body.len() as u8);
+        } else {
+            v.push(0x82);
+            v.push((body.len() >> 8) as u8);
+            v.push((body.len() & 0xff) as u8);
+        }
+        v.extend_from_slice(body);
+        v
+    };
+    let seq = |parts: &[Vec<u8>]| -> Vec<u8> {
+        let mut body = Vec::new();
+        for p in parts {
+            body.extend_from_slice(p);
+        }
+        tlv(0x30, &body)
+    };
+    let wrap_cert = |tbs: Vec<u8>| seq(&[tbs, tlv(0x30, &[]), tlv(0x03, &[0x00])]);
+
+    // Missing serial, sig, issuer, validity, subject, spki
+    assert!(parse_x509_der(&wrap_cert(seq(&[tlv(0x05, &[])]))).is_err());
+    assert!(parse_x509_der(&wrap_cert(seq(&[tlv(0x02, &[1]), tlv(0x05, &[])]))).is_err());
+    assert!(parse_x509_der(&wrap_cert(seq(&[
+        tlv(0x02, &[1]),
+        tlv(0x30, &[]),
+        tlv(0x05, &[]),
+    ])))
+    .is_err());
+    assert!(parse_x509_der(&wrap_cert(seq(&[
+        tlv(0x02, &[1]),
+        tlv(0x30, &[]),
+        tlv(0x30, &[]),
+        tlv(0x05, &[]),
+    ])))
+    .is_err());
+    // Invalid ASN.1 time tag & invalid calendar date (month 13)
+    assert!(parse_x509_der(&wrap_cert(seq(&[
+        tlv(0x02, &[1]),
+        tlv(0x30, &[]),
+        tlv(0x30, &[]),
+        seq(&[tlv(0x05, b"260101000000Z"), tlv(0x17, b"260101000000Z")]),
+    ])))
+    .is_err());
+    assert!(parse_x509_der(&wrap_cert(seq(&[
+        tlv(0x02, &[1]),
+        tlv(0x30, &[]),
+        tlv(0x30, &[]),
+        seq(&[tlv(0x17, b"261301000000Z"), tlv(0x17, b"260101000000Z")]),
+    ])))
+    .is_err());
+    // Missing subject and missing spki
+    let good_val = seq(&[tlv(0x17, b"990101000000Z"), tlv(0x18, b"20550101000000Z")]);
+    assert!(parse_x509_der(&wrap_cert(seq(&[
+        tlv(0x02, &[1]),
+        tlv(0x30, &[]),
+        tlv(0x30, &[]),
+        good_val.clone(),
+        tlv(0x05, &[]),
+    ])))
+    .is_err());
+    assert!(parse_x509_der(&wrap_cert(seq(&[
+        tlv(0x02, &[1]),
+        tlv(0x30, &[]),
+        tlv(0x30, &[]),
+        good_val.clone(),
+        tlv(0x30, &[]),
+        tlv(0x05, &[]),
+    ])))
+    .is_err());
+
+    // Valid synthetic X.509 exercising: no v3 tag, 1999 UTCTime, 2055 GeneralizedTime,
+    // malformed RDN entries, critical SAN with IPv6 + unknown tag, non-OCTET SAN, bad ext seq
+    let weird_issuer = tlv(
+        0x30,
+        &[
+            tlv(0x05, &[]), // non-SET skipped
+            tlv(
+                0x31,
+                &[
+                    tlv(0x05, &[]), // non-SEQ inside SET skipped
+                    seq(&[tlv(0x06, &[0x55, 0x04, 0x03]), tlv(0x0c, b"Synth CA")]),
+                ]
+                .concat(),
+            ),
+            vec![0x31, 0x80], // truncated RDN causes break
+        ]
+        .concat(),
+    );
+    let san_body = seq(&[
+        tlv(0x82, b"synth.example.com"),
+        tlv(0x87, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
+        tlv(0x81, b"ignored@example.com"),
+    ]);
+    let san_ext_critical = seq(&[
+        tlv(0x06, &[0x55, 0x1d, 0x11]),
+        tlv(0x01, &[0xff]),
+        tlv(0x04, &san_body),
+    ]);
+    let san_ext_bad_after_bool = seq(&[
+        tlv(0x06, &[0x55, 0x1d, 0x11]),
+        tlv(0x01, &[0xff]),
+        tlv(0x05, &[]),
+    ]);
+    let san_ext_bad_tag = seq(&[tlv(0x06, &[0x55, 0x1d, 0x11]), tlv(0x05, &[])]);
+    let bad_ext_item = tlv(0x05, &[]);
+    let exts = tlv(
+        0xa3,
+        &seq(&[
+            bad_ext_item,
+            san_ext_bad_after_bool,
+            san_ext_bad_tag,
+            san_ext_critical,
+        ]),
+    );
+    let non_seq_exts = tlv(0xa3, &tlv(0x05, &[]));
+    let synth = wrap_cert(seq(&[
+        tlv(0x02, &[1]),
+        tlv(0x30, &[]),
+        weird_issuer,
+        good_val,
+        tlv(0x30, &[]),
+        tlv(0x30, &[]),
+        exts,
+        non_seq_exts,
+    ]));
+    let parsed_synth = parse_x509_der(&synth)?;
+    assert_eq!(parsed_synth.issuer_display(), "Synth CA");
+    assert_eq!(parsed_synth.not_before.year(), 1999);
+    assert_eq!(parsed_synth.not_after.year(), 2055);
+    assert!(certificate_covers_host(&parsed_synth, "synth.example.com"));
+    assert!(certificate_covers_host(&parsed_synth, "::1"));
+
+    // 4. compile_certified_key & parse_private_key_pem errors + generate_self_signed GeneralizedTime & IPv6
+    let future_pair = generate_self_signed_with_window(
+        "future.example.com",
+        &["future.example.com", "2001:db8::1"],
+        Utc.with_ymd_and_hms(2050, 1, 1, 0, 0, 0)
+            .single()
+            .ok_or("date")?,
+        Utc.with_ymd_and_hms(2051, 1, 1, 0, 0, 0)
+            .single()
+            .ok_or("date")?,
+    )?;
+    let other_pair = generate_self_signed_with_window(
+        "other.example.com",
+        &["other.example.com"],
+        now - ChronoDuration::hours(1),
+        now + ChronoDuration::days(10),
+    )?;
+    assert!(compile_certified_key("no cert here", &future_pair.private_key_pem).is_err());
+    assert!(compile_certified_key(
+        &future_pair.certificate_pem,
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAA==\n-----END ENCRYPTED PRIVATE KEY-----",
+    )
+    .is_err());
+    assert!(compile_certified_key(&future_pair.certificate_pem, "no key here").is_err());
+    assert!(compile_certified_key(
+        &future_pair.certificate_pem,
+        "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\n@@@\n-----END PRIVATE KEY-----",
+    )
+    .is_err());
+    assert!(compile_certified_key(
+        &future_pair.certificate_pem,
+        "-----BEGIN UNKNOWN PRIVATE KEY-----\nAA==\n-----END UNKNOWN PRIVATE KEY-----",
+    )
+    .is_err());
+    assert!(compile_certified_key(
+        &future_pair.certificate_pem,
+        "-----BEGIN EC PRIVATE KEY-----\nAA==\n-----END EC PRIVATE KEY-----",
+    )
+    .is_err());
+    assert!(compile_certified_key(
+        &future_pair.certificate_pem,
+        "-----BEGIN RSA PRIVATE KEY-----\nAA==\n-----END RSA PRIVATE KEY-----",
+    )
+    .is_err());
+    assert!(
+        compile_certified_key(&future_pair.certificate_pem, &other_pair.private_key_pem).is_err()
+    );
+
+    // 5. AcmeConfig::validate edge cases (not a URL, hmac without kid)
+    let mut cfg = AcmeConfig {
+        directory_url: "not a url".to_string(),
+        ..AcmeConfig::default()
+    };
+    assert!(matches!(cfg.validate(), Err(TlsError::Acme(_))));
+    cfg.directory_url = "https://ca.internal/dir".to_string();
+    cfg.eab_hmac_key = Some("secret".to_string());
+    assert!(matches!(cfg.validate(), Err(TlsError::Acme(_))));
+
+    // 6. validate_uploaded_custom_domain_certificate Debug & key/cert error branches
+    let valid_cert = generate_self_signed_with_window(
+        "upload.example.com",
+        &["upload.example.com"],
+        now - ChronoDuration::hours(1),
+        now + ChronoDuration::days(10),
+    )?;
+    let validated = validate_uploaded_custom_domain_certificate(
+        "upload.example.com",
+        Some(&format!(
+            "-----BEGIN COMMENT-----\nAA==\n-----END COMMENT-----\n{}",
+            valid_cert.certificate_pem
+        )),
+        Some(&valid_cert.private_key_pem),
+        now,
+    )?;
+    let dbg_val = format!("{validated:?}");
+    assert!(dbg_val.contains("[REDACTED]"));
+    assert!(!dbg_val.contains(&valid_cert.private_key_pem));
+
+    let rsa = rsa_account_key()?;
+    assert!(validate_uploaded_custom_domain_certificate(
+        "upload.example.com",
+        Some("-----BEGIN CERTIFICATE-----\n@@@\n-----END CERTIFICATE-----"),
+        Some(&valid_cert.private_key_pem),
+        now,
+    )
+    .is_err());
+    assert!(validate_uploaded_custom_domain_certificate(
+        "upload.example.com",
+        Some("-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----"),
+        Some(&valid_cert.private_key_pem),
+        now,
+    )
+    .is_err());
+    assert!(validate_uploaded_custom_domain_certificate(
+        "upload.example.com",
+        Some(&valid_cert.certificate_pem),
+        Some("-----BEGIN COMMENT-----\nAA==\n-----END COMMENT-----\n-----BEGIN PRIVATE KEY-----\n@@@\n-----END PRIVATE KEY-----"),
+        now,
+    )
+    .is_err());
+    assert!(validate_uploaded_custom_domain_certificate(
+        "upload.example.com",
+        Some(&valid_cert.certificate_pem),
+        Some("-----BEGIN EC PRIVATE KEY-----\nAA==\n-----END EC PRIVATE KEY-----"),
+        now,
+    )
+    .is_err());
+    assert!(validate_uploaded_custom_domain_certificate(
+        "upload.example.com",
+        Some(&valid_cert.certificate_pem),
+        Some(&pem_of("RSA PRIVATE KEY", &rsa.pkcs1)),
+        now,
+    )
+    .is_err());
+    assert!(validate_uploaded_custom_domain_certificate(
+        "upload.example.com",
+        Some(&valid_cert.certificate_pem),
+        Some("-----BEGIN UNKNOWN PRIVATE KEY-----\nAA==\n-----END UNKNOWN PRIVATE KEY-----"),
+        now,
+    )
+    .is_err());
+    assert!(validate_uploaded_custom_domain_certificate(
+        "upload.example.com",
+        Some(&valid_cert.certificate_pem),
+        Some("no private key"),
+        now,
+    )
+    .is_err());
+
+    // AcmeOrderExecutor::new production validation & Debug redaction
+    let prod_exec = AcmeOrderExecutor::new(AcmeConfig::default(), AcmeChallengeStore::new(), None)?
+        .with_account_key_setting(Some(&valid_cert.private_key_pem))?;
+    assert!(format!("{prod_exec:?}").contains("[REDACTED]"));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn acme_testing_mock_server_and_executor_error_and_polling_paths() -> TestResult {
+    ou_testkit::trace_everything();
+    let opts = AcmeOrderOptions {
+        poll_interval: Duration::from_millis(5),
+        max_poll_attempts: 2,
+    };
+
+    // 1. MockAcmeServer: AlwaysValid + RSA key + issue_for + ordered/validated_domains + Debug
+    let mock = MockAcmeServer::start(ChallengeCheck::AlwaysValid).await?;
+    assert_eq!(format!("{:?}", ChallengeCheck::AlwaysValid), "AlwaysValid");
+    assert_eq!(
+        format!(
+            "{:?}",
+            ChallengeCheck::Dns(Arc::new(Mutex::new(HashMap::new())))
+        ),
+        "Dns"
+    );
+    mock.issue_for(ChronoDuration::days(45));
+    let rsa = rsa_account_key()?;
+    let rsa_exec = mock
+        .executor()
+        .with_account_key_setting(Some(&pem_of("PRIVATE KEY", &rsa.pkcs8)))?;
+    let mem = InMemoryAcmeStorage::new();
+    let stored = rsa_exec
+        .issue_certificate("mock-valid.example.com", &mem, &opts)
+        .await?;
+    assert!(format!("{stored:?}").contains("[REDACTED]"));
+    assert_eq!(mock.ordered_domains(), vec!["mock-valid.example.com"]);
+    assert_eq!(mock.validated_domains(), vec!["mock-valid.example.com"]);
+
+    // MockAcmeServer: failing challenge + missing order 404 endpoints + bad CSR + unready finalize
+    mock.fail_challenges_with(Some(AcmeProblemDetails {
+        problem_type: "urn:ietf:params:acme:error:caa".to_string(),
+        detail: "CAA forbids issuance".to_string(),
+        status: Some(403),
+        subproblems: Vec::new(),
+    }));
+    assert!(rsa_exec
+        .issue_certificate("mock-caa.example.com", &mem, &opts)
+        .await
+        .is_err());
+    mock.fail_challenges_with(None);
+
+    let dir_url = mock.directory_url();
+    let base = dir_url.trim_end_matches("/directory");
+    let http = reqwest::Client::new();
+    for path in [
+        "/authz/missing",
+        "/chal/missing/http-01",
+        "/order/missing",
+        "/cert/missing",
+    ] {
+        let r = http
+            .post(format!("{base}{path}"))
+            .json(&json!({}))
+            .send()
+            .await?;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    let bad_csr = http
+        .post(format!("{base}/finalize/ord-1"))
+        .json(&json!({ "payload": BASE64_URL.encode(br#"{"csr":"AAAA"}"#) }))
+        .send()
+        .await?;
+    assert_eq!(bad_csr.status(), StatusCode::BAD_REQUEST);
+    let (csr_der, _) = build_p256_csr_der("x.example.com")?;
+    let fin_missing = http
+        .post(format!("{base}/finalize/missing"))
+        .json(&json!({ "payload": BASE64_URL.encode(json!({"csr": BASE64_URL.encode(&csr_der)}).to_string()) }))
+        .send()
+        .await?;
+    assert_eq!(fin_missing.status(), StatusCode::NOT_FOUND);
+    let fin_unready = http
+        .post(format!("{base}/finalize/ord-2"))
+        .json(&json!({ "payload": BASE64_URL.encode(json!({"csr": BASE64_URL.encode(&csr_der)}).to_string()) }))
+        .send()
+        .await?;
+    assert_eq!(fin_unready.status(), StatusCode::FORBIDDEN);
+    let ord_read = http
+        .post(format!("{base}/order/ord-1"))
+        .json(&json!({}))
+        .send()
+        .await?;
+    assert_eq!(ord_read.status(), StatusCode::OK);
+
+    // MockAcmeServer: ChallengeCheck::Dns with missing TXT -> NXDOMAIN error
+    let dns_mock =
+        MockAcmeServer::start(ChallengeCheck::Dns(Arc::new(Mutex::new(HashMap::new())))).await?;
+    #[derive(Debug)]
+    struct NoopFailRemoveDns;
+    #[async_trait::async_trait]
+    impl AcmeDnsProvider for NoopFailRemoveDns {
+        fn title(&self) -> &'static str {
+            "Noop DNS"
+        }
+        async fn add_txt_record(&self, _record: &AcmeDnsRecord) -> Result<(), String> {
+            Ok(())
+        }
+        async fn remove_txt_record(&self, _record: &AcmeDnsRecord) -> Result<(), String> {
+            Err("cleanup refused.".to_string())
+        }
+    }
+    let dns_exec =
+        executor_proving_with(&dns_mock.directory_url(), Some(Arc::new(NoopFailRemoveDns)));
+    assert!(dns_exec
+        .issue_certificate("missing-txt.example.com", &mem, &opts)
+        .await
+        .is_err());
+
+    // MockAcmeServer: ChallengeCheck::Postgres with empty table -> unauthorized HTTP-01 + Debug
+    if let Some(mut pages) = Pages::new(Store::Postgres).await? {
+        if let Some((pool, _)) = pages.project().await? {
+            assert_eq!(
+                format!("{:?}", ChallengeCheck::Postgres(pool.clone())),
+                "Postgres"
+            );
+            let pg_mock = MockAcmeServer::start(ChallengeCheck::Postgres(pool.clone())).await?;
+            // Order using in-memory storage (never writes PG AcmeChallenge) -> fails unauthorized
+            assert!(executor_for(&pg_mock.directory_url())
+                .issue_certificate("pg-unanswered.example.com", &mem, &opts)
+                .await
+                .is_err());
+
+            // PgAcmeStorage closed-pool error paths
+            let pg_store = PgAcmeStorage::new(
+                pool.clone(),
+                EncryptionSecrets::new(ENCRYPTION_SECRET, None),
+            );
+            pool.close().await;
+            assert!(pg_store.load_account_key().await.is_err());
+            assert!(pg_store.create_account_key("k").await.is_err());
+            assert!(pg_store.save_http01_challenge("d", "t", "a").await.is_err());
+            assert!(pg_store.delete_http01_challenge("t").await.is_err());
+            assert!(pg_store.get_certificate("d").await.is_err());
+            assert!(pg_store.upsert_certificate(&stored).await.is_err());
+        }
+    }
+
+    // 2. Custom fault-injecting ACME server for remaining AcmeOrderExecutor error/retry/poll paths
+    let mode = Arc::new(Mutex::new("bad-dir-json".to_string()));
+    let polls = Arc::new(AtomicUsize::new(0));
+    let fault_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let fault_addr = fault_listener.local_addr()?;
+    let fault_base = format!("http://{fault_addr}");
+    let m_ref = Arc::clone(&mode);
+    let p_ref = Arc::clone(&polls);
+    let fb = fault_base.clone();
+    let app = Router::new()
+        .route(
+            "/directory",
+            get({
+                let m = Arc::clone(&m_ref);
+                let fb = fb.clone();
+                move || {
+                    let mode = m.lock().clone();
+                    let fb = fb.clone();
+                    async move {
+                        if mode == "bad-dir-json" {
+                            return (StatusCode::OK, "not json").into_response();
+                        }
+                        Json(json!({
+                            "newNonce": format!("{fb}/new-nonce"),
+                            "newAccount": format!("{fb}/new-account"),
+                            "newOrder": format!("{fb}/new-order"),
+                        }))
+                        .into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/new-nonce",
+            head({
+                let m = Arc::clone(&m_ref);
+                move || {
+                    let mode = m.lock().clone();
+                    async move {
+                        if mode == "no-nonce" {
+                            return StatusCode::OK.into_response();
+                        }
+                        (StatusCode::OK, [("replay-nonce", "n-1")]).into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/new-account",
+            post({
+                let m = Arc::clone(&m_ref);
+                let p = Arc::clone(&p_ref);
+                let fb = fb.clone();
+                move || {
+                    let mode = m.lock().clone();
+                    let attempt = p.fetch_add(1, Ordering::SeqCst);
+                    let fb = fb.clone();
+                    async move {
+                        if mode == "no-location" {
+                            return (StatusCode::CREATED, [("replay-nonce", "n-2")], Json(json!({})))
+                                .into_response();
+                        }
+                        if mode == "non-json-err" {
+                            return (StatusCode::BAD_REQUEST, [("replay-nonce", "n-2")], "plain error")
+                                .into_response();
+                        }
+                        if mode == "bad-nonce-no-header" && attempt == 0 {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({ "type": "urn:ietf:params:acme:error:badNonce", "detail": "bad" })),
+                            )
+                                .into_response();
+                        }
+                        if mode == "retry-after-429" && attempt == 0 {
+                            return (
+                                StatusCode::TOO_MANY_REQUESTS,
+                                [
+                                    ("replay-nonce", "n-2"),
+                                    ("retry-after", "0"),
+                                ],
+                                "busy",
+                            )
+                                .into_response();
+                        }
+                        if mode == "retry-after-date" && attempt == 0 {
+                            let past = "Wed, 01 Jan 2020 00:00:00 GMT";
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                [("retry-after", past)],
+                                "busy",
+                            )
+                                .into_response();
+                        }
+                        (
+                            StatusCode::CREATED,
+                            [
+                                ("replay-nonce", "n-3"),
+                                ("location", &format!("{fb}/acct/1")),
+                            ],
+                            Json(json!({ "status": "valid" })),
+                        )
+                            .into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/new-order",
+            post({
+                let m = Arc::clone(&m_ref);
+                let fb = fb.clone();
+                move || {
+                    let mode = m.lock().clone();
+                    let fb = fb.clone();
+                    async move {
+                        if mode == "bad-order-json" {
+                            return (StatusCode::CREATED, [("replay-nonce", "n-4")], "bad-json")
+                                .into_response();
+                        }
+                        (
+                            StatusCode::CREATED,
+                            [
+                                ("replay-nonce", "n-4"),
+                                ("location", &format!("{fb}/order/1")),
+                            ],
+                            Json(json!({
+                                "status": "pending",
+                                "authorizations": [format!("{fb}/authz/1")],
+                                "finalize": format!("{fb}/finalize/1"),
+                            })),
+                        )
+                            .into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/authz/1",
+            post({
+                let m = Arc::clone(&m_ref);
+                let p = Arc::clone(&p_ref);
+                let fb = fb.clone();
+                move || {
+                    let mode = m.lock().clone();
+                    let n = p.fetch_add(1, Ordering::SeqCst);
+                    let fb = fb.clone();
+                    async move {
+                        match mode.as_str() {
+                            "bad-authz-json" => {
+                                (StatusCode::OK, [("replay-nonce", "n-5")], "bad").into_response()
+                            }
+                            "no-http01" => (
+                                StatusCode::OK,
+                                [("replay-nonce", "n-5")],
+                                Json(json!({ "status": "pending", "challenges": [] })),
+                            )
+                                .into_response(),
+                            "authz-timeout" => (
+                                StatusCode::OK,
+                                [("replay-nonce", "n-5")],
+                                Json(json!({
+                                    "status": "pending",
+                                    "challenges": [{ "type": "http-01", "url": format!("{fb}/chal/1"), "token": "t1" }]
+                                })),
+                            )
+                                .into_response(),
+                            "authz-invalid-no-err" if n >= 2 => (
+                                StatusCode::OK,
+                                [("replay-nonce", "n-5")],
+                                Json(json!({ "status": "invalid", "challenges": [] })),
+                            )
+                                .into_response(),
+                            "authz-poll-bad-json" if n >= 2 => {
+                                (StatusCode::OK, [("replay-nonce", "n-5")], "not json")
+                                    .into_response()
+                            }
+                            "authz-invalid-no-err" | "authz-poll-bad-json" => (
+                                StatusCode::OK,
+                                [("replay-nonce", "n-5")],
+                                Json(json!({
+                                    "status": "pending",
+                                    "challenges": [{ "type": "http-01", "url": format!("{fb}/chal/1"), "token": "t1" }]
+                                })),
+                            )
+                                .into_response(),
+                            _ => (
+                                StatusCode::OK,
+                                [("replay-nonce", "n-5")],
+                                Json(json!({ "status": "valid", "challenges": [] })),
+                            )
+                                .into_response(),
+                        }
+                    }
+                }
+            }),
+        )
+        .route(
+            "/chal/1",
+            post(|| async { (StatusCode::OK, [("replay-nonce", "n-6")], Json(json!({}))) }),
+        )
+        .route(
+            "/finalize/1",
+            post({
+                let m = Arc::clone(&m_ref);
+                let fb = fb.clone();
+                move || {
+                    let mode = m.lock().clone();
+                    let fb = fb.clone();
+                    async move {
+                        match mode.as_str() {
+                            "bad-finalize-json" => {
+                                (StatusCode::OK, [("replay-nonce", "n-7")], "bad").into_response()
+                            }
+                            "order-invalid" => (
+                                StatusCode::OK,
+                                [("replay-nonce", "n-7")],
+                                Json(json!({ "status": "invalid", "authorizations": [], "finalize": format!("{fb}/finalize/1") })),
+                            )
+                                .into_response(),
+                            "order-timeout" | "order-poll-bad-json" => (
+                                StatusCode::OK,
+                                [("replay-nonce", "n-7")],
+                                Json(json!({ "status": "processing", "authorizations": [], "finalize": format!("{fb}/finalize/1") })),
+                            )
+                                .into_response(),
+                            "bad-cert-pem" => (
+                                StatusCode::OK,
+                                [("replay-nonce", "n-7")],
+                                Json(json!({
+                                    "status": "valid",
+                                    "authorizations": [],
+                                    "finalize": format!("{fb}/finalize/1"),
+                                    "certificate": format!("{fb}/cert/1"),
+                                })),
+                            )
+                                .into_response(),
+                            _ => (
+                                StatusCode::OK,
+                                [("replay-nonce", "n-7")],
+                                Json(json!({ "status": "invalid", "authorizations": [], "finalize": format!("{fb}/finalize/1") })),
+                            )
+                                .into_response(),
+                        }
+                    }
+                }
+            }),
+        )
+        .route(
+            "/order/1",
+            post({
+                let m = Arc::clone(&m_ref);
+                let fb = fb.clone();
+                move || {
+                    let mode = m.lock().clone();
+                    let fb = fb.clone();
+                    async move {
+                        if mode == "order-poll-bad-json" {
+                            return (StatusCode::OK, [("replay-nonce", "n-8")], "not json")
+                                .into_response();
+                        }
+                        (
+                            StatusCode::OK,
+                            [("replay-nonce", "n-8")],
+                            Json(json!({ "status": "processing", "authorizations": [], "finalize": format!("{fb}/finalize/1") })),
+                        )
+                            .into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/cert/1",
+            post(|| async { (StatusCode::OK, [("replay-nonce", "n-9")], "not a pem cert") }),
+        );
+    let fault_server = tokio::spawn(async move {
+        let _ = axum::serve(fault_listener, app).await;
+    });
+
+    let fault_exec = AcmeOrderExecutor::with_custom_client(
+        AcmeConfig {
+            directory_url: format!("{fault_base}/directory"),
+            contact_email: Some("mailto:ops@example.com".to_string()),
+            eab_kid: None,
+            eab_hmac_key: None,
+        },
+        reqwest::Client::new(),
+        AcmeChallengeStore::new(),
+        None,
+    );
+
+    // Empty domain
+    assert!(fault_exec
+        .issue_certificate("   ", &mem, &opts)
+        .await
+        .is_err());
+
+    for case in [
+        "bad-dir-json",
+        "no-nonce",
+        "no-location",
+        "non-json-err",
+        "bad-nonce-no-header",
+        "retry-after-429",
+        "retry-after-date",
+        "bad-order-json",
+        "bad-authz-json",
+        "no-http01",
+        "authz-timeout",
+        "authz-invalid-no-err",
+        "authz-poll-bad-json",
+        "bad-finalize-json",
+        "order-invalid",
+        "order-timeout",
+        "order-poll-bad-json",
+        "bad-cert-pem",
+    ] {
+        *mode.lock() = case.to_string();
+        polls.store(0, Ordering::SeqCst);
+        let res = fault_exec
+            .issue_certificate("fault.example.com", &mem, &opts)
+            .await;
+        assert!(res.is_err(), "expected fault case {case} to fail");
+    }
+    fault_server.abort();
+
+    // 3. Remaining build_p256_csr_der, compile_certified_key, and acme_order_error branches
+    assert!(ou_frontend_host::acme::build_p256_csr_der("   ").is_err());
+    let sample_pair = generate_self_signed_with_window(
+        "ok.example.com",
+        &[],
+        Utc::now() - ChronoDuration::days(1),
+        Utc::now() + ChronoDuration::days(30),
+    )?;
+    assert!(compile_certified_key(&sample_pair.certificate_pem, "no pem markers").is_err());
+
+    let le_cfg = AcmeConfig::default();
+    let custom_cfg = AcmeConfig {
+        directory_url: "https://ca.internal.test/acme/directory".to_string(),
+        ..AcmeConfig::default()
+    };
+    let mut proxy_env = std::collections::BTreeMap::new();
+    proxy_env.insert(
+        "HTTPS_PROXY".to_string(),
+        "http://proxy.internal".to_string(),
+    );
+    let proxy_no_port = ou_http_kit::ProxyConfig::from_map(&proxy_env);
+    let facts_le = OrderErrorFacts {
+        domain: "status.example.com",
+        is_primary_host: false,
+        is_billing_enabled: false,
+        config: &le_cfg,
+        proxy: &proxy_no_port,
+        dns_challenge_provider: None,
+    };
+    let facts_custom = OrderErrorFacts {
+        config: &custom_cfg,
+        ..facts_le
+    };
+    let rate_limit_err = |detail: &str| AcmeOrderError::Refused {
+        problem: Box::new(ou_frontend_host::acme::AcmeProblemDetails {
+            problem_type: "urn:ietf:params:acme:error:rateLimited".to_string(),
+            detail: detail.to_string(),
+            status: Some(429),
+            subproblems: Vec::new(),
+        }),
+        retry_after: None,
+    };
+    let name_rl = describe(
+        &rate_limit_err("too many certificates already issued for status.example.com"),
+        &facts_le,
+    );
+    assert_eq!(name_rl.cause, CertificateOrderFailureCause::NameRateLimit);
+    let acct_rl_le = describe(
+        &rate_limit_err("too many new orders recently for this account"),
+        &facts_le,
+    );
+    assert_eq!(
+        acct_rl_le.cause,
+        CertificateOrderFailureCause::AccountRateLimit
+    );
+    let acct_rl_custom = describe(
+        &rate_limit_err("too many new orders recently for this account"),
+        &facts_custom,
+    );
+    assert_eq!(
+        acct_rl_custom.cause,
+        CertificateOrderFailureCause::AccountRateLimit
+    );
+    for (code, msg) in [
+        (Some("ECONNRESET"), "reset"),
+        (Some("EHOSTUNREACH"), "no route"),
+        (Some("EOTHER"), ""),
+    ] {
+        let described = describe(
+            &AcmeOrderError::Unanswered(ou_frontend_host::acme::UnansweredRequest {
+                url: "https://acme-v02.api.letsencrypt.org/directory".to_string(),
+                code: code.map(str::to_string),
+                message: msg.to_string(),
+            }),
+            &facts_le,
+        );
+        assert!(
+            described.message.contains("proxy.internal"),
+            "{}",
+            described.message
+        );
+    }
+
     Ok(())
 }

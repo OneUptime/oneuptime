@@ -10,11 +10,21 @@ use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::routing::post as axum_post;
 use axum::{Json, Router};
 use http_body_util::BodyExt;
+use ou_config::EnvSource;
+use ou_frontend_host::docs::analytics::to_product_event_token;
+use ou_frontend_host::docs::extensions::{
+    build_runtime_placeholder_context, docs_safe_url, docs_tab_key,
+    load_glossaries_from_content_root, load_screen_manifest_from_static_root,
+    parse_glossary_entries, render_docs_callout, render_docs_markdown_extensions,
+    resolve_runtime_app_version,
+};
+use ou_frontend_host::docs::feedback_store::PgDocsFeedbackStore;
 use ou_frontend_host::docs::{
-    apply_french_nbsp_in_html, load_docs_locales, render_docs_markdown, DocsAnalyticsEvent,
-    DocsAnalyticsSink, DocsContentStore, DocsEdition, DocsEngine, DocsLanguageSearchIndex,
-    DocsLocaleStrings, DocsNavGroup, DocsNavLink, DocsPlaceholderContext, DocsScreenManifest,
-    PostHogDocsAnalyticsSink, DOCS_FEEDBACK_GIVEN_EVENT, DOCS_SEARCH_FOUND_NOTHING_EVENT,
+    apply_french_nbsp_in_html, load_docs_locales, render_docs_markdown, scrub_search_query_pii,
+    DocsAnalyticsEvent, DocsAnalyticsSink, DocsContentStore, DocsEdition, DocsEngine,
+    DocsFeedbackAnswer, DocsLanguageSearchIndex, DocsLocaleStrings, DocsNavGroup, DocsNavLink,
+    DocsPlaceholderContext, DocsScreenManifest, PostHogDocsAnalyticsSink,
+    DOCS_FEEDBACK_GIVEN_EVENT, DOCS_SEARCH_FOUND_NOTHING_EVENT,
 };
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
@@ -3353,4 +3363,408 @@ fn french_nbsp_matches_node_boundaries_and_protected_html_elements() {
         "<p>Fin\u{202F}!</p>"
     );
     assert_eq!(apply_french_nbsp_in_html(protected), expected);
+}
+
+#[test]
+fn docs_extensions_containers_code_languages_tables_media_and_alerts() {
+    assert_eq!(docs_tab_key("<span>Linux</span>  <b>CLI</b>"), "linux cli");
+    assert!(docs_safe_url("javascript:alert(1)", false).is_none());
+    assert!(docs_safe_url("data:text/html,hi", true).is_none());
+    assert!(docs_safe_url("data:image/png;base64,AA==", true).is_some());
+
+    let unknown_callout = render_docs_callout("unknown-kind", None, "<p>Body</p>", None);
+    assert!(unknown_callout.contains("docs-callout--note"));
+    assert!(unknown_callout.contains("Note"));
+
+    let mut md = String::new();
+    for lang in [
+        "apache",
+        "bash",
+        "c",
+        "cpp",
+        "csharp",
+        "css",
+        "diff",
+        "dns",
+        "docker",
+        "dockerfile",
+        "go",
+        "graphql",
+        "groovy",
+        "hcl",
+        "html",
+        "http",
+        "ini",
+        "java",
+        "javascript",
+        "js",
+        "json",
+        "jsx",
+        "kotlin",
+        "lua",
+        "makefile",
+        "markdown",
+        "md",
+        "nginx",
+        "perl",
+        "php",
+        "powershell",
+        "proto",
+        "py",
+        "python",
+        "r",
+        "rb",
+        "ruby",
+        "rust",
+        "scala",
+        "sh",
+        "shell",
+        "zsh",
+        "sql",
+        "swift",
+        "terraform",
+        "toml",
+        "ts",
+        "typescript",
+        "tsx",
+        "xml",
+        "yaml",
+        "yml",
+        "unknownlang",
+    ] {
+        md.push_str(&format!("```{lang} title='File {lang}'\nx = 1\n```\n\n"));
+    }
+    md.push_str(
+        r#"```
+plain code block
+```
+
+```mermaid title="Request Flow"
+graph LR; A-->B;
+```
+
+    indented_code_block()
+
+```backtick`invalid-info
+
+:::
+:::unknown
+:::notebad
+:::note Unclosed container stays plain
+
+:::details
+Default summary details body.
+:::
+
+:::steps
+Intro before steps.
+
+### Step One
+Body one.
+
+### Step Two
+:::
+
+:::steps
+Just a list without headings.
+:::
+
+:::tabs
+No tab lines here.
+:::
+
+:::tabs
+Intro before tabs.
+@tabbad
+@tab <span>First</span>
+Body first.
+@tab Empty
+:::
+
+:::cards
+Intro extra paragraph.
+
+- **[Bold Card](https://example.com/a(1))** — External card with nested parens
+  Indented continuation
+
+  Blank-line continuation
+- *[Italic Card](/docs/intro/start)*: Internal card
+- Prefix before [Escaped \[Title\]](/docs/intro/a) — Suffix after
+- [NoDesc](/docs/intro/b)
+- Static card without any link
+- [Unsafe](javascript:alert(1))
+- [Nested [Inner] Link](/docs/intro/nested)
+- [Unclosed paren](/docs/intro/unclosed
+- [Broken link without closing
+
+Trailing extra paragraph.
+:::
+
+| Left | Center | Right | Plain |
+| :--- | :----: | ----: | ----- |
+| a | b | c | d |
+
+---
+
+## Heading with [**Bold External**](https://example.com "Hover Title") and ![img](https://example.com/a.png) and `code`
+soft break line
+
+[Unsafe Inline](javascript:alert(1))
+
+![Missing screen](screen:does-not-exist)
+![Demo clip](https://cdn.example.com/demo.mp4 "Clip Title")
+![](https://cdn.example.com/no-alt.webm)
+![Bad video](javascript:evil.mp4)
+![Bad img](javascript:evil.png)
+
+> [!NOTE]
+
+> **Warning:** Legacy warning text.
+
+> **NotACallout:** Stays plain blockquote.
+
+> Plain quote
+> > Nested quote
+
+Long inline code: `very_long_identifier.with_slashes/and&amp;entity_token`.
+"#,
+    );
+
+    let html =
+        render_docs_markdown_extensions(&md, "en", "en", &DocsScreenManifest::default(), None);
+    assert!(html.contains("docs-diagram__caption\">Request Flow"));
+    assert!(html.contains("docs-code__title\">File rust"));
+    assert!(html.contains("nohighlight"));
+    assert!(html.contains("indented_code_block()"));
+    assert!(html.contains("docs-details__summary"));
+    assert!(html.contains("docs-steps--list"));
+    assert!(html.contains("docs-tabs__panel"));
+    assert!(html.contains("docs-cards__extra"));
+    assert!(html.contains("docs-card--static"));
+    assert!(html.contains("target=\"_blank\""));
+    assert!(html.contains("style=\"text-align:left\""));
+    assert!(html.contains("style=\"text-align:center\""));
+    assert!(html.contains("style=\"text-align:right\""));
+    assert!(html.contains("<hr class=\"docs-hr\" />"));
+    assert!(html.contains("title=\"Hover Title\""));
+    assert!(html.contains("<video src=\"https://cdn.example.com/demo.mp4\""));
+    assert!(html.contains("aria-label=\"Video\""));
+    assert!(html.contains("docs-callout--warning"));
+    assert!(html.contains("<wbr>"));
+}
+
+#[tokio::test]
+async fn docs_placeholders_glossary_analytics_feedback_and_markdown_edge_cases() -> TestResult {
+    ou_testkit::trace_everything();
+
+    // 1. Glossary parsing + content-root loading + screen manifest + runtime placeholder context.
+    let en_glossary = r#"# Glossary
+
+## Core
+
+### Monitor
+Checks an [endpoint](/docs/monitor/overview) and records its [unclosed status.
+
+```yaml
+ignore: this fence
+```
+
+Also called **Synthetic Check**, `uptime-check`, **unclosed, `unclosed [See Monitor](/docs/monitor/overview) and [broken.
+
+### LinkOnly
+[Only Link](/docs/only)
+
+### PlainTerm
+A term without any cross-links.
+"#;
+    let de_glossary = r#"# Glossar
+
+## Kern
+
+### Ueberwachung
+Prueft einen [Endpunkt](/docs/monitor/overview) mit [offen Status und prueft Erreichbarkeit laufend.
+
+Auch **Synthetischer Check**, `uptime-check`, **offen, `offen [Mehr](/docs/monitor/overview) und [kaputt.
+
+### NurLink
+[Nur Link](/docs/only)
+
+### EinfacherBegriff
+Ein Begriff ohne Verweise in der deutschen Fassung.
+"#;
+    let parsed = parse_glossary_entries(en_glossary, de_glossary, "de").ok_or("parsed glossary")?;
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(
+        parsed[0].also_called,
+        vec!["Synthetischer Check", "uptime-check"]
+    );
+    assert_eq!(parsed[1].definition, "");
+    assert_eq!(parsed[2].links.len(), 0);
+    // Unsupported language falls back to default "en".
+    let fallback_lang = parse_glossary_entries(en_glossary, en_glossary, "zz").ok_or("fallback")?;
+    assert!(fallback_lang[0].url.starts_with("/docs/en/"));
+    // Mismatched term counts or empty glossary return None.
+    assert!(parse_glossary_entries(en_glossary, "### OnlyOne\nDesc\n", "de").is_none());
+    assert!(parse_glossary_entries("", "", "en").is_none());
+
+    let tmp = tempfile::tempdir()?;
+    assert!(load_glossaries_from_content_root(tmp.path()).is_empty());
+    let en_dir = tmp.path().join("en/introduction");
+    let de_dir = tmp.path().join("de/introduction");
+    std::fs::create_dir_all(&en_dir)?;
+    std::fs::create_dir_all(&de_dir)?;
+    std::fs::write(en_dir.join("glossary.md"), "# Empty\n")?;
+    assert!(load_glossaries_from_content_root(tmp.path()).is_empty());
+    std::fs::write(en_dir.join("glossary.md"), en_glossary)?;
+    std::fs::write(de_dir.join("glossary.md"), de_glossary)?;
+    let loaded = load_glossaries_from_content_root(tmp.path());
+    assert!(loaded.contains_key("en"));
+    assert!(loaded.contains_key("de"));
+
+    let screens_dir = tmp.path().join("images/screens");
+    std::fs::create_dir_all(&screens_dir)?;
+    std::fs::write(screens_dir.join("manifest.json"), "{not-valid-json")?;
+    assert!(load_screen_manifest_from_static_root(tmp.path())
+        .shots
+        .is_empty());
+
+    assert!(!resolve_runtime_app_version().is_empty());
+    let runtime_ctx = build_runtime_placeholder_context();
+    assert!(!runtime_ctx.app_version.is_empty());
+
+    // 2. DocsEdition, token normalization, search PII scrubbing, PostHog sink error & backpressure paths.
+    assert_eq!(DocsEdition::Community.as_str(), "community");
+    let all_pii_event =
+        DocsAnalyticsEvent::search_found_nothing("alice@example.com", 17, "en", DocsEdition::Cloud);
+    assert!(!all_pii_event.properties.contains_key("query"));
+    assert_eq!(
+        DocsEdition::from_env(&EnvSource::from_pairs([("IS_BILLING_ENABLED", "true")])),
+        DocsEdition::Cloud
+    );
+    assert_eq!(
+        DocsEdition::from_env(&EnvSource::from_pairs([(
+            "ONEUPTIME_EDITION",
+            "enterprise"
+        )])),
+        DocsEdition::Enterprise
+    );
+    assert_eq!(
+        DocsEdition::from_env(&EnvSource::default()),
+        DocsEdition::Community
+    );
+    assert_eq!(
+        to_product_event_token("Hello World! /a-b.c_d", 60),
+        "hello_world__/a-b.c_d"
+    );
+
+    let cloud_event =
+        DocsAnalyticsEvent::search_found_nothing("webhook retries", 15, "en", DocsEdition::Cloud);
+    assert_eq!(
+        cloud_event.properties.get("query").and_then(|v| v.as_str()),
+        Some("webhook retries")
+    );
+    assert_eq!(
+        scrub_search_query_pii("check api.example.com alerts"),
+        "check alerts"
+    );
+    let long_scrubbed =
+        scrub_search_query_pii("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda");
+    assert!(long_scrubbed.len() <= 40);
+    assert!(!long_scrubbed.ends_with(' '));
+
+    assert!(PostHogDocsAnalyticsSink::from_env(&EnvSource::default()).is_none());
+    let env_sink = PostHogDocsAnalyticsSink::from_env(&EnvSource::from_pairs([
+        ("ANALYTICS_KEY", "phc_test"),
+        ("ANALYTICS_HOST", "https://posthog.example.test/"),
+    ]))
+    .ok_or("env sink")?;
+    assert_eq!(
+        env_sink.capture_url(),
+        "https://posthog.example.test/capture/"
+    );
+
+    // Mock PostHog returning 500 + slow path to trigger semaphore drop warning.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let mock = Router::new().route(
+        "/capture/",
+        axum_post(|| async {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            StatusCode::INTERNAL_SERVER_ERROR
+        }),
+    );
+    let server = tokio::spawn(axum::serve(listener, mock).into_future());
+
+    let sink = PostHogDocsAnalyticsSink::with_max_in_flight(format!("http://{addr}"), "phc_k", 1);
+    sink.capture(cloud_event.clone()).await;
+    // Immediately send a second event while permit 1/1 is held -> triggers backpressure drop branch.
+    sink.capture(cloud_event.clone()).await;
+    tokio::time::sleep(Duration::from_millis(160)).await;
+    server.abort();
+
+    // Closed port triggers network error branch.
+    let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let closed_addr = closed_listener.local_addr()?;
+    drop(closed_listener);
+    let dead_sink = PostHogDocsAnalyticsSink::new(format!("http://{closed_addr}"), "phc_k");
+    dead_sink.capture(cloud_event).await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // 3. French NBSP unclosed HTML / entity edge cases.
+    assert_eq!(
+        apply_french_nbsp_in_html("<!-- unclosed : ok"),
+        "<!-- unclosed\u{00A0}: ok"
+    );
+    assert_eq!(
+        apply_french_nbsp_in_html("<pre>unclosed : ok"),
+        "<pre>unclosed\u{00A0}: ok"
+    );
+    assert_eq!(
+        apply_french_nbsp_in_html("<pre>x : y</pre   > fin !"),
+        "<pre>x : y</pre   > fin\u{202F}!"
+    );
+    assert_eq!(
+        apply_french_nbsp_in_html("<span unclosed : ok"),
+        "<span unclosed\u{00A0}: ok"
+    );
+    assert_eq!(apply_french_nbsp_in_html(" : debut"), " : debut");
+    assert_eq!(apply_french_nbsp_in_html("foo; : bar"), "foo; : bar");
+
+    // 4. PgDocsFeedbackStore Debug, cache hit, invalid answer rejection, and closed-pool error paths.
+    if let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
+        let store = PgDocsFeedbackStore::new(pool.clone(), "18.8.0");
+        let debug_str = format!("{store:?}");
+        assert!(debug_str.contains("PgDocsFeedbackStore"));
+        assert!(debug_str.contains("18.8.0"));
+        let first = store.is_kept().await;
+        let cached = store.is_kept().await;
+        assert_eq!(first, cached);
+        let invalid = DocsFeedbackAnswer {
+            page: String::new(),
+            is_helpful: true,
+            reason: None,
+            language: "en".to_string(),
+        };
+        assert!(!store.keep(&invalid).await);
+
+        // Enable keepDocsFeedback, warm cache = true, then close pool so INSERT hits error branch.
+        sqlx::query(r#"UPDATE "GlobalConfig" SET "keepDocsFeedback" = true WHERE _id = $1"#)
+            .bind(Uuid::nil())
+            .execute(&pool)
+            .await?;
+        let store_fail_insert = PgDocsFeedbackStore::new(pool.clone(), "18.8.0");
+        assert!(store_fail_insert.is_kept().await);
+        pool.close().await;
+        let valid = DocsFeedbackAnswer {
+            page: "monitor/website-monitor".to_string(),
+            is_helpful: false,
+            reason: Some("unclear".to_string()),
+            language: "en".to_string(),
+        };
+        assert!(!store_fail_insert.keep(&valid).await);
+        let store_fail_read = PgDocsFeedbackStore::new(pool.clone(), "18.8.0");
+        assert!(!store_fail_read.is_kept().await);
+    }
+
+    Ok(())
 }
