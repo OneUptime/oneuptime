@@ -127,5 +127,6 @@ mod workspace_messages_together_pg;
 mod workspace_notification_rules;
 mod workspace_people_pg;
 mod workspace_post_timing_pg;
+mod workspace_record_channels_video_and_messaging_sweep_pg;
 mod workspace_rule_updates_pg;
 mod workspace_user_groups;
