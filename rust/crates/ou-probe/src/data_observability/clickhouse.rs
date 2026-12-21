@@ -269,6 +269,7 @@ impl ClickHouseHttpClient {
     fn new(connection: ClickHouseConnection, trusted_cas: &TrustedCas) -> Result<Self, String> {
         let http = trusted_cas
             .trusted_by(Client::builder())
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(
                 CLICKHOUSE_STATEMENT_TIMEOUT_IN_SECONDS + 15,
             ))
@@ -360,6 +361,13 @@ impl ClickHouseHttpClient {
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.trim().parse::<u32>().ok());
             let resp_text = resp.text().await.unwrap_or_default();
+
+            if status.is_redirection() {
+                return Err(format!(
+                    "ClickHouse returned HTTP {} redirect while {operation}; redirects are not followed.",
+                    status.as_u16()
+                ));
+            }
 
             if status.is_client_error() || status.is_server_error() {
                 if self.sends_settings

@@ -844,6 +844,47 @@ async fn check_hop_certificate_revocation(
     Ok(())
 }
 
+fn attempt_timeout_failure() -> AttemptFailure {
+    AttemptFailure {
+        phase: RequestFailedPhase::RequestTimeout,
+        error_code: Some("ETIMEDOUT".to_string()),
+        failure_cause: "Timeout Error.".to_string(),
+        error_description: DESC_REQUEST_TIMED_OUT.to_string(),
+        raw_error_message: Some("request timed out".to_string()),
+        is_timeout: true,
+        refusal: None,
+    }
+}
+
+fn remaining_attempt_budget(deadline: Instant) -> Result<Duration, AttemptFailure> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        Err(attempt_timeout_failure())
+    } else {
+        Ok(remaining)
+    }
+}
+
+fn collect_response_headers(
+    resp_headers: &HeaderMap,
+    totp: &TotpCodeIssuer,
+) -> BTreeMap<String, String> {
+    let mut header_map: BTreeMap<String, String> = BTreeMap::new();
+    for (name, value) in resp_headers {
+        if let Ok(v) = value.to_str() {
+            let redacted = totp.redact_str(v);
+            header_map
+                .entry(name.as_str().to_ascii_lowercase())
+                .and_modify(|existing| {
+                    existing.push_str(", ");
+                    existing.push_str(&redacted);
+                })
+                .or_insert(redacted);
+        }
+    }
+    header_map
+}
+
 async fn run_single_http_attempt(
     config: &HttpMonitorRequestConfig,
     timeout: Duration,
@@ -873,13 +914,18 @@ async fn run_single_http_attempt(
     let attempt_deadline = Instant::now() + timeout;
 
     loop {
-        let (validated_url, resolved_ips, dns_ms) = resolve_and_validate_ssrf(
-            &current_url,
-            &config.ssrf_policy,
-            config.private_network_hint.as_deref(),
-            MONITOR_TARGET_LABEL,
+        let remaining = remaining_attempt_budget(attempt_deadline)?;
+        let (validated_url, resolved_ips, dns_ms) = tokio::time::timeout(
+            remaining,
+            resolve_and_validate_ssrf(
+                &current_url,
+                &config.ssrf_policy,
+                config.private_network_hint.as_deref(),
+                MONITOR_TARGET_LABEL,
+            ),
         )
-        .await?;
+        .await
+        .map_err(|_| attempt_timeout_failure())??;
         if first_dns_ms.is_none() {
             first_dns_ms = dns_ms;
         }
@@ -922,20 +968,26 @@ async fn run_single_http_attempt(
                 refusal: Some(Refusal::InvalidTarget),
             }
         })?;
+        let remaining = remaining_attempt_budget(attempt_deadline)?;
         let builder = Client::builder()
             .use_preconfigured_tls(tls_cfg)
-            .timeout(timeout);
-        let pinned = PinnedRequest::prepare(
-            builder,
-            &validated_url,
-            &resolved_ips,
-            current_headers.clone(),
-            &config.proxy,
-            config.trusted_cas.certificates(),
-            timeout,
+            .timeout(remaining);
+        let pinned = tokio::time::timeout(
+            remaining,
+            PinnedRequest::prepare(
+                builder,
+                &validated_url,
+                &resolved_ips,
+                current_headers.clone(),
+                &config.proxy,
+                config.trusted_cas.certificates(),
+                remaining,
+            ),
         )
-        .await?;
+        .await
+        .map_err(|_| attempt_timeout_failure())??;
 
+        let remaining = remaining_attempt_budget(attempt_deadline)?;
         let send_start = Instant::now();
         let mut req = pinned
             .client
@@ -948,10 +1000,10 @@ async fn run_single_http_attempt(
             }
         }
 
-        let resp = req
-            .send()
+        let resp = tokio::time::timeout(remaining, req.send())
             .await
-            .map_err(|e| pinned.failure_of(e, timeout, tls_failure.lock().take()))?;
+            .map_err(|_| attempt_timeout_failure())?
+            .map_err(|e| pinned.failure_of(e, remaining, tls_failure.lock().take()))?;
         let ttfb_ms = send_start.elapsed().as_secs_f64() * 1000.0;
         let status = resp.status();
         let resp_headers = resp.headers().clone();
@@ -973,6 +1025,7 @@ async fn run_single_http_attempt(
             redirects_followed = 0;
             include_client_identity = true;
             first_dns_ms = None;
+            answered_hop_certs.clear();
             continue;
         }
 
@@ -1067,8 +1120,14 @@ async fn run_single_http_attempt(
             }
         }
 
+        let remaining = remaining_attempt_budget(attempt_deadline)?;
         let dl_start = Instant::now();
-        let raw_body = read_bounded_bytes(resp, config.max_response_bytes).await?;
+        let raw_body = tokio::time::timeout(
+            remaining,
+            read_bounded_bytes(resp, config.max_response_bytes),
+        )
+        .await
+        .map_err(|_| attempt_timeout_failure())??;
         let download_ms = dl_start.elapsed().as_secs_f64() * 1000.0;
         let total_ms = overall_start.elapsed().as_secs_f64() * 1000.0;
 
@@ -1076,12 +1135,7 @@ async fn run_single_http_attempt(
         // response timing has been recorded, matching HttpMonitorRequest.assertCertificatesNotRevoked.
         check_hop_certificate_revocation(config, &answered_hop_certs, attempt_deadline).await?;
 
-        let mut header_map = BTreeMap::new();
-        for (name, value) in &resp_headers {
-            if let Ok(v) = value.to_str() {
-                header_map.insert(name.as_str().to_ascii_lowercase(), totp.redact_str(v));
-            }
-        }
+        let header_map = collect_response_headers(&resp_headers, totp);
 
         let response_body = if raw_body.is_empty() {
             None

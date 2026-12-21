@@ -10,6 +10,7 @@ use axum::{
 };
 use parking_lot::Mutex;
 use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -449,5 +450,62 @@ async fn scans_real_postgres_classifies_pii_custom_shadow_and_never_leaks_raw_va
     assert!(!serialized.contains("alice@acme.io"));
     assert!(!serialized.contains("EMP-100001"));
     assert!(!serialized.contains("sunflower-77"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn search_sampler_refuses_http_redirects_without_following() -> TestResult {
+    let sentinel_hits = Arc::new(AtomicUsize::new(0));
+    let sentinel_hits_bg = Arc::clone(&sentinel_hits);
+    let sentinel_app = Router::new().route(
+        "/secret",
+        axum::routing::get(move || {
+            let hits = Arc::clone(&sentinel_hits_bg);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::OK, r#"{"cluster_name":"secret"}"#)
+            }
+        }),
+    );
+    let sentinel_addr = serve(sentinel_app).await?;
+    let redirect_target = format!("http://{sentinel_addr}/secret");
+
+    let redirect_app = Router::new().fallback(move || {
+        let loc = redirect_target.clone();
+        async move { (StatusCode::FOUND, [(axum::http::header::LOCATION, loc)], "") }
+    });
+    let redirect_addr = serve(redirect_app).await?;
+
+    let es_url = format!("http://elastic:SearchSecretPw1@{redirect_addr}");
+    let report = scan_store(
+        &json!({
+            "dataStoreId": STORE_ID,
+            "kind": "Elasticsearch",
+            "engine": "search",
+            "probeConnectionVariable": "ES_REDIRECT_URL",
+            "fingerprintKey": "project-fp-key",
+            "findNamesAndAddresses": false
+        }),
+        &|k| (k == "ES_REDIRECT_URL").then(|| es_url.clone()),
+        &TrustedCas::default(),
+    )
+    .await
+    .ok_or("expected scan report")?;
+
+    let err = report
+        .error
+        .as_deref()
+        .ok_or("expected redirect failure from elasticsearch sampler")?;
+    assert!(
+        err.contains("302") || err.contains("redirect"),
+        "expected redirect error, got: {err}"
+    );
+    assert!(!err.contains("SearchSecretPw1"), "password leaked: {err}");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        sentinel_hits.load(Ordering::SeqCst),
+        0,
+        "redirect target must never be contacted"
+    );
     Ok(())
 }

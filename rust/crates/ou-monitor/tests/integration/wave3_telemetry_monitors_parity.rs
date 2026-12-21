@@ -32,6 +32,7 @@ use ou_domain_core::{
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
 use ou_monitor::infra_scoping::parse_rolling_time_seconds;
+use ou_monitor::metric_formula::evaluate_promql_query;
 use ou_monitor::probe_flow_syslog::{
     format_ch_datetime, format_ch_datetime64, format_ch_retention_date,
 };
@@ -1791,6 +1792,161 @@ async fn metric_histograms_units_forecast_anomaly_and_non_metric_telemetry_filte
     assert!(
         enqueued >= 125,
         "keyset sweep must enqueue all >100 due monitors (got {enqueued})"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn promql_regex_matchers_are_full_string_anchored_on_live_clickhouse() -> TestResult {
+    let Some(ch) = TestClickHouse::open().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    let now = Utc::now();
+    let t = now - ChronoDuration::seconds(30);
+
+    insert_metric_rows(
+        &ch.client,
+        &[
+            metric_row(
+                project_id,
+                "svc-1",
+                "http_requests_total",
+                10.0,
+                json!({ "env": "prod", "status": "200" }),
+                t,
+            ),
+            metric_row(
+                project_id,
+                "svc-1",
+                "http_requests_total",
+                20.0,
+                json!({ "env": "preprod", "status": "4200" }),
+                t,
+            ),
+            metric_row(
+                project_id,
+                "svc-1",
+                "http_requests_total",
+                30.0,
+                json!({ "env": "non-prod", "status": "500" }),
+                t,
+            ),
+            metric_row(
+                project_id,
+                "svc-1",
+                "http_requests_total",
+                40.0,
+                json!({ "status": "204" }),
+                t,
+            ),
+            metric_row(
+                project_id,
+                "svc-1",
+                "http_requests_total_extra",
+                99.0,
+                json!({ "env": "prod", "status": "200" }),
+                t,
+            ),
+        ],
+    )
+    .await?;
+
+    let start = now - ChronoDuration::seconds(120);
+    let end = now;
+
+    // 1. `env=~"prod"` matches ONLY "prod" (not "preprod" or "non-prod").
+    let prod_only = evaluate_promql_query(
+        &ch.client,
+        project_id,
+        r#"http_requests_total{env=~"prod"}"#,
+        start,
+        end,
+        &[],
+    )
+    .await?;
+    let prod_envs: Vec<String> = prod_only
+        .series
+        .iter()
+        .filter_map(|s| s.labels.get("env").cloned())
+        .collect();
+    assert_eq!(prod_envs, vec!["prod".to_string()]);
+
+    // 2. `env!~"prod"` returns "preprod", "non-prod", and missing-env (excludes "prod").
+    let not_prod = evaluate_promql_query(
+        &ch.client,
+        project_id,
+        r#"http_requests_total{env!~"prod"}"#,
+        start,
+        end,
+        &[],
+    )
+    .await?;
+    let mut not_prod_envs: Vec<String> = not_prod
+        .series
+        .iter()
+        .map(|s| s.labels.get("env").cloned().unwrap_or_default())
+        .collect();
+    not_prod_envs.sort();
+    assert_eq!(
+        not_prod_envs,
+        vec![
+            "".to_string(),
+            "non-prod".to_string(),
+            "preprod".to_string()
+        ]
+    );
+
+    // 3. `status!~"2.."` does NOT falsely exclude "4200" (4 digits) while excluding "200"/"204".
+    let not_2xx = evaluate_promql_query(
+        &ch.client,
+        project_id,
+        r#"http_requests_total{status!~"2.."}"#,
+        start,
+        end,
+        &[],
+    )
+    .await?;
+    let mut statuses: Vec<String> = not_2xx
+        .series
+        .iter()
+        .filter_map(|s| s.labels.get("status").cloned())
+        .collect();
+    statuses.sort();
+    assert_eq!(statuses, vec!["4200".to_string(), "500".to_string()]);
+
+    // 4. Empty-pattern edge cases: `{env=~""}` and `{env!~".+"}` match only the missing-env row.
+    for query in [
+        r#"http_requests_total{env=~""}"#,
+        r#"http_requests_total{env!~".+"}"#,
+    ] {
+        let res = evaluate_promql_query(&ch.client, project_id, query, start, end, &[]).await?;
+        assert_eq!(res.series.len(), 1, "{query}");
+        assert_eq!(
+            res.series[0].labels.get("status").map(String::as_str),
+            Some("204")
+        );
+    }
+
+    // 5. `__name__=~"http_requests_total"` does NOT match `http_requests_total_extra`.
+    let name_match = evaluate_promql_query(
+        &ch.client,
+        project_id,
+        r#"{__name__=~"http_requests_total", env=~"prod"}"#,
+        start,
+        end,
+        &[],
+    )
+    .await?;
+    assert_eq!(name_match.series.len(), 1);
+    assert!(
+        name_match
+            .series
+            .iter()
+            .all(|s| s.points.iter().all(|p| (p.value - 10.0).abs() < 1e-9)),
+        "must not include value=99 from http_requests_total_extra: {:?}",
+        name_match.series
     );
 
     Ok(())

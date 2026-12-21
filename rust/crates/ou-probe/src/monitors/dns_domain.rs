@@ -6,7 +6,10 @@
 //! - `DomainMonitor`: domain normalization, RDAP JSON parser (RFC 9083), WHOIS text parser
 //!   + live TCP WHOIS / HTTP RDAP client.
 
-use crate::monitors::network::{wildcard_bind_addr, HostResolver, SystemResolver};
+use crate::monitors::network::{
+    connect_in_order, connection_order, describe_attempts, wildcard_bind_addr, HostResolver,
+    SystemResolver, CONNECT_ATTEMPT_TIMEOUT,
+};
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::sql::is_js_space;
 use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};

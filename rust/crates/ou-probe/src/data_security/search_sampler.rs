@@ -782,6 +782,11 @@ pub(super) async fn search_get(
         }
     })?;
     let status = resp.status().as_u16();
+    if (300..400).contains(&status) {
+        return Err(SearchGetError::Transport(format!(
+            "HTTP {status} redirect is not followed"
+        )));
+    }
     if resp
         .content_length()
         .is_some_and(|len| len as usize > MAX_SEARCH_RESPONSE_BYTES)
@@ -948,12 +953,16 @@ fn build_search_http_client(
             .map_err(|e| format!("Could not read the connection: {}", clean(&e.to_string())))?;
         builder = builder.add_root_certificate(cert);
     }
-    builder.timeout(STATEMENT_TIMEOUT).build().map_err(|e| {
-        format!(
-            "Could not connect to the cluster: {}",
-            clean(&e.to_string())
-        )
-    })
+    builder
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(STATEMENT_TIMEOUT)
+        .build()
+        .map_err(|e| {
+            format!(
+                "Could not connect to the cluster: {}",
+                clean(&e.to_string())
+            )
+        })
 }
 
 fn select_eligible_search_groups(
