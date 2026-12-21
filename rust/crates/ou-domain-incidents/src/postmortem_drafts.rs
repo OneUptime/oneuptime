@@ -21,12 +21,12 @@ use ou_ai::llm_provider_choice::{
 use ou_ai::prompt_text::field;
 use ou_ai::service::{AiLogRequest, ProjectLlm};
 use ou_ai::LLMMessage;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_markdown::{escape_markdown_inline, FeedMarkdown};
 use ou_model_hooks::feed::BLUE_500;
-use ou_model_hooks::incident_feed::{
-    create_incident_feed_item, IncidentFeedEventType, IncidentFeedItem,
-};
+use ou_model_hooks::incident_feed::IncidentFeedEventType;
+use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -108,6 +108,7 @@ pub struct PostmortemDrafter {
     service: Arc<PgService>,
     llm: Arc<dyn ProjectLlm>,
     drafts: LiveAiDraftProvider,
+    feeds: RecordFeeds,
 }
 
 impl PostmortemDrafter {
@@ -124,7 +125,16 @@ impl PostmortemDrafter {
             pool,
             service,
             llm,
+            feeds: RecordFeeds::default(),
         }
+    }
+
+    /// Configures the feed writer and workspace messenger used to announce drafted postmortems
+    /// (`IncidentPostmortemRunner.ts`: `workspaceNotification: { sendWorkspaceNotification: true }`).
+    #[must_use]
+    pub fn with_feeds(mut self, feeds: RecordFeeds) -> Self {
+        self.feeds = feeds;
+        self
     }
 
     /// Writes the drafts whose wait is over, the longest waiting first
@@ -482,26 +492,29 @@ impl PostmortemDrafter {
             .number
             .map(|number| format!(" #{number}"))
             .unwrap_or_default();
-        let mut item = IncidentFeedItem::new(
-            &incident.id.to_string(),
-            &incident.project_id.to_string(),
-            IncidentFeedEventType::POSTMORTEM_NOTE,
+        let preview = if draft.chars().count() > MAX_FEED_PREVIEW_CHARS {
+            let preview: String = draft.chars().take(MAX_FEED_PREVIEW_CHARS).collect();
+            format!("{preview}\n\n…(truncated — the full draft is saved on the incident.)")
+        } else {
+            draft.to_string()
+        };
+        let record = WorkspaceRecord::new(
+            incident.project_id.to_string(),
+            WorkspaceEventType::Incident,
+            incident.id.to_string(),
+        );
+        let entry = RecordEntry::new(
+            IncidentFeedEventType::POSTMORTEM_NOTE.as_str(),
             format!(
                 "## 🧠 AI — Draft Postmortem\n\nOneUptime AI drafted a postmortem for incident{number} from {} and {last}{followed}.{rule} It has been saved on the incident for you to review and edit.",
                 sources.join(", ")
             ),
-        );
-        item.display_color = Some(BLUE_500.to_string());
-        item.more_information_in_markdown =
-            Some(if draft.chars().count() > MAX_FEED_PREVIEW_CHARS {
-                let preview: String = draft.chars().take(MAX_FEED_PREVIEW_CHARS).collect();
-                format!("{preview}\n\n…(truncated — the full draft is saved on the incident.)")
-            } else {
-                draft.to_string()
-            });
-        create_incident_feed_item(&self.service, item)
-            .await
-            .map_err(|error| error.to_string())
+        )
+        .color(BLUE_500)
+        .more_information(Some(preview))
+        .posted();
+        self.feeds.write(&self.service, &record, entry).await;
+        Ok(())
     }
 }
 

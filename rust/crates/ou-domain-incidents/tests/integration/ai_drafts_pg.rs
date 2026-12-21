@@ -23,6 +23,8 @@ use ou_ai::{
 };
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::testing::RecordedChannels;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceUpdateKind};
 use ou_db_pg::{
     CreateBy, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
@@ -35,6 +37,8 @@ use ou_domain_incidents::state::{
     ReferenceTranscriptProvider,
 };
 use ou_domain_incidents::{build_router, LiveAiDraftProvider};
+use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::DashboardUrl;
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -44,6 +48,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+type DrafterWithChannels = (Arc<PgService>, PostmortemDrafter, Arc<RecordedChannels>);
 
 const PROJ: &str = "11111111-1111-4111-8111-111111111111";
 const ADA: &str = "22222222-2222-4222-8222-222222222222";
@@ -863,8 +868,9 @@ impl World {
         )))
     }
 
-    /// The database with the hooks a server's writes run, and the drafter of its worker.
-    fn drafter(&self) -> Result<(Arc<PgService>, PostmortemDrafter), Box<dyn std::error::Error>> {
+    /// The database with the hooks a server's writes run, the drafter of its worker, and the
+    /// recording workspace channels wired to the drafter's `RecordFeeds`.
+    fn drafter_with_channels(&self) -> Result<DrafterWithChannels, Box<dyn std::error::Error>> {
         let mut hooks = PgHookRegistry::new();
         register_model_hooks(
             &mut hooks,
@@ -881,12 +887,23 @@ impl World {
                 ..PgServiceConfig::default()
             },
         ));
+        let channels = Arc::new(RecordedChannels::default());
         let drafter = PostmortemDrafter::new(
             self.pool.clone(),
             Arc::clone(&service),
             Arc::clone(&self.llm) as Arc<dyn ProjectLlm>,
             "test-secret",
-        );
+        )
+        .with_feeds(RecordFeeds::new(
+            DashboardUrl::default(),
+            Arc::clone(&channels) as _,
+        ));
+        Ok((service, drafter, channels))
+    }
+
+    /// The database with the hooks a server's writes run, and the drafter of its worker.
+    fn drafter(&self) -> Result<(Arc<PgService>, PostmortemDrafter), Box<dyn std::error::Error>> {
+        let (service, drafter, _) = self.drafter_with_channels()?;
         Ok((service, drafter))
     }
 
@@ -924,7 +941,7 @@ impl World {
 #[tokio::test]
 async fn a_resolved_incident_gets_its_postmortem_by_itself() -> TestResult {
     let w = ou_testkit::or_skip!(World::new().await?);
-    let (service, drafter) = w.drafter()?;
+    let (service, drafter, channels) = w.drafter_with_channels()?;
     // An incident is resolved as a person resolves it: a new entry of its state timeline. A
     // resolved incident does not move back to an earlier state, so each step has its own.
     let resolve = |incident: &'static str| {
@@ -969,6 +986,22 @@ async fn a_resolved_incident_gets_its_postmortem_by_itself() -> TestResult {
         feed,
         vec!["## 🧠 AI — Draft Postmortem\n\nOneUptime AI drafted a postmortem for incident #4 from the incident timeline, its notes and the project's AI context. It has been saved on the incident for you to review and edit."]
     );
+    // Node's `IncidentPostmortemRunner.ts` passes `workspaceNotification: { sendWorkspaceNotification: true }`,
+    // dispatching the draft announcement to Slack/Teams/Mattermost/Matrix under `Postmortem`.
+    let posted = channels.take();
+    assert_eq!(
+        posted.len(),
+        1,
+        "expected workspace post for drafted postmortem: {posted:?}"
+    );
+    assert_eq!(posted[0].record.project_id, PROJ);
+    assert_eq!(posted[0].record.event_type, WorkspaceEventType::Incident);
+    assert_eq!(posted[0].record.id, INC_4);
+    assert_eq!(
+        posted[0].update_kinds,
+        Some(vec![WorkspaceUpdateKind::Postmortem])
+    );
+    assert!(posted[0].markdown.contains("AI — Draft Postmortem"));
     let asked = w.llm.taken();
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].feature, "Incident Postmortem");

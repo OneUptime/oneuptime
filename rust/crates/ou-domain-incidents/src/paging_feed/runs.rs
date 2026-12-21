@@ -19,7 +19,7 @@
 //! record's feed only: Slack and Microsoft Teams hear of a run through its one message. None of
 //! these fails the write it follows: what goes wrong is logged.
 
-use super::effects::{person, PagingFeedDeps};
+use super::effects::{person, refresh_run_message, PagingFeedDeps};
 use super::run_text::{
     direct_page_status_markdown, is_run_status_feed_news, run_paged_again_markdown,
     run_started_markdown, run_status_markdown, run_waiting_markdown, DirectPageStatusFeedTextInput,
@@ -34,20 +34,16 @@ use crate::policy_runs::in_flight::{
     StartedFeedPending, ON_CALL_RUN_STARTED_FEED_MAX_TRIES,
 };
 use chrono::{DateTime, Utc};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::DbError;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
-use ou_model_hooks::alert_episode_feed::{
-    create_alert_episode_feed_item, AlertEpisodeFeedEventType, AlertEpisodeFeedItem,
-};
-use ou_model_hooks::alert_feed::{create_alert_feed_item, AlertFeedEventType, AlertFeedItem};
+use ou_model_hooks::alert_episode_feed::AlertEpisodeFeedEventType;
+use ou_model_hooks::alert_feed::AlertFeedEventType;
 use ou_model_hooks::feed::{BLUE_500, GREEN_500, RED_500, YELLOW_500};
-use ou_model_hooks::incident_episode_feed::{
-    create_incident_episode_feed_item, IncidentEpisodeFeedEventType, IncidentEpisodeFeedItem,
-};
-use ou_model_hooks::incident_feed::{
-    create_incident_feed_item, IncidentFeedEventType, IncidentFeedItem,
-};
+use ou_model_hooks::incident_episode_feed::IncidentEpisodeFeedEventType;
+use ou_model_hooks::incident_feed::IncidentFeedEventType;
 use ou_model_hooks::js;
+use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -233,6 +229,8 @@ pub fn run_status_color(status: &str) -> &'static str {
 
 /// One entry of the run's record's feed (`addToRecordFeed`), returning any write error so
 /// callers that track pending retries (`OnCallRunStartedFeedPending`) know when a write failed.
+/// Feed-only: Slack, Microsoft Teams, Mattermost and Matrix hear of the run through its single
+/// live message (`OnCallPolicyRunMessage.refresh`).
 async fn write_run_entry_checked(
     deps: PagingFeedDeps<'_>,
     run: &RunForFeed,
@@ -241,75 +239,42 @@ async fn write_run_entry_checked(
     user_id: Option<Uuid>,
     posted_at: Option<DateTime<Utc>>,
 ) -> Result<(), DbError> {
+    let feeds = RecordFeeds::default();
     let project = run.project_id.to_string();
     let user = user_id.map(|id| id.to_string());
-    if let Some(incident_id) = run.incident_id {
-        let mut item = IncidentFeedItem::new(
-            &incident_id.to_string(),
-            &project,
-            IncidentFeedEventType::ON_CALL_POLICY,
-            markdown,
-        )
-        .display_color(color)
-        .throw_if_not_written();
-        if let Some(user) = user.as_deref() {
-            item = item.user(user);
+    for (record_id, event_type, feed_event) in [
+        (
+            run.incident_id,
+            WorkspaceEventType::Incident,
+            IncidentFeedEventType::ON_CALL_POLICY.as_str(),
+        ),
+        (
+            run.alert_id,
+            WorkspaceEventType::Alert,
+            AlertFeedEventType::ON_CALL_POLICY.as_str(),
+        ),
+        (
+            run.alert_episode_id,
+            WorkspaceEventType::AlertEpisode,
+            AlertEpisodeFeedEventType::ON_CALL_POLICY.as_str(),
+        ),
+        (
+            run.incident_episode_id,
+            WorkspaceEventType::IncidentEpisode,
+            IncidentEpisodeFeedEventType::ON_CALL_POLICY.as_str(),
+        ),
+    ] {
+        if let Some(record_id) = record_id {
+            let record = WorkspaceRecord::new(project.clone(), event_type, record_id.to_string());
+            let mut entry = RecordEntry::new(feed_event, markdown).color(color);
+            if let Some(user) = user.as_deref() {
+                entry = entry.by_user(user);
+            }
+            if let Some(at) = posted_at {
+                entry = entry.at(at);
+            }
+            feeds.write_checked(deps.service, &record, entry).await?;
         }
-        if let Some(at) = posted_at {
-            item = item.posted_at(at);
-        }
-        create_incident_feed_item(deps.service, item).await?;
-    }
-    if let Some(alert_id) = run.alert_id {
-        let mut item = AlertFeedItem::new(
-            &alert_id.to_string(),
-            &project,
-            AlertFeedEventType::ON_CALL_POLICY,
-            markdown,
-        )
-        .display_color(color)
-        .throw_if_not_written();
-        if let Some(user) = user.as_deref() {
-            item = item.user(user);
-        }
-        if let Some(at) = posted_at {
-            item = item.posted_at(at);
-        }
-        create_alert_feed_item(deps.service, item).await?;
-    }
-    if let Some(episode_id) = run.alert_episode_id {
-        let mut item = AlertEpisodeFeedItem::new(
-            &episode_id.to_string(),
-            &project,
-            AlertEpisodeFeedEventType::ON_CALL_POLICY,
-            markdown,
-        )
-        .display_color(color)
-        .throw_if_not_written();
-        if let Some(user) = user.as_deref() {
-            item = item.user(user);
-        }
-        if let Some(at) = posted_at {
-            item = item.posted_at(at);
-        }
-        create_alert_episode_feed_item(deps.service, item).await?;
-    }
-    if let Some(episode_id) = run.incident_episode_id {
-        let mut item = IncidentEpisodeFeedItem::new(
-            &episode_id.to_string(),
-            &project,
-            IncidentEpisodeFeedEventType::ON_CALL_POLICY,
-            markdown,
-        )
-        .display_color(color)
-        .throw_if_not_written();
-        if let Some(user) = user.as_deref() {
-            item = item.user(user);
-        }
-        if let Some(at) = posted_at {
-            item = item.posted_at(at);
-        }
-        create_incident_episode_feed_item(deps.service, item).await?;
     }
     Ok(())
 }
@@ -1047,6 +1012,9 @@ pub async fn tell_run(deps: PagingFeedDeps<'_>, run_id: Uuid, news: RunFeedNews)
         }
         RunFeedNews::StatusWritten => tell_status(deps, &run).await,
     }
+    // Every run lifecycle transition keeps the single live workspace message up to date
+    // (`OnCallDutyPolicyExecutionLogService.ts`: `OnCallPolicyRunMessage.refresh(run.id)`).
+    refresh_run_message(deps, Some(run.id));
 }
 
 /// The runs `run_ids` were created (`onCreateSuccess`): each policy's run says it started

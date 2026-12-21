@@ -12,11 +12,11 @@ use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use chrono::{DateTime, SubsecRound, Utc};
-use ou_db_pg::workspace_messaging::WorkspaceMessaging;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessaging, WorkspaceRecord};
 use ou_db_pg::PgService;
-use ou_model_hooks::incident_feed::{
-    create_incident_feed_item, IncidentFeedEventType, IncidentFeedItem,
-};
+use ou_model_hooks::incident_feed::IncidentFeedEventType;
+use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
+use ou_model_hooks::DashboardUrl;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
@@ -78,7 +78,7 @@ pub struct CallTranscripts {
     ai: Arc<dyn AiDraftProvider>,
     tokens: Arc<dyn ConnectionTokens>,
     providers: TranscriptProviders,
-    messaging: Arc<dyn WorkspaceMessaging>,
+    feeds: RecordFeeds,
     posts: WorkspaceBotPosts,
 }
 
@@ -224,7 +224,7 @@ impl CallTranscripts {
             ai: parts.ai,
             tokens: parts.tokens,
             providers: parts.providers,
-            messaging: parts.messaging,
+            feeds: RecordFeeds::new(DashboardUrl::default(), parts.messaging),
             posts: parts.posts,
         }
     }
@@ -291,17 +291,15 @@ impl CallTranscripts {
         markdown: &str,
         user_id: Option<&str>,
     ) {
-        let mut item = IncidentFeedItem::new(
-            &call.incident_id.to_string(),
-            &call.project_id.to_string(),
-            event,
-            markdown,
-        )
-        .display_color(color);
+        let record = WorkspaceRecord::new(
+            call.project_id.to_string(),
+            WorkspaceEventType::Incident,
+            call.incident_id.to_string(),
+        );
+        let mut entry = RecordEntry::new(event.as_str(), markdown).color(color);
         if let Some(user_id) = user_id {
-            item = item.user(user_id);
+            entry = entry.by_user(user_id);
         }
-        // Never fails: `throw_if_not_written` is off.
-        let _ = create_incident_feed_item(&self.service, item).await;
+        let _ = self.feeds.write(&self.service, &record, entry).await;
     }
 }

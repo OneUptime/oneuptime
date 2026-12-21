@@ -21,6 +21,12 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEA
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
+use ou_db_pg::workspace_messaging::{
+    ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
+    WorkspaceChannelsCreated, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany,
+    WorkspaceMessaging, WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord,
+    WorkspaceRecordChannel, WorkspaceType,
+};
 use ou_db_pg::{
     find_table, CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate,
     PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
@@ -2936,5 +2942,237 @@ async fn failed_initial_feed_entry_is_recovered_by_worker_ending_and_escalation(
             GREEN.to_string()
         )
     );
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct RecordingOnCallMessaging {
+    posted: parking_lot::Mutex<Vec<WorkspaceMessage>>,
+    refreshed_runs: parking_lot::Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl WorkspaceMessaging for RecordingOnCallMessaging {
+    async fn connected_workspaces(&self, _project_id: &str) -> Vec<WorkspaceType> {
+        Vec::new()
+    }
+
+    async fn account_in_workspace(
+        &self,
+        _project_id: &str,
+        _user_id: &str,
+        _workspace_type: WorkspaceType,
+    ) -> Option<WorkspaceAccount> {
+        None
+    }
+
+    async fn post_message(&self, message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage> {
+        self.posted.lock().push(message.clone());
+        Vec::new()
+    }
+
+    async fn post_messages_together(&self, _messages: &WorkspaceMessagesOfMany) {}
+
+    async fn open_record_channels(
+        &self,
+        _record: &WorkspaceRecord,
+        _name: &WorkspaceChannelNameSource,
+        _is_private: bool,
+    ) -> WorkspaceChannelsCreated {
+        WorkspaceChannelsCreated::default()
+    }
+
+    async fn open_channels_for_rules_that_now_match(
+        &self,
+        _record: &WorkspaceRecord,
+    ) -> Vec<WorkspaceRecordChannel> {
+        Vec::new()
+    }
+
+    async fn note_members_not_added(
+        &self,
+        _record: &WorkspaceRecord,
+        _members: &[ChannelMembersNotAdded],
+    ) {
+    }
+
+    async fn invite_users(
+        &self,
+        _record: &WorkspaceRecord,
+        _user_ids: &[String],
+        _reason: WorkspaceInviteReason,
+    ) {
+    }
+
+    async fn invite_teams(&self, _record: &WorkspaceRecord, _team_ids: &[String]) {}
+    async fn archive_record_channels(&self, _record: &WorkspaceRecord, _markdown: &str) {}
+    async fn refresh_channel_topic(&self, _record: &WorkspaceRecord) {}
+    async fn refresh_announcement_card(&self, _record: &WorkspaceRecord) {}
+
+    fn refresh_on_call_policy_run_message(&self, execution_log_id: &str) {
+        self.refreshed_runs
+            .lock()
+            .push(execution_log_id.to_string());
+    }
+
+    async fn post_playbook_approval(&self, _approval: &PlaybookApproval) -> usize {
+        0
+    }
+
+    async fn refresh_playbook_approvals(&self, _project_id: &str, _run_id: &str) {}
+}
+
+/// On-call policy run hooks and `PagingFeed` write their `IncidentFeed` rows via `RecordFeeds`
+/// (feed-only, avoiding per-step channel spam) AND refresh the single live workspace run message
+/// (`WorkspaceMessaging::refresh_on_call_policy_run_message`) across creation, status updates
+/// (including non-feed-news transitions like `Executing`), and step writes.
+#[tokio::test]
+async fn on_call_run_hooks_and_paging_feed_refresh_workspace_run_message_without_spam() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Payments', 'payments')"#,
+    )
+    .bind(Uuid::parse_str(POLICY)?)
+    .bind(Uuid::parse_str(PROJ)?)
+    .execute(&pool)
+    .await?;
+    let dashboard = DashboardUrl::new(true, HOST);
+    let messaging = Arc::new(RecordingOnCallMessaging::default());
+    let relay = WorkspaceMessagingRelay::default();
+    relay.fill(Arc::clone(&messaging) as Arc<dyn WorkspaceMessaging>);
+
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut hooks,
+        &IncidentsHookDeps::new(false)
+            .with_postgres(pool.clone())
+            .with_dashboard_url(dashboard.clone())
+            .with_workspace_messaging(relay),
+    )?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+    let feed = PagingFeed::new(pool.clone(), Arc::clone(&service), dashboard)
+        .with_workspace_messaging(Arc::clone(&messaging) as Arc<dyn WorkspaceMessaging>);
+
+    // 1. Creating a run through `PgService` writes the "started paging" feed row AND refreshes
+    //    the run's live workspace message.
+    let run_table = find_table("OnCallDutyPolicyExecutionLog").ok_or("run table")?;
+    let created = service
+        .create(
+            run_table,
+            serde_json::json!({
+                "projectId": PROJ,
+                "onCallDutyPolicyId": POLICY,
+                "triggeredByIncidentId": INC_1,
+                "userNotificationEventType": "Incident Created",
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let run_id_str = created
+        .record
+        .get("_id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("run id")?
+        .to_string();
+    let run_id = Uuid::parse_str(&run_id_str)?;
+
+    assert_eq!(
+        messaging.refreshed_runs.lock().as_slice(),
+        std::slice::from_ref(&run_id_str),
+        "onCreateSuccess must trigger live workspace run message refresh"
+    );
+    assert!(
+        messaging.posted.lock().is_empty(),
+        "run feed entry is feed-only; workspace receives the live run message, not raw step spam"
+    );
+
+    // 2. Updating status to `Executing` (non-feed-news) still refreshes the live workspace message.
+    messaging.refreshed_runs.lock().clear();
+    service
+        .update_one_by_id(
+            run_table,
+            run_id,
+            serde_json::json!({ "status": "Executing" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            None,
+            &InteractionProps::root(),
+        )
+        .await?;
+    assert_eq!(
+        messaging.refreshed_runs.lock().as_slice(),
+        std::slice::from_ref(&run_id_str),
+        "non-feed-news status transitions must still refresh live workspace run message"
+    );
+
+    // 3. Updating status to `Execution Completed` writes the end feed row AND refreshes again.
+    messaging.refreshed_runs.lock().clear();
+    service
+        .update_one_by_id(
+            run_table,
+            run_id,
+            serde_json::json!({
+                "status": "Execution Completed",
+                "statusMessage": "Execution completed because incident is acknowledged or resolved."
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            None,
+            &InteractionProps::root(),
+        )
+        .await?;
+    assert_eq!(
+        messaging.refreshed_runs.lock().as_slice(),
+        std::slice::from_ref(&run_id_str)
+    );
+
+    // 4. Direct `PagingFeed::tell_run` (e.g. from phone keypad / worker / AI hold release) also
+    //    refreshes the live workspace message.
+    messaging.refreshed_runs.lock().clear();
+    feed.tell_run(
+        run_id,
+        ou_domain_incidents::paging_feed::RunFeedNews::PagedAgain {
+            page_again_number: 1,
+            minutes: 15,
+            acknowledged_by_user_id: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        messaging.refreshed_runs.lock().as_slice(),
+        std::slice::from_ref(&run_id_str)
+    );
+
+    let feed_rows: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "IncidentFeed"
+           WHERE "incidentId" = $1 AND "incidentFeedEventType" = 'OnCallPolicy'
+           ORDER BY "createdAt", "_id""#,
+    )
+    .bind(Uuid::parse_str(INC_1)?)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        feed_rows.len(),
+        3,
+        "expected started + completed + paged-again rows: {feed_rows:?}"
+    );
+    assert!(messaging.posted.lock().is_empty());
     Ok(())
 }

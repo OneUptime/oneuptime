@@ -30,11 +30,11 @@ use chrono::{DateTime, Utc};
 use ou_code_host::ci_status::{CodeHostCiSummary, FixPullRequestCiStatus};
 use ou_code_host::pull_request_state::PullRequestState;
 use ou_code_host::task_type::CodeFixTaskType;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{InteractionProps, PgService};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
-use ou_model_hooks::incident_feed::{
-    create_incident_feed_item, IncidentFeedEventType, IncidentFeedItem,
-};
+use ou_model_hooks::incident_feed::IncidentFeedEventType;
+use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -459,14 +459,17 @@ impl FixPullRequestReads {
             };
             let title: String = item.try_get("title").unwrap_or_default();
             let markdown = action_item_done_by_pull_request_markdown(&title, pull_request_number);
-            let entry = IncidentFeedItem::new(
-                &incident_id.to_string(),
-                &project_id.to_string(),
-                IncidentFeedEventType::POSTMORTEM_NOTE,
-                markdown,
-            )
-            .display_color(ACTION_ITEM_DONE_COLOR);
-            if let Err(error) = create_incident_feed_item(&self.db, entry).await {
+            let record = WorkspaceRecord::new(
+                project_id.to_string(),
+                WorkspaceEventType::Incident,
+                incident_id.to_string(),
+            );
+            let entry = RecordEntry::new(IncidentFeedEventType::POSTMORTEM_NOTE.as_str(), markdown)
+                .color(ACTION_ITEM_DONE_COLOR);
+            if let Err(error) = RecordFeeds::default()
+                .write_checked(&self.db, &record, entry)
+                .await
+            {
                 tracing::error!(
                     "Could not say on incident {incident_id}'s feed that its action item is done: {error}"
                 );

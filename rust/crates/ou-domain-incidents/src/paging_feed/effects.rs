@@ -38,19 +38,15 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedTeller};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessaging, WorkspaceRecord};
 use ou_db_pg::PgService;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
-use ou_model_hooks::alert_episode_feed::{
-    create_alert_episode_feed_item, AlertEpisodeFeedEventType, AlertEpisodeFeedItem,
-};
-use ou_model_hooks::alert_feed::{create_alert_feed_item, AlertFeedEventType, AlertFeedItem};
+use ou_model_hooks::alert_episode_feed::AlertEpisodeFeedEventType;
+use ou_model_hooks::alert_feed::AlertFeedEventType;
 use ou_model_hooks::feed::{user_markdown, BLUE_500, GREEN_500, RED_500, YELLOW_500};
-use ou_model_hooks::incident_episode_feed::{
-    create_incident_episode_feed_item, IncidentEpisodeFeedEventType, IncidentEpisodeFeedItem,
-};
-use ou_model_hooks::incident_feed::{
-    create_incident_feed_item, IncidentFeedEventType, IncidentFeedItem,
-};
+use ou_model_hooks::incident_episode_feed::IncidentEpisodeFeedEventType;
+use ou_model_hooks::incident_feed::IncidentFeedEventType;
+use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_model_hooks::DashboardUrl;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
@@ -73,8 +69,10 @@ pub struct PagingFeedDeps<'a> {
     pub service: &'a PgService,
     /// Where the Dashboard is.
     pub dashboard_url: &'a DashboardUrl,
-    /// What draws the run's Slack and Microsoft Teams message again.
+    /// What draws the run's Slack and Microsoft Teams message again (`OnCallPolicyRun:<id>`).
     pub run_messages: Option<&'a RunMessageRefresher>,
+    /// What posts or updates the run's live workspace message (`WorkspaceUpdateKind::Paging`).
+    pub workspace_messaging: Option<&'a dyn WorkspaceMessaging>,
     /// Shared cache holding `OnCallRunStartedFeedPending` retry markers (`#13627`).
     pub cache: Option<&'a dyn CacheBackend>,
 }
@@ -84,6 +82,7 @@ impl std::fmt::Debug for PagingFeedDeps<'_> {
         f.debug_struct("PagingFeedDeps")
             .field("dashboard_url", self.dashboard_url)
             .field("run_messages", &self.run_messages.is_some())
+            .field("workspace_messaging", &self.workspace_messaging.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -95,6 +94,7 @@ pub struct PagingFeed {
     service: Arc<PgService>,
     dashboard_url: DashboardUrl,
     run_messages: Option<RunMessageRefresher>,
+    workspace_messaging: Option<Arc<dyn WorkspaceMessaging>>,
     cache: Option<Arc<dyn CacheBackend>>,
 }
 
@@ -103,19 +103,22 @@ impl std::fmt::Debug for PagingFeed {
         f.debug_struct("PagingFeed")
             .field("dashboard_url", &self.dashboard_url)
             .field("run_messages", &self.run_messages.is_some())
+            .field("workspace_messaging", &self.workspace_messaging.is_some())
             .finish_non_exhaustive()
     }
 }
 
 impl PagingFeed {
     /// The feed on `pool`, written through `service`, linking to `dashboard_url`; the run's
-    /// chat message is not drawn again until [`PagingFeed::with_run_messages`] says how.
+    /// chat message is not drawn again until [`PagingFeed::with_run_messages`] or
+    /// [`PagingFeed::with_workspace_messaging`] says how.
     pub fn new(pool: PgPool, service: Arc<PgService>, dashboard_url: DashboardUrl) -> Self {
         Self {
             pool,
             service,
             dashboard_url,
             run_messages: None,
+            workspace_messaging: None,
             cache: None,
         }
     }
@@ -124,6 +127,14 @@ impl PagingFeed {
     #[must_use]
     pub fn with_run_messages(mut self, config: RunMessageConfig) -> Self {
         self.run_messages = Some(RunMessageRefresher::new(self.pool.clone(), config));
+        self
+    }
+
+    /// The same, refreshing the run's live workspace message (`WorkspaceUpdateKind::Paging`)
+    /// through `messaging`.
+    #[must_use]
+    pub fn with_workspace_messaging(mut self, messaging: Arc<dyn WorkspaceMessaging>) -> Self {
+        self.workspace_messaging = Some(messaging);
         self
     }
 
@@ -141,6 +152,7 @@ impl PagingFeed {
             service: &self.service,
             dashboard_url: &self.dashboard_url,
             run_messages: self.run_messages.as_ref(),
+            workspace_messaging: self.workspace_messaging.as_deref(),
             cache: self.cache.as_deref(),
         }
     }
@@ -250,9 +262,15 @@ async fn read_step_status(pool: &PgPool, step_id: Uuid) -> Option<String> {
 }
 
 /// Draws the chat message of the run `run_id` again (`OnCallPolicyRunMessage.refresh`).
-fn refresh_run_message(deps: PagingFeedDeps<'_>, run_id: Option<Uuid>) {
-    if let (Some(refresher), Some(run_id)) = (deps.run_messages, run_id) {
+pub(crate) fn refresh_run_message(deps: PagingFeedDeps<'_>, run_id: Option<Uuid>) {
+    let Some(run_id) = run_id else {
+        return;
+    };
+    if let Some(refresher) = deps.run_messages {
         refresher.refresh(run_id);
+    }
+    if let Some(messaging) = deps.workspace_messaging {
+        messaging.refresh_on_call_policy_run_message(&run_id.to_string());
     }
 }
 
@@ -746,53 +764,42 @@ fn color_of_event(event: OnCallPageNotificationEvent) -> &'static str {
 
 /// One entry, in the feed of each record the step's page is about (`writeToRecordFeeds`). The
 /// record's feed only: Slack and Microsoft Teams hear of the step through the run's one
-/// message.
+/// message (`OnCallPolicyRunMessage.refresh`, refreshed via [`refresh_run_message`]).
 async fn write_to_record_feeds(
     deps: PagingFeedDeps<'_>,
     step: &StepForFeed,
     color: &str,
     markdown: &str,
 ) {
+    let feeds = RecordFeeds::default();
     let project = step.project_id.to_string();
-    if let Some(incident_id) = step.incident_id {
-        let item = IncidentFeedItem::new(
-            &incident_id.to_string(),
-            &project,
-            IncidentFeedEventType::ON_CALL_POLICY,
-            markdown,
-        )
-        .display_color(color);
-        let _ = create_incident_feed_item(deps.service, item).await;
-    }
-    if let Some(alert_id) = step.alert_id {
-        let item = AlertFeedItem::new(
-            &alert_id.to_string(),
-            &project,
-            AlertFeedEventType::ON_CALL_POLICY,
-            markdown,
-        )
-        .display_color(color);
-        let _ = create_alert_feed_item(deps.service, item).await;
-    }
-    if let Some(episode_id) = step.alert_episode_id {
-        let item = AlertEpisodeFeedItem::new(
-            &episode_id.to_string(),
-            &project,
-            AlertEpisodeFeedEventType::ON_CALL_NOTIFICATION,
-            markdown,
-        )
-        .display_color(color);
-        let _ = create_alert_episode_feed_item(deps.service, item).await;
-    }
-    if let Some(episode_id) = step.incident_episode_id {
-        let item = IncidentEpisodeFeedItem::new(
-            &episode_id.to_string(),
-            &project,
-            IncidentEpisodeFeedEventType::ON_CALL_NOTIFICATION,
-            markdown,
-        )
-        .display_color(color);
-        let _ = create_incident_episode_feed_item(deps.service, item).await;
+    for (record_id, event_type, feed_event) in [
+        (
+            step.incident_id,
+            WorkspaceEventType::Incident,
+            IncidentFeedEventType::ON_CALL_POLICY.as_str(),
+        ),
+        (
+            step.alert_id,
+            WorkspaceEventType::Alert,
+            AlertFeedEventType::ON_CALL_POLICY.as_str(),
+        ),
+        (
+            step.alert_episode_id,
+            WorkspaceEventType::AlertEpisode,
+            AlertEpisodeFeedEventType::ON_CALL_NOTIFICATION.as_str(),
+        ),
+        (
+            step.incident_episode_id,
+            WorkspaceEventType::IncidentEpisode,
+            IncidentEpisodeFeedEventType::ON_CALL_NOTIFICATION.as_str(),
+        ),
+    ] {
+        if let Some(record_id) = record_id {
+            let record = WorkspaceRecord::new(project.clone(), event_type, record_id.to_string());
+            let entry = RecordEntry::new(feed_event, markdown).color(color);
+            let _ = feeds.write(deps.service, &record, entry).await;
+        }
     }
 }
 

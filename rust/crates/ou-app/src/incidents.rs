@@ -174,6 +174,7 @@ pub fn router(
         DashboardUrl::from_env(context.env),
     )
     .with_run_messages(run_messages.clone())
+    .with_workspace_messaging(Arc::new(context.database.workspace_messaging()))
     .with_cache(context.datastores.cache_backend());
     // Every writer outside `ou-domain-incidents` (phone keypad in `ou-notifications`, monitor
     // take-over in `ou-monitor`, AI toolbox / Page Now in `ou-ai`) reaches the same feed writer.

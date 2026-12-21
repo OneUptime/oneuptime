@@ -207,6 +207,7 @@ pub(crate) fn paging_feed_of(deps: &ExecutorDeps) -> PagingFeed {
         DashboardUrl::from_env(&deps.env),
     )
     .with_run_messages(run_message_config_of(deps))
+    .with_workspace_messaging(Arc::clone(&deps.workspace_messaging))
     .with_cache(Arc::clone(&deps.cache))
 }
 

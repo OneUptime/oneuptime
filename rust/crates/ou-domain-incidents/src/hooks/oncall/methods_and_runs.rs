@@ -580,6 +580,10 @@ pub(super) struct RunHooks {
     pub(super) postgres: Option<PgPool>,
     /// Where the Dashboard is, for the policy's link in its record's feed.
     pub(super) dashboard_url: DashboardUrl,
+    /// Refreshes any kept `OnCallPolicyRun:<id>` live workspace messages.
+    pub(super) run_messages: Option<RunMessageRefresher>,
+    /// Posts or refreshes the run's live workspace message (`WorkspaceUpdateKind::Paging`).
+    pub(super) workspace_messaging: Arc<dyn WorkspaceMessaging>,
     /// Shared cache for remembering failed initial run feed entries (`OnCallRunStartedFeedPending`).
     pub(super) cache: Option<Arc<dyn CacheBackend>>,
 }
@@ -592,7 +596,8 @@ impl RunHooks {
             pool: self.postgres.as_ref()?,
             service: ctx.service,
             dashboard_url: &self.dashboard_url,
-            run_messages: None,
+            run_messages: self.run_messages.as_ref(),
+            workspace_messaging: Some(self.workspace_messaging.as_ref()),
             cache: self.cache.as_deref(),
         })
     }
@@ -720,7 +725,8 @@ impl ModelHooks for RunHooks {
         Ok(created)
     }
 
-    /// Each run an update gives a status that is news says in its record's feed how it ended
+    /// Each run an update modifies refreshes its live workspace message (`OnCallPolicyRunMessage.refresh`),
+    /// and when its status is feed news, says in its record's feed how it ended
     /// (`onUpdateSuccess`, `addRunStatusToFeed`).
     async fn on_update_success(
         &self,
@@ -728,17 +734,23 @@ impl ModelHooks for RunHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        let Some(feed) = self.feed(ctx) else {
+            return Ok(());
+        };
         let status = on_update
             .update_by
             .data
             .get("status")
             .and_then(Value::as_str);
-        if !is_run_status_feed_news(status) {
-            return Ok(());
-        }
-        if let Some(feed) = self.feed(ctx) {
+        if is_run_status_feed_news(status) {
             for run_id in updated_ids {
                 tell_run(feed, *run_id, RunFeedNews::StatusWritten).await;
+            }
+        } else {
+            // Node's `OnCallDutyPolicyExecutionLogService.onUpdateSuccess`: every run update
+            // (status, escalation rule, repeat, acknowledgement) refreshes the live run message.
+            for run_id in updated_ids {
+                refresh_run_message(feed, Some(*run_id));
             }
         }
         Ok(())
