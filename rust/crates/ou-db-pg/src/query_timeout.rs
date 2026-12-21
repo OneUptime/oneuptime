@@ -53,11 +53,16 @@ pub const CANCEL_ANSWER_WAIT: Duration = Duration::from_millis(CANCEL_ANSWER_WAI
 pub const QUERY_READ_TIMEOUT_MESSAGE: &str = "Query read timeout";
 
 /// Maximum duration a connection stays in the local PID-cached idle queue before
-/// being released back to `sqlx::PgPool` so the pool's own idle/lifetime policies
-/// and other pool callers are never starved.
-const LOCAL_IDLE_HOLD_MAX: Duration = Duration::from_secs(5);
+/// the background reaper releases it back to `sqlx::PgPool` so the pool's own
+/// idle/lifetime policies and other pool callers are never starved.
+const LOCAL_IDLE_HOLD_MAX: Duration = Duration::from_secs(2);
 
-/// Upper bound on how many PID-cached connections one wrapper holds locally.
+/// How often the active reaper checks locally cached idle connections for expiry
+/// or `PgPool` pressure while any wrapper holds an idle connection.
+const LOCAL_IDLE_REAPER_POLL: Duration = Duration::from_millis(100);
+
+/// Upper bound on how many PID-cached connections may be held locally across
+/// wrappers sharing the same `PgPool`.
 const MAX_LOCAL_IDLE_CONNECTIONS: usize = 8;
 
 /// Process-wide client-side query timeout in milliseconds (`0` = disabled/unset).
@@ -184,7 +189,7 @@ pub struct CancelOnTimeoutPool {
     explicit_query_timeout: Option<Option<Duration>>,
     cancel_answer_wait: Duration,
     idle: Arc<Mutex<VecDeque<CheckedConnection>>>,
-    close_watcher_started: Arc<AtomicBool>,
+    reaper_running: Arc<AtomicBool>,
     pid_lookups: Arc<AtomicU64>,
     waiters: PgPoolWaiters,
     role: DbPoolRole,
@@ -208,7 +213,7 @@ impl CancelOnTimeoutPool {
             explicit_query_timeout: Some(normalized),
             cancel_answer_wait: CANCEL_ANSWER_WAIT,
             idle: Arc::new(Mutex::new(VecDeque::new())),
-            close_watcher_started: Arc::new(AtomicBool::new(false)),
+            reaper_running: Arc::new(AtomicBool::new(false)),
             pid_lookups: Arc::new(AtomicU64::new(0)),
             waiters: PgPoolWaiters::new(),
             role: DbPoolRole::Primary,
@@ -223,7 +228,7 @@ impl CancelOnTimeoutPool {
             explicit_query_timeout: None,
             cancel_answer_wait: CANCEL_ANSWER_WAIT,
             idle: Arc::new(Mutex::new(VecDeque::new())),
-            close_watcher_started: Arc::new(AtomicBool::new(false)),
+            reaper_running: Arc::new(AtomicBool::new(false)),
             pid_lookups: Arc::new(AtomicU64::new(0)),
             waiters: PgPoolWaiters::new(),
             role: DbPoolRole::Primary,
@@ -287,6 +292,12 @@ impl CancelOnTimeoutPool {
         }
     }
 
+    /// Connections currently checked out of `self.pool` across every caller and
+    /// every `CancelOnTimeoutPool` wrapper sharing it.
+    fn pool_checked_out(&self) -> usize {
+        (self.pool.size() as usize).saturating_sub(self.pool.num_idle())
+    }
+
     fn local_idle_ttl(&self) -> Duration {
         self.pool
             .options()
@@ -296,28 +307,88 @@ impl CancelOnTimeoutPool {
             })
     }
 
-    fn ensure_close_watcher(&self) {
+    /// Starts a lightweight reaper task while `self.idle` holds any connections.
+    /// The reaper releases connections immediately on `PgPool::close()`, under
+    /// pool pressure (when every slot in `PgPool` is checked out), or once a
+    /// connection has sat idle past `local_idle_ttl()` / `max_lifetime`, and
+    /// exits as soon as `self.idle` is empty (so short-lived wrappers never leak
+    /// background tasks).
+    fn ensure_reaper_running(&self) {
         if self
-            .close_watcher_started
+            .reaper_running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
             return;
         }
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            self.close_watcher_started.store(false, Ordering::Release);
+            self.reaper_running.store(false, Ordering::Release);
             return;
         };
         let weak_idle = Arc::downgrade(&self.idle);
-        let close_event = self.pool.close_event();
+        let reaper_running = Arc::clone(&self.reaper_running);
+        let pool = self.pool.clone();
+        let idle_ttl = self.local_idle_ttl();
+        let max_lifetime = self.pool.options().get_max_lifetime();
+        let max_conns = self.pool.options().get_max_connections() as usize;
         handle.spawn(async move {
-            close_event.await;
-            if let Some(idle) = weak_idle.upgrade() {
-                let drained: Vec<CheckedConnection> = {
-                    let mut guard = idle.lock();
-                    guard.drain(..).collect()
+            let mut close_event = std::pin::pin!(pool.close_event());
+            loop {
+                tokio::select! {
+                    () = &mut close_event => {
+                        if let Some(idle) = weak_idle.upgrade() {
+                            let drained: Vec<CheckedConnection> = {
+                                let mut guard = idle.lock();
+                                let items = guard.drain(..).collect();
+                                reaper_running.store(false, Ordering::Release);
+                                items
+                            };
+                            drop(drained);
+                        } else {
+                            reaper_running.store(false, Ordering::Release);
+                        }
+                        return;
+                    }
+                    () = tokio::time::sleep(LOCAL_IDLE_REAPER_POLL) => {}
+                }
+                let Some(idle) = weak_idle.upgrade() else {
+                    reaper_running.store(false, Ordering::Release);
+                    return;
                 };
-                drop(drained);
+                let now = Instant::now();
+                let under_pressure =
+                    pool.is_closed() || (pool.size() as usize >= max_conns && pool.num_idle() == 0);
+                let (evicted, should_exit) = {
+                    let mut guard = idle.lock();
+                    let mut evicted = Vec::new();
+                    if under_pressure {
+                        evicted.extend(guard.drain(..));
+                    } else {
+                        let mut kept = VecDeque::with_capacity(guard.len());
+                        while let Some(entry) = guard.pop_front() {
+                            let idle_ok =
+                                now.saturating_duration_since(entry.last_used_at) <= idle_ttl;
+                            let age_ok = max_lifetime.is_none_or(|max| {
+                                now.saturating_duration_since(entry.acquired_at) < max
+                            });
+                            if idle_ok && age_ok {
+                                kept.push_back(entry);
+                            } else {
+                                evicted.push(entry);
+                            }
+                        }
+                        *guard = kept;
+                    }
+                    let empty = guard.is_empty();
+                    if empty {
+                        reaper_running.store(false, Ordering::Release);
+                    }
+                    (evicted, empty)
+                };
+                drop(evicted);
+                if should_exit {
+                    return;
+                }
             }
         });
     }
@@ -379,31 +450,43 @@ impl CancelOnTimeoutPool {
     }
 
     /// Returns a healthy, non-timed-out connection to the bounded local PID cache
-    /// (or releases it directly back to `PgPool` when the local cache is full or
-    /// the pool is closing).
+    /// (or releases it directly back to `PgPool` when the pool-wide checked-out
+    /// budget is full, the local cache is full, or the pool is closing).
     pub fn checkin(&self, mut checked: CheckedConnection) {
         let cap = self.max_local_idle();
-        if cap == 0 || self.pool.is_closed() || self.effective_query_timeout().is_none() {
+        // `checked` is still checked out of `self.pool` right now, so
+        // `pool_checked_out()` includes it as well as every active query and
+        // every connection cached by other `CancelOnTimeoutPool` wrappers
+        // sharing this `PgPool`. Capping here guarantees that many wrappers
+        // sharing one `PgPool` can never collectively hoard more than `cap`
+        // connections and starve direct `&pool` callers.
+        if cap == 0
+            || self.pool.is_closed()
+            || self.effective_query_timeout().is_none()
+            || self.pool_checked_out() > cap
+        {
             drop(checked);
             return;
         }
-        self.ensure_close_watcher();
         checked.last_used_at = Instant::now();
-        let evicted = {
+        let (evicted, cached) = {
             let mut guard = self.idle.lock();
-            if self.pool.is_closed() {
-                Some(checked)
+            if self.pool.is_closed() || self.pool_checked_out() > cap {
+                (Some(checked), false)
             } else if guard.len() < cap {
                 guard.push_back(checked);
-                None
+                (None, true)
             } else {
                 // Keep the freshest connection cached and release the oldest back to `PgPool`.
                 let oldest = guard.pop_front();
                 guard.push_back(checked);
-                oldest
+                (oldest, true)
             }
         };
         drop(evicted);
+        if cached {
+            self.ensure_reaper_running();
+        }
     }
 
     /// Sends `SELECT pg_cancel_backend($1)` for `backend_pid` from a second

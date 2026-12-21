@@ -214,3 +214,87 @@ async fn disabled_query_timeout_allows_queries_to_finish() -> TestResult {
     drop(timed);
     Ok(())
 }
+
+/// REGRESSION: Many distinct `CancelOnTimeoutPool` wrappers sharing one small
+/// `PgPool` (such as `PgAuthResolver` + multiple `SqlxPgExecutor` instances in
+/// `ou-app`) must never collectively hoard all pool slots and starve direct
+/// `&pool` callers with `PoolTimedOut`.
+#[tokio::test]
+async fn many_wrappers_sharing_one_pool_never_starve_direct_pool_callers() -> TestResult {
+    let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .acquire_timeout(Duration::from_secs(2))
+        .connect(db.url())
+        .await?;
+
+    // Eight independent wrappers all share the same 5-connection pool.
+    let wrappers: Vec<CancelOnTimeoutPool> = (0..8)
+        .map(|_| CancelOnTimeoutPool::new(pool.clone(), Some(Duration::from_secs(5))))
+        .collect();
+    for wrapper in &wrappers {
+        let one: i32 = wrapper
+            .execute_with(|conn| {
+                Box::pin(async move { sqlx::query_scalar("SELECT 1").fetch_one(conn).await })
+            })
+            .await?;
+        assert_eq!(one, 1);
+    }
+
+    // Even before the idle hold TTL expires, direct `&pool` callers can acquire
+    // all 5 connections simultaneously: the pool-wide cap leaves headroom right
+    // away, and the active reaper yields the remaining cached idle connections
+    // under pressure within ~100 ms.
+    let mut held = Vec::new();
+    for _ in 0..5 {
+        let mut conn = pool.acquire().await?;
+        let one: i32 = sqlx::query_scalar("SELECT 1").fetch_one(&mut *conn).await?;
+        assert_eq!(one, 1);
+        held.push(conn);
+    }
+    drop(held);
+
+    tokio::time::timeout(Duration::from_secs(3), pool.close()).await?;
+    drop(wrappers);
+    Ok(())
+}
+
+/// REGRESSION: Connections cached in `CancelOnTimeoutPool::idle` are actively
+/// returned to `PgPool` once `LOCAL_IDLE_HOLD_MAX` elapses even when that
+/// wrapper is never called again.
+#[tokio::test]
+async fn idle_cached_connections_are_actively_reaped_without_further_calls() -> TestResult {
+    let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+    let pool = PgPoolOptions::new()
+        .max_connections(3)
+        .acquire_timeout(Duration::from_secs(2))
+        .connect(db.url())
+        .await?;
+    let timed = CancelOnTimeoutPool::new(pool.clone(), Some(Duration::from_secs(5)));
+
+    let one: i32 = timed
+        .execute_with(|conn| {
+            Box::pin(async move { sqlx::query_scalar("SELECT 1").fetch_one(conn).await })
+        })
+        .await?;
+    assert_eq!(one, 1);
+
+    // Wait past the 2-second idle hold window without touching `timed` again;
+    // the reaper must return the connection to `PgPool` (`num_idle == size`).
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        if pool.size() as usize == pool.num_idle() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        pool.size() as usize,
+        pool.num_idle(),
+        "reaper must return locally cached idle connections to PgPool"
+    );
+
+    tokio::time::timeout(Duration::from_secs(3), pool.close()).await?;
+    drop(timed);
+    Ok(())
+}

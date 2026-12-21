@@ -5,16 +5,19 @@
 
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ou_admin::clickhouse_growth::forget_clickhouse_disk_partitions;
 use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
-use ou_admin::instance_capacity::{CapacityCheck, ForecastBasis, Growth};
+use ou_admin::instance_capacity::{
+    sample_forecast, CapacityCheck, ForecastBasis, Growth, TrendPoint,
+};
 use ou_admin::instance_capacity_read::{read_capacity_answer_from, CapacitySources};
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_admin::HealthSettings;
 use ou_config::setup::InstallKind;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use serde::Deserialize;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::support::TestResult;
@@ -33,6 +36,77 @@ struct Disk {
     name: String,
     free: f64,
     total: f64,
+}
+
+/// Five consecutive daily samples (four daily changes >= `FORECAST_MINIMUM_CHANGES`)
+/// growing by `disk.free / 10.0` per day so the disk's remaining free space fills in
+/// ten days regardless of how empty the runner's filesystem currently is. Stepping up
+/// from `max(used - 4 * per_day, 0.0)` keeps every sample inside `[0, disk.total]` and
+/// avoids clamping older days to `0.0` (which drove `median_daily_change` to `0.0` on
+/// CI runners with ~70% free disk space).
+fn steep_disk_sample_points(used: f64, free: f64, now: DateTime<Utc>) -> Vec<(DateTime<Utc>, f64)> {
+    const CHANGE_DAYS: i64 = 4;
+    let per_day = free / 10.0;
+    let start = (used - per_day * CHANGE_DAYS as f64).max(0.0);
+    (0..=CHANGE_DAYS)
+        .map(|days_ago| {
+            let value = start + per_day * (CHANGE_DAYS - days_ago) as f64;
+            let sampled_at = now - Duration::days(days_ago) - Duration::minutes(5);
+            (sampled_at, value)
+        })
+        .collect()
+}
+
+async fn seed_steep_disk_samples(
+    pool: &PgPool,
+    scope: &str,
+    disk: &Disk,
+    now: DateTime<Utc>,
+) -> TestResult {
+    let used = disk.total - disk.free;
+    for (sampled_at, value) in steep_disk_sample_points(used, disk.free, now) {
+        sqlx::query(
+            r#"INSERT INTO "InstanceCapacitySample" ("_id", "createdAt", "updatedAt", "version", "check", "scope", "value", "limit", "sampledAt")
+               VALUES ($1, NOW(), NOW(), 1, 'clickhouse-disk', $2, $3, $4, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(scope)
+        .bind(value)
+        .bind(disk.total)
+        .bind(sampled_at)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+#[test]
+fn steep_disk_samples_forecast_ten_days_even_on_mostly_empty_runner_disks() {
+    let now = Utc::now();
+    // 30% full (CI runner after free-disk-space: 43 GB used, 102 GB free) and 5% full.
+    for (used, free) in [(43.0, 102.0), (5.0, 95.0), (80.0, 20.0)] {
+        let total = used + free;
+        let trend: Vec<TrendPoint> = steep_disk_sample_points(used, free, now)
+            .into_iter()
+            .rev()
+            .map(|(at, value)| {
+                assert!(
+                    (0.0..=total).contains(&value),
+                    "sample {value} out of [0, {total}]"
+                );
+                TrendPoint {
+                    time: at.timestamp_millis(),
+                    value,
+                    limit: Some(total),
+                }
+            })
+            .collect();
+        let forecast = sample_forecast(&trend, used, Some(total), now);
+        assert!(
+            matches!(forecast.growth, Growth::Days(days) if (days - 10.0).abs() < 0.01),
+            "used={used}, free={free}: {forecast:?}"
+        );
+    }
 }
 
 /// A disk that its samples show filling within ten days is forecast to:
@@ -66,23 +140,9 @@ async fn a_disk_its_samples_show_filling_within_two_weeks_is_said() -> TestResul
         .into_iter()
         .next()
         .ok_or("a ClickHouse disk")?;
-    let used = disk.total - disk.free;
-    // Two weeks of samples, a day apart, at a tenth of its free room a day.
-    let per_day = disk.free / 10.0;
     let scope = format!("{} {}", disk.host, disk.name);
-    for days_ago in 0..15_i64 {
-        sqlx::query(
-            r#"INSERT INTO "InstanceCapacitySample" ("_id", "createdAt", "updatedAt", "version", "check", "scope", "value", "limit", "sampledAt")
-               VALUES ($1, NOW(), NOW(), 1, 'clickhouse-disk', $2, $3, $4, $5)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(&scope)
-        .bind((used - per_day * days_ago as f64).max(0.0))
-        .bind(disk.total)
-        .bind(Utc::now() - Duration::days(days_ago) - Duration::minutes(5))
-        .execute(&pool)
-        .await?;
-    }
+    seed_steep_disk_samples(&pool, &scope, &disk, Utc::now()).await?;
+    forget_clickhouse_disk_partitions();
 
     let report = PgInstallationHealthFindings::new(pool.clone())
         .with_install_kind(InstallKind::Kubernetes)
@@ -202,22 +262,8 @@ async fn partitions_with_retention_say_the_disk_settles_even_when_samples_are_st
         .into_iter()
         .next()
         .ok_or("a ClickHouse disk")?;
-    let used = disk.total - disk.free;
-    let per_day = disk.free / 10.0;
     let scope = format!("{} {}", disk.host, disk.name);
-    for days_ago in 0..15_i64 {
-        sqlx::query(
-            r#"INSERT INTO "InstanceCapacitySample" ("_id", "createdAt", "updatedAt", "version", "check", "scope", "value", "limit", "sampledAt")
-               VALUES ($1, NOW(), NOW(), 1, 'clickhouse-disk', $2, $3, $4, $5)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(&scope)
-        .bind((used - per_day * days_ago as f64).max(0.0))
-        .bind(disk.total)
-        .bind(now - Duration::days(days_ago) - Duration::minutes(5))
-        .execute(&pool)
-        .await?;
-    }
+    seed_steep_disk_samples(&pool, &scope, &disk, now).await?;
 
     forget_clickhouse_disk_partitions();
 
