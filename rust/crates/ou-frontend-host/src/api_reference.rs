@@ -10,7 +10,7 @@ use crate::docs::{
     SUPPORTED_DOCS_LANGUAGES,
 };
 use crate::ingress::{
-    accepted_encodings, content_type_for_path, gzip_bytes_level5, PrecompressedEncoding,
+    accepted_encodings, gzip_bytes_level5, serve_static_file_with_headers, PrecompressedEncoding,
 };
 use crate::site_links::{
     read_links, ChatKind, ChatLink, DocsSiteLinks, DocsSiteLinksReader, DOCS_DEFAULT_SUPPORT_URL,
@@ -712,54 +712,47 @@ async fn reference_search_index(
     }
 }
 
-fn serve_reference_static_rel(engine: &ApiReferenceEngine, rel: &str) -> Response {
+fn serve_reference_static_rel(
+    engine: &ApiReferenceEngine,
+    rel: &str,
+    headers: &HeaderMap,
+) -> Response {
     let Some(ref root) = engine.static_root else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if rel.contains('\0') || rel.split(['/', '\\']).any(|s| s.starts_with('.')) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let full = root.join(rel);
-    if !full.starts_with(root) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    match std::fs::read(&full) {
-        Ok(data) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, content_type_for_path(&full)),
-                (header::CACHE_CONTROL, REFERENCE_STATIC_CACHE_CONTROL),
-            ],
-            data,
-        )
-            .into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
-    }
+    serve_static_file_with_headers(root, rel, headers, REFERENCE_STATIC_CACHE_CONTROL, None)
+        .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
 }
 
 async fn reference_static_asset(
     State(engine): State<Arc<ApiReferenceEngine>>,
     AxumPath(rel): AxumPath<String>,
+    headers: HeaderMap,
 ) -> Response {
-    serve_reference_static_rel(&engine, &rel)
+    serve_reference_static_rel(&engine, &rel, &headers)
 }
 
-async fn reference_favicon_asset(State(engine): State<Arc<ApiReferenceEngine>>) -> Response {
-    serve_reference_static_rel(&engine, "favicon.ico")
+async fn reference_favicon_asset(
+    State(engine): State<Arc<ApiReferenceEngine>>,
+    headers: HeaderMap,
+) -> Response {
+    serve_reference_static_rel(&engine, "favicon.ico", &headers)
 }
 
 async fn reference_fonts_asset(
     State(engine): State<Arc<ApiReferenceEngine>>,
     AxumPath(rel): AxumPath<String>,
+    headers: HeaderMap,
 ) -> Response {
-    serve_reference_static_rel(&engine, &format!("fonts/{rel}"))
+    serve_reference_static_rel(&engine, &format!("fonts/{rel}"), &headers)
 }
 
 async fn reference_assets_asset(
     State(engine): State<Arc<ApiReferenceEngine>>,
     AxumPath(rel): AxumPath<String>,
+    headers: HeaderMap,
 ) -> Response {
-    serve_reference_static_rel(&engine, &format!("assets/{rel}"))
+    serve_reference_static_rel(&engine, &format!("assets/{rel}"), &headers)
 }
 
 async fn reference_legacy_not_found(headers: HeaderMap) -> Response {

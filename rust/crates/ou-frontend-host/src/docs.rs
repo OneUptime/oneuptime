@@ -6,7 +6,7 @@
 //! `X-Robots-Tag: noindex` raw markdown endpoints, and 2 KiB-capped feedback/search reports
 //! (`#13767`).
 
-use crate::ingress::{content_type_for_path, serve_precompressed_file};
+use crate::ingress::{serve_precompressed_file, serve_static_file_with_headers};
 use crate::site_links::{read_links, DocsSiteLinks, DocsSiteLinksReader};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::routing::{get, post};
@@ -534,15 +534,20 @@ fn ip_whitelist_markdown(list: &str) -> String {
 impl DocsPlaceholderContext {
     /// Fills in the placeholders Placeholders.ts's DocsPlaceholders.render fills in, each
     /// once and in its order, and leaves every other double-brace expression (such as
-    /// `{{timestamp}}`) as it is. The Terraform and Crossplane versions are read from the
-    /// app's version when MAJOR_VERSION_PATTERN reads it (getPlatformVersion; Node then
-    /// tries package.json's version, which this host does not have), the image tags, the
-    /// chart flag and the git ref from ProbeImage.getTag.
-    ///
-    /// Not ported yet (a follow-up): the permission tables, CLI commands and kept Azure
-    /// metrics are given here drawn already, in one language; Node draws them for the
-    /// page's language.
+    /// `{{timestamp}}`) as it is, using the context's default (English) table chrome.
     pub fn render_placeholders(&self, markdown: &str) -> String {
+        self.render_placeholders_for_locale(markdown, None)
+    }
+
+    /// Fills in all allow-listed `Placeholders.ts` tokens for a page's locale, translating
+    /// permission table headers/scope/yes-no cells and CLI resource table headers when
+    /// `locale` provides localized UI strings (Azure stream kept metrics stay language-neutral
+    /// per `CloudStreamKeptMetrics.ts`).
+    pub fn render_placeholders_for_locale(
+        &self,
+        markdown: &str,
+        locale: Option<&DocsLocaleStrings>,
+    ) -> String {
         let platform = terraform_major_version(&self.app_version).map(|_| &*self.app_version);
         let major = platform.and_then(terraform_major_version);
         let major_str = major.unwrap_or("N").to_string();
@@ -561,6 +566,60 @@ impl DocsPlaceholderContext {
         let image_tag = tag.unwrap_or_else(|| "release".to_string());
         let ip_whitelist = ip_whitelist_markdown(&self.ip_whitelist);
 
+        let needs_localized_perms = locale.is_some_and(|loc| {
+            [
+                "permissionsColRole",
+                "permissionsColPermission",
+                "permissionsColKey",
+                "permissionsColScope",
+                "permissionsColLabels",
+                "permissionsColDescription",
+                "permissionsScopeSelectable",
+                "permissionsScopeProjectWide",
+                "permissionsYes",
+                "permissionsNo",
+            ]
+            .iter()
+            .any(|k| loc.ui.get(*k).is_some_and(|v| !v.is_empty()))
+        }) && (markdown.contains("{{PERMISSION_ROLE_TABLES}}")
+            || markdown.contains("{{PERMISSION_GRANULAR_TABLES}}")
+            || markdown.contains("{{PERMISSION_SCOPE_EXEMPT_ROLES}}"));
+
+        let localized_perms =
+            needs_localized_perms.then(|| extensions::build_permission_tables_for_locale(locale));
+
+        let needs_localized_cli = locale.is_some_and(|loc| {
+            [
+                "cliResourcesColCommand",
+                "cliResourcesColResource",
+                "cliResourcesColSubcommands",
+            ]
+            .iter()
+            .any(|k| loc.ui.get(*k).is_some_and(|v| !v.is_empty()))
+        }) && markdown.contains("{{CLI_RESOURCE_COMMANDS}}");
+
+        let localized_cli =
+            needs_localized_cli.then(|| extensions::build_cli_resource_commands_for_locale(locale));
+
+        let role_tables = localized_perms
+            .as_ref()
+            .map_or(self.role_permissions_table.as_str(), |p| {
+                p.role_tables.as_str()
+            });
+        let granular_tables = localized_perms
+            .as_ref()
+            .map_or(self.granular_permissions_table.as_str(), |p| {
+                p.granular_tables.as_str()
+            });
+        let scope_exempt = localized_perms
+            .as_ref()
+            .map_or(self.scope_exempt_roles_table.as_str(), |p| {
+                p.scope_exempt_roles.as_str()
+            });
+        let cli_commands = localized_cli
+            .as_deref()
+            .unwrap_or(self.cli_resource_commands.as_str());
+
         let replacements: [(&str, &str); 18] = [
             ("{{TERRAFORM_PROVIDER_VERSION}}", &tf_version),
             ("{{TERRAFORM_PROVIDER_MATCHING}}", &tf_matching),
@@ -572,21 +631,15 @@ impl DocsPlaceholderContext {
             ("{{KUBERNETES_AGENT_CHART_VERSION_FLAG}}", &chart_flag),
             ("{{RELEASE_GIT_REF}}", &git_ref),
             ("{{IP_WHITELIST}}", &ip_whitelist),
-            ("{{PERMISSION_ROLE_TABLES}}", &self.role_permissions_table),
-            (
-                "{{PERMISSION_GRANULAR_TABLES}}",
-                &self.granular_permissions_table,
-            ),
-            (
-                "{{PERMISSION_SCOPE_EXEMPT_ROLES}}",
-                &self.scope_exempt_roles_table,
-            ),
+            ("{{PERMISSION_ROLE_TABLES}}", role_tables),
+            ("{{PERMISSION_GRANULAR_TABLES}}", granular_tables),
+            ("{{PERMISSION_SCOPE_EXEMPT_ROLES}}", scope_exempt),
             ("{{PERMISSION_ROLE_COUNT}}", &self.role_permission_count),
             (
                 "{{PERMISSION_TOTAL_COUNT}}",
                 &self.granular_permission_count,
             ),
-            ("{{CLI_RESOURCE_COMMANDS}}", &self.cli_resource_commands),
+            ("{{CLI_RESOURCE_COMMANDS}}", cli_commands),
             (
                 "{{AZURE_STREAM_KEPT_METRICS}}",
                 &self.azure_stream_kept_metrics,
@@ -1025,8 +1078,10 @@ impl DocsEngine {
         for group in &self.nav {
             for link in &group.links {
                 if let Some(key) = link.page_key() {
-                    if let Some((md, _)) = self.content.read_page(lang, key) {
-                        let rendered_md = self.placeholders.render_placeholders(&md);
+                    if let Some((md, content_lang)) = self.content.read_page(lang, key) {
+                        let rendered_md = self
+                            .placeholders
+                            .render_placeholders_for_locale(&md, self.locales.get(content_lang));
                         entries.push((link, group.title.as_str(), rendered_md));
                     }
                 }

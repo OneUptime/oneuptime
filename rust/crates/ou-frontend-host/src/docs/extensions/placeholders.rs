@@ -1,17 +1,15 @@
 //! Screen manifest loading, schema-IR placeholder markdown generation, and glossary parsing.
 
 use super::{
-    is_supported_docs_language, localize_docs_href, slugify_heading, DocsGlossaryEntry,
-    DocsGlossaryLink, DocsPlaceholderContext, DocsScreenManifest, ScreenAsset,
-    DEFAULT_DOCS_LANGUAGE, SUPPORTED_DOCS_LANGUAGES,
+    is_fence_close, is_supported_docs_language, localize_docs_href, parse_fence_open,
+    slugify_heading, DocsGlossaryEntry, DocsGlossaryLink, DocsLocaleStrings,
+    DocsPlaceholderContext, DocsScreenManifest, FenceState, ScreenAsset, DEFAULT_DOCS_LANGUAGE,
+    SUPPORTED_DOCS_LANGUAGES,
 };
 use crate::docs::translations::EnglishPage;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-
-/// All supported `:::` callout container names (`MarkdownDocsExtensions.ts`).
-use super::*;
 
 // ============================================================================
 // Screenshot Manifest Loader (`Docs/Static/images/screens/manifest.json`)
@@ -255,8 +253,22 @@ fn is_excluded_api_perms(perms: &[&str]) -> bool {
     perms.is_empty() || perms.iter().all(|&p| p == "Public" || p == "CurrentUser")
 }
 
-/// Renders the real `{{CLI_RESOURCE_COMMANDS}}` Markdown table directly from `ou_schema_ir`.
+fn ui_text<'a>(locale: Option<&'a DocsLocaleStrings>, key: &str, fallback: &'a str) -> &'a str {
+    locale
+        .and_then(|l| l.ui.get(key))
+        .filter(|s| !s.is_empty())
+        .map_or(fallback, String::as_str)
+}
+
+/// Renders the real `{{CLI_RESOURCE_COMMANDS}}` Markdown table directly from `ou_schema_ir`
+/// in English (`CliCommandsTable.ts`).
 pub fn build_cli_resource_commands_markdown() -> String {
+    build_cli_resource_commands_for_locale(None)
+}
+
+/// Renders the real `{{CLI_RESOURCE_COMMANDS}}` Markdown table directly from `ou_schema_ir`,
+/// translating column headers from `locale.ui` (falling back to English).
+pub fn build_cli_resource_commands_for_locale(locale: Option<&DocsLocaleStrings>) -> String {
     let mut rows: Vec<(String, String, Vec<&'static str>)> = Vec::new();
     for table in ou_schema_ir::pg_tables() {
         let Some(crud_path) = table.crud_api_path.filter(|_| table.enable_documentation) else {
@@ -319,8 +331,12 @@ pub fn build_cli_resource_commands_markdown() -> String {
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     rows.dedup_by(|a, b| a.0 == b.0);
 
+    let col_command = escape_md_table_cell(ui_text(locale, "cliResourcesColCommand", "Command"));
+    let col_resource = escape_md_table_cell(ui_text(locale, "cliResourcesColResource", "Resource"));
+    let col_subcommands =
+        escape_md_table_cell(ui_text(locale, "cliResourcesColSubcommands", "Subcommands"));
     let mut lines = vec![
-        "| Command | Resource | Subcommands |".to_string(),
+        format!("| {col_command} | {col_resource} | {col_subcommands} |"),
         "| --- | --- | --- |".to_string(),
     ];
     for (cmd, resource, subs) in rows {
@@ -455,8 +471,18 @@ pub struct GeneratedPermissionTables {
     pub group_count: String,
 }
 
-/// Builds complete real permission tables and counts from `ou_schema_ir::permission_titles()`.
+/// Builds complete real permission tables and counts from `ou_schema_ir::permission_titles()`
+/// in English (`PermissionsTable.ts`).
 pub fn build_permission_tables_from_schema_ir() -> GeneratedPermissionTables {
+    build_permission_tables_for_locale(None)
+}
+
+/// Builds complete real permission tables and counts from `ou_schema_ir::permission_titles()`,
+/// translating table column headers, scope wording, and yes/no cells from `locale.ui`
+/// (`PermissionsTable.ts`).
+pub fn build_permission_tables_for_locale(
+    locale: Option<&DocsLocaleStrings>,
+) -> GeneratedPermissionTables {
     let mut roles_by_group: BTreeMap<&'static str, Vec<(&'static str, &'static str)>> =
         BTreeMap::new();
     let mut granular_by_group: BTreeMap<&'static str, Vec<(&'static str, &'static str)>> =
@@ -485,20 +511,37 @@ pub fn build_permission_tables_from_schema_ir() -> GeneratedPermissionTables {
         }
     }
 
+    let col_role = escape_md_table_cell(ui_text(locale, "permissionsColRole", "Role"));
+    let col_perm = escape_md_table_cell(ui_text(locale, "permissionsColPermission", "Permission"));
+    let col_key = escape_md_table_cell(ui_text(locale, "permissionsColKey", "Key"));
+    let col_scope = escape_md_table_cell(ui_text(locale, "permissionsColScope", "Scope"));
+    let col_labels = escape_md_table_cell(ui_text(locale, "permissionsColLabels", "Labels"));
+    let col_desc =
+        escape_md_table_cell(ui_text(locale, "permissionsColDescription", "Description"));
+    let scope_selectable =
+        escape_md_table_cell(ui_text(locale, "permissionsScopeSelectable", "Selectable"));
+    let scope_project_wide = escape_md_table_cell(ui_text(
+        locale,
+        "permissionsScopeProjectWide",
+        "Project-wide",
+    ));
+    let label_yes = escape_md_table_cell(ui_text(locale, "permissionsYes", "Yes"));
+    let label_no = escape_md_table_cell(ui_text(locale, "permissionsNo", "No"));
+
     let role_tables = roles_by_group
         .iter()
         .map(|(group, items)| {
             let mut lines = vec![
                 format!("### {group}"),
                 String::new(),
-                "| Role | Key | Scope | Description |".to_string(),
+                format!("| {col_role} | {col_key} | {col_scope} | {col_desc} |"),
                 "| --- | --- | --- | --- |".to_string(),
             ];
             for &(key, title) in items {
                 let scope = if SCOPE_EXEMPT_ROLE_KEYS.contains(&key) {
-                    "Project-wide"
+                    scope_project_wide.as_str()
                 } else {
-                    "Selectable"
+                    scope_selectable.as_str()
                 };
                 lines.push(format!(
                     "| {} | `{key}` | {scope} | Grants {} permissions within {}. |",
@@ -518,7 +561,7 @@ pub fn build_permission_tables_from_schema_ir() -> GeneratedPermissionTables {
             let mut lines = vec![
                 format!("### {group}"),
                 String::new(),
-                "| Permission | Key | Labels | Description |".to_string(),
+                format!("| {col_perm} | {col_key} | {col_labels} | {col_desc} |"),
                 "| --- | --- | --- | --- |".to_string(),
             ];
             for &(key, title) in items {
@@ -531,9 +574,9 @@ pub fn build_permission_tables_from_schema_ir() -> GeneratedPermissionTables {
                     || key.contains("Service")
                     || key.contains("Dashboard")
                 {
-                    "Yes"
+                    label_yes.as_str()
                 } else {
-                    "No"
+                    label_no.as_str()
                 };
                 lines.push(format!(
                     "| {} | `{key}` | {label_scoped} | Allows {}. |",
@@ -546,7 +589,10 @@ pub fn build_permission_tables_from_schema_ir() -> GeneratedPermissionTables {
         .collect::<Vec<_>>()
         .join("\n\n");
 
-    let mut exempt_lines = vec!["| Role | Key |".to_string(), "| --- | --- |".to_string()];
+    let mut exempt_lines = vec![
+        format!("| {col_role} | {col_key} |"),
+        "| --- | --- |".to_string(),
+    ];
     for &(key, title) in &scope_exempt {
         exempt_lines.push(format!("| {} | `{key}` |", escape_md_table_cell(title)));
     }

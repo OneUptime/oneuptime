@@ -16,7 +16,8 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Par
 mod placeholders;
 
 pub use placeholders::{
-    build_azure_stream_kept_metrics_markdown, build_cli_resource_commands_markdown,
+    build_azure_stream_kept_metrics_markdown, build_cli_resource_commands_for_locale,
+    build_cli_resource_commands_markdown, build_permission_tables_for_locale,
     build_permission_tables_from_schema_ir, build_runtime_placeholder_context,
     load_glossaries_from_content_root, load_screen_manifest_from_static_root,
     parse_glossary_entries, resolve_runtime_app_version, GeneratedPermissionTables,

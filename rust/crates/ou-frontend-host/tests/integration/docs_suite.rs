@@ -11,10 +11,10 @@ use axum::routing::post as axum_post;
 use axum::{Json, Router};
 use http_body_util::BodyExt;
 use ou_frontend_host::docs::{
-    load_docs_locales, render_docs_markdown, DocsAnalyticsEvent, DocsAnalyticsSink,
-    DocsContentStore, DocsEdition, DocsEngine, DocsNavGroup, DocsNavLink, DocsPlaceholderContext,
-    DocsScreenManifest, PostHogDocsAnalyticsSink, DOCS_FEEDBACK_GIVEN_EVENT,
-    DOCS_SEARCH_FOUND_NOTHING_EVENT,
+    apply_french_nbsp_in_html, load_docs_locales, render_docs_markdown, DocsAnalyticsEvent,
+    DocsAnalyticsSink, DocsContentStore, DocsEdition, DocsEngine, DocsLanguageSearchIndex,
+    DocsLocaleStrings, DocsNavGroup, DocsNavLink, DocsPlaceholderContext, DocsScreenManifest,
+    PostHogDocsAnalyticsSink, DOCS_FEEDBACK_GIVEN_EVENT, DOCS_SEARCH_FOUND_NOTHING_EVENT,
 };
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
@@ -2906,4 +2906,451 @@ async fn docs_analytics_posts_exact_posthog_payloads_and_caches_static_hashes() 
         Some("public, max-age=31536000, immutable")
     );
     Ok(())
+}
+
+/// Issue #16187 (1/4): `DocsPlaceholderContext::render_placeholders_for_locale` localizes
+/// permission tables and CLI resource command tables for the page's language across HTML
+/// pages and `/docs/as-markdown/*`, while keeping Azure stream kept metrics language-neutral.
+#[tokio::test]
+async fn localized_placeholders_translate_permission_and_cli_tables_for_page_language() -> TestResult
+{
+    let mut fr_ui = HashMap::new();
+    fr_ui.insert("permissionsColRole".to_string(), "Rôle".to_string());
+    fr_ui.insert(
+        "permissionsColPermission".to_string(),
+        "Autorisation".to_string(),
+    );
+    fr_ui.insert("permissionsColKey".to_string(), "Clé".to_string());
+    fr_ui.insert("permissionsColScope".to_string(), "Portée".to_string());
+    fr_ui.insert("permissionsColLabels".to_string(), "Étiquettes".to_string());
+    fr_ui.insert(
+        "permissionsColDescription".to_string(),
+        "Description".to_string(),
+    );
+    fr_ui.insert(
+        "permissionsScopeSelectable".to_string(),
+        "Sélectionnable".to_string(),
+    );
+    fr_ui.insert(
+        "permissionsScopeProjectWide".to_string(),
+        "Tout le projet".to_string(),
+    );
+    fr_ui.insert("permissionsYes".to_string(), "Oui".to_string());
+    fr_ui.insert("permissionsNo".to_string(), "Non".to_string());
+    fr_ui.insert("cliResourcesColCommand".to_string(), "Commande".to_string());
+    fr_ui.insert(
+        "cliResourcesColResource".to_string(),
+        "Ressource".to_string(),
+    );
+    fr_ui.insert(
+        "cliResourcesColSubcommands".to_string(),
+        "Sous-commandes".to_string(),
+    );
+    let locales = HashMap::from([(
+        "fr".to_string(),
+        DocsLocaleStrings {
+            ui: fr_ui,
+            ..DocsLocaleStrings::default()
+        },
+    )]);
+
+    let page_md = "# Permissions and CLI\n\n\
+        {{PERMISSION_ROLE_TABLES}}\n\n\
+        {{PERMISSION_GRANULAR_TABLES}}\n\n\
+        {{CLI_RESOURCE_COMMANDS}}\n\n\
+        {{AZURE_STREAM_KEPT_METRICS}}\n";
+    let mut memory_pages = HashMap::new();
+    memory_pages.insert(
+        ("en".to_string(), "guides/perms".to_string()),
+        page_md.to_string(),
+    );
+    memory_pages.insert(
+        ("fr".to_string(), "guides/perms".to_string()),
+        page_md.to_string(),
+    );
+    let nav_groups = vec![group(
+        "Guides",
+        "Guides",
+        vec![link("Permissions", "/docs/guides/perms", false)],
+    )];
+    let app = router(DocsEngine::new(
+        "https://oneuptime.com",
+        nav_groups,
+        DocsContentStore {
+            content_root: None,
+            static_root: None,
+            memory_pages,
+        },
+        DocsPlaceholderContext::default(),
+        DocsScreenManifest::default(),
+        locales,
+    ));
+
+    // HTML rendering in French translates permission & CLI table column headers.
+    let fr_html = get(&app, "/docs/fr/guides/perms").await?;
+    assert_eq!(fr_html.status, StatusCode::OK);
+    assert!(fr_html.body.contains("<th>Rôle</th>"));
+    assert!(fr_html.body.contains("<th>Portée</th>"));
+    assert!(fr_html.body.contains("<th>Commande</th>"));
+    assert!(fr_html.body.contains("<th>Sous-commandes</th>"));
+
+    // Raw markdown endpoint in French also localizes placeholders.
+    let fr_md = get(&app, "/docs/as-markdown/fr/guides/perms").await?;
+    assert_eq!(fr_md.status, StatusCode::OK);
+    assert!(fr_md.body.contains("| Rôle |"));
+    assert!(fr_md
+        .body
+        .contains("| Commande | Ressource | Sous-commandes |"));
+    assert!(fr_md.body.contains("| Oui |") || fr_md.body.contains("| Non |"));
+
+    // English retains English chrome, and Azure stream metrics stay identical in both locales.
+    let en_md = get(&app, "/docs/as-markdown/en/guides/perms").await?;
+    assert_eq!(en_md.status, StatusCode::OK);
+    assert!(en_md.body.contains("| Role |"));
+    assert!(en_md.body.contains("| Command | Resource | Subcommands |"));
+    assert!(!en_md.body.contains("| Commande |"));
+    assert!(en_md.body.contains("Microsoft.Compute/virtualMachines"));
+    assert!(fr_md.body.contains("Microsoft.Compute/virtualMachines"));
+    Ok(())
+}
+
+/// Issue #16187 (2/4): `/docs/static/*` emits `ETag`, `Last-Modified`, conditional `304`,
+/// `Accept-Ranges` + `Range` (`206` / `416`) + `If-Range`, and redirects directories to add `/`.
+#[tokio::test]
+async fn docs_static_assets_support_etag_last_modified_304_ranges_and_dir_redirect() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    std::fs::create_dir_all(dir.path().join("css"))?;
+    std::fs::create_dir_all(dir.path().join("images"))?;
+    let css_bytes = b"body { color: #111; }";
+    std::fs::write(dir.path().join("css/docs.css"), css_bytes)?;
+    std::fs::write(dir.path().join("css/docs.css.gz"), b"gz-payload")?;
+    std::fs::write(dir.path().join("css/docs.css.br"), b"br-payload")?;
+    std::fs::write(dir.path().join("images/raw.bin"), b"0123456789abcdef")?;
+
+    let app = router(DocsEngine::new(
+        "https://oneuptime.com",
+        nav(),
+        DocsContentStore {
+            content_root: None,
+            static_root: Some(dir.path().to_path_buf()),
+            memory_pages: HashMap::new(),
+        },
+        DocsPlaceholderContext::default(),
+        DocsScreenManifest::default(),
+        HashMap::new(),
+    ));
+
+    // Identity, gzip, and brotli each emit distinct strong ETags + Last-Modified + Accept-Ranges.
+    let plain = get(&app, "/docs/static/css/docs.css").await?;
+    assert_eq!(plain.status, StatusCode::OK);
+    let plain_etag = plain
+        .header("etag")
+        .ok_or("missing plain ETag")?
+        .to_string();
+    let last_mod = plain
+        .header("last-modified")
+        .ok_or("missing Last-Modified")?
+        .to_string();
+    assert!(last_mod.ends_with(" GMT"), "{last_mod}");
+    assert_eq!(plain.header("accept-ranges"), Some("bytes"));
+    assert_eq!(plain.header("vary"), Some("Accept-Encoding"));
+
+    let gzip = get_with(
+        &app,
+        "/docs/static/css/docs.css",
+        header::ACCEPT_ENCODING,
+        "gzip",
+    )
+    .await?;
+    assert_eq!(gzip.status, StatusCode::OK);
+    let gzip_etag = gzip.header("etag").ok_or("missing gzip ETag")?.to_string();
+    assert!(gzip_etag.ends_with("-gzip\""), "{gzip_etag}");
+
+    let br = get_with(
+        &app,
+        "/docs/static/css/docs.css",
+        header::ACCEPT_ENCODING,
+        "br, gzip",
+    )
+    .await?;
+    assert_eq!(br.status, StatusCode::OK);
+    let br_etag = br.header("etag").ok_or("missing br ETag")?.to_string();
+    assert!(br_etag.ends_with("-br\""), "{br_etag}");
+    assert_ne!(plain_etag, gzip_etag);
+    assert_ne!(gzip_etag, br_etag);
+
+    // Conditional 304 via If-None-Match (exact, weak W/, and *) and If-Modified-Since.
+    let nm_exact = get_with(
+        &app,
+        "/docs/static/css/docs.css",
+        header::IF_NONE_MATCH,
+        &plain_etag,
+    )
+    .await?;
+    assert_eq!(nm_exact.status, StatusCode::NOT_MODIFIED);
+    assert!(nm_exact.body.is_empty());
+
+    let nm_weak = get_with(
+        &app,
+        "/docs/static/css/docs.css",
+        header::IF_NONE_MATCH,
+        &format!("W/{plain_etag}"),
+    )
+    .await?;
+    assert_eq!(nm_weak.status, StatusCode::NOT_MODIFIED);
+
+    let nm_star = get_with(
+        &app,
+        "/docs/static/css/docs.css",
+        header::IF_NONE_MATCH,
+        "*",
+    )
+    .await?;
+    assert_eq!(nm_star.status, StatusCode::NOT_MODIFIED);
+
+    let ims_hit = get_with(
+        &app,
+        "/docs/static/css/docs.css",
+        header::IF_MODIFIED_SINCE,
+        &last_mod,
+    )
+    .await?;
+    assert_eq!(ims_hit.status, StatusCode::NOT_MODIFIED);
+
+    let ims_miss = get_with(
+        &app,
+        "/docs/static/css/docs.css",
+        header::IF_MODIFIED_SINCE,
+        "Thu, 01 Jan 1970 00:00:00 GMT",
+    )
+    .await?;
+    assert_eq!(ims_miss.status, StatusCode::OK);
+
+    // RFC 9110 §13.1.3: mismatching If-None-Match overrides matching If-Modified-Since.
+    let req_override = Request::builder()
+        .method(Method::GET)
+        .uri("/docs/static/css/docs.css")
+        .header(header::IF_NONE_MATCH, "\"other\"")
+        .header(header::IF_MODIFIED_SINCE, &last_mod)
+        .body(Body::empty())?;
+    let override_resp = send(&app, req_override).await?;
+    assert_eq!(override_resp.status, StatusCode::OK);
+
+    // Byte Range requests: prefix, suffix, open-ended, If-Range match/mismatch, and 416.
+    let bin = get(&app, "/docs/static/images/raw.bin").await?;
+    let bin_etag = bin.header("etag").ok_or("missing bin ETag")?.to_string();
+
+    let partial = get_with(
+        &app,
+        "/docs/static/images/raw.bin",
+        header::RANGE,
+        "bytes=0-3",
+    )
+    .await?;
+    assert_eq!(partial.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(partial.header("content-range"), Some("bytes 0-3/16"));
+    assert_eq!(partial.body, "0123");
+
+    let suffix = get_with(
+        &app,
+        "/docs/static/images/raw.bin",
+        header::RANGE,
+        "bytes=-4",
+    )
+    .await?;
+    assert_eq!(suffix.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(suffix.header("content-range"), Some("bytes 12-15/16"));
+    assert_eq!(suffix.body, "cdef");
+
+    let open = get_with(
+        &app,
+        "/docs/static/images/raw.bin",
+        header::RANGE,
+        "bytes=10-",
+    )
+    .await?;
+    assert_eq!(open.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(open.header("content-range"), Some("bytes 10-15/16"));
+    assert_eq!(open.body, "abcdef");
+
+    let if_range_ok = send(
+        &app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/docs/static/images/raw.bin")
+            .header(header::RANGE, "bytes=2-5")
+            .header(header::IF_RANGE, &bin_etag)
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(if_range_ok.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(if_range_ok.body, "2345");
+
+    // Weak or mismatched If-Range falls back to full 200 OK.
+    let if_range_weak = send(
+        &app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/docs/static/images/raw.bin")
+            .header(header::RANGE, "bytes=2-5")
+            .header(header::IF_RANGE, format!("W/{bin_etag}"))
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(if_range_weak.status, StatusCode::OK);
+    assert_eq!(if_range_weak.body, "0123456789abcdef");
+
+    let unsatisfiable = get_with(
+        &app,
+        "/docs/static/images/raw.bin",
+        header::RANGE,
+        "bytes=999-",
+    )
+    .await?;
+    assert_eq!(unsatisfiable.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(unsatisfiable.header("content-range"), Some("bytes */16"));
+
+    // Directory without trailing slash redirects 301 preserving query; with slash serves index.html or 404.
+    let dir_redirect = get(&app, "/docs/static/css?from=test").await?;
+    assert_eq!(dir_redirect.status, StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(
+        dir_redirect.header("location"),
+        Some("/docs/static/css/?from=test")
+    );
+    let dir_no_index = get(&app, "/docs/static/css/").await?;
+    assert_eq!(dir_no_index.status, StatusCode::NOT_FOUND);
+    std::fs::write(dir.path().join("css/index.html"), "<h1>CSS</h1>")?;
+    let dir_index = get(&app, "/docs/static/css/").await?;
+    assert_eq!(dir_index.status, StatusCode::OK);
+    assert_eq!(dir_index.body, "<h1>CSS</h1>");
+    Ok(())
+}
+
+/// Issue #16187 (3/4): Docs search applies per-word IDF weights, BM25 section-length
+/// normalization, and usage-weighted prefix matching (`DocsSearch.ts` parity).
+#[test]
+fn docs_search_applies_idf_and_bm25_section_length_normalization() {
+    // 1. Per-word IDF: rare term outranks ubiquitous term on partial multi-word queries.
+    let filler_links: Vec<DocsNavLink> = (1..=6)
+        .map(|i| {
+            link(
+                &format!("Page {i}"),
+                &format!("/docs/guides/page-{i}"),
+                false,
+            )
+        })
+        .collect();
+    let rare_link = link("Collector Notes", "/docs/guides/collector", false);
+    let common_link = link("Common Notes", "/docs/guides/common", false);
+    let mut entries: Vec<(&DocsNavLink, &str, String)> = filler_links
+        .iter()
+        .map(|l| {
+            (
+                l,
+                "Guides",
+                format!("# {}\n\nThis mentions commonword once.\n", l.title),
+            )
+        })
+        .collect();
+    entries.push((
+        &common_link,
+        "Guides",
+        "# Common Notes\n\nThis mentions commonword once.\n".to_string(),
+    ));
+    entries.push((
+        &rare_link,
+        "Guides",
+        "# Collector Notes\n\nThis mentions raretelemetryword once.\n".to_string(),
+    ));
+    let idf_index = DocsLanguageSearchIndex::build(&entries);
+    let idf_answer = idf_index.search("commonword raretelemetryword", "en", Some(5));
+    assert!(!idf_answer.results.is_empty());
+    assert_eq!(
+        idf_answer.results[0].url, "/docs/en/guides/collector",
+        "rare term (high IDF) must outrank ubiquitous term: {:?}",
+        idf_answer.results
+    );
+
+    // 2. BM25 section-length normalization: short focused section beats long noisy section
+    // with the same occurrence count.
+    let bm25_link = link("Release Guide", "/docs/guides/release", false);
+    let long_noise = "alpha beta gamma delta epsilon zeta eta theta iota kappa ".repeat(30);
+    let bm25_md = format!(
+        "# Release Guide\n\n\
+        ## Long Release Notes\n{long_noise}canaryflag {long_noise}\n\n\
+        ## Focused Canary\nEnable canaryflag here.\n"
+    );
+    let bm25_index = DocsLanguageSearchIndex::build(&[(&bm25_link, "Guides", bm25_md)]);
+    let bm25_answer = bm25_index.search("canaryflag", "en", Some(5));
+    let sections: Vec<&str> = bm25_answer
+        .results
+        .iter()
+        .filter(|r| r.is_section)
+        .map(|r| r.title.as_str())
+        .collect();
+    assert_eq!(
+        sections.first().copied(),
+        Some("Focused Canary"),
+        "short focused section must beat long padded section: {sections:?}"
+    );
+}
+
+/// Issue #16187 (4/4): French NBSP insertion enforces `NoBreakSpaces.ts` word+mark boundaries,
+/// collapses runs of breaking spaces, preserves U+2007 figure space, handles HTML entities and
+/// single guillemets, treats non-tag `<` as text, and skips `kbd`/`samp`/`script`/`style`/
+/// `textarea`/HTML comments verbatim.
+#[test]
+fn french_nbsp_matches_node_boundaries_and_protected_html_elements() {
+    // Non-French punctuation contexts keep their plain space.
+    assert_eq!(
+        apply_french_nbsp_in_html("Essayez !, @, # ou $"),
+        "Essayez !, @, # ou $"
+    );
+    assert_eq!(
+        apply_french_nbsp_in_html("MR !{{number}}"),
+        "MR !{{number}}"
+    );
+    assert_eq!(apply_french_nbsp_in_html("à :{{minute}}"), "à :{{minute}}");
+    assert_eq!(
+        apply_french_nbsp_in_html("texte, ? un caractère"),
+        "texte, ? un caractère"
+    );
+
+    // Runs of breaking spaces collapse to one no-break space; U+2007 figure space is untouched.
+    assert_eq!(apply_french_nbsp_in_html("Oui   !"), "Oui\u{202F}!");
+    assert_eq!(apply_french_nbsp_in_html("Oui\u{2002}?"), "Oui\u{202F}?");
+    assert_eq!(apply_french_nbsp_in_html("100\u{2007}?"), "100\u{2007}?");
+
+    // HTML entities in BEFORE_A_MARK, single guillemets, and non-tag `<`.
+    assert_eq!(
+        apply_french_nbsp_in_html("&quot; : fin"),
+        "&quot;\u{00A0}: fin"
+    );
+    assert_eq!(apply_french_nbsp_in_html("&#34; !"), "&#34;\u{202F}!");
+    assert_eq!(
+        apply_french_nbsp_in_html("‹ bonjour ›"),
+        "‹\u{00A0}bonjour\u{00A0}›"
+    );
+    assert_eq!(apply_french_nbsp_in_html("a < 5 : ok"), "a < 5\u{00A0}: ok");
+
+    // Protected elements and comments remain completely verbatim.
+    let protected = concat!(
+        "<kbd>Ctrl : C</kbd>",
+        "<samp>status : ok !</samp>",
+        "<script>const x = a ? b : c;</script>",
+        "<style>.btn : hover { color: red; }</style>",
+        "<textarea>texte : brut !</textarea>",
+        "<!-- commentaire : ! ? -->",
+        "<p>Fin !</p>"
+    );
+    let expected = concat!(
+        "<kbd>Ctrl : C</kbd>",
+        "<samp>status : ok !</samp>",
+        "<script>const x = a ? b : c;</script>",
+        "<style>.btn : hover { color: red; }</style>",
+        "<textarea>texte : brut !</textarea>",
+        "<!-- commentaire : ! ? -->",
+        "<p>Fin\u{202F}!</p>"
+    );
+    assert_eq!(apply_french_nbsp_in_html(protected), expected);
 }

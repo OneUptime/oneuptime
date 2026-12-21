@@ -521,6 +521,145 @@ async fn static_files_are_read_only_under_their_root() -> TestResult {
     Ok(())
 }
 
+/// Issue #16187 (2/4): `/reference/static/*`, `/reference/assets/*`, `/reference/fonts/*`,
+/// and `/reference/favicon.ico` negotiate precompressed `.br`/`.gz` siblings (and on-the-fly
+/// gzip fallback), emit encoding-distinct strong `ETag` + `Last-Modified`, honor conditional
+/// `304`, and serve byte `Range` requests (`206` / `416`).
+#[tokio::test]
+async fn reference_static_assets_serve_precompressed_etags_304_and_ranges() -> TestResult {
+    let root = tempdir()?;
+    std::fs::write(root.path().join("ref.css"), "body { color: #000; }")?;
+    std::fs::write(root.path().join("ref.css.gz"), b"ref-gz-bytes")?;
+    std::fs::write(root.path().join("ref.css.br"), b"ref-br-bytes")?;
+    std::fs::create_dir_all(root.path().join("assets"))?;
+    let big_js = "console.log('reference-bundle');\n".repeat(40);
+    std::fs::write(root.path().join("assets/app.js"), &big_js)?;
+    std::fs::create_dir_all(root.path().join("fonts"))?;
+    std::fs::write(root.path().join("fonts/mono.woff2"), b"wOF2FONT")?;
+    std::fs::write(root.path().join("favicon.ico"), b"ICO12345")?;
+
+    let app = Arc::new(ApiReferenceEngine::new(
+        ORIGIN,
+        true,
+        Some(root.path().to_path_buf()),
+    ))
+    .into_router();
+
+    // Brotli preferred over gzip on equal weights; distinct strong ETag with `-br`.
+    let br = answer(
+        &app,
+        get(
+            "/reference/static/ref.css",
+            &[("accept-encoding", "gzip, br")],
+        )?,
+    )
+    .await?;
+    assert_eq!(br.status(), StatusCode::OK);
+    assert_eq!(header_of(&br, "content-encoding"), Some("br"));
+    assert_eq!(header_of(&br, "vary"), Some("Accept-Encoding"));
+    let br_etag = header_of(&br, "etag").ok_or("missing br etag")?.to_string();
+    assert!(br_etag.ends_with("-br\""), "{br_etag}");
+    assert!(
+        header_of(&br, "last-modified").is_some_and(|lm| lm.ends_with(" GMT")),
+        "missing GMT Last-Modified"
+    );
+    assert_eq!(bytes_of(br).await?, b"ref-br-bytes".to_vec());
+
+    // RFC 9110 q=0 refusal for br selects gzip with distinct `-gzip` ETag.
+    let gz = answer(
+        &app,
+        get(
+            "/reference/static/ref.css",
+            &[("accept-encoding", "br;q=0, gzip")],
+        )?,
+    )
+    .await?;
+    assert_eq!(gz.status(), StatusCode::OK);
+    assert_eq!(header_of(&gz, "content-encoding"), Some("gzip"));
+    let gz_etag = header_of(&gz, "etag").ok_or("missing gz etag")?.to_string();
+    assert!(gz_etag.ends_with("-gzip\""), "{gz_etag}");
+    assert_ne!(br_etag, gz_etag);
+    assert_eq!(bytes_of(gz).await?, b"ref-gz-bytes".to_vec());
+
+    // Matching ETag returns 304; cross-encoding ETag returns 200.
+    let not_mod = answer(
+        &app,
+        get(
+            "/reference/static/ref.css",
+            &[
+                ("accept-encoding", "br;q=0, gzip"),
+                ("if-none-match", &gz_etag),
+            ],
+        )?,
+    )
+    .await?;
+    assert_eq!(not_mod.status(), StatusCode::NOT_MODIFIED);
+    assert!(bytes_of(not_mod).await?.is_empty());
+
+    let wrong_enc_etag = answer(
+        &app,
+        get(
+            "/reference/static/ref.css",
+            &[
+                ("accept-encoding", "br;q=0, gzip"),
+                ("if-none-match", &br_etag),
+            ],
+        )?,
+    )
+    .await?;
+    assert_eq!(wrong_enc_etag.status(), StatusCode::OK);
+
+    // Refusing both encodings serves identity bytes with raw ETag.
+    let raw = answer(
+        &app,
+        get(
+            "/reference/static/ref.css",
+            &[("accept-encoding", "br;q=0, gzip;q=0")],
+        )?,
+    )
+    .await?;
+    assert_eq!(raw.status(), StatusCode::OK);
+    assert_eq!(header_of(&raw, "content-encoding"), None);
+    let raw_etag = header_of(&raw, "etag")
+        .ok_or("missing raw etag")?
+        .to_string();
+    assert_ne!(raw_etag, gz_etag);
+    assert_eq!(text_of(raw).await?, "body { color: #000; }");
+
+    // `/reference/assets/*` performs on-the-fly gzip fallback for bodies >= 1000 bytes.
+    let js = answer(
+        &app,
+        get("/reference/assets/app.js", &[("accept-encoding", "gzip")])?,
+    )
+    .await?;
+    assert_eq!(js.status(), StatusCode::OK);
+    assert_eq!(header_of(&js, "content-encoding"), Some("gzip"));
+    assert_eq!(header_of(&js, "vary"), Some("Accept-Encoding"));
+    let mut gunzipped = String::new();
+    GzDecoder::new(bytes_of(js).await?.as_slice()).read_to_string(&mut gunzipped)?;
+    assert_eq!(gunzipped, big_js);
+
+    // `/reference/fonts/*` and `/reference/favicon.ico` support Range requests + ETag.
+    let font_range = answer(
+        &app,
+        get("/reference/fonts/mono.woff2", &[("range", "bytes=0-3")])?,
+    )
+    .await?;
+    assert_eq!(font_range.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(header_of(&font_range, "content-range"), Some("bytes 0-3/8"));
+    assert_eq!(bytes_of(font_range).await?, b"wOF2".to_vec());
+
+    let fav = answer(
+        &app,
+        get("/reference/favicon.ico", &[("range", "bytes=3-7")])?,
+    )
+    .await?;
+    assert_eq!(fav.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(header_of(&fav, "content-range"), Some("bytes 3-7/8"));
+    assert_eq!(bytes_of(fav).await?, b"12345".to_vec());
+    Ok(())
+}
+
 /// A resource's page shows the code examples drawn for it. The template read them by names the
 /// examples are not serialized with, so every block of every resource page was empty.
 #[tokio::test]
