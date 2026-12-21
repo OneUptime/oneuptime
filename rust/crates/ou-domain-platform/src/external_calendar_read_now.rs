@@ -144,3 +144,112 @@ pub async fn post_external_calendar_read_now(
         Err(error) => wire_answer(route_error_answer(&error, request_id)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::caller::{with_callers, PlatformAuth};
+    use crate::pg_store::PgPlatformStore;
+    use axum::body::Body;
+    use axum::http::Request;
+    use axum::routing::post;
+    use axum::Router;
+    use ou_base_api::{InMemoryAuthResolver, ProjectAuthState};
+    use ou_config::EnvSource;
+    use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
+    use ou_workers::external_calendars::{LinkAccess, LinkSecrets};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn read_now_handles_missing_postgres_invalid_uuid_and_missing_calendar(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let project_id = Uuid::new_v4();
+        let api_key = Uuid::new_v4();
+        let resolver = Arc::new(InMemoryAuthResolver::default());
+        resolver.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.add_project_api_key(
+            api_key,
+            project_id.to_string(),
+            Uuid::new_v4().to_string(),
+            "Test API key",
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            false,
+        );
+
+        // Without Postgres / reader -> 500 NO_POSTGRES.
+        let state_no_pg = Arc::new(PlatformDomainState::in_memory());
+        let app = with_callers(
+            Router::new().route(
+                "/scheduled-maintenance-external-calendar/{id}/read-now",
+                post(post_external_calendar_read_now),
+            ),
+            PlatformAuth::new(Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>),
+        )
+        .with_state(state_no_pg);
+
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!(
+                "/scheduled-maintenance-external-calendar/{}/read-now",
+                Uuid::new_v4()
+            ))
+            .header("apikey", api_key.to_string())
+            .header("tenantid", project_id.to_string())
+            .header(ou_wire::HEADER_REQUEST_ID, "req-ext-cal-1")
+            .body(Body::empty())?;
+        let resp = app.oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        // With live PG + reader: invalid UUID -> 400, nonexistent UUID -> 404.
+        if let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
+            let mut base = PlatformDomainState::in_memory();
+            let pg_store = PgPlatformStore::new(pool.clone(), &base.config);
+            base.store = Arc::new(pg_store);
+            let access = LinkAccess::from_env(&EnvSource::new(), false);
+            base.external_calendar_reader = Some(ExternalCalendarReader::new(
+                pool.clone(),
+                LinkSecrets::default(),
+                access,
+            ));
+            let app_pg = with_callers(
+                Router::new().route(
+                    "/scheduled-maintenance-external-calendar/{id}/read-now",
+                    post(post_external_calendar_read_now),
+                ),
+                PlatformAuth::new(resolver),
+            )
+            .with_state(Arc::new(base));
+
+            let bad_req = Request::builder()
+                .method("POST")
+                .uri("/scheduled-maintenance-external-calendar/not-a-uuid/read-now")
+                .header("apikey", api_key.to_string())
+                .header("tenantid", project_id.to_string())
+                .body(Body::empty())?;
+            let bad_resp = app_pg.clone().oneshot(bad_req).await?;
+            assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+            let miss_req = Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/scheduled-maintenance-external-calendar/{}/read-now",
+                    Uuid::new_v4()
+                ))
+                .header("apikey", api_key.to_string())
+                .header("tenantid", project_id.to_string())
+                .body(Body::empty())?;
+            let miss_resp = app_pg.oneshot(miss_req).await?;
+            assert_eq!(miss_resp.status(), StatusCode::NOT_FOUND);
+        }
+        Ok(())
+    }
+}

@@ -367,3 +367,1318 @@ pub(super) fn resolve_microsoft_cloud_hosts(raw: Option<&str>) -> (String, Strin
         ),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oauth_state::ConnectCallbackError;
+    use crate::state::{OAuthProvider, PlatformConfig, PlatformDomainState};
+    use crate::PlatformError;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+    use chrono::Utc;
+    use ou_http_kit::ssrf::AllowlistEntry;
+    use serde_json::{json, Value};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn fake_jwt(payload: &Value) -> String {
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);
+        let body = URL_SAFE_NO_PAD.encode(payload.to_string().as_bytes());
+        format!("{header}.{body}.sig")
+    }
+
+    fn loopback_ssrf() -> SsrfPolicy {
+        SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+            ..SsrfPolicy::default()
+        }
+    }
+
+    #[test]
+    fn config_env_parsing_cloud_hosts_and_webhook_and_token_helpers() {
+        // Provider kind parsing & messages.
+        assert_eq!(VideoCallOAuthProviderKind::from_slug("unknown"), None);
+        assert_eq!(
+            VideoCallOAuthProviderKind::from_db_value("Google Meet"),
+            Some(VideoCallOAuthProviderKind::GoogleMeet)
+        );
+        assert_eq!(
+            VideoCallOAuthProviderKind::from_db_value("Microsoft Teams"),
+            Some(VideoCallOAuthProviderKind::MicrosoftTeams)
+        );
+        assert_eq!(VideoCallOAuthProviderKind::from_db_value("Webex"), None);
+
+        // Cloud host resolution for all supported clouds + invalid cloud error.
+        assert_eq!(resolve_microsoft_cloud_hosts(None).2, None);
+        assert_eq!(resolve_microsoft_cloud_hosts(Some("  ")).2, None);
+        assert_eq!(resolve_microsoft_cloud_hosts(Some("gcc")).2, None);
+        assert_eq!(
+            resolve_microsoft_cloud_hosts(Some("gcc-high")).1,
+            "https://graph.microsoft.us"
+        );
+        assert_eq!(
+            resolve_microsoft_cloud_hosts(Some("dod")).1,
+            "https://dod-graph.microsoft.us"
+        );
+        assert!(resolve_microsoft_cloud_hosts(Some("mars")).2.is_some());
+
+        // Env parsing for all three providers + Zoom webhook creds.
+        let env = EnvSource::from_pairs([
+            ("ZOOM_APP_CLIENT_ID", " z-id "),
+            ("ZOOM_APP_CLIENT_SECRET", "z-sec"),
+            ("ZOOM_APP_WEBHOOK_SECRET_TOKEN", "z-wh"),
+            ("GOOGLE_MEET_APP_CLIENT_ID", "g-id"),
+            ("GOOGLE_MEET_APP_CLIENT_SECRET", "g-sec"),
+            ("MICROSOFT_TEAMS_MEETINGS_APP_CLIENT_ID", "m-id"),
+            ("MICROSOFT_TEAMS_MEETINGS_APP_CLIENT_SECRET", "m-sec"),
+            ("MICROSOFT_TEAMS_MEETINGS_APP_TENANT_ID", "tenant-123"),
+            ("MICROSOFT_TEAMS_CLOUD", "gcc-high"),
+        ]);
+        let cfg = VideoCallOAuthConfig::from_env(&env);
+        assert_eq!(
+            cfg.zoom.as_ref().map(|c| c.client_id.as_str()),
+            Some("z-id")
+        );
+        assert_eq!(
+            cfg.google_meet.as_ref().map(|c| c.client_id.as_str()),
+            Some("g-id")
+        );
+        assert_eq!(
+            cfg.microsoft_teams
+                .as_ref()
+                .and_then(|c| c.tenant_id.as_deref()),
+            Some("tenant-123")
+        );
+        assert_eq!(cfg.zoom_events_credentials(), Some((" z-id ", "z-wh")));
+        let live_from_env = LiveVideoCallOAuthProvider::from_env(&env);
+        assert_eq!(
+            live_from_env.microsoft_sign_in_authority(
+                live_from_env
+                    .config
+                    .microsoft_teams
+                    .as_ref()
+                    .unwrap_or(&VideoCallAppCredentials {
+                        client_id: String::new(),
+                        client_secret: String::new(),
+                        tenant_id: None,
+                    })
+            ),
+            "https://login.microsoftonline.us/tenant-123"
+        );
+
+        // Zoom signature & URL validation & deauth helpers.
+        let now = Utc::now();
+        let ts_secs = now.timestamp().to_string();
+        let ts_ms = (now.timestamp() * 1000).to_string();
+        let sig_secs = sign_zoom_event("wh-sec", &ts_secs, "{}");
+        let sig_ms = sign_zoom_event("wh-sec", &ts_ms, "{}");
+        assert!(is_signed_by_zoom(
+            "wh-sec",
+            Some(&ts_secs),
+            Some(&sig_secs),
+            "{}",
+            now
+        ));
+        assert!(is_signed_by_zoom(
+            "wh-sec",
+            Some(&ts_ms),
+            Some(&sig_ms),
+            "{}",
+            now
+        ));
+        assert!(!is_signed_by_zoom(
+            "wh-sec",
+            None,
+            Some(&sig_secs),
+            "{}",
+            now
+        ));
+        assert!(!is_signed_by_zoom(
+            "",
+            Some(&ts_secs),
+            Some(&sig_secs),
+            "{}",
+            now
+        ));
+        assert!(!is_signed_by_zoom(
+            "wh-sec",
+            Some("not-digits"),
+            Some(&sig_secs),
+            "{}",
+            now
+        ));
+        assert!(!is_signed_by_zoom(
+            "wh-sec",
+            Some("12345678901234567"),
+            Some(&sig_secs),
+            "{}",
+            now
+        ));
+        let stale = (now.timestamp() - ZOOM_EVENT_MAX_AGE_IN_SECONDS - 60).to_string();
+        let stale_sig = sign_zoom_event("wh-sec", &stale, "{}");
+        assert!(!is_signed_by_zoom(
+            "wh-sec",
+            Some(&stale),
+            Some(&stale_sig),
+            "{}",
+            now
+        ));
+
+        assert!(zoom_url_validation_answer("s", None).is_none());
+        assert!(zoom_url_validation_answer("s", Some("")).is_none());
+        assert!(zoom_url_validation_answer("s", Some("bad token!")).is_none());
+        assert!(zoom_url_validation_answer("s", Some(&"a".repeat(257))).is_none());
+        assert!(zoom_url_validation_answer("s", Some("valid_Token-1")).is_some());
+
+        assert!(read_zoom_deauthorization(&json!({"event": "other"}), "cid").is_none());
+        assert!(read_zoom_deauthorization(
+            &json!({"event": ZOOM_DEAUTHORIZED_EVENT, "payload": {"client_id": "wrong", "user_id": "u1"}}),
+            "cid"
+        )
+        .is_none());
+        assert_eq!(
+            read_zoom_deauthorization(
+                &json!({"event": ZOOM_DEAUTHORIZED_EVENT, "payload": {"client_id": "cid", "user_id": "u1"}}),
+                "cid"
+            ),
+            Some("u1".to_string())
+        );
+
+        // Token response parsing & ID token claims & Zoom API base validation.
+        assert!(parse_token_response(&json!({}), now).is_err());
+        assert!(parse_token_response(&json!({"access_token": "at"}), now).is_err());
+        let with_fb = parse_token_response_with_fallback(
+            &json!({"access_token": "at", "expires_in": -5}),
+            Some("prev-rt"),
+            now,
+        );
+        assert!(with_fb.is_ok());
+
+        assert!(decode_id_token_claims(None, "cid", "G").is_err());
+        assert!(decode_id_token_claims(Some("no-dots"), "cid", "G").is_err());
+        assert!(decode_id_token_claims(Some("a.***notb64***.c"), "cid", "G").is_err());
+        let arr_jwt = fake_jwt(&json!(["not-object"]));
+        assert!(decode_id_token_claims(Some(&arr_jwt), "cid", "G").is_err());
+        let aud_arr_jwt = fake_jwt(&json!({"aud": ["other", "cid"], "sub": "s1"}));
+        assert!(decode_id_token_claims(Some(&aud_arr_jwt), "cid", "G").is_ok());
+        let bad_aud_jwt = fake_jwt(&json!({"aud": 123, "sub": "s1"}));
+        assert!(decode_id_token_claims(Some(&bad_aud_jwt), "cid", "G").is_err());
+
+        assert_eq!(resolve_zoom_api_base(None, "https://def"), "https://def");
+        assert_eq!(
+            resolve_zoom_api_base(Some("not-a-url"), "https://def"),
+            "https://def"
+        );
+        assert_eq!(
+            resolve_zoom_api_base(Some("https://us02.zoom.us/foo"), "https://def"),
+            "https://us02.zoom.us/v2"
+        );
+        assert_eq!(
+            resolve_zoom_api_base(Some("https://api.zoomgov.com"), "https://def"),
+            "https://api.zoomgov.com/v2"
+        );
+        assert_eq!(
+            resolve_zoom_api_base(Some("http://api.zoom.us"), "https://def"),
+            "https://def"
+        );
+        assert_eq!(
+            resolve_zoom_api_base(Some("https://evil.example.com"), "https://def"),
+            "https://def"
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_exchange_refresh_revoke_and_oauth_trait_paths() -> TestResult {
+        let revokes = Arc::new(AtomicUsize::new(0));
+        let revokes_clone = revokes.clone();
+
+        let app = Router::new()
+            .route(
+                "/zoom/token",
+                post(|body: String| async move {
+                    if body.contains("code=no-scope") {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "access_token": "z-at",
+                                "refresh_token": "z-rt",
+                                "expires_in": 3600,
+                                "scope": "user:read"
+                            })),
+                        );
+                    }
+                    if body.contains("code=http-500") {
+                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})));
+                    }
+                    if body.contains("code=bad-user") {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "access_token": "z-at-bad-user",
+                                "refresh_token": "z-rt",
+                                "expires_in": 3600,
+                                "scope": "meeting:write:meeting"
+                            })),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "access_token": "z-at-ok",
+                            "refresh_token": "z-rt-new",
+                            "expires_in": 3600,
+                            "scope": "meeting:write:meeting"
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/zoom/v2/users/me",
+                get(|headers: HeaderMap| async move {
+                    let auth = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth.contains("z-at-bad-user") {
+                        return (StatusCode::OK, Json(json!({"email": "no-id@z.test"})));
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({"id": "zu-1", "email": "ada@z.test", "account_id": "za-1"})),
+                    )
+                }),
+            )
+            .route(
+                "/zoom/revoke",
+                post(move |body: String| {
+                    let c = revokes_clone.clone();
+                    async move {
+                        if body.contains("fail-revoke") {
+                            return StatusCode::BAD_GATEWAY;
+                        }
+                        c.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .route(
+                "/google/token",
+                post(|body: String| async move {
+                    if body.contains("code=no-scope") {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "access_token": "g-at",
+                                "refresh_token": "g-rt",
+                                "scope": "openid email"
+                            })),
+                        );
+                    }
+                    if body.contains("code=no-sub") {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "access_token": "g-at",
+                                "refresh_token": "g-rt",
+                                "scope": GOOGLE_MEET_SCOPE,
+                                "id_token": fake_jwt(&json!({"aud": "g-cid"}))
+                            })),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "access_token": "g-at-ok",
+                            "refresh_token": "g-rt-ok",
+                            "scope": GOOGLE_MEET_SCOPE,
+                            "id_token": fake_jwt(&json!({"aud": "g-cid", "sub": "gsub-1", "email": "g@ex.test", "hd": "ex.test"}))
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/google/revoke",
+                post(move |body: String| {
+                    let c = revokes.clone();
+                    async move {
+                        if body.contains("bad-tok") {
+                            return StatusCode::BAD_REQUEST;
+                        }
+                        c.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .route(
+                "/organizations/oauth2/v2.0/token",
+                post(|body: String| async move {
+                    let tid = Uuid::new_v4().to_string();
+                    if body.contains("code=consumer") {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "access_token": "m-at",
+                                "refresh_token": "m-rt",
+                                "scope": MICROSOFT_TEAMS_MEETING_PERMISSION,
+                                "id_token": fake_jwt(&json!({"aud": "m-cid", "tid": MICROSOFT_CONSUMER_TENANT_ID, "oid": "oid-1"}))
+                            })),
+                        );
+                    }
+                    if body.contains("code=no-scope") {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "access_token": "m-at",
+                                "refresh_token": "m-rt",
+                                "scope": "openid profile",
+                                "id_token": fake_jwt(&json!({"aud": "m-cid", "tid": tid, "oid": "oid-1"}))
+                            })),
+                        );
+                    }
+                    if body.contains("code=bad-tid") {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "access_token": "m-at",
+                                "refresh_token": "m-rt",
+                                "scope": MICROSOFT_TEAMS_MEETING_PERMISSION,
+                                "id_token": fake_jwt(&json!({"aud": "m-cid", "tid": "not-uuid", "oid": "oid-1"}))
+                            })),
+                        );
+                    }
+                    if body.contains("code=no-oid") {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "access_token": "m-at",
+                                "refresh_token": "m-rt",
+                                "scope": MICROSOFT_TEAMS_MEETING_PERMISSION,
+                                "id_token": fake_jwt(&json!({"aud": "m-cid", "tid": tid}))
+                            })),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "access_token": "m-at-ok",
+                            "refresh_token": "m-rt-ok",
+                            "scope": format!("https://graph.microsoft.com/{MICROSOFT_TEAMS_MEETING_PERMISSION}"),
+                            "id_token": fake_jwt(&json!({"aud": "m-cid", "tid": tid, "oid": "oid-ok", "upn": "u@corp.test"}))
+                        })),
+                    )
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cfg = VideoCallOAuthConfig {
+            zoom: Some(VideoCallAppCredentials {
+                client_id: "z-cid".to_string(),
+                client_secret: "z-sec".to_string(),
+                tenant_id: None,
+            }),
+            zoom_events_client_id: Some("z-cid".to_string()),
+            zoom_webhook_secret_token: Some("z-wh".to_string()),
+            google_meet: Some(VideoCallAppCredentials {
+                client_id: "g-cid".to_string(),
+                client_secret: "g-sec".to_string(),
+                tenant_id: None,
+            }),
+            microsoft_teams: Some(VideoCallAppCredentials {
+                client_id: "m-cid".to_string(),
+                client_secret: "m-sec".to_string(),
+                tenant_id: None,
+            }),
+            zoom_authorize_url: format!("{base}/zoom/authorize"),
+            zoom_token_url: format!("{base}/zoom/token"),
+            zoom_revoke_url: format!("{base}/zoom/revoke"),
+            zoom_api_base_url: format!("{base}/zoom/v2"),
+            google_authorize_url: format!("{base}/google/authorize"),
+            google_token_url: format!("{base}/google/token"),
+            google_revoke_url: format!("{base}/google/revoke"),
+            microsoft_sign_in_origin: base.clone(),
+            microsoft_graph_origin: base.clone(),
+            microsoft_cloud_error: None,
+            ssrf_policy: loopback_ssrf(),
+        };
+        let live = LiveVideoCallOAuthProvider::new(cfg.clone());
+        let platform = PlatformConfig::default();
+        let now = Utc::now();
+
+        // Authorization URLs including Teams with record_and_transcribe = true and error paths.
+        let teams_rec_url = live.build_authorization_url(
+            &platform,
+            VideoCallOAuthProviderKind::MicrosoftTeams,
+            "st-1",
+            true,
+        )?;
+        assert!(teams_rec_url.contains("OnlineMeetingTranscript.Read.All"));
+        assert!(live
+            .build_authorization_url(&platform, VideoCallOAuthProviderKind::Zoom, "st-1", false)
+            .is_ok());
+        assert!(live
+            .build_authorization_url(
+                &platform,
+                VideoCallOAuthProviderKind::GoogleMeet,
+                "st-1",
+                false
+            )
+            .is_ok());
+
+        let mut bad_cloud = cfg.clone();
+        bad_cloud.microsoft_cloud_error = Some("bad cloud".to_string());
+        let bad_live = LiveVideoCallOAuthProvider::new(bad_cloud);
+        assert!(bad_live
+            .build_authorization_url(
+                &platform,
+                VideoCallOAuthProviderKind::MicrosoftTeams,
+                "st",
+                false
+            )
+            .is_err());
+        assert!(bad_live
+            .exchange_code(
+                &platform,
+                VideoCallOAuthProviderKind::MicrosoftTeams,
+                "c",
+                false
+            )
+            .await
+            .is_err());
+        assert!(bad_live
+            .refresh_tokens(VideoCallOAuthProviderKind::MicrosoftTeams, "rt", None, now)
+            .await
+            .is_err());
+
+        // Exchange code success + failure modes across Zoom, Google Meet, and Microsoft Teams.
+        assert!(live
+            .exchange_code(&platform, VideoCallOAuthProviderKind::Zoom, "ok", false)
+            .await
+            .is_ok());
+        assert!(matches!(
+            live.exchange_code(
+                &platform,
+                VideoCallOAuthProviderKind::Zoom,
+                "no-scope",
+                false
+            )
+            .await,
+            Err(ExchangeFailure::PermissionNotGranted)
+        ));
+        assert!(matches!(
+            live.exchange_code(
+                &platform,
+                VideoCallOAuthProviderKind::Zoom,
+                "bad-user",
+                false
+            )
+            .await,
+            Err(ExchangeFailure::CouldNotFinish(_))
+        ));
+        assert!(matches!(
+            live.exchange_code(
+                &platform,
+                VideoCallOAuthProviderKind::Zoom,
+                "http-500",
+                false
+            )
+            .await,
+            Err(ExchangeFailure::CouldNotFinish(_))
+        ));
+
+        assert!(live
+            .exchange_code(
+                &platform,
+                VideoCallOAuthProviderKind::GoogleMeet,
+                "ok",
+                false
+            )
+            .await
+            .is_ok());
+        assert!(matches!(
+            live.exchange_code(
+                &platform,
+                VideoCallOAuthProviderKind::GoogleMeet,
+                "no-scope",
+                false
+            )
+            .await,
+            Err(ExchangeFailure::PermissionNotGranted)
+        ));
+        assert!(matches!(
+            live.exchange_code(
+                &platform,
+                VideoCallOAuthProviderKind::GoogleMeet,
+                "no-sub",
+                false
+            )
+            .await,
+            Err(ExchangeFailure::CouldNotFinish(_))
+        ));
+
+        let ms_ok = live
+            .exchange_code(
+                &platform,
+                VideoCallOAuthProviderKind::MicrosoftTeams,
+                "ok",
+                false,
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(ms_ok.account.label, "u@corp.test");
+        assert!(matches!(
+            live.exchange_code(
+                &platform,
+                VideoCallOAuthProviderKind::MicrosoftTeams,
+                "consumer",
+                false
+            )
+            .await,
+            Err(ExchangeFailure::WorkAccountRequired)
+        ));
+        assert!(matches!(
+            live.exchange_code(
+                &platform,
+                VideoCallOAuthProviderKind::MicrosoftTeams,
+                "no-scope",
+                false
+            )
+            .await,
+            Err(ExchangeFailure::PermissionNotGranted)
+        ));
+        assert!(matches!(
+            live.exchange_code(
+                &platform,
+                VideoCallOAuthProviderKind::MicrosoftTeams,
+                "bad-tid",
+                false
+            )
+            .await,
+            Err(ExchangeFailure::CouldNotFinish(_))
+        ));
+        assert!(matches!(
+            live.exchange_code(
+                &platform,
+                VideoCallOAuthProviderKind::MicrosoftTeams,
+                "no-oid",
+                false
+            )
+            .await,
+            Err(ExchangeFailure::CouldNotFinish(_))
+        ));
+
+        // Refresh tokens across all 3 providers.
+        assert!(live
+            .refresh_tokens(VideoCallOAuthProviderKind::Zoom, "rt", None, now)
+            .await
+            .is_ok());
+        assert!(live
+            .refresh_tokens(VideoCallOAuthProviderKind::GoogleMeet, "rt", None, now)
+            .await
+            .is_ok());
+        assert!(live
+            .refresh_tokens(
+                VideoCallOAuthProviderKind::MicrosoftTeams,
+                "rt",
+                Some("custom-scope"),
+                now
+            )
+            .await
+            .is_ok());
+
+        // Revoke tokens across all 3 providers (fresh access token, expired -> refresh-then-revoke, errors).
+        assert!(live
+            .revoke_tokens(VideoCallOAuthProviderKind::MicrosoftTeams, &json!({}), now)
+            .await
+            .is_ok());
+        assert!(live
+            .revoke_tokens(
+                VideoCallOAuthProviderKind::GoogleMeet,
+                &json!({"accessToken": "g-at"}),
+                now
+            )
+            .await
+            .is_ok());
+        assert!(live
+            .revoke_tokens(VideoCallOAuthProviderKind::GoogleMeet, &json!({}), now)
+            .await
+            .is_err());
+        assert!(live
+            .revoke_tokens(
+                VideoCallOAuthProviderKind::GoogleMeet,
+                &json!({"refreshToken": "bad-tok"}),
+                now
+            )
+            .await
+            .is_err());
+        let future_exp = (now + chrono::Duration::minutes(30)).to_rfc3339();
+        assert!(live
+            .revoke_tokens(
+                VideoCallOAuthProviderKind::Zoom,
+                &json!({"accessToken": "fresh-at", "accessTokenExpiresAt": future_exp}),
+                now
+            )
+            .await
+            .is_ok());
+        assert!(live
+            .revoke_tokens(
+                VideoCallOAuthProviderKind::Zoom,
+                &json!({"refreshToken": "expired-triggers-refresh"}),
+                now
+            )
+            .await
+            .is_ok());
+        assert!(live
+            .revoke_tokens(VideoCallOAuthProviderKind::Zoom, &json!({}), now)
+            .await
+            .is_err());
+
+        // OAuthProvider trait methods.
+        assert!(live.as_video_call_oauth().is_some());
+        assert!(live.authorize_url("zoom", "st").await.is_ok());
+        assert!(live.authorize_url("unknown", "st").await.is_err());
+        assert!(live.handle_callback("zoom", "c", None).await.is_ok());
+        assert!(live.handle_callback("unknown", "c", None).await.is_err());
+        assert!(live
+            .handle_webhook_event(
+                "zoom",
+                &json!({"event": ZOOM_URL_VALIDATION_EVENT, "payload": {"plainToken": "tok-1"}})
+            )
+            .await
+            .is_ok());
+        assert!(live
+            .handle_webhook_event(
+                "zoom",
+                &json!({"event": ZOOM_URL_VALIDATION_EVENT, "payload": {}})
+            )
+            .await
+            .is_err());
+        assert!(live
+            .handle_webhook_event("zoom", &json!({"event": "meeting.ended"}))
+            .await
+            .is_ok());
+
+        let unconfigured = LiveVideoCallOAuthProvider::new(VideoCallOAuthConfig::default());
+        assert!(unconfigured
+            .handle_callback("zoom", "c", None)
+            .await
+            .is_err());
+        assert!(unconfigured
+            .handle_webhook_event("zoom", &json!({}))
+            .await
+            .is_err());
+
+        // Handler error paths without PG: unknown provider, missing code, provider error,
+        // unconfigured provider, ExchangeFailure variants, zoom events unconfigured & bad sig.
+        let state = Arc::new(PlatformDomainState::in_memory());
+        let anon_hdrs =
+            crate::connect_callback::tests::anonymous_request_headers(Arc::clone(&state)).await?;
+        assert!(
+            handle_authorize_url(&state, &live, &anon_hdrs, "bogus", &HashMap::new())
+                .await
+                .is_err()
+        );
+        assert!(
+            handle_callback(&state, &live, &HeaderMap::new(), "bogus", &HashMap::new())
+                .await
+                .is_err()
+        );
+        assert!(!is_recording_incident_calls(&state, "not-a-uuid").await);
+
+        let mint_cb = |provider_flow: WorkspaceOAuthFlow,
+                       payload: Option<serde_json::Map<String, Value>>| {
+            let state_c = Arc::clone(&state);
+            async move {
+                let created = crate::oauth_state::create_oauth_state(
+                    state_c.oauth_state_cache.as_ref(),
+                    &state_c.config,
+                    &HeaderMap::new(),
+                    provider_flow,
+                    &Uuid::new_v4().to_string(),
+                    &Uuid::new_v4().to_string(),
+                    crate::oauth_state::ConnectStartPage::ProjectSettings,
+                    false,
+                    payload,
+                )
+                .await
+                .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+                let cookie_val = created
+                    .set_cookie
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                let mut hdrs = HeaderMap::new();
+                hdrs.insert(
+                    axum::http::header::COOKIE,
+                    HeaderValue::from_str(&cookie_val)?,
+                );
+                Ok::<(String, HeaderMap), Box<dyn std::error::Error>>((created.state, hdrs))
+            }
+        };
+
+        // Provider-reported error in query -> error=cancelled.
+        let (st_tok, hdrs) = mint_cb(WorkspaceOAuthFlow::VideoCallZoomConnect, None).await?;
+        let mut q = HashMap::new();
+        q.insert("state".to_string(), st_tok);
+        q.insert("error".to_string(), "access_denied".to_string());
+        let resp = handle_callback(&state, &live, &hdrs, "zoom", &q).await?;
+        assert!(resp
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("error=cancelled"));
+
+        // Unconfigured provider -> error=not-configured.
+        let (st_tok, hdrs) = mint_cb(WorkspaceOAuthFlow::VideoCallZoomConnect, None).await?;
+        let mut q = HashMap::new();
+        q.insert("state".to_string(), st_tok);
+        q.insert("code".to_string(), "c".to_string());
+        let resp = handle_callback(&state, &unconfigured, &hdrs, "zoom", &q).await?;
+        assert!(resp
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("error=not-configured"));
+
+        // Missing code -> error=could-not-finish.
+        let (st_tok, hdrs) = mint_cb(WorkspaceOAuthFlow::VideoCallZoomConnect, None).await?;
+        let mut q = HashMap::new();
+        q.insert("state".to_string(), st_tok);
+        let resp = handle_callback(&state, &live, &hdrs, "zoom", &q).await?;
+        assert!(resp
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("error=could-not-finish"));
+
+        // ExchangeFailure variants through handle_callback:
+        // Zoom missing required scope -> PermissionNotGranted.
+        let (st_tok, hdrs) = mint_cb(WorkspaceOAuthFlow::VideoCallZoomConnect, None).await?;
+        let mut q = HashMap::new();
+        q.insert("state".to_string(), st_tok);
+        q.insert("code".to_string(), "no-scope".to_string());
+        let resp = handle_callback(&state, &live, &hdrs, "zoom", &q).await?;
+        assert!(resp
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("error=video-call-permission-not-granted"));
+
+        // Teams consumer tenant -> WorkAccountRequired.
+        let (st_tok, hdrs) =
+            mint_cb(WorkspaceOAuthFlow::VideoCallMicrosoftTeamsConnect, None).await?;
+        let mut q = HashMap::new();
+        q.insert("state".to_string(), st_tok);
+        q.insert("code".to_string(), "consumer".to_string());
+        let resp = handle_callback(&state, &live, &hdrs, "microsoft-teams", &q).await?;
+        assert!(resp
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("error=video-call-work-account-required"));
+
+        // Google missing sub -> CouldNotFinish.
+        let (st_tok, hdrs) = mint_cb(WorkspaceOAuthFlow::VideoCallGoogleMeetConnect, None).await?;
+        let mut q = HashMap::new();
+        q.insert("state".to_string(), st_tok);
+        q.insert("code".to_string(), "no-sub".to_string());
+        let resp = handle_callback(&state, &live, &hdrs, "google-meet", &q).await?;
+        assert!(resp
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("error=could-not-finish"));
+
+        // Valid Google exchange without PG -> connect_with_sign_in returns synthetic id -> connected=.
+        let (st_tok, hdrs) = mint_cb(WorkspaceOAuthFlow::VideoCallGoogleMeetConnect, None).await?;
+        let mut q = HashMap::new();
+        q.insert("state".to_string(), st_tok);
+        q.insert("code".to_string(), "ok".to_string());
+        let resp = handle_callback(&state, &live, &hdrs, "google-meet", &q).await?;
+        assert!(resp
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("connected="));
+
+        // Zoom webhook unconfigured & bad signature & missing validation token.
+        assert!(
+            handle_zoom_events(&state, &unconfigured, &HeaderMap::new(), "{}".into())
+                .await
+                .is_err()
+        );
+        assert!(
+            handle_zoom_events(&state, &live, &HeaderMap::new(), "{}".into())
+                .await
+                .is_err()
+        );
+        let mut bad_val_hdrs = HeaderMap::new();
+        let body_bytes = json!({"event": ZOOM_URL_VALIDATION_EVENT, "payload": {}}).to_string();
+        let ts_now = state.config.now().timestamp().to_string();
+        let sig_now = sign_zoom_event("z-wh", &ts_now, &body_bytes);
+        bad_val_hdrs.insert(ZOOM_TIMESTAMP_HEADER, HeaderValue::from_str(&ts_now)?);
+        bad_val_hdrs.insert(ZOOM_SIGNATURE_HEADER, HeaderValue::from_str(&sig_now)?);
+        assert!(
+            handle_zoom_events(&state, &live, &bad_val_hdrs, body_bytes.into())
+                .await
+                .is_err()
+        );
+        // remove_sign_in without PG returns Ok(0).
+        assert_eq!(
+            remove_sign_in(&state, VideoCallOAuthProviderKind::Zoom, "acct-1", "gone").await?,
+            0
+        );
+        assert_eq!(
+            remove_sign_in(&state, VideoCallOAuthProviderKind::Zoom, "  ", "gone").await?,
+            0
+        );
+
+        // Live PG test for revoke_sign_in_if_unused + find_unused_connection_name + remove_sign_in marking IncidentVideoCall.
+        if let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
+            let proj = Uuid::new_v4();
+            let user = Uuid::new_v4();
+            let state_id = Uuid::new_v4();
+            let sev_id = Uuid::new_v4();
+            let inc_id = Uuid::new_v4();
+            let call_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "recordAndTranscribeIncidentCalls") VALUES ($1, 1, 'VC', $2, true)"#,
+            )
+            .bind(proj)
+            .bind(format!("vc-{}", proj.simple()))
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug") VALUES ($1, 1, $2, 'U', $3)"#,
+            )
+            .bind(user)
+            .bind(format!("vc-{}@ex.test", user.simple()))
+            .bind(format!("vc-{}", user.simple()))
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1, 1, $2, 'Open', 'open', '#000', 1)"#,
+            )
+            .bind(state_id)
+            .bind(proj)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1, 1, $2, 'S1', 's1', '#f00', 1)"#,
+            )
+            .bind(sev_id)
+            .bind(proj)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "incidentNumber") VALUES ($1, 1, $2, 'T', $3, $4, $5, 1)"#,
+            )
+            .bind(inc_id)
+            .bind(proj)
+            .bind(format!("inc-{}", inc_id.simple()))
+            .bind(state_id)
+            .bind(sev_id)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "IncidentVideoCall" ("_id", "version", "projectId", "incidentId", "provider", "joinUrl", "transcriptSignInAccountId") VALUES ($1, 1, $2, $3, 'Zoom', 'https://zoom.us/j/1', 'acct-z1')"#,
+            )
+            .bind(call_id)
+            .bind(proj)
+            .bind(inc_id)
+            .execute(&pool)
+            .await?;
+            let conn_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "VideoCallConnection" ("_id", "version", "projectId", "name", "provider", "authMethod", "connectedAccountId", "secrets") VALUES ($1, 1, $2, 'Zoom', 'Zoom', 'OAuth', 'acct-z1', '{}')"#,
+            )
+            .bind(conn_id)
+            .bind(proj)
+            .execute(&pool)
+            .await?;
+
+            let base_state = PlatformDomainState::in_memory();
+            let pg_store = crate::pg_store::PgPlatformStore::new(pool.clone(), &base_state.config);
+            let pg_state = PlatformDomainState {
+                store: Arc::new(pg_store),
+                ..base_state
+            };
+            assert!(is_recording_incident_calls(&pg_state, &proj.to_string()).await);
+            assert!(!is_recording_incident_calls(&pg_state, "not-a-uuid").await);
+            assert_eq!(
+                find_unused_connection_name(&pool, proj, "Zoom").await?,
+                "Zoom 2"
+            );
+            assert!(
+                !revoke_sign_in_if_unused(
+                    &pool,
+                    &live,
+                    VideoCallOAuthProviderKind::Zoom,
+                    "",
+                    &json!({}),
+                    now
+                )
+                .await?
+            );
+            assert!(
+                !revoke_sign_in_if_unused(
+                    &pool,
+                    &live,
+                    VideoCallOAuthProviderKind::Zoom,
+                    "acct-z1",
+                    &json!({"accessToken": "fresh-at", "accessTokenExpiresAt": future_exp}),
+                    now
+                )
+                .await?
+            );
+
+            // Zoom app_deauthorized webhook removes sign-in & marks IncidentVideoCall.
+            let deauth_body = json!({
+                "event": ZOOM_DEAUTHORIZED_EVENT,
+                "payload": { "client_id": "z-cid", "user_id": "acct-z1" }
+            })
+            .to_string();
+            let deauth_ts = pg_state.config.now().timestamp().to_string();
+            let deauth_sig = sign_zoom_event("z-wh", &deauth_ts, &deauth_body);
+            let mut deauth_hdrs = HeaderMap::new();
+            deauth_hdrs.insert(ZOOM_TIMESTAMP_HEADER, HeaderValue::from_str(&deauth_ts)?);
+            deauth_hdrs.insert(ZOOM_SIGNATURE_HEADER, HeaderValue::from_str(&deauth_sig)?);
+            let deauth_resp =
+                handle_zoom_events(&pg_state, &live, &deauth_hdrs, deauth_body.into()).await?;
+            assert_eq!(deauth_resp.status(), StatusCode::OK);
+
+            assert!(
+                revoke_sign_in_if_unused(
+                    &pool,
+                    &live,
+                    VideoCallOAuthProviderKind::Zoom,
+                    "acct-z1",
+                    &json!({"accessToken": "fresh-at", "accessTokenExpiresAt": future_exp}),
+                    now
+                )
+                .await?
+            );
+
+            // assert_may_finish branches with live PG: invalid UUID, missing user, blocked user,
+            // master admin existing & missing project, non-member.
+            let make_rec = |p: String, u: String| crate::oauth_state::WorkspaceOAuthStateRecord {
+                flow: WorkspaceOAuthFlow::VideoCallZoomConnect,
+                project_id: p,
+                user_id: u,
+                start_page: crate::oauth_state::ConnectStartPage::ProjectSettings,
+                browser_binding_hash: String::new(),
+                expires_at: None,
+                expires_at_ms: None,
+                tenant_id: None,
+                oidc_nonce: None,
+                payload: None,
+            };
+            assert_eq!(
+                assert_may_finish(&pg_state, &make_rec("bad".into(), user.to_string()), false)
+                    .await,
+                Err(ConnectCallbackError::NoPermission)
+            );
+            assert_eq!(
+                assert_may_finish(
+                    &pg_state,
+                    &make_rec(proj.to_string(), Uuid::new_v4().to_string()),
+                    false
+                )
+                .await,
+                Err(ConnectCallbackError::NoPermission)
+            );
+            // Non-member user -> NoPermission.
+            assert_eq!(
+                assert_may_finish(
+                    &pg_state,
+                    &make_rec(proj.to_string(), user.to_string()),
+                    false
+                )
+                .await,
+                Err(ConnectCallbackError::NoPermission)
+            );
+            // Blocked user -> NoPermission.
+            sqlx::query(r#"UPDATE "User" SET "isBlocked" = true WHERE "_id" = $1"#)
+                .bind(user)
+                .execute(&pool)
+                .await?;
+            assert_eq!(
+                assert_may_finish(
+                    &pg_state,
+                    &make_rec(proj.to_string(), user.to_string()),
+                    false
+                )
+                .await,
+                Err(ConnectCallbackError::NoPermission)
+            );
+            // Master admin -> Ok for existing project, NoPermission for missing project.
+            sqlx::query(
+                r#"UPDATE "User" SET "isBlocked" = false, "isMasterAdmin" = true WHERE "_id" = $1"#,
+            )
+            .bind(user)
+            .execute(&pool)
+            .await?;
+            assert!(assert_may_finish(
+                &pg_state,
+                &make_rec(proj.to_string(), user.to_string()),
+                false
+            )
+            .await
+            .is_ok());
+            assert_eq!(
+                assert_may_finish(
+                    &pg_state,
+                    &make_rec(Uuid::new_v4().to_string(), user.to_string()),
+                    false
+                )
+                .await,
+                Err(ConnectCallbackError::NoPermission)
+            );
+
+            // connect_with_sign_in error branches: invalid UUIDs, reconnect missing & wrong provider.
+            let sample_grant = VideoCallOAuthGrant {
+                tokens: VideoCallOAuthTokens {
+                    access_token: "at".into(),
+                    refresh_token: "rt".into(),
+                    access_token_expires_at: now + chrono::Duration::hours(1),
+                    scope: Some("s".into()),
+                    api_base_url: Some("https://api.zoom.us/v2".into()),
+                },
+                account: VideoCallOAuthAccount {
+                    external_user_id: "acct-z2".into(),
+                    external_account_id: Some("org-z2".into()),
+                    label: "Z2".into(),
+                },
+            };
+            assert!(connect_with_sign_in(
+                &pg_state,
+                &make_rec("bad".into(), user.to_string()),
+                VideoCallOAuthProviderKind::Zoom,
+                &sample_grant,
+                None,
+            )
+            .await
+            .is_err());
+            assert!(connect_with_sign_in(
+                &pg_state,
+                &make_rec(proj.to_string(), "bad".into()),
+                VideoCallOAuthProviderKind::Zoom,
+                &sample_grant,
+                None,
+            )
+            .await
+            .is_err());
+            // Reconnect missing ID -> err.
+            assert!(connect_with_sign_in(
+                &pg_state,
+                &make_rec(proj.to_string(), user.to_string()),
+                VideoCallOAuthProviderKind::Zoom,
+                &sample_grant,
+                Some(Uuid::new_v4()),
+            )
+            .await
+            .is_err());
+            // Reconnect existing Zoom connection as GoogleMeet -> wrong provider error.
+            assert!(connect_with_sign_in(
+                &pg_state,
+                &make_rec(proj.to_string(), user.to_string()),
+                VideoCallOAuthProviderKind::GoogleMeet,
+                &sample_grant,
+                Some(conn_id),
+            )
+            .await
+            .is_err());
+            // Reconnect existing Zoom connection as Zoom -> succeeds and returns conn_id.
+            let updated_id = connect_with_sign_in(
+                &pg_state,
+                &make_rec(proj.to_string(), user.to_string()),
+                VideoCallOAuthProviderKind::Zoom,
+                &sample_grant,
+                Some(conn_id),
+            )
+            .await?;
+            assert_eq!(updated_id, conn_id.to_string());
+            // New connection insert -> creates "Zoom 2".
+            let created_grant = VideoCallOAuthGrant {
+                account: VideoCallOAuthAccount {
+                    external_user_id: "acct-z3".into(),
+                    external_account_id: None,
+                    label: "Z3".into(),
+                },
+                ..sample_grant
+            };
+            let new_id = connect_with_sign_in(
+                &pg_state,
+                &make_rec(proj.to_string(), user.to_string()),
+                VideoCallOAuthProviderKind::Zoom,
+                &created_grant,
+                None,
+            )
+            .await?;
+            assert_ne!(new_id, conn_id.to_string());
+
+            // Exercise assert_may_start & handle_authorize_url across principal, RBAC,
+            // blocked user/project, and reconnect branches.
+            let pg_arc = Arc::new(pg_state);
+            let api_hdrs = crate::connect_callback::tests::api_key_request_headers(
+                Arc::clone(&pg_arc),
+                &proj.to_string(),
+                false,
+            )
+            .await?;
+            assert!(matches!(
+                handle_authorize_url(&pg_arc, &live, &api_hdrs, "zoom", &HashMap::new()).await,
+                Err(PlatformError::NotAuthorized(_))
+            ));
+
+            let no_tenant_hdrs = crate::connect_callback::tests::session_request_headers(
+                Arc::clone(&pg_arc),
+                &user.to_string(),
+                None,
+                &[],
+                false,
+            )
+            .await?;
+            assert!(matches!(
+                handle_authorize_url(&pg_arc, &live, &no_tenant_hdrs, "zoom", &HashMap::new())
+                    .await,
+                Err(PlatformError::BadData(_))
+            ));
+
+            let non_member_hdrs = crate::connect_callback::tests::session_request_headers(
+                Arc::clone(&pg_arc),
+                &user.to_string(),
+                Some(&proj.to_string()),
+                &[],
+                false,
+            )
+            .await?;
+            assert!(matches!(
+                handle_authorize_url(&pg_arc, &live, &non_member_hdrs, "zoom", &HashMap::new())
+                    .await,
+                Err(PlatformError::NotAuthorized(_))
+            ));
+
+            let read_perm_hdrs = crate::connect_callback::tests::session_request_headers(
+                Arc::clone(&pg_arc),
+                &user.to_string(),
+                Some(&proj.to_string()),
+                &["ReadProject"],
+                false,
+            )
+            .await?;
+            assert!(matches!(
+                handle_authorize_url(&pg_arc, &live, &read_perm_hdrs, "zoom", &HashMap::new())
+                    .await,
+                Err(PlatformError::NotAuthorized(_))
+            ));
+
+            let missing_user_hdrs = crate::connect_callback::tests::session_request_headers(
+                Arc::clone(&pg_arc),
+                &Uuid::new_v4().to_string(),
+                Some(&proj.to_string()),
+                &["ProjectOwner"],
+                false,
+            )
+            .await?;
+            assert!(matches!(
+                handle_authorize_url(&pg_arc, &live, &missing_user_hdrs, "zoom", &HashMap::new())
+                    .await,
+                Err(PlatformError::NotAuthorized(_))
+            ));
+
+            let owner_hdrs = crate::connect_callback::tests::session_request_headers(
+                Arc::clone(&pg_arc),
+                &user.to_string(),
+                Some(&proj.to_string()),
+                &["ProjectOwner"],
+                false,
+            )
+            .await?;
+            // Blocked user -> NotAuthorized.
+            sqlx::query(
+                r#"UPDATE "User" SET "isBlocked" = true, "isMasterAdmin" = false WHERE "_id" = $1"#,
+            )
+            .bind(user)
+            .execute(&pool)
+            .await?;
+            assert!(matches!(
+                handle_authorize_url(&pg_arc, &live, &owner_hdrs, "zoom", &HashMap::new()).await,
+                Err(PlatformError::NotAuthorized(_))
+            ));
+            // Blocked project (non-master-admin) -> NotAuthorized.
+            sqlx::query(r#"UPDATE "User" SET "isBlocked" = false WHERE "_id" = $1"#)
+                .bind(user)
+                .execute(&pool)
+                .await?;
+            sqlx::query(r#"UPDATE "Project" SET "isBlocked" = true WHERE "_id" = $1"#)
+                .bind(proj)
+                .execute(&pool)
+                .await?;
+            assert!(matches!(
+                handle_authorize_url(&pg_arc, &live, &owner_hdrs, "zoom", &HashMap::new()).await,
+                Err(PlatformError::NotAuthorized(_))
+            ));
+            // Unblock project: reconnect wrong provider -> BadData; valid reconnect -> 200 OK;
+            // unconfigured provider -> BadData; Teams with record_and_transcribe -> 200 OK.
+            sqlx::query(r#"UPDATE "Project" SET "isBlocked" = false WHERE "_id" = $1"#)
+                .bind(proj)
+                .execute(&pool)
+                .await?;
+            let mut bad_reconn = HashMap::new();
+            bad_reconn.insert(
+                VIDEO_CALL_RECONNECT_QUERY_PARAM.to_string(),
+                conn_id.to_string(),
+            );
+            assert!(matches!(
+                handle_authorize_url(&pg_arc, &live, &owner_hdrs, "google-meet", &bad_reconn).await,
+                Err(PlatformError::BadData(_))
+            ));
+            let ok_reconn =
+                handle_authorize_url(&pg_arc, &live, &owner_hdrs, "zoom", &bad_reconn).await?;
+            assert_eq!(ok_reconn.status(), StatusCode::OK);
+            assert!(ok_reconn
+                .headers()
+                .contains_key(axum::http::header::SET_COOKIE));
+            let teams_ok = handle_authorize_url(
+                &pg_arc,
+                &live,
+                &owner_hdrs,
+                "microsoft-teams",
+                &HashMap::new(),
+            )
+            .await?;
+            assert_eq!(teams_ok.status(), StatusCode::OK);
+            assert!(matches!(
+                handle_authorize_url(&pg_arc, &unconfigured, &owner_hdrs, "zoom", &HashMap::new())
+                    .await,
+                Err(PlatformError::BadData(_))
+            ));
+        }
+
+        server.abort();
+        Ok(())
+    }
+}

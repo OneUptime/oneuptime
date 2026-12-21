@@ -1473,3 +1473,669 @@ pub async fn handle_mattermost_auth_user(
     );
     redirect_response(&dest)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+
+    #[test]
+    fn provider_error_outcome_and_pending_state_move_mappings() {
+        for (provider, slug, is_video) in [
+            (ConnectProvider::Slack, "slack", false),
+            (ConnectProvider::MicrosoftTeams, "microsoft-teams", false),
+            (ConnectProvider::Matrix, "matrix", false),
+            (ConnectProvider::Mattermost, "mattermost", false),
+            (ConnectProvider::Zoom, "zoom", true),
+            (ConnectProvider::GoogleMeet, "google-meet", true),
+            (
+                ConnectProvider::MicrosoftTeamsMeetings,
+                "microsoft-teams-meetings",
+                true,
+            ),
+        ] {
+            assert_eq!(provider.as_str(), slug);
+            assert_eq!(provider.is_video_call(), is_video);
+            for start in [
+                ConnectStartPage::ProjectSettings,
+                ConnectStartPage::UserSettings,
+                ConnectStartPage::MemberOnboarding,
+            ] {
+                assert!(!page_path(provider, start).is_empty());
+            }
+        }
+
+        for (err, code) in [
+            (ConnectCallbackError::LinkInvalid, "link-invalid"),
+            (ConnectCallbackError::NoPermission, "no-permission"),
+            (ConnectCallbackError::NotAMember, "not-a-member"),
+            (ConnectCallbackError::PlanRequired, "plan-required"),
+            (ConnectCallbackError::Cancelled, "cancelled"),
+            (ConnectCallbackError::NotConfigured, "not-configured"),
+            (ConnectCallbackError::CouldNotFinish, "could-not-finish"),
+            (
+                ConnectCallbackError::MattermostNotConnected,
+                "mattermost-not-connected",
+            ),
+            (
+                ConnectCallbackError::VideoCallPermissionNotGranted,
+                "video-call-permission-not-granted",
+            ),
+            (
+                ConnectCallbackError::VideoCallWorkAccountRequired,
+                "video-call-work-account-required",
+            ),
+            (
+                ConnectCallbackError::SlackOtherWorkspace,
+                "slack-other-workspace",
+            ),
+            (
+                ConnectCallbackError::SlackNotInstalled,
+                "slack-not-installed",
+            ),
+            (
+                ConnectCallbackError::SlackOtherAccount,
+                "slack-other-account",
+            ),
+            (ConnectCallbackError::TeamsOtherTenant, "teams-other-tenant"),
+            (ConnectCallbackError::TeamsNoTeams, "teams-no-teams"),
+            (
+                ConnectCallbackError::TeamsOtherAccount,
+                "teams-other-account",
+            ),
+        ] {
+            assert_eq!(err.as_str(), code);
+        }
+
+        for (outcome, text, points) in [
+            (ConnectRequestOutcome::Done, "done", true),
+            (ConnectRequestOutcome::Answered, "answered", true),
+            (ConnectRequestOutcome::PressAgain, "again", false),
+            (ConnectRequestOutcome::RunAgain, "run", false),
+            (ConnectRequestOutcome::AskAgain, "ask", false),
+            (ConnectRequestOutcome::Expired, "expired", false),
+            (ConnectRequestOutcome::NotAnswered, "unanswered", false),
+        ] {
+            assert_eq!(outcome.as_str(), text);
+            assert_eq!(outcome.points_to_chat_answer(), points);
+        }
+
+        assert_eq!(again_outcome(None), ConnectRequestOutcome::Answered);
+        assert_eq!(
+            again_outcome(Some(&WorkspaceConnectRequestAgain {
+                kind: WorkspaceConnectRequestAgainKind::Question,
+                label: None,
+            })),
+            ConnectRequestOutcome::AskAgain
+        );
+        assert_eq!(
+            again_outcome(Some(&WorkspaceConnectRequestAgain {
+                kind: WorkspaceConnectRequestAgainKind::Command,
+                label: None,
+            })),
+            ConnectRequestOutcome::RunAgain
+        );
+        assert_eq!(
+            again_outcome(Some(&WorkspaceConnectRequestAgain {
+                kind: WorkspaceConnectRequestAgainKind::Button,
+                label: None,
+            })),
+            ConnectRequestOutcome::PressAgain
+        );
+        assert_eq!(
+            again_outcome(Some(&WorkspaceConnectRequestAgain {
+                kind: WorkspaceConnectRequestAgainKind::MenuItem,
+                label: None,
+            })),
+            ConnectRequestOutcome::PressAgain
+        );
+
+        for (event_type, kind, expected_table) in [
+            (
+                "Incident",
+                WorkspacePendingActionKind::Acknowledge,
+                "Incident",
+            ),
+            ("Incident", WorkspacePendingActionKind::Resolve, "Incident"),
+            ("Alert", WorkspacePendingActionKind::Acknowledge, "Alert"),
+            ("Alert", WorkspacePendingActionKind::Resolve, "Alert"),
+            (
+                "IncidentEpisode",
+                WorkspacePendingActionKind::Acknowledge,
+                "IncidentEpisode",
+            ),
+            (
+                "IncidentEpisode",
+                WorkspacePendingActionKind::Resolve,
+                "IncidentEpisode",
+            ),
+            (
+                "AlertEpisode",
+                WorkspacePendingActionKind::Acknowledge,
+                "AlertEpisode",
+            ),
+            (
+                "AlertEpisode",
+                WorkspacePendingActionKind::Resolve,
+                "AlertEpisode",
+            ),
+            (
+                "ScheduledMaintenance",
+                WorkspacePendingActionKind::MarkAsOngoing,
+                "ScheduledMaintenance",
+            ),
+            (
+                "ScheduledMaintenance",
+                WorkspacePendingActionKind::MarkAsComplete,
+                "ScheduledMaintenance",
+            ),
+        ] {
+            let mv = pending_state_move(event_type, kind);
+            assert_eq!(mv.map(|m| m.record_table), Some(expected_table));
+        }
+        assert!(
+            pending_state_move("Incident", WorkspacePendingActionKind::SavePrivateNote).is_none()
+        );
+        assert!(pending_state_move("Unknown", WorkspacePendingActionKind::Acknowledge).is_none());
+    }
+
+    #[tokio::test]
+    async fn connect_request_and_mattermost_callback_edge_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let cache = LocalCacheBackend::new(64);
+        let now = Utc::now();
+
+        // Malformed token fails fast on peek and take.
+        assert!(peek_connect_request(&cache, now, "short", "Slack", "p1")
+            .await
+            .is_none());
+        assert!(take_connect_request(&cache, now, "short", "Slack", "p1")
+            .await
+            .is_none());
+
+        // Stored record with unparseable expires_at returns None.
+        let bad_tok = generate_oauth_token();
+        cache
+            .set(
+                &cache_key_for_connect_request(&bad_tok),
+                json!({
+                    "workspaceType": "Slack",
+                    "projectId": "p1",
+                    "workspaceUserId": "U1",
+                    "purpose": "act",
+                    "expiresAt": "not-rfc3339",
+                })
+                .to_string(),
+                Duration::from_secs(60),
+            )
+            .await?;
+        assert!(peek_connect_request(&cache, now, &bad_tok, "Slack", "p1")
+            .await
+            .is_none());
+
+        // Mattermost callback without PG store: provider error, invalid mm id, empty team, valid redirect.
+        let state = PlatformDomainState::in_memory();
+        let valid_mm = "abcdefghijklmnopqrstuvwxyz";
+        for (payload_val, extra_q, expected_sub) in [
+            (
+                json!({ "mattermostUserId": valid_mm, "teamId": "team-1" }),
+                Some(("error", "access_denied")),
+                "error=cancelled",
+            ),
+            (
+                json!({ "mattermostUserId": "bad!", "teamId": "team-1" }),
+                None,
+                "error=could-not-finish",
+            ),
+            (
+                json!({ "mattermostUserId": valid_mm, "teamId": "" }),
+                None,
+                "error=mattermost-not-connected",
+            ),
+            (
+                json!({ "mattermostUserId": valid_mm, "teamId": "team-1" }),
+                None,
+                "/user-settings/mattermost-integration",
+            ),
+        ] {
+            let created = create_oauth_state(
+                state.oauth_state_cache.as_ref(),
+                &state.config,
+                &HeaderMap::new(),
+                WorkspaceOAuthFlow::MattermostUserSignIn,
+                &Uuid::new_v4().to_string(),
+                &Uuid::new_v4().to_string(),
+                ConnectStartPage::UserSettings,
+                false,
+                payload_val.as_object().cloned(),
+            )
+            .await
+            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            let cookie_val = created
+                .set_cookie
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .to_string();
+            let mut hdrs = HeaderMap::new();
+            hdrs.insert(header::COOKIE, HeaderValue::from_str(&cookie_val)?);
+            let mut query = HashMap::new();
+            query.insert("state".to_string(), created.state);
+            if let Some((k, v)) = extra_q {
+                query.insert(k.to_string(), v.to_string());
+            }
+            let resp = handle_mattermost_auth_user(&state, &hdrs, &query).await;
+            let loc = resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert!(
+                loc.contains(expected_sub),
+                "expected {expected_sub} in {loc}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn complete_connect_request_handles_no_action_invalid_id_already_resolved_and_missing_state(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let state = PlatformDomainState::in_memory();
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let non_member = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        let state_created = Uuid::new_v4();
+        let state_resolved = Uuid::new_v4();
+        let sev_id = Uuid::new_v4();
+        let incident_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'ConnReq', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("cr-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug") VALUES ($1, 1, $2, 'Member', $3)"#,
+        )
+        .bind(user_id)
+        .bind(format!("m-{}@example.com", user_id.simple()))
+        .bind(format!("m-{}", user_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, 'Owners', $3)"#,
+        )
+        .bind(team_id)
+        .bind(project_id)
+        .bind(format!("owners-{}", team_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES ($1, 1, $2, $3, $4, true)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission")
+               VALUES ($1, 1, $2, $3, 'ProjectOwner', false)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
+               VALUES ($1, 1, $2, 'Created', 'created', '#ff0000', 1, true, false),
+                      ($3, 1, $2, 'Resolved', 'resolved', '#00ff00', 3, false, true)"#,
+        )
+        .bind(state_created)
+        .bind(project_id)
+        .bind(state_resolved)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
+        )
+        .bind(sev_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "incidentNumber")
+               VALUES ($1, 1, $2, 'Outage', $3, $4, $5, 1)"#,
+        )
+        .bind(incident_id)
+        .bind(project_id)
+        .bind(format!("inc-{}", incident_id.simple()))
+        .bind(state_resolved)
+        .bind(sev_id)
+        .execute(&pool)
+        .await?;
+
+        let mk_req = |pending_action, again| WorkspaceConnectRequestRecord {
+            workspace_type: "Slack".to_string(),
+            project_id: project_id.to_string(),
+            workspace_user_id: "U1".to_string(),
+            purpose: "resolve this incident".to_string(),
+            expires_at: (Utc::now() + chrono::Duration::minutes(10)).to_rfc3339(),
+            pending_action,
+            again,
+            slack: None,
+            teams: None,
+        };
+
+        // 1. No pending action with again=Question -> AskAgain.
+        let (o1, _) = complete_connect_request(
+            &state,
+            &pool,
+            project_id,
+            user_id,
+            &mk_req(
+                None,
+                Some(WorkspaceConnectRequestAgain {
+                    kind: WorkspaceConnectRequestAgainKind::Question,
+                    label: None,
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(o1, ConnectRequestOutcome::AskAgain);
+
+        // 2. Unsupported action kind -> Answered.
+        let (o2, _) = complete_connect_request(
+            &state,
+            &pool,
+            project_id,
+            user_id,
+            &mk_req(
+                Some(WorkspacePendingAction {
+                    kind: WorkspacePendingActionKind::SavePrivateNote,
+                    event_type: "Incident".to_string(),
+                    event_id: incident_id.to_string(),
+                    message: None,
+                    public_note_approval: None,
+                }),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(o2, ConnectRequestOutcome::Answered);
+
+        // 3. Invalid record UUID -> Answered.
+        let (o3, msg3) = complete_connect_request(
+            &state,
+            &pool,
+            project_id,
+            user_id,
+            &mk_req(
+                Some(WorkspacePendingAction {
+                    kind: WorkspacePendingActionKind::Resolve,
+                    event_type: "Incident".to_string(),
+                    event_id: "not-a-uuid".to_string(),
+                    message: None,
+                    public_note_approval: None,
+                }),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(o3, ConnectRequestOutcome::Answered);
+        assert!(msg3.contains("invalid"));
+
+        // 4. Non-member user -> Answered with refusal.
+        let (o4, _) = complete_connect_request(
+            &state,
+            &pool,
+            project_id,
+            non_member,
+            &mk_req(
+                Some(WorkspacePendingAction {
+                    kind: WorkspacePendingActionKind::Resolve,
+                    event_type: "Incident".to_string(),
+                    event_id: incident_id.to_string(),
+                    message: None,
+                    public_note_approval: None,
+                }),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(o4, ConnectRequestOutcome::Answered);
+
+        // 5. Missing target state (no isAcknowledgedState configured) -> Answered with missing_state message.
+        let (o5, msg5) = complete_connect_request(
+            &state,
+            &pool,
+            project_id,
+            user_id,
+            &mk_req(
+                Some(WorkspacePendingAction {
+                    kind: WorkspacePendingActionKind::Acknowledge,
+                    event_type: "Incident".to_string(),
+                    event_id: incident_id.to_string(),
+                    message: None,
+                    public_note_approval: None,
+                }),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(o5, ConnectRequestOutcome::Answered);
+        assert!(msg5.contains("No acknowledged incident state"));
+
+        // 6. Incident already resolved -> Answered ("is already Resolved").
+        let (o6, msg6) = complete_connect_request(
+            &state,
+            &pool,
+            project_id,
+            user_id,
+            &mk_req(
+                Some(WorkspacePendingAction {
+                    kind: WorkspacePendingActionKind::Resolve,
+                    event_type: "Incident".to_string(),
+                    event_id: incident_id.to_string(),
+                    message: None,
+                    public_note_approval: None,
+                }),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(o6, ConnectRequestOutcome::Answered);
+        assert!(msg6.contains("already Resolved"), "{msg6}");
+
+        // 7. Nonexistent incident -> read_as_member refusal -> Answered.
+        let (o7, _) = complete_connect_request(
+            &state,
+            &pool,
+            project_id,
+            user_id,
+            &mk_req(
+                Some(WorkspacePendingAction {
+                    kind: WorkspacePendingActionKind::Resolve,
+                    event_type: "Incident".to_string(),
+                    event_id: Uuid::new_v4().to_string(),
+                    message: None,
+                    public_note_approval: None,
+                }),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(o7, ConnectRequestOutcome::Answered);
+
+        // 8. Open incident -> Resolve transitions it -> ConnectRequestOutcome::Done.
+        let open_inc = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "incidentNumber")
+               VALUES ($1, 1, $2, 'Open', $3, $4, $5, 2)"#,
+        )
+        .bind(open_inc)
+        .bind(project_id)
+        .bind(format!("open-{}", open_inc.simple()))
+        .bind(state_created)
+        .bind(sev_id)
+        .execute(&pool)
+        .await?;
+        let (o8, msg8) = complete_connect_request(
+            &state,
+            &pool,
+            project_id,
+            user_id,
+            &mk_req(
+                Some(WorkspacePendingAction {
+                    kind: WorkspacePendingActionKind::Resolve,
+                    event_type: "Incident".to_string(),
+                    event_id: open_inc.to_string(),
+                    message: None,
+                    public_note_approval: None,
+                }),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(o8, ConnectRequestOutcome::Done, "{msg8}");
+        assert!(msg8.contains("marked as Resolved"), "{msg8}");
+
+        // 9. Mattermost callback WITH live PG: missing state, invalid project/user UUIDs,
+        // non-member refusal, invalid mm user id, project not connected, and valid connected save.
+        let base_pg = PlatformDomainState::in_memory();
+        let pg_store = crate::pg_store::PgPlatformStore::new(pool.clone(), &base_pg.config);
+        let pg_state = PlatformDomainState {
+            store: Arc::new(pg_store),
+            ..base_pg
+        };
+        let mm_missing =
+            handle_mattermost_auth_user(&pg_state, &HeaderMap::new(), &HashMap::new()).await;
+        assert!(mm_missing
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("error=link-invalid"));
+
+        let valid_mm = "abcdefghijklmnopqrstuvwxyz";
+        for (pid, uid, payload_val, expected) in [
+            (
+                "not-uuid".to_string(),
+                user_id.to_string(),
+                json!({ "mattermostUserId": valid_mm, "teamId": "team-mm-1" }),
+                "error=could-not-finish",
+            ),
+            (
+                project_id.to_string(),
+                "not-uuid".to_string(),
+                json!({ "mattermostUserId": valid_mm, "teamId": "team-mm-1" }),
+                "error=could-not-finish",
+            ),
+            (
+                project_id.to_string(),
+                non_member.to_string(),
+                json!({ "mattermostUserId": valid_mm, "teamId": "team-mm-1" }),
+                "error=not-a-member",
+            ),
+            (
+                project_id.to_string(),
+                user_id.to_string(),
+                json!({ "mattermostUserId": "bad!", "teamId": "team-mm-1" }),
+                "error=could-not-finish",
+            ),
+            (
+                project_id.to_string(),
+                user_id.to_string(),
+                json!({ "mattermostUserId": valid_mm, "teamId": "team-mm-1" }),
+                "error=mattermost-not-connected",
+            ),
+        ] {
+            let created = create_oauth_state(
+                pg_state.oauth_state_cache.as_ref(),
+                &pg_state.config,
+                &HeaderMap::new(),
+                WorkspaceOAuthFlow::MattermostUserSignIn,
+                &pid,
+                &uid,
+                ConnectStartPage::UserSettings,
+                false,
+                payload_val.as_object().cloned(),
+            )
+            .await
+            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            let cookie = created
+                .set_cookie
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .to_string();
+            let mut hdrs = HeaderMap::new();
+            hdrs.insert(header::COOKIE, HeaderValue::from_str(&cookie)?);
+            let mut q = HashMap::new();
+            q.insert("state".to_string(), created.state);
+            let resp = handle_mattermost_auth_user(&pg_state, &hdrs, &q).await;
+            let loc = resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert!(loc.contains(expected), "expected {expected} in {loc}");
+        }
+
+        // Now connect Mattermost team and confirm valid callback persists WorkspaceUserAuthToken.
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceProjectAuthToken"
+               ("_id", "version", "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData", "createdByActorType")
+               VALUES ($1, 1, $2, 'Mattermost', 'team-mm-1', 'tok', '{}'::jsonb, 'System')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        let created_ok = create_oauth_state(
+            pg_state.oauth_state_cache.as_ref(),
+            &pg_state.config,
+            &HeaderMap::new(),
+            WorkspaceOAuthFlow::MattermostUserSignIn,
+            &project_id.to_string(),
+            &user_id.to_string(),
+            ConnectStartPage::UserSettings,
+            false,
+            json!({ "mattermostUserId": valid_mm, "mattermostUsername": "mm-user", "teamId": "team-mm-1" })
+                .as_object()
+                .cloned(),
+        )
+        .await
+        .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+        let cookie = created_ok
+            .set_cookie
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert(header::COOKIE, HeaderValue::from_str(&cookie)?);
+        let mut q = HashMap::new();
+        q.insert("state".to_string(), created_ok.state);
+        let resp_ok = handle_mattermost_auth_user(&pg_state, &hdrs, &q).await;
+        let loc_ok = resp_ok
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            loc_ok.contains("/user-settings/mattermost-integration") && !loc_ok.contains("error="),
+            "{loc_ok}"
+        );
+        Ok(())
+    }
+}

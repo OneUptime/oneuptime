@@ -1557,3 +1557,448 @@ pub fn my_shift_json(
     };
     serde_json::to_value(&json).unwrap_or(serde_json::Value::Null)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone as _;
+    use ou_domain_incidents::policy_runs::shift_materializer::{ShiftOverride, ShiftPolicyVariant};
+    use uuid::Uuid;
+
+    fn utc(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(year, month, day, hour, min, sec)
+            .single()
+            .unwrap_or_else(Utc::now)
+    }
+
+    fn sample_shift(
+        project_id: Uuid,
+        schedule_id: Uuid,
+        user_id: &str,
+        user_name: &str,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> MaterializedShift {
+        MaterializedShift {
+            project_id,
+            schedule_id,
+            schedule_name: "Primary Payments Rotation".to_string(),
+            schedule_timezone: Some("America/New_York".to_string()),
+            user_id: user_id.to_string(),
+            user_name: user_name.to_string(),
+            start,
+            end,
+            layer_id: Some(Uuid::new_v4().to_string()),
+            layer_name: Some("Layer 1".to_string()),
+            override_of: None,
+            policy_variant_of: None,
+            policies: Vec::new(),
+            last_modified_at: utc(2026, 7, 1, 0, 0, 0),
+            shift_config_version: 3,
+        }
+    }
+
+    #[test]
+    fn segments_names_email_masking_and_client_classification_paths() -> Result<(), PlatformError> {
+        let now = utc(2026, 7, 10, 12, 0, 0);
+        let project_id = Uuid::new_v4();
+        let sched_id = Uuid::new_v4();
+
+        // Fallback when schedule is absent from `materialized.schedules` and `layers`.
+        let empty_mat = Materialized {
+            schedules: Vec::new(),
+            shifts: Vec::new(),
+            layers: HashMap::new(),
+            people: HashMap::new(),
+        };
+        let fallback_id = sched_id.to_string();
+        let fallback_proj = project_id.to_string();
+        let segs = segments_from_materialized(
+            &empty_mat,
+            &[SegmentsFallback {
+                id: &fallback_id,
+                name: "Fallback Schedule",
+                timezone: Some("Europe/Berlin"),
+                project_id: &fallback_proj,
+                shift_config_version: 5,
+            }],
+            now,
+            now + Duration::days(7),
+            now,
+        );
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].schedule_name, "Fallback Schedule");
+        assert_eq!(segs[0].schedule_timezone.as_deref(), Some("Europe/Berlin"));
+        assert_eq!(segs[0].shift_config_version, 5);
+        assert!(segs[0].envelope.is_empty());
+
+        // Email masking: Personal keeps email; Schedule/Project hides email and blank names.
+        assert_eq!(
+            display_name("alice@example.com", OnCallFeedKind::Personal),
+            "alice@example.com"
+        );
+        assert_eq!(
+            display_name("alice@example.com", OnCallFeedKind::Schedule),
+            FALLBACK_USER_NAME
+        );
+        assert_eq!(
+            display_name("   ", OnCallFeedKind::Personal),
+            FALLBACK_USER_NAME
+        );
+        assert_eq!(
+            display_name("not an@email.com", OnCallFeedKind::Schedule),
+            "not an@email.com"
+        );
+        assert_eq!(
+            display_name("a@b@c.com", OnCallFeedKind::Project),
+            "a@b@c.com"
+        );
+        assert_eq!(
+            display_name("plain-name", OnCallFeedKind::Project),
+            "plain-name"
+        );
+
+        // Calendar name truncation & blank fallbacks across all 3 feed kinds.
+        let long_name = "Very Long Production Payments Primary On-Call Schedule Name";
+        let (full, shown) = calendar_name(
+            OnCallFeedKind::Schedule,
+            &CalendarNames {
+                schedule_name: Some(long_name.to_string()),
+                ..CalendarNames::default()
+            },
+        );
+        assert_eq!(full, long_name);
+        assert!(shown.ends_with('…'));
+        assert!(shown.chars().count() <= MAX_SCHEDULE_CALENDAR_NAME_LENGTH);
+        assert_eq!(
+            calendar_name(OnCallFeedKind::Schedule, &CalendarNames::default()).0,
+            "On-Call Schedule"
+        );
+        assert_eq!(
+            calendar_name(OnCallFeedKind::Project, &CalendarNames::default()).0,
+            format!("{PERSONAL_CALENDAR_NAME} · Project")
+        );
+        assert_eq!(
+            calendar_name(
+                OnCallFeedKind::Personal,
+                &CalendarNames {
+                    filter_schedule_name: Some("Billing".to_string()),
+                    ..CalendarNames::default()
+                }
+            )
+            .0,
+            format!("{PERSONAL_CALENDAR_NAME} · Billing")
+        );
+
+        // render_empty with invalid timezone falls back to UTC.
+        let empty_ics = render_empty(
+            OnCallFeedKind::Personal,
+            &CalendarNames::default(),
+            Some("Not/A_Zone"),
+            FEED_DISABLED_REASON,
+        )?;
+        assert!(empty_ics.contains("X-WR-TIMEZONE:UTC"));
+
+        // User-Agent classification across all 8 client families + blank/None.
+        assert_eq!(classify_calendar_client(None), None);
+        assert_eq!(classify_calendar_client(Some("   ")), None);
+        assert_eq!(
+            classify_calendar_client(Some("Google-Calendar-Importer")),
+            Some("Google Calendar")
+        );
+        assert_eq!(
+            classify_calendar_client(Some("Microsoft Office/16.0")),
+            Some("Microsoft Outlook")
+        );
+        assert_eq!(
+            classify_calendar_client(Some("macOS/14.0 CalendarAgent")),
+            Some("Apple Calendar")
+        );
+        assert_eq!(
+            classify_calendar_client(Some("Mozilla/5.0 Thunderbird/115")),
+            Some("Thunderbird")
+        );
+        assert_eq!(
+            classify_calendar_client(Some("okhttp/4.12")),
+            Some("Android app")
+        );
+        assert_eq!(
+            classify_calendar_client(Some("Mozilla/5.0 Chrome/120")),
+            Some("Browser")
+        );
+        assert_eq!(
+            classify_calendar_client(Some("curl/8.5.0")),
+            Some("Command line")
+        );
+        assert_eq!(
+            classify_calendar_client(Some("CustomBot/1.0")),
+            Some("Other")
+        );
+
+        // should_record_fetch bookkeeping.
+        assert!(!should_record_fetch(false, None, now));
+        assert!(should_record_fetch(true, None, now));
+        assert!(!should_record_fetch(
+            true,
+            Some(now - Duration::minutes(1)),
+            now
+        ));
+        assert!(should_record_fetch(
+            true,
+            Some(now - Duration::minutes(10)),
+            now
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn render_variants_overrides_skips_gaps_window_shrink_and_my_shifts(
+    ) -> Result<(), PlatformError> {
+        let now = utc(2026, 7, 10, 12, 0, 0);
+        let project_id = Uuid::new_v4();
+        let sched_id = Uuid::new_v4();
+        let pol_a = Uuid::new_v4();
+        let pol_b = Uuid::new_v4();
+        let pol_missing = Uuid::new_v4();
+
+        let policies = vec![
+            ShiftPolicy {
+                policy_id: pol_a,
+                policy_name: "Payments".to_string(),
+                rule_id: Some(Uuid::new_v4()),
+                rule_name: "Primary".to_string(),
+                rule_order: 1,
+            },
+            ShiftPolicy {
+                policy_id: pol_b,
+                policy_name: "Billing".to_string(),
+                rule_id: None,
+                rule_name: "Backup".to_string(),
+                rule_order: 2,
+            },
+        ];
+
+        // Roster shift (past start, legacy/missing timezone, global skip override).
+        let mut roster = sample_shift(
+            project_id,
+            sched_id,
+            "u-alice",
+            "Alice",
+            now - Duration::hours(2),
+            now + Duration::hours(6),
+        );
+        roster.schedule_timezone = None;
+        roster.policies = policies.clone();
+        roster.override_of = Some(ShiftOverride {
+            original_user_id: "u-dave".to_string(),
+            original_user_name: "Dave".to_string(),
+            override_starts_at: now - Duration::hours(2),
+            override_ends_at: now + Duration::hours(6),
+            on_call_duty_policy_id: Some(pol_a.to_string()),
+            is_skip: true,
+        });
+
+        // Overlapping policy-variant shift (non-UTC zone + scoped override referencing unknown policy).
+        let mut variant = sample_shift(
+            project_id,
+            sched_id,
+            "u-bob",
+            "Bob",
+            now + Duration::hours(1),
+            now + Duration::hours(4),
+        );
+        variant.policies = policies;
+        variant.policy_variant_of = Some(ShiftPolicyVariant {
+            policy_id: pol_missing,
+            policy_name: "Checkout".to_string(),
+            global_user_id: "u-alice".to_string(),
+        });
+        variant.override_of = Some(ShiftOverride {
+            original_user_id: "u-alice".to_string(),
+            original_user_name: "Alice".to_string(),
+            override_starts_at: now + Duration::hours(1),
+            override_ends_at: now + Duration::hours(4),
+            on_call_duty_policy_id: Some(pol_missing.to_string()),
+            is_skip: false,
+        });
+
+        assert!(shift_uid(&variant).contains(&pol_missing.to_string()));
+        assert!(shift_key(&variant).contains(&pol_missing.to_string()));
+
+        // Render both Personal and Schedule feeds with viewer timezone and policy variant mirror lines.
+        let shifts = vec![roster.clone(), variant.clone()];
+        for kind in [OnCallFeedKind::Personal, OnCallFeedKind::Schedule] {
+            let rendered = render(FeedRender {
+                kind,
+                shifts: &shifts,
+                context_shifts: &shifts,
+                dashboard_url: "https://oneuptime.com/dashboard/",
+                viewer_timezone: Some("Asia/Tokyo"),
+                calendar_timezone: Some("America/New_York"),
+                names: &CalendarNames {
+                    schedule_name: Some("Primary".to_string()),
+                    ..CalendarNames::default()
+                },
+                notes: &["Extra note".to_string()],
+                gap_events: Vec::new(),
+                now,
+            })?;
+            assert_eq!(rendered.event_count, 2);
+            assert!(rendered.body.contains("Asia/Tokyo"));
+            assert!(rendered.body.contains("Checkout"));
+        }
+
+        // Personal feed with exactly 1 policy appends policy name to summary.
+        let mut single_pol = roster.clone();
+        single_pol.policies.truncate(1);
+        single_pol.override_of = None;
+        assert!(shift_summary(&single_pol, OnCallFeedKind::Personal).contains("Payments"));
+
+        // my_shift_json + content_hash with override, skip, policy variant, and policies.
+        let j1 = my_shift_json(&roster, Some("Core"), now);
+        let j2 = my_shift_json(&variant, None, now);
+        assert_eq!(j1["isPast"], serde_json::json!(true));
+        assert_eq!(j2["isPast"], serde_json::json!(false));
+        assert_ne!(j1["contentHash"], j2["contentHash"]);
+
+        // normalize_seams (:01 start, :59 end, adjacent within 1s) + trailing gap + truncation.
+        let seam_in = vec![
+            TimeSpan {
+                start: utc(2026, 7, 10, 0, 0, 1),
+                end: utc(2026, 7, 10, 1, 59, 59),
+            },
+            TimeSpan {
+                start: utc(2026, 7, 10, 2, 0, 1),
+                end: utc(2026, 7, 10, 4, 0, 0),
+            },
+        ];
+        let normed = normalize_seams(&seam_in);
+        assert_eq!(normed[0].start, utc(2026, 7, 10, 0, 0, 0));
+        assert_eq!(normed[0].end, normed[1].start);
+
+        let gap_seg = ScheduleSegments {
+            schedule_id: sched_id.to_string(),
+            schedule_name: "Primary".to_string(),
+            schedule_timezone: Some("UTC".to_string()),
+            project_id: project_id.to_string(),
+            shift_config_version: 1,
+            last_modified_at: now,
+            truncated: false,
+            shifts: vec![sample_shift(
+                project_id,
+                sched_id,
+                "u1",
+                "Alice",
+                now,
+                now + Duration::hours(1),
+            )],
+            envelope: vec![TimeSpan {
+                start: now,
+                end: now + Duration::hours(10),
+            }],
+            envelope_truncated: false,
+        };
+        let (gaps, truncated) = coverage_gap_events(
+            &gap_seg,
+            now,
+            now + Duration::hours(10),
+            60,
+            "https://oneuptime.com/dashboard",
+            1,
+        );
+        assert_eq!(gaps.len(), 1);
+        assert!(!truncated);
+        let (all_gaps, _) = feed_gap_events(
+            &[gap_seg],
+            now,
+            now + Duration::hours(10),
+            1,
+            "https://oneuptime.com/dashboard",
+        );
+        assert_eq!(all_gaps.len(), 1);
+
+        // shrink_window_to_fit both same-day (day_start <= feed_start) and multi-day cuts.
+        let feed_start = utc(2026, 7, 10, 12, 0, 0);
+        let same_day_shifts: Vec<MaterializedShift> = (0..4)
+            .map(|h| {
+                sample_shift(
+                    project_id,
+                    sched_id,
+                    "u1",
+                    "A",
+                    feed_start + Duration::hours(h),
+                    feed_start + Duration::hours(h + 1),
+                )
+            })
+            .collect();
+        let fit_same = shrink_window_to_fit(
+            &same_day_shifts,
+            feed_start,
+            feed_start + Duration::days(5),
+            2,
+        );
+        assert!(fit_same.truncated);
+        assert_eq!(fit_same.shifts.len(), 2);
+
+        let multi_day_shifts: Vec<MaterializedShift> = (0..4)
+            .map(|d| {
+                sample_shift(
+                    project_id,
+                    sched_id,
+                    "u1",
+                    "A",
+                    feed_start + Duration::days(d),
+                    feed_start + Duration::days(d) + Duration::hours(2),
+                )
+            })
+            .collect();
+        let fit_multi = shrink_window_to_fit(
+            &multi_day_shifts,
+            feed_start,
+            feed_start + Duration::days(10),
+            2,
+        );
+        assert!(fit_multi.truncated);
+        assert!(fit_multi.days_dropped > 0);
+
+        // my_shifts_window errors & clamping + my_shifts_days midnight vs mid-day.
+        assert_eq!(
+            my_shifts_window(Some("not-a-date"), None, now, 30, 90),
+            Err("from must be an ISO 8601 date.")
+        );
+        assert_eq!(
+            my_shifts_window(None, Some("not-a-date"), now, 30, 90),
+            Err("to must be an ISO 8601 date.")
+        );
+        assert_eq!(
+            my_shifts_window(
+                Some("2026-07-12T00:00:00Z"),
+                Some("2026-07-11T00:00:00Z"),
+                now,
+                30,
+                90
+            ),
+            Err("to must be after from.")
+        );
+        let (clamped_s, clamped_e) = my_shifts_window(
+            Some("2020-01-01T00:00:00Z"),
+            Some("2020-01-05T00:00:00Z"),
+            now,
+            30,
+            90,
+        )
+        .map_err(|e| PlatformError::BadData(e.to_string()))?;
+        assert_eq!(clamped_s, now - Duration::days(30));
+        assert_eq!(
+            clamped_e,
+            clamped_s + Duration::days(MY_SHIFTS_DEFAULT_DAYS)
+        );
+
+        let (d1, d2) = my_shifts_days(utc(2026, 7, 10, 6, 0, 0), utc(2026, 7, 12, 0, 0, 0));
+        assert_eq!(d1, utc(2026, 7, 10, 0, 0, 0));
+        assert_eq!(d2, utc(2026, 7, 12, 0, 0, 0));
+        let (_, d3) = my_shifts_days(utc(2026, 7, 10, 6, 0, 0), utc(2026, 7, 12, 3, 0, 0));
+        assert_eq!(d3, utc(2026, 7, 13, 0, 0, 0));
+        Ok(())
+    }
+}

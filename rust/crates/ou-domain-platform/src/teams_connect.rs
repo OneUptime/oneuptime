@@ -1436,3 +1436,546 @@ pub(crate) async fn list_teams(state: &PlatformDomainState, headers: &RequestHea
         Err(refusal) => json_error_response(StatusCode::BAD_REQUEST, refusal.reason),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oauth_state::ConnectStartPage;
+    use axum::routing::{get, post};
+    use axum::Router;
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn jwt_with(claims: &Value) -> String {
+        let h = URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);
+        let p = URL_SAFE_NO_PAD.encode(claims.to_string().as_bytes());
+        format!("{h}.{p}.sig")
+    }
+
+    #[test]
+    fn tenant_id_token_org_and_teams_helpers_cover_all_validation_branches() {
+        let default_app = TeamsConnectApp::for_cloud(MicrosoftTeamsCloud::Commercial);
+        let _default_client = default_app.client();
+
+        let mut custom_app = TeamsConnectApp::for_cloud(MicrosoftTeamsCloud::Commercial);
+        custom_app.client_id = Some("app-cid".to_string());
+        custom_app.sign_in_origin = "http://127.0.0.1:9999".to_string();
+        custom_app.graph_origin = "http://127.0.0.1:9999".to_string();
+        let custom_client = custom_app.client();
+        assert_eq!(
+            custom_client.sign_in_origin_override.as_deref(),
+            Some("http://127.0.0.1:9999")
+        );
+
+        // read_tenant & is_other_tenant.
+        assert_eq!(read_tenant(None), None);
+        assert_eq!(read_tenant(Some("   ")), None);
+        assert_eq!(read_tenant(Some(&"a".repeat(MAX_TENANT_LENGTH + 1))), None);
+        assert_eq!(
+            read_tenant(Some("Contoso.OnMicrosoft.com")),
+            Some("contoso.onmicrosoft.com".to_string())
+        );
+        let tid_a = "11111111-1111-1111-1111-111111111111";
+        let tid_b = "22222222-2222-2222-2222-222222222222";
+        assert!(is_other_tenant(Some(tid_a), Some(tid_b)));
+        assert!(!is_other_tenant(Some(tid_a), Some(tid_a)));
+        assert!(!is_other_tenant(Some("contoso.com"), Some(tid_a)));
+        assert!(!is_other_tenant(None, Some(tid_a)));
+
+        // verified_tenant_of_id_token across every error branch + success.
+        let now = 1_800_000_000i64;
+        assert!(verified_tenant_of_id_token(&custom_app, None, tid_a, "n1", now).is_err());
+        assert!(verified_tenant_of_id_token(&custom_app, Some("bad"), tid_a, "n1", now).is_err());
+        assert!(
+            verified_tenant_of_id_token(&custom_app, Some("a.***bad***.c"), tid_a, "n1", now)
+                .is_err()
+        );
+        let no_tid = jwt_with(&json!({"aud": "app-cid"}));
+        assert!(verified_tenant_of_id_token(&custom_app, Some(&no_tid), tid_a, "n1", now).is_err());
+        let bad_aud = jwt_with(&json!({"tid": tid_a, "aud": "other"}));
+        assert!(
+            verified_tenant_of_id_token(&custom_app, Some(&bad_aud), tid_a, "n1", now).is_err()
+        );
+        let bad_iss = jwt_with(&json!({"tid": tid_a, "aud": "app-cid", "iss": "https://evil"}));
+        assert!(
+            verified_tenant_of_id_token(&custom_app, Some(&bad_iss), tid_a, "n1", now).is_err()
+        );
+        let good_iss = custom_app.issuer(tid_a);
+        let bad_nonce =
+            jwt_with(&json!({"tid": tid_a, "aud": "app-cid", "iss": good_iss, "nonce": "wrong"}));
+        assert!(
+            verified_tenant_of_id_token(&custom_app, Some(&bad_nonce), tid_a, "n1", now).is_err()
+        );
+        let expired = jwt_with(
+            &json!({"tid": tid_a, "aud": "app-cid", "iss": good_iss, "nonce": "n1", "exp": now - 10}),
+        );
+        assert!(
+            verified_tenant_of_id_token(&custom_app, Some(&expired), tid_a, "n1", now).is_err()
+        );
+        let other_tid = jwt_with(
+            &json!({"tid": tid_b, "aud": "app-cid", "iss": custom_app.issuer(tid_b), "nonce": "n1", "exp": now + 60}),
+        );
+        assert_eq!(
+            verified_tenant_of_id_token(&custom_app, Some(&other_tid), tid_a, "n1", now)
+                .err()
+                .map(|r| r.code),
+            Some(ConnectCallbackError::TeamsOtherTenant)
+        );
+        let good_tok = jwt_with(
+            &json!({"tid": tid_a, "aud": "app-cid", "iss": good_iss, "nonce": "n1", "exp": now + 60}),
+        );
+        assert_eq!(
+            verified_tenant_of_id_token(&custom_app, Some(&good_tok), tid_a, "n1", now)
+                .ok()
+                .as_deref(),
+            Some(tid_a)
+        );
+
+        // read_organization fallback order (isInitial, first) + control char stripping + teams_by_id.
+        let org_initial = json!({
+            "value": [{
+                "id": tid_a,
+                "displayName": "Acme\nCorp",
+                "verifiedDomains": [
+                    {"name": "plain.test", "isDefault": false, "isInitial": false},
+                    {"name": "init.onmicrosoft.com", "isDefault": false, "isInitial": true}
+                ]
+            }]
+        });
+        assert_eq!(
+            read_organization(&org_initial, tid_a),
+            Some((
+                Some("Acme Corp".to_string()),
+                Some("init.onmicrosoft.com".to_string())
+            ))
+        );
+        let org_first = json!({
+            "value": [{
+                "id": tid_a,
+                "verifiedDomains": [
+                    {"name": "first.example.com", "isDefault": false, "isInitial": false}
+                ]
+            }]
+        });
+        assert_eq!(
+            read_organization(&org_first, tid_a),
+            Some((None, Some("first.example.com".to_string())))
+        );
+
+        let by_id = teams_by_id(&[
+            json!({"displayName": "No ID"}),
+            json!({"id": "t-1", "displayName": ""}),
+            json!({"id": "t-2", "displayName": "Ops"}),
+        ]);
+        assert_eq!(by_id.len(), 2);
+        assert_eq!(by_id["t-1"]["name"], "Unnamed Team");
+        assert_eq!(by_id["t-2"]["name"], "Ops");
+    }
+
+    #[tokio::test]
+    async fn teams_http_error_pagination_and_different_tenant_refusal_paths() -> TestResult {
+        let app_router = Router::new()
+            .route(
+                "/11111111-1111-1111-1111-111111111111/oauth2/v2.0/token",
+                post(|body: String| async move {
+                    if body.contains("code=empty-token") {
+                        return (StatusCode::OK, Json(json!({ "access_token": "" })));
+                    }
+                    if body.contains("code=empty-profile") {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({ "access_token": "tok-empty-profile" })),
+                        );
+                    }
+                    if body.contains("code=ok-user")
+                        || body.contains("grant_type=client_credentials")
+                    {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({ "access_token": "tok-ok", "expires_in": 3600 })),
+                        );
+                    }
+                    (StatusCode::BAD_GATEWAY, Json(json!({})))
+                }),
+            )
+            .route(
+                "/v1.0/me",
+                get(|headers: axum::http::HeaderMap| async move {
+                    let auth = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth.contains("tok-empty-profile") {
+                        return Json(json!({ "displayName": "NoId" }));
+                    }
+                    Json(json!({
+                        "id": "entra-user-1",
+                        "displayName": "Alice",
+                        "userPrincipalName": "alice@corp.test"
+                    }))
+                }),
+            )
+            .route(
+                "/v1.0/users/{email}/joinedTeams",
+                get(|| async { Json(json!({ "value": [] })) }),
+            )
+            .route(
+                "/v1.0/teams",
+                get(|| async {
+                    Json(json!({
+                        "value": [{ "id": "team-g1", "displayName": "Core Ops" }]
+                    }))
+                }),
+            )
+            .route(
+                "/v1.0/fail",
+                get(|| async { (StatusCode::FORBIDDEN, Json(json!({}))) }),
+            )
+            .route(
+                "/v1.0/loop",
+                get(|headers: axum::http::HeaderMap| async move {
+                    let host = headers
+                        .get(axum::http::header::HOST)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("127.0.0.1");
+                    Json(json!({
+                        "value": [{"id": "t1", "displayName": "Page"}],
+                        "@odata.nextLink": format!("http://{host}/v1.0/loop")
+                    }))
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app_router).await;
+        });
+
+        let mut app = TeamsConnectApp::for_cloud(MicrosoftTeamsCloud::Commercial);
+        app.client_id = Some("cid".to_string());
+        app.client_secret = Some("sec".to_string());
+        app.sign_in_origin = origin.clone();
+        app.graph_origin = origin.clone();
+        app.ssrf_policy = ou_http_kit::ssrf::SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: vec![ou_http_kit::ssrf::AllowlistEntry::ExactHost(
+                "127.0.0.1".to_string(),
+            )],
+            ..ou_http_kit::ssrf::SsrfPolicy::default()
+        };
+
+        assert!(
+            token_request(&app, Some("11111111-1111-1111-1111-111111111111"), &[], "t")
+                .await
+                .is_err()
+        );
+        assert!(graph_read(&app, &app.graph_url("/fail"), "tok", "g")
+            .await
+            .is_err());
+        // Pagination caps at MAX_PAGES without infinite loop.
+        let paged = tenant_teams(&app, "tok", app.graph_url("/loop"))
+            .await
+            .map_err(|r| format!("unexpected refusal: {:?}", r.code))?;
+        assert_eq!(paged.len(), MAX_PAGES);
+
+        // Missing credentials in app_token returns NotConfigured.
+        let uncfg = TeamsConnectApp::for_cloud(MicrosoftTeamsCloud::Commercial);
+        assert_eq!(
+            app_token(&uncfg, "11111111-1111-1111-1111-111111111111", "app")
+                .await
+                .err()
+                .map(|r| r.code),
+            Some(ConnectCallbackError::NotConfigured)
+        );
+
+        // admin_consent_url missing client_id & finish_admin_consent error branches.
+        let state = Arc::new(PlatformDomainState::in_memory());
+        let anon_hdrs =
+            crate::connect_callback::tests::anonymous_request_headers(Arc::clone(&state)).await?;
+        let rec = WorkspaceOAuthStateRecord {
+            flow: WorkspaceOAuthFlow::MicrosoftTeamsAdminConsent,
+            project_id: Uuid::new_v4().to_string(),
+            user_id: Uuid::new_v4().to_string(),
+            start_page: ConnectStartPage::ProjectSettings,
+            browser_binding_hash: String::new(),
+            expires_at: None,
+            expires_at_ms: None,
+            tenant_id: Some("11111111-1111-1111-1111-111111111111".to_string()),
+            oidc_nonce: Some("n1".to_string()),
+            payload: None,
+        };
+        assert_eq!(
+            finish_admin_consent(&state, &anon_hdrs, &HashMap::new(), &rec)
+                .await
+                .err()
+                .map(|r| r.code),
+            Some(ConnectCallbackError::NotConfigured)
+        );
+        let state_cfg = PlatformDomainState {
+            teams_connect: app.clone(),
+            ..PlatformDomainState::in_memory()
+        };
+        let mut denied = HashMap::new();
+        denied.insert("error".to_string(), "access_denied".to_string());
+        assert_eq!(
+            finish_admin_consent(&state_cfg, &anon_hdrs, &denied, &rec)
+                .await
+                .err()
+                .map(|r| r.code),
+            Some(ConnectCallbackError::Cancelled)
+        );
+        let mut no_consent = HashMap::new();
+        no_consent.insert(
+            "tenant".to_string(),
+            "11111111-1111-1111-1111-111111111111".to_string(),
+        );
+        no_consent.insert("admin_consent".to_string(), "false".to_string());
+        assert_eq!(
+            finish_admin_consent(&state_cfg, &anon_hdrs, &no_consent, &rec)
+                .await
+                .err()
+                .map(|r| r.code),
+            Some(ConnectCallbackError::Cancelled)
+        );
+        let mut wrong_tenant = HashMap::new();
+        wrong_tenant.insert(
+            "tenant".to_string(),
+            "22222222-2222-2222-2222-222222222222".to_string(),
+        );
+        wrong_tenant.insert("admin_consent".to_string(), "true".to_string());
+        assert_eq!(
+            finish_admin_consent(&state_cfg, &anon_hdrs, &wrong_tenant, &rec)
+                .await
+                .err()
+                .map(|r| r.code),
+            Some(ConnectCallbackError::TeamsOtherTenant)
+        );
+
+        // save_project_connection + user_sign_in_callback + finish_user_sign_in + refresh_teams + list_teams.
+        assert_eq!(
+            user_sign_in_callback(&state, &anon_hdrs, &HashMap::new())
+                .await
+                .status(),
+            StatusCode::FOUND
+        );
+        assert_eq!(
+            list_teams(&state, &anon_hdrs).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let dummy_proj = Uuid::new_v4();
+        let dummy_user = Uuid::new_v4();
+        let authed_no_pg = crate::connect_callback::tests::session_request_headers(
+            Arc::clone(&state),
+            &dummy_user.to_string(),
+            Some(&dummy_proj.to_string()),
+            &["ProjectOwner"],
+            false,
+        )
+        .await?;
+        assert_eq!(
+            list_teams(&state, &authed_no_pg).await.status(),
+            StatusCode::OK
+        );
+
+        // finish_user_sign_in error branches without PG.
+        assert_eq!(
+            finish_user_sign_in(&state, &HashMap::new(), &rec)
+                .await
+                .err()
+                .map(|r| r.code),
+            Some(ConnectCallbackError::NotConfigured)
+        );
+        assert_eq!(
+            finish_user_sign_in(&state_cfg, &denied, &rec)
+                .await
+                .err()
+                .map(|r| r.code),
+            Some(ConnectCallbackError::Cancelled)
+        );
+        assert_eq!(
+            finish_user_sign_in(&state_cfg, &HashMap::new(), &rec)
+                .await
+                .err()
+                .map(|r| r.code),
+            Some(ConnectCallbackError::CouldNotFinish)
+        );
+        let mut with_code = HashMap::new();
+        with_code.insert("code".to_string(), "ok-user".to_string());
+        assert_eq!(
+            finish_user_sign_in(&state_cfg, &with_code, &rec)
+                .await
+                .err()
+                .map(|r| r.code),
+            Some(ConnectCallbackError::CouldNotFinish)
+        );
+
+        if let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
+            let proj = Uuid::new_v4();
+            let usr = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'TConn', $2)"#,
+            )
+            .bind(proj)
+            .bind(format!("tc-{}", proj.simple()))
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug") VALUES ($1, 1, $2, 'Alice', $3)"#,
+            )
+            .bind(usr)
+            .bind(format!("alice-{}@corp.test", usr.simple()))
+            .bind(format!("alice-{}", usr.simple()))
+            .execute(&pool)
+            .await?;
+
+            let base_pg = PlatformDomainState::in_memory();
+            let pg_store = crate::pg_store::PgPlatformStore::new(pool.clone(), &base_pg.config);
+            let pg_state = Arc::new(PlatformDomainState {
+                store: Arc::new(pg_store),
+                teams_connect: app.clone(),
+                ..base_pg
+            });
+
+            // refresh_teams fails when no project connection exists yet.
+            assert!(refresh_teams(&pg_state, proj, Some(usr)).await.is_err());
+
+            save_project_connection(
+                &pool,
+                proj,
+                "11111111-1111-1111-1111-111111111111",
+                "enc1",
+                Utc::now(),
+                &json!({}),
+            )
+            .await
+            .map_err(|r| r.reason)?;
+            assert!(save_project_connection(
+                &pool,
+                proj,
+                "22222222-2222-2222-2222-222222222222",
+                "enc2",
+                Utc::now(),
+                &json!({}),
+            )
+            .await
+            .is_err());
+
+            let mk_user_rec = |tenant: &str, payload| WorkspaceOAuthStateRecord {
+                flow: WorkspaceOAuthFlow::MicrosoftTeamsUserSignIn,
+                project_id: proj.to_string(),
+                user_id: usr.to_string(),
+                start_page: ConnectStartPage::UserSettings,
+                browser_binding_hash: String::new(),
+                expires_at: None,
+                expires_at_ms: None,
+                tenant_id: Some(tenant.to_string()),
+                oidc_nonce: None,
+                payload,
+            };
+
+            // Wrong tenant -> TeamsOtherTenant.
+            assert_eq!(
+                finish_user_sign_in(
+                    &pg_state,
+                    &with_code,
+                    &mk_user_rec("22222222-2222-2222-2222-222222222222", None),
+                )
+                .await
+                .err()
+                .map(|r| r.code),
+                Some(ConnectCallbackError::TeamsOtherTenant)
+            );
+
+            // Empty access token -> CouldNotFinish.
+            let mut empty_tok = HashMap::new();
+            empty_tok.insert("code".to_string(), "empty-token".to_string());
+            assert_eq!(
+                finish_user_sign_in(
+                    &pg_state,
+                    &empty_tok,
+                    &mk_user_rec("11111111-1111-1111-1111-111111111111", None),
+                )
+                .await
+                .err()
+                .map(|r| r.code),
+                Some(ConnectCallbackError::CouldNotFinish)
+            );
+
+            // Empty profile id -> CouldNotFinish.
+            let mut empty_prof = HashMap::new();
+            empty_prof.insert("code".to_string(), "empty-profile".to_string());
+            assert_eq!(
+                finish_user_sign_in(
+                    &pg_state,
+                    &empty_prof,
+                    &mk_user_rec("11111111-1111-1111-1111-111111111111", None),
+                )
+                .await
+                .err()
+                .map(|r| r.code),
+                Some(ConnectCallbackError::CouldNotFinish)
+            );
+
+            // Unconsented connection -> saves link & redirects with needAdminConsent=true.
+            let unconsented_resp = finish_user_sign_in(
+                &pg_state,
+                &with_code,
+                &mk_user_rec("11111111-1111-1111-1111-111111111111", None),
+            )
+            .await
+            .map_err(|r| r.reason)?;
+            assert!(unconsented_resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .contains("needAdminConsent=true"));
+
+            // With expired connectToken + adminConsentGranted=true -> refreshes teams & returns outcome=expired.
+            sqlx::query(
+                r#"UPDATE "WorkspaceProjectAuthToken"
+                   SET "miscData" = '{"adminConsentGranted": true, "tenantId": "11111111-1111-1111-1111-111111111111"}'::jsonb
+                   WHERE "projectId" = $1"#,
+            )
+            .bind(proj)
+            .execute(&pool)
+            .await?;
+            let consented_resp = finish_user_sign_in(
+                &pg_state,
+                &with_code,
+                &mk_user_rec(
+                    "11111111-1111-1111-1111-111111111111",
+                    json!({ "connectToken": "expired-tok" })
+                        .as_object()
+                        .cloned(),
+                ),
+            )
+            .await
+            .map_err(|r| r.reason)?;
+            let loc = consented_resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert!(loc.contains("pressed=expired"), "{loc}");
+
+            // list_teams with live PG returns refreshed team.
+            let authed_pg = crate::connect_callback::tests::session_request_headers(
+                Arc::clone(&pg_state),
+                &usr.to_string(),
+                Some(&proj.to_string()),
+                &["ProjectOwner"],
+                false,
+            )
+            .await?;
+            assert_eq!(
+                list_teams(&pg_state, &authed_pg).await.status(),
+                StatusCode::OK
+            );
+        }
+
+        server.abort();
+        Ok(())
+    }
+}

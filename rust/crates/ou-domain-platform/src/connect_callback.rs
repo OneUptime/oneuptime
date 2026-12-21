@@ -250,3 +250,182 @@ pub(crate) async fn save_person_link(
     }
     Ok(())
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::caller::{with_callers, PlatformAuth};
+    use crate::oauth_state::{ConnectStartPage, WorkspaceOAuthFlow};
+    use axum::body::Body;
+    use axum::http::Request;
+    use axum::routing::get;
+    use axum::Router;
+    use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+    use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+    use tower::ServiceExt;
+
+    pub(crate) async fn anonymous_request_headers(
+        state: Arc<PlatformDomainState>,
+    ) -> Result<RequestHeaders, Box<dyn std::error::Error>> {
+        extract_request_headers(state, Arc::new(InMemoryAuthResolver::default()), &[]).await
+    }
+
+    pub(crate) async fn session_request_headers(
+        state: Arc<PlatformDomainState>,
+        user_id: &str,
+        project_id: Option<&str>,
+        perms: &[&str],
+        is_master_admin: bool,
+    ) -> Result<RequestHeaders, Box<dyn std::error::Error>> {
+        let resolver = Arc::new(InMemoryAuthResolver::default());
+        let claims = UserSessionClaims {
+            user_id: user_id.to_string(),
+            session_id: None,
+            is_master_admin,
+            exp: None,
+        };
+        let token = resolver
+            .sign_user_jwt(&claims)
+            .map_err(|e| format!("sign jwt: {e}"))?;
+        let auth = format!("Bearer {token}");
+        let mut hdrs: Vec<(&str, String)> = vec![("authorization", auth)];
+        if let Some(pid) = project_id {
+            resolver.add_project(ProjectAuthState {
+                project_id: pid.to_string(),
+                is_blocked: false,
+                current_plan: Some(PlanType::Enterprise),
+                is_subscription_unpaid: false,
+                requires_sso: false,
+            });
+            if !perms.is_empty() {
+                resolver.set_user_tenant_permissions(
+                    user_id,
+                    pid,
+                    UserTenantAccessPermission {
+                        permissions: perms.iter().map(|p| UserPermission::allow(*p)).collect(),
+                        is_sso_sign_in_awaited: false,
+                    },
+                    Vec::new(),
+                );
+            }
+            hdrs.push(("tenantid", pid.to_string()));
+        }
+        extract_request_headers(state, resolver, &hdrs).await
+    }
+
+    pub(crate) async fn api_key_request_headers(
+        state: Arc<PlatformDomainState>,
+        project_id: &str,
+        is_read_only: bool,
+    ) -> Result<RequestHeaders, Box<dyn std::error::Error>> {
+        let resolver = Arc::new(InMemoryAuthResolver::default());
+        let key = Uuid::new_v4();
+        resolver.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.add_project_api_key(
+            key,
+            project_id,
+            Uuid::new_v4().to_string(),
+            "Test API key",
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            is_read_only,
+        );
+        let hdrs = vec![
+            ("apikey", key.to_string()),
+            ("tenantid", project_id.to_string()),
+        ];
+        extract_request_headers(state, resolver, &hdrs).await
+    }
+
+    async fn extract_request_headers(
+        state: Arc<PlatformDomainState>,
+        resolver: Arc<dyn AuthResolver>,
+        headers: &[(&str, String)],
+    ) -> Result<RequestHeaders, Box<dyn std::error::Error>> {
+        let slot: Arc<Mutex<Option<RequestHeaders>>> = Arc::new(Mutex::new(None));
+        let slot_c = Arc::clone(&slot);
+        let app = with_callers(
+            Router::new().route(
+                "/h",
+                get(move |headers: RequestHeaders| {
+                    let s = Arc::clone(&slot_c);
+                    async move {
+                        *s.lock().await = Some(headers);
+                        StatusCode::OK
+                    }
+                }),
+            ),
+            PlatformAuth::new(resolver),
+        )
+        .with_state(state);
+        let mut builder = Request::builder().uri("/h");
+        for (name, val) in headers {
+            builder = builder.header(*name, val.as_str());
+        }
+        let req = builder.body(Body::empty())?;
+        let _ = app.oneshot(req).await?;
+        let extracted = slot.lock().await.take();
+        extracted.ok_or_else(|| "RequestHeaders not extracted".into())
+    }
+
+    #[tokio::test]
+    async fn caller_ids_started_by_and_no_pg_fallbacks_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = Arc::new(PlatformDomainState::in_memory());
+        let anon_headers = anonymous_request_headers(Arc::clone(&state)).await?;
+
+        // Missing principal -> 401.
+        let missing = caller_ids(&anon_headers);
+        assert!(matches!(missing, Err(resp) if resp.status() == StatusCode::UNAUTHORIZED));
+
+        // Invalid UUIDs in state record -> refused.
+        let bad_rec = WorkspaceOAuthStateRecord {
+            flow: WorkspaceOAuthFlow::SlackInstall,
+            project_id: "not-uuid".to_string(),
+            user_id: "also-not-uuid".to_string(),
+            start_page: ConnectStartPage::ProjectSettings,
+            browser_binding_hash: String::new(),
+            expires_at: None,
+            expires_at_ms: None,
+            tenant_id: None,
+            oidc_nonce: None,
+            payload: None,
+        };
+        assert_eq!(
+            started_by(&bad_rec, ConnectCallbackError::NoPermission, "denied")
+                .err()
+                .map(|r| r.code),
+            Some(ConnectCallbackError::NoPermission)
+        );
+
+        // Without PG store, started_by_may_manage and started_by_is_member return Ok(()).
+        assert!(started_by_may_manage(&state, &bad_rec, "msg").await.is_ok());
+        assert!(started_by_is_member(&state, &bad_rec).await.is_ok());
+
+        // answer_refusal produces 302 redirect containing the error code.
+        let resp = answer_refusal(
+            &state,
+            ConnectProvider::Slack,
+            &bad_rec,
+            &refused(ConnectCallbackError::NoPermission, "no perm"),
+        );
+        assert_eq!(resp.status(), StatusCode::FOUND);
+        let loc = resp
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(loc.contains("error=no-permission"), "{loc}");
+        Ok(())
+    }
+}
