@@ -1502,3 +1502,24 @@ impl BacktrackRegex {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn match_at_and_unicode_case_ranges_work() {
+        let re = BacktrackRegex::compile("(?=[a-z])[a-z]+", true, false, false, true).ok();
+        let m = re.as_ref().and_then(|r| r.match_at("123ABC", 0, false));
+        assert_eq!(m.map(|x| (x.byte_start, x.byte_end)), Some((3, 6)));
+
+        let gr = BacktrackRegex::compile("(?=[α-ω])[α-ω]", true, false, false, true).ok();
+        assert!(gr
+            .as_ref()
+            .and_then(|r| r.match_at("Ω", 0, false))
+            .is_some());
+
+        assert!(BacktrackRegex::compile("(?=a)a)", false, false, false, false).is_err());
+        assert!(BacktrackRegex::compile("(?=a)\\k<missing>", false, false, false, false).is_err());
+    }
+}
