@@ -1690,5 +1690,49 @@ mod tests {
                 "at": "2026-11-04T07:30:00.000Z",
             })
         );
+
+        // Every CauseTitleCode wire string, template, and CauseTitleWords::to_json.
+        let all_codes = [
+            CauseTitleCode::PrivateUpstreamAlert,
+            CauseTitleCode::PipelineFailed,
+            CauseTitleCode::UnnamedPipelineFailed,
+            CauseTitleCode::ServiceRaisesError,
+            CauseTitleCode::ServiceRaisesAnError,
+            CauseTitleCode::UnnamedServiceRaisesError,
+            CauseTitleCode::UnnamedServiceRaisesAnError,
+            CauseTitleCode::WritesFailed,
+            CauseTitleCode::UnnamedServiceWritesFailed,
+            CauseTitleCode::ColumnChanged,
+            CauseTitleCode::DatabaseUnreadable,
+            CauseTitleCode::UnnamedDatabaseUnreadable,
+            CauseTitleCode::ServerDegraded,
+            CauseTitleCode::UnnamedServerDegraded,
+            CauseTitleCode::ServerUnhealthy,
+            CauseTitleCode::UnnamedServerUnhealthy,
+        ];
+        for code in all_codes {
+            assert!(!code.as_str().is_empty());
+            assert!(!code.template().is_empty());
+            let words = CauseTitleWords {
+                code,
+                values: BTreeMap::from([("k".to_string(), json!("v"))]),
+            };
+            assert_eq!(words.to_json()["code"], json!(code.as_str()));
+        }
+
+        // Feed plain-text stripping, clip, and holding_like edge cases.
+        assert_eq!(
+            get_feed_line_as_plain_text(
+                r"**Bold** `code` [link](https://example.com) \*kept\* [unclosed and [not](a"
+            ),
+            "Bold code link *kept* [unclosed and [not](a"
+        );
+        assert_eq!(clip(None), None);
+        assert_eq!(clip(Some("   \t\n  ")), None);
+        assert_eq!(
+            clip(Some("  hello   world ")),
+            Some("hello world".to_string())
+        );
+        assert_eq!(holding_like(r"a\b%c_d"), r"%a\\b\%c\_d%");
     }
 }

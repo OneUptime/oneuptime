@@ -1546,3 +1546,61 @@ pub async fn read_bi_tool(
         ))),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use ou_security_connectors::transport::{HttpRequest, HttpResponse, TransportError};
+    use std::collections::BTreeMap;
+
+    #[derive(Debug)]
+    struct FailBiTransport;
+
+    #[async_trait]
+    impl ConnectorTransport for FailBiTransport {
+        async fn send(&self, _request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            Ok(HttpResponse::new(
+                401,
+                r#"{"error":"unauthorized"}"#,
+                BTreeMap::new(),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn read_bi_tool_dispatches_every_supported_tool_and_rejects_unknown() {
+        let transport = FailBiTransport;
+        let creds = json!({
+            "apiKey": "k",
+            "username": "u",
+            "password": "p",
+            "tokenName": "t",
+            "tokenSecret": "s",
+            "siteContentUrl": "",
+            "clientId": "c",
+            "clientSecret": "cs",
+            "tenantId": "tid"
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let input = BiReadInput::basic("https://bi.example.com", &creds, &transport);
+        for tool in [
+            "Metabase",
+            "Superset",
+            "Tableau",
+            "Looker",
+            "Power BI",
+            "Hightouch",
+            "Census",
+        ] {
+            assert!(read_bi_tool(tool, &input).await.is_err(), "{tool}");
+        }
+        let err = read_bi_tool("UnknownBI", &input).await;
+        assert!(matches!(
+            err,
+            Err(BiToolReadError::Message(ref m)) if m.contains("UnknownBI")
+        ));
+    }
+}

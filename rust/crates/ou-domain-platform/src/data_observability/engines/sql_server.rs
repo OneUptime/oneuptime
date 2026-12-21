@@ -743,6 +743,14 @@ impl std::fmt::Debug for SqlServerCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::borrow::Cow;
+    use tiberius::numeric::Numeric;
+    use tiberius::time::{
+        Date as TdsDate, DateTime as TdsDateTime, DateTime2 as TdsDateTime2,
+        DateTimeOffset as TdsDateTimeOffset, SmallDateTime as TdsSmallDateTime, Time as TdsTime,
+    };
+    use tiberius::xml::XmlData;
+    use uuid::Uuid;
 
     #[test]
     fn parses_sql_server_url_jdbc_and_adonet_forms() {
@@ -833,5 +841,173 @@ mod tests {
             Some(asset_kind::VIEW)
         );
         assert_eq!(read_sql_server_kind(&Cell::Text("P".to_string())), None);
+    }
+
+    #[test]
+    fn covers_sql_server_parsing_edge_cases_debug_and_every_tiberius_cell_variant() {
+        // Parsing edge cases + Debug redaction.
+        assert!(parse_sql_server_connection_string("Database=only").is_err());
+        assert!(parse_sql_server_connection_string("mssql://user:pw@:1433/db").is_err());
+        let quoted = parse_sql_server_connection_string(
+            "Data Source='tcp:srv.local,2433';Database=\"sales\";UID=ro;PWD='s3cr3t';Encrypt=optional;TrustServerCertificate=yes",
+        );
+        assert!(quoted.is_ok());
+        if let Ok(t) = quoted {
+            assert_eq!(t.host, "srv.local");
+            assert_eq!(t.port, 2433);
+            assert_eq!(t.database.as_deref(), Some("sales"));
+            assert!(!t.is_encrypted);
+            assert!(t.trusts_certificate);
+            let dbg = format!("{t:?}");
+            assert!(dbg.contains("srv.local"));
+            assert!(!dbg.contains("s3cr3t"));
+        }
+        let no_port = parse_sql_server_connection_string(
+            "sqlserver://db.local;database=app;user=u;password=p",
+        );
+        assert!(no_port.is_ok());
+        if let Ok(t) = no_port {
+            assert_eq!(t.port, 1433);
+            assert_eq!(t.database.as_deref(), Some("app"));
+        }
+        assert_eq!(rewrite_mssql_params_to_tiberius("SELECT 1", 0), "SELECT 1");
+        assert_eq!(
+            rewrite_mssql_params_to_tiberius("SELECT @p5, @p0x", 1),
+            "SELECT @p5, @p0x"
+        );
+
+        // Every tiberius::ColumnData variant (both Some and None).
+        assert_eq!(tiberius_cell(&ColumnData::U8(Some(5))), Cell::Int(5));
+        assert_eq!(tiberius_cell(&ColumnData::U8(None)), Cell::Null);
+        assert_eq!(tiberius_cell(&ColumnData::I16(Some(-2))), Cell::Int(-2));
+        assert_eq!(tiberius_cell(&ColumnData::I16(None)), Cell::Null);
+        assert_eq!(tiberius_cell(&ColumnData::I32(Some(42))), Cell::Int(42));
+        assert_eq!(tiberius_cell(&ColumnData::I32(None)), Cell::Null);
+        assert_eq!(tiberius_cell(&ColumnData::I64(Some(99))), Cell::Int(99));
+        assert_eq!(tiberius_cell(&ColumnData::I64(None)), Cell::Null);
+        assert_eq!(tiberius_cell(&ColumnData::F32(Some(1.5))), Cell::Float(1.5));
+        assert_eq!(tiberius_cell(&ColumnData::F32(None)), Cell::Null);
+        assert_eq!(
+            tiberius_cell(&ColumnData::F64(Some(2.25))),
+            Cell::Float(2.25)
+        );
+        assert_eq!(tiberius_cell(&ColumnData::F64(None)), Cell::Null);
+        assert_eq!(
+            tiberius_cell(&ColumnData::Bit(Some(true))),
+            Cell::Bool(true)
+        );
+        assert_eq!(tiberius_cell(&ColumnData::Bit(None)), Cell::Null);
+        assert_eq!(
+            tiberius_cell(&ColumnData::String(Some(Cow::Borrowed("ok")))),
+            Cell::Text("ok".into())
+        );
+        assert_eq!(tiberius_cell(&ColumnData::String(None)), Cell::Null);
+        let guid = Uuid::nil();
+        assert_eq!(
+            tiberius_cell(&ColumnData::Guid(Some(guid))),
+            Cell::Text(guid.to_string().to_uppercase())
+        );
+        assert_eq!(tiberius_cell(&ColumnData::Guid(None)), Cell::Null);
+        assert_eq!(
+            tiberius_cell(&ColumnData::Binary(Some(Cow::Borrowed(&[1, 2])))),
+            Cell::Bytes(vec![1, 2])
+        );
+        assert_eq!(tiberius_cell(&ColumnData::Binary(None)), Cell::Null);
+        assert_eq!(
+            tiberius_cell(&ColumnData::Numeric(Some(Numeric::new_with_scale(125, 2)))),
+            Cell::Float(1.25)
+        );
+        assert_eq!(tiberius_cell(&ColumnData::Numeric(None)), Cell::Null);
+        assert_eq!(
+            tiberius_cell(&ColumnData::Xml(Some(Cow::Owned(XmlData::new("<a/>"))))),
+            Cell::Text("<a/>".into())
+        );
+        assert_eq!(tiberius_cell(&ColumnData::Xml(None)), Cell::Null);
+
+        assert!(matches!(
+            tiberius_cell(&ColumnData::DateTime(Some(TdsDateTime::new(40000, 300)))),
+            Cell::Time(_)
+        ));
+        assert_eq!(tiberius_cell(&ColumnData::DateTime(None)), Cell::Null);
+        assert!(matches!(
+            tiberius_cell(&ColumnData::SmallDateTime(Some(TdsSmallDateTime::new(
+                40000, 10
+            )))),
+            Cell::Time(_)
+        ));
+        assert_eq!(tiberius_cell(&ColumnData::SmallDateTime(None)), Cell::Null);
+        let d = TdsDate::new(738_000);
+        let t = TdsTime::new(100, 0);
+        let dt2 = TdsDateTime2::new(d, t);
+        assert!(matches!(
+            tiberius_cell(&ColumnData::DateTime2(Some(dt2))),
+            Cell::Time(_)
+        ));
+        assert_eq!(tiberius_cell(&ColumnData::DateTime2(None)), Cell::Null);
+        assert!(matches!(
+            tiberius_cell(&ColumnData::Date(Some(d))),
+            Cell::Time(_)
+        ));
+        assert_eq!(tiberius_cell(&ColumnData::Date(None)), Cell::Null);
+        assert!(matches!(
+            tiberius_cell(&ColumnData::Time(Some(t))),
+            Cell::Time(_)
+        ));
+        assert_eq!(tiberius_cell(&ColumnData::Time(None)), Cell::Null);
+        assert!(matches!(
+            tiberius_cell(&ColumnData::DateTimeOffset(Some(TdsDateTimeOffset::new(
+                dt2, 60
+            )))),
+            Cell::Time(_)
+        ));
+        assert_eq!(tiberius_cell(&ColumnData::DateTimeOffset(None)), Cell::Null);
+    }
+
+    #[tokio::test]
+    async fn sql_server_catalog_open_refusals_and_closed_session_methods() {
+        let empty = ApprovedHosts::default();
+        assert!(SqlServerCatalog::open("Database=only", &empty)
+            .await
+            .is_err());
+        assert!(
+            SqlServerCatalog::open("mssql://u:p@unapproved.example.com:1433/db", &empty)
+                .await
+                .is_err()
+        );
+
+        // Approved loopback port that closes immediately exercises TCP connect + error path cleanly.
+        if let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await {
+            if let Ok(addr) = listener.local_addr() {
+                drop(listener);
+                let mut approved = ApprovedHosts::default();
+                approved.approve("127.0.0.1", vec![std::net::IpAddr::from([127, 0, 0, 1])]);
+                assert!(SqlServerCatalog::open(
+                    &format!(
+                        "mssql://u:p@127.0.0.1:{}/db?encrypt=false&trustServerCertificate=true",
+                        addr.port()
+                    ),
+                    &approved
+                )
+                .await
+                .is_err());
+            }
+        }
+
+        // Closed SqlServerCatalog exercises CatalogSession trait methods & Debug.
+        let mut cat = SqlServerCatalog { client: None };
+        assert!(format!("{cat:?}").contains("SqlServerCatalog"));
+        assert!(cat.is_busy().await.is_err());
+        let mut opts = TableHealthCollectOptions::new();
+        assert!(cat.read(&opts).await.is_err());
+        opts.query_history_lookback_in_seconds = 0;
+        assert!(cat.read_lineage(&opts).await.is_ok());
+        opts.query_history_lookback_in_seconds = 3600;
+        let lin_err = cat.read_lineage(&opts).await;
+        assert!(lin_err.ok().is_some_and(|l| !l.warnings.is_empty()));
+        assert!(cat
+            .read_aggregate("SELECT @p0", &["a".into()], None)
+            .await
+            .is_err());
+        Box::new(cat).close().await;
     }
 }

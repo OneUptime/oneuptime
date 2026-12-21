@@ -69,3 +69,37 @@ pub fn job_bi_transport(deps: &ExecutorDeps) -> Arc<dyn ConnectorTransport> {
         outbound_user_agent(&deps.env.app_version()),
     ))
 }
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use sqlx::postgres::PgPoolOptions;
+
+    #[tokio::test]
+    async fn private_address_blocking_follows_billing_and_env_switch() {
+        let empty = EnvSource::default();
+        assert!(!blocks_private_addresses(&empty, false));
+        assert!(blocks_private_addresses(&empty, true));
+
+        let enabled = EnvSource::from_pairs([("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true")]);
+        assert!(blocks_private_addresses(&enabled, false));
+
+        let cfg = PlatformConfig {
+            is_billing_enabled: true,
+            ..PlatformConfig::default()
+        };
+        let _transport = server_bi_transport(&cfg);
+
+        if let Ok(pool) = PgPoolOptions::new().connect_lazy("postgres://localhost/postgres") {
+            let service = Arc::new(PgService::new(
+                Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+                PgServiceConfig::default(),
+            ));
+            let deps = ExecutorDeps::new(pool, service, Arc::new(LocalCacheBackend::new(16)))
+                .with_env(Arc::new(enabled));
+            let _job_transport = job_bi_transport(&deps);
+        }
+    }
+}

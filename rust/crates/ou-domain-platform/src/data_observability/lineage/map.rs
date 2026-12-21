@@ -1253,3 +1253,235 @@ impl LineageDesk<'_> {
         Ok(map)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_observability::bi_lineage::{BiSource, DashboardDataset, DashboardUpstream};
+    use crate::data_observability::lineage::memory::{d, p, t, MemoryGraph};
+
+    struct StaticReadable {
+        tables: HashSet<Uuid>,
+        pipelines: HashSet<Uuid>,
+    }
+
+    #[async_trait]
+    impl Readable for StaticReadable {
+        async fn readable_table_ids(&self, ids: &[Uuid]) -> Result<HashSet<Uuid>, DbError> {
+            Ok(ids
+                .iter()
+                .copied()
+                .filter(|id| self.tables.contains(id))
+                .collect())
+        }
+
+        async fn readable_pipeline_ids(&self, ids: &[Uuid]) -> Result<HashSet<Uuid>, DbError> {
+            Ok(ids
+                .iter()
+                .copied()
+                .filter(|id| self.pipelines.contains(id))
+                .collect())
+        }
+    }
+
+    struct StaticFlows {
+        lineage: Vec<EdgeRow>,
+        usages: Vec<UsageRow>,
+        named: Vec<MapDashboardRow>,
+        bi: Vec<MapDashboardRow>,
+    }
+
+    #[async_trait]
+    impl FlowReader for StaticFlows {
+        async fn read_lineage(&self, _limit: usize) -> Result<Vec<EdgeRow>, DbError> {
+            Ok(self.lineage.clone())
+        }
+        async fn read_usages(&self, _limit: usize) -> Result<Vec<UsageRow>, DbError> {
+            Ok(self.usages.clone())
+        }
+        async fn read_bi_dashboards(
+            &self,
+            _limit: usize,
+        ) -> Result<Option<Vec<MapDashboardRow>>, DbError> {
+            Ok(Some(self.bi.clone()))
+        }
+        async fn read_named_dashboards(
+            &self,
+            _limit: usize,
+        ) -> Result<Option<Vec<MapDashboardRow>>, DbError> {
+            Ok(Some(self.named.clone()))
+        }
+    }
+
+    #[tokio::test]
+    async fn covers_without_dashboards_readable_rows_upstream_search_and_build_map() {
+        let mut graph = MemoryGraph::default();
+        graph.table(t(1)).asset_key = "raw.orders".into();
+        graph.table(t(2)).asset_key = "public.orders".into();
+        graph.pipeline(p(1)).job_name = "nightly_load".into();
+        graph.feeds(t(1), t(2));
+        graph.writes(p(1), t(2), Utc::now());
+        graph.dashboard(d(1), "Exec Revenue", &[t(2)]);
+
+        // WithoutDashboards forwards every LineageReader method except read_dashboards -> empty.
+        let without = WithoutDashboards(&graph);
+        assert_eq!(
+            without
+                .read_edges(Direction::Upstream, &[t(2)], 10)
+                .await
+                .ok()
+                .map(|v| v.len()),
+            Some(2)
+        );
+        assert_eq!(
+            without
+                .read_pipeline_edges(p(1), 10)
+                .await
+                .ok()
+                .map(|v| v.len()),
+            Some(1)
+        );
+        assert_eq!(
+            without
+                .read_tables(&[t(1), t(2)])
+                .await
+                .ok()
+                .map(|v| v.len()),
+            Some(2)
+        );
+        assert_eq!(
+            without.read_pipelines(&[p(1)]).await.ok().map(|v| v.len()),
+            Some(1)
+        );
+        assert!(without.read_open_alert_counts(&[t(1)]).await.is_ok());
+        assert_eq!(
+            without.read_dashboards(&[t(2)], 10, None).await.ok(),
+            Some((Vec::new(), 0))
+        );
+        assert!(without
+            .read_column_mappings(
+                &[TablePair {
+                    upstream: t(1),
+                    downstream: t(2),
+                }],
+                None,
+            )
+            .await
+            .is_ok());
+        let _ = without.reads_column_order();
+        assert!(without.read_column_order(t(1)).await.is_ok());
+
+        // is_upstream_named_by across dataset name, workspace, dataset source, top-level source, empty.
+        let src = BiSource {
+            kind: "Snowflake".into(),
+            engine: Some("snowflake".into()),
+            server: Some("acme.snowflakecomputing.com".into()),
+            database: Some("DW".into()),
+            location: None,
+        };
+        let upstream = DashboardUpstream {
+            datasets: vec![DashboardDataset {
+                id: Some("ds1".into()),
+                name: "Orders Model".into(),
+                workspace: Some("Finance WS".into()),
+                sources: vec![src.clone()],
+            }],
+            sources: vec![BiSource {
+                kind: "SharePoint".into(),
+                engine: None,
+                server: None,
+                database: None,
+                location: Some("https://contoso.sharepoint.com/bi".into()),
+            }],
+        };
+        assert!(!is_upstream_named_by(None, "orders"));
+        assert!(!is_upstream_named_by(Some(&upstream), ""));
+        assert!(is_upstream_named_by(Some(&upstream), "orders model"));
+        assert!(is_upstream_named_by(Some(&upstream), "finance ws"));
+        assert!(is_upstream_named_by(Some(&upstream), "snowflake"));
+        assert!(is_upstream_named_by(Some(&upstream), "sharepoint"));
+        assert!(!is_upstream_named_by(Some(&upstream), "unrelated"));
+
+        // readable_rows filters unreadable tables and drops dashboards with no readable tables.
+        let readable = StaticReadable {
+            tables: HashSet::from([t(1)]),
+            pipelines: HashSet::from([p(1)]),
+        };
+        let cache = ReadableCache::new(&readable);
+        let dash_rows = vec![
+            MapDashboardRow {
+                data_dashboard_id: d(1),
+                name: "Visible".into(),
+                tool: Some("Power BI".into()),
+                url: None,
+                data_asset_ids: vec![t(1), t(2)],
+                upstream: None,
+            },
+            MapDashboardRow {
+                data_dashboard_id: d(2),
+                name: "Hidden".into(),
+                tool: Some("Power BI".into()),
+                url: None,
+                data_asset_ids: vec![t(2)],
+                upstream: None,
+            },
+        ];
+        let filtered = readable_rows(Some(&cache), dash_rows).await;
+        assert_eq!(filtered.as_ref().ok().map(Vec::len), Some(1));
+        assert_eq!(
+            filtered
+                .ok()
+                .and_then(|r| r.into_iter().next())
+                .map(|r| r.data_asset_ids),
+            Some(vec![t(1)])
+        );
+
+        // build_map with named & BI dashboards + readable filtering + empty map shortcut.
+        let flows = StaticFlows {
+            lineage: vec![EdgeRow {
+                upstream_data_asset_id: Some(t(1)),
+                downstream_data_asset_id: t(2),
+                data_pipeline_id: Some(p(1)),
+                source: Some(LineageSource::Pipeline),
+                last_seen_at: Some(Utc::now()),
+            }],
+            usages: Vec::new(),
+            named: vec![MapDashboardRow {
+                data_dashboard_id: d(1),
+                name: "Named Dash".into(),
+                tool: Some("Power BI".into()),
+                url: None,
+                data_asset_ids: vec![t(1)],
+                upstream: None,
+            }],
+            bi: vec![MapDashboardRow {
+                data_dashboard_id: d(2),
+                name: "Upstream Only".into(),
+                tool: Some("Power BI".into()),
+                url: None,
+                data_asset_ids: Vec::new(),
+                upstream: Some(upstream),
+            }],
+        };
+        let built = build_map(&flows, &graph, None, false, Utc::now()).await;
+        assert!(built.is_ok(), "{built:?}");
+        if let Ok(m) = built {
+            assert!(m["nodes"].as_array().is_some_and(|n| n.len() >= 4));
+        }
+
+        // Empty map path.
+        let empty_flows = StaticFlows {
+            lineage: Vec::new(),
+            usages: Vec::new(),
+            named: Vec::new(),
+            bi: Vec::new(),
+        };
+        let empty_map = build_map(&empty_flows, &graph, Some(&readable), false, Utc::now()).await;
+        assert_eq!(
+            empty_map
+                .ok()
+                .and_then(|v| v["nodes"].as_array().map(Vec::len)),
+            Some(0)
+        );
+    }
+}

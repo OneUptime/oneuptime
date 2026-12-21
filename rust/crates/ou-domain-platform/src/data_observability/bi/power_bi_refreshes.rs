@@ -521,3 +521,294 @@ pub async fn read_power_bi_refreshes(
         warnings,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_observability::bi::request_error::BiRequestError;
+    use async_trait::async_trait;
+    use serde_json::json;
+
+    struct FakeGetter {
+        cap_err: bool,
+        shared_mode: &'static str,
+    }
+
+    #[async_trait]
+    impl PowerBiGetter for FakeGetter {
+        async fn get(&self, path: &str) -> Result<Value, BiRequestError> {
+            if path.contains("/admin/capacities/refreshables") {
+                if self.cap_err {
+                    return Err(BiRequestError::answered("500 cap err", 500, None));
+                }
+                return Ok(json!({
+                    "value": [
+                        {
+                            "id": "DS-CAP-1",
+                            "refreshCount": "7",
+                            "refreshFailures": 1,
+                            "lastRefresh": {
+                                "status": "Completed",
+                                "startTime": "2026-06-01T10:00:00Z",
+                                "endTime": "2026-06-01T10:05:00Z"
+                            }
+                        },
+                        { "id": "" }
+                    ]
+                }));
+            }
+            if path.contains("ws-403") {
+                return Err(BiRequestError::answered("403 forbidden", 403, None));
+            }
+            if path.contains("ws-401") {
+                return Err(BiRequestError::answered("401 unauth", 401, None));
+            }
+            if path.contains("ds-404") {
+                return Err(BiRequestError::answered("404 gone", 404, None));
+            }
+            if self.shared_mode == "429" {
+                return Err(BiRequestError::answered("429 slow down", 429, Some(60_000)));
+            }
+            if self.shared_mode == "500" {
+                return Err(BiRequestError::answered("500 server boom", 500, None));
+            }
+            Ok(json!({
+                "value": [{
+                    "status": "Failed",
+                    "endTime": "2026-06-01T11:00:00Z",
+                    "refreshType": "Scheduled",
+                    "refreshAttempts": [{
+                        "serviceExceptionJson": "{\"error\":{\"pbi.error\":{\"code\":\"DM_ERR\",\"details\":[{\"detail\":{\"value\":\"bad creds\"}}]}}}"
+                    }]
+                }]
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn covers_power_bi_refresh_parsing_combining_and_capacity_shared_flows() {
+        let now = DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+
+        // read_count & read_status edge cases.
+        assert_eq!(read_count(Some(&json!(""))), None);
+        assert_eq!(read_count(Some(&json!("42"))), Some(42));
+        assert_eq!(read_count(Some(&json!(12))), Some(12));
+        assert_eq!(
+            read_status(Some(&json!("Cancelled")), true),
+            DataBiRefreshStatus::Cancelled
+        );
+        assert_eq!(
+            read_status(Some(&json!("Disabled")), true),
+            DataBiRefreshStatus::Disabled
+        );
+        assert_eq!(
+            read_status(Some(&json!("Unknown")), true),
+            DataBiRefreshStatus::Unknown
+        );
+        assert_eq!(
+            read_status(Some(&json!("Unknown")), false),
+            DataBiRefreshStatus::InProgress
+        );
+        assert_eq!(
+            read_status(Some(&json!("Weird")), true),
+            DataBiRefreshStatus::Unknown
+        );
+
+        // read_power_bi_refresh_error (plain string, nested pbi.error, code-only, msg-only).
+        assert_eq!(
+            read_power_bi_refresh_error(Some(&json!("plain text error"))).as_deref(),
+            Some("plain text error")
+        );
+        assert_eq!(
+            read_power_bi_refresh_error(Some(&json!({"errorCode": "E1"}))).as_deref(),
+            Some("E1")
+        );
+        assert_eq!(
+            read_power_bi_refresh_error(Some(&json!({"message": "msg only"}))).as_deref(),
+            Some("msg only")
+        );
+        assert_eq!(
+            read_power_bi_refresh_error(Some(&json!({"error": {"pbi.error": {"code": "C1", "details": [{"detail": {"value": "det"}}]}}}) )).as_deref(),
+            Some("C1: det")
+        );
+        assert!(read_power_bi_refresh(Some(&json!({}))).is_none());
+        assert!(read_power_bi_refreshable(Some(&json!({}))).is_none());
+
+        // combine_refresh_histories across empty, single, all-None, Some(None), and mixed ranks.
+        assert_eq!(combine_refresh_histories(&[]), None);
+        assert_eq!(combine_refresh_histories(&[None, None]), None);
+        assert_eq!(combine_refresh_histories(&[Some(None), None]), Some(None));
+        let h_fail_old = DataDashboardRefreshHistory {
+            last: Some(DataDashboardRefresh {
+                status: DataBiRefreshStatus::Failed,
+                started_at: Some("2026-06-01T08:00:00Z".into()),
+                ended_at: None,
+                refresh_type: None,
+                error: Some("e1".into()),
+            }),
+            refresh_count: Some(2),
+            failure_count: Some(1),
+            refreshes: Vec::new(),
+        };
+        let h_fail_new = DataDashboardRefreshHistory {
+            last: Some(DataDashboardRefresh {
+                status: DataBiRefreshStatus::Failed,
+                started_at: Some("2026-06-01T10:00:00Z".into()),
+                ended_at: None,
+                refresh_type: None,
+                error: Some("e2".into()),
+            }),
+            refresh_count: Some(3),
+            failure_count: Some(2),
+            refreshes: Vec::new(),
+        };
+        let h_ok = DataDashboardRefreshHistory {
+            last: Some(DataDashboardRefresh {
+                status: DataBiRefreshStatus::Completed,
+                started_at: Some("2026-06-01T11:00:00Z".into()),
+                ended_at: None,
+                refresh_type: None,
+                error: None,
+            }),
+            refresh_count: Some(1),
+            failure_count: Some(0),
+            refreshes: Vec::new(),
+        };
+        let combined = combine_refresh_histories(&[
+            Some(Some(h_ok)),
+            Some(Some(h_fail_old)),
+            Some(Some(h_fail_new)),
+        ]);
+        assert_eq!(
+            combined
+                .flatten()
+                .and_then(|h| h.last)
+                .and_then(|l| l.error)
+                .as_deref(),
+            Some("e2")
+        );
+        // Check every status_rank branch.
+        for st in [
+            DataBiRefreshStatus::Failed,
+            DataBiRefreshStatus::Cancelled,
+            DataBiRefreshStatus::Disabled,
+            DataBiRefreshStatus::Unknown,
+            DataBiRefreshStatus::InProgress,
+            DataBiRefreshStatus::Completed,
+        ] {
+            assert!(status_rank(st) <= 5);
+        }
+
+        // read_power_bi_refreshes: empty targets.
+        let getter_ok = FakeGetter {
+            cap_err: false,
+            shared_mode: "ok",
+        };
+        let empty = read_power_bi_refreshes(&getter_ok, &[], now).await;
+        assert!(empty.refreshes.is_empty());
+
+        // Capacity listed + capacity unlisted + shared ok + shared 404 + 2 refused workspaces (plural).
+        let read1 = read_power_bi_refreshes(
+            &getter_ok,
+            &[
+                PowerBiRefreshTarget {
+                    dataset_id: "ds-cap-1".into(),
+                    workspace_id: "ws-cap".into(),
+                    on_capacity: true,
+                },
+                PowerBiRefreshTarget {
+                    dataset_id: "ds-cap-unlisted".into(),
+                    workspace_id: "ws-cap".into(),
+                    on_capacity: true,
+                },
+                PowerBiRefreshTarget {
+                    dataset_id: "ds-shared-ok".into(),
+                    workspace_id: "ws-ok".into(),
+                    on_capacity: false,
+                },
+                PowerBiRefreshTarget {
+                    dataset_id: "ds-404".into(),
+                    workspace_id: "ws-ok".into(),
+                    on_capacity: false,
+                },
+                PowerBiRefreshTarget {
+                    dataset_id: "ds-r1".into(),
+                    workspace_id: "ws-403".into(),
+                    on_capacity: false,
+                },
+                PowerBiRefreshTarget {
+                    dataset_id: "ds-r2".into(),
+                    workspace_id: "ws-403".into(),
+                    on_capacity: false,
+                },
+                PowerBiRefreshTarget {
+                    dataset_id: "ds-r3".into(),
+                    workspace_id: "ws-401".into(),
+                    on_capacity: false,
+                },
+            ],
+            now,
+        )
+        .await;
+        assert!(read1.refreshes.get("ds-cap-1").is_some_and(Option::is_some));
+        assert_eq!(read1.refreshes.get("ds-cap-unlisted"), Some(&None));
+        assert!(read1
+            .refreshes
+            .get("ds-shared-ok")
+            .is_some_and(Option::is_some));
+        assert!(read1
+            .warnings
+            .iter()
+            .any(|w| w.contains("those 2 workspaces")));
+
+        // Capacity error + shared 429 warning.
+        let getter_429 = FakeGetter {
+            cap_err: true,
+            shared_mode: "429",
+        };
+        let read_429 = read_power_bi_refreshes(
+            &getter_429,
+            &[
+                PowerBiRefreshTarget {
+                    dataset_id: "ds-c".into(),
+                    workspace_id: "w1".into(),
+                    on_capacity: true,
+                },
+                PowerBiRefreshTarget {
+                    dataset_id: "ds-s".into(),
+                    workspace_id: "w2".into(),
+                    on_capacity: false,
+                },
+            ],
+            now,
+        )
+        .await;
+        assert!(read_429.warnings.iter().any(|w| w.contains("capacities")));
+        assert!(read_429
+            .warnings
+            .iter()
+            .any(|w| w.contains("fewer requests")));
+
+        // Shared 5 consecutive 500s break warning + single refused workspace warning.
+        let getter_500 = FakeGetter {
+            cap_err: false,
+            shared_mode: "500",
+        };
+        let targets_500: Vec<PowerBiRefreshTarget> = (0..6)
+            .map(|i| PowerBiRefreshTarget {
+                dataset_id: format!("ds-{i}"),
+                workspace_id: "ws-err".into(),
+                on_capacity: false,
+            })
+            .chain(std::iter::once(PowerBiRefreshTarget {
+                dataset_id: "ds-only-refused".into(),
+                workspace_id: "ws-403".into(),
+                on_capacity: false,
+            }))
+            .collect();
+        let read_500 = read_power_bi_refreshes(&getter_500, &targets_500, now).await;
+        assert!(read_500.warnings.iter().any(|w| w.contains("server boom")));
+    }
+}

@@ -464,6 +464,13 @@ mod tests {
             Some("growth_ops".to_string())
         );
         assert_eq!(read_team_of_tag(Some("not-a-team")), None);
+        assert_eq!(read_team_of_tag(None), None);
+        assert_eq!(read_team_of_tag(Some("   ")), None);
+        assert_eq!(read_team_of_tag(Some(r#"{"env":"prod"}"#)), None);
+        assert_eq!(
+            read_team_of_tag(Some("myteam:ignored team:  core.eng")),
+            Some("core.eng".to_string())
+        );
 
         assert_eq!(
             name_job(
@@ -487,6 +494,7 @@ mod tests {
             name_job(None, Some("select"), None, Some("dbt_user")),
             "SELECT by dbt_user"
         );
+        assert_eq!(name_job(None, None, None, None), "QUERY");
     }
 
     #[test]
@@ -494,9 +502,11 @@ mod tests {
         let now = DateTime::parse_from_rfc3339("2026-01-01T12:00:00Z")?.to_utc();
         let orders_id = Uuid::new_v4();
         let archive_id = Uuid::new_v4();
+        let bare_id = Uuid::new_v4();
         let mut assets = HashMap::new();
         assets.insert("public.orders".to_string(), orders_id);
         assets.insert("public.archive".to_string(), archive_id);
+        assets.insert(data_table_key("", "raw_events"), bare_id);
         let unused = HashSet::from([archive_id]);
         let spend = vec![
             CollectedJobSpend {
@@ -516,10 +526,28 @@ mod tests {
                     },
                     WrittenTableRef {
                         schema: "public".to_string(),
+                        table: "orders".to_string(),
+                    },
+                    WrittenTableRef {
+                        schema: "public".to_string(),
                         table: "archive".to_string(),
                     },
                 ],
                 seconds_since_last_run: Some(600),
+            },
+            // Duplicate job_key is skipped.
+            CollectedJobSpend {
+                job_key: "k1".to_string(),
+                name: "duplicate".to_string(),
+                user: None,
+                warehouse: None,
+                team: None,
+                runs: 1,
+                failed_runs: 0,
+                credits: Some(99.0),
+                bytes_billed: None,
+                written_tables: vec![],
+                seconds_since_last_run: None,
             },
             CollectedJobSpend {
                 job_key: "k2".to_string(),
@@ -537,11 +565,31 @@ mod tests {
                 }],
                 seconds_since_last_run: None,
             },
+            CollectedJobSpend {
+                job_key: "k3".to_string(),
+                name: "bare_table".to_string(),
+                user: None,
+                warehouse: None,
+                team: None,
+                runs: 2,
+                failed_runs: 0,
+                credits: None,
+                bytes_billed: Some(400),
+                written_tables: vec![WrittenTableRef {
+                    schema: String::new(),
+                    table: "raw_events".to_string(),
+                }],
+                seconds_since_last_run: None,
+            },
         ];
         let plan = plan_warehouse_spend(&spend, &assets, &unused, now);
-        assert_eq!(plan.jobs.len(), 2);
+        assert_eq!(plan.jobs.len(), 3);
         assert!(!plan.jobs[0].writes_only_unused_tables);
         assert!(plan.jobs[1].writes_only_unused_tables);
+        assert_eq!(
+            plan.jobs[2].written_tables,
+            vec![(bare_id, "raw_events".to_string())]
+        );
         assert_eq!(
             plan.table_spend
                 .get(&orders_id)

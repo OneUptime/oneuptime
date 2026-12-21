@@ -1365,7 +1365,12 @@ impl std::fmt::Debug for AzureBlobObjectStoreReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_security_connectors::testing::{answer, FakeApi};
+    use aws_lc_rs::encoding::AsDer as _;
+    use aws_lc_rs::rsa::KeySize;
+    use aws_lc_rs::signature::RsaKeyPair;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine as _;
+    use ou_security_connectors::testing::{answer, timed_out, FakeApi};
     use serde_json::{json, Map};
     use std::collections::BTreeMap;
     use uuid::Uuid;
@@ -1535,5 +1540,420 @@ mod tests {
         assert_eq!(snap.tables[0].estimated_rows, Some(1));
         assert_eq!(snap.tables[0].size_in_bytes, Some(2048));
         assert_eq!(snap.tables[0].seconds_since_change, Some(300));
+    }
+
+    #[tokio::test]
+    async fn covers_s3_sts_assume_role_gcs_azure_gov_validation_and_warnings() {
+        let empty_opts = || ObjectStoreListOptions {
+            prefix: None,
+            next_token: None,
+            max_keys: 100,
+        };
+        let now = DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+
+        // Validation & helper edge cases.
+        assert_eq!(aws_s3_host("cn-north-1"), "s3.cn-north-1.amazonaws.com.cn");
+        assert_eq!(
+            aws_sts_host("cn-north-1"),
+            "sts.cn-north-1.amazonaws.com.cn"
+        );
+        assert_eq!(
+            aws_role_for_account(
+                "arn:aws-us-gov:iam::111122223333:role/ReadOnly",
+                "999988887777"
+            ),
+            "arn:aws-us-gov:iam::999988887777:role/ReadOnly"
+        );
+        assert_eq!(
+            aws_role_for_account("not-a-role", "123456789012"),
+            "not-a-role"
+        );
+        assert!(parse_azure_date("").is_none());
+        assert!(parse_azure_date("2026-06-01T12:00:00Z").is_some());
+        assert!(
+            classify_google_storage_answer(&HttpResponse::new(429, "", BTreeMap::new())).is_some()
+        );
+        assert!(
+            classify_google_storage_answer(&HttpResponse::new(503, "", BTreeMap::new())).is_some()
+        );
+        assert!(
+            classify_azure_storage_answer(&HttpResponse::new(429, "", BTreeMap::new())).is_some()
+        );
+        assert!(
+            classify_azure_storage_answer(&HttpResponse::new(502, "", BTreeMap::new())).is_some()
+        );
+        assert!(read_watched_paths(None).is_empty());
+        assert_eq!(
+            read_storage_path_target(Some("Azure Storage Account"), "acct", ""),
+            None
+        );
+
+        let dummy_transport: Arc<dyn ConnectorTransport> =
+            FakeApi::new(|_, _| Ok(HttpResponse::new(200, "", BTreeMap::new())));
+        let empty_settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "aws".to_string(),
+            config: Map::new(),
+            secrets: Map::new(),
+        };
+        let req = CloudObjectStoreRequest {
+            kind: "Unknown",
+            settings: &empty_settings,
+            store_name: "bkt",
+            container: "bkt",
+            region: Some("us-east-1"),
+            account_number: None,
+            transport: Arc::clone(&dummy_transport),
+            env: None,
+        };
+        assert!(format!("{req:?}").contains("Unknown"));
+        assert!(open_cloud_object_store_reader(req).is_err());
+        assert!(AwsS3ObjectStoreReader::new(
+            empty_settings.clone(),
+            "BAD_BUCKET",
+            "us-east-1",
+            "",
+            Arc::clone(&dummy_transport),
+            None
+        )
+        .is_err());
+        assert!(AwsS3ObjectStoreReader::new(
+            empty_settings.clone(),
+            "good-bucket",
+            "not a region!",
+            "",
+            Arc::clone(&dummy_transport),
+            None
+        )
+        .is_err());
+        assert!(
+            GcsObjectStoreReader::new(&empty_settings, "BAD", Arc::clone(&dummy_transport))
+                .is_err()
+        );
+        assert!(GcsObjectStoreReader::new(
+            &empty_settings,
+            "good-gcs-bucket",
+            Arc::clone(&dummy_transport)
+        )
+        .is_err());
+        assert!(AzureBlobObjectStoreReader::new(
+            &empty_settings,
+            "BAD!",
+            "container",
+            Arc::clone(&dummy_transport)
+        )
+        .is_err());
+        assert!(AzureBlobObjectStoreReader::new(
+            &empty_settings,
+            "validacct",
+            "BAD--CONT",
+            Arc::clone(&dummy_transport)
+        )
+        .is_err());
+        assert!(AzureBlobObjectStoreReader::new(
+            &empty_settings,
+            "validacct",
+            "valid-cont",
+            Arc::clone(&dummy_transport)
+        )
+        .is_err());
+
+        // S3 role-assumption flows: missing server creds, bad roleArn, vulnerable role (probe succeeds),
+        // STS 403 refusal, empty STS creds, and successful organization role assume + caching + pagination + S3 error!
+        let mut role_cfg = Map::new();
+        role_cfg.insert("authMethod".to_string(), json!("role"));
+        role_cfg.insert("roleArn".to_string(), json!("not-an-arn"));
+        let bad_role_settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "aws".to_string(),
+            config: role_cfg,
+            secrets: Map::new(),
+        };
+        if let Ok(reader) = AwsS3ObjectStoreReader::new(
+            bad_role_settings,
+            "my-bucket",
+            "us-east-1",
+            "",
+            Arc::clone(&dummy_transport),
+            None,
+        ) {
+            assert!(format!("{reader:?}").contains("my-bucket"));
+            assert!(reader.list_objects(&empty_opts()).await.is_err());
+        }
+
+        let mut org_cfg = Map::new();
+        org_cfg.insert("authMethod".to_string(), json!("role"));
+        org_cfg.insert(
+            "roleArn".to_string(),
+            json!("arn:aws:iam::111122223333:role/OneUptimeReadOnly"),
+        );
+        org_cfg.insert("readScope".to_string(), json!("organization"));
+        let org_settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "aws".to_string(),
+            config: org_cfg,
+            secrets: Map::new(),
+        };
+        let env_empty = EnvSource::default();
+        if let Ok(reader) = AwsS3ObjectStoreReader::new(
+            org_settings.clone(),
+            "my-bucket",
+            "us-gov-west-1",
+            "999988887777",
+            Arc::clone(&dummy_transport),
+            Some(env_empty),
+        ) {
+            // No server AWS credentials -> clear error.
+            assert!(reader.list_objects(&empty_opts()).await.is_err());
+        }
+
+        let env_with_creds = EnvSource::from_pairs([
+            ("CLOUD_CONNECT_AWS_ACCESS_KEY_ID", "AKIATEST123456"),
+            ("CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY", "SECRETKEY123456"),
+        ]);
+        // Probe succeeds -> role doesn't enforce external ID -> refused!
+        let probe_allows: Arc<dyn ConnectorTransport> = FakeApi::new(|_, _| {
+            Ok(HttpResponse::new(
+                200,
+                "<AssumeRoleResponse/>",
+                BTreeMap::new(),
+            ))
+        });
+        if let Ok(reader) = AwsS3ObjectStoreReader::new(
+            org_settings.clone(),
+            "my-bucket",
+            "cn-north-1",
+            "999988887777",
+            probe_allows,
+            Some(env_with_creds.clone()),
+        ) {
+            assert!(reader.list_objects(&empty_opts()).await.is_err());
+        }
+
+        // Probe denied, real AssumeRole denied -> STS error.
+        let sts_denied: Arc<dyn ConnectorTransport> = FakeApi::new(|_, _| {
+            Ok(HttpResponse::new(
+                403,
+                "<ErrorResponse><Error><Code>AccessDenied</Code><Message>No access</Message></Error></ErrorResponse>",
+                BTreeMap::new(),
+            ))
+        });
+        if let Ok(reader) = AwsS3ObjectStoreReader::new(
+            org_settings.clone(),
+            "my-bucket",
+            "us-east-1",
+            "999988887777",
+            sts_denied,
+            Some(env_with_creds.clone()),
+        ) {
+            assert!(reader.list_objects(&empty_opts()).await.is_err());
+        }
+
+        // Probe denied, real AssumeRole succeeds -> caches creds across 2 pages (paginated S3).
+        let sts_and_s3: Arc<dyn ConnectorTransport> = FakeApi::new(|req, before| {
+            if req.url.contains("sts.") {
+                if before == 0 {
+                    Ok(HttpResponse::new(
+                        403,
+                        "<Error><Code>AccessDenied</Code></Error>",
+                        BTreeMap::new(),
+                    ))
+                } else {
+                    Ok(HttpResponse::new(
+                        200,
+                        "<AssumeRoleResponse><AssumeRoleResult><Credentials>\
+                         <AccessKeyId>ASIA123</AccessKeyId><SecretAccessKey>TEMPSEC</SecretAccessKey>\
+                         <SessionToken>TOK123</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration>\
+                         </Credentials></AssumeRoleResult></AssumeRoleResponse>",
+                        BTreeMap::new(),
+                    ))
+                }
+            } else if before == 0 {
+                Ok(HttpResponse::new(
+                    200,
+                    "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>p2</NextContinuationToken>\
+                     <Contents><Key>a.parquet</Key><Size>10</Size><LastModified>2026-06-01T11:00:00Z</LastModified></Contents>\
+                     </ListBucketResult>",
+                    BTreeMap::new(),
+                ))
+            } else {
+                Ok(HttpResponse::new(
+                    200,
+                    "<ListBucketResult><IsTruncated>false</IsTruncated>\
+                     <Contents><Key>b.parquet</Key><Size>20</Size><LastModified>2026-06-01T11:30:00Z</LastModified></Contents>\
+                     </ListBucketResult>",
+                    BTreeMap::new(),
+                ))
+            }
+        });
+        if let Ok(reader) = AwsS3ObjectStoreReader::new(
+            org_settings,
+            "my-bucket",
+            "us-east-1",
+            "999988887777",
+            sts_and_s3,
+            Some(env_with_creds),
+        ) {
+            let reading = read_storage_path(&reader, "raw/").await;
+            assert!(reading.is_ok());
+            if let Ok(r) = reading {
+                assert_eq!(r.object_count, 2);
+                assert_eq!(r.size_in_bytes, 30);
+                assert!(r.is_complete);
+            }
+        }
+
+        // collect_storage_paths warnings: no container, open_reader error, empty path, list error!
+        struct EmptyReader;
+        #[async_trait]
+        impl ObjectStoreReader for EmptyReader {
+            async fn list_objects(
+                &self,
+                _o: &ObjectStoreListOptions,
+            ) -> Result<ObjectStoreListPage, String> {
+                Ok(ObjectStoreListPage {
+                    objects: Vec::new(),
+                    next_token: None,
+                })
+            }
+        }
+        struct FailingReader;
+        #[async_trait]
+        impl ObjectStoreReader for FailingReader {
+            async fn list_objects(
+                &self,
+                _o: &ObjectStoreListOptions,
+            ) -> Result<ObjectStoreListPage, String> {
+                Err("boom".to_string())
+            }
+        }
+        let snap = collect_storage_paths(
+            Some("Azure Storage Account"),
+            "acct",
+            &[
+                "   ".to_string(),
+                "failopen/a/".to_string(),
+                "empty/a/".to_string(),
+                "faillist/a/".to_string(),
+            ],
+            |container| match container {
+                "failopen" => Err("bad creds".to_string()),
+                "empty" => Ok(Box::new(EmptyReader)),
+                _ => Ok(Box::new(FailingReader)),
+            },
+            now,
+        )
+        .await;
+        assert!(!snap.is_complete);
+        assert_eq!(snap.warnings.len(), 4);
+        assert_eq!(snap.tables.len(), 1);
+
+        // GCS reader with real ephemeral RSA key: token cache, pagination, and HTTP error paths.
+        if let Ok(pair) = RsaKeyPair::generate(KeySize::Rsa2048) {
+            if let Ok(der) = pair.as_der() {
+                let pem = format!(
+                    "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+                    B64.encode(der.as_ref())
+                );
+                let mut gcs_secrets = Map::new();
+                gcs_secrets.insert(
+                    "serviceAccountKey".to_string(),
+                    json!(json!({
+                        "client_email": "sa@proj.iam.gserviceaccount.com",
+                        "private_key": pem,
+                        "token_uri": "https://oauth2.googleapis.com/token"
+                    })
+                    .to_string()),
+                );
+                let gcs_settings = ConnectionSettings {
+                    project_id: Uuid::new_v4(),
+                    connection_id: Uuid::new_v4(),
+                    provider: "gcp".to_string(),
+                    config: Map::new(),
+                    secrets: gcs_secrets,
+                };
+                let gcs_api: Arc<dyn ConnectorTransport> = FakeApi::new(|req, before| {
+                    if req.url.contains("oauth2.googleapis.com") {
+                        Ok(answer(
+                            200,
+                            &json!({"access_token": "gcs-tok", "expires_in": 3600}),
+                        ))
+                    } else if before == 0 {
+                        Ok(answer(
+                            200,
+                            &json!({
+                                "items": [{"name": "p/1.parquet", "size": "100", "updated": "2026-06-01T11:00:00Z", "etag": "e1"}],
+                                "nextPageToken": "tok2"
+                            }),
+                        ))
+                    } else {
+                        Ok(answer(
+                            403,
+                            &json!({"error": {"message": "denied gcs-tok"}}),
+                        ))
+                    }
+                });
+                if let Ok(reader) =
+                    GcsObjectStoreReader::new(&gcs_settings, "my-gcs-bucket", gcs_api)
+                {
+                    assert!(format!("{reader:?}").contains("my-gcs-bucket"));
+                    // Page 1 succeeds, page 2 fails (exercising cached token + GCS HTTP error redaction).
+                    assert!(read_storage_path(&reader, "p/").await.is_err());
+                }
+
+                // GCS token error.
+                let gcs_tok_err: Arc<dyn ConnectorTransport> = FakeApi::new(|_, _| {
+                    Ok(answer(401, &json!({"error_description": "invalid grant"})))
+                });
+                if let Ok(reader) =
+                    GcsObjectStoreReader::new(&gcs_settings, "my-gcs-bucket", gcs_tok_err)
+                {
+                    assert!(reader.list_objects(&empty_opts()).await.is_err());
+                }
+            }
+        }
+
+        // Azure US Gov token failure + cached token + transport failure.
+        let mut az_cfg = Map::new();
+        az_cfg.insert("tenantId".to_string(), json!("contoso.onmicrosoft.us"));
+        az_cfg.insert(
+            "clientId".to_string(),
+            json!("11111111-2222-3333-4444-555555555555"),
+        );
+        az_cfg.insert("cloud".to_string(), json!("usgov"));
+        let mut az_sec = Map::new();
+        az_sec.insert("clientSecret".to_string(), json!("az-gov-secret"));
+        let az_settings = ConnectionSettings {
+            project_id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            provider: "azure".to_string(),
+            config: az_cfg,
+            secrets: az_sec,
+        };
+        let az_fail: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            if req.url.contains("oauth2") {
+                Ok(answer(
+                    401,
+                    &json!({"error_description": "bad az-gov-secret"}),
+                ))
+            } else {
+                Err(timed_out())
+            }
+        });
+        if let Ok(reader) =
+            AzureBlobObjectStoreReader::new(&az_settings, "govacct", "govcont", az_fail)
+        {
+            assert!(format!("{reader:?}").contains("govacct"));
+            let err = reader.list_objects(&empty_opts()).await;
+            assert!(err.is_err());
+            if let Err(msg) = err {
+                assert!(!msg.contains("az-gov-secret"));
+            }
+        }
     }
 }

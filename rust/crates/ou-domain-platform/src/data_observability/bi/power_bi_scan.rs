@@ -1054,3 +1054,271 @@ pub fn get_power_bi_dataset_facts(datasets: &[&PowerBiDataset]) -> Value {
             .find_map(|ds| ds.dataflow_error.as_deref().filter(|s| !s.is_empty())),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn covers_safe_location_every_power_bi_datasource_type_dataflows_and_dataset_facts() {
+        // read_safe_location & read_date.
+        assert_eq!(read_safe_location(None), None);
+        assert_eq!(read_safe_location(Some(&json!(""))), None);
+        assert_eq!(
+            read_safe_location(Some(&json!(
+                "https://u:p@contoso.sharepoint.com:8443/sites/bi/?q=1#h"
+            ))),
+            Some("https://contoso.sharepoint.com:8443/sites/bi".into())
+        );
+        assert_eq!(
+            read_safe_location(Some(&json!("Server=a;Password=b"))),
+            None
+        );
+        assert_eq!(
+            read_safe_location(Some(&json!("C:\\Reports\\sales.xlsx"))),
+            Some("C:\\Reports\\sales.xlsx".into())
+        );
+        assert!(read_date(Some(&json!("2026-06-01T12:00:00Z"))).is_some());
+        assert!(read_date(Some(&json!(1_700_000_000_000_i64))).is_some());
+        assert!(read_date(Some(&json!(true))).is_none());
+
+        // Every direct database datasourceType.
+        for (ds_type, expected_engine) in [
+            ("Sql", Some("sqlserver")),
+            ("PostgreSql", Some("postgresql")),
+            ("MySql", Some("mysql")),
+            ("Oracle", Some("oracle")),
+            ("Teradata", None),
+            ("Db2", None),
+            ("SapHana", None),
+            ("Sybase", None),
+        ] {
+            let src = read_power_bi_datasource(Some(&json!({
+                "datasourceType": ds_type,
+                "connectionDetails": { "server": "db.local", "database": "analytics" }
+            })));
+            assert!(src.is_some());
+            assert_eq!(
+                src.as_ref().and_then(|s| s.engine.as_deref()),
+                expected_engine
+            );
+        }
+
+        // Empty datasourceType -> None.
+        assert_eq!(read_power_bi_datasource(Some(&json!({}))), None);
+
+        // AnalysisServices: Power BI semantic model vs SSAS.
+        let pbi_sm = read_power_bi_datasource(Some(&json!({
+            "datasourceType": "AnalysisServices",
+            "connectionDetails": { "server": "powerbi://api.powerbi.com/v1.0/myorg/ws", "database": "Sales" }
+        })));
+        assert_eq!(
+            pbi_sm.as_ref().map(|s| s.kind.as_str()),
+            Some("Power BI semantic model")
+        );
+        let ssas = read_power_bi_datasource(Some(&json!({
+            "datasourceType": "AnalysisServices",
+            "connectionDetails": { "server": "ssas.corp", "database": "Cube" }
+        })));
+        assert_eq!(
+            ssas.as_ref().map(|s| s.kind.as_str()),
+            Some("Analysis Services")
+        );
+
+        // Extension datasourceTypes (all warehouse engines + dataflow + custom).
+        for (kind, path, engine) in [
+            (
+                "Snowflake",
+                "acme.snowflakecomputing.com;WH",
+                Some("snowflake"),
+            ),
+            ("GoogleBigQuery", "ignored", Some("bigquery")),
+            (
+                "Databricks",
+                "adb.azuredatabricks.net;/sql/1",
+                Some("databricks"),
+            ),
+            ("AmazonRedshift", "rs.aws.local;prod", Some("redshift")),
+            ("AmazonAthena", "AthenaDSN", Some("athena")),
+            (
+                "Dataverse",
+                "contoso.crm.dynamics.com,5558",
+                Some("dataverse"),
+            ),
+        ] {
+            let src = read_power_bi_datasource(Some(&json!({
+                "datasourceType": "Extension",
+                "connectionDetails": { "kind": kind, "path": path }
+            })));
+            assert_eq!(
+                src.as_ref().and_then(|s| s.engine.as_deref()),
+                engine,
+                "{kind}"
+            );
+        }
+        let dv_url_ext = read_power_bi_datasource(Some(&json!({
+            "datasourceType": "Extension",
+            "connectionDetails": { "kind": "CommonDataService", "url": "https://org.crm.dynamics.com" }
+        })));
+        assert_eq!(
+            dv_url_ext.as_ref().and_then(|s| s.engine.as_deref()),
+            Some("dataverse")
+        );
+        let df_ext = read_power_bi_datasource(Some(&json!({
+            "datasourceType": "Extension",
+            "connectionDetails": { "kind": "PowerBI.Dataflows" }
+        })));
+        assert_eq!(df_ext.as_ref().map(|s| s.kind.as_str()), Some("Dataflow"));
+        let other_ext = read_power_bi_datasource(Some(&json!({
+            "datasourceType": "Extension",
+            "connectionDetails": { "kind": "CustomConn", "path": "https://api.example.com/v1" }
+        })));
+        assert_eq!(
+            other_ext.as_ref().map(|s| s.kind.as_str()),
+            Some("CustomConn")
+        );
+        let nameless_ext = read_power_bi_datasource(Some(&json!({
+            "datasourceType": "Extension",
+            "connectionDetails": { "path": "https://api.example.com/v2" }
+        })));
+        assert_eq!(
+            nameless_ext.as_ref().map(|s| s.kind.as_str()),
+            Some("Extension")
+        );
+
+        // File (Excel, CSV, generic), Folder, SharePoint, Web (SharePoint vs Web), OData, Azure Blobs, ADLS, CDS, fallback.
+        assert_eq!(
+            read_power_bi_datasource(Some(
+                &json!({"datasourceType": "File", "connectionDetails": {"path": "/a/b.xlsx"}})
+            ))
+            .as_ref()
+            .map(|s| s.kind.as_str()),
+            Some("Excel file")
+        );
+        assert_eq!(
+            read_power_bi_datasource(Some(
+                &json!({"datasourceType": "File", "connectionDetails": {"path": "/a/b.csv"}})
+            ))
+            .as_ref()
+            .map(|s| s.kind.as_str()),
+            Some("CSV file")
+        );
+        assert_eq!(
+            read_power_bi_datasource(Some(
+                &json!({"datasourceType": "File", "connectionDetails": {"path": "/a/b.parquet"}})
+            ))
+            .as_ref()
+            .map(|s| s.kind.as_str()),
+            Some("File")
+        );
+        assert_eq!(
+            read_power_bi_datasource(Some(
+                &json!({"datasourceType": "Folder", "connectionDetails": {"path": "/data"}})
+            ))
+            .as_ref()
+            .map(|s| s.kind.as_str()),
+            Some("Folder")
+        );
+        assert_eq!(
+            read_power_bi_datasource(Some(&json!({"datasourceType": "SharePointList", "connectionDetails": {"url": "https://sp.local/site"}})))
+                .as_ref()
+                .map(|s| s.kind.as_str()),
+            Some("SharePoint")
+        );
+        assert_eq!(
+            read_power_bi_datasource(Some(&json!({"datasourceType": "Web", "connectionDetails": {"url": "https://acme.sharepoint.com/sites/x"}})))
+                .as_ref()
+                .map(|s| s.kind.as_str()),
+            Some("SharePoint")
+        );
+        assert_eq!(
+            read_power_bi_datasource(Some(&json!({"datasourceType": "Web", "connectionDetails": {"url": "https://example.com/feed"}})))
+                .as_ref()
+                .map(|s| s.kind.as_str()),
+            Some("Web")
+        );
+        assert_eq!(
+            read_power_bi_datasource(Some(&json!({"datasourceType": "OData", "connectionDetails": {"url": "https://api.example.com/odata"}})))
+                .as_ref()
+                .map(|s| s.kind.as_str()),
+            Some("OData feed")
+        );
+        assert_eq!(
+            read_power_bi_datasource(Some(&json!({"datasourceType": "AzureBlobs", "connectionDetails": {"account": "acct", "domain": "blob.core.windows.net"}})))
+                .as_ref()
+                .and_then(|s| s.location.as_deref()),
+            Some("acct.blob.core.windows.net")
+        );
+        assert_eq!(
+            read_power_bi_datasource(Some(&json!({"datasourceType": "AzureDataLakeStorage", "connectionDetails": {"server": "lake.dfs.core.windows.net"}})))
+                .as_ref()
+                .map(|s| s.kind.as_str()),
+            Some("Azure Data Lake Storage")
+        );
+        assert_eq!(
+            read_power_bi_datasource(Some(&json!({"datasourceType": "CDS", "connectionDetails": {"url": "https://org.crm.dynamics.com"}})))
+                .as_ref()
+                .and_then(|s| s.engine.as_deref()),
+            Some("dataverse")
+        );
+        assert_eq!(
+            read_power_bi_datasource(Some(&json!({"datasourceType": "CustomApi", "connectionDetails": {"url": "https://x.io"}})))
+                .as_ref()
+                .map(|s| s.kind.as_str()),
+            Some("CustomApi")
+        );
+
+        // read_dataflow + scan read + datasets_in_order + get_power_bi_dataset_facts.
+        let mut instances = HashMap::new();
+        if let Some(src) = pbi_sm {
+            instances.insert("inst-1".to_string(), src);
+        }
+        assert!(read_dataflow(&Map::new(), &instances).is_none());
+        let df_obj = json!({
+            "objectId": "df-1",
+            "modifiedDateTime": "2026-06-01T12:00:00Z",
+            "datasourceUsages": [{"datasourceInstanceId": "inst-1"}]
+        });
+        if let Some(obj) = df_obj.as_object() {
+            let df = read_dataflow(obj, &instances);
+            assert!(df
+                .as_ref()
+                .is_some_and(|d| d.name == "df-1" && d.sources.len() == 1));
+        }
+
+        let scan_chunk = json!({
+            "workspaces": [{
+                "id": "ws-1",
+                "name": "Finance",
+                "dataflows": [{
+                    "objectId": "df-missing",
+                    "name": "Missing DF"
+                }],
+                "datasets": [{
+                    "id": "ds-1",
+                    "name": "Revenue",
+                    "schemaRetrievalError": "AS disabled",
+                    "upstreamDataflows": [{"targetDataflowId": "df-missing", "groupId": "ws-1"}]
+                }],
+                "reports": [{ "id": "rep-1", "name": "Rev Report", "datasetId": "ds-1" }]
+            }],
+            "datasourceInstances": []
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let scan = read_power_bi_scan(&[scan_chunk], 100, &HashMap::new());
+        let ordered = scan.datasets_in_order();
+        assert_eq!(ordered.len(), 1);
+        let facts = get_power_bi_dataset_facts(&ordered);
+        assert_eq!(facts["withSchemaError"], json!(1));
+        assert_eq!(facts["readingDataflows"], json!(1));
+        assert!(get_power_bi_tables(&scan.datasets, &["ds-1".into()]).is_empty());
+        assert_eq!(
+            get_power_bi_upstream(&scan.datasets, &["ds-1".into()])
+                .datasets
+                .len(),
+            1
+        );
+    }
+}

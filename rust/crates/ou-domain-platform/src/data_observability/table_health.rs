@@ -1370,9 +1370,17 @@ async fn run_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data_observability::engines::http::{DataSourceBusy, EngineError, EngineErrorInner};
+    use crate::data_observability::engines::{CatalogRead, LineageRead, SpendRead};
+    use crate::data_observability::spend_ingest::CollectedJobSpend;
+    use async_trait::async_trait;
+    use ou_database_agent::rows::{Cell, Row};
+    use ou_security_connectors::transport::{HttpBody, HttpRequest, HttpResponse, TransportError};
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     use sqlx::mysql::MySqlSslMode;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
@@ -1662,5 +1670,671 @@ mod tests {
                 == Some("expected-host.example"),
             "TLS handshake must succeed with SNI expected-host.example: {right_server_res:?}, client_err={right_err}"
         );
+    }
+
+    struct FakeEngineSession {
+        busy: bool,
+        lineage_err: bool,
+        spend_err: bool,
+        agg_calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl CatalogSession for FakeEngineSession {
+        async fn is_busy(&mut self) -> Result<bool, EngineError> {
+            Ok(self.busy)
+        }
+
+        async fn read(
+            &mut self,
+            _options: &TableHealthCollectOptions,
+        ) -> Result<CatalogRead, EngineError> {
+            let mut cols_unknown = HashSet::new();
+            cols_unknown.insert(data_table_key("public", "unknown_cols"));
+            Ok(CatalogRead {
+                tables: vec![
+                    RawTable {
+                        schema: "public".into(),
+                        name: "orders".into(),
+                        kind: "Table".into(),
+                        estimated_rows: Some(10),
+                        size_in_bytes: Some(512),
+                        write_count: None,
+                        seconds_since_change: None,
+                        read_count: None,
+                        seconds_since_read: None,
+                        columns_are_inferred: false,
+                        is_change_time_from_data: false,
+                        columns_not_read: false,
+                        entity_set_name: None,
+                    },
+                    RawTable {
+                        schema: "public".into(),
+                        name: "unknown_cols".into(),
+                        kind: "Table".into(),
+                        estimated_rows: None,
+                        size_in_bytes: None,
+                        write_count: None,
+                        seconds_since_change: None,
+                        read_count: None,
+                        seconds_since_read: None,
+                        columns_are_inferred: false,
+                        is_change_time_from_data: false,
+                        columns_not_read: false,
+                        entity_set_name: None,
+                    },
+                    RawTable {
+                        schema: "excluded".into(),
+                        name: "skip_me".into(),
+                        kind: "Table".into(),
+                        estimated_rows: None,
+                        size_in_bytes: None,
+                        write_count: None,
+                        seconds_since_change: None,
+                        read_count: None,
+                        seconds_since_read: None,
+                        columns_are_inferred: false,
+                        is_change_time_from_data: false,
+                        columns_not_read: false,
+                        entity_set_name: None,
+                    },
+                ],
+                columns: vec![RawColumn {
+                    schema: "public".into(),
+                    table: "orders".into(),
+                    column: DataAssetColumn {
+                        name: "id".into(),
+                        data_type: "int".into(),
+                        is_nullable: false,
+                        position: 1,
+                    },
+                }],
+                warnings: vec!["base warning s3cr3t".into()],
+                seconds_since_stats_reset: Some(3600),
+                columns_unknown: cols_unknown,
+                ..CatalogRead::default()
+            })
+        }
+
+        async fn read_lineage(
+            &mut self,
+            _options: &TableHealthCollectOptions,
+        ) -> Result<LineageRead, EngineError> {
+            if self.lineage_err {
+                return Err(EngineError::plain("lineage denied"));
+            }
+            Ok(LineageRead {
+                edges: vec![
+                    CollectedLineageEdge {
+                        source: "View Definition".into(),
+                        upstream_database: None,
+                        upstream_schema: "public".into(),
+                        upstream_table: "orders".into(),
+                        downstream_schema: "public".into(),
+                        downstream_table: "v_orders".into(),
+                        seconds_since_seen: None,
+                        seen_by: None,
+                        column_mappings: Vec::new(),
+                    },
+                    CollectedLineageEdge {
+                        source: "View Definition".into(),
+                        upstream_database: None,
+                        upstream_schema: "excluded".into(),
+                        upstream_table: "skip_me".into(),
+                        downstream_schema: "public".into(),
+                        downstream_table: "v_orders".into(),
+                        seconds_since_seen: None,
+                        seen_by: None,
+                        column_mappings: Vec::new(),
+                    },
+                ],
+                is_view_lineage_complete: true,
+                warnings: vec!["lin warn".into()],
+            })
+        }
+
+        async fn read_spend(
+            &mut self,
+            _options: &TableHealthCollectOptions,
+        ) -> Result<SpendRead, EngineError> {
+            if self.spend_err {
+                return Err(EngineError::plain("spend denied"));
+            }
+            Ok(SpendRead {
+                jobs: vec![CollectedJobSpend {
+                    job_key: "j1".into(),
+                    name: "nightly_etl".into(),
+                    user: Some("etl".into()),
+                    warehouse: Some("wh".into()),
+                    team: Some("data".into()),
+                    runs: 4,
+                    failed_runs: 0,
+                    credits: Some(0.1),
+                    bytes_billed: Some(1024),
+                    written_tables: Vec::new(),
+                    seconds_since_last_run: Some(60),
+                }],
+                warnings: Vec::new(),
+                is_read: true,
+            })
+        }
+
+        async fn read_aggregate(
+            &mut self,
+            sql: &str,
+            _params: &[String],
+            _limits: Option<&CheckLimits>,
+        ) -> Result<Vec<Row>, EngineError> {
+            let n = self.agg_calls.fetch_add(1, Ordering::SeqCst);
+            if sql.contains("SAMPLE_ROWS") {
+                return Ok(vec![Row {
+                    cells: vec![("email".into(), Cell::Text("ada@example.com".into()))],
+                }]);
+            }
+            if sql.contains("ZERO_CHECK") {
+                return Ok(vec![Row {
+                    cells: vec![("value".into(), Cell::Float(0.0))],
+                }]);
+            }
+            if sql.contains("RETRY_OK") && n == 0 {
+                return Err(EngineError::new(EngineErrorInner {
+                    message: "warehouse busy".into(),
+                    reason: Some("warehouse was busy".into()),
+                    status_code: Some(503),
+                    error_code: None,
+                    request_id: None,
+                    attempts: 1,
+                    busy: Some(DataSourceBusy {
+                        code: None,
+                        wait_in_ms: Some(10),
+                    }),
+                    throttled_retry_after_seconds: None,
+                    is_network: false,
+                    is_login_refused: false,
+                }));
+            }
+            if sql.contains("RETRY_FAIL") {
+                return Err(EngineError::new(EngineErrorInner {
+                    message: "warehouse still busy".into(),
+                    reason: Some("warehouse still busy".into()),
+                    status_code: Some(503),
+                    error_code: None,
+                    request_id: None,
+                    attempts: 1,
+                    busy: Some(DataSourceBusy {
+                        code: None,
+                        wait_in_ms: Some(10),
+                    }),
+                    throttled_retry_after_seconds: None,
+                    is_network: false,
+                    is_login_refused: false,
+                }));
+            }
+            if sql.contains("PLAIN_ERR") || sql.contains("BAD_FRESH") {
+                return Err(EngineError::plain("syntax error s3cr3t"));
+            }
+            if sql.contains("GOOD_FRESH") {
+                return Ok(vec![Row {
+                    cells: vec![(
+                        "value".into(),
+                        Cell::Time(Utc::now() - chrono::Duration::seconds(60)),
+                    )],
+                }]);
+            }
+            Ok(vec![Row {
+                cells: vec![("value".into(), Cell::Float(3.0))],
+            }])
+        }
+
+        async fn close(self: Box<Self>) {}
+    }
+
+    #[derive(Debug)]
+    struct MiniClickHouseTransport;
+
+    #[async_trait]
+    impl ConnectorTransport for MiniClickHouseTransport {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            let body = match &request.body {
+                Some(HttpBody::Text(t)) => t.as_str(),
+                _ => "",
+            };
+            if body.contains("system.tables") && !body.contains("create_table_query") {
+                Ok(HttpResponse::new(
+                    200,
+                    json!({"data": [{"table_schema": "app", "table_name": "events", "engine": "MergeTree", "total_rows": 10, "total_bytes": 100}]}).to_string(),
+                    BTreeMap::new(),
+                ))
+            } else if body.contains("system.columns") {
+                Ok(HttpResponse::new(
+                    200,
+                    json!({"data": [{"table_schema": "app", "table_name": "events", "column_name": "id", "data_type": "UInt64", "ordinal_position": 1}]}).to_string(),
+                    BTreeMap::new(),
+                ))
+            } else if body.contains("COUNT") {
+                Ok(HttpResponse::new(
+                    200,
+                    json!({"data": [{"value": 10}]}).to_string(),
+                    BTreeMap::new(),
+                ))
+            } else {
+                Ok(HttpResponse::new(
+                    200,
+                    json!({"data": []}).to_string(),
+                    BTreeMap::new(),
+                ))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn covers_targets_secrets_assemble_engine_session_restarts_and_http_transport() {
+        // 1. is_collected_here + TableHealthTarget::to_json + default_collector_transport.
+        for eng in [
+            "postgresql",
+            "mysql",
+            "sqlserver",
+            "redshift",
+            "snowflake",
+            "bigquery",
+            "clickhouse",
+            "databricks",
+            "athena",
+            "oracle",
+            "mongodb",
+            "dataverse",
+        ] {
+            assert!(is_collected_here(eng));
+        }
+        assert!(!is_collected_here("unknown_db"));
+        let _ = default_collector_transport();
+        let target_json = TableHealthTarget {
+            database_name: Some("db".into()),
+            host: Some("h".into()),
+            port: Some(5432),
+        }
+        .to_json();
+        assert_eq!(target_json["port"], json!(5432));
+
+        // 2. read_connection_target across every engine + edge cases.
+        assert_eq!(read_connection_target("postgresql", "   "), None);
+        assert_eq!(read_connection_target("unknown", "not a url"), None);
+        assert_eq!(
+            read_connection_target("postgresql", "host='unterminated"),
+            None
+        );
+        assert_eq!(
+            read_connection_target(
+                "bigquery",
+                r#"{"projectId":"my-gcp-123","dataset":"analytics","serviceAccountJson":{"client_email":"a@b.iam","private_key":"-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"}}"#
+            )
+            .and_then(|t| t.database_name),
+            Some("my-gcp-123".into())
+        );
+        assert_eq!(
+            read_connection_target("snowflake", r#"{"account":"acme","user":"ro","privateKey":"-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----","database":"DW"}"#)
+                .and_then(|t| t.port),
+            Some(443)
+        );
+        assert_eq!(
+            read_connection_target("clickhouse", "http://default:pw@ch.internal:8123/analytics")
+                .and_then(|t| t.database_name),
+            Some("analytics".into())
+        );
+        assert_eq!(
+            read_connection_target(
+                "databricks",
+                r#"{"host":"adb.azuredatabricks.net","token":"dapi123","catalog":"main"}"#
+            )
+            .and_then(|t| t.database_name),
+            Some("main".into())
+        );
+        assert_eq!(
+            read_connection_target("athena", r#"{"region":"us-east-1","database":"d","workgroup":"primary","accessKeyId":"AKIA","secretAccessKey":"sec"}"#)
+                .and_then(|t| t.host),
+            Some("athena.us-east-1.amazonaws.com".into())
+        );
+        assert_eq!(
+            read_connection_target("dataverse", r#"{"environmentUrl":"https://contoso.crm.dynamics.com","clientId":"11111111-2222-3333-4444-555555555555","clientSecret":"sec"}"#)
+                .and_then(|t| t.database_name),
+            Some("contoso".into())
+        );
+        assert_eq!(
+            read_connection_target("mongodb", "mongodb://u:p@m1.local:27017/shop")
+                .and_then(|t| t.database_name),
+            Some("shop".into())
+        );
+        assert_eq!(
+            read_connection_target("oracle", "oracle://u:p@ora.local:1522/ORCL")
+                .and_then(|t| t.port),
+            Some(1522)
+        );
+        assert_eq!(
+            read_connection_target(
+                "oracle",
+                r#"{"user":"u","password":"p","connectString":"(DESCRIPTION=(ADDRESS=(HOST=ora)(PORT=1521)))"}"#
+            ),
+            None
+        );
+        assert_eq!(
+            read_connection_target(
+                "sqlserver",
+                "Server=db.local\\INST,1434;Database=sales;UID=u;PWD=p"
+            )
+            .and_then(|t| t.host),
+            Some("db.local".into())
+        );
+        assert_eq!(
+            read_connection_target(
+                "postgresql",
+                "postgres:///?host=pg.local&port=5433&dbname=shop"
+            )
+            .and_then(|t| t.database_name),
+            Some("shop".into())
+        );
+
+        // 3. connection_secrets non-URL userinfo, JSON depth > 3, and short secrets.
+        let s1 = connection_secrets("custom://user:p%20w@host/db");
+        assert!(s1.contains(&"p w".to_string()));
+        let s2 = connection_secrets(r#"{"a":[{"b":[{"c":{"deepSecret":"ignored"}}]}]}"#);
+        assert!(!s2.contains(&"ignored".to_string()));
+        assert!(open_session("unknown_eng", "x", &ApprovedHosts::default())
+            .await
+            .is_err());
+        assert!(
+            open_at_each(&[], |_| async { Err(SessionError("x".into())) })
+                .await
+                .is_err()
+        );
+
+        // Explicit tls-sni-servername preserved by pin_mysql_options.
+        let mut approved = ApprovedHosts::default();
+        approved.approve("mysql.local", vec![IpAddr::from([127, 0, 0, 1])]);
+        if let Ok(opts) = MySqlConnectOptions::from_str(
+            "mysql://u:p@mysql.local:3306/db?tls-sni-servername=custom.sni",
+        ) {
+            assert!(pin_mysql_options(opts, &approved, true).is_ok());
+        }
+
+        // 4. assemble_raw_tables warnings (table limit & column limit) + exclusions.
+        let (assembled, warns) = assemble_raw_tables(
+            vec![RawTable {
+                schema: "public".into(),
+                name: "t1".into(),
+                kind: "Table".into(),
+                estimated_rows: None,
+                size_in_bytes: None,
+                write_count: None,
+                seconds_since_change: None,
+                read_count: None,
+                seconds_since_read: None,
+                columns_are_inferred: false,
+                is_change_time_from_data: false,
+                columns_not_read: false,
+                entity_set_name: None,
+            }],
+            vec![RawColumn {
+                schema: "public".into(),
+                table: "t1".into(),
+                column: DataAssetColumn {
+                    name: "id".into(),
+                    data_type: "int".into(),
+                    is_nullable: false,
+                    position: 1,
+                },
+            }],
+            1,
+            1,
+            &[],
+            &HashSet::new(),
+        );
+        assert_eq!(assembled.len(), 1);
+        assert_eq!(assembled[0].columns, None);
+        assert_eq!(warns.len(), 2);
+
+        // 5. run_engine_check & collect_in_engine_session (happy + restarts + busy + errors).
+        let sanitize = |msg: &str| sanitize_error_message(msg, &["s3cr3t".to_string()]);
+        let mut sess = FakeEngineSession {
+            busy: false,
+            lineage_err: false,
+            spend_err: false,
+            agg_calls: AtomicUsize::new(0),
+        };
+        let mut restarts = DataCheckRestarts::new().without_sleep();
+        let retry_ok = run_engine_check(
+            &mut sess,
+            &PlannedDataCheck {
+                check_id: "c1".into(),
+                check_type: "Null Count".into(),
+                is_segmented: false,
+                sql: "SELECT RETRY_OK".into(),
+                params: Vec::new(),
+                max_bytes_scanned: Some(1024),
+                sample: Some(PlannedSample {
+                    sql: "SELECT SAMPLE_ROWS".into(),
+                    params: Vec::new(),
+                    masked_columns: HashMap::from([("email".into(), "email-address".into())]),
+                }),
+            },
+            &mut restarts,
+            &sanitize,
+        )
+        .await;
+        assert!(retry_ok.error.is_none());
+        assert!(retry_ok.restarted_after.is_some());
+        assert!(retry_ok
+            .failing_rows
+            .as_ref()
+            .is_some_and(|r| !r.is_empty()));
+
+        let zero_check = run_engine_check(
+            &mut sess,
+            &PlannedDataCheck {
+                check_id: "c2".into(),
+                check_type: "Null Count".into(),
+                is_segmented: false,
+                sql: "SELECT ZERO_CHECK".into(),
+                params: Vec::new(),
+                max_bytes_scanned: None,
+                sample: Some(PlannedSample {
+                    sql: "SELECT SAMPLE_ROWS".into(),
+                    params: Vec::new(),
+                    masked_columns: HashMap::new(),
+                }),
+            },
+            &mut restarts,
+            &sanitize,
+        )
+        .await;
+        assert_eq!(zero_check.failing_rows, Some(Vec::new()));
+
+        let retry_fail = run_engine_check(
+            &mut sess,
+            &PlannedDataCheck {
+                check_id: "c3".into(),
+                check_type: "Row Count".into(),
+                is_segmented: false,
+                sql: "SELECT RETRY_FAIL".into(),
+                params: Vec::new(),
+                max_bytes_scanned: None,
+                sample: None,
+            },
+            &mut restarts,
+            &sanitize,
+        )
+        .await;
+        assert!(retry_fail
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("started again")));
+
+        let plain_fail = run_engine_check(
+            &mut sess,
+            &PlannedDataCheck {
+                check_id: "c4".into(),
+                check_type: "Row Count".into(),
+                is_segmented: false,
+                sql: "SELECT PLAIN_ERR".into(),
+                params: Vec::new(),
+                max_bytes_scanned: None,
+                sample: None,
+            },
+            &mut restarts,
+            &sanitize,
+        )
+        .await;
+        assert!(plain_fail
+            .error
+            .as_deref()
+            .is_some_and(|e| !e.contains("s3cr3t")));
+
+        // Full collect_in_engine_session with lineage, spend, freshness (ok, err, None), exclusions.
+        let mut opts = TableHealthCollectOptions::new();
+        opts.query_history_lookback_in_seconds = 3600;
+        opts.exclusions = vec!["excluded".into()];
+        opts.freshness_reads = vec![
+            PlannedFreshnessRead {
+                table_key: data_table_key("public", "orders"),
+                sql: Some("SELECT GOOD_FRESH".into()),
+                params: Vec::new(),
+            },
+            PlannedFreshnessRead {
+                table_key: data_table_key("public", "unknown_cols"),
+                sql: None,
+                params: Vec::new(),
+            },
+            PlannedFreshnessRead {
+                table_key: data_table_key("public", "bad"),
+                sql: Some("SELECT BAD_FRESH".into()),
+                params: Vec::new(),
+            },
+        ];
+        opts.checks = vec![PlannedDataCheck {
+            check_id: "c-ok".into(),
+            check_type: "Row Count".into(),
+            is_segmented: false,
+            sql: "SELECT 1".into(),
+            params: Vec::new(),
+            max_bytes_scanned: None,
+            sample: None,
+        }];
+        let snap = collect_in_engine_session(&mut sess, "snowflake", &opts, &sanitize).await;
+        assert!(snap.is_ok(), "{snap:?}");
+        if let Ok(s) = snap {
+            assert_eq!(s.tables.len(), 2);
+            assert!(s.tables[0].is_change_time_from_data);
+            assert!(s.tables[0].seconds_since_change.is_some());
+            assert_eq!(s.lineage.as_ref().map(Vec::len), Some(1));
+            assert_eq!(s.spend.as_ref().map(Vec::len), Some(1));
+            assert_eq!(s.check_results.as_ref().map(Vec::len), Some(1));
+            assert!(s.warnings.iter().all(|w| !w.contains("s3cr3t")));
+            assert!(s.warnings.iter().any(|w| w.contains("freshness column")));
+        }
+
+        // Busy session + lineage/spend errors.
+        let mut busy_sess = FakeEngineSession {
+            busy: true,
+            lineage_err: true,
+            spend_err: true,
+            agg_calls: AtomicUsize::new(0),
+        };
+        opts.wait_when_busy = true;
+        let busy_snap =
+            collect_in_engine_session(&mut busy_sess, "snowflake", &opts, &sanitize).await;
+        assert!(busy_snap.is_ok());
+        if let Ok(s) = busy_snap {
+            assert_eq!(s.check_results, None);
+            assert!(s.warnings.iter().any(|w| w == BUSY_DATABASE_WARNING));
+            assert!(s
+                .warnings
+                .iter()
+                .any(|w| w.contains("Lineage could not be read")));
+            assert!(s
+                .warnings
+                .iter()
+                .any(|w| w.contains("Warehouse spend could not be read")));
+        }
+
+        // 6. collect_table_health_with_transport & read_check_values_with_transport over mock ClickHouse.
+        let transport: Arc<dyn ConnectorTransport> = Arc::new(MiniClickHouseTransport);
+        assert_eq!(
+            read_check_values_with_transport(
+                "clickhouse",
+                "http://default:@ch.local:8123/app",
+                &ApprovedHosts::default(),
+                &[],
+                Arc::clone(&transport)
+            )
+            .await,
+            Ok(Vec::new())
+        );
+        let ch_snap = collect_table_health_with_transport(
+            "clickhouse",
+            "http://default:@ch.local:8123/app",
+            &ApprovedHosts::default(),
+            &TableHealthCollectOptions::new(),
+            Arc::clone(&transport),
+        )
+        .await;
+        assert!(ch_snap.is_ok(), "{ch_snap:?}");
+        if let Ok(s) = ch_snap {
+            assert_eq!(s.tables.len(), 1);
+            assert_eq!(s.target.and_then(|t| t.database_name), Some("app".into()));
+        }
+        let ch_checks = read_check_values_with_transport(
+            "clickhouse",
+            "http://default:@ch.local:8123/app",
+            &ApprovedHosts::default(),
+            &[PlannedDataCheck {
+                check_id: "ch1".into(),
+                check_type: "Row Count".into(),
+                is_segmented: false,
+                sql: "SELECT COUNT(*) AS value FROM app.events".into(),
+                params: Vec::new(),
+                max_bytes_scanned: None,
+                sample: None,
+            }],
+            transport,
+        )
+        .await;
+        assert_eq!(ch_checks.ok().map(|r| r.len()), Some(1));
+
+        // 7. Extra helpers: without_mariadb_scheme, jdbc:sqlserver secret, url_user_info edge cases,
+        //    collect_table_health & read_check_values fast refusal paths.
+        assert_eq!(
+            without_mariadb_scheme("mariadb://u:p@h/d"),
+            "mysql://u:p@h/d"
+        );
+        let jdbc_sec = connection_secrets("jdbc:sqlserver://u:myPass@h/d");
+        assert!(jdbc_sec.iter().any(|s| s == "myPass"));
+        assert!(url_user_info("1bad://u:p@h").is_none());
+        assert!(url_user_info("http://u/slash:p@h").is_none());
+        assert_eq!(url_user_info("http://u:p@extra@h"), Some(("u", "p")));
+        let fallback_sec = connection_secrets("postgres://u:my%20pass@extra@[bad]/db");
+        assert!(fallback_sec.iter().any(|s| s == "my pass"));
+        assert!(collect_table_health(
+            "unknown_db",
+            "postgres://u:secret@h/d",
+            &ApprovedHosts::default(),
+            &TableHealthCollectOptions::new()
+        )
+        .await
+        .is_err());
+        assert!(read_check_values(
+            "unknown_db",
+            "postgres://u:secret@h/d",
+            &ApprovedHosts::default(),
+            &[PlannedDataCheck {
+                check_id: "c".into(),
+                check_type: "Row Count".into(),
+                is_segmented: false,
+                sql: "SELECT 1".into(),
+                params: Vec::new(),
+                max_bytes_scanned: None,
+                sample: None,
+            }]
+        )
+        .await
+        .is_err());
     }
 }

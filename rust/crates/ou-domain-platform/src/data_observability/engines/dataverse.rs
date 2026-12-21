@@ -1557,8 +1557,15 @@ impl std::fmt::Debug for DataverseApi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_security_connectors::testing::{answer, FakeApi};
+    use crate::data_observability::collection::ApprovedHosts;
+    use crate::data_observability::engines::CatalogSession;
+    use crate::data_observability::skipped_tables::{
+        SkippedTable, SkippedTableRead, SkippedTables,
+    };
+    use crate::data_observability::table_health::TableHealthCollectOptions;
+    use ou_security_connectors::testing::{answer, with_header, FakeApi};
     use serde_json::json;
+    use std::collections::BTreeMap;
 
     #[test]
     fn parses_dataverse_json_and_connection_string() {
@@ -1650,6 +1657,619 @@ mod tests {
                 assert_eq!(res.result.get("account"), Some(&42));
                 assert_eq!(res.skipped.len(), 1);
                 assert_eq!(res.skipped[0].logical_names, vec!["aiinsightcard"]);
+            }
+        }
+    }
+
+    #[test]
+    fn covers_dataverse_connection_authorities_parsing_and_helpers() {
+        assert_eq!(
+            get_dataverse_authority("org.crm.microsoftdynamics.us"),
+            Some("login.microsoftonline.us")
+        );
+        assert_eq!(
+            get_dataverse_authority("org.crm.appsplatform.us"),
+            Some("login.microsoftonline.us")
+        );
+        assert_eq!(
+            get_dataverse_authority("org.crm.dynamics.cn"),
+            Some("login.chinacloudapi.cn")
+        );
+        assert_eq!(get_dataverse_authority("org.crm9999.dynamics.com"), None);
+        assert_eq!(get_dataverse_authority("example.com"), None);
+        assert_eq!(
+            get_dataverse_organization("contoso.crm.dynamics.com"),
+            "contoso"
+        );
+
+        // Quoted values, http:// scheme, port stripping, sqlPort 1433 & 5558, invalid sqlPort, bad tenant/tables.
+        let conn = read_dataverse_connection(
+            "Url='http://contoso.crm.dynamics.com:443/path';ClientId='11111111-2222-3333-4444-555555555555';ClientSecret=\"s3;cr3t\";SqlPort=5558;Tables='account, ,contact'",
+        );
+        assert!(conn.is_ok());
+        if let Ok(c) = conn {
+            assert_eq!(c.sql_port, Some(5558));
+            assert_eq!(c.tables, vec!["account", "contact"]);
+            assert!(format!("{c:?}").contains("contoso.crm.dynamics.com"));
+            assert!(!format!("{c:?}").contains("s3;cr3t"));
+        }
+        assert!(read_dataverse_connection(r#"{"environmentUrl":"https://contoso.crm.dynamics.com","clientId":"11111111-2222-3333-4444-555555555555","clientSecret":"s","sqlPort":1433,"tables":["account"]}"#).is_ok());
+        assert!(read_dataverse_connection(r#"{"environmentUrl":"https://contoso.crm.dynamics.com","clientId":"11111111-2222-3333-4444-555555555555","clientSecret":"s","sqlPort":9999}"#).is_err());
+        assert!(read_dataverse_connection(r#"{"environmentUrl":"https://bad.example.com","clientId":"11111111-2222-3333-4444-555555555555","clientSecret":"s"}"#).is_err());
+        assert!(read_dataverse_connection(r#"{"environmentUrl":"https://contoso.crm.dynamics.com","tenantId":"bad tenant!","clientId":"11111111-2222-3333-4444-555555555555","clientSecret":"s"}"#).is_err());
+        assert!(read_dataverse_connection(r#"{"environmentUrl":"https://contoso.crm.dynamics.com","clientId":"not-a-uuid","clientSecret":"s"}"#).is_err());
+        assert!(read_dataverse_connection(r#"{"environmentUrl":"https://contoso.crm.dynamics.com","clientId":"11111111-2222-3333-4444-555555555555","clientSecret":"s","tables":["BAD-NAME"]}"#).is_err());
+
+        // Too many tables rejected.
+        let too_many: Vec<String> = (0..=MAX_WATCHED_DATAVERSE_TABLES)
+            .map(|i| format!("t_{i}"))
+            .collect();
+        assert!(read_tables_list(Some(&json!(too_many))).is_err());
+
+        // inline_dataverse_sql_parameters edge cases: empty params, missing @pN, doubled quotes.
+        assert_eq!(
+            inline_dataverse_sql_parameters("SELECT 1", &[])
+                .ok()
+                .as_deref(),
+            Some("SELECT 1")
+        );
+        assert!(inline_dataverse_sql_parameters("SELECT @p2", &["a".to_string()]).is_err());
+        assert_eq!(
+            inline_dataverse_sql_parameters("SELECT 'it''s @p0', @p0", &["v".to_string()])
+                .ok()
+                .as_deref(),
+            Some("SELECT 'it''s @p0', N'v'")
+        );
+
+        // Error codes, request IDs, challenge tenant extraction, column types, warning formatters.
+        assert_eq!(
+            dataverse_error_code_of(&answer(400, &json!({"error":{"code":"0x00000000"}}))),
+            None
+        );
+        assert_eq!(
+            dataverse_error_code_of(&answer(400, &json!({"error":{"code":"bad code!"}}))),
+            None
+        );
+        let guid = "11111111-2222-3333-4444-555555555555";
+        let resp_hdr = with_header(
+            answer(500, &json!({})),
+            "x-ms-request-id",
+            &format!("req={guid}"),
+        );
+        assert_eq!(dataverse_request_id_of(&resp_hdr).as_deref(), Some(guid));
+        assert_eq!(
+            extract_tenant_from_challenge(&format!("Bearer authorization_uri=\"https://login.microsoftonline.com/{guid}/oauth2/authorize\"")).as_deref(),
+            Some(guid)
+        );
+        assert!(classify_dataverse_answer(&answer(429, &json!({}))).is_some());
+        assert!(classify_dataverse_answer(&answer(503, &json!({}))).is_some());
+
+        assert_eq!(
+            read_dataverse_column_type(&json!({"AttributeTypeName":{"Value":"StringType"}})),
+            "string"
+        );
+        assert_eq!(read_dataverse_column_type(&json!({})), "unknown");
+        assert!(describe_dataverse_sql_error(true, "Login failed").contains("refused the app"));
+        assert!(describe_dataverse_sql_error(false, "timeout").contains("could not be reached"));
+        let many_skipped = vec![DataverseSkippedTables {
+            logical_names: vec![
+                "a".into(),
+                "b".into(),
+                "c".into(),
+                "d".into(),
+                "e".into(),
+                "f".into(),
+            ],
+            reason: "denied".into(),
+        }];
+        assert!(describe_skipped_dataverse_tables("The rows", &many_skipped)
+            .is_some_and(|s| s.contains("6 tables") && s.contains("...")));
+        let wait_many = vec![
+            SkippedTable {
+                table: "a".into(),
+                read: SkippedTableRead::RowCount,
+                reason: "r".into(),
+                since: "2026-01-01T00:00:00Z".into(),
+                next_try_at: "2026-01-02T00:00:00Z".into(),
+                refusals: 1,
+            },
+            SkippedTable {
+                table: "b".into(),
+                read: SkippedTableRead::RowCount,
+                reason: "r".into(),
+                since: "2026-01-01T00:00:00Z".into(),
+                next_try_at: "2026-01-02T00:00:00Z".into(),
+                refusals: 1,
+            },
+        ];
+        assert!(
+            describe_waiting_dataverse_tables(&wait_many).is_some_and(|s| s.contains("2 tables"))
+        );
+    }
+
+    #[tokio::test]
+    async fn dataverse_api_handles_tenant_discovery_pagination_halving_one_by_one_and_throttle() {
+        let tid = "22222222-3333-4444-5555-666666666666";
+        let conn = read_dataverse_connection(
+            r#"{"environmentUrl":"https://contoso.crm.dynamics.com","clientId":"11111111-2222-3333-4444-555555555555","clientSecret":"s3cr3t"}"#,
+        );
+        assert!(conn.is_ok());
+        let Ok(conn) = conn else { return };
+
+        // 1. Tenant discovery from WWW-Authenticate + token error + missing challenge + outage.
+        let bad_challenge = FakeApi::new(|_, _| Ok(HttpResponse::new(401, "", BTreeMap::new())));
+        let mut api_no_tid = DataverseApi::new(conn.clone(), bad_challenge).without_sleep();
+        assert!(api_no_tid.get_tenant_id().await.is_err());
+
+        let tid_503 = FakeApi::new(|_, _| Ok(HttpResponse::new(503, "down", BTreeMap::new())));
+        let mut api_503 = DataverseApi::new(conn.clone(), tid_503).without_sleep();
+        assert!(api_503.get_tenant_id().await.is_err());
+
+        let tok_refused = FakeApi::new(move |req, _| {
+            if req.url.ends_with("/api/data/v9.2/") {
+                Ok(with_header(
+                    HttpResponse::new(401, "", BTreeMap::new()),
+                    "WWW-Authenticate",
+                    &format!(
+                        "Bearer authorization_uri=https://login.microsoftonline.com/{tid}/oauth2"
+                    ),
+                ))
+            } else {
+                Ok(answer(401, &json!({"error_description": "bad s3cr3t"})))
+            }
+        });
+        let mut api_refused = DataverseApi::new(conn.clone(), tok_refused).without_sleep();
+        let err = api_refused.get_access_token().await;
+        assert!(err.is_err());
+        if let Err(e) = err {
+            assert!(!e.message.contains("s3cr3t"));
+        }
+
+        // 2. Pagination (nextLink valid + untrusted nextLink rejected) + no-value body error.
+        let pag_api = FakeApi::new(move |req, _| {
+            if req.url.ends_with("/api/data/v9.2/") {
+                Ok(with_header(
+                    HttpResponse::new(401, "", BTreeMap::new()),
+                    "WWW-Authenticate",
+                    &format!(
+                        "Bearer authorization_uri=https://login.microsoftonline.com/{tid}/oauth2"
+                    ),
+                ))
+            } else if req.url.contains("/oauth2/v2.0/token") {
+                Ok(answer(
+                    200,
+                    &json!({"access_token": "tok-pag", "expires_in": "3600"}),
+                ))
+            } else if req.url.contains("page=2") {
+                Ok(answer(
+                    200,
+                    &json!({
+                        "value": [{"LogicalName": "contact", "EntitySetName": "contacts"}],
+                        "@odata.nextLink": "https://evil.example.com/api/data/v9.2/EntityDefinitions"
+                    }),
+                ))
+            } else {
+                Ok(answer(
+                    200,
+                    &json!({
+                        "value": [{"LogicalName": "account", "EntitySetName": "accounts"}, "ignored"],
+                        "@odata.nextLink": "https://contoso.crm.dynamics.com/api/data/v9.2/EntityDefinitions?page=2"
+                    }),
+                ))
+            }
+        });
+        let mut api_pag = DataverseApi::new(conn.clone(), pag_api).without_sleep();
+        assert!(format!("{api_pag:?}").contains("contoso.crm.dynamics.com"));
+        assert!(api_pag.list_tables().await.is_err());
+
+        // 3. InHalves isolation when error doesn't name a table + 429 throttle + OneByOne isolation
+        //    (stopping after MAX_TABLES_FAILED_IN_A_ROW consecutive failures) + read_newest_change fallback.
+        let iso_api = FakeApi::new(|req, _| {
+            if req.url.contains("/oauth2/v2.0/token") {
+                return Ok(answer(
+                    200,
+                    &json!({"access_token": "tok-iso", "expires_in": 3600}),
+                ));
+            }
+            if req.url.contains("RetrieveTotalRecordCount") {
+                if req.url.contains("bad_t") {
+                    return Ok(answer(
+                        400,
+                        &json!({"error": {"code": "0x80040216", "message": "generic failure"}}),
+                    ));
+                }
+                return Ok(answer(
+                    200,
+                    &json!({"EntityRecordCountCollection": {"Keys": ["good_a", "good_b"], "Values": ["10", 20.0]}}),
+                ));
+            }
+            if req.url.contains("EntityDefinitions") {
+                // Fail every multi-table and individual request to exercise OneByOne 3-in-a-row breaker.
+                return Ok(answer(403, &json!({"error": {"message": "forbidden"}})));
+            }
+            if req.url.contains("accounts") && req.url.contains("modifiedon") {
+                return Ok(answer(
+                    400,
+                    &json!({"error": {"message": "Could not find a property named 'modifiedon'"}}),
+                ));
+            }
+            if req.url.contains("accounts") && req.url.contains("createdon") {
+                return Ok(answer(
+                    200,
+                    &json!({"value": [{"createdon": "2026-06-01T10:00:00Z"}]}),
+                ));
+            }
+            Ok(answer(200, &json!({"value": []})))
+        });
+        let conn_tid = read_dataverse_connection(
+            r#"{"environmentUrl":"https://contoso.crm.dynamics.com","tenantId":"contoso.onmicrosoft.com","clientId":"11111111-2222-3333-4444-555555555555","clientSecret":"s3cr3t"}"#,
+        );
+        if let Ok(c) = conn_tid {
+            let mut api = DataverseApi::new(c.clone(), iso_api).without_sleep();
+            let counted = api
+                .count_rows(&["good_a".into(), "bad_t".into(), "good_b".into()])
+                .await;
+            assert!(counted.is_ok());
+            if let Ok(r) = counted {
+                assert_eq!(r.result.get("good_a"), Some(&10));
+                assert_eq!(r.skipped.len(), 1);
+                assert_eq!(r.skipped[0].logical_names, vec!["bad_t"]);
+            }
+            // OneByOne with 5 tables hits MAX_TABLES_FAILED_IN_A_ROW = 3 and skips tail.
+            let cols = api
+                .list_columns(&["a".into(), "b".into(), "c".into(), "d".into(), "e".into()])
+                .await;
+            assert!(cols.is_ok());
+            if let Ok(r) = cols {
+                assert!(!r.skipped.is_empty());
+            }
+            // read_newest_change falls back from modifiedon to createdon.
+            let newest = api.read_newest_change("accounts").await;
+            assert!(newest.is_ok());
+            assert!(newest.ok().flatten().is_some());
+
+            // 4. DataverseCatalog full read: 500 fallback to read_table_definitions + list_custom_tables,
+            //    skipped table memory due retry, read_changes parallel failure & throttle, read_columns!
+            let cat_transport: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+                if req.url.contains("/oauth2/v2.0/token") {
+                    return Ok(answer(
+                        200,
+                        &json!({"access_token": "tok-cat", "expires_in": 3600}),
+                    ));
+                }
+                if req.url.contains("EntityDefinitions") && !req.url.contains("$filter") {
+                    return Ok(answer(500, &json!({"error": {"message": "too large"}})));
+                }
+                if req.url.contains("$filter=IsCustomEntity") {
+                    return Ok(answer(
+                        200,
+                        &json!({"value": [
+                            {"LogicalName": "cr1_order", "EntitySetName": "cr1_orders", "TableType": "Standard", "IsCustomEntity": true}
+                        ]}),
+                    ));
+                }
+                if req.url.contains("$expand") {
+                    return Ok(answer(
+                        200,
+                        &json!({"value": [
+                            {"LogicalName": "account", "Attributes": [
+                                {"LogicalName": "accountid", "AttributeType": "Uniqueidentifier", "RequiredLevel": {"Value": "SystemRequired"}, "ColumnNumber": 1},
+                                {"LogicalName": "hidden", "IsValidForRead": false}
+                            ]}
+                        ]}),
+                    ));
+                }
+                if req.url.contains("EntityDefinitions") {
+                    return Ok(answer(
+                        200,
+                        &json!({"value": [
+                            {"LogicalName": "account", "EntitySetName": "accounts", "TableType": "Standard", "IsCustomEntity": false}
+                        ]}),
+                    ));
+                }
+                if req.url.contains("RetrieveTotalRecordCount") {
+                    if req.url.contains("cr1_order") {
+                        return Ok(answer(
+                            400,
+                            &json!({"error": {"message": "Entity cr1_order refused"}}),
+                        ));
+                    }
+                    return Ok(answer(
+                        200,
+                        &json!({"EntityRecordCountCollection": {"Keys": ["account"], "Values": [5]}}),
+                    ));
+                }
+                if req.url.contains("cr1_orders") {
+                    return Ok(answer(
+                        403,
+                        &json!({"error": {"message": "no read on cr1_orders"}}),
+                    ));
+                }
+                Ok(answer(
+                    200,
+                    &json!({"value": [{"modifiedon": "2026-06-01T11:00:00Z"}]}),
+                ))
+            });
+            let api_cat = DataverseApi::new(c.clone(), Arc::clone(&cat_transport)).without_sleep();
+            let mut catalog =
+                DataverseCatalog::from_api(api_cat, ApprovedHosts::default(), cat_transport);
+            assert!(format!("{catalog:?}").contains("DataverseCatalog"));
+            let mut opts = TableHealthCollectOptions::new();
+            opts.query_history_lookback_in_seconds = 3600;
+            opts.watched_tables = vec!["nonexistent_tbl".to_string()];
+            opts.skipped_tables = Some(SkippedTables {
+                fingerprint: String::new(),
+                tables: vec![SkippedTable {
+                    table: "cr1_order".to_string(),
+                    read: SkippedTableRead::RowCount,
+                    reason: "old".to_string(),
+                    since: "2020-01-01T00:00:00Z".to_string(),
+                    next_try_at: "2020-01-02T00:00:00Z".to_string(),
+                    refusals: 1,
+                }],
+            });
+            let read = catalog.read(&opts).await;
+            assert!(read.is_ok());
+            if let Ok(r) = read {
+                assert!(r.is_table_list_partial);
+                assert_eq!(r.tables.len(), 2);
+                assert!(!r.columns.is_empty());
+                assert!(r.warnings.iter().any(|w| w.contains("smaller requests")));
+                assert!(r.warnings.iter().any(|w| w.contains("nonexistent_tbl")));
+            }
+            // Box close with no TDS client is a clean no-op.
+            Box::new(catalog).close().await;
+
+            // 5. Additional DataverseCatalog & DataverseApi coverage:
+            //    - non-array value response, token 500 outage, 401 list_tables non-server error,
+            //    - 429 throttling in list_definitions + read_changes, custom tables 403 warning,
+            //    - read_rows 500 error & due retry, read_columns 500 error & due retry,
+            //    - read_changes consecutive outages (unasked_tail) + token failure.
+            let bad_body_transport: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+                if req.url.contains("/oauth2/v2.0/token") {
+                    Ok(answer(
+                        200,
+                        &json!({"access_token": "tok-bb", "expires_in": 3600}),
+                    ))
+                } else {
+                    Ok(answer(200, &json!({"not_value": 1})))
+                }
+            });
+            let mut api_bb = DataverseApi::new(c.clone(), bad_body_transport).without_sleep();
+            assert!(api_bb.list_tables().await.is_err());
+            // Second call hits cached token branch (expires_at_ms - 60_000 > now_ms).
+            assert!(api_bb.list_tables().await.is_err());
+
+            let outage_tok_transport: Arc<dyn ConnectorTransport> = FakeApi::new(|_, _| {
+                Ok(answer(
+                    503,
+                    &json!({"error_description": "entra unavailable"}),
+                ))
+            });
+            let mut api_outage = DataverseApi::new(c.clone(), outage_tok_transport).without_sleep();
+            let err_outage = api_outage.get_access_token().await;
+            assert!(err_outage
+                .err()
+                .is_some_and(|e| e.message.contains("could not sign the app in")));
+
+            // 401 on list_tables is NOT server-side -> DataverseCatalog::read returns Err immediately.
+            let unauth_transport: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+                if req.url.contains("/oauth2/v2.0/token") {
+                    Ok(answer(
+                        200,
+                        &json!({"access_token": "tok-401", "expires_in": 3600}),
+                    ))
+                } else {
+                    Ok(answer(401, &json!({"error": {"message": "unauthorized"}})))
+                }
+            });
+            let mut cat_401 = DataverseCatalog::from_api(
+                DataverseApi::new(c.clone(), Arc::clone(&unauth_transport)).without_sleep(),
+                ApprovedHosts::default(),
+                unauth_transport,
+            );
+            assert!(cat_401
+                .read(&TableHealthCollectOptions::new())
+                .await
+                .is_err());
+
+            // 429 throttle during read_table_definitions fallback marks unread & skips rows/changes/columns.
+            let throttled_transport: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+                if req.url.contains("/oauth2/v2.0/token") {
+                    Ok(answer(
+                        200,
+                        &json!({"access_token": "tok-429", "expires_in": 3600}),
+                    ))
+                } else if req.url.contains("EntityDefinitions") && !req.url.contains("$filter") {
+                    Ok(answer(500, &json!({"error": {"message": "too big"}})))
+                } else if req.url.contains("account") {
+                    Ok(answer(
+                        200,
+                        &json!({"value": [
+                            {"LogicalName": "account", "EntitySetName": "accounts", "TableType": "Standard", "IsCustomEntity": false}
+                        ]}),
+                    ))
+                } else {
+                    Ok(with_header(
+                        answer(429, &json!({"error": {"message": "throttled"}})),
+                        "Retry-After",
+                        "120",
+                    ))
+                }
+            });
+            let mut cat_429 = DataverseCatalog::from_api(
+                DataverseApi::new(c.clone(), Arc::clone(&throttled_transport)).without_sleep(),
+                ApprovedHosts::default(),
+                throttled_transport,
+            );
+            if let Ok(r) = cat_429.read(&TableHealthCollectOptions::new()).await {
+                assert!(r.is_table_list_partial);
+                assert!(r.warnings.iter().any(|w| w.contains("next collection")));
+            }
+
+            // list_custom_tables 403 warning + read_rows 401 error + read_changes 429 throttle + read_columns due retry & error.
+            let partial_err_transport: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+                if req.url.contains("/oauth2/v2.0/token") {
+                    Ok(answer(
+                        200,
+                        &json!({"access_token": "tok-pe", "expires_in": 3600}),
+                    ))
+                } else if req.url.contains("EntityDefinitions") && !req.url.contains("$filter") {
+                    Ok(answer(500, &json!({"error": {"message": "too large"}})))
+                } else if req.url.contains("$filter=IsCustomEntity") {
+                    Ok(answer(
+                        403,
+                        &json!({"error": {"message": "no custom list"}}),
+                    ))
+                } else if req.url.contains("$expand") {
+                    Ok(answer(
+                        401,
+                        &json!({"error": {"message": "columns auth denied"}}),
+                    ))
+                } else if req.url.contains("EntityDefinitions") {
+                    Ok(answer(
+                        200,
+                        &json!({"value": [
+                            {"LogicalName": "account", "EntitySetName": "accounts", "TableType": "Standard", "IsCustomEntity": false},
+                            {"LogicalName": "contact", "EntitySetName": "contacts", "TableType": "Standard", "IsCustomEntity": false}
+                        ]}),
+                    ))
+                } else if req.url.contains("RetrieveTotalRecordCount") {
+                    Ok(answer(
+                        401,
+                        &json!({"error": {"message": "rows auth denied"}}),
+                    ))
+                } else if req.url.contains("contacts") {
+                    Ok(with_header(
+                        answer(429, &json!({"error": {"message": "rate limit"}})),
+                        "Retry-After",
+                        "90",
+                    ))
+                } else {
+                    Ok(answer(
+                        503,
+                        &json!({"error": {"message": "transient outage"}}),
+                    ))
+                }
+            });
+            let mut cat_pe = DataverseCatalog::from_api(
+                DataverseApi::new(c.clone(), Arc::clone(&partial_err_transport)).without_sleep(),
+                ApprovedHosts::default(),
+                partial_err_transport,
+            );
+            let mut opts_pe = TableHealthCollectOptions::new();
+            opts_pe.skipped_tables = Some(SkippedTables {
+                fingerprint: String::new(),
+                tables: vec![SkippedTable {
+                    table: "account".to_string(),
+                    read: SkippedTableRead::Columns,
+                    reason: "prev".to_string(),
+                    since: "2020-01-01T00:00:00Z".to_string(),
+                    next_try_at: "2020-01-02T00:00:00Z".to_string(),
+                    refusals: 1,
+                }],
+            });
+            if let Ok(r) = cat_pe.read(&opts_pe).await {
+                assert!(r
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("custom tables could not be listed")));
+                assert!(r
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("Row counts were left out")));
+                assert!(r
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("last changed could not be read")));
+            }
+
+            // 6. Due retries for RowCount & Columns succeeding + read_changes outages stopping early (unasked_tail).
+            let due_transport: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+                if req.url.contains("/oauth2/v2.0/token") {
+                    Ok(answer(
+                        200,
+                        &json!({"access_token": "tok-due", "expires_in": 3600}),
+                    ))
+                } else if req.url.contains("$expand") {
+                    Ok(answer(
+                        200,
+                        &json!({"value": [
+                            {"LogicalName": "account", "Attributes": [
+                                {"LogicalName": "accountid", "AttributeType": "Uniqueidentifier", "ColumnNumber": 1}
+                            ]},
+                            {"LogicalName": "contact", "Attributes": [
+                                {"LogicalName": "contactid", "AttributeType": "Uniqueidentifier", "ColumnNumber": 1}
+                            ]}
+                        ]}),
+                    ))
+                } else if req.url.contains("EntityDefinitions") {
+                    Ok(answer(
+                        200,
+                        &json!({"value": [
+                            {"LogicalName": "account", "EntitySetName": "accounts", "TableType": "Standard", "IsCustomEntity": false},
+                            {"LogicalName": "contact", "EntitySetName": "contacts", "TableType": "Standard", "IsCustomEntity": false},
+                            {"LogicalName": "lead", "EntitySetName": "leads", "TableType": "Standard", "IsCustomEntity": false},
+                            {"LogicalName": "opportunity", "EntitySetName": "opportunities", "TableType": "Standard", "IsCustomEntity": false},
+                            {"LogicalName": "incident", "EntitySetName": "incidents", "TableType": "Standard", "IsCustomEntity": false},
+                            {"LogicalName": "task", "EntitySetName": "tasks", "TableType": "Standard", "IsCustomEntity": false}
+                        ]}),
+                    ))
+                } else if req.url.contains("RetrieveTotalRecordCount") {
+                    Ok(answer(
+                        200,
+                        &json!({"EntityRecordCountCollection": {"Keys": ["account", "contact"], "Values": [5, 7]}}),
+                    ))
+                } else {
+                    // Network/401 error increments outages_in_a_row -> stops early leaving unasked_tail!
+                    Ok(answer(
+                        401,
+                        &json!({"error": {"message": "change auth denied"}}),
+                    ))
+                }
+            });
+            let mut cat_due = DataverseCatalog::from_api(
+                DataverseApi::new(c.clone(), Arc::clone(&due_transport)).without_sleep(),
+                ApprovedHosts::default(),
+                due_transport,
+            );
+            let mut opts_due = TableHealthCollectOptions::new();
+            let fp_defs = vec![
+                json!({"LogicalName": "account", "EntitySetName": "accounts"}),
+                json!({"LogicalName": "contact", "EntitySetName": "contacts"}),
+                json!({"LogicalName": "lead", "EntitySetName": "leads"}),
+                json!({"LogicalName": "opportunity", "EntitySetName": "opportunities"}),
+                json!({"LogicalName": "incident", "EntitySetName": "incidents"}),
+                json!({"LogicalName": "task", "EntitySetName": "tasks"}),
+            ];
+            let fp = cat_due.compute_fingerprint(&fp_defs, &[]);
+            opts_due.skipped_tables = Some(SkippedTables {
+                fingerprint: fp,
+                tables: vec![
+                    SkippedTable {
+                        table: "account".to_string(),
+                        read: SkippedTableRead::RowCount,
+                        reason: "old".to_string(),
+                        since: "2020-01-01T00:00:00Z".to_string(),
+                        next_try_at: "2020-01-02T00:00:00Z".to_string(),
+                        refusals: 1,
+                    },
+                    SkippedTable {
+                        table: "account".to_string(),
+                        read: SkippedTableRead::Columns,
+                        reason: "old".to_string(),
+                        since: "2020-01-01T00:00:00Z".to_string(),
+                        next_try_at: "2020-01-02T00:00:00Z".to_string(),
+                        refusals: 1,
+                    },
+                ],
+            });
+            if let Ok(r) = cat_due.read(&opts_due).await {
+                assert!(r
+                    .tables
+                    .iter()
+                    .any(|t| t.name == "account" && t.estimated_rows == Some(5)));
+                assert!(r.warnings.iter().any(|w| w.contains("not asked this time")));
             }
         }
     }

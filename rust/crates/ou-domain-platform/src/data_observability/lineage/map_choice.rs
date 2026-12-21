@@ -1240,4 +1240,174 @@ mod tests {
         assert_eq!(reads["operations"], json!(["SELECT"]));
         assert_eq!(map["isTruncated"], false);
     }
+
+    #[test]
+    fn covers_bi_table_dashboards_upstream_cards_truncation_and_pipeline_sorting() {
+        let dash = |n: u32| crate::data_observability::lineage::memory::d(n);
+        let choice = FlowChoice {
+            data_asset_ids: vec![t(1), t(2)],
+            data_pipeline_ids: vec![p(1), p(2)],
+            lineage: vec![
+                EdgeRow {
+                    upstream_data_asset_id: Some(t(1)),
+                    downstream_data_asset_id: t(2),
+                    data_pipeline_id: Some(p(1)),
+                    source: Some(LineageSource::Pipeline),
+                    last_seen_at: Some(now()),
+                },
+                EdgeRow {
+                    upstream_data_asset_id: Some(t(1)),
+                    downstream_data_asset_id: t(2),
+                    data_pipeline_id: Some(p(2)),
+                    source: Some(LineageSource::Pipeline),
+                    last_seen_at: Some(now()),
+                },
+            ],
+            usages: Vec::new(),
+            node_count: 2,
+            dashboard_room: 1,
+            is_truncated: false,
+            hidden_table_count: 0,
+            is_hidden_table_count_at_least: false,
+        };
+        let table = |id: Uuid, key: &str| TableRow {
+            data_asset_id: id,
+            asset_key: key.to_string(),
+            name: None,
+            database: Some("Shop".to_string()),
+            asset_kind: Some("Table".to_string()),
+            last_changed_at: Some(now()),
+            update_interval_in_seconds: Some(3600),
+            is_dropped: false,
+        };
+        let src_db = crate::data_observability::bi_lineage::BiSource {
+            kind: "Snowflake".into(),
+            engine: Some("snowflake".into()),
+            server: Some("acme.snowflakecomputing.com".into()),
+            database: Some("DW".into()),
+            location: None,
+        };
+        let src_web = crate::data_observability::bi_lineage::BiSource {
+            kind: "Web".into(),
+            engine: None,
+            server: None,
+            database: None,
+            location: Some("https://api.example.com".into()),
+        };
+        let bi = BiChoice {
+            data_asset_ids: vec![t(3)],
+            table_dashboards: vec![
+                MapDashboardRow {
+                    data_dashboard_id: dash(10),
+                    name: "Table BI".into(),
+                    tool: Some("Power BI".into()),
+                    url: Some("https://app.powerbi.com/1".into()),
+                    data_asset_ids: vec![t(3)],
+                    upstream: None,
+                },
+                MapDashboardRow {
+                    data_dashboard_id: dash(11),
+                    name: "Missing Table BI".into(),
+                    tool: Some("Power BI".into()),
+                    url: None,
+                    data_asset_ids: vec![t(99)],
+                    upstream: None,
+                },
+            ],
+            upstream_dashboards: vec![
+                MapDashboardRow {
+                    data_dashboard_id: dash(12),
+                    name: "Upstream Cards BI".into(),
+                    tool: Some("Power BI".into()),
+                    url: None,
+                    data_asset_ids: Vec::new(),
+                    upstream: Some(crate::data_observability::bi_lineage::DashboardUpstream {
+                        datasets: vec![crate::data_observability::bi_lineage::DashboardDataset {
+                            id: Some("ds-1".into()),
+                            name: "Finance Model".into(),
+                            workspace: Some("Finance".into()),
+                            sources: vec![src_db],
+                        }],
+                        sources: vec![src_web],
+                    }),
+                },
+                MapDashboardRow {
+                    data_dashboard_id: dash(13),
+                    name: "Empty Upstream BI".into(),
+                    tool: Some("Power BI".into()),
+                    url: None,
+                    data_asset_ids: Vec::new(),
+                    upstream: None,
+                },
+            ],
+            node_count: 5,
+            is_truncated: true,
+        };
+        let map = assemble_map(MapParts {
+            choice: &choice,
+            tables: vec![
+                table(t(1), "raw.a"),
+                table(t(2), "pub.b"),
+                table(t(3), "pub.c"),
+            ],
+            pipelines: vec![
+                PipelineRow {
+                    data_pipeline_id: p(1),
+                    job_name: "a_ok".into(),
+                    job_namespace: None,
+                    last_run_state: Some("COMPLETE".into()),
+                    last_run_started_at: None,
+                    last_error_message: None,
+                },
+                PipelineRow {
+                    data_pipeline_id: p(2),
+                    job_name: "z_fail".into(),
+                    job_namespace: None,
+                    last_run_state: Some("FAIL".into()),
+                    last_run_started_at: None,
+                    last_error_message: None,
+                },
+            ],
+            dashboards: vec![
+                MapDashboardRow {
+                    data_dashboard_id: dash(1),
+                    name: "Flow Dash 1".into(),
+                    tool: Some("Metabase".into()),
+                    url: None,
+                    data_asset_ids: vec![t(2)],
+                    upstream: None,
+                },
+                MapDashboardRow {
+                    data_dashboard_id: dash(2),
+                    name: "Flow Dash 2 Truncated".into(),
+                    tool: Some("Metabase".into()),
+                    url: None,
+                    data_asset_ids: vec![t(2)],
+                    upstream: None,
+                },
+                MapDashboardRow {
+                    data_dashboard_id: dash(3),
+                    name: "Unattached Flow Dash".into(),
+                    tool: Some("Metabase".into()),
+                    url: None,
+                    data_asset_ids: vec![t(88)],
+                    upstream: None,
+                },
+            ],
+            bi: Some(bi),
+            open_alert_counts: HashMap::new(),
+            now: now(),
+        });
+        assert_eq!(map["isTruncated"], json!(true));
+        // Failed pipeline sorts ahead of COMPLETE pipeline on the Feeds edge.
+        let feeds = map["edges"].as_array().and_then(|arr| {
+            arr.iter().find(|e| {
+                e["kind"] == "Feeds" && e["pipelines"].as_array().is_some_and(|p| !p.is_empty())
+            })
+        });
+        assert_eq!(
+            feeds.and_then(|e| e["pipelines"][0]["name"].as_str()),
+            Some("z_fail")
+        );
+    }
 }

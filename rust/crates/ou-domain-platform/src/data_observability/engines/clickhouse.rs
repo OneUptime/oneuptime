@@ -1357,6 +1357,9 @@ impl std::fmt::Debug for ClickHouseCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_security_connectors::testing::{answer, timed_out, with_header, FakeApi};
+    use serde_json::json;
+    use std::collections::BTreeMap;
 
     #[test]
     fn parses_clickhouse_connections_and_rejects_native_ports() {
@@ -1424,5 +1427,207 @@ mod tests {
         let rendered = format!("{conn:?}");
         assert!(rendered.contains("abc.clickhouse.cloud"));
         assert!(!rendered.contains("SUPER_SECRET_CH_PASSWORD"));
+    }
+
+    #[tokio::test]
+    async fn covers_clickhouse_connection_parsing_exceptions_retries_and_catalog_flows() {
+        // JSON connection with URL host, numeric & string secure flags, IPv6 host, invalid DB/host.
+        let j = read_clickhouse_connection(
+            r#"{"host":"https://reader:pw@ch.example.com:8443/analytics","database":"override_db","secure":"true"}"#,
+        );
+        assert!(j.is_ok());
+        if let Ok(c) = j {
+            assert!(c.secure);
+            assert_eq!(c.port, 8443);
+            assert_eq!(c.database.as_deref(), Some("override_db"));
+        }
+        let v6 = read_clickhouse_connection("http://[::1]:8123/?database=logs");
+        assert!(v6.is_ok());
+        if let Ok(c) = v6 {
+            assert!(!c.secure);
+            assert_eq!(c.host, "[::1]");
+            assert_eq!(c.database.as_deref(), Some("logs"));
+        }
+        assert_eq!(read_secure(Some(&json!(1))), Some(true));
+        assert_eq!(read_secure(Some(&json!(0))), Some(false));
+        assert_eq!(read_secure(Some(&json!(2))), None);
+        assert_eq!(read_secure(Some(&json!("no"))), Some(false));
+        assert_eq!(read_secure(Some(&json!("maybe"))), None);
+        assert!(read_clickhouse_connection("not-a-url").is_err());
+        assert!(
+            read_clickhouse_connection(r#"{"host":"ch.example.com","database":"bad db"}"#).is_err()
+        );
+        assert!(read_clickhouse_connection(r#"{"host":"bad host!"}"#).is_err());
+
+        // Exception & retry classification across codes 202, 210, 429, 502, 503, 504.
+        assert!(classify_clickhouse_answer(&HttpResponse::new(200, "", BTreeMap::new())).is_none());
+        assert!(
+            classify_clickhouse_answer(&HttpResponse::new(503, "down", BTreeMap::new())).is_some()
+        );
+        assert!(
+            classify_clickhouse_answer(&HttpResponse::new(429, "limit", BTreeMap::new())).is_some()
+        );
+        assert!(
+            classify_clickhouse_answer(&HttpResponse::new(502, "bad gw", BTreeMap::new()))
+                .is_some()
+        );
+        let net_exc = HttpResponse::new(
+            500,
+            "Code: 210. DB::Exception: Net fail (NETWORK_ERROR)",
+            BTreeMap::new(),
+        );
+        assert!(classify_clickhouse_answer(&net_exc).is_some());
+        assert_eq!(
+            with_json_format("SELECT 1 FORMAT JSON;"),
+            "SELECT 1 FORMAT JSON"
+        );
+
+        // Table kinds, quoted names, ON CLUSTER materialized view, insert & view lineage.
+        assert_eq!(read_clickhouse_kind("Dictionary", "dict1"), None);
+        assert_eq!(read_clickhouse_kind("MergeTree", ".inner_id.abc"), None);
+        assert_eq!(
+            read_clickhouse_kind("MaterializedView", "mv"),
+            Some("Materialized View")
+        );
+        assert_eq!(read_clickhouse_kind("S3", "ext"), Some("Foreign Table"));
+        assert_eq!(
+            read_clickhouse_name("`my\\`db`.`orders`", "default"),
+            Some(("my`db".to_string(), "orders".to_string()))
+        );
+        assert_eq!(
+            read_clickhouse_name("orders", "analytics"),
+            Some(("analytics".to_string(), "orders".to_string()))
+        );
+        assert_eq!(read_clickhouse_name("", ""), None);
+        assert_eq!(
+            read_materialized_view_target(
+                "CREATE MATERIALIZED VIEW analytics.mv ON CLUSTER prod TO `analytics`.`rollup` AS SELECT 1",
+                "analytics"
+            ),
+            Some(("analytics".to_string(), "rollup".to_string()))
+        );
+
+        let mut ins_row = Map::new();
+        ins_row.insert(
+            "query_text".to_string(),
+            json!("INSERT INTO analytics.daily SELECT * FROM raw.events"),
+        );
+        ins_row.insert("current_database".to_string(), json!("default"));
+        ins_row.insert("tables".to_string(), json!(["raw.events", "badname", 123]));
+        ins_row.insert("seconds_since_seen".to_string(), json!(30));
+        ins_row.insert("seen_by".to_string(), json!("etl"));
+        let ins_edges = read_clickhouse_insert_lineage(&[ins_row]);
+        assert_eq!(ins_edges.len(), 1);
+        assert_eq!(ins_edges[0].upstream_table, "events");
+        assert_eq!(ins_edges[0].downstream_table, "daily");
+
+        let mut view_row = Map::new();
+        view_row.insert("database".to_string(), json!("analytics"));
+        view_row.insert("name".to_string(), json!("v_orders"));
+        view_row.insert("definition".to_string(), json!("CREATE VIEW analytics.v_orders AS SELECT * FROM raw.orders JOIN analytics.v_orders ON 1=1"));
+        let view_edges = read_clickhouse_view_lineage(&[view_row]);
+        assert_eq!(view_edges.len(), 1);
+        assert_eq!(view_edges[0].upstream_database.as_deref(), Some("raw"));
+
+        // ClickHouseHttpApi: readonly=1 fallback retry, non-JSON error, HTTP error with query-id, transport error.
+        let ch_mock: Arc<dyn ConnectorTransport> = FakeApi::new(|req, before| {
+            if req.url.contains("readonly=2") && before == 0 {
+                Ok(HttpResponse::new(
+                    403,
+                    "Code: 164. DB::Exception: Cannot modify 'readonly' setting in readonly mode. (READONLY)",
+                    BTreeMap::new(),
+                ))
+            } else if req.url.contains("param_p1=badjson") {
+                Ok(HttpResponse::new(200, "not-json", BTreeMap::new()))
+            } else if req.url.contains("param_p1=nodata") {
+                Ok(answer(200, &json!({"meta": []})))
+            } else if req.url.contains("param_p1=fail500") {
+                Ok(with_header(
+                    HttpResponse::new(
+                        500,
+                        "Code: 60. DB::Exception: Missing table (UNKNOWN_TABLE)",
+                        BTreeMap::new(),
+                    ),
+                    "x-clickhouse-query-id",
+                    "q-999",
+                ))
+            } else if req.url.contains("param_p1=timeout") {
+                Err(timed_out())
+            } else {
+                Ok(answer(200, &json!({"data": [{"ok": 1}]})))
+            }
+        });
+        let conn = read_clickhouse_connection("http://default:secret@ch.internal:8123/default");
+        if let Ok(conn) = conn {
+            let mut api = ClickHouseHttpApi::new(conn, Arc::clone(&ch_mock));
+            api.retry = api.retry.without_sleep();
+            assert!(format!("{api:?}").contains("ch.internal"));
+            assert_eq!(
+                api.query("SELECT 1", &[], "test")
+                    .await
+                    .ok()
+                    .map(|r| r.len()),
+                Some(1)
+            );
+            assert!(api
+                .query("SELECT 1", &["badjson".into()], "test")
+                .await
+                .is_err());
+            assert!(api
+                .query("SELECT 1", &["nodata".into()], "test")
+                .await
+                .is_err());
+            assert!(api
+                .query("SELECT 1", &["fail500".into()], "test")
+                .await
+                .is_err());
+            assert!(api
+                .query("SELECT 1", &["timeout".into()], "test")
+                .await
+                .is_err());
+        }
+
+        // ClickHouseCatalog: Debug, lineage warning fallback when system.query_log is forbidden, read_aggregate.
+        let cat_mock: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            let body = match &req.body {
+                Some(HttpBody::Text(t)) => t.as_str(),
+                _ => "",
+            };
+            if body.contains("system.query_log") {
+                Ok(HttpResponse::new(
+                    403,
+                    "Code: 497. DB::Exception: Access denied",
+                    BTreeMap::new(),
+                ))
+            } else if body.contains("system.tables") && body.contains("create_table_query") {
+                Ok(answer(
+                    200,
+                    &json!({"data": [
+                        {"database": "analytics", "name": "mv_a", "engine": "MaterializedView", "definition": "CREATE MATERIALIZED VIEW analytics.mv_a TO analytics.dst AS SELECT * FROM raw.src"}
+                    ]}),
+                ))
+            } else {
+                Ok(answer(200, &json!({"data": [{"value": 7}]})))
+            }
+        });
+        if let Ok(mut cat) =
+            ClickHouseCatalog::open("http://default:@ch.internal:8123", cat_mock).await
+        {
+            assert!(format!("{cat:?}").contains("ClickHouseCatalog"));
+            let mut opts = TableHealthCollectOptions::new();
+            opts.query_history_lookback_in_seconds = 3600;
+            if let Ok(lin) = cat.read_lineage(&opts).await {
+                assert!(!lin.warnings.is_empty());
+                assert!(!lin.edges.is_empty());
+            }
+            assert_eq!(
+                cat.read_aggregate("SELECT 7 AS value", &[], None)
+                    .await
+                    .ok()
+                    .map(|r| r.len()),
+                Some(1)
+            );
+            Box::new(cat).close().await;
+        }
     }
 }

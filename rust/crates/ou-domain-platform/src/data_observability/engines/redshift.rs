@@ -597,5 +597,62 @@ mod tests {
             .err()
             .map(EngineError::into_message);
         assert_eq!(after_timeout.as_deref(), Some(REDSHIFT_CONNECTION_CLOSED));
+
+        // 4. Open a second live PG session to exercise every pg_cell type, read_aggregate,
+        //    read_lineage (both lookback=0 and lookback>0), tables_sql, Debug, and close().
+        assert!(RedshiftCatalog::tables_sql(true).contains("svv_table_info"));
+        assert!(!RedshiftCatalog::tables_sql(false).contains("svv_table_info"));
+        assert_eq!(read_redshift_kind(&Cell::Text("OTHER".into())), None);
+        assert_eq!(
+            normalize_redshift_connection_string("postgresql://u:p@h/d"),
+            "postgresql://u:p@h/d"
+        );
+        if let Ok(mut cat2) = RedshiftCatalog::open(&pg_url, &approved).await {
+            assert!(format!("{cat2:?}").contains("RedshiftCatalog"));
+            let typed = cat2
+                .read_aggregate(
+                    "SELECT true AS b, 2::int2 AS i2, 4::int4 AS i4, 8::int8 AS i8, \
+                     1.5::float4 AS f4, 2.5::float8 AS f8, 12.34::numeric AS num, \
+                     '2026-01-01T00:00:00Z'::timestamptz AS tz, '2026-01-01 00:00:00'::timestamp AS ts, \
+                     '2026-01-01'::date AS dt, $1::text AS txt, E'\\\\xfffe'::bytea AS bin, \
+                     NULL::text AS nil",
+                    &["hello".to_string()],
+                    None,
+                )
+                .await;
+            assert!(typed.is_ok(), "{typed:?}");
+            if let Ok(rows) = typed {
+                assert_eq!(rows.len(), 1);
+                let row = &rows[0];
+                assert_eq!(row.get("b"), &Cell::Bool(true));
+                assert_eq!(row.get("i2"), &Cell::Int(2));
+                assert_eq!(row.get("i4"), &Cell::Int(4));
+                assert_eq!(row.get("i8"), &Cell::Int(8));
+                assert_eq!(row.get("f4"), &Cell::Float(1.5));
+                assert_eq!(row.get("f8"), &Cell::Float(2.5));
+                assert_eq!(row.get("num"), &Cell::Decimal("12.34".into()));
+                assert!(matches!(row.get("tz"), Cell::Time(_)));
+                assert!(matches!(row.get("ts"), Cell::Time(_)));
+                assert!(matches!(row.get("dt"), Cell::Time(_)));
+                assert_eq!(row.get("txt"), &Cell::Text("hello".into()));
+                assert_eq!(row.get("bin"), &Cell::Bytes(vec![0xff, 0xfe]));
+                assert_eq!(row.get("nil"), &Cell::Null);
+            }
+
+            let mut opts = TableHealthCollectOptions::new();
+            opts.query_history_lookback_in_seconds = 0;
+            let lin0 = cat2.read_lineage(&opts).await;
+            assert!(lin0.is_ok(), "{lin0:?}");
+            opts.query_history_lookback_in_seconds = 3600;
+            // On stock PG, pg_rewrite succeeds and stl_insert fails -> graceful warning!
+            let lin_hist = cat2.read_lineage(&opts).await;
+            assert!(lin_hist.is_ok(), "{lin_hist:?}");
+            if let Ok(lin) = lin_hist {
+                assert!(!lin.warnings.is_empty());
+            }
+            // read() fails on svv_tables (not on PG), returning an error cleanly without poisoning.
+            assert!(cat2.read(&opts).await.is_err());
+            Box::new(cat2).close().await;
+        }
     }
 }

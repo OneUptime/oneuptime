@@ -1981,5 +1981,89 @@ mod tests {
             describe_column_change(&change).0,
             "Column **mail** was renamed to **email**."
         );
+        change.kind = ColumnChangeKind::Removed;
+        change.previous_data_type = Some("text".to_string());
+        assert_eq!(
+            describe_column_change(&change),
+            (
+                "Column **email** (`text`) was removed.".to_string(),
+                "ColumnRemoved",
+                RED_500
+            )
+        );
+        change.kind = ColumnChangeKind::TypeChanged;
+        change.previous_data_type = Some("varchar".to_string());
+        change.data_type = Some("text".to_string());
+        assert_eq!(
+            describe_column_change(&change),
+            (
+                "Column **email** changed type from `varchar` to `text`.".to_string(),
+                "ColumnTypeChanged",
+                YELLOW_500
+            )
+        );
+        change.kind = ColumnChangeKind::NullabilityChanged;
+        change.is_nullable = Some(true);
+        assert_eq!(
+            describe_column_change(&change),
+            (
+                "Column **email** now allows empty values.".to_string(),
+                "ColumnNullabilityChanged",
+                YELLOW_500
+            )
+        );
+        change.is_nullable = Some(false);
+        assert_eq!(
+            describe_column_change(&change),
+            (
+                "Column **email** no longer allows empty values.".to_string(),
+                "ColumnNullabilityChanged",
+                BLUE_500
+            )
+        );
+
+        // detect_change_time (write counter moved while timestamp stood still + size moved with no write counter)
+        // and learn_update_interval (<1s jitter + EMA update).
+        let base = DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+        let prev = PreviousAssetState {
+            id: Uuid::new_v4(),
+            columns: None,
+            row_count: Some(100),
+            size_in_bytes: Some(1024),
+            last_changed_at: Some(base - chrono::Duration::seconds(10)),
+            update_interval_in_seconds: Some(3600),
+            write_count: Some(5),
+            is_dropped: false,
+            reads: ReadState::default(),
+            row_count_change_tolerance_percent: None,
+            entity_set_name: None,
+        };
+        let mut tbl = table(Some(100), Some(10));
+        tbl.seconds_since_change = Some(60);
+        // write_count moved (10 > 5) while change_at (now-60s) <= prev.last_changed_at (now-10s) -> returns now!
+        assert_eq!(detect_change_time(Some(&prev), &tbl, base), Some(base));
+
+        // No write_count, size moved -> returns now!
+        let mut tbl_size = table(Some(100), None);
+        tbl_size.size_in_bytes = Some(2048);
+        assert_eq!(detect_change_time(Some(&prev), &tbl_size, base), Some(base));
+
+        // learn_update_interval jitter (<1s) returns previous; EMA blends previous & observed.
+        assert_eq!(
+            learn_update_interval(
+                Some(3600),
+                Some(base),
+                base + chrono::Duration::milliseconds(500)
+            ),
+            Some(3600)
+        );
+        let blended = learn_update_interval(
+            Some(3600),
+            Some(base),
+            base + chrono::Duration::seconds(7200),
+        );
+        assert!(blended.is_some_and(|v| v > 3600 && v < 7200));
     }
 }

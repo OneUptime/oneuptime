@@ -716,4 +716,93 @@ mod tests {
         assert!(build_data_check_statement("postgresql", &breakout).is_err());
         Ok(())
     }
+
+    #[test]
+    fn covers_every_engine_dialect_sampling_segments_samples_and_refusals() -> Result<(), String> {
+        // Identifier validation & escaping across engines.
+        assert!(quote_identifier("postgresql", "").is_err());
+        assert!(quote_identifier("postgresql", "bad\0name").is_err());
+        assert!(quote_identifier("postgresql", &"a".repeat(241)).is_err());
+        assert_eq!(quote_identifier("bigquery", "a`b\\c")?, "`a\\`b\\\\c`");
+        assert_eq!(quote_identifier("sqlserver", "a]b")?, "[a]]b]");
+
+        // Check every SQL dialect for format mismatch, invalid percent, numeric casts, sampling, segments, and orphans.
+        for engine in [
+            "sqlserver",
+            "bigquery",
+            "databricks",
+            "athena",
+            "oracle",
+            "snowflake",
+            "clickhouse",
+        ] {
+            let mut sum_target = target(SUM);
+            sum_target.segment_column = Some("region".to_string());
+            let built = build_data_check_statement(engine, &sum_target)?;
+            assert!(built.is_segmented, "engine={engine}");
+
+            let inv = build_data_check_statement(engine, &target(INVALID_PERCENT))?;
+            assert_eq!(inv.params, vec!["paid".to_string()]);
+
+            let orphan = build_data_check_statement(engine, &target(ORPHAN_COUNT))?;
+            assert!(orphan.sql.contains("checked"), "engine={engine}");
+
+            let orphan_sample = build_data_check_sample_statement(engine, &target(ORPHAN_COUNT))?;
+            assert!(orphan_sample.is_some(), "engine={engine}");
+
+            let custom = build_data_check_statement(engine, &target(CUSTOM_SQL))?;
+            assert!(custom.sql.contains("oneuptime_check"), "engine={engine}");
+
+            if engine != "sqlserver" {
+                let fmt_check =
+                    build_data_check_statement(engine, &target(FORMAT_MISMATCH_PERCENT))?;
+                assert_eq!(fmt_check.params, vec!["^[a-z]+$".to_string()]);
+            }
+        }
+
+        // Dataverse delegates to SQL Server, strips sampling, and rejects regex and CTEs.
+        assert!(build_data_check_statement("dataverse", &target(FORMAT_MISMATCH_PERCENT)).is_err());
+        let mut cte = target(CUSTOM_SQL);
+        cte.custom_sql = Some("WITH cte AS (SELECT 1) SELECT * FROM cte".to_string());
+        assert!(build_data_check_statement("dataverse", &cte).is_err());
+        let dv_row = build_data_check_statement("dataverse", &target(ROW_COUNT))?;
+        assert!(!dv_row.sql.contains("TABLESAMPLE"));
+        assert!(
+            build_data_check_sample_statement("dataverse", &target(INVALID_PERCENT))?.is_some()
+        );
+        assert_eq!(
+            build_freshness_statement("dataverse", "dbo", "account", "modifiedon")?,
+            "SELECT MAX([modifiedon]) AS value FROM [dbo].[account]"
+        );
+
+        // Refusals for missing column, accepted values, pattern, reference table, unknown check type.
+        let mut missing_col = target(NULL_PERCENT);
+        missing_col.column_name = None;
+        assert!(build_data_check_statement("postgresql", &missing_col).is_err());
+
+        let mut no_vals = target(INVALID_PERCENT);
+        no_vals.accepted_values = Some(Vec::new());
+        assert!(build_data_check_statement("postgresql", &no_vals).is_err());
+
+        let mut no_pat = target(FORMAT_MISMATCH_PERCENT);
+        no_pat.pattern = Some(String::new());
+        assert!(build_data_check_statement("postgresql", &no_pat).is_err());
+
+        let mut no_ref = target(ORPHAN_COUNT);
+        no_ref.reference_table_name = None;
+        assert!(build_data_check_statement("postgresql", &no_ref).is_err());
+
+        assert!(build_data_check_statement("postgresql", &target("Unknown Check")).is_err());
+
+        // MongoDB sample returns None and freshness builds JSON pipeline.
+        assert_eq!(
+            build_data_check_sample_statement("mongodb", &target(INVALID_PERCENT))?,
+            None
+        );
+        assert!(
+            build_freshness_statement("mongodb", "shop", "orders", "updated_at")?
+                .contains("orders")
+        );
+        Ok(())
+    }
 }

@@ -1052,7 +1052,12 @@ impl std::fmt::Debug for MongoCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mongodb::bson::oid::ObjectId;
+    use mongodb::bson::{Binary, Decimal128};
     use serde_json::json;
+    use std::io::Cursor;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     #[test]
     fn parses_mongo_uri_and_filters_system_databases() {
@@ -1244,5 +1249,513 @@ mod tests {
             }];
             assert!(pin_mongo_client_options(&unix_opts, &both).is_err());
         }
+    }
+
+    #[test]
+    fn covers_mongo_uri_schema_sampling_stats_cells_and_wire_versions() {
+        // read_mongo_uri edge cases (IPv6, bad scheme, empty host, system DB).
+        assert!(read_mongo_uri("http://db:27017/app").is_none());
+        assert!(read_mongo_uri("mongodb:///app").is_none());
+        let v6 = read_mongo_uri("mongodb://[::1]:27018/orders?directConnection=true");
+        assert!(v6.is_some());
+        if let Some(u) = v6 {
+            assert_eq!(u.hosts[0].host, "::1");
+            assert_eq!(u.hosts[0].port, Some(27018));
+            assert_eq!(u.database.as_deref(), Some("orders"));
+        }
+
+        // read_mongo_check_statement errors.
+        assert!(read_mongo_check_statement("not-json").is_err());
+        assert!(read_mongo_check_statement("[]").is_err());
+        assert!(read_mongo_check_statement(r#"{"pipeline":[]}"#).is_err());
+        assert!(read_mongo_check_statement(r#"{"collection":"a"}"#).is_err());
+
+        // read_mongo_field_type & read_mongo_schema_fields.
+        assert_eq!(
+            read_mongo_field_type(&["int".into(), "double".into(), "null".into()]),
+            "number"
+        );
+        assert_eq!(
+            read_mongo_field_type(&["null".into(), "undefined".into()]),
+            "null"
+        );
+        assert!(read_mongo_schema_fields(None).is_none());
+        let validator = json!({
+            "$jsonSchema": {
+                "required": ["id", "nullable_req"],
+                "properties": {
+                    "id": {"bsonType": "objectId"},
+                    "nullable_req": {"bsonType": ["string", "null"]},
+                    "amount": {"type": ["int", "decimal"]},
+                    "misc": {}
+                }
+            }
+        });
+        let cols = read_mongo_schema_fields(Some(&validator)).unwrap_or_default();
+        assert_eq!(cols.len(), 4);
+        assert!(cols.iter().any(|c| c.name == "id" && !c.is_nullable));
+        assert!(cols
+            .iter()
+            .any(|c| c.name == "nullable_req" && c.is_nullable && c.data_type == "string"));
+        assert!(cols
+            .iter()
+            .any(|c| c.name == "amount" && c.data_type == "number"));
+        assert!(cols
+            .iter()
+            .any(|c| c.name == "misc" && c.data_type == "mixed"));
+
+        // read_mongo_sampled_fields (_id sorts first, empty ignored).
+        let sampled = read_mongo_sampled_fields(&[
+            doc! { "_id": "zebra", "types": ["string"] },
+            doc! { "_id": "", "types": ["string"] },
+            doc! { "_id": "_id", "types": ["objectId"] },
+            doc! { "_id": "alpha", "types": ["int", "long"] },
+        ]);
+        assert_eq!(sampled.len(), 3);
+        assert_eq!(sampled[0].name, "_id");
+        assert!(!sampled[0].is_nullable);
+        assert_eq!(sampled[1].name, "alpha");
+        assert!(sampled[1].is_nullable);
+        assert_eq!(sampled[1].data_type, "number");
+        assert_eq!(sampled[2].name, "zebra");
+
+        // read_mongo_time_series_fields.
+        assert!(read_mongo_time_series_fields(None).is_none());
+        assert!(read_mongo_time_series_fields(Some(&json!({"timeseries": {}}))).is_none());
+        let ts_cols = read_mongo_time_series_fields(Some(&json!({
+            "timeseries": {"timeField": "ts", "metaField": "meta"}
+        })))
+        .unwrap_or_default();
+        assert_eq!(ts_cols.len(), 2);
+        assert_eq!(ts_cols[0].name, "ts");
+        assert_eq!(ts_cols[1].name, "meta");
+
+        // read_mongo_collection_stats (totalSize vs storageSize + totalIndexSize across shards).
+        let (rows, size, writes) = read_mongo_collection_stats(&[
+            json!({"storageStats": {"count": 10, "storageSize": 100, "totalIndexSize": 50}, "latencyStats": {"writes": {"ops": 3}}}),
+            json!({"storageStats": {"count": 5, "totalSize": 200}, "latencyStats": {"writes": {"ops": 2}}}),
+        ]);
+        assert_eq!(rows, Some(15));
+        assert_eq!(size, Some(350));
+        assert_eq!(writes, Some(5));
+
+        // read_mongo_cell across every BSON variant.
+        assert_eq!(read_mongo_cell(&Bson::Null), Cell::Null);
+        assert_eq!(read_mongo_cell(&Bson::Undefined), Cell::Null);
+        assert_eq!(read_mongo_cell(&Bson::Boolean(true)), Cell::Bool(true));
+        assert_eq!(read_mongo_cell(&Bson::Int32(7)), Cell::Int(7));
+        assert_eq!(read_mongo_cell(&Bson::Int64(9)), Cell::Int(9));
+        assert_eq!(read_mongo_cell(&Bson::Double(1.5)), Cell::Float(1.5));
+        assert_eq!(
+            read_mongo_cell(&Bson::String("hi".into())),
+            Cell::Text("hi".into())
+        );
+        assert!(matches!(
+            read_mongo_cell(&Bson::DateTime(mongodb::bson::DateTime::from_millis(
+                1_700_000_000_000
+            ))),
+            Cell::Time(_)
+        ));
+        let oid = ObjectId::new();
+        assert_eq!(
+            read_mongo_cell(&Bson::ObjectId(oid)),
+            Cell::Text(oid.to_hex())
+        );
+        let dec = "12.34".parse::<Decimal128>().ok();
+        if let Some(d) = dec {
+            assert_eq!(
+                read_mongo_cell(&Bson::Decimal128(d)),
+                Cell::Decimal("12.34".into())
+            );
+        }
+        assert_eq!(
+            read_mongo_cell(&Bson::Binary(Binary {
+                subtype: mongodb::bson::spec::BinarySubtype::Generic,
+                bytes: vec![1, 2],
+            })),
+            Cell::Bytes(vec![1, 2])
+        );
+        assert!(matches!(
+            read_mongo_cell(&Bson::Document(doc! { "k": 1 })),
+            Cell::Text(_)
+        ));
+
+        // Wire version mapping and friendly error rewriting.
+        for wire in [1, 2, 3, 4, 5, 6, 7, 8, 9, 13, 17, 21, 25, 27, 29] {
+            assert!(mongo_server_version_by_wire(wire).is_some());
+        }
+        assert_eq!(mongo_server_version_by_wire(99), None);
+        let old = describe_mongo_wire_version_error(
+            "Server at db.local:27017 reports wire version 6, but this version of the driver requires at least 8 (MongoDB 4.2).",
+        );
+        assert!(old
+            .as_deref()
+            .is_some_and(|s| s.contains("MongoDB 3.6") && s.contains("4.2")));
+        let old_unknown =
+            describe_mongo_wire_version_error("reports wire version 99, minimum wire version is 8");
+        assert!(old_unknown
+            .as_deref()
+            .is_some_and(|s| s.contains("This MongoDB server") && s.contains("wire version 99")));
+        let too_new = describe_mongo_wire_version_error(
+            "Server at db.local:27017 requires wire version 99, but this driver only supports up to 25.",
+        );
+        assert!(too_new.as_deref().is_some_and(|s| s.contains("8.0")));
+        assert!(describe_mongo_wire_version_error("wire version 8 something unrelated").is_none());
+        assert_eq!(format_mongo_error("plain error").message, "plain error");
+    }
+
+    async fn spawn_fake_mongo_server() -> Option<(u16, tokio::task::JoinHandle<()>)> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.ok()?;
+        let port = listener.local_addr().ok()?.port();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut next_id: i32 = 100;
+                    loop {
+                        let mut hdr = [0u8; 16];
+                        if sock.read_exact(&mut hdr).await.is_err() {
+                            break;
+                        }
+                        let msg_len = i32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
+                        let req_id = i32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+                        let op_code = i32::from_le_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]);
+                        if !(16..=4 * 1024 * 1024).contains(&msg_len) {
+                            break;
+                        }
+                        let mut body = vec![0u8; msg_len - 16];
+                        if sock.read_exact(&mut body).await.is_err() {
+                            break;
+                        }
+
+                        // Parse command document from OP_QUERY (2004) or OP_MSG (2013).
+                        let (is_op_query, cmd_doc) = if op_code == 2004 {
+                            let mut pos = 4usize; // flags
+                            while pos < body.len() && body[pos] != 0 {
+                                pos += 1;
+                            }
+                            pos += 1 + 8; // NUL + numberToSkip + numberToReturn
+                            let Ok(d) = Document::from_reader(&mut Cursor::new(&body[pos..]))
+                            else {
+                                break;
+                            };
+                            (true, d)
+                        } else if op_code == 2013 {
+                            // 4-byte flagBits + 1-byte kind (0 = body)
+                            if body.len() < 6 || body[4] != 0 {
+                                break;
+                            }
+                            let Ok(d) = Document::from_reader(&mut Cursor::new(&body[5..])) else {
+                                break;
+                            };
+                            (false, d)
+                        } else {
+                            break;
+                        };
+
+                        let db_name = cmd_doc.get_str("$db").unwrap_or("admin").to_string();
+                        let reply_doc = if cmd_doc.contains_key("hello")
+                            || cmd_doc.contains_key("isMaster")
+                            || cmd_doc.contains_key("ismaster")
+                        {
+                            doc! {
+                                "ismaster": true,
+                                "isWritablePrimary": true,
+                                "maxBsonObjectSize": 16_777_216_i32,
+                                "maxMessageSizeBytes": 48_000_000_i32,
+                                "maxWriteBatchSize": 100_000_i32,
+                                "minWireVersion": 0_i32,
+                                "maxWireVersion": 21_i32,
+                                "ok": 1.0
+                            }
+                        } else if cmd_doc.contains_key("ping")
+                            || cmd_doc.contains_key("endSessions")
+                        {
+                            doc! { "ok": 1.0 }
+                        } else if cmd_doc.contains_key("listDatabases") {
+                            doc! {
+                                "databases": [
+                                    { "name": "admin" },
+                                    { "name": "shop" },
+                                    { "name": "fallback_db" },
+                                    { "name": "broken_db" },
+                                    { "name": "excluded_db" }
+                                ],
+                                "ok": 1.0
+                            }
+                        } else if cmd_doc.contains_key("listCollections") {
+                            let name_only = cmd_doc.get_bool("nameOnly").unwrap_or(false);
+                            if db_name == "broken_db" {
+                                doc! { "ok": 0.0, "errmsg": "not authorized on broken_db", "code": 13_i32 }
+                            } else if db_name == "fallback_db" && !name_only {
+                                doc! { "ok": 0.0, "errmsg": "listCollections full denied", "code": 13_i32 }
+                            } else if db_name == "fallback_db" {
+                                doc! {
+                                    "cursor": {
+                                        "id": 0_i64,
+                                        "ns": "fallback_db.$cmd.listCollections",
+                                        "firstBatch": [
+                                            { "name": "system.profile" },
+                                            { "name": "events" }
+                                        ]
+                                    },
+                                    "ok": 1.0
+                                }
+                            } else {
+                                doc! {
+                                    "cursor": {
+                                        "id": 0_i64,
+                                        "ns": "shop.$cmd.listCollections",
+                                        "firstBatch": [
+                                            { "name": "system.views", "type": "collection", "options": {}, "info": { "readOnly": false } },
+                                            {
+                                                "name": "orders",
+                                                "type": "collection",
+                                                "info": { "readOnly": false },
+                                                "options": {
+                                                    "validator": {
+                                                        "$jsonSchema": {
+                                                            "required": ["_id"],
+                                                            "properties": {
+                                                                "_id": { "bsonType": "objectId" },
+                                                                "total": { "bsonType": "double" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            { "name": "fallback_coll", "type": "collection", "options": {}, "info": { "readOnly": false } },
+                                            {
+                                                "name": "metrics_ts",
+                                                "type": "timeseries",
+                                                "info": { "readOnly": false },
+                                                "options": { "timeseries": { "timeField": "ts", "metaField": "host" } }
+                                            },
+                                            {
+                                                "name": "active_orders",
+                                                "type": "view",
+                                                "info": { "readOnly": true },
+                                                "options": { "viewOn": "orders" }
+                                            }
+                                        ]
+                                    },
+                                    "ok": 1.0
+                                }
+                            }
+                        } else if let Ok(coll) = cmd_doc.get_str("aggregate") {
+                            let pipeline = cmd_doc.get_array("pipeline").ok();
+                            let first_stage = pipeline
+                                .and_then(|arr| arr.first())
+                                .and_then(Bson::as_document);
+                            if first_stage.is_some_and(|d| d.contains_key("$collStats")) {
+                                if coll == "fallback_coll" {
+                                    doc! { "ok": 0.0, "errmsg": "collStats denied", "code": 13_i32 }
+                                } else {
+                                    doc! {
+                                        "cursor": {
+                                            "id": 0_i64,
+                                            "ns": format!("{db_name}.{coll}"),
+                                            "firstBatch": [{
+                                                "storageStats": { "count": 25_i64, "totalSize": 4096_i64 },
+                                                "latencyStats": { "writes": { "ops": 7_i64 } }
+                                            }]
+                                        },
+                                        "ok": 1.0
+                                    }
+                                }
+                            } else if first_stage.is_some_and(|d| d.contains_key("$sort")) {
+                                let oid = ObjectId::new();
+                                doc! {
+                                    "cursor": {
+                                        "id": 0_i64,
+                                        "ns": format!("{db_name}.{coll}"),
+                                        "firstBatch": [{
+                                            "newest": [{ "_id": oid }],
+                                            "fields": [
+                                                { "_id": "_id", "types": ["objectId"] },
+                                                { "_id": "status", "types": ["string"] }
+                                            ]
+                                        }]
+                                    },
+                                    "ok": 1.0
+                                }
+                            } else if coll == "empty_coll" {
+                                doc! {
+                                    "cursor": { "id": 0_i64, "ns": format!("{db_name}.{coll}"), "firstBatch": [] },
+                                    "ok": 1.0
+                                }
+                            } else {
+                                doc! {
+                                    "cursor": {
+                                        "id": 0_i64,
+                                        "ns": format!("{db_name}.{coll}"),
+                                        "firstBatch": [{ "value": 99_i64 }]
+                                    },
+                                    "ok": 1.0
+                                }
+                            }
+                        } else if cmd_doc.contains_key("count") {
+                            doc! { "n": 42_i64, "ok": 1.0 }
+                        } else {
+                            doc! { "ok": 1.0 }
+                        };
+
+                        let mut bson_bytes = Vec::new();
+                        if reply_doc.to_writer(&mut bson_bytes).is_err() {
+                            break;
+                        }
+                        next_id += 1;
+                        let mut out = Vec::new();
+                        if is_op_query {
+                            let total = (16 + 20 + bson_bytes.len()) as i32;
+                            out.extend_from_slice(&total.to_le_bytes());
+                            out.extend_from_slice(&next_id.to_le_bytes());
+                            out.extend_from_slice(&req_id.to_le_bytes());
+                            out.extend_from_slice(&1_i32.to_le_bytes()); // OP_REPLY
+                            out.extend_from_slice(&0_i32.to_le_bytes()); // responseFlags
+                            out.extend_from_slice(&0_i64.to_le_bytes()); // cursorID
+                            out.extend_from_slice(&0_i32.to_le_bytes()); // startingFrom
+                            out.extend_from_slice(&1_i32.to_le_bytes()); // numberReturned
+                            out.extend_from_slice(&bson_bytes);
+                        } else {
+                            let total = (16 + 4 + 1 + bson_bytes.len()) as i32;
+                            out.extend_from_slice(&total.to_le_bytes());
+                            out.extend_from_slice(&next_id.to_le_bytes());
+                            out.extend_from_slice(&req_id.to_le_bytes());
+                            out.extend_from_slice(&2013_i32.to_le_bytes()); // OP_MSG
+                            out.extend_from_slice(&0_i32.to_le_bytes()); // flagBits
+                            out.push(0_u8); // kind = body
+                            out.extend_from_slice(&bson_bytes);
+                        }
+                        if sock.write_all(&out).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        Some((port, handle))
+    }
+
+    #[tokio::test]
+    async fn mongo_catalog_end_to_end_reads_collections_views_timeseries_lineage_and_checks() {
+        let Some((port, handle)) = spawn_fake_mongo_server().await else {
+            return;
+        };
+        let mut approved = ApprovedHosts::default();
+        approved.approve("127.0.0.1", vec![std::net::IpAddr::from([127, 0, 0, 1])]);
+
+        // Unapproved / invalid URI fail closed.
+        assert!(MongoCatalog::open("not-a-uri", &approved).await.is_err());
+        assert!(
+            MongoCatalog::open("mongodb://unapproved.example.com:27017/shop", &approved)
+                .await
+                .is_err()
+        );
+
+        // 1. Open without database name -> lists databases (filtering system DBs), then reads
+        //    normal ($jsonSchema + sampled), fallback ($collStats denied -> count), timeseries,
+        //    view (lineage edge!), fallback list_collection_names, broken_db warning, exclusion!
+        let url_all = format!("mongodb://127.0.0.1:{port}");
+        let opened = MongoCatalog::open(&url_all, &approved).await;
+        assert!(opened.is_ok(), "failed to open fake mongo: {opened:?}");
+        if let Ok(mut cat) = opened {
+            assert!(format!("{cat:?}").contains("MongoCatalog"));
+            let mut opts = TableHealthCollectOptions::new();
+            opts.exclusions = vec!["excluded_db".to_string()];
+            let read = cat.read(&opts).await;
+            assert!(read.is_ok(), "read failed: {read:?}");
+            if let Ok(r) = read {
+                assert!(r.tables.iter().any(|t| t.schema == "shop"
+                    && t.name == "orders"
+                    && t.estimated_rows == Some(25)));
+                assert!(r.tables.iter().any(|t| t.schema == "shop"
+                    && t.name == "fallback_coll"
+                    && t.estimated_rows == Some(42)));
+                assert!(r.tables.iter().any(|t| t.schema == "shop"
+                    && t.name == "metrics_ts"
+                    && t.size_in_bytes == Some(4096)));
+                assert!(r.tables.iter().any(|t| t.schema == "shop"
+                    && t.name == "active_orders"
+                    && t.kind == asset_kind::VIEW));
+                assert!(r
+                    .tables
+                    .iter()
+                    .any(|t| t.schema == "fallback_db" && t.name == "events"));
+                assert!(!r.tables.iter().any(|t| t.schema == "excluded_db"));
+                assert!(!r.columns.is_empty());
+                assert!(r
+                    .columns_unknown
+                    .contains(&data_table_key("shop", "active_orders")));
+                assert!(r.warnings.iter().any(|w| w.contains("broken_db")));
+            }
+            let lin = cat.read_lineage(&opts).await;
+            assert!(lin.is_ok());
+            if let Ok(l) = lin {
+                assert_eq!(l.edges.len(), 1);
+                assert_eq!(l.edges[0].upstream_table, "orders");
+                assert_eq!(l.edges[0].downstream_table, "active_orders");
+                assert!(!l.is_view_lineage_complete);
+            }
+
+            // read_aggregate: normal result, empty unsegmented (with emptyValue), empty segmented.
+            let ok_agg = cat
+                .read_aggregate(
+                    r#"{"database":"shop","collection":"orders","pipeline":[{"$count":"value"}]}"#,
+                    &[],
+                    None,
+                )
+                .await;
+            assert_eq!(
+                ok_agg
+                    .ok()
+                    .and_then(|r| r.first().map(|row| row.get("value").clone())),
+                Some(Cell::Int(99))
+            );
+
+            let empty_unseg = cat
+                .read_aggregate(
+                    r#"{"database":"","collection":"empty_coll","pipeline":[{"$count":"value"}],"emptyValue":0.0}"#,
+                    &[],
+                    None,
+                )
+                .await;
+            assert_eq!(
+                empty_unseg
+                    .ok()
+                    .and_then(|r| r.first().map(|row| row.get("value").clone())),
+                Some(Cell::Float(0.0))
+            );
+
+            let empty_seg = cat
+                .read_aggregate(
+                    r#"{"database":"shop","collection":"empty_coll","pipeline":[{"$count":"value"}],"isSegmented":true}"#,
+                    &[],
+                    None,
+                )
+                .await;
+            assert_eq!(empty_seg.ok().map(|r| r.len()), Some(0));
+
+            Box::new(cat).close().await;
+        }
+
+        // 2. Open WITH named database -> runs ping command and caps max_tables cleanly.
+        let url_db = format!("mongodb://127.0.0.1:{port}/shop");
+        let opened_db = MongoCatalog::open(&url_db, &approved).await;
+        assert!(opened_db.is_ok());
+        if let Ok(mut cat) = opened_db {
+            let mut opts = TableHealthCollectOptions::new();
+            opts.max_tables = 1;
+            let read = cat.read(&opts).await;
+            assert!(read.is_ok());
+            if let Ok(r) = read {
+                assert_eq!(r.tables.len(), 1);
+            }
+            Box::new(cat).close().await;
+        }
+
+        handle.abort();
     }
 }

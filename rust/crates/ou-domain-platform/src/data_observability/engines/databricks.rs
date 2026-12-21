@@ -1179,6 +1179,9 @@ impl std::fmt::Debug for DatabricksCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_security_connectors::testing::{answer, timed_out, FakeApi};
+    use serde_json::json;
+    use std::collections::BTreeMap;
 
     #[test]
     fn parses_databricks_url_and_warehouse_http_path() {
@@ -1212,5 +1215,215 @@ mod tests {
         assert!(rendered.contains("adb-123.7.azuredatabricks.net"));
         assert!(!rendered.contains("SUPER_SECRET_DATABRICKS_PAT"));
         assert!(!rendered.contains("SUPER_SECRET_OAUTH_CLIENT_SECRET"));
+    }
+
+    #[tokio::test]
+    async fn covers_databricks_connection_oauth_polling_chunks_lineage_and_errors() {
+        // Connection parsing: service principal URL, JSON with http:// strip, invalid inputs, endpoints path.
+        let sp = read_databricks_connection(
+            "databricks://client-id:client-sec@adb-1.azuredatabricks.net/analytics?http_path=/sql/1.0/endpoints/end123456",
+        );
+        assert!(sp.is_ok());
+        if let Ok(c) = sp {
+            assert_eq!(c.client_id.as_deref(), Some("client-id"));
+            assert_eq!(c.client_secret.as_deref(), Some("client-sec"));
+            assert_eq!(c.catalog, "analytics");
+            assert_eq!(c.warehouse_id.as_deref(), Some("end123456"));
+        }
+        assert!(read_databricks_connection(r#"{"workspaceUrl":"https://adb-1.azuredatabricks.net/foo","accessToken":"tok","catalog":"main"}"#).is_ok());
+        assert!(read_databricks_connection(
+            r#"{"host":"http://bad","token":"t","catalog":"main"}"#
+        )
+        .is_err());
+        assert!(read_databricks_connection(
+            r#"{"host":"a.b.com","token":"t","catalog":"bad.cat"}"#
+        )
+        .is_err());
+        assert!(read_databricks_connection(r#"{"host":"a.b.com","catalog":"main"}"#).is_err());
+        assert!(read_databricks_connection("plain-text").is_err());
+
+        // Retry classification with RetryInfo & 503/429.
+        let retry_body = json!({
+            "error_code": "TEMPORARILY_UNAVAILABLE",
+            "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retry_delay": "2.5s"}]
+        });
+        let v503 = classify_databricks_answer(&answer(503, &retry_body));
+        assert_eq!(v503.and_then(|v| v.wait_in_ms), Some(2500));
+        let v429 = classify_databricks_answer(&answer(429, &retry_body));
+        assert_eq!(v429.and_then(|v| v.wait_in_ms), Some(2500));
+        assert!(classify_databricks_answer(&answer(400, &json!({}))).is_none());
+
+        // Kinds, table parsing, and lineage parsing edge cases.
+        assert_eq!(
+            read_databricks_kind(Some(&json!("MATERIALIZED_VIEW"))),
+            Some("Materialized View")
+        );
+        assert_eq!(
+            read_databricks_kind(Some(&json!("FOREIGN"))),
+            Some("Foreign Table")
+        );
+        assert_eq!(read_databricks_kind(Some(&json!(""))), None);
+        let now = Utc::now();
+        let future_ts = (now.timestamp_millis() + 60_000).to_string();
+        let mut tbl_info = Map::new();
+        tbl_info.insert("schema_name".to_string(), json!("sales"));
+        tbl_info.insert("name".to_string(), json!("orders"));
+        tbl_info.insert("table_type".to_string(), json!("MANAGED"));
+        tbl_info.insert(
+            "properties".to_string(),
+            json!({"delta.lastCommitTimestamp": future_ts}),
+        );
+        tbl_info.insert(
+            "columns".to_string(),
+            json!([
+                "not-an-obj",
+                {"name": ""},
+                {"name": "id", "type_name": "INT", "nullable": false, "position": 0}
+            ]),
+        );
+        let parsed = read_databricks_table(&tbl_info, now);
+        assert!(parsed.is_some());
+        if let Some((t, cols, _)) = parsed {
+            assert_eq!(t.seconds_since_change, Some(0));
+            assert_eq!(cols.len(), 1);
+        }
+
+        // read_databricks_lineage_rows: duplicate update picks min seconds, cross-catalog sets upstream_database.
+        let mut lr1 = Map::new();
+        lr1.insert("seconds_since_seen".to_string(), json!(100));
+        lr1.insert("source_catalog".to_string(), json!("raw_cat"));
+        lr1.insert("source_schema".to_string(), json!("s"));
+        lr1.insert("source_table".to_string(), json!("src"));
+        lr1.insert("target_catalog".to_string(), json!("main"));
+        lr1.insert("target_schema".to_string(), json!("s"));
+        lr1.insert("target_table".to_string(), json!("dst"));
+        lr1.insert("seen_by".to_string(), json!("bot"));
+        let mut lr2 = lr1.clone();
+        lr2.insert("seconds_since_seen".to_string(), json!(50));
+        let (edges, written, _) = read_databricks_lineage_rows(&[lr1, lr2], "main");
+        assert_eq!(edges.len(), 2);
+        assert_eq!(edges[0].upstream_database.as_deref(), Some("raw_cat"));
+        assert_eq!(written.get("s.dst"), Some(&50));
+
+        // DatabricksApi: OAuth token exchange + cache + SQL polling (PENDING -> SUCCEEDED + chunk 1) +
+        // busy FAILED + plain CANCELED + missing warehouse + OAuth error + transport error!
+        let dbx_mock: Arc<dyn ConnectorTransport> = FakeApi::new(|req, before| {
+            if req.url.contains("/oidc/v1/token") {
+                return Ok(answer(
+                    200,
+                    &json!({"access_token": "oauth-tok", "expires_in": 3600}),
+                ));
+            }
+            if req.url.contains("/result/chunks/1") {
+                return Ok(answer(200, &json!({"data_array": [["2"]]})));
+            }
+            if req.url.contains("/api/2.0/sql/statements/stmt-poll") {
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "statement_id": "stmt-poll",
+                        "status": {"state": "SUCCEEDED"},
+                        "manifest": {"schema": {"columns": [{"name": "c"}]}},
+                        "result": {"data_array": [["1"]], "next_chunk_index": 1}
+                    }),
+                ));
+            }
+            if req.url.ends_with("/api/2.0/sql/statements/") {
+                let body = match &req.body {
+                    Some(ou_security_connectors::transport::HttpBody::Text(s)) => s.as_str(),
+                    _ => "",
+                };
+                if body.contains("POLL_ME") {
+                    return Ok(answer(
+                        200,
+                        &json!({"statement_id": "stmt-poll", "status": {"state": "PENDING"}}),
+                    ));
+                }
+                if body.contains("BUSY_ME") {
+                    return Ok(answer(
+                        200,
+                        &json!({"statement_id": "s2", "status": {"state": "FAILED", "error": {"error_code": "TEMPORARILY_UNAVAILABLE", "message": "busy"}}}),
+                    ));
+                }
+                if body.contains("CANCEL_ME") {
+                    return Ok(answer(
+                        200,
+                        &json!({"statement_id": "s3", "status": {"state": "CANCELED"}}),
+                    ));
+                }
+                if body.contains("NO_ID") {
+                    return Ok(answer(200, &json!({"status": {"state": "PENDING"}})));
+                }
+                if body.contains("ERR_403") {
+                    return Ok(answer(
+                        403,
+                        &json!({
+                            "error_code": "PERMISSION_DENIED",
+                            "message": "denied",
+                            "details": [{"@type": "type.googleapis.com/google.rpc.RequestInfo", "request_id": "req-123"}]
+                        }),
+                    ));
+                }
+                if body.contains("TIMEOUT") {
+                    return Err(timed_out());
+                }
+            }
+            if req.url.contains("/unity-catalog/schemas") {
+                if before == 0 {
+                    return Ok(answer(
+                        200,
+                        &json!({"schemas": [{"name": "s1"}], "next_page_token": "p2"}),
+                    ));
+                }
+                return Ok(answer(200, &json!({"schemas": [{"name": "s2"}]})));
+            }
+            Ok(HttpResponse::new(500, "unexpected", BTreeMap::new()))
+        });
+        let conn_sp = DatabricksConnection {
+            host: "adb-1.azuredatabricks.net".to_string(),
+            token: None,
+            client_id: Some("cid".to_string()),
+            client_secret: Some("csec".to_string()),
+            catalog: "main".to_string(),
+            warehouse_id: Some("wh123456".to_string()),
+        };
+        let mut api = DatabricksApi::new(conn_sp, dbx_mock);
+        api.skip_poll_sleep = true;
+        api.retry = api.retry.without_sleep();
+        assert!(format!("{api:?}").contains("adb-1.azuredatabricks.net"));
+        assert_eq!(
+            api.list_schemas().await.ok(),
+            Some(vec!["s1".to_string(), "s2".to_string()])
+        );
+        assert_eq!(
+            api.query("SELECT POLL_ME", &["a".into()], &[], "q")
+                .await
+                .ok()
+                .map(|r| r.len()),
+            Some(2)
+        );
+        assert!(api
+            .query("SELECT BUSY_ME", &[], &[], "q")
+            .await
+            .is_err_and(|e| e.busy.is_some()));
+        assert!(api.query("SELECT CANCEL_ME", &[], &[], "q").await.is_err());
+        assert!(api.query("SELECT NO_ID", &[], &[], "q").await.is_err());
+        assert!(api.query("SELECT ERR_403", &[], &[], "q").await.is_err());
+        assert!(api.query("SELECT TIMEOUT", &[], &[], "q").await.is_err());
+
+        // No warehouse_id returns clear error.
+        let mut no_wh_api = DatabricksApi::new(
+            DatabricksConnection {
+                host: "adb-1.azuredatabricks.net".to_string(),
+                token: Some("pat".to_string()),
+                client_id: None,
+                client_secret: None,
+                catalog: "main".to_string(),
+                warehouse_id: None,
+            },
+            FakeApi::new(|_, _| Ok(answer(401, &json!({"error": "invalid_client"})))),
+        );
+        assert!(no_wh_api.query("SELECT 1", &[], &[], "q").await.is_err());
+        let _ = no_wh_api.get_catalog().await;
     }
 }
