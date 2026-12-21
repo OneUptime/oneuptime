@@ -278,11 +278,12 @@ pub fn is_sensitive_attribute_key(key: &str) -> bool {
         .is_some_and(|re| re.is_match(key))
 }
 
-pub(super) fn scrub_string_with_rule(
+pub(super) fn scrub_string_with_rule_recording(
     input: &str,
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
+    mut recorded_addresses: Option<&mut Vec<(String, String)>>,
 ) -> (String, u64) {
     let matched_ranges = scrub_ranges(input, compiled);
 
@@ -298,7 +299,13 @@ pub(super) fn scrub_string_with_rule(
             continue;
         }
         out.push_str(&input[last..start]);
-        let rep = apply_rule_action(&input[start..end], compiled, project_id, secret);
+        let rep = apply_rule_action_recording(
+            &input[start..end],
+            compiled,
+            project_id,
+            secret,
+            recorded_addresses.as_deref_mut(),
+        );
         out.push_str(&rep);
         last = end;
         count += 1;
@@ -426,6 +433,11 @@ impl LogScrubRuleService {
         if rules.is_empty() {
             return;
         }
+        let user_snapshot = sidecars
+            .captures_users()
+            .then(|| (log.body.clone().unwrap_or_default(), log.attributes.clone()));
+        let capture_addresses = sidecars.captures_addresses();
+        let mut recorded_addresses: Vec<(String, String)> = Vec::new();
         let mut counts: HashMap<String, u64> = HashMap::new();
         let service_version = log
             .attributes
@@ -477,8 +489,13 @@ impl LogScrubRuleService {
                 )
             {
                 if let Some(body) = log.body.as_mut() {
-                    let (scrubbed, n) =
-                        scrub_string_with_rule(body, compiled, &log.project_id, encryption_secret);
+                    let (scrubbed, n) = scrub_string_with_rule_recording(
+                        body,
+                        compiled,
+                        &log.project_id,
+                        encryption_secret,
+                        capture_addresses.then_some(&mut recorded_addresses),
+                    );
                     if n > 0 {
                         *body = scrubbed;
                         record_value_count(&mut counts, &compiled.rule.id, n);
@@ -534,13 +551,14 @@ impl LogScrubRuleService {
                         if !compiled.keys.is_empty() && !compiled.keys.matches(k) {
                             continue;
                         }
-                        let (scrubbed, n) = scrub_value_under_key(
+                        let (scrubbed, n) = scrub_value_under_key_recording(
                             v,
                             Some(k.as_str()),
                             HeldValue::Text,
                             compiled,
                             &log.project_id,
                             encryption_secret,
+                            capture_addresses.then_some(&mut recorded_addresses),
                         );
                         if n > 0 {
                             *v = scrubbed;
@@ -552,6 +570,21 @@ impl LogScrubRuleService {
                         record_value_count(&mut counts, &compiled.rule.id, changed_n);
                     }
                 }
+            }
+        }
+
+        for (tok, addr) in recorded_addresses {
+            sidecars.record_hashed_address(&log.project_id, &tok, &addr, now);
+        }
+        if let Some((body_before, attrs_before)) = user_snapshot {
+            if !counts.is_empty() {
+                sidecars.record_scrubbed_log_users(
+                    encryption_secret,
+                    &body_before,
+                    &attrs_before,
+                    log,
+                    now,
+                );
             }
         }
 
@@ -592,6 +625,11 @@ impl TraceScrubRuleService {
         if rules.is_empty() {
             return;
         }
+        let user_before = sidecars
+            .captures_users()
+            .then(|| snapshot_span_user_values(span));
+        let capture_addresses = sidecars.captures_addresses();
+        let mut recorded_addresses: Vec<(String, String)> = Vec::new();
         let mut counts: HashMap<String, u64> = HashMap::new();
         let service_version = span
             .attributes
@@ -622,8 +660,13 @@ impl TraceScrubRuleService {
                 ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
             );
             let mut scrub_text = |text: &mut String| {
-                let (scrubbed, n) =
-                    scrub_string_with_rule(text, compiled, &span.project_id, encryption_secret);
+                let (scrubbed, n) = scrub_string_with_rule_recording(
+                    text,
+                    compiled,
+                    &span.project_id,
+                    encryption_secret,
+                    capture_addresses.then_some(&mut recorded_addresses),
+                );
                 if n > 0 {
                     *text = scrubbed;
                     record_value_count(&mut counts, &compiled.rule.id, n);
@@ -667,6 +710,7 @@ impl TraceScrubRuleService {
                         compiled,
                         &span.project_id,
                         encryption_secret,
+                        capture_addresses.then_some(&mut recorded_addresses),
                     );
                     if n > 0 {
                         record_value_count(&mut counts, &compiled.rule.id, n);
@@ -722,16 +766,7 @@ impl TraceScrubRuleService {
                     } else {
                         k
                     };
-                    // A number is read by a rule whose type Data Security finds in one: under a key
-                    // that names the type, or by its digits alone (#11383, #11565) - a timestamp or
-                    // an id stays the number it is. A list's or a map's texts are read by every
-                    // rule that reads values, and its numbers as the type's detectors find a value
-                    // on them in its JSON text (#11500).
                     let nested = val.is_array() || val.is_object();
-                    // A rule of keys over a number, a list or a map (#11383, #11565): a Named
-                    // Attributes rule hides the whole value of what it names, every text and number;
-                    // a Sensitive Attribute Keys rule every text under a key that looks secret, and
-                    // a number there only where Data Security finds sensitive data in it.
                     if !reads_values && (nested || val.is_number()) {
                         let numbers = match compiled.rule.pattern_type {
                             ScrubPatternType::NamedKeys if compiled.keys.matches(k) => {
@@ -742,8 +777,6 @@ impl TraceScrubRuleService {
                             {
                                 Some(sensitive_key_numbers(k, val))
                             }
-                            // A list or a map under a key that names no secret: the texts under
-                            // the secret keys inside it (#8993), read as its JSON text.
                             ScrubPatternType::SensitiveKeys if nested => {
                                 let (scrubbed, n) = hide_json_secrets(
                                     &val.to_string(),
@@ -800,10 +833,9 @@ impl TraceScrubRuleService {
                         compiled,
                         &span.project_id,
                         encryption_secret,
+                        capture_addresses.then_some(&mut recorded_addresses),
                     );
                     if n > 0 {
-                        // A list or a map keeps its shape: what the rule hides is replaced in its
-                        // texts, and a number it hides is the rule's text.
                         *val = if nested {
                             serde_json::from_str(&owned).unwrap_or(serde_json::Value::String(owned))
                         } else {
@@ -811,6 +843,24 @@ impl TraceScrubRuleService {
                         };
                         record_value_count(&mut counts, &compiled.rule.id, n);
                     }
+                }
+            }
+        }
+
+        for (tok, addr) in recorded_addresses {
+            sidecars.record_hashed_address(&span.project_id, &tok, &addr, now);
+        }
+        if let Some(before_users) = user_before {
+            if !counts.is_empty() {
+                let after_users = snapshot_span_user_values(span);
+                for (before, after) in before_users.iter().zip(after_users.iter()) {
+                    sidecars.record_scrubbed_span_user(
+                        encryption_secret,
+                        &span.project_id,
+                        before,
+                        after,
+                        now,
+                    );
                 }
             }
         }
@@ -1003,6 +1053,15 @@ pub(super) fn hide_texts_of_value(
     }
 }
 
+fn snapshot_span_user_values(span: &SpanItemV3) -> Vec<String> {
+    let mut values: Vec<String> = SPAN_USER_VAULT_ATTRIBUTE_KEYS
+        .iter()
+        .map(|key| span.attributes.get(*key).cloned().unwrap_or_default())
+        .collect();
+    values.push(span.llm_user_id.clone().unwrap_or_default());
+    values
+}
+
 /// One rule over an attribute's value `v`, in place, and how many pieces it hid: a key-targeted
 /// rule reads the key `k`, a pattern rule the value - a text, a number's text or a list's or a
 /// map's JSON text (`held`) - as the key it is read under says (`read_under`: `k`, or an event's
@@ -1016,6 +1075,7 @@ pub(super) fn scrub_kv_value(
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
+    recorded_addresses: Option<&mut Vec<(String, String)>>,
 ) -> u64 {
     if v.is_empty() {
         return 0;
@@ -1046,8 +1106,15 @@ pub(super) fn scrub_kv_value(
             if !compiled.keys.is_empty() && !compiled.keys.matches(k) {
                 return 0;
             }
-            let (scrubbed, n) =
-                scrub_value_under_key(v, Some(read_under), held, compiled, project_id, secret);
+            let (scrubbed, n) = scrub_value_under_key_recording(
+                v,
+                Some(read_under),
+                held,
+                compiled,
+                project_id,
+                secret,
+                recorded_addresses,
+            );
             if n > 0 {
                 *v = scrubbed;
             }

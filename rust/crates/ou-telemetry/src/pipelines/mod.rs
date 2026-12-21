@@ -21,12 +21,18 @@ pub(super) use crate::openstack_log_defaults::{
 };
 pub(super) use crate::otlp_codec::{
     compute_is_entry_span, format_ch_datetime, LogItemV3, MetricItemV3, ScrubRuleValueCountV1,
-    SpanItemV3,
+    SecurityAddressVaultV1, SecurityUserVaultV1, SpanItemV3,
 };
 pub(super) use crate::scrub_built_in_patterns::{
     does_key_name, utf16_ranges_to_bytes, BuiltInFinder,
 };
 pub(super) use crate::scrub_json_keys::{hide_under_sensitive_keys, JsonKeysRule};
+pub(super) use crate::security_vault::{
+    is_user_token_recently_written, read_hashed_user_pair, read_hashed_users_of_log_line,
+    read_log_row_hash_tokens, record_hashed_address_into, record_hashed_user_into,
+    MAX_USER_VAULT_ENTRIES_PER_BATCH, MAX_USER_VAULT_LOG_LINES_PER_BATCH,
+    SPAN_USER_VAULT_ATTRIBUTE_KEYS,
+};
 pub(super) use async_trait::async_trait;
 pub(super) use chrono::{DateTime, Timelike, Utc};
 pub(super) use ou_cache::{CacheBackend, PubSubBackend};

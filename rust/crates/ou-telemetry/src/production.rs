@@ -10,7 +10,7 @@
 //! - [`PgScrubRuleStore`] + [`PgPipelineConfigProvider`] + [`TelemetryServiceResolver`]
 //!   (using Valkey cache when configured, or [`LocalCacheBackend`] in single-node mode)
 //! - [`WalBatchWriter`] wired with [`TelemetryInsertBackpressure`] so ClickHouse
-//!   insert failures/backpressure mark [`ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY`]
+//!   insert failures/backpressure mark [`crate::TELEMETRY_INSERT_BACKPRESSURE_KEY`]
 
 use crate::auth::{
     InMemoryRpmLimiter, IngestionBudgetGate, KeyLookup, QueueShedder, RpmRateLimiter,

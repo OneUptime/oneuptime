@@ -43,6 +43,7 @@ mod pipeline_processors;
 mod pipelines;
 mod production_gates;
 mod scrub_rules_on_postgres;
+mod security_vault;
 mod service_resolution;
 mod swift_demangle;
 mod team_label_budget;

@@ -36,10 +36,10 @@ ou-db-pg.workspace = true
 ou-kubernetes.workspace = true
 ou-markdown.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
-ou-tz.workspace = true
-ou-workers = { version = "18.8.0", path = "../ou-workers" }
 ou-network-events.workspace = true
 ou-runtime.workspace = true
+ou-security.workspace = true
+ou-tz.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
@@ -62,6 +62,7 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-jobs.workspace = true
 ou-testkit.workspace = true
+ou-workers = { version = "18.8.0", path = "../ou-workers" }
 tempfile.workspace = true
 tower.workspace = true
 # What the code logs, read back by the tests that say what it logs.
