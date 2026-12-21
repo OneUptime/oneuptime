@@ -199,6 +199,117 @@ async fn resource_defaults_and_numeric_precision_round_trip() -> TestResult {
         json!(step_id)
     );
 
+    // Non-Manual monitors created via API without `monitorSteps` (omitted or explicit `null`)
+    // keep `monitorSteps = null` rather than synthesizing server-side criteria, and can later
+    // receive steps via update without losing operational defaults or UUID assignment.
+    let incoming_omitted = svc
+        .create(
+            monitor_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "API Incoming Omitted Steps",
+                "monitorType": "Incoming Request",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let incoming_omitted_id = incoming_omitted["_id"]
+        .as_str()
+        .ok_or("incoming_omitted _id")?
+        .to_string();
+    assert_eq!(
+        incoming_omitted["currentMonitorStatusId"],
+        json!(op_status_id)
+    );
+    assert!(incoming_omitted["incomingRequestSecretKey"]
+        .as_str()
+        .is_some_and(|s| Uuid::parse_str(s).is_ok()));
+    assert!(
+        incoming_omitted
+            .get("monitorSteps")
+            .is_none_or(Value::is_null),
+        "omitted monitorSteps must stay null on create"
+    );
+
+    let incoming_null = svc
+        .create(
+            monitor_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "API Incoming Explicit Null Steps",
+                "monitorType": "Incoming Request",
+                "monitorSteps": Value::Null,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    assert!(
+        incoming_null.get("monitorSteps").is_none_or(Value::is_null),
+        "explicit null monitorSteps must stay null on create"
+    );
+
+    // Updating an unrelated field on a null-steps monitor keeps monitorSteps null.
+    let mut incoming_q = Map::new();
+    incoming_q.insert(
+        "_id".to_string(),
+        Value::String(incoming_omitted_id.clone()),
+    );
+    svc.update_by(
+        monitor_table,
+        UpdateBy::new(
+            incoming_q.clone(),
+            obj(json!({ "description": "Waiting for criteria" }))?,
+            root.clone(),
+        ),
+    )
+    .await?;
+    let reloaded_still_null = svc
+        .find_one_by_id(
+            monitor_table,
+            Uuid::parse_str(&incoming_omitted_id)?,
+            None,
+            &root,
+        )
+        .await?
+        .ok_or("reloaded null-steps monitor")?;
+    assert!(reloaded_still_null
+        .get("monitorSteps")
+        .is_none_or(Value::is_null));
+
+    // Later adding monitorSteps transitions NULL -> populated steps with generated IDs and
+    // project operational defaultMonitorStatusId.
+    svc.update_by(
+        monitor_table,
+        UpdateBy::new(
+            incoming_q,
+            obj(json!({ "monitorSteps": steps_without_ids }))?,
+            root.clone(),
+        ),
+    )
+    .await?;
+    let reloaded_populated = svc
+        .find_one_by_id(
+            monitor_table,
+            Uuid::parse_str(&incoming_omitted_id)?,
+            None,
+            &root,
+        )
+        .await?
+        .ok_or("reloaded populated monitor")?;
+    assert!(
+        reloaded_populated["monitorSteps"]["value"]["monitorStepsInstanceArray"][0]["value"]["id"]
+            .as_str()
+            .is_some_and(|s| Uuid::parse_str(s).is_ok())
+    );
+    assert_eq!(
+        reloaded_populated["monitorSteps"]["value"]["defaultMonitorStatusId"],
+        json!(op_status_id)
+    );
+
     // 3. ScheduledMaintenance stamps state + atomic counter + skipped status.
     let sm_table = find_table("ScheduledMaintenance").ok_or("ScheduledMaintenance table")?;
     let sm = svc

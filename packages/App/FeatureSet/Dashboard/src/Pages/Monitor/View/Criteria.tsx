@@ -271,7 +271,7 @@ const MonitorCriteria: FunctionComponent<
             hideColumnDescription: true,
             customValidation: (values: FormValues<Monitor>) => {
               const error: string | null = MonitorStepsType.getValidationError(
-                values.monitorSteps as MonitorStepsType,
+                values.monitorSteps as MonitorStepsType | null | undefined,
                 monitorType,
               );
 

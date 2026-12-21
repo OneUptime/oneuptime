@@ -458,4 +458,57 @@ mod tests {
         );
         assert_eq!(updated["value"]["defaultMonitorStatusId"], json!(status_id));
     }
+
+    #[test]
+    fn assigns_fresh_ids_and_default_status_when_stored_steps_is_null() {
+        let mut incoming = json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [
+                    {
+                        "_type": "MonitorStep",
+                        "value": {
+                            "monitorCriteria": {
+                                "_type": "MonitorCriteria",
+                                "value": {
+                                    "monitorCriteriaInstanceArray": [
+                                        {
+                                            "_type": "MonitorCriteriaInstance",
+                                            "value": {
+                                                "name": "Offline",
+                                                "incidents": [{ "title": "Heartbeat missed" }],
+                                                "alerts": [{ "title": "Heartbeat warning" }]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        });
+
+        let status_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        assign_monitor_steps_ids(&mut incoming, Some(&Value::Null), Some(status_id));
+
+        let step = &incoming["value"]["monitorStepsInstanceArray"][0]["value"];
+        let crit = &step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][0]["value"];
+        assert!(step["id"]
+            .as_str()
+            .is_some_and(|s| Uuid::parse_str(s).is_ok()));
+        assert!(crit["id"]
+            .as_str()
+            .is_some_and(|s| Uuid::parse_str(s).is_ok()));
+        assert!(crit["incidents"][0]["id"]
+            .as_str()
+            .is_some_and(|s| Uuid::parse_str(s).is_ok()));
+        assert!(crit["alerts"][0]["id"]
+            .as_str()
+            .is_some_and(|s| Uuid::parse_str(s).is_ok()));
+        assert_eq!(
+            incoming["value"]["defaultMonitorStatusId"],
+            json!(status_id)
+        );
+    }
 }

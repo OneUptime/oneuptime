@@ -700,6 +700,11 @@ impl ModelHooks for MonitorHooks {
         );
         create_by.data.remove("currentMonitorStatus");
 
+        // Leave omitted or explicit `null` `monitorSteps` unset rather than
+        // synthesizing default steps on create: API callers (including
+        // Terraform's `MonitorStepsSchemaAttribute`, which documents that the
+        // server adds no steps of its own) may create a non-Manual monitor
+        // first and add its steps/criteria later via update or the Dashboard.
         if let Some(steps) = create_by.data.get_mut("monitorSteps") {
             if !steps.is_null() {
                 assign_monitor_steps_ids(steps, None, Some(&operational_status_id));

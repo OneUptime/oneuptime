@@ -82,9 +82,12 @@ describe("MonitorSteps", () => {
   });
 
   describe("fromJSON leniency and validation", () => {
-    test("returns an empty instance for undefined input", () => {
-      const steps: MonitorSteps = MonitorSteps.fromJSON(undefined);
-      expect(steps).toBeInstanceOf(MonitorSteps);
+    test("returns an empty instance for undefined or null input", () => {
+      const fromUndefined: MonitorSteps = MonitorSteps.fromJSON(undefined);
+      expect(fromUndefined).toBeInstanceOf(MonitorSteps);
+
+      const fromNull: MonitorSteps = MonitorSteps.fromJSON(null);
+      expect(fromNull).toBeInstanceOf(MonitorSteps);
     });
 
     test("returns the same instance when given a MonitorSteps", () => {
@@ -115,6 +118,15 @@ describe("MonitorSteps", () => {
   });
 
   describe("getValidationError", () => {
+    test("errors instead of throwing when value is null or undefined", () => {
+      expect(
+        MonitorSteps.getValidationError(null, MonitorType.IncomingRequest),
+      ).toBe("Monitor Steps is required");
+      expect(
+        MonitorSteps.getValidationError(undefined, MonitorType.IncomingRequest),
+      ).toBe("Monitor Steps is required");
+    });
+
     test("errors when data is missing", () => {
       const steps: MonitorSteps = new MonitorSteps();
       steps.data = undefined;
@@ -123,7 +135,7 @@ describe("MonitorSteps", () => {
       );
     });
 
-    test("errors when the step array is empty", () => {
+    test("errors when the step array is missing or empty", () => {
       const steps: MonitorSteps = new MonitorSteps();
       steps.data = {
         monitorStepsInstanceArray: [],
@@ -132,6 +144,22 @@ describe("MonitorSteps", () => {
       expect(MonitorSteps.getValidationError(steps, MonitorType.Manual)).toBe(
         "Monitor Steps is required",
       );
+
+      steps.data = {
+        monitorStepsInstanceArray: undefined as unknown as Array<MonitorStep>,
+        defaultMonitorStatusId: new ObjectID("100000000000000000000001"),
+      };
+      expect(MonitorSteps.getValidationError(steps, MonitorType.Manual)).toBe(
+        "Monitor Steps is required",
+      );
+    });
+
+    test("errors when a step entry is null", () => {
+      const steps: MonitorSteps = buildDefaultSteps();
+      steps.data!.monitorStepsInstanceArray = [null as unknown as MonitorStep];
+      expect(
+        MonitorSteps.getValidationError(steps, MonitorType.IncomingRequest),
+      ).toBe("Monitor Step is required.");
     });
 
     test("errors when the default monitor status id is missing", () => {

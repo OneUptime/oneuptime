@@ -3044,10 +3044,10 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
   }
 
   public static getValidationError(
-    value: MonitorCriteriaInstance,
+    value: MonitorCriteriaInstance | null | undefined,
     monitorType: MonitorType,
   ): string | null {
-    if (!value.data) {
+    if (!value || !value.data) {
       return `Monitor Step is required.`;
     }
 
@@ -3067,7 +3067,7 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
       return `Name is required for every criteria.`;
     }
 
-    if (value.data.filters.length === 0) {
+    if (!value.data.filters || value.data.filters.length === 0) {
       return `Filter is required for criteria "${value.data.name}"`;
     }
 
