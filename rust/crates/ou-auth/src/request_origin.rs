@@ -1539,4 +1539,270 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn device_ua_client_hints_geo_headers_and_sign_in_enums_exhaustive() {
+        // Truncate edge cases & value_as_non_empty_string Array/Number forms.
+        assert_eq!(truncate_short_text(Some("abc"), 0), None);
+        assert_eq!(truncate_short_text(Some("   "), 10), None);
+        let arr_body = json!({
+            "deviceName": ["ArrayDevice", "Second"],
+            "deviceType": [""],
+            "deviceOs": 123,
+            "deviceBrowser": "  "
+        });
+        let arr_info = extract_device_info(&HeaderMap::new(), Some(&arr_body));
+        assert_eq!(arr_info.device_name.as_deref(), Some("ArrayDevice"));
+        assert_eq!(arr_info.device_type, None);
+        assert_eq!(arr_info.device_os, None);
+        assert_eq!(arr_info.device_browser, None);
+
+        // DeviceKind & OperatingSystem string forms.
+        assert_eq!(DeviceKind::Desktop.as_lower_str(), "desktop");
+        assert_eq!(DeviceKind::Phone.as_lower_str(), "phone");
+        assert_eq!(DeviceKind::Tablet.as_lower_str(), "tablet");
+        for (os, name) in [
+            (OperatingSystem::Windows, "Windows"),
+            (OperatingSystem::MacOS, "macOS"),
+            (OperatingSystem::IOS, "iOS"),
+            (OperatingSystem::IPadOS, "iPadOS"),
+            (OperatingSystem::Android, "Android"),
+            (OperatingSystem::ChromeOS, "ChromeOS"),
+            (OperatingSystem::Linux, "Linux"),
+        ] {
+            assert_eq!(os.as_str(), name);
+        }
+
+        // Browsers, OSes, version edge cases, token word boundary, and UA length cap.
+        let long_ua = format!("{} Chrome/130", "x".repeat(600));
+        assert_eq!(
+            UserAgentDevice::describe(&UserAgentDevice::read(Some(&long_ua), None)),
+            None
+        );
+        // Word-char before token is skipped; >5 digit version returns no version.
+        assert_eq!(
+            UserAgentDevice::describe(&UserAgentDevice::read(
+                Some("MyChrome/99 Chrome/123456"),
+                None
+            ))
+            .as_deref(),
+            Some("Chrome")
+        );
+        // Safari without Version/, MSIE, Trident rv:, OSes (iPad, Android phone/tablet, CrOS, Windows, Linux).
+        assert_eq!(
+            UserAgentDevice::describe(&UserAgentDevice::read(
+                Some("Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) Safari/604.1"),
+                None
+            ))
+            .as_deref(),
+            Some("Unknown browser on iPad")
+        );
+        assert_eq!(
+            UserAgentDevice::describe(&UserAgentDevice::read(
+                Some("Mozilla/5.0 (compatible; MSIE 10.0; Windows NT 6.1)"),
+                None
+            ))
+            .as_deref(),
+            Some("Internet Explorer 10 on Windows")
+        );
+        assert_eq!(
+            UserAgentDevice::describe(&UserAgentDevice::read(
+                Some("Mozilla/5.0 (Windows NT 6.3; Trident/7.0; rv:11.0) like Gecko"),
+                None
+            ))
+            .as_deref(),
+            Some("Internet Explorer 11 on Windows")
+        );
+        assert_eq!(
+            UserAgentDevice::describe(&UserAgentDevice::read(
+                Some("Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile Chrome/129.0"),
+                None
+            ))
+            .as_deref(),
+            Some("Chrome 129 on Android")
+        );
+        assert_eq!(
+            UserAgentDevice::describe(&UserAgentDevice::read(
+                Some("Mozilla/5.0 (Linux; Android 14; Tab) Chrome/129.0"),
+                None
+            ))
+            .as_deref(),
+            Some("Chrome 129 on Android tablet")
+        );
+        assert_eq!(
+            UserAgentDevice::describe(&UserAgentDevice::read(
+                Some("Mozilla/5.0 (X11; CrOS x86_64) Chrome/128.0"),
+                None
+            ))
+            .as_deref(),
+            Some("Chrome 128 on ChromeOS")
+        );
+        assert_eq!(
+            UserAgentDevice::describe(&UserAgentDevice::read(
+                Some("Mozilla/5.0 (X11; Linux x86_64) Firefox/127.0"),
+                None
+            ))
+            .as_deref(),
+            Some("Firefox 127 on Linux")
+        );
+
+        // Client hints: malformed quotes, platform fallback, mobile ?1 / ?0 (Android tablet vs desktop).
+        let mut ch_headers = HeaderMap::new();
+        ch_headers.insert(
+            "sec-ch-ua",
+            HeaderValue::from_static(r#"noquote, "unclosed, "Google Chrome";v="131""#),
+        );
+        ch_headers.insert(
+            "sec-ch-ua-platform",
+            HeaderValue::from_static(r#""Android""#),
+        );
+        ch_headers.insert("sec-ch-ua-mobile", HeaderValue::from_static("?0"));
+        assert_eq!(
+            UserAgentDevice::describe_request(&ch_headers).as_deref(),
+            Some("Chrome 131 on Android tablet")
+        );
+        let phone_hints = UserAgentClientHints {
+            brands: None,
+            mobile: Some("?1"),
+            platform: Some(r#""iOS""#),
+        };
+        let phone_dev = UserAgentDevice::read(None, Some(&phone_hints));
+        assert_eq!(phone_dev.device_kind, Some(DeviceKind::Phone));
+        let desk_hints = UserAgentClientHints {
+            brands: None,
+            mobile: Some("?0"),
+            platform: Some(r#""iOS""#),
+        };
+        let desk_dev = UserAgentDevice::read(None, Some(&desk_hints));
+        assert_eq!(desk_dev.device_kind, Some(DeviceKind::Desktop));
+
+        // TrustedGeoHeaderNames::from_env + location_from_headers percent decoding, Tor/XX/ZZ, dedup, invalid chars.
+        let geo_env = EnvSource::from_pairs([
+            ("TRUSTED_GEO_COUNTRY_HEADER", "CF-IPCountry"),
+            ("TRUSTED_GEO_REGION_HEADER", "CF-Region"),
+            ("TRUSTED_GEO_CITY_HEADER", "CF-City"),
+        ]);
+        let geo_names = TrustedGeoHeaderNames::from_env(&geo_env);
+        let mut geo_headers = HeaderMap::new();
+        geo_headers.insert("cf-city", HeaderValue::from_static("S%C3%A3o%20Paulo"));
+        geo_headers.insert("cf-region", HeaderValue::from_static("s%C3%A3o%20paulo"));
+        geo_headers.insert("cf-ipcountry", HeaderValue::from_static("T1"));
+        assert_eq!(
+            location_from_headers(&geo_headers, &geo_names).as_deref(),
+            Some("São Paulo, Tor")
+        );
+        let mut bad_geo = HeaderMap::new();
+        bad_geo.insert(
+            "cf-city",
+            HeaderValue::from_static("<script>alert(1)</script>"),
+        );
+        bad_geo.insert("cf-region", HeaderValue::from_static("%FF%FE"));
+        bad_geo.insert("cf-ipcountry", HeaderValue::from_static("XX"));
+        assert_eq!(location_from_headers(&bad_geo, &geo_names), None);
+        bad_geo.insert("cf-ipcountry", HeaderValue::from_static("ZZ"));
+        assert_eq!(location_from_headers(&bad_geo, &geo_names), None);
+
+        // RequestOrigin::from_headers & to_email_vars.
+        let origin =
+            RequestOrigin::from_headers(&geo_headers, Some("198.51.100.1".into()), &geo_names);
+        let vars = origin.to_email_vars(Utc::now());
+        assert_eq!(vars.request_ip_address, "198.51.100.1");
+        assert_eq!(vars.request_location, "São Paulo, Tor");
+        assert_eq!(vars.request_device, UNKNOWN_DEVICE);
+
+        // SignInMethod, SecondFactor, SignInAgainRefusal wire round-trips + unknowns.
+        for method in [
+            SignInMethod::Password,
+            SignInMethod::SignInLink,
+            SignInMethod::Passkey,
+            SignInMethod::Google,
+            SignInMethod::Microsoft,
+            SignInMethod::Vercel,
+            SignInMethod::Saml,
+            SignInMethod::OpenIdConnect,
+        ] {
+            assert_eq!(SignInMethod::from_wire(method.as_str()), Some(method));
+        }
+        assert_eq!(SignInMethod::from_wire("Unknown"), None);
+        for sf in [
+            SecondFactor::AuthenticatorApp,
+            SecondFactor::SecurityKey,
+            SecondFactor::BackupCode,
+        ] {
+            assert_eq!(SecondFactor::from_wire(sf.as_str()), Some(sf));
+        }
+        assert_eq!(SecondFactor::from_wire("SMS"), None);
+        for refusal in [
+            SignInAgainRefusal::ReusedSession,
+            SignInAgainRefusal::NoAuthenticationTime,
+        ] {
+            assert_eq!(
+                SignInAgainRefusal::from_wire(refusal.as_str()),
+                Some(refusal)
+            );
+        }
+        assert_eq!(SignInAgainRefusal::from_wire("other"), None);
+
+        // read_state_requested_at, read_auth_time, encode_base36(0), SAML request ID malformed inputs.
+        let now = Utc::now();
+        assert_eq!(read_state_requested_at(None, now), None);
+        assert_eq!(read_state_requested_at(Some(0), now), None);
+        assert_eq!(
+            read_state_requested_at(Some(now.timestamp_millis() - 20 * 60 * 1000), now),
+            None
+        );
+        assert_eq!(
+            read_state_requested_at(Some(now.timestamp_millis() + 120 * 1000), now),
+            None
+        );
+        assert!(read_state_requested_at(Some(now.timestamp_millis() - 5000), now).is_some());
+
+        let mut claims = Map::new();
+        assert_eq!(read_auth_time(&claims), None);
+        claims.insert("auth_time".into(), json!(0));
+        assert_eq!(read_auth_time(&claims), None);
+        claims.insert("auth_time".into(), json!(1_700_000_000.5));
+        assert!(read_auth_time(&claims).is_some());
+        claims.insert("auth_time".into(), json!(1_700_000_000_i64));
+        assert!(read_auth_time(&claims).is_some());
+        assert_eq!(encode_base36(0), "0");
+
+        let key = TokenSigningKey::from_encryption_secret(Some("test-saml-key"));
+        assert_eq!(
+            read_saml_sign_in_again_request_id(
+                &key,
+                "p1",
+                &format!("{SAML_SIGN_IN_AGAIN_REQUEST_PREFIX}a_b_c_extra")
+            ),
+            None
+        );
+        assert_eq!(
+            read_saml_sign_in_again_request_id(
+                &key,
+                "p1",
+                &format!("{SAML_SIGN_IN_AGAIN_REQUEST_PREFIX}a_short_sig")
+            ),
+            None
+        );
+
+        // SessionSignIn with second_factor + Refused sign_in_again round-trip.
+        let mut with_sf =
+            SessionSignIn::with_second_factor(SignInMethod::Password, SecondFactor::BackupCode);
+        with_sf.sign_in_again = Some(SessionSignInAgain::Refused {
+            refusal: SignInAgainRefusal::ReusedSession,
+        });
+        let info = build_session_additional_info(
+            true,
+            Some(&with_sf),
+            Some(&RequestOrigin {
+                ip_address: None,
+                location: Some("  \t\n ".into()),
+                device: Some("Chrome\n130".into()),
+            }),
+        );
+        assert_eq!(info["signInDevice"], json!("Chrome 130"));
+        assert!(info.get("signInLocation").is_none());
+        let parsed_sf = read_session_sign_in(Some(&info));
+        assert_eq!(parsed_sf, Some(with_sf));
+    }
 }

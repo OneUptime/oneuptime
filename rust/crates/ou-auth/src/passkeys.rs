@@ -3428,4 +3428,336 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn attestation_object_and_packed_u2f_error_paths_are_rejected_cleanly(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let auth_data = vec![0x11_u8; 40];
+        let client_data = br#"{"type":"webauthn.create"}"#;
+        let rp_id_hash = [0x22_u8; 32];
+        let cred_id = b"cred-1";
+        let es256_key = CosePublicKey::Es256 {
+            uncompressed_point: {
+                let mut pt = vec![0x04_u8];
+                pt.extend_from_slice(&[0x33_u8; 64]);
+                pt
+            },
+        };
+        let rs256_key = CosePublicKey::Rs256 {
+            pkcs1_der: vec![0x30, 0x05],
+        };
+        let ed_key = CosePublicKey::Ed25519 {
+            public_key: vec![0x44_u8; 32],
+        };
+
+        // 1. Non-map CBOR & trailing bytes after CBOR map.
+        let mut arr_cbor = Vec::new();
+        encode_cbor_uint(4, 0, &mut arr_cbor);
+        assert!(verify_attestation_object(
+            &arr_cbor,
+            &auth_data,
+            client_data,
+            &rp_id_hash,
+            cred_id,
+            &es256_key
+        )
+        .is_err());
+
+        let mut trailing = attestation_object("none", &[0xa0], &auth_data);
+        trailing.push(0x00);
+        assert!(verify_attestation_object(
+            &trailing,
+            &auth_data,
+            client_data,
+            &rp_id_hash,
+            cred_id,
+            &es256_key
+        )
+        .is_err());
+
+        // 2. Missing fmt / attStmt / authData / mismatched authData / extra ignored key.
+        let mut missing_fmt = Vec::new();
+        encode_cbor_uint(5, 3, &mut missing_fmt);
+        encode_cbor_text("extra", &mut missing_fmt);
+        encode_cbor_uint(0, 1, &mut missing_fmt);
+        encode_cbor_text("attStmt", &mut missing_fmt);
+        missing_fmt.push(0xa0);
+        encode_cbor_text("authData", &mut missing_fmt);
+        encode_cbor_bytes(&auth_data, &mut missing_fmt);
+        assert!(verify_attestation_object(
+            &missing_fmt,
+            &auth_data,
+            client_data,
+            &rp_id_hash,
+            cred_id,
+            &es256_key
+        )
+        .is_err());
+
+        let mut missing_stmt = Vec::new();
+        encode_cbor_uint(5, 2, &mut missing_stmt);
+        encode_cbor_text("fmt", &mut missing_stmt);
+        encode_cbor_text("none", &mut missing_stmt);
+        encode_cbor_text("authData", &mut missing_stmt);
+        encode_cbor_bytes(&auth_data, &mut missing_stmt);
+        assert!(verify_attestation_object(
+            &missing_stmt,
+            &auth_data,
+            client_data,
+            &rp_id_hash,
+            cred_id,
+            &es256_key
+        )
+        .is_err());
+
+        let mut missing_ad = Vec::new();
+        encode_cbor_uint(5, 2, &mut missing_ad);
+        encode_cbor_text("fmt", &mut missing_ad);
+        encode_cbor_text("none", &mut missing_ad);
+        encode_cbor_text("attStmt", &mut missing_ad);
+        missing_ad.push(0xa0);
+        assert!(verify_attestation_object(
+            &missing_ad,
+            &auth_data,
+            client_data,
+            &rp_id_hash,
+            cred_id,
+            &es256_key
+        )
+        .is_err());
+
+        let wrong_ad = attestation_object("none", &[0xa0], b"different-auth-data");
+        assert!(verify_attestation_object(
+            &wrong_ad,
+            &auth_data,
+            client_data,
+            &rp_id_hash,
+            cred_id,
+            &es256_key
+        )
+        .is_err());
+
+        // 3. Packed attestation rejections: ecdaaKeyId, missing alg, missing sig, bad x5c shapes,
+        //    alg mismatch on self-attestation, and bad x5c signatures across P-384 / Ed25519 / RSA / unknown alg.
+        let cd_hash = Sha256::digest(client_data);
+        let ecdaa = vec![(
+            CborItem::Text("ecdaaKeyId".into()),
+            CborItem::Bytes(vec![1]),
+        )];
+        assert!(verify_packed_attestation(&ecdaa, &auth_data, &cd_hash, &es256_key).is_err());
+        assert!(verify_packed_attestation(&[], &auth_data, &cd_hash, &es256_key).is_err());
+
+        let no_sig = vec![(CborItem::Text("alg".into()), CborItem::Int(-7))];
+        assert!(verify_packed_attestation(&no_sig, &auth_data, &cd_hash, &es256_key).is_err());
+
+        let bad_x5c_not_arr = vec![
+            (CborItem::Text("alg".into()), CborItem::Int(-7)),
+            (CborItem::Text("sig".into()), CborItem::Bytes(vec![1, 2])),
+            (CborItem::Text("x5c".into()), CborItem::Int(0)),
+        ];
+        assert!(
+            verify_packed_attestation(&bad_x5c_not_arr, &auth_data, &cd_hash, &es256_key).is_err()
+        );
+
+        let empty_x5c = vec![
+            (CborItem::Text("alg".into()), CborItem::Int(-7)),
+            (CborItem::Text("sig".into()), CborItem::Bytes(vec![1, 2])),
+            (CborItem::Text("x5c".into()), CborItem::Array(vec![])),
+        ];
+        assert!(verify_packed_attestation(&empty_x5c, &auth_data, &cd_hash, &es256_key).is_err());
+
+        let malformed_second_cert = vec![
+            (CborItem::Text("alg".into()), CborItem::Int(-7)),
+            (CborItem::Text("sig".into()), CborItem::Bytes(vec![1, 2])),
+            (
+                CborItem::Text("x5c".into()),
+                CborItem::Array(vec![CborItem::Bytes(vec![1]), CborItem::Bytes(vec![])]),
+            ),
+        ];
+        assert!(verify_packed_attestation(
+            &malformed_second_cert,
+            &auth_data,
+            &cd_hash,
+            &es256_key
+        )
+        .is_err());
+
+        // Self-attestation algorithm mismatch for ES256 / RS256 / Ed25519.
+        let wrong_alg_es256 = vec![
+            (CborItem::Text("alg".into()), CborItem::Int(-8)),
+            (CborItem::Text("sig".into()), CborItem::Bytes(vec![1, 2])),
+        ];
+        assert!(
+            verify_packed_attestation(&wrong_alg_es256, &auth_data, &cd_hash, &es256_key).is_err()
+        );
+        assert!(
+            verify_packed_attestation(&wrong_alg_es256, &auth_data, &cd_hash, &rs256_key).is_err()
+        );
+        let wrong_alg_ed = vec![
+            (CborItem::Text("alg".into()), CborItem::Int(-7)),
+            (CborItem::Text("sig".into()), CborItem::Bytes(vec![1, 2])),
+        ];
+        assert!(verify_packed_attestation(&wrong_alg_ed, &auth_data, &cd_hash, &ed_key).is_err());
+
+        // Helper building a minimal DER X.509 cert carrying any SubjectPublicKeyInfo bytes.
+        let cert_with_spki = |spki: Vec<u8>| -> Vec<u8> {
+            let sig_alg = der_tlv(
+                0x30,
+                &der_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]),
+            );
+            let name = der_tlv(0x30, &[]);
+            let validity = {
+                let mut b = der_tlv(0x17, b"250101000000Z");
+                b.extend_from_slice(&der_tlv(0x17, b"350101000000Z"));
+                der_tlv(0x30, &b)
+            };
+            let mut tbs_body = Vec::new();
+            tbs_body.extend_from_slice(&der_tlv(0xa0, &der_tlv(0x02, &[0x02])));
+            tbs_body.extend_from_slice(&der_tlv(0x02, &[0x01]));
+            tbs_body.extend_from_slice(&sig_alg);
+            tbs_body.extend_from_slice(&name);
+            tbs_body.extend_from_slice(&validity);
+            tbs_body.extend_from_slice(&name);
+            tbs_body.extend_from_slice(&spki);
+            let mut cert = der_tlv(0x30, &tbs_body);
+            cert.extend_from_slice(&sig_alg);
+            cert.extend_from_slice(&der_tlv(0x03, &[0x00, 0x01]));
+            der_tlv(0x30, &cert)
+        };
+        let ed_spki = {
+            let alg = der_tlv(0x30, &der_tlv(0x06, &[0x2b, 0x65, 0x70]));
+            let mut bits = vec![0x00_u8];
+            bits.extend_from_slice(&[0x55_u8; 32]);
+            let mut body = alg;
+            body.extend_from_slice(&der_tlv(0x03, &bits));
+            der_tlv(0x30, &body)
+        };
+        let p384_spki = {
+            let mut alg_inner = der_tlv(0x06, &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]);
+            alg_inner.extend_from_slice(&der_tlv(0x06, &[0x2b, 0x81, 0x04, 0x00, 0x22]));
+            let mut bits = vec![0x00_u8, 0x04];
+            bits.extend_from_slice(&[0x66_u8; 96]);
+            let mut body = der_tlv(0x30, &alg_inner);
+            body.extend_from_slice(&der_tlv(0x03, &bits));
+            der_tlv(0x30, &body)
+        };
+        let rsa_spki = {
+            let mut alg_inner = der_tlv(
+                0x06,
+                &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01],
+            );
+            alg_inner.extend_from_slice(&[0x05, 0x00]);
+            let mut bits = vec![0x00_u8];
+            bits.extend_from_slice(&der_tlv(0x30, &der_tlv(0x02, &[0x01])));
+            let mut body = der_tlv(0x30, &alg_inner);
+            body.extend_from_slice(&der_tlv(0x03, &bits));
+            der_tlv(0x30, &body)
+        };
+        let ed_cert_der = cert_with_spki(ed_spki);
+        let p384_cert_der = cert_with_spki(p384_spki);
+        let rsa_cert_der = cert_with_spki(rsa_spki);
+
+        // x5c signature failure with Ed25519, P-384, RSA, and mismatched alg certificates.
+        for (alg, cert_der) in [
+            (-8, &ed_cert_der),
+            (-35, &p384_cert_der),
+            (-257, &rsa_cert_der),
+            (-999, &ed_cert_der),
+        ] {
+            let x5c = vec![
+                (CborItem::Text("alg".into()), CborItem::Int(alg)),
+                (
+                    CborItem::Text("sig".into()),
+                    CborItem::Bytes(vec![0xaa; 64]),
+                ),
+                (
+                    CborItem::Text("x5c".into()),
+                    CborItem::Array(vec![CborItem::Bytes(cert_der.clone())]),
+                ),
+            ];
+            assert!(verify_packed_attestation(&x5c, &auth_data, &cd_hash, &es256_key).is_err());
+        }
+
+        // 4. fido-u2f attestation rejections: non-ES256 key, malformed point, missing sig, bad x5c,
+        //    non-P256 cert, and bad signature.
+        assert!(verify_fido_u2f_attestation(&[], &rp_id_hash, &cd_hash, cred_id, &ed_key).is_err());
+        let bad_pt = CosePublicKey::Es256 {
+            uncompressed_point: vec![0x02; 33],
+        };
+        assert!(verify_fido_u2f_attestation(&[], &rp_id_hash, &cd_hash, cred_id, &bad_pt).is_err());
+        assert!(
+            verify_fido_u2f_attestation(&[], &rp_id_hash, &cd_hash, cred_id, &es256_key).is_err()
+        );
+
+        let u2f_no_x5c = vec![(CborItem::Text("sig".into()), CborItem::Bytes(vec![1, 2]))];
+        assert!(verify_fido_u2f_attestation(
+            &u2f_no_x5c,
+            &rp_id_hash,
+            &cd_hash,
+            cred_id,
+            &es256_key
+        )
+        .is_err());
+
+        let u2f_empty_cert = vec![
+            (CborItem::Text("sig".into()), CborItem::Bytes(vec![1, 2])),
+            (
+                CborItem::Text("x5c".into()),
+                CborItem::Array(vec![CborItem::Bytes(vec![])]),
+            ),
+        ];
+        assert!(verify_fido_u2f_attestation(
+            &u2f_empty_cert,
+            &rp_id_hash,
+            &cd_hash,
+            cred_id,
+            &es256_key
+        )
+        .is_err());
+
+        // Non-P256 cert (Ed25519) rejected for fido-u2f.
+        let u2f_wrong_cert = vec![
+            (CborItem::Text("sig".into()), CborItem::Bytes(vec![1, 2])),
+            (
+                CborItem::Text("x5c".into()),
+                CborItem::Array(vec![CborItem::Bytes(ed_cert_der)]),
+            ),
+        ];
+        assert!(verify_fido_u2f_attestation(
+            &u2f_wrong_cert,
+            &rp_id_hash,
+            &cd_hash,
+            cred_id,
+            &es256_key
+        )
+        .is_err());
+
+        // Valid P-256 cert with bad signature rejected for fido-u2f.
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
+            .map_err(|_| "gen p256")?;
+        let p256_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref())
+            .map_err(|_| "parse p256")?;
+        let p256_cert_der = build_self_signed_p256_cert_der(&p256_kp)?;
+        let u2f_bad_sig = vec![
+            (
+                CborItem::Text("sig".into()),
+                CborItem::Bytes(vec![0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01]),
+            ),
+            (
+                CborItem::Text("x5c".into()),
+                CborItem::Array(vec![CborItem::Bytes(p256_cert_der)]),
+            ),
+        ];
+        assert!(verify_fido_u2f_attestation(
+            &u2f_bad_sig,
+            &rp_id_hash,
+            &cd_hash,
+            cred_id,
+            &es256_key
+        )
+        .is_err());
+
+        Ok(())
+    }
 }

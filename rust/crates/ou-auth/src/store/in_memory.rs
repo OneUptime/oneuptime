@@ -385,3 +385,117 @@ impl InMemoryIdentityStore {
         self.inner.read().email_verified_events.clone()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    #[tokio::test]
+    async fn private_session_sso_validity_and_oidc_name_claim_in_memory(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store = InMemoryIdentityStore::new();
+        store.set_oidc_name_claim("oidc-1", "preferred_username");
+        assert_eq!(
+            store.find_oidc_name_claim("oidc-1").await?.as_deref(),
+            Some("preferred_username")
+        );
+
+        let sp_id = "sp-1";
+        store.seed_private_resource(PrivateResourceConfig {
+            kind: PrivateResourceKind::StatusPage,
+            resource_id: sp_id.into(),
+            project_id: "proj-1".into(),
+            require_sign_in: true,
+            allow_password_sign_in: false,
+            allow_magic_link_sign_in: false,
+            public_url: "https://status.example.com".into(),
+            name: "Status".into(),
+        });
+        let pwd_sess = store
+            .create_private_session(PrivateResourceKind::StatusPage, sp_id, "pu-1")
+            .await?;
+        assert!(store
+            .find_live_private_session(PrivateResourceKind::StatusPage, &pwd_sess.refresh_token)
+            .await?
+            .is_none());
+
+        let mut saml = SamlProviderConfig {
+            id: "saml-1".into(),
+            owner_id: Some(sp_id.into()),
+            name: "Okta".into(),
+            description: "Sign in with Okta".into(),
+            is_enabled: true,
+            sign_on_url: "https://idp.example/sso".into(),
+            sign_out_url: None,
+            sign_out_of_identity_provider: false,
+            issuer_url: "https://idp.example".into(),
+            public_certificate_pem: String::new(),
+            default_team_ids: Vec::new(),
+            disable_sign_up_with_sso: false,
+            global_attachments: Vec::new(),
+        };
+        store.seed_saml_provider(saml.clone());
+        let saml_sess = store
+            .create_private_session_with_sso(
+                PrivateResourceKind::StatusPage,
+                sp_id,
+                "pu-1",
+                Some(PrivateSsoBinding {
+                    method: PrivateSsoMethod::Saml,
+                    provider_id: "saml-1".into(),
+                }),
+            )
+            .await?;
+        assert!(store
+            .find_live_private_session(PrivateResourceKind::StatusPage, &saml_sess.refresh_token)
+            .await?
+            .is_some());
+        store.set_provider_sign_ins_ended_at("saml-1", Utc::now() + Duration::seconds(60));
+        assert!(store
+            .find_live_private_session(PrivateResourceKind::StatusPage, &saml_sess.refresh_token)
+            .await?
+            .is_none());
+        saml.is_enabled = false;
+        store.seed_saml_provider(saml);
+        assert!(store
+            .find_live_private_session(PrivateResourceKind::StatusPage, &saml_sess.refresh_token)
+            .await?
+            .is_none());
+
+        store.seed_oidc_provider(OidcProviderConfig {
+            id: "oidc-1".into(),
+            owner_id: Some(sp_id.into()),
+            name: "Auth0".into(),
+            description: "Sign in with Auth0".into(),
+            is_enabled: true,
+            discovery_url: "https://idp.example/.well-known/openid-configuration".into(),
+            issuer_url: "https://idp.example".into(),
+            authorization_endpoint: "https://idp.example/authorize".into(),
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            scopes: "openid email".into(),
+            email_claim: "email".into(),
+            default_team_ids: Vec::new(),
+            disable_sign_up_with_sso: false,
+            sign_out_of_identity_provider: false,
+            global_attachments: Vec::new(),
+        });
+        let oidc_sess = store
+            .create_private_session_with_sso(
+                PrivateResourceKind::StatusPage,
+                sp_id,
+                "pu-1",
+                Some(PrivateSsoBinding {
+                    method: PrivateSsoMethod::Oidc,
+                    provider_id: "oidc-1".into(),
+                }),
+            )
+            .await?;
+        assert!(store
+            .find_live_private_session(PrivateResourceKind::StatusPage, &oidc_sess.refresh_token)
+            .await?
+            .is_some());
+        Ok(())
+    }
+}
