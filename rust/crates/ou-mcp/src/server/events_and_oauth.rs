@@ -937,3 +937,43 @@ pub(super) fn charset_of(content_type: &str) -> Option<String> {
         })
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_if_cross_tenant_project_query_strings_and_charset_cover_all_variants() {
+        assert!(reject_if_cross_tenant_project(None, "proj-a").is_none());
+        assert!(reject_if_cross_tenant_project(Some(&Value::Null), "proj-a").is_none());
+        assert!(reject_if_cross_tenant_project(Some(&json!("PROJ-A")), "proj-a").is_none());
+        assert!(reject_if_cross_tenant_project(Some(&json!(["proj-a"])), "proj-a").is_none());
+        assert_eq!(
+            reject_if_cross_tenant_project(Some(&json!("proj-b")), "proj-a").map(|r| r.status()),
+            Some(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(
+            reject_if_cross_tenant_project(Some(&json!(["proj-b"])), "proj-a").map(|r| r.status()),
+            Some(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(
+            reject_if_cross_tenant_project(Some(&json!(12345)), "proj-a").map(|r| r.status()),
+            Some(StatusCode::FORBIDDEN)
+        );
+
+        let mut q = Map::new();
+        q.insert("single".to_string(), json!("one"));
+        q.insert("many".to_string(), json!(["a", 1, "b"]));
+        q.insert("other".to_string(), json!(true));
+        assert_eq!(query_strings(&q, "single"), vec!["one"]);
+        assert_eq!(query_strings(&q, "many"), vec!["a", "b"]);
+        assert!(query_strings(&q, "other").is_empty());
+        assert!(query_strings(&q, "missing").is_empty());
+
+        assert_eq!(
+            charset_of("application/json; charset=\"UTF-8\""),
+            Some("utf-8".to_string())
+        );
+        assert_eq!(charset_of("application/json"), None);
+    }
+}

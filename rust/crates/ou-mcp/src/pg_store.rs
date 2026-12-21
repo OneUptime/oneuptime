@@ -1442,3 +1442,190 @@ impl ProjectDirectory for PgProjectDirectory {
             .collect())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_base_api::{ProjectAuthState, ProjectPlan, SsoCheckStatus, UserSessionClaims};
+    use ou_db_pg::{UserGlobalAccessPermission, UserTenantAccessPermission};
+
+    struct StubResolver {
+        project: Result<Option<ProjectAuthState>, String>,
+        api_key: Option<ResolvedApiKey>,
+    }
+
+    #[async_trait]
+    impl AuthResolver for StubResolver {
+        async fn resolve_api_key(&self, _id: Uuid) -> Result<Option<ResolvedApiKey>, DbError> {
+            Ok(self.api_key.clone())
+        }
+        async fn resolve_user_session(&self, _raw: &str) -> Result<UserSessionClaims, DbError> {
+            Err(DbError::Database("unused".into()))
+        }
+        async fn is_user_blocked(&self, _user_id: &str) -> Result<bool, DbError> {
+            Ok(false)
+        }
+        async fn get_project(
+            &self,
+            _project_id: &str,
+        ) -> Result<Option<ProjectAuthState>, DbError> {
+            match &self.project {
+                Ok(v) => Ok(v.clone()),
+                Err(msg) => Err(DbError::Database(msg.clone())),
+            }
+        }
+        async fn get_current_plan(
+            &self,
+            _project_id: &str,
+        ) -> Result<Option<ProjectPlan>, DbError> {
+            Ok(None)
+        }
+        async fn check_project_sso(
+            &self,
+            _user_id: &str,
+            _project_id: &str,
+            _headers: &axum::http::HeaderMap,
+        ) -> Result<SsoCheckStatus, DbError> {
+            Ok(SsoCheckStatus::Satisfied)
+        }
+        async fn get_user_global_permissions(
+            &self,
+            _user_id: &str,
+        ) -> Result<UserGlobalAccessPermission, DbError> {
+            Ok(UserGlobalAccessPermission {
+                project_ids: Vec::new(),
+                global_permissions: Vec::new(),
+            })
+        }
+        async fn get_user_tenant_permissions(
+            &self,
+            _user_id: &str,
+            _project_id: &str,
+        ) -> Result<Option<UserTenantAccessPermission>, DbError> {
+            Ok(None)
+        }
+        async fn get_user_team_ids(
+            &self,
+            _user_id: &str,
+            _project_id: &str,
+        ) -> Result<Vec<String>, DbError> {
+            Ok(Vec::new())
+        }
+        async fn is_mcp_oauth_enabled(&self) -> bool {
+            true
+        }
+        async fn verify_mcp_delegation(
+            &self,
+            _token: &str,
+        ) -> Result<ou_base_api::McpDelegationClaims, DbError> {
+            Err(DbError::NotAuthorized("unused".to_string()))
+        }
+    }
+
+    #[tokio::test]
+    async fn pg_store_helpers_api_key_verifier_and_event_guard_cover_edge_cases() {
+        assert_eq!(
+            extract_restricted_column(&DbError::Forbidden(
+                "not allowed to read column 'secretKey' on Monitor".to_string()
+            )),
+            Some("secretKey".to_string())
+        );
+        assert_eq!(
+            extract_restricted_column(&DbError::BadData(
+                "Column 'apiToken' is restricted".to_string()
+            )),
+            Some("apiToken".to_string())
+        );
+        assert_eq!(
+            extract_restricted_column(&DbError::NotFound("gone".to_string())),
+            None
+        );
+        assert_eq!(
+            extract_restricted_column(&DbError::NotAuthorized("read column '' empty".to_string())),
+            None
+        );
+        assert!(select_map(&[]).is_none());
+        assert_eq!(select_map(&["name".to_string()]).map(|m| m.len()), Some(1));
+        assert_eq!(truncate_chars("abcdef", 3), "abc");
+
+        // PgProjectEventAccessGuard Debug, active, blocked, missing, DB error, plan cutoff
+        let active_guard = PgProjectEventAccessGuard::new(Arc::new(StubResolver {
+            project: Ok(Some(ProjectAuthState {
+                project_id: "p1".to_string(),
+                is_blocked: false,
+                current_plan: None,
+                is_subscription_unpaid: false,
+                requires_sso: false,
+            })),
+            api_key: None,
+        }));
+        assert!(format!("{active_guard:?}").contains("PgProjectEventAccessGuard"));
+        assert!(!active_guard.is_project_blocked("p1").await);
+        assert!(active_guard
+            .api_key_plan_cutoff_refusal("p1")
+            .await
+            .is_none());
+
+        let blocked_guard = PgProjectEventAccessGuard::new(Arc::new(StubResolver {
+            project: Ok(Some(ProjectAuthState {
+                project_id: "p1".to_string(),
+                is_blocked: true,
+                current_plan: None,
+                is_subscription_unpaid: false,
+                requires_sso: false,
+            })),
+            api_key: None,
+        }));
+        assert!(blocked_guard.is_project_blocked("p1").await);
+
+        let missing_guard = PgProjectEventAccessGuard::new(Arc::new(StubResolver {
+            project: Ok(None),
+            api_key: None,
+        }));
+        assert!(missing_guard.is_project_blocked("p1").await);
+
+        let err_guard = PgProjectEventAccessGuard::new(Arc::new(StubResolver {
+            project: Err("pg down".to_string()),
+            api_key: None,
+        }));
+        assert!(err_guard.is_project_blocked("p1").await);
+
+        // PgApiKeyVerifier Debug, invalid UUID, Master key, blocked project key
+        let master_verifier = PgApiKeyVerifier::new(Arc::new(StubResolver {
+            project: Ok(None),
+            api_key: Some(ResolvedApiKey::Master {
+                master_admin_user_id: None,
+            }),
+        }));
+        assert!(format!("{master_verifier:?}").contains("PgApiKeyVerifier"));
+        assert!(master_verifier.verify_api_key("not-a-uuid").await.is_none());
+        let master_id = master_verifier
+            .verify_api_key(&Uuid::new_v4().to_string())
+            .await;
+        assert!(master_id.is_some_and(|id| id.is_master_admin && id.can_write));
+
+        let blocked_proj_verifier = PgApiKeyVerifier::new(Arc::new(StubResolver {
+            project: Ok(Some(ProjectAuthState {
+                project_id: "p1".to_string(),
+                is_blocked: true,
+                current_plan: None,
+                is_subscription_unpaid: false,
+                requires_sso: false,
+            })),
+            api_key: Some(ResolvedApiKey::Project {
+                api_key_id: Uuid::new_v4().to_string(),
+                project_id: "p1".to_string(),
+                api_key_name: "BlockedKey".to_string(),
+                permissions: UserTenantAccessPermission {
+                    permissions: Vec::new(),
+                    is_sso_sign_in_awaited: false,
+                },
+                is_read_only: false,
+            }),
+        }));
+        assert!(blocked_proj_verifier
+            .verify_api_key(&Uuid::new_v4().to_string())
+            .await
+            .is_none());
+    }
+}

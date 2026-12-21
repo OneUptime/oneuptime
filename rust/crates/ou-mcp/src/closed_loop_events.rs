@@ -1189,4 +1189,256 @@ mod tests {
         assert!(!sse_frame.contains("BEGIN OPENSSH PRIVATE KEY"));
         assert!(sse_frame.contains(MCP_EVENT_REDACTED_PLACEHOLDER));
     }
+
+    #[test]
+    fn event_types_severities_truncation_and_validation_cover_all_branches() {
+        for ty in MCP_CLOSED_LOOP_EVENT_TYPES {
+            assert_eq!(McpClosedLoopEventType::parse_str(ty.as_str()), Some(ty));
+            assert!(!ty.private_record_summary().is_empty());
+            assert_eq!(format!("{ty}"), ty.as_str());
+        }
+        assert_eq!(McpClosedLoopEventType::parse_str("unknown"), None);
+        assert_eq!(
+            normalize_mcp_event_severity("critical"),
+            Some(McpClosedLoopEventSeverity::Critical)
+        );
+        assert_eq!(
+            normalize_mcp_event_severity("high"),
+            Some(McpClosedLoopEventSeverity::High)
+        );
+        assert_eq!(
+            normalize_mcp_event_severity("medium"),
+            Some(McpClosedLoopEventSeverity::Medium)
+        );
+        assert_eq!(
+            normalize_mcp_event_severity("low"),
+            Some(McpClosedLoopEventSeverity::Low)
+        );
+        assert_eq!(
+            normalize_mcp_event_severity("informational"),
+            Some(McpClosedLoopEventSeverity::Info)
+        );
+        assert_eq!(normalize_mcp_event_severity("bogus"), None);
+
+        assert_eq!(truncate_string("short", 10), "short");
+        assert_eq!(truncate_string("abcdefghijk", 6), "abc...");
+        assert_eq!(strip_control_chars("a\tb\nc\r\x7fd"), "a\tb c  d");
+        assert!(has_control_chars("abc\n"));
+        assert!(!has_control_chars("abc"));
+        assert_eq!(
+            split_csv_list(&["a, b, ,c".to_string()]),
+            vec!["a", "b", "c"]
+        );
+        assert!(!is_sensitive_detail_key("", &json!("x")));
+        assert!(!is_sensitive_detail_key("hasSecret", &json!(true)));
+        assert!(is_sensitive_detail_key("storageAccountKey", &json!("abc")));
+
+        // Non-object event
+        assert!(validate_mcp_closed_loop_event(&json!("not-an-object")).is_err());
+        // Missing/invalid every field at once
+        let errs = validate_mcp_closed_loop_event(&json!({
+            "eventId": "",
+            "type": "invalid.type",
+            "timestamp": "not-a-timestamp",
+            "projectId": "",
+            "summary": "   ",
+            "details": "not-an-object",
+            "deepLinkUrl": 123,
+            "isPrivateRecord": "yes",
+            "pullRequestNumber": 0,
+            "severity": "extreme"
+        }))
+        .err()
+        .unwrap_or_default();
+        assert_eq!(errs.len(), 10);
+
+        // Valid event with optional PR number and severity
+        let valid = validate_mcp_closed_loop_event(&json!({
+            "eventId": "ev-1",
+            "type": "pr.ci_failed",
+            "timestamp": "2026-12-21T00:00:00Z",
+            "projectId": "proj-1",
+            "summary": "CI failed",
+            "details": { "check": "lint" },
+            "deepLinkUrl": "https://example.com/pr/1",
+            "isPrivateRecord": false,
+            "pullRequestNumber": 42,
+            "severity": "low"
+        }));
+        assert!(valid.is_ok());
+    }
+
+    #[test]
+    fn filter_query_webhook_input_matching_and_redaction_cover_edge_cases() {
+        // parse_mcp_event_filter_query errors: unknown type, >50 serviceIds, unsafe serviceId, >50 repoIds, unsafe repoId
+        assert!(parse_mcp_event_filter_query(&McpEventFilterQueryInput {
+            types: vec!["fix.verified,unknown.type,unknown.type".to_string()],
+            ..Default::default()
+        })
+        .is_err());
+
+        let too_many_ids: Vec<String> = (0..=MAX_MCP_EVENT_FILTER_IDS)
+            .map(|i| format!("id-{i}"))
+            .collect();
+        assert!(parse_mcp_event_filter_query(&McpEventFilterQueryInput {
+            service_ids: too_many_ids.clone(),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(parse_mcp_event_filter_query(&McpEventFilterQueryInput {
+            service_id: vec!["bad id with spaces!".to_string()],
+            ..Default::default()
+        })
+        .is_err());
+        assert!(parse_mcp_event_filter_query(&McpEventFilterQueryInput {
+            repository_id: too_many_ids,
+            ..Default::default()
+        })
+        .is_err());
+        assert!(parse_mcp_event_filter_query(&McpEventFilterQueryInput {
+            code_repository_id: vec!["bad repo!@#".to_string()],
+            ..Default::default()
+        })
+        .is_err());
+
+        // Deduplicated valid filter
+        let ok_filter = parse_mcp_event_filter_query(&McpEventFilterQueryInput {
+            types: vec!["fix.verified,fix.verified".to_string()],
+            service_id: vec!["svc-1".to_string()],
+            service_ids: vec!["svc-1,svc-2".to_string()],
+            code_repository_ids: vec!["repo-1,repo-1".to_string()],
+            ..Default::default()
+        });
+        assert!(ok_filter.is_ok());
+
+        // validate_webhook_subscription_input error matrix
+        let overlong_url = format!(
+            "https://example.com/{}",
+            "a".repeat(MAX_MCP_WEBHOOK_URL_LENGTH)
+        );
+        let too_many_arr: Vec<Value> = (0..=MAX_MCP_EVENT_FILTER_IDS)
+            .map(|i| Value::String(format!("id-{i}")))
+            .collect();
+        for bad in [
+            json!("not-object"),
+            json!({}),
+            json!({ "url": overlong_url }),
+            json!({ "url": "not-a-url" }),
+            json!({ "url": "ftp://example.com/hook" }),
+            json!({ "url": "https://user:pass@example.com/hook" }),
+            json!({ "url": "https://example.com/hook", "eventTypes": "not-array" }),
+            json!({ "url": "https://example.com/hook", "eventTypes": ["bad", 123] }),
+            json!({ "url": "https://example.com/hook", "eventTypes": [] }),
+            json!({ "url": "https://example.com/hook", "secret": 123 }),
+            json!({ "url": "https://example.com/hook", "secret": "short" }),
+            json!({ "url": "https://example.com/hook", "secret": "valid-len-secret\nwith-newline" }),
+            json!({ "url": "https://example.com/hook", "serviceIds": "not-array" }),
+            json!({ "url": "https://example.com/hook", "serviceIds": [123] }),
+            json!({ "url": "https://example.com/hook", "serviceIds": ["bad space!"] }),
+            json!({ "url": "https://example.com/hook", "serviceIds": too_many_arr }),
+            json!({ "url": "https://example.com/hook", "enabled": "yes" }),
+        ] {
+            assert!(
+                validate_webhook_subscription_input(&bad).is_err(),
+                "expected error for {bad}"
+            );
+        }
+        let ok_sub = validate_webhook_subscription_input(&json!({
+            "url": "https://example.com/hook",
+            "eventTypes": ["fix.verified", "fix.verified"],
+            "secret": "a-very-safe-webhook-secret-1234",
+            "serviceIds": null,
+            "codeRepositoryIds": ["repo-1", "repo-1"],
+            "enabled": false
+        }));
+        assert!(ok_sub.is_ok());
+
+        // matches_mcp_event_filter missing/mismatch serviceId and codeRepositoryId
+        let mut ev = sample_event("ok", "none");
+        assert!(!matches_mcp_event_filter(
+            &ev,
+            &McpEventFilter {
+                event_types: None,
+                service_ids: Some(vec!["svc-1".to_string()]),
+                code_repository_ids: None,
+            }
+        ));
+        ev.service_id = Some("svc-other".to_string());
+        assert!(!matches_mcp_event_filter(
+            &ev,
+            &McpEventFilter {
+                event_types: None,
+                service_ids: Some(vec!["svc-1".to_string()]),
+                code_repository_ids: None,
+            }
+        ));
+        assert!(!matches_mcp_event_filter(
+            &ev,
+            &McpEventFilter {
+                event_types: None,
+                service_ids: None,
+                code_repository_ids: Some(vec!["repo-1".to_string()]),
+            }
+        ));
+        ev.code_repository_id = Some("repo-other".to_string());
+        assert!(!matches_mcp_event_filter(
+            &ev,
+            &McpEventFilter {
+                event_types: None,
+                service_ids: None,
+                code_repository_ids: Some(vec!["repo-1".to_string()]),
+            }
+        ));
+
+        // scrub_value max depth truncation for nested arrays and objects
+        let mut deep_obj = json!({ "leaf": "v" });
+        let mut deep_arr = json!(["leaf"]);
+        for _ in 0..=MAX_SCRUB_DEPTH {
+            deep_obj = json!({ "nest": deep_obj });
+            deep_arr = json!([deep_arr]);
+        }
+        let mut rec = Map::new();
+        rec.insert("deepObj".to_string(), deep_obj);
+        rec.insert("deepArr".to_string(), deep_arr);
+        rec.insert("storageAccountKey".to_string(), json!("secret"));
+        let scrubbed_rec = scrub_secrets_from_record(&rec);
+        let scrubbed_str = serde_json::to_string(&scrubbed_rec).unwrap_or_default();
+        assert!(scrubbed_str.contains("[Truncated]"));
+        assert!(scrubbed_str.contains(MCP_EVENT_REDACTED_PLACEHOLDER));
+
+        // redact_private_record_event keeps allowlisted String/Number/Bool and drops other types/keys
+        let mut priv_ev = sample_event("   ", "ignored");
+        priv_ev.is_private_record = true;
+        priv_ev
+            .details
+            .insert("insightId".to_string(), json!("ins-1"));
+        priv_ev
+            .details
+            .insert("attemptNumber".to_string(), json!(2));
+        priv_ev
+            .details
+            .insert("productionStatus".to_string(), json!(true));
+        priv_ev
+            .details
+            .insert("aiRunId".to_string(), json!(["nested-ignored"]));
+        priv_ev
+            .details
+            .insert("secretNote".to_string(), json!("never-leak"));
+        let redacted = sanitize_event_for_delivery(&priv_ev);
+        assert_eq!(redacted.details.get("insightId"), Some(&json!("ins-1")));
+        assert_eq!(redacted.details.get("attemptNumber"), Some(&json!(2)));
+        assert_eq!(redacted.details.get("productionStatus"), Some(&json!(true)));
+        assert!(redacted.details.get("aiRunId").is_none());
+        assert!(redacted.details.get("secretNote").is_none());
+
+        // cap_details_size truncates when > 16 KiB
+        let mut huge = Map::new();
+        for i in 0..30 {
+            huge.insert(format!("k{i:02}"), json!("x".repeat(900)));
+        }
+        let capped = cap_details_size(huge);
+        assert_eq!(capped.get("truncated"), Some(&Value::Bool(true)));
+        assert!(format_sse_comment("ping\n").starts_with(": ping"));
+        assert_eq!(format_sse_retry(100), "retry: 1000\n\n");
+    }
 }
