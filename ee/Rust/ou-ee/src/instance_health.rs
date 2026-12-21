@@ -1588,10 +1588,11 @@ pub async fn run_instance_health_job(
     job: &str,
     now: DateTime<Utc>,
 ) -> Result<(u64, String), String> {
-    if !ctx
-        .license
-        .is_feature_active(EnterpriseFeature::InstanceHealth, now)
-        .await
+    if !crate::server::is_billing_enabled(&ctx.env)
+        && !ctx
+            .license
+            .is_feature_active(EnterpriseFeature::InstanceHealth, now)
+            .await
     {
         return Ok((0, format!("{job}: skipped. Instance health needs a OneUptime Enterprise license that includes it.")));
     }

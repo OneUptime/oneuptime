@@ -432,11 +432,15 @@ impl OneUptimeEnterprise {
                 .clone()
                 .unwrap_or_else(|| TrustedLicenseKeyRing::production().unwrap_or_default());
             let loader: Arc<dyn LicenseInputsLoader> = store.clone();
-            let provider = Arc::new(LicenseProvider::new(loader, key_ring));
+            let provider = Arc::new(
+                LicenseProvider::new(loader, key_ring)
+                    .with_billing_enabled(self.billing_enabled.load(Ordering::Relaxed)),
+            );
             (store, provider)
         });
         if let Some(env) = env {
             parts.0.configure_from_env(env);
+            parts.1.set_billing_enabled(is_billing_enabled(env));
         }
         parts
     }
@@ -876,11 +880,9 @@ impl EnterpriseModule for OneUptimeEnterprise {
         else {
             return Ok(None);
         };
-        if !self.billing_enabled.load(Ordering::Relaxed)
-            && !license
-                .get_snapshot(Utc::now())
-                .await
-                .is_feature_active(EnterpriseFeature::HelpAndSupport)
+        if !license
+            .is_feature_active(EnterpriseFeature::HelpAndSupport, Utc::now())
+            .await
         {
             return Ok(None);
         }

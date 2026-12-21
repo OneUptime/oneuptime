@@ -198,15 +198,20 @@ fn is_setting_enterprise_column(feature: &str, value: &Value) -> bool {
 #[derive(Debug, Clone)]
 pub struct AppEditionWriteGate {
     is_enterprise: bool,
+    billing_enabled: bool,
     licensing: LicensingRelay,
 }
 
 impl AppEditionWriteGate {
     /// Builds the gate for a Community (`is_enterprise == false`) or Enterprise
-    /// (`is_enterprise == true`) server.
-    pub fn new(is_enterprise: bool, licensing: LicensingRelay) -> Self {
+    /// (`is_enterprise == true`) server. When `billing_enabled` is `true`
+    /// (`IS_BILLING_ENABLED=true`, OneUptime Cloud), per-project Stripe plans
+    /// govern Enterprise entitlements instead of offline self-hosted Ed25519
+    /// license tokens.
+    pub fn new(is_enterprise: bool, billing_enabled: bool, licensing: LicensingRelay) -> Self {
         Self {
             is_enterprise,
+            billing_enabled,
             licensing,
         }
     }
@@ -216,6 +221,9 @@ impl AppEditionWriteGate {
             return Err(DbError::PaymentRequired(
                 COMMUNITY_EDITION_MESSAGE.to_string(),
             ));
+        }
+        if self.billing_enabled {
+            return Ok(());
         }
         let snapshot = self
             .licensing
@@ -304,7 +312,7 @@ mod tests {
 
     #[test]
     fn community_edition_refuses_with_community_message() {
-        let gate = AppEditionWriteGate::new(false, LicensingRelay::new());
+        let gate = AppEditionWriteGate::new(false, false, LicensingRelay::new());
         let err = gate.check_table_write("ProjectSCIM").err();
         assert_eq!(
             err,
@@ -327,12 +335,45 @@ mod tests {
             .cloned()
             .unwrap_or_default();
         assert!(gate.check_column_writes("Project", &disable_audit).is_ok());
+
+        // Community Edition refuses even if billing_enabled is true.
+        let community_billing = AppEditionWriteGate::new(false, true, LicensingRelay::new());
+        assert_eq!(
+            community_billing.check_table_write("ProjectSCIM").err(),
+            Some(DbError::PaymentRequired(
+                COMMUNITY_EDITION_MESSAGE.to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn enterprise_billing_enabled_allows_writes_without_offline_license() {
+        // Unloaded license snapshot on OneUptime Cloud (IS_BILLING_ENABLED=true).
+        let cloud_gate = AppEditionWriteGate::new(true, true, LicensingRelay::new());
+        assert!(cloud_gate.check_table_write("ProjectSCIM").is_ok());
+        assert!(cloud_gate.check_table_write("AuditLogExport").is_ok());
+        let enable_audit: Map<String, Value> = json!({"enableAuditLogs": true})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert!(cloud_gate
+            .check_column_writes("Project", &enable_audit)
+            .is_ok());
+
+        // Even with an Expired offline snapshot, Cloud billing mode allows Enterprise writes.
+        let expired_relay = LicensingRelay::new();
+        expired_relay.set(Arc::new(StaticLicensing(Some(snapshot(
+            EnterpriseLicenseStatus::Expired,
+            EnterpriseLicenseFeatures::All,
+        )))));
+        let cloud_expired = AppEditionWriteGate::new(true, true, expired_relay);
+        assert!(cloud_expired.check_table_write("ProjectSCIM").is_ok());
     }
 
     #[test]
     fn enterprise_lapsed_or_unloaded_refuses_with_license_message() {
         let relay = LicensingRelay::new();
-        let gate = AppEditionWriteGate::new(true, relay.clone());
+        let gate = AppEditionWriteGate::new(true, false, relay.clone());
         // Unloaded snapshot fails closed with license message.
         assert_eq!(
             gate.check_table_write("ProjectSCIM").err(),
@@ -346,7 +387,7 @@ mod tests {
             EnterpriseLicenseStatus::Expired,
             EnterpriseLicenseFeatures::All,
         )))));
-        let expired_gate = AppEditionWriteGate::new(true, expired_relay);
+        let expired_gate = AppEditionWriteGate::new(true, false, expired_relay);
         assert_eq!(
             expired_gate.check_table_write("ProjectSCIM").err(),
             Some(DbError::PaymentRequired(
@@ -362,7 +403,7 @@ mod tests {
             EnterpriseLicenseStatus::Grace,
             EnterpriseLicenseFeatures::All,
         )))));
-        let gate = AppEditionWriteGate::new(true, relay);
+        let gate = AppEditionWriteGate::new(true, false, relay);
         assert!(gate.check_table_write("ProjectSCIM").is_ok());
 
         let expired_relay = LicensingRelay::new();
@@ -370,7 +411,7 @@ mod tests {
             EnterpriseLicenseStatus::Expired,
             EnterpriseLicenseFeatures::All,
         )))));
-        let expired_gate = AppEditionWriteGate::new(true, expired_relay);
+        let expired_gate = AppEditionWriteGate::new(true, false, expired_relay);
         // Setting an enterprise column fails with 402; clearing it succeeds.
         let setting: Map<String, Value> = json!({"hidePoweredByOneUptimeBranding": true})
             .as_object()
@@ -400,7 +441,7 @@ mod tests {
         lapsed_grace.grace_ends_at = Some(Utc::now() - chrono::Duration::seconds(5));
         let lapsed_grace_relay = LicensingRelay::new();
         lapsed_grace_relay.set(Arc::new(StaticLicensing(Some(lapsed_grace))));
-        let lapsed_grace_gate = AppEditionWriteGate::new(true, lapsed_grace_relay);
+        let lapsed_grace_gate = AppEditionWriteGate::new(true, false, lapsed_grace_relay);
         assert_eq!(
             lapsed_grace_gate.check_table_write("ProjectSCIM").err(),
             Some(DbError::PaymentRequired(

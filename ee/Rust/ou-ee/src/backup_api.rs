@@ -131,8 +131,8 @@ async fn overview(State(state): Api, Extension(caller): Extension<Caller>) -> An
     let now = Utc::now();
     let mut overview = json!({
         "isSetUp": false,
-        "isActive": state.license.is_feature_active(EnterpriseFeature::Backups, now).await,
-        "isAvailable": state.license.can_configure_feature(EnterpriseFeature::Backups, now).await,
+        "isActive": state.is_feature_active(EnterpriseFeature::Backups, now).await,
+        "isAvailable": state.can_configure_feature(EnterpriseFeature::Backups, now).await,
         "nextBackupAt": next_backup_at.map(iso),
         "destinationFingerprint": null,
         "postgres": null,
@@ -184,7 +184,6 @@ fn postgres_overview(info: Result<PostgresServerInfo, sqlx::Error>) -> Value {
 async fn run_now(State(state): Api, Extension(caller): Extension<Caller>) -> Answer {
     let session = caller.master_admin_session().await?;
     if !state
-        .license
         .can_configure_feature(EnterpriseFeature::Backups, Utc::now())
         .await
     {
@@ -487,7 +486,6 @@ async fn test(
 ) -> Answer {
     caller.master_admin_session().await?;
     if !state
-        .license
         .can_configure_feature(EnterpriseFeature::Backups, Utc::now())
         .await
     {

@@ -1630,7 +1630,8 @@ async fn pg_scim_cloud_distinguishes_pending_invitations_from_accepted_members()
     .await?;
 
     let state = Arc::new(PgScimApiState {
-        license: make_license_provider(true)?,
+        // Cloud (IS_BILLING_ENABLED=true) has no offline self-hosted Ed25519 license token (#16102).
+        license: make_license_provider(false)?,
         token_signing_key: TokenSigningKey::from_encryption_secret(Some("cloud-scim-key")),
         public_url: "https://oneuptime.test".to_string(),
         store: Arc::new(scim_store(&pool, true)?),

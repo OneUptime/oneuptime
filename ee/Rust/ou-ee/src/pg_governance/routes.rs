@@ -51,6 +51,28 @@ impl fmt::Debug for PgGovernanceApiState {
     }
 }
 
+impl PgGovernanceApiState {
+    /// Whether `feature` is active for runtime reads (`IS_BILLING_ENABLED=true`
+    /// bypasses offline self-hosted Ed25519 license tokens on OneUptime Cloud).
+    pub(crate) async fn is_feature_active(
+        &self,
+        feature: EnterpriseFeature,
+        now: DateTime<Utc>,
+    ) -> bool {
+        self.is_billing_enabled || self.license.is_feature_active(feature, now).await
+    }
+
+    /// Whether `feature` can be configured or used fail-closed (`IS_BILLING_ENABLED=true`
+    /// bypasses offline self-hosted Ed25519 license tokens on OneUptime Cloud).
+    pub(crate) async fn can_configure_feature(
+        &self,
+        feature: EnterpriseFeature,
+        now: DateTime<Utc>,
+    ) -> bool {
+        self.is_billing_enabled || self.license.can_configure_feature(feature, now).await
+    }
+}
+
 /// Builds the PostgreSQL-backed WhiteLabel router (`/branding/*`).
 pub fn build_pg_white_label_router(state: Arc<PgGovernanceApiState>, auth: EeAuth) -> Router {
     let router = Router::new()
@@ -419,7 +441,6 @@ async fn pg_audit_export_project_test(
     let session = caller.signed_in().await?;
     let project_id_str = session.assert_authenticated_project_member()?;
     if !state
-        .license
         .can_configure_feature(EnterpriseFeature::AuditLogs, Utc::now())
         .await
     {
@@ -436,7 +457,6 @@ async fn pg_audit_export_project_lost_at(
     let session = caller.signed_in().await?;
     let project_id = session.assert_authenticated_project_member()?;
     if !state
-        .license
         .is_feature_active(EnterpriseFeature::AuditLogs, Utc::now())
         .await
     {
@@ -460,7 +480,6 @@ async fn pg_audit_export_instance_test(
 ) -> Result<Response, Response> {
     caller.master_admin_session().await?;
     if !state
-        .license
         .can_configure_feature(EnterpriseFeature::AuditLogs, Utc::now())
         .await
     {
@@ -501,7 +520,6 @@ async fn pg_team_compliance_status(
     };
     let project_id = Uuid::parse_str(caller_project_id).unwrap_or_default();
     let custom_channels_active = state
-        .license
         .is_feature_active(EnterpriseFeature::CustomNotificationChannels, Utc::now())
         .await;
     let Some(status) = state
@@ -525,7 +543,6 @@ async fn pg_session_length_preview(
 ) -> Result<Response, Response> {
     let (caller_id, caller_session_id) = caller.master_admin_with_session().await?;
     if !state
-        .license
         .can_configure_feature(EnterpriseFeature::SessionLength, Utc::now())
         .await
     {
@@ -574,7 +591,6 @@ async fn pg_help_and_support_links(
     let session = caller.session().await?;
     session.assert_authenticated_user(HELP_LINKS_NEED_A_PERSON)?;
     if !state
-        .license
         .is_feature_active(EnterpriseFeature::HelpAndSupport, Utc::now())
         .await
     {
@@ -617,7 +633,6 @@ async fn pg_help_and_support_post(
 ) -> Result<Response, Response> {
     caller.master_admin().await?;
     if !state
-        .license
         .can_configure_feature(EnterpriseFeature::HelpAndSupport, Utc::now())
         .await
     {
@@ -697,8 +712,7 @@ async fn pg_require_admin_health(
 
 async fn pg_require_instance_health(state: &PgGovernanceApiState) -> Result<(), Response> {
     if !state
-        .license
-        .is_feature_active(EnterpriseFeature::InstanceHealth, Utc::now())
+        .can_configure_feature(EnterpriseFeature::InstanceHealth, Utc::now())
         .await
     {
         return Err(license_required_response());
