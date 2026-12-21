@@ -887,7 +887,8 @@ async fn a_question_is_answered_from_the_projects_data_on_the_provider_asked_for
         .map(|tool| tool.name.clone())
         .collect();
     assert!(offered.contains(&TOOL.to_string()), "{offered:?}");
-    assert!(!offered.contains(&"search_docs".to_string()), "{offered:?}");
+    assert!(offered.contains(&"search_docs".to_string()), "{offered:?}");
+    assert!(!offered.contains(&"search_logs".to_string()), "{offered:?}");
     let system = &chat[0].messages[0].content;
     assert!(system.contains("Checkout API down"), "{system}");
     assert!(system.contains(&incident.to_string()), "{system}");

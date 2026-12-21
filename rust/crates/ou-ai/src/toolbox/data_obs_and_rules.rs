@@ -444,7 +444,15 @@ impl PgClickHouseToolExecutor {
             .await
         }
         .map_err(|e| format!("DataAsset lookup failed: {e}"))?;
-        Ok(rows.iter().map(asset_from_row).collect())
+        let mut assets: Vec<AssetSummary> = rows.iter().map(asset_from_row).collect();
+        if let Some((service, props)) = &self.viewer_resource_access {
+            let ids: Vec<Uuid> = assets.iter().map(|a| a.id).collect();
+            let readable = self
+                .viewer_filter_readable_ids(service, props, "DataAsset", &ids)
+                .await?;
+            assets.retain(|a| readable.contains(&a.id));
+        }
+        Ok(assets)
     }
 
     async fn open_data_alerts_for_assets(
@@ -472,11 +480,31 @@ impl PgClickHouseToolExecutor {
         .await
         .map_err(|e| format!("DataAlert lookup failed: {e}"))?;
 
+        let readable_alerts: Option<HashSet<Uuid>> =
+            if let Some((service, props)) = &self.viewer_resource_access {
+                let alert_ids: Vec<Uuid> = rows
+                    .iter()
+                    .filter_map(|r| r.try_get::<Uuid, _>("alertId").ok())
+                    .collect();
+                Some(
+                    self.viewer_filter_readable_ids(service, props, "Alert", &alert_ids)
+                        .await?,
+                )
+            } else {
+                None
+            };
+
         let mut map: HashMap<Uuid, Vec<Value>> = HashMap::new();
         for r in rows {
             if let Ok(asset_id) = r.try_get::<Uuid, _>("dataAssetId") {
+                let alert_id = r.try_get::<Uuid, _>("alertId").ok();
+                if let Some(allowed) = &readable_alerts {
+                    if !alert_id.is_some_and(|id| allowed.contains(&id)) {
+                        continue;
+                    }
+                }
                 map.entry(asset_id).or_default().push(json!({
-                    "alertId": r.try_get::<Uuid, _>("alertId").map(|u| u.to_string()).unwrap_or_default(),
+                    "alertId": alert_id.map(|u| u.to_string()).unwrap_or_default(),
                     "title": r.try_get::<Option<String>, _>("title").ok().flatten(),
                     "state": r.try_get::<Option<String>, _>("stateName").ok().flatten(),
                     "createdAt": r.try_get::<Option<DateTime<Utc>>, _>("createdAt").ok().flatten().map(|t| t.to_rfc3339()),

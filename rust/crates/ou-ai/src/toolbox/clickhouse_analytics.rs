@@ -299,7 +299,6 @@ impl PgClickHouseToolExecutor {
         profile_type: Option<&str>,
     ) -> Result<Vec<Value>, String> {
         let mut conds = vec![
-            format!("projectId = '{}'", self.caller.project_id),
             format!(
                 "time >= parseDateTime64BestEffort('{}')",
                 ch_escape(start_iso)
@@ -315,16 +314,14 @@ impl PgClickHouseToolExecutor {
         if let Some(pt_cond) = profile_type_filter_sql(profile_type) {
             conds.push(pt_cond);
         }
-        let sql = format!(
-            "SELECT stacktrace, any(frameTypes) AS frameTypes, sum(value) AS sampleValue \
-             FROM ProfileSampleItemV3 \
-             WHERE {} \
-             GROUP BY stacktrace \
-             ORDER BY sampleValue DESC \
-             LIMIT 2000",
-            conds.join(" AND ")
-        );
-        self.run_ch_query(&sql).await
+        let query = ChSelectQuery::new(
+            "stacktrace, any(frameTypes) AS frameTypes, sum(value) AS sampleValue",
+            "ProfileSampleItemV3",
+            conds,
+            "GROUP BY stacktrace ORDER BY sampleValue DESC LIMIT 2000",
+        )
+        .with_scope_table("ProfileItemV3");
+        self.run_ch_select(&query).await
     }
 
     /// Real ClickHouse handlers for `get_profile_hotspots`, `compare_profiles`, and
@@ -360,7 +357,6 @@ impl PgClickHouseToolExecutor {
         if window_total == 0 {
             // Fall back to `ProfileItemV3` header summary when only profile headers exist.
             let mut conds = vec![
-                format!("projectId = '{}'", self.caller.project_id),
                 format!(
                     "startTime >= parseDateTime64BestEffort('{}')",
                     ch_escape(&start)
@@ -376,13 +372,13 @@ impl PgClickHouseToolExecutor {
             if let Some(pt_cond) = profile_type_filter_sql(profile_type) {
                 conds.push(pt_cond);
             }
-            let sql = format!(
-                "SELECT profileType, primaryEntityId AS serviceId, count() AS profileCount \
-                 FROM ProfileItemV3 WHERE {} \
-                 GROUP BY profileType, primaryEntityId LIMIT {limit}",
-                conds.join(" AND ")
+            let query = ChSelectQuery::new(
+                "profileType, primaryEntityId AS serviceId, count() AS profileCount",
+                "ProfileItemV3",
+                conds,
+                format!("GROUP BY profileType, primaryEntityId LIMIT {limit}"),
             );
-            let rows = self.run_ch_query(&sql).await?;
+            let rows = self.run_ch_select(&query).await?;
             let n = rows.len();
             return Ok(json_outcome(
                 json!({
@@ -738,7 +734,6 @@ impl PgClickHouseToolExecutor {
         let limit = arg_limit(args, 25, 50);
         let (start, end) = ch_time_window(args, 24 * 60);
         let mut conds = vec![
-            format!("projectId = '{}'", self.caller.project_id),
             format!("time >= parseDateTime64BestEffort('{}')", ch_escape(&start)),
             format!("time <= parseDateTime64BestEffort('{}')", ch_escape(&end)),
         ];
@@ -793,19 +788,17 @@ impl PgClickHouseToolExecutor {
             ));
         }
 
-        let sql = format!(
-            "SELECT time, severityName, className, activityName, statusName, message, \
-                    principalUser, principalHost, principalIp, principalProcess, \
-                    processName, processPath, processCommandLine, \
-                    parentProcessName, targetUser, targetHost, targetIp, targetPort, targetResource, \
-                    vendorName, ruleName, mitreTechniques, traceId, requestOutcome \
-             FROM SecurityEventItemV1 \
-             WHERE {} \
-             ORDER BY time DESC \
-             LIMIT {limit}",
-            conds.join(" AND ")
+        let query = ChSelectQuery::new(
+            "time, severityName, className, activityName, statusName, message, \
+             principalUser, principalHost, principalIp, principalProcess, \
+             processName, processPath, processCommandLine, \
+             parentProcessName, targetUser, targetHost, targetIp, targetPort, targetResource, \
+             vendorName, ruleName, mitreTechniques, traceId, requestOutcome",
+            "SecurityEventItemV1",
+            conds,
+            format!("ORDER BY time DESC LIMIT {limit}"),
         );
-        let rows = self.run_ch_query(&sql).await?;
+        let rows = self.run_ch_select(&query).await?;
         let n = rows.len();
         Ok(json_outcome(json!({ "events": rows, "count": n }), n))
     }
@@ -817,7 +810,6 @@ impl PgClickHouseToolExecutor {
         let limit = arg_limit(args, 50, 200);
         let (start, end) = ch_time_window(args, 24 * 60);
         let mut conds = vec![
-            format!("projectId = '{}'", self.caller.project_id),
             format!("time >= parseDateTime64BestEffort('{}')", ch_escape(&start)),
             format!("time <= parseDateTime64BestEffort('{}')", ch_escape(&end)),
         ];
@@ -843,16 +835,13 @@ impl PgClickHouseToolExecutor {
                 .collect();
             conds.push(format!("className IN ({})", list.join(", ")));
         }
-        let sql = format!(
-            "SELECT className, severityName, count() AS count \
-             FROM SecurityEventItemV1 \
-             WHERE {} \
-             GROUP BY className, severityName \
-             ORDER BY count DESC \
-             LIMIT {limit}",
-            conds.join(" AND ")
+        let query = ChSelectQuery::new(
+            "className, severityName, count() AS count",
+            "SecurityEventItemV1",
+            conds,
+            format!("GROUP BY className, severityName ORDER BY count DESC LIMIT {limit}"),
         );
-        let rows = self.run_ch_query(&sql).await?;
+        let rows = self.run_ch_select(&query).await?;
         let n = rows.len();
         Ok(json_outcome(
             json!({ "events": rows, "summary": rows, "count": n }),
@@ -902,28 +891,33 @@ impl PgClickHouseToolExecutor {
             .collect();
         let in_list = quoted_vals.join(", ");
 
-        let sql = format!(
-            "SELECT time, className, severityId, severityName, ruleName, \
-                    principalUser, principalHost, principalIp, \
-                    targetUser, targetHost, targetIp, observables \
-             FROM SecurityEventItemV1 \
-             WHERE projectId = '{}' \
-               AND time >= parseDateTime64BestEffort('{}') \
-               AND time <= parseDateTime64BestEffort('{}') \
-               AND (hasAny(observables, [{in_list}]) \
-                    OR principalUser IN ({in_list}) \
-                    OR principalHost IN ({in_list}) \
-                    OR principalIp IN ({in_list}) \
-                    OR targetUser IN ({in_list}) \
-                    OR targetHost IN ({in_list}) \
-                    OR targetIp IN ({in_list})) \
-             ORDER BY time DESC \
-             LIMIT 2000",
-            self.caller.project_id,
-            ch_escape(&start.to_rfc3339()),
-            ch_escape(&end.to_rfc3339()),
+        let query = ChSelectQuery::new(
+            "time, className, severityId, severityName, ruleName, \
+             principalUser, principalHost, principalIp, \
+             targetUser, targetHost, targetIp, observables",
+            "SecurityEventItemV1",
+            vec![
+                format!(
+                    "time >= parseDateTime64BestEffort('{}')",
+                    ch_escape(&start.to_rfc3339())
+                ),
+                format!(
+                    "time <= parseDateTime64BestEffort('{}')",
+                    ch_escape(&end.to_rfc3339())
+                ),
+                format!(
+                    "(hasAny(observables, [{in_list}]) \
+                      OR principalUser IN ({in_list}) \
+                      OR principalHost IN ({in_list}) \
+                      OR principalIp IN ({in_list}) \
+                      OR targetUser IN ({in_list}) \
+                      OR targetHost IN ({in_list}) \
+                      OR targetIp IN ({in_list}))"
+                ),
+            ],
+            "ORDER BY time DESC LIMIT 2000",
         );
-        let rows = self.run_ch_query(&sql).await?;
+        let rows = self.run_ch_select(&query).await?;
 
         #[derive(Default)]
         struct EntityStats {
@@ -1108,23 +1102,27 @@ impl PgClickHouseToolExecutor {
         }
 
         let current_start = at_time - ChronoDuration::minutes(BASELINE_CURRENT_WINDOW_MINUTES);
-        let entity_cond = entity_id
-            .map(|id| format!(" AND primaryEntityId = '{id}'"))
-            .unwrap_or_default();
-        let current_sql = format!(
-            "SELECT name, avg(value) AS recentAvg, max(value) AS recentMax, count() AS samples \
-             FROM MetricItemV3 \
-             WHERE projectId = '{}' AND name = '{}' \
-               AND time >= parseDateTime64BestEffort('{}') \
-               AND time <= parseDateTime64BestEffort('{}'){} \
-             GROUP BY name LIMIT 10",
-            self.caller.project_id,
-            ch_escape(metric_name),
-            ch_escape(&current_start.to_rfc3339()),
-            ch_escape(&at_time.to_rfc3339()),
-            entity_cond,
+        let mut current_conds = vec![
+            format!("name = '{}'", ch_escape(metric_name)),
+            format!(
+                "time >= parseDateTime64BestEffort('{}')",
+                ch_escape(&current_start.to_rfc3339())
+            ),
+            format!(
+                "time <= parseDateTime64BestEffort('{}')",
+                ch_escape(&at_time.to_rfc3339())
+            ),
+        ];
+        if let Some(id) = entity_id {
+            current_conds.push(format!("primaryEntityId = '{id}'"));
+        }
+        let current_query = ChSelectQuery::new(
+            "name, avg(value) AS recentAvg, max(value) AS recentMax, count() AS samples",
+            "MetricItemV3",
+            current_conds,
+            "GROUP BY name LIMIT 10",
         );
-        let current_rows = self.run_ch_query(&current_sql).await?;
+        let current_rows = self.run_ch_select(&current_query).await?;
         let current_value = current_rows
             .first()
             .and_then(|r| json_f64(r.get("recentAvg")));
@@ -1132,26 +1130,36 @@ impl PgClickHouseToolExecutor {
         // 1. Query learned hour-of-week aggregates from MetricBaselineHourly (if populated).
         let hour_of_week = compute_hour_of_week(at_time);
         let baseline_start = at_time - ChronoDuration::days(window_days);
-        let hourly_sql = format!(
-            "SELECT countMerge(sampleCountState) AS sampleCount, \
-                    avgMerge(meanState) AS meanVal, \
-                    stddevPopMerge(stddevState) AS stddevVal, \
-                    quantileBFloat16Merge(0.5)(medianState) AS medianVal, \
-                    quantileBFloat16Merge(0.95)(p95State) AS p95Val \
-             FROM MetricBaselineHourly \
-             WHERE projectId = '{}' AND name = '{}' AND hourOfWeek = {hour_of_week} \
-               AND day >= parseDateTimeBestEffort('{}') \
-               AND day < parseDateTimeBestEffort('{}'){}",
-            self.caller.project_id,
-            ch_escape(metric_name),
-            ch_escape(&baseline_start.format("%Y-%m-%d 00:00:00").to_string()),
-            ch_escape(&at_time.format("%Y-%m-%d 00:00:00").to_string()),
-            entity_cond,
-        );
+        let mut hourly_conds = vec![
+            format!("name = '{}'", ch_escape(metric_name)),
+            format!("hourOfWeek = {hour_of_week}"),
+            format!(
+                "day >= parseDateTimeBestEffort('{}')",
+                ch_escape(&baseline_start.format("%Y-%m-%d 00:00:00").to_string())
+            ),
+            format!(
+                "day < parseDateTimeBestEffort('{}')",
+                ch_escape(&at_time.format("%Y-%m-%d 00:00:00").to_string())
+            ),
+        ];
+        if let Some(id) = entity_id {
+            hourly_conds.push(format!("primaryEntityId = '{id}'"));
+        }
+        let hourly_query = ChSelectQuery::new(
+            "countMerge(sampleCountState) AS sampleCount, \
+             avgMerge(meanState) AS meanVal, \
+             stddevPopMerge(stddevState) AS stddevVal, \
+             quantileBFloat16Merge(0.5)(medianState) AS medianVal, \
+             quantileBFloat16Merge(0.95)(p95State) AS p95Val",
+            "MetricBaselineHourly",
+            hourly_conds,
+            "",
+        )
+        .with_scope_table("MetricItemV3");
 
         let mut baseline_source = "MetricBaselineHourly";
         let mut baseline_stats: Option<BaselineStats> = None;
-        match self.run_ch_query(&hourly_sql).await {
+        match self.run_ch_select(&hourly_query).await {
             Ok(rows) => {
                 if let Some(r) = rows.first() {
                     let cnt = json_u64(r.get("sampleCount"));
@@ -1179,23 +1187,31 @@ impl PgClickHouseToolExecutor {
         // 2. Fallback to rolling historical MetricItemV3 prior to the current observation window.
         if baseline_stats.is_none() {
             baseline_source = "MetricItemV3";
-            let hist_sql = format!(
-                "SELECT count() AS sampleCount, \
-                        avg(value) AS meanVal, \
-                        stddevPop(value) AS stddevVal, \
-                        quantile(0.5)(value) AS medianVal, \
-                        quantile(0.95)(value) AS p95Val \
-                 FROM MetricItemV3 \
-                 WHERE projectId = '{}' AND name = '{}' \
-                   AND time >= parseDateTime64BestEffort('{}') \
-                   AND time < parseDateTime64BestEffort('{}'){}",
-                self.caller.project_id,
-                ch_escape(metric_name),
-                ch_escape(&baseline_start.to_rfc3339()),
-                ch_escape(&current_start.to_rfc3339()),
-                entity_cond,
+            let mut hist_conds = vec![
+                format!("name = '{}'", ch_escape(metric_name)),
+                format!(
+                    "time >= parseDateTime64BestEffort('{}')",
+                    ch_escape(&baseline_start.to_rfc3339())
+                ),
+                format!(
+                    "time < parseDateTime64BestEffort('{}')",
+                    ch_escape(&current_start.to_rfc3339())
+                ),
+            ];
+            if let Some(id) = entity_id {
+                hist_conds.push(format!("primaryEntityId = '{id}'"));
+            }
+            let hist_query = ChSelectQuery::new(
+                "count() AS sampleCount, \
+                 avg(value) AS meanVal, \
+                 stddevPop(value) AS stddevVal, \
+                 quantile(0.5)(value) AS medianVal, \
+                 quantile(0.95)(value) AS p95Val",
+                "MetricItemV3",
+                hist_conds,
+                "",
             );
-            let rows = self.run_ch_query(&hist_sql).await?;
+            let rows = self.run_ch_select(&hist_query).await?;
             if let Some(r) = rows.first() {
                 let cnt = json_u64(r.get("sampleCount"));
                 if cnt >= MIN_BASELINE_SAMPLES {

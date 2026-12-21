@@ -13,15 +13,14 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 impl PgClickHouseToolExecutor {
-    pub(super) async fn run_ch_query(&self, sql: &str) -> Result<Vec<Value>, String> {
+    pub(super) async fn run_ch_select(&self, query: &ChSelectQuery) -> Result<Vec<Value>, String> {
         let Some(ch) = &self.clickhouse else {
             return Err(
                 "ClickHouse query client is not configured for telemetry tool execution."
                     .to_string(),
             );
         };
-        let sql = self.scoped_ch_sql(sql)?;
-        let sql = self.without_company_ai_chats(sql).await?;
+        let sql = self.build_ch_select_sql(query).await?;
         ch.query_json_rows(&sql).await
     }
 
@@ -32,7 +31,6 @@ impl PgClickHouseToolExecutor {
         let limit = arg_limit(args, 50, 200);
         let (start, end) = ch_time_window(args, 60);
         let mut conds = vec![
-            format!("projectId = '{}'", self.caller.project_id),
             format!("time >= parseDateTime64BestEffort('{start}')"),
             format!("time <= parseDateTime64BestEffort('{end}')"),
         ];
@@ -58,11 +56,13 @@ impl PgClickHouseToolExecutor {
                 conds.push(format!("severityText IN ({})", quoted.join(",")));
             }
         }
-        let sql = format!(
-            "SELECT time, primaryEntityId AS serviceId, severityText, traceId, spanId, body FROM LogItemV3 WHERE {} ORDER BY time DESC LIMIT {limit}",
-            conds.join(" AND ")
+        let query = ChSelectQuery::new(
+            "time, primaryEntityId AS serviceId, severityText, traceId, spanId, body",
+            "LogItemV3",
+            conds,
+            format!("ORDER BY time DESC LIMIT {limit}"),
         );
-        let rows = self.run_ch_query(&sql).await?;
+        let rows = self.run_ch_select(&query).await?;
         let n = rows.len();
         Ok(json_outcome(json!({ "logs": rows, "count": n }), n))
     }
@@ -73,7 +73,6 @@ impl PgClickHouseToolExecutor {
     ) -> Result<ToolExecutionOutcome, String> {
         let (start, end) = ch_time_window(args, 60);
         let mut conds = vec![
-            format!("projectId = '{}'", self.caller.project_id),
             format!("time >= parseDateTime64BestEffort('{start}')"),
             format!("time <= parseDateTime64BestEffort('{end}')"),
         ];
@@ -86,11 +85,13 @@ impl PgClickHouseToolExecutor {
                 ch_escape(body)
             ));
         }
-        let sql = format!(
-            "SELECT toStartOfInterval(time, INTERVAL 5 MINUTE) AS bucket, severityText, count() AS count FROM LogItemV3 WHERE {} GROUP BY bucket, severityText ORDER BY bucket ASC LIMIT 200",
-            conds.join(" AND ")
+        let query = ChSelectQuery::new(
+            "toStartOfInterval(time, INTERVAL 5 MINUTE) AS bucket, severityText, count() AS count",
+            "LogItemV3",
+            conds,
+            "GROUP BY bucket, severityText ORDER BY bucket ASC LIMIT 200",
         );
-        let rows = self.run_ch_query(&sql).await?;
+        let rows = self.run_ch_select(&query).await?;
         let n = rows.len();
         Ok(json_outcome(json!({ "buckets": rows, "count": n }), n))
     }
@@ -101,7 +102,6 @@ impl PgClickHouseToolExecutor {
     ) -> Result<ToolExecutionOutcome, String> {
         let (start, end) = ch_time_window(args, 60);
         let mut conds = vec![
-            format!("projectId = '{}'", self.caller.project_id),
             format!("time >= parseDateTime64BestEffort('{start}')"),
             format!("time <= parseDateTime64BestEffort('{end}')"),
         ];
@@ -120,11 +120,13 @@ impl PgClickHouseToolExecutor {
             "P99" | "p99" => "quantile(0.99)(value)",
             _ => "avg(value)",
         };
-        let sql = format!(
-            "SELECT name, {agg} AS value, count() AS sampleCount FROM MetricItemV3 WHERE {} GROUP BY name ORDER BY sampleCount DESC LIMIT 50",
-            conds.join(" AND ")
+        let query = ChSelectQuery::new(
+            format!("name, {agg} AS value, count() AS sampleCount"),
+            "MetricItemV3",
+            conds,
+            "GROUP BY name ORDER BY sampleCount DESC LIMIT 50",
         );
-        let rows = self.run_ch_query(&sql).await?;
+        let rows = self.run_ch_select(&query).await?;
         let n = rows.len();
         Ok(json_outcome(json!({ "metrics": rows, "count": n }), n))
     }
@@ -136,7 +138,6 @@ impl PgClickHouseToolExecutor {
         let limit = arg_limit(args, 25, 100);
         let (start, end) = ch_time_window(args, 60);
         let mut conds = vec![
-            format!("projectId = '{}'", self.caller.project_id),
             format!("startTime >= parseDateTime64BestEffort('{start}')"),
             format!("startTime <= parseDateTime64BestEffort('{end}')"),
         ];
@@ -152,11 +153,13 @@ impl PgClickHouseToolExecutor {
         if args.get("hasException").and_then(Value::as_bool) == Some(true) {
             conds.push("hasException = true".to_string());
         }
-        let sql = format!(
-            "SELECT primaryEntityId AS serviceId, name, count() AS spanCount, avg(durationUnixNano) / 1000000.0 AS avgDurationMs, quantile(0.99)(durationUnixNano) / 1000000.0 AS p99DurationMs, countIf(statusCode = 2) AS errorCount FROM SpanItemV3 WHERE {} GROUP BY primaryEntityId, name ORDER BY errorCount DESC, p99DurationMs DESC LIMIT {limit}",
-            conds.join(" AND ")
+        let query = ChSelectQuery::new(
+            "primaryEntityId AS serviceId, name, count() AS spanCount, avg(durationUnixNano) / 1000000.0 AS avgDurationMs, quantile(0.99)(durationUnixNano) / 1000000.0 AS p99DurationMs, countIf(statusCode = 2) AS errorCount",
+            SPANS_TABLE,
+            conds,
+            format!("GROUP BY primaryEntityId, name ORDER BY errorCount DESC, p99DurationMs DESC LIMIT {limit}"),
         );
-        let rows = self.run_ch_query(&sql).await?;
+        let rows = self.run_ch_select(&query).await?;
         let n = rows.len();
         Ok(json_outcome(json!({ "traces": rows, "count": n }), n))
     }
@@ -168,12 +171,13 @@ impl PgClickHouseToolExecutor {
         let Some(trace_id) = arg_str(args, "traceId").or_else(|| arg_str(args, "id")) else {
             return Err("traceId is required.".to_string());
         };
-        let sql = format!(
-            "SELECT traceId, spanId, parentSpanId, primaryEntityId AS serviceId, name, kind, startTime, durationUnixNano, statusCode, statusMessage FROM SpanItemV3 WHERE projectId = '{}' AND traceId = '{}' ORDER BY startTime ASC LIMIT 200",
-            self.caller.project_id,
-            ch_escape(trace_id)
+        let query = ChSelectQuery::new(
+            "traceId, spanId, parentSpanId, primaryEntityId AS serviceId, name, kind, startTime, durationUnixNano, statusCode, statusMessage",
+            SPANS_TABLE,
+            vec![format!("traceId = '{}'", ch_escape(trace_id))],
+            "ORDER BY startTime ASC LIMIT 200",
         );
-        let rows = self.run_ch_query(&sql).await?;
+        let rows = self.run_ch_select(&query).await?;
         let n = rows.len();
         Ok(json_outcome(
             json!({ "traceId": trace_id, "spans": rows, "count": n }),
@@ -187,41 +191,50 @@ impl PgClickHouseToolExecutor {
     ) -> Result<ToolExecutionOutcome, String> {
         let limit = arg_limit(args, 20, 100);
         let (start, end) = ch_time_window(args, 24 * 60);
-        let mut ch_changes = Vec::new();
-        if self.clickhouse.is_some() {
-            let sql = format!(
-                "SELECT _id AS changeId, time, primaryEntityId AS serviceId, title, description AS summary, eventType AS changeType FROM ChangeEventV1 WHERE projectId = '{}' AND time >= parseDateTime64BestEffort('{start}') AND time <= parseDateTime64BestEffort('{end}') ORDER BY time DESC LIMIT {limit}",
-                self.caller.project_id
+        let ch_changes = if self.clickhouse.is_some() {
+            let query = ChSelectQuery::new(
+                "_id AS changeId, time, primaryEntityId AS serviceId, title, description AS summary, eventType AS changeType",
+                "ChangeEventV1",
+                vec![
+                    format!("time >= parseDateTime64BestEffort('{start}')"),
+                    format!("time <= parseDateTime64BestEffort('{end}')"),
+                ],
+                format!("ORDER BY time DESC LIMIT {limit}"),
             );
-            if let Ok(rows) = self.run_ch_query(&sql).await {
-                ch_changes = rows;
-            }
-        }
-        let status_rows = sqlx::query(
-            r#"SELECT t."monitorId", m."name" AS "monitorName", ms."name" AS "statusName", t."startsAt"
-               FROM "MonitorStatusTimeline" t
-               INNER JOIN "Monitor" m ON m."_id" = t."monitorId"
-               LEFT JOIN "MonitorStatus" ms ON ms."_id" = t."monitorStatusId"
-               WHERE t."projectId" = $1 AND t."deletedAt" IS NULL
-               ORDER BY t."createdAt" DESC
-               LIMIT $2"#,
-        )
-        .bind(self.caller.project_id)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
-        let transitions: Vec<Value> = status_rows
-            .iter()
-            .map(|r| {
-                json!({
-                    "monitorId": r.try_get::<Uuid, _>("monitorId").map(|u| u.to_string()).unwrap_or_default(),
-                    "monitor": r.try_get::<Option<String>, _>("monitorName").ok().flatten(),
-                    "status": r.try_get::<Option<String>, _>("statusName").ok().flatten(),
-                    "startsAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("startsAt").ok().flatten().map(|t| t.to_rfc3339()),
+            self.run_ch_select(&query).await?
+        } else {
+            Vec::new()
+        };
+        let transitions: Vec<Value> = if let Some((service, props)) = &self.viewer_resource_access {
+            self.viewer_recent_monitor_transitions(service, props, limit)
+                .await?
+        } else {
+            let status_rows = sqlx::query(
+                r#"SELECT t."monitorId", m."name" AS "monitorName", ms."name" AS "statusName", t."startsAt"
+                   FROM "MonitorStatusTimeline" t
+                   INNER JOIN "Monitor" m ON m."_id" = t."monitorId"
+                   LEFT JOIN "MonitorStatus" ms ON ms."_id" = t."monitorStatusId"
+                   WHERE t."projectId" = $1 AND t."deletedAt" IS NULL
+                   ORDER BY t."createdAt" DESC
+                   LIMIT $2"#,
+            )
+            .bind(self.caller.project_id)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| format!("recent_changes monitor transitions failed: {e}"))?;
+            status_rows
+                .iter()
+                .map(|r| {
+                    json!({
+                        "monitorId": r.try_get::<Uuid, _>("monitorId").map(|u| u.to_string()).unwrap_or_default(),
+                        "monitor": r.try_get::<Option<String>, _>("monitorName").ok().flatten(),
+                        "status": r.try_get::<Option<String>, _>("statusName").ok().flatten(),
+                        "startsAt": r.try_get::<Option<chrono::DateTime<Utc>>, _>("startsAt").ok().flatten().map(|t| t.to_rfc3339()),
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        };
         let n = ch_changes.len() + transitions.len();
         Ok(json_outcome(
             json!({ "changeEvents": ch_changes, "monitorTransitions": transitions, "count": n }),
@@ -236,12 +249,13 @@ impl PgClickHouseToolExecutor {
         let Some(change_id) = arg_str(args, "changeId").or_else(|| arg_str(args, "id")) else {
             return Err("changeId is required.".to_string());
         };
-        let sql = format!(
-            "SELECT _id AS changeId, time, primaryEntityId AS serviceId, primaryEntityType, eventType AS changeType, title, description AS summary, attributes FROM ChangeEventV1 WHERE projectId = '{}' AND _id = '{}' LIMIT 1",
-            self.caller.project_id,
-            ch_escape(change_id)
+        let query = ChSelectQuery::new(
+            "_id AS changeId, time, primaryEntityId AS serviceId, primaryEntityType, eventType AS changeType, title, description AS summary, attributes",
+            "ChangeEventV1",
+            vec![format!("_id = '{}'", ch_escape(change_id))],
+            "LIMIT 1",
         );
-        let rows = self.run_ch_query(&sql).await?;
+        let rows = self.run_ch_select(&query).await?;
         let n = rows.len();
         Ok(json_outcome(
             json!({ "change": rows.into_iter().next() }),
@@ -264,7 +278,7 @@ impl PgClickHouseToolExecutor {
             self.caller.project_id,
             &map,
             Utc::now(),
-            |sql| async move { self.run_ch_query(&sql).await },
+            |query| async move { self.run_ch_select(&query).await },
         )
         .await
     }
@@ -274,11 +288,17 @@ impl PgClickHouseToolExecutor {
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
         let (start, end) = ch_time_window(args, 24 * 60);
-        let sql = format!(
-            "SELECT name, quantile(0.75)(value) AS p75, count() AS samples FROM MetricItemV3 WHERE projectId = '{}' AND name LIKE 'web.vital%' AND time >= parseDateTime64BestEffort('{start}') AND time <= parseDateTime64BestEffort('{end}') GROUP BY name LIMIT 20",
-            self.caller.project_id
+        let query = ChSelectQuery::new(
+            "name, quantile(0.75)(value) AS p75, count() AS samples",
+            "MetricItemV3",
+            vec![
+                "name LIKE 'web.vital%'".to_string(),
+                format!("time >= parseDateTime64BestEffort('{start}')"),
+                format!("time <= parseDateTime64BestEffort('{end}')"),
+            ],
+            "GROUP BY name LIMIT 20",
         );
-        let rows = self.run_ch_query(&sql).await?;
+        let rows = self.run_ch_select(&query).await?;
         let n = rows.len();
         Ok(json_outcome(json!({ "webVitals": rows, "count": n }), n))
     }
@@ -289,11 +309,17 @@ impl PgClickHouseToolExecutor {
     ) -> Result<ToolExecutionOutcome, String> {
         let limit = arg_limit(args, 30, 100);
         let (start, end) = ch_time_window(args, 60);
-        let sql = format!(
-            "SELECT name, avg(value) AS avgValue, count() AS samples FROM MetricItemV3 WHERE projectId = '{}' AND name LIKE 'container.%' AND time >= parseDateTime64BestEffort('{start}') AND time <= parseDateTime64BestEffort('{end}') GROUP BY name LIMIT {limit}",
-            self.caller.project_id
+        let query = ChSelectQuery::new(
+            "name, avg(value) AS avgValue, count() AS samples",
+            "MetricItemV3",
+            vec![
+                "name LIKE 'container.%'".to_string(),
+                format!("time >= parseDateTime64BestEffort('{start}')"),
+                format!("time <= parseDateTime64BestEffort('{end}')"),
+            ],
+            format!("GROUP BY name LIMIT {limit}"),
         );
-        let rows = self.run_ch_query(&sql).await?;
+        let rows = self.run_ch_select(&query).await?;
         let n = rows.len();
         Ok(json_outcome(json!({ "containers": rows, "count": n }), n))
     }
@@ -303,11 +329,17 @@ impl PgClickHouseToolExecutor {
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
         let (start, end) = ch_time_window(args, 24 * 60);
-        let sql = format!(
-            "SELECT name, avg(value) AS avgValue, min(value) AS minValue, max(value) AS maxValue FROM MetricItemV3 WHERE projectId = '{}' AND name LIKE '%transceiver%' AND time >= parseDateTime64BestEffort('{start}') AND time <= parseDateTime64BestEffort('{end}') GROUP BY name LIMIT 50",
-            self.caller.project_id
+        let query = ChSelectQuery::new(
+            "name, avg(value) AS avgValue, min(value) AS minValue, max(value) AS maxValue",
+            "MetricItemV3",
+            vec![
+                "name LIKE '%transceiver%'".to_string(),
+                format!("time >= parseDateTime64BestEffort('{start}')"),
+                format!("time <= parseDateTime64BestEffort('{end}')"),
+            ],
+            "GROUP BY name LIMIT 50",
         );
-        let rows = self.run_ch_query(&sql).await?;
+        let rows = self.run_ch_select(&query).await?;
         let n = rows.len();
         Ok(json_outcome(json!({ "transceivers": rows, "count": n }), n))
     }
@@ -506,12 +538,13 @@ impl PgClickHouseToolExecutor {
         if values.is_empty() {
             return Ok(json_outcome(json!({ "indicators": [], "count": 0 }), 0));
         }
-        let sql = format!(
-            "SELECT indicatorValue, indicatorType, confidence, feedName AS source FROM ThreatIntelIndicatorItemV1 WHERE projectId = '{}' AND indicatorValue IN ({}) LIMIT 50",
-            self.caller.project_id,
-            values.join(",")
+        let query = ChSelectQuery::new(
+            "indicatorValue, indicatorType, confidence, feedName AS source",
+            "ThreatIntelIndicatorItemV1",
+            vec![format!("indicatorValue IN ({})", values.join(","))],
+            "LIMIT 50",
         );
-        let rows = self.run_ch_query(&sql).await?;
+        let rows = self.run_ch_select(&query).await?;
         let n = rows.len();
         Ok(json_outcome(json!({ "indicators": rows, "count": n }), n))
     }

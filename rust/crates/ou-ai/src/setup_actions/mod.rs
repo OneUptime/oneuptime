@@ -40,6 +40,7 @@ pub mod workflow;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::{product_off_message, ServerProducts};
 use ou_db_pg::table_permission::ModelPermissions;
 use ou_db_pg::{
@@ -81,6 +82,8 @@ pub struct SetupActionContext {
     /// Whether it runs outside Ask AI's chat (`isOutsideChat`): an MCP client's, which draws no
     /// card, so what a card offers is said in words.
     pub is_outside_chat: bool,
+    /// Relays on-call policy runs into `ou-domain-incidents`' record feed.
+    pub run_feed: OnCallRunFeedRelay,
 }
 
 impl std::fmt::Debug for SetupActionContext {
@@ -260,9 +263,24 @@ pub trait SetupAction: Send + Sync + std::fmt::Debug {
     /// Whether it is one of the setup actions (`ObservabilityTool.setupAction`): it asks for
     /// the person's approval in every permission mode, Auto-run included, takes from the model
     /// only what its schema takes, and is part of its answer's plan. An action that is not
-    /// one asks only in Ask for approval, and runs at once in Auto-run.
+    /// one asks only in Ask for approval, and runs at once in Auto-run unless
+    /// [`Self::asks_in_every_mode`] says otherwise.
     fn is_setup_action(&self) -> bool {
         true
+    }
+    /// Whether the action strips arguments outside its schema before preparing and running
+    /// (`ObservabilityTool.takesOnlyItsSchema`).
+    fn takes_only_its_schema(&self) -> bool {
+        self.is_setup_action()
+    }
+    /// Whether this call asks for the person's approval in every permission mode, Auto-run
+    /// included (`ObservabilityTool.asksInEveryMode`).
+    async fn asks_in_every_mode(
+        &self,
+        _args: &Map<String, Value>,
+        _ctx: &SetupActionContext,
+    ) -> bool {
+        self.is_setup_action()
     }
     /// Its card's title, from its arguments (`buildActionTitle`).
     fn title(&self, args: &Map<String, Value>) -> Sentence;
@@ -372,6 +390,15 @@ pub fn update_permissions(table: &str) -> Vec<&'static str> {
     find_table(table)
         .map(|descriptor| {
             ModelPermissions::for_table(descriptor).names(DatabaseRequestType::Update)
+        })
+        .unwrap_or_default()
+}
+
+/// The permissions any of which lets one delete `table` (`getDeletePermissions`).
+pub fn delete_permissions(table: &str) -> Vec<&'static str> {
+    find_table(table)
+        .map(|descriptor| {
+            ModelPermissions::for_table(descriptor).names(DatabaseRequestType::Delete)
         })
         .unwrap_or_default()
 }

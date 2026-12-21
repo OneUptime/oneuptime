@@ -284,14 +284,13 @@ impl PgClickHouseToolExecutor {
         };
         let reason = arg_str(args, "reason");
         let escaped_id = ch_escape(change_id);
-        let sql = format!(
-            "SELECT _id, time, eventType, title, primaryEntityId, attributes \
-             FROM ChangeEventV1 \
-             WHERE projectId = '{}' AND _id = '{}' \
-             LIMIT 1",
-            self.caller.project_id, escaped_id
+        let query = ChSelectQuery::new(
+            "_id, time, eventType, title, primaryEntityId, attributes",
+            "ChangeEventV1",
+            vec![format!("_id = '{escaped_id}'")],
+            "LIMIT 1",
         );
-        let rows = self.run_ch_query(&sql).await?;
+        let rows = self.run_ch_select(&query).await?;
         let Some(first_row) = rows.first() else {
             return Err(format!(
                 "Nothing was rolled back: change \"{change_id}\" was not found in this project."
@@ -312,16 +311,16 @@ impl PgClickHouseToolExecutor {
 
         // Refuse if a later non-failed/non-cancelled change touched the same Deployment.
         let since_iso = change.time.to_rfc3339();
-        let later_sql = format!(
-            "SELECT _id, time, eventType, title, primaryEntityId, attributes \
-             FROM ChangeEventV1 \
-             WHERE projectId = '{}' AND time > parseDateTime64BestEffort('{}', 9, 'UTC') \
-             ORDER BY time ASC LIMIT {}",
-            self.caller.project_id,
-            ch_escape(&since_iso),
-            MAX_LATER_CHANGES_READ
+        let later_query = ChSelectQuery::new(
+            "_id, time, eventType, title, primaryEntityId, attributes",
+            "ChangeEventV1",
+            vec![format!(
+                "time > parseDateTime64BestEffort('{}', 9, 'UTC')",
+                ch_escape(&since_iso)
+            )],
+            format!("ORDER BY time ASC LIMIT {MAX_LATER_CHANGES_READ}"),
         );
-        let later_rows = self.run_ch_query(&later_sql).await?;
+        let later_rows = self.run_ch_select(&later_query).await?;
         let later_changes: Vec<RecordedChange> = later_rows
             .iter()
             .filter_map(parse_recorded_change)

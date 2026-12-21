@@ -81,6 +81,23 @@ pub trait ObservabilityToolExecutor: Send + Sync + std::fmt::Debug {
     fn for_company_ai_chat_readers(&self) -> Option<Arc<dyn ObservabilityToolExecutor>> {
         None
     }
+
+    /// Whether this executor is the live PostgreSQL/ClickHouse toolbox (`ProjectScopedToolExecutor`)
+    /// rather than a test double.
+    fn is_live_toolbox(&self) -> bool {
+        false
+    }
+
+    /// Returns a viewer-scoped executor bound to `service` and `props` in `project_id` when backed
+    /// by live PostgreSQL/ClickHouse, or `None` for test doubles.
+    fn for_viewer(
+        &self,
+        _service: Arc<ou_db_pg::PgService>,
+        _props: ou_db_pg::InteractionProps,
+        _project_id: uuid::Uuid,
+    ) -> Option<Arc<dyn ObservabilityToolExecutor>> {
+        None
+    }
 }
 
 /// External read-only MCP tool passed into `AgenticStepRunner`.

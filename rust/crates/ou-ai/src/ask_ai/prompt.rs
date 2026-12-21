@@ -146,12 +146,9 @@ const HARD_RULES: &str = "## Hard rules
 /// The fifth rule, in a conversation that may change something but is offered no action.
 const CONVERSATION_ONLY_READS: &str = "5. This conversation is READ-ONLY: Ask AI on this OneUptime server has only read tools. You cannot modify anything, and you must not claim to have taken any action. If the user asks you to create an incident or an alert, acknowledge or resolve one, post a note, start an investigation, change code, set up a monitor, paging or a status page, or make any other change, say that Ask AI on this server cannot make changes, and that they can make the change themselves in the OneUptime Dashboard.";
 
-/// The changes Node's Ask AI made that no tool here does, said where the actions are listed.
-const CHANGES_NOT_MADE_HERE: &str = "creating an incident or an alert, linking one to the resources it is about, acknowledging or resolving one, posting a note or a status update, paging on-call, running a runbook, starting an investigation, changing code, or changing a workflow";
-
-/// The action that builds a workflow, listed on its own (`ACTION_LIST`'s "build or change
-/// workflows").
+/// The actions that build or update a workflow (`ACTION_LIST`'s "build or change workflows").
 const CREATE_WORKFLOW: &str = "create_workflow";
+const UPDATE_WORKFLOW: &str = "update_workflow";
 
 /// What each action offered sets up, as the action list names it (`ACTION_LIST`).
 fn action_phrase(name: &str) -> Option<&'static str> {
@@ -165,25 +162,47 @@ fn action_phrase(name: &str) -> Option<&'static str> {
     }
 }
 
-/// The actions offered, as a list in a sentence: building a workflow, then what each setup
-/// action sets up, with its tool.
+/// The actions offered, as a list in a sentence: workflow actions, operational actions, and
+/// what each setup action sets up.
 fn action_list(actions: &[String]) -> String {
-    let phrases: Vec<String> = actions
+    let setup_phrases: Vec<String> = actions
         .iter()
-        .filter(|name| name.as_str() != CREATE_WORKFLOW)
-        .map(|name| match action_phrase(name) {
-            Some(phrase) => format!("{phrase} ({name})"),
-            None => name.clone(),
+        .filter_map(|name| action_phrase(name).map(|phrase| format!("{phrase} ({name})")))
+        .collect();
+    let operational: Vec<&str> = actions
+        .iter()
+        .map(String::as_str)
+        .filter(|name| {
+            *name != CREATE_WORKFLOW && *name != UPDATE_WORKFLOW && action_phrase(name).is_none()
         })
         .collect();
     let builds_workflows = actions.iter().any(|name| name == CREATE_WORKFLOW);
-    match (builds_workflows, phrases.is_empty()) {
-        (true, true) => format!("build workflows ({CREATE_WORKFLOW})"),
-        (true, false) => format!(
-            "build workflows ({CREATE_WORKFLOW}), and set things up - {}",
-            phrases.join(", ")
-        ),
-        (false, _) => format!("set things up - {}", phrases.join(", ")),
+    let updates_workflows = actions.iter().any(|name| name == UPDATE_WORKFLOW);
+    let mut parts = Vec::new();
+    match (builds_workflows, updates_workflows) {
+        (true, true) => {
+            parts.push(format!(
+                "build or change workflows ({CREATE_WORKFLOW}, {UPDATE_WORKFLOW})"
+            ));
+        }
+        (true, false) => parts.push(format!("build workflows ({CREATE_WORKFLOW})")),
+        (false, true) => parts.push(format!("change workflows ({UPDATE_WORKFLOW})")),
+        (false, false) => {}
+    }
+    if !operational.is_empty() {
+        parts.push(operational.join(", "));
+    }
+    if !setup_phrases.is_empty() {
+        parts.push(format!("set things up - {}", setup_phrases.join(", ")));
+    }
+    match parts.len() {
+        0 => String::new(),
+        1 => parts.remove(0),
+        2 => format!("{} and {}", parts[0], parts[1]),
+        _ => {
+            let last = parts.pop().unwrap_or_default();
+            format!("{}, and {last}", parts.join(", "))
+        }
     }
 }
 
@@ -217,20 +236,15 @@ fn action_guidance(
     if let Some(chat_app) = chat_app {
         return chat_app_action_guidance(chat_app);
     }
-    let not_here = format!(
-        "Any other change - {CHANGES_NOT_MADE_HERE} - is not available on this OneUptime server: say so, and that they can make it themselves in the OneUptime Dashboard."
-    );
     match mode {
-        PermissionMode::ReadOnly => format!(
-            "5. This conversation is READ-ONLY. You have only read tools — you cannot modify anything, and you must not claim to have taken any action. If the user asks you to set up a monitor or build a workflow, say that this conversation is Read-only, and that setting its permission mode to Ask to act, in the menu beside the box they type in, lets you propose the change for them to approve. {not_here}"
-        ),
+        PermissionMode::ReadOnly => "5. This conversation is READ-ONLY. You have only read tools — you cannot modify anything, and you must not claim to have taken any action. If the user asks you to take an action, say that this conversation is Read-only, and that setting its permission mode to Ask to act, in the menu beside the box they type in, lets you propose the change for them to approve.".to_string(),
         _ if actions.is_empty() => CONVERSATION_ONLY_READS.to_string(),
         PermissionMode::AutoRun => format!(
-            "5. You can take actions: {}. Actions you request run IMMEDIATELY without a separate confirmation, except the setup actions, which always wait for the person's approval on a card. Because of that, only take an action the user clearly asked for; if intent is ambiguous, ask a clarifying question instead of acting. Read the relevant data first before acting on it. After an action succeeds, say in one sentence what you did. {not_here}",
+            "5. You can take actions: {}. Actions you request run IMMEDIATELY without a separate confirmation, except the setup actions and high-risk Data Security changes, which always wait for the person's approval on a card. Because of that, only take an action the user clearly asked for; if intent is ambiguous, ask a clarifying question instead of acting. Read the relevant data first before acting on it. After an action succeeds, say in one sentence what you did.",
             action_list(actions)
         ),
         PermissionMode::AskForApproval => format!(
-            "5. You can take actions: {}. When the user asks you to act, call the appropriate tool — the user is shown an approval card and must APPROVE each action before it runs, so propose the action rather than asking \"should I?\" in prose. The card already says what the action will do: do not describe it again before it, and do not ask for approval in words. Read the relevant data first before acting on it. If an action is denied, say in one sentence that it was not done, and continue helping. Never claim an action happened unless the tool result confirms it. {not_here}",
+            "5. You can take actions: {}. When the user asks you to act, call the appropriate tool — the user is shown an approval card and must APPROVE each action before it runs, so propose the action rather than asking \"should I?\" in prose. The card already says what the action will do: do not describe it again before it, and do not ask for approval in words. Read the relevant data first before acting on it. If an action is denied, say in one sentence that it was not done, and continue helping. Never claim an action happened unless the tool result confirms it.",
             action_list(actions)
         ),
     }
@@ -313,15 +327,17 @@ fn setup_section(actions: &[String], has: &impl Fn(&str) -> bool) -> Option<Stri
     Some(lines.join("\n"))
 }
 
-/// How a workflow is built from a conversation (`WORKFLOWS_SECTION`, #5945), said only where
-/// it can be: with `create_workflow` and the reads its draft is written with offered. Changing
-/// a workflow is not offered on this server.
+/// How a workflow is built or updated from a conversation (`WORKFLOWS_SECTION`, #5945), said
+/// only where it can be: with `create_workflow` (or `update_workflow`) and the reads its draft
+/// is written with offered.
 fn workflows_section(actions: &[String], has: &impl Fn(&str) -> bool) -> Option<String> {
-    let offered = actions.iter().any(|name| name == CREATE_WORKFLOW)
+    let offers_create = actions.iter().any(|name| name == CREATE_WORKFLOW);
+    let offers_update = actions.iter().any(|name| name == UPDATE_WORKFLOW);
+    let offered = (offers_create || offers_update)
         && has("find_workflow_components")
         && has("check_workflow_draft");
     offered.then(|| {
-        [
+        let mut lines = vec![
             "## Workflows",
             "",
             "- Asked to build a workflow or an automation: find its trigger and steps with find_workflow_components, read each one's settings and outputs with componentIds, write the draft, and check it with check_workflow_draft. Then create_workflow. Do not describe the plan and wait to be told to go on: the approval card is that question.",
@@ -329,9 +345,13 @@ fn workflows_section(actions: &[String], has: &impl Fn(&str) -> bool) -> Option<
             "- A setting that takes the ID of a record of the project takes its ID. Read it with a query tool, or ask, rather than inventing one.",
             "- Never ask for a password, API token or webhook URL in this conversation, and leave those settings out. Say which step's setting the user has to fill in, in the Builder.",
             "- A new workflow starts turned off, and you cannot turn one on. Say so, and tell the user to read it in its Builder and use the Enabled switch.",
-            "- Changing a workflow that exists is not available on this OneUptime server: say so, and that they can change it themselves in its Builder.",
-        ]
-        .join("\n")
+        ];
+        if offers_update {
+            lines.push(
+                "- Asked to change a workflow that exists: read it first with query_workflows (with includeSteps=true), check the updated draft with check_workflow_draft, and then call update_workflow.",
+            );
+        }
+        lines.join("\n")
     })
 }
 
@@ -894,7 +914,6 @@ mod tests {
         assert!(text.contains("must APPROVE each action before it runs"));
         assert!(text.contains("## Setting things up"));
         assert!(text.contains("query_monitors finds monitors by name"));
-        assert!(text.contains("is not available on this OneUptime server"));
         assert!(!text.contains("This conversation is READ-ONLY"));
         assert!(!text.contains("create_incident"));
 
@@ -922,12 +941,16 @@ mod tests {
             &reads,
             None,
             PermissionMode::AutoRun,
-            &["set_up_website_monitoring", "create_workflow"],
+            &[
+                "set_up_website_monitoring",
+                "create_workflow",
+                "update_workflow",
+            ],
         );
-        assert!(text.contains("5. You can take actions: build workflows (create_workflow), and set things up - a website or API monitor (set_up_website_monitoring)."), "{text}");
+        assert!(text.contains("5. You can take actions: build or change workflows (create_workflow, update_workflow) and set things up - a website or API monitor (set_up_website_monitoring)."), "{text}");
         assert!(text.contains("## Workflows"));
         assert!(text.contains("check it with check_workflow_draft. Then create_workflow."));
-        assert!(text.contains("changing code, or changing a workflow - is not available"));
+        assert!(text.contains("call update_workflow."));
         assert!(text.contains("## Setting things up"));
         let without_reads = prompt_in(
             &[],
@@ -942,7 +965,7 @@ mod tests {
         );
         let read_only = prompt_in(&reads, None, PermissionMode::ReadOnly, &[]);
         assert!(!read_only.contains("## Workflows"));
-        assert!(read_only.contains("set up a monitor or build a workflow"));
+        assert!(read_only.contains("If the user asks you to take an action"));
     }
 
     #[test]

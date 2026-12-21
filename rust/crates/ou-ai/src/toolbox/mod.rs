@@ -12,6 +12,7 @@ mod data_security_writes;
 mod executor;
 mod metadata;
 mod pg_tools;
+mod pg_viewer_reads;
 mod rollback_and_code_writes;
 
 pub use backends::*;

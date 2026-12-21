@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::{product_off_message, ProductKey, ServerProducts};
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use parking_lot::Mutex;
@@ -51,15 +52,15 @@ use crate::setup_actions::workflow::{
     check_workflow_draft_text, find_workflow_components, is_workflow_read, CHECK_WORKFLOW_DRAFT,
 };
 use crate::setup_actions::{
-    action, arguments_the_schema_takes, check_before_approval, order_for_run, setup_action,
-    PlannedCall, SetupAction, SetupActionContext,
+    arguments_the_schema_takes, check_before_approval, order_for_run, setup_action, PlannedCall,
+    SetupAction, SetupActionContext,
 };
 use crate::tokens::{count, AiTokenUsageSum};
 use crate::tool_frame::{fit_to_frame, frame};
 use crate::toolbox::TOOL_CREATES_NOT_WIRED_MESSAGE;
 
 use super::actions::{
-    is_action, not_served_told_model, offered_actions, ActionDecision, ActionStatus,
+    ask_ai_action, is_action, not_served_told_model, offered_actions, ActionDecision, ActionStatus,
     PermissionMode, ToolActions, DENIED_SUMMARY, DENIED_TOLD_MODEL, READ_ONLY_SUMMARY,
     READ_ONLY_TOLD_MODEL,
 };
@@ -138,6 +139,8 @@ pub struct ActionDeps {
     pub public_origin: Option<String>,
     /// What the project's plan holds a setup to before its card is shown.
     pub plan_limits: crate::setup_actions::plan_limits::PlanLimits,
+    /// Relays on-call policy runs into `ou-domain-incidents`' record feed.
+    pub run_feed: OnCallRunFeedRelay,
 }
 
 impl std::fmt::Debug for ActionDeps {
@@ -342,7 +345,7 @@ impl Turn {
         self.offered_actions()
             .iter()
             .any(|offered| offered.name == name)
-            .then(|| action(name))
+            .then(|| ask_ai_action(name))
             .flatten()
     }
 
@@ -364,6 +367,7 @@ impl Turn {
             public_origin: deps.public_origin.clone(),
             plan_limits: deps.plan_limits.clone(),
             is_outside_chat: false,
+            run_feed: deps.run_feed.clone(),
         })
     }
 }
@@ -1400,19 +1404,21 @@ impl ActionGate for TurnActionGate {
                 counted: true,
             };
         };
-        // A setup action takes from the model only what its schema takes, then what its
-        // prepare works out, read as the person: what the person approves is what runs.
-        let arguments = if action.is_setup_action() {
+        // A setup action or Data Security action takes from the model only what its schema
+        // takes, then what its prepare works out, read as the person: what the person approves
+        // is what runs.
+        let arguments = if action.takes_only_its_schema() {
             arguments_the_schema_takes(action, &call.arguments)
         } else {
             call.arguments.clone()
         };
         let prepared = action.prepare(arguments, &ctx).await;
         call.arguments = prepared.arguments;
-        // Asked for approval: every action in Ask for approval, and a setup action in every
-        // mode. Auto-run runs any other at once, recorded as approved just before it runs.
-        let asks_for_approval = action.is_setup_action()
-            || turn.request.permission_mode == PermissionMode::AskForApproval;
+        // Asked for approval: every action in Ask for approval, plus setup actions and
+        // high-risk Data Security actions in every mode. Auto-run runs any other at once,
+        // recorded as approved just before it runs.
+        let asks_for_approval = turn.request.permission_mode == PermissionMode::AskForApproval
+            || action.asks_in_every_mode(&call.arguments, &ctx).await;
         if !asks_for_approval {
             turn.tally.lock().tool_actions.upsert(
                 call,
