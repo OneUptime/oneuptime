@@ -609,20 +609,17 @@ pub(super) async fn controller_connection_test(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, props, mut payload) =
+    let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, false).await?;
     assert_can_operate_controllers(&props, &project_id)?;
-    payload.insert("_projectId".to_string(), json!(project_id));
-    payload.insert(
-        "_encryptionSecret".to_string(),
-        json!(state.config.encryption_secret),
-    );
-    if let Some(ref prev) = state.config.previous_encryption_secret {
-        payload.insert("_previousEncryptionSecret".to_string(), json!(prev));
-    }
+    let ctx = ConnectionTestContext {
+        project_id: Some(project_id),
+        encryption_secret: Some(state.config.encryption_secret.clone()),
+        previous_encryption_secret: state.config.previous_encryption_secret.clone(),
+    };
     let res = state
         .controller_prober
-        .test_connection(&Value::Object(payload))
+        .test_connection(&ctx, &Value::Object(payload))
         .await?;
     Ok(Json(res))
 }

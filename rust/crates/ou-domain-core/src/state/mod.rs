@@ -822,5 +822,15 @@ mod tests {
         assert!(!user_dbg.contains("challenge-secret-xyz"));
         assert!(!user_dbg.contains("reset-token-secret"));
         assert!(!user_dbg.contains("JBSWY3DPEHPK3PXP"));
+
+        let ctx = ConnectionTestContext {
+            project_id: Some("11111111-1111-4111-8111-111111111111".to_string()),
+            encryption_secret: Some("primary-secret-value".to_string()),
+            previous_encryption_secret: Some("previous-secret-value".to_string()),
+        };
+        let ctx_dbg = format!("{ctx:?}");
+        assert!(ctx_dbg.contains("[REDACTED]"));
+        assert!(!ctx_dbg.contains("primary-secret-value"));
+        assert!(!ctx_dbg.contains("previous-secret-value"));
     }
 }

@@ -49,7 +49,9 @@ use crate::openstack_reach::{
     ReachPart,
 };
 use crate::shown_image_access::{build_pg_service, enrich_props_for_project};
-use crate::state::{CoreDomainState, NetworkDiscoveryImportRecord, ResourceAiAgentRecord};
+use crate::state::{
+    ConnectionTestContext, CoreDomainState, NetworkDiscoveryImportRecord, ResourceAiAgentRecord,
+};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_permitted_in_project,

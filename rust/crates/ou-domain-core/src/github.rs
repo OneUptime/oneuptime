@@ -27,7 +27,7 @@ use ou_code_host::github::app::slugify_app_name;
 pub use ou_code_host::github::oauth::GITHUB_INSTALLATIONS_UNREADABLE_MESSAGE;
 use ou_code_host::github::oauth::{GitHubOAuthClient, GitHubOAuthConfig, GitHubOAuthError};
 use ou_code_host::webhooks::{self, WebhookRepository};
-use ou_crypto::{decrypt_with_rotation, timing_safe_equal};
+use ou_crypto::{read_stored_value, timing_safe_equal};
 use ou_db_ch::{
     build_deployment_status_change_entry, build_release_change_entry,
     parse_github_deployment_status, parse_github_release, write_change_event_to_clickhouse,
@@ -1567,14 +1567,20 @@ fn code_repo_matches_payload(
         && same(&candidate.repository_name, &named.repository_name)
 }
 
-fn decrypt_repo_secret(state: &CoreDomainState, raw: &str) -> String {
+fn decrypt_repo_secret(state: &CoreDomainState, raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    decrypt_with_rotation(
+    if trimmed.is_empty() {
+        return None;
+    }
+    let secret = read_stored_value(
         trimmed,
         &state.config.encryption_secret,
         state.config.previous_encryption_secret.as_deref(),
-    )
-    .unwrap_or_else(|_| trimmed.to_string())
+    );
+    if secret.is_none() {
+        tracing::warn!("Could not decrypt stored code repository webhook secret; refusing webhook");
+    }
+    secret
 }
 
 /// `POST /api/{gitlab,forgejo,gitea}/webhook[/{codeRepositoryId}]` (`#14455` Finding 5).
@@ -1669,7 +1675,9 @@ pub async fn handle_code_host_webhook(
                 .is_none_or(|named| code_repo_matches_payload(provider, candidate, named))
         })
         .find(|candidate| {
-            let secret = decrypt_repo_secret(state, &candidate.secret_token);
+            let Some(secret) = decrypt_repo_secret(state, &candidate.secret_token) else {
+                return false;
+            };
             match provider {
                 CodeHostWebhookProvider::GitLab => {
                     let token = headers.get("x-gitlab-token").and_then(|v| v.to_str().ok());
