@@ -14,7 +14,7 @@
 use crate::admin_health::{iso, js_number, parse_time};
 use chrono::NaiveDate;
 use fred::interfaces::ClientLike;
-use fred::types::{ClusterHash, CustomCommand};
+use fred::types::{ClusterHash, CustomCommand, Value as Reply};
 use futures::TryStreamExt;
 use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::ClickHouseClient;
@@ -790,8 +790,7 @@ pub fn valkey_command_refusal(command: &str, args: &[String], read_only: bool) -
 }
 
 /// A Valkey reply as `ioredis` answers one: text, numbers, arrays and maps.
-pub fn valkey_reply_json(reply: &fred::types::Value) -> Value {
-    use fred::types::Value as Reply;
+pub fn valkey_reply_json(reply: &Reply) -> Value {
     match reply {
         Reply::Null => Value::Null,
         Reply::Boolean(flag) => json!(flag),

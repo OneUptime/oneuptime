@@ -20,11 +20,6 @@ use ou_notifications::email_templates::EmailEnvelope;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-/// Refusal when a project billed via a cloud marketplace requests an AI credit
-/// top-up before marketplace usage reporting is wired into `ou-app`.
-pub const MARKETPLACE_AI_RECHARGE_UNAVAILABLE: &str =
-    "Cloud marketplace AI credit recharges are not wired on this server yet.";
-
 /// Message shown to cardholders when Stripe requires 3DS / SCA action.
 const REQUIRES_ACTION_MESSAGE: &str =
     "Your card requires additional authentication to complete this payment.";

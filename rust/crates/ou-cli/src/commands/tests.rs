@@ -12,6 +12,7 @@ use axum::{
     Json, Router,
 };
 use std::future::IntoFuture;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tempfile::tempdir;
 use tokio::net::TcpListener;
@@ -26,8 +27,6 @@ fn args(list: &[&str]) -> Vec<String> {
 /// against a real server are in `tests/real_server/`.
 #[tokio::test]
 async fn failure_paths_retries_idempotency_and_hints() -> Result<(), Box<dyn std::error::Error>> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
     let dsym_attempts = Arc::new(AtomicUsize::new(0));
     let dsym_attempts_cl = Arc::clone(&dsym_attempts);
 
@@ -2267,7 +2266,6 @@ fn a_followed_row_is_its_log_line_in_every_format_but_json(
 #[tokio::test]
 async fn logs_follow_streams_deduplicates_handles_429_and_stops_cleanly(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     let poll_count = Arc::new(AtomicUsize::new(0));
     let seen_cursors = Arc::new(Mutex::new(Vec::<String>::new()));
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);

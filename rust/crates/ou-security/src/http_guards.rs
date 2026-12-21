@@ -316,6 +316,7 @@ fn build_body_route_patterns() -> HashMap<String, Vec<CompiledBodyRoutePattern>>
             "/runbook-agent-ingest/*",
             "/kubernetes-ai-agent-ingest/*",
             "/resource-ai-agent-ingest/*",
+            "/host-ai-agent-ingest/*",
             "/api/ai-agent-data/*",
             "/api/ai-agent-task/*",
             "/api/ai-agent-task-log/*",
@@ -1142,5 +1143,26 @@ mod tests {
         assert_eq!(writer.write(b"abc").ok(), Some(3));
         assert!(writer.flush().is_ok());
         assert_eq!(writer.buf, b"abc");
+    }
+
+    #[test]
+    fn host_ai_agent_ingest_routes_receive_large_body_limit() {
+        let ordinary = RequestBodyLimit::ordinary();
+        for path in [
+            "/host-ai-agent-ingest",
+            "/host-ai-agent-ingest/",
+            "/host-ai-agent-ingest/job/HostJob_5/heartbeat",
+            "/HOST-AI-AGENT-INGEST/job/HostJob_3/result",
+        ] {
+            assert_eq!(
+                request_body_limit_for_path(path, ordinary),
+                RequestBodyLimit::large(),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            request_body_limit_for_path("/host-ai-agent-ingest-other", ordinary),
+            ordinary
+        );
     }
 }

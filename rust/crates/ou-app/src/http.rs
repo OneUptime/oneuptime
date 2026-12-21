@@ -854,11 +854,6 @@ fn is_json_response(response: &Response) -> bool {
         })
 }
 
-fn is_host_ai_agent_ingest_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    lower == "/host-ai-agent-ingest" || lower.starts_with("/host-ai-agent-ingest/")
-}
-
 /// Applies Node's per-route request body limits (`RequestBodyLimit.ts`): 1 MiB
 /// by default (`REQUEST_BODY_MAX_BYTES`), 50 MiB for large routes (including
 /// `/kubernetes-ai-agent-ingest/*`, `/resource-ai-agent-ingest/*`, and
@@ -873,11 +868,7 @@ async fn request_body_limit(
 ) -> Response {
     let (limit, is_ingest) = {
         let path = request.uri().path();
-        let limit = if is_host_ai_agent_ingest_path(path) {
-            RequestBodyLimit::large()
-        } else {
-            request_body_limit_for_path(path, settings.ordinary_body_limit())
-        };
+        let limit = request_body_limit_for_path(path, settings.ordinary_body_limit());
         (limit, is_ingest_request_path(path))
     };
 
