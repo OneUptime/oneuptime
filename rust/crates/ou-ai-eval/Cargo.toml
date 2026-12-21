@@ -19,19 +19,26 @@ doc = false
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
+hex.workspace = true
+hmac.workspace = true
 ou-ai = { version = "18.8.0", path = "../ou-ai" }
+ou-code-host.workspace = true
 ou-config.workspace = true
 ou-data-classifier.workspace = true
 ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform" }
 ou-frontend-host = { version = "18.8.0", path = "../ou-frontend-host" }
 ou-http-kit.workspace = true
+ou-kubectl-policy.workspace = true
+ou-mcp = { version = "18.8.0", path = "../ou-mcp" }
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-runbook.workspace = true
 parking_lot.workspace = true
 regex-automata.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 sqlx.workspace = true
+subtle.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 unicode-normalization.workspace = true

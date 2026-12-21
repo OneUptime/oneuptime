@@ -40,7 +40,7 @@ use uuid::Uuid;
 pub use trust::{
     is_allowlisted_task_type, lane_label, lane_summary, parse_task_type, score, AutonomyDemotion,
     AutonomyTaskOutcome, AutonomyTrustEvaluation, AutonomyTrustLevel, AutonomyTrustThresholds,
-    DEFAULT_AUTO_MERGE_ALLOWLISTED_TASK_TYPES,
+    AUTONOMY_LEVEL3_HARD_MIN_SAMPLE_SIZE, DEFAULT_AUTO_MERGE_ALLOWLISTED_TASK_TYPES,
 };
 
 use crate::api::AUTHENTICATION_REQUIRED_MESSAGE;

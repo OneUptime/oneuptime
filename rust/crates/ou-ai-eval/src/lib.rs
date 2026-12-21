@@ -21,6 +21,7 @@
 pub mod ask_ai;
 pub mod benchmark;
 pub mod cli;
+pub mod closed_loop;
 pub mod code_agent;
 pub mod data_security;
 pub mod fast_model;

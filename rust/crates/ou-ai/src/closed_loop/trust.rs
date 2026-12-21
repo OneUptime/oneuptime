@@ -176,6 +176,11 @@ pub struct AutonomyTrustThresholds {
     pub demotion_cooldown_hours: i64,
 }
 
+/// Hard minimum sample floor for Level 3 policy-gated auto-merge
+/// (`AUTONOMY_LEVEL3_HARD_MIN_SAMPLE_SIZE`): callers can never weaken Level 3 below 20
+/// decided pull requests, 20 CI observations, or 20 settled production verifications.
+pub const AUTONOMY_LEVEL3_HARD_MIN_SAMPLE_SIZE: u64 = 20;
+
 /// The default lookback (`DEFAULT_AUTONOMY_LOOKBACK_WINDOW_DAYS`).
 pub(super) const DEFAULT_AUTONOMY_LOOKBACK_WINDOW_DAYS: i64 = 90;
 
@@ -215,6 +220,29 @@ impl AutonomyTrustThresholds {
                 days
             },
             ..Self::default()
+        }
+    }
+
+    /// Clamps `self` so Level 3's hard minimum sample floor
+    /// ([`AUTONOMY_LEVEL3_HARD_MIN_SAMPLE_SIZE`]) can never be bypassed (`resolveThresholds`).
+    #[must_use]
+    pub fn clamped(&self) -> Self {
+        Self {
+            lookback_window_days: if self.lookback_window_days < 1 {
+                DEFAULT_AUTONOMY_LOOKBACK_WINDOW_DAYS
+            } else {
+                self.lookback_window_days
+            },
+            level3_min_sample_size: self
+                .level3_min_sample_size
+                .max(AUTONOMY_LEVEL3_HARD_MIN_SAMPLE_SIZE),
+            level3_min_ci_observed: self
+                .level3_min_ci_observed
+                .max(AUTONOMY_LEVEL3_HARD_MIN_SAMPLE_SIZE),
+            level3_min_settled_verifications: self
+                .level3_min_settled_verifications
+                .max(AUTONOMY_LEVEL3_HARD_MIN_SAMPLE_SIZE),
+            ..*self
         }
     }
 }
@@ -411,6 +439,8 @@ pub fn score(
     thresholds: &AutonomyTrustThresholds,
     now: DateTime<Utc>,
 ) -> AutonomyTrustEvaluation {
+    let clamped_thresholds = thresholds.clamped();
+    let thresholds = &clamped_thresholds;
     let window_start = now - Duration::days(thresholds.lookback_window_days);
     let target_project = normalize_id(project_id);
     let target_repository = normalize_id(code_repository_id);
@@ -1027,5 +1057,44 @@ mod tests {
         assert_eq!(AutonomyTrustLevel::from_json(&json!(2.5)), None);
         assert_eq!(AutonomyTrustLevel::from_json(&json!(4)), None);
         assert_eq!(AutonomyTrustLevel::from_json(&json!("2")), None);
+    }
+
+    #[test]
+    fn level3_hard_sample_floor_cannot_be_lowered_below_20() {
+        let now = Utc::now();
+        let outcomes: Vec<AutonomyTaskOutcome> = (1..=12)
+            .map(|index| outcome(index, "merged", Some("Green"), Some("Verified"), index, now))
+            .collect();
+        let tampered = AutonomyTrustThresholds {
+            level3_min_sample_size: 5,
+            level3_min_ci_observed: 5,
+            level3_min_settled_verifications: 5,
+            ..AutonomyTrustThresholds::default()
+        };
+        assert_eq!(
+            tampered.clamped().level3_min_sample_size,
+            AUTONOMY_LEVEL3_HARD_MIN_SAMPLE_SIZE
+        );
+        assert_eq!(
+            tampered.clamped().level3_min_ci_observed,
+            AUTONOMY_LEVEL3_HARD_MIN_SAMPLE_SIZE
+        );
+        assert_eq!(
+            tampered.clamped().level3_min_settled_verifications,
+            AUTONOMY_LEVEL3_HARD_MIN_SAMPLE_SIZE
+        );
+        let evaluation = score(
+            "project",
+            "project-scope",
+            CodeFixTaskType::ImproveLogging,
+            &outcomes,
+            None,
+            &tampered,
+            now,
+        );
+        assert_eq!(
+            evaluation.earned_level,
+            AutonomyTrustLevel::AutoPullRequestWithCiRepair
+        );
     }
 }

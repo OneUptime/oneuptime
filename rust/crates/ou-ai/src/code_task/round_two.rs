@@ -287,7 +287,7 @@ pub(super) fn format_redacted_diff_summary_within(
 
 /// One occurrence of the exception since the deploy (`PostDeployExceptionSample`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct PostDeployException {
+pub struct PostDeployException {
     pub exception_type: Option<String>,
     pub message: Option<String>,
     pub stack_trace: Option<String>,
@@ -298,7 +298,7 @@ pub(super) struct PostDeployException {
 /// What production showed, as the second round is told it (`buildPostDeployTelemetrySummary`'s
 /// input).
 #[derive(Debug, Clone, Copy)]
-pub(super) struct PostDeployTelemetry<'a> {
+pub struct PostDeployTelemetry<'a> {
     pub production_check: FixProductionCheck,
     pub production_summary: Option<&'a str>,
     pub deployed_version: Option<&'a str>,
@@ -454,7 +454,7 @@ fn baseline_facts(baseline: &Value) -> Option<String> {
 /// (`buildPostDeployTelemetrySummary`): the check, the deploy, the verdict, what the check
 /// measured before the merge, and - unless left out - the latest occurrences with their stack
 /// traces.
-pub(super) fn build_post_deploy_telemetry_summary(telemetry: &PostDeployTelemetry<'_>) -> String {
+pub fn build_post_deploy_telemetry_summary(telemetry: &PostDeployTelemetry<'_>) -> String {
     let mut lines: Vec<String> = vec![format!(
         "Production verification check: {}",
         telemetry.production_check.as_str()

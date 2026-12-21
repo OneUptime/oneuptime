@@ -4,6 +4,7 @@
 use ou_ai_eval::ask_ai::{run_ask_ai_cli, AskAiCliError, ASK_AI_OUTPUT_PATH};
 use ou_ai_eval::benchmark::{run_benchmark_cli, BenchmarkCliError, BENCHMARK_OUTPUT_PATH};
 use ou_ai_eval::cli::process_env;
+use ou_ai_eval::closed_loop::{run_closed_loop_cli, ClosedLoopCliError, CLOSED_LOOP_OUTPUT_PATH};
 use ou_ai_eval::code_agent::{
     run_code_agent_cli, CodeAgentCliError, CODE_AGENT_BENCHMARK_OUTPUT_PATH,
 };
@@ -29,6 +30,7 @@ fn print_usage() {
             "  ask-ai          Ask AI setup & how-do-I eval (npm run ask-ai-eval)\n",
             "  data-security   Data Security AI eval across 21 features (npm run ai-data-security-eval)\n",
             "  fast-model      Fast model eval for classification & grading (npm run ai-fast-model-eval)\n",
+            "  closed-loop     Deterministic 8-scenario closed-loop reliability & chaos benchmark\n",
         )
     );
 }
@@ -131,6 +133,17 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        "closed-loop" => match run_closed_loop_cli(rest, Path::new(CLOSED_LOOP_OUTPUT_PATH)) {
+            Ok(code) => code,
+            Err(ClosedLoopCliError::Usage(err)) => {
+                eprintln!("{err}");
+                1
+            }
+            Err(ClosedLoopCliError::Runtime(err)) => {
+                eprintln!("Closed-loop benchmark failed:\n{err}");
+                1
+            }
+        },
         other => {
             eprintln!("Unknown subcommand \"{other}\".");
             print_usage();

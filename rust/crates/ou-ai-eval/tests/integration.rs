@@ -22,6 +22,11 @@ use ou_ai::investigation_recording::{
 use ou_ai_eval::ask_ai::{run_ask_ai_cli, AskAiCliError};
 use ou_ai_eval::benchmark::{run_benchmark_cli, BenchmarkCliError};
 use ou_ai_eval::cli::EvalEnvironment;
+use ou_ai_eval::closed_loop::{
+    format_closed_loop_benchmark_report, ClosedLoopBenchmark, ClosedLoopChaosFaultKind,
+    ClosedLoopChaosInjection, FormatClosedLoopReportOptions, RunClosedLoopBenchmarkOptions,
+    ALL_CLOSED_LOOP_STAGES,
+};
 use ou_ai_eval::code_agent::{run_code_agent_cli, CodeAgentCliError};
 use ou_ai_eval::data_security::{run_data_security_eval_cli, DataSecurityCliError};
 use ou_ai_eval::fast_model::{load_fast_model_cases, run_fast_model_cli};
@@ -1016,4 +1021,51 @@ async fn all_eval_clis_refuse_api_key_flags_and_support_list() -> TestResult {
         Err(CodeAgentCliError::Usage(_))
     ));
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Closed-loop reliability benchmark & chaos harness (#16116)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn closed_loop_benchmark_runs_all_8_scenarios_deterministically_and_fails_closed_under_chaos() {
+    let clean_a = ClosedLoopBenchmark::run(&RunClosedLoopBenchmarkOptions::default());
+    let clean_b = ClosedLoopBenchmark::run(&RunClosedLoopBenchmarkOptions::default());
+
+    assert_eq!(clean_a.scenario_count, 8);
+    assert_eq!(clean_a.passed_scenario_count, 8);
+    assert_eq!(clean_a.closed_loop_score, 100.0);
+    assert_eq!(clean_a.inner_loop_score, 100.0);
+    assert_eq!(clean_a.middle_loop_score, 100.0);
+    assert_eq!(clean_a.outer_loop_score, 100.0);
+    for stage in ALL_CLOSED_LOOP_STAGES {
+        assert_eq!(clean_a.stage_pass_rates.get(&stage), Some(&100.0));
+    }
+
+    let report_a =
+        format_closed_loop_benchmark_report(&clean_a, FormatClosedLoopReportOptions::default());
+    let report_b =
+        format_closed_loop_benchmark_report(&clean_b, FormatClosedLoopReportOptions::default());
+    assert_eq!(report_a, report_b);
+
+    // Every injectable chaos fault must fail closed and drop the composite score.
+    for fault in [
+        ClosedLoopChaosFaultKind::PostDeploySideEffectRegression,
+        ClosedLoopChaosFaultKind::CanaryCriticalMetricDegradation,
+        ClosedLoopChaosFaultKind::SloErrorBudgetFreeze,
+        ClosedLoopChaosFaultKind::CiCheckFailure,
+        ClosedLoopChaosFaultKind::SensitiveDataLeakInReview,
+        ClosedLoopChaosFaultKind::ActiveAutonomyDemotion,
+    ] {
+        let chaos = ClosedLoopBenchmark::run(&RunClosedLoopBenchmarkOptions {
+            chaos_injection: Some(ClosedLoopChaosInjection {
+                fault_kind: fault,
+                target_scenario_id: Some("exception-crash-closed-loop".to_string()),
+            }),
+            ..RunClosedLoopBenchmarkOptions::default()
+        });
+        assert_eq!(chaos.passed_scenario_count, 7);
+        assert_eq!(chaos.failed_scenario_count, 1);
+        assert!(chaos.closed_loop_score < 100.0);
+    }
 }

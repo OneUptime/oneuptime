@@ -58,12 +58,19 @@ pub(crate) mod pull_requests;
 pub mod readiness;
 pub(crate) mod reads;
 pub(crate) mod revert;
+pub use revert::{
+    build_revert_branch_name, build_revert_pull_request_body, build_revert_pull_request_title,
+    evaluate_direct_revert_eligibility, RevertBody, RevertedFile,
+};
 mod round_two;
 pub use external_watch::{
     EXTERNAL_PR_NOT_FOUND_MESSAGE, EXTERNAL_REPO_NOT_FOUND_MESSAGE,
     EXTERNAL_REPO_WRITE_REFUSED_MESSAGE,
 };
-pub use round_two::AutomaticRoundTwo;
+pub use round_two::{
+    build_post_deploy_telemetry_summary, AutomaticRoundTwo, PostDeployException,
+    PostDeployTelemetry,
+};
 mod routes;
 pub(crate) mod runner;
 mod runners;
