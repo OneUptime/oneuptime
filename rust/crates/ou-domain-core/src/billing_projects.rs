@@ -20,9 +20,9 @@ use axum::http::HeaderMap;
 use axum::Json;
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use ou_billing::{
-    BillingError, BillingProvider, ChangePlanRequest, InvoiceCharge, InvoiceEmailOptions,
-    MarketplaceBalanceRecharge, MarketplaceBalanceType, MeteredPlanPrice, MeteredPlanReportOptions,
-    ProductType, ServerMeteredPlan,
+    BillingError, BillingProvider, ChangePlanRequest, ExtendTrialRequest, InvoiceCharge,
+    InvoiceEmailOptions, MarketplaceBalanceRecharge, MarketplaceBalanceType, MeteredPlanPrice,
+    MeteredPlanReportOptions, ProductType, ServerMeteredPlan,
 };
 use ou_cache::CacheBackend;
 use ou_db_pg::PlanType;
@@ -1064,6 +1064,85 @@ pub(crate) async fn admin_change_plan(
     Ok(Json(json!({})))
 }
 
+struct VoidOpenInvoicesOutcome {
+    voided_invoice_ids: Vec<String>,
+    failed_to_void: Vec<Value>,
+    error: Option<String>,
+}
+
+async fn void_open_invoices_for_trial_extension(
+    state: &CoreDomainState,
+    provider: &dyn BillingProvider,
+    project_id: &str,
+    customer_id: Option<&str>,
+) -> VoidOpenInvoicesOutcome {
+    let mut outcome = VoidOpenInvoicesOutcome {
+        voided_invoice_ids: Vec::new(),
+        failed_to_void: Vec::new(),
+        error: None,
+    };
+    let Some(cid) = customer_id.filter(|s| !s.trim().is_empty()) else {
+        return outcome;
+    };
+    match provider.get_invoices(cid).await {
+        Ok(invoices) => {
+            for inv in invoices.into_iter().filter(|i| i.status == "open") {
+                match provider.void_invoice(&inv.id).await {
+                    Ok(()) => {
+                        if let Err(err) = state
+                            .store
+                            .update_billing_invoice_status(project_id, &inv.id, "void")
+                            .await
+                        {
+                            tracing::error!(
+                                project_id = %project_id,
+                                invoice_id = %inv.id,
+                                error = %err,
+                                "Stripe voided invoice but local DB status update failed"
+                            );
+                            let mut entry = Map::new();
+                            entry.insert("invoiceId".to_string(), json!(inv.id));
+                            if let Some(num) = inv.invoice_number {
+                                entry.insert("invoiceNumber".to_string(), json!(num));
+                            }
+                            entry.insert(
+                                "error".to_string(),
+                                json!(format!(
+                                    "Invoice was voided at Stripe, but updating local status failed: {err}"
+                                )),
+                            );
+                            outcome.failed_to_void.push(Value::Object(entry));
+                        } else {
+                            outcome.voided_invoice_ids.push(inv.id);
+                        }
+                    }
+                    Err(err) => {
+                        let mut entry = Map::new();
+                        entry.insert("invoiceId".to_string(), json!(inv.id));
+                        if let Some(num) = inv.invoice_number {
+                            entry.insert("invoiceNumber".to_string(), json!(num));
+                        }
+                        entry.insert("error".to_string(), json!(err.to_string()));
+                        outcome.failed_to_void.push(Value::Object(entry));
+                    }
+                }
+            }
+            if !outcome.voided_invoice_ids.is_empty() {
+                forget_invoice_list_cache(state, project_id).await;
+            }
+        }
+        Err(err) => {
+            tracing::error!(
+                project_id = %project_id,
+                error = %err,
+                "Could not read the project's open invoices to void them"
+            );
+            outcome.error = Some(err.to_string());
+        }
+    }
+    outcome
+}
+
 /// `PUT /api/project/:id/extend-trial` (`ProjectAPI`, #14264).
 pub(crate) async fn extend_trial(
     State(state): State<Arc<CoreDomainState>>,
@@ -1108,6 +1187,7 @@ pub(crate) async fn extend_trial(
 
     let now_ms = state.now_ms();
     let now_unix = now_ms / 1_000;
+    let now_dt = DateTime::<Utc>::from_timestamp_millis(now_ms).unwrap_or_else(Utc::now);
     let target_ms = parsed_end.timestamp_millis();
     if target_ms <= now_ms {
         return Err(DomainError::BadData(
@@ -1138,121 +1218,139 @@ pub(crate) async fn extend_trial(
         .ok_or_else(|| DomainError::BadData(NO_SUBSCRIPTION_MESSAGE.to_string()))?
         .to_string();
 
-    let delta_secs = (target_ms - now_ms + 999) / 1_000;
-    let trial_days = u32::try_from(((delta_secs + 86_399) / 86_400).max(1)).unwrap_or(u32::MAX);
-
-    let new_trial_end_unix = provider
-        .extend_trial(&subscription_id, trial_days, now_unix)
-        .await
-        .map_err(billing_error_to_domain)?;
-
-    if let Some(metered_sub_id) = project
+    let metered_subscription_id = project
         .payment_provider_metered_subscription_id
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-    {
-        provider
-            .extend_trial(metered_sub_id, trial_days, now_unix)
-            .await
-            .map_err(billing_error_to_domain)?;
-    }
+        .ok_or_else(|| DomainError::BadData(NO_USAGE_SUBSCRIPTION_MESSAGE.to_string()))?
+        .to_string();
 
-    let new_trial_end_ms = new_trial_end_unix.saturating_mul(1_000);
+    let (new_trial_end_dt, used_exact_date_api) = match provider
+        .extend_trial_to_date(ExtendTrialRequest {
+            subscription_id: &subscription_id,
+            metered_subscription_id: Some(&metered_subscription_id),
+            trial_ends_at: parsed_end,
+            now: now_dt,
+        })
+        .await
+    {
+        Ok(()) => (parsed_end, true),
+        Err(BillingError::NotEnabled) => {
+            let delta_secs = (target_ms - now_ms + 999) / 1_000;
+            let trial_days =
+                u32::try_from(((delta_secs + 86_399) / 86_400).max(1)).unwrap_or(u32::MAX);
+            let new_trial_end_unix = provider
+                .extend_trial(&subscription_id, trial_days, now_unix)
+                .await
+                .map_err(billing_error_to_domain)?;
+            provider
+                .extend_trial(&metered_subscription_id, trial_days, now_unix)
+                .await
+                .map_err(billing_error_to_domain)?;
+            let dt = Utc
+                .timestamp_opt(new_trial_end_unix, 0)
+                .single()
+                .unwrap_or(parsed_end);
+            (dt, false)
+        }
+        Err(err) => return Err(billing_error_to_domain(err)),
+    };
+
     let customer_id = project.payment_provider_customer_id.clone();
+    let previous_trial_ends_at = project
+        .trial_ends_at_ms
+        .and_then(DateTime::<Utc>::from_timestamp_millis)
+        .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+        .unwrap_or_else(|| "none".to_string());
+
+    let void_outcome = if void_open_invoices {
+        void_open_invoices_for_trial_extension(
+            &state,
+            provider.as_ref(),
+            &project_id,
+            customer_id.as_deref(),
+        )
+        .await
+    } else {
+        VoidOpenInvoicesOutcome {
+            voided_invoice_ids: Vec::new(),
+            failed_to_void: Vec::new(),
+            error: None,
+        }
+    };
+
+    let (subscription_status, metered_subscription_status) = if used_exact_date_api {
+        let sub = find_subscription_status(provider.as_ref(), &subscription_id)
+            .await
+            .unwrap_or_else(|| "trialing".to_string());
+        let metered = find_subscription_status(provider.as_ref(), &metered_subscription_id)
+            .await
+            .unwrap_or_else(|| "trialing".to_string());
+        (sub, metered)
+    } else {
+        ("trialing".to_string(), "trialing".to_string())
+    };
+
     if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid project ID.".to_string()))?;
-        let trial_end_dt = Utc.timestamp_opt(new_trial_end_unix, 0).single();
+        let may_serve = projects_served_again::may_serve_again(
+            None,
+            Some(Some(subscription_status.as_str())),
+            Some(Some(metered_subscription_status.as_str())),
+        );
+        let served_before =
+            projects_served_again::read_served_before(pool, &[pid], may_serve).await;
+
         sqlx::query(
             r#"UPDATE "Project"
                SET "trialEndsAt" = $2,
-                   "paymentProviderSubscriptionStatus" = 'trialing',
-                   "paymentProviderMeteredSubscriptionStatus" = CASE
-                       WHEN "paymentProviderMeteredSubscriptionId" IS NOT NULL THEN 'trialing'
-                       ELSE "paymentProviderMeteredSubscriptionStatus"
-                   END,
+                   "paymentProviderSubscriptionStatus" = $3,
+                   "paymentProviderMeteredSubscriptionStatus" = $4,
                    "version" = "version" + 1,
                    "updatedAt" = now()
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(pid)
-        .bind(trial_end_dt)
+        .bind(new_trial_end_dt)
+        .bind(&subscription_status)
+        .bind(&metered_subscription_status)
         .execute(pool)
         .await
         .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        projects_served_again::resume(pool, state.cache.as_deref(), &[pid], served_before.as_ref())
+            .await;
     } else {
-        project.trial_ends_at_ms = Some(new_trial_end_ms);
-        project.payment_provider_subscription_status = Some("trialing".to_string());
-        if project.payment_provider_metered_subscription_id.is_some() {
-            project.payment_provider_metered_subscription_status = Some("trialing".to_string());
-        }
+        project.trial_ends_at_ms = Some(new_trial_end_dt.timestamp_millis());
+        project.payment_provider_subscription_status = Some(subscription_status);
+        project.payment_provider_metered_subscription_status = Some(metered_subscription_status);
         state.store.upsert_project(project).await?;
     }
 
-    let mut voided_invoice_ids: Vec<String> = Vec::new();
-    let mut failed_to_void: Vec<Value> = Vec::new();
-    let mut void_open_invoices_error: Option<String> = None;
+    state.auth.forget_current_plan(&project_id).await;
 
-    if void_open_invoices {
-        if let Some(cid) = customer_id.as_deref().filter(|s| !s.trim().is_empty()) {
-            match provider.get_invoices(cid).await {
-                Ok(invoices) => {
-                    for inv in invoices.into_iter().filter(|i| i.status == "open") {
-                        match provider.void_invoice(&inv.id).await {
-                            Ok(()) => {
-                                if let Err(err) = state
-                                    .store
-                                    .update_billing_invoice_status(&project_id, &inv.id, "void")
-                                    .await
-                                {
-                                    tracing::error!(
-                                        project_id = %project_id,
-                                        invoice_id = %inv.id,
-                                        error = %err,
-                                        "Stripe voided invoice but local DB status update failed"
-                                    );
-                                    let mut entry = Map::new();
-                                    entry.insert("invoiceId".to_string(), json!(inv.id));
-                                    if let Some(num) = inv.invoice_number {
-                                        entry.insert("invoiceNumber".to_string(), json!(num));
-                                    }
-                                    entry.insert(
-                                        "error".to_string(),
-                                        json!(format!(
-                                            "Invoice was voided at Stripe, but updating local status failed: {err}"
-                                        )),
-                                    );
-                                    failed_to_void.push(Value::Object(entry));
-                                } else {
-                                    voided_invoice_ids.push(inv.id);
-                                }
-                            }
-                            Err(err) => {
-                                let mut entry = Map::new();
-                                entry.insert("invoiceId".to_string(), json!(inv.id));
-                                if let Some(num) = inv.invoice_number {
-                                    entry.insert("invoiceNumber".to_string(), json!(num));
-                                }
-                                entry.insert("error".to_string(), json!(err.to_string()));
-                                failed_to_void.push(Value::Object(entry));
-                            }
-                        }
-                    }
-                    if !voided_invoice_ids.is_empty() {
-                        forget_invoice_list_cache(&state, &project_id).await;
-                    }
-                }
-                Err(err) => {
-                    void_open_invoices_error = Some(err.to_string());
-                }
-            }
-        }
-    }
+    tracing::info!(
+        project_id = %project_id,
+        previous_trial_ends_at = %previous_trial_ends_at,
+        trial_ends_at = %new_trial_end_dt.to_rfc3339_opts(SecondsFormat::Millis, true),
+        extended_by_user_id = props.user_id.map(|u| u.to_string()).as_deref().unwrap_or("unknown"),
+        void_open_invoices,
+        voided_count = void_outcome.voided_invoice_ids.len(),
+        failed_count = void_outcome.failed_to_void.len(),
+        "Trial extended by master admin"
+    );
 
     let mut answer = Map::new();
-    answer.insert("voidedInvoiceIds".to_string(), json!(voided_invoice_ids));
-    answer.insert("failedToVoidInvoices".to_string(), json!(failed_to_void));
-    if let Some(err) = void_open_invoices_error {
+    answer.insert(
+        "voidedInvoiceIds".to_string(),
+        json!(void_outcome.voided_invoice_ids),
+    );
+    answer.insert(
+        "failedToVoidInvoices".to_string(),
+        json!(void_outcome.failed_to_void),
+    );
+    if let Some(err) = void_outcome.error {
         answer.insert("voidOpenInvoicesError".to_string(), json!(err));
     }
     Ok(Json(Value::Object(answer)))

@@ -384,6 +384,7 @@ async fn an_administrator_route_refuses_everybody_but_master_administrators() ->
     })?;
     let mut project = fx.store.get_project(PROJECT).await?.ok_or("project")?;
     project.payment_provider_subscription_id = Some("sub_stub".to_string());
+    project.payment_provider_metered_subscription_id = Some("sub_metered_stub".to_string());
     fx.store.upsert_project(project).await?;
     let uri = format!("/api/project/{PROJECT}/extend-trial");
     let body = || json!({ "trialEndsAt": "2030-01-15T00:00:00Z" });
