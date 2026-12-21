@@ -37,7 +37,7 @@
 //! as a Node worker's is when its process ends.
 
 use crate::cron::CronExpression;
-use crate::execution::SCHEDULE_CLAIM_TTL_MS;
+use crate::execution::{DeadlineReason, JobDeadline, SCHEDULE_CLAIM_TTL_MS};
 use crate::queues::{QueueName, SCHEDULE_CLAIMED_QUEUES};
 use crate::{JobProcessOutcome, WorkerConfig, WorkerError, WorkerRuntime};
 use chrono::{DateTime, Utc};
@@ -305,7 +305,10 @@ impl WorkerRuntime {
             .lock()
             .iter()
             .copied()
-            .filter(|b| queues.contains(&b.parent_queue))
+            .filter(|b| {
+                !self.config.disable_queue_workers
+                    && self.config.worker_queues.is_worked_here(b.parent_queue)
+            })
             .collect();
         let raw_wakes: RawWakes = Arc::new(
             active_named_queues
@@ -373,6 +376,10 @@ impl WorkerRuntime {
                 Arc::clone(&counts),
                 global_slots.clone(),
             ));
+            let every = settings
+                .stalled_check_every
+                .unwrap_or(stalled_interval(lease));
+            tasks.spawn(Arc::clone(&self).look_after_raw_queue(binding, every, stop.clone()));
         }
         if !queues.is_empty() {
             tasks.spawn(Arc::clone(&self).keep_queue_worker_heartbeats(
@@ -441,6 +448,7 @@ impl WorkerRuntime {
         parent_queue: QueueName,
         default_job_name: &'static str,
     ) {
+        crate::queue_inspector::register_inspector_raw_queue(raw_queue);
         let binding = crate::NamedQueueBinding {
             raw_queue,
             parent_queue,
@@ -526,6 +534,30 @@ impl WorkerRuntime {
         {
             Ok(_) => {}
             Err(err) => say_queue_error(queue, &err),
+        }
+    }
+
+    /// Takes back a raw queue's stalled jobs and trims its finished/dead-letter
+    /// rows using its parent queue's stall and retention policy (`#16141`).
+    pub async fn check_raw_queue(&self, binding: crate::NamedQueueBinding) {
+        let policy = binding.parent_queue.policy();
+        match self
+            .queue_backend
+            .reclaim_raw_stalled(binding.raw_queue, policy.max_stalled_count)
+            .await
+        {
+            Ok(stalled) => stalled
+                .iter()
+                .for_each(|job| say_stalled(binding.parent_queue, job)),
+            Err(err) => say_queue_error(binding.parent_queue, &err),
+        }
+        match self
+            .queue_backend
+            .trim_raw_finished(binding.raw_queue, &policy.retention)
+            .await
+        {
+            Ok(_) => {}
+            Err(err) => say_queue_error(binding.parent_queue, &err),
         }
     }
 
@@ -735,15 +767,25 @@ impl WorkerRuntime {
     ) {
         let queue = binding.parent_queue;
         let job_id = claimed.id;
+        let lease_deadline = JobDeadline::none();
         let renew_every = (lease / 2).max(SHORTEST_LOOK_AGAIN);
         let mut renewals = tokio::time::interval_at(Instant::now() + renew_every, renew_every);
-        let job =
-            self.process_claimed_job_with_fallback(queue, claimed, Some(binding.default_job_name));
+        let job = self.process_claimed_job_with_deadline(
+            queue,
+            claimed,
+            Some(binding.default_job_name),
+            Some(lease_deadline.clone()),
+        );
         tokio::pin!(job);
+        let mut lease_active = true;
         let ended: Result<JobProcessOutcome, WorkerError> = loop {
             tokio::select! {
                 ended = &mut job => break ended,
-                _ = renewals.tick() => self.renew_lock(queue, job_id, lease).await,
+                _ = renewals.tick(), if lease_active => {
+                    lease_active = self
+                        .renew_lock(queue, job_id, lease, &lease_deadline)
+                        .await;
+                }
             }
         };
         if let Err(err) = ended {
@@ -775,14 +817,25 @@ impl WorkerRuntime {
         _permit: Option<OwnedSemaphorePermit>,
     ) {
         let job_id = claimed.id;
+        let lease_deadline = JobDeadline::none();
         let renew_every = (lease / 2).max(SHORTEST_LOOK_AGAIN);
         let mut renewals = tokio::time::interval_at(Instant::now() + renew_every, renew_every);
-        let job = self.process_claimed_job(queue, claimed);
+        let job = self.process_claimed_job_with_deadline(
+            queue,
+            claimed,
+            None,
+            Some(lease_deadline.clone()),
+        );
         tokio::pin!(job);
+        let mut lease_active = true;
         let ended: Result<JobProcessOutcome, WorkerError> = loop {
             tokio::select! {
                 ended = &mut job => break ended,
-                _ = renewals.tick() => self.renew_lock(queue, job_id, lease).await,
+                _ = renewals.tick(), if lease_active => {
+                    lease_active = self
+                        .renew_lock(queue, job_id, lease, &lease_deadline)
+                        .await;
+                }
             }
         };
         match ended {
@@ -792,19 +845,41 @@ impl WorkerRuntime {
         drop(place);
     }
 
-    async fn renew_lock(&self, queue: QueueName, job_id: i64, lease: Duration) {
+    /// Renews the row lease for `job_id`. Returns `false` when the lease was
+    /// definitively lost (`Ok(false)`), immediately cancelling `lease_deadline`
+    /// so non-cron handlers abort and the renewal loop exits (`#16143`).
+    async fn renew_lock(
+        &self,
+        queue: QueueName,
+        job_id: i64,
+        lease: Duration,
+        lease_deadline: &JobDeadline,
+    ) -> bool {
         let renewed = self
             .queue_backend
             .renew_lease(job_id, &self.config.worker_id, lease)
             .await;
         match renewed {
-            Ok(true) => {}
-            Ok(false) | Err(_) => {
+            Ok(true) => true,
+            Ok(false) => {
                 tracing::error!(
-                    "Queue worker error on {}: could not renew lock for job {job_id}",
+                    "Queue worker error on {}: lost lock for job {job_id}; cancelling in-flight job",
                     queue.as_str()
                 );
                 crate::job_metrics::count_worker_error(queue);
+                lease_deadline.end(DeadlineReason::LeaseLost(format!(
+                    "Lost queue lease on {} for job {job_id}",
+                    queue.as_str()
+                )));
+                false
+            }
+            Err(err) => {
+                tracing::error!(
+                    "Queue worker error on {}: could not renew lock for job {job_id}: {err}",
+                    queue.as_str()
+                );
+                crate::job_metrics::count_worker_error(queue);
+                true
             }
         }
     }
@@ -817,6 +892,21 @@ impl WorkerRuntime {
     ) -> Vec<String> {
         loop {
             self.check_queue(queue).await;
+            tokio::select! {
+                () = tokio::time::sleep(every) => {}
+                _ = stop.changed() => return Vec::new(),
+            }
+        }
+    }
+
+    async fn look_after_raw_queue(
+        self: Arc<Self>,
+        binding: crate::NamedQueueBinding,
+        every: Duration,
+        mut stop: Stop,
+    ) -> Vec<String> {
+        loop {
+            self.check_raw_queue(binding).await;
             tokio::select! {
                 () = tokio::time::sleep(every) => {}
                 _ = stop.changed() => return Vec::new(),

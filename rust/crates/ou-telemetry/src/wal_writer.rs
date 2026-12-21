@@ -416,7 +416,7 @@ impl WalBatchWriter {
     }
 
     /// Attaches a Valkey [`TelemetryInsertBackpressure`] recorder so ClickHouse
-    /// insert failures and WAL backpressure set [`ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY`].
+    /// insert failures and WAL backpressure set [`crate::TELEMETRY_INSERT_BACKPRESSURE_KEY`].
     pub fn with_backpressure(mut self, recorder: Arc<TelemetryInsertBackpressure>) -> Self {
         self.backpressure = Some(recorder);
         self
@@ -1056,7 +1056,7 @@ impl WalBatchWriter {
     /// acknowledged segments. Permanent 4xx poison records are dead-lettered and
     /// logged so the WAL keeps draining; transient failures leave segments safely
     /// on disk for retry and record the Valkey
-    /// [`ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY`] marker.
+    /// [`crate::TELEMETRY_INSERT_BACKPRESSURE_KEY`] marker.
     pub async fn drain_wal_to_clickhouse(
         &self,
         client: &ClickHouseClient,

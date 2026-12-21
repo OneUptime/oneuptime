@@ -11,7 +11,7 @@
 //!   `INFO memory`, as Node's `TelemetryIngestShedding` decided; and on each
 //!   request from the local `WalBatchWriter`'s fill.
 //! - [`TelemetryInsertBackpressure`] — records
-//!   [`ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY`] in Valkey with Node's
+//!   [`TELEMETRY_INSERT_BACKPRESSURE_KEY`] in Valkey with Node's
 //!   exact 2-minute TTL and 10-second per-process throttle whenever ClickHouse
 //!   pushes back or fails an insert.
 
@@ -28,7 +28,6 @@ use ou_admin::telemetry_refusals::{
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::{is_permanent_clickhouse_insert_error, ClickHouseError};
-use ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY;
 use parking_lot::RwLock;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -56,6 +55,21 @@ pub fn rpm_rate_key(ingestion_key_id: &str, minute_bucket: i64) -> String {
 // ============================================================================
 // 2. TelemetryInsertBackpressure (ClickHouse -> Valkey backpressure marker)
 // ============================================================================
+
+/// The Valkey key that says ClickHouse pushes back on telemetry inserts
+/// (`TELEMETRY_INSERT_BACKPRESSURE_KEY`).
+pub const TELEMETRY_INSERT_BACKPRESSURE_KEY: &str =
+    ou_admin::clickhouse_health::INSERT_BACKPRESSURE_KEY;
+
+/// Whether ClickHouse pushes back on telemetry inserts, as
+/// `TelemetryInsertBackpressure.isActive` asks: the key is present in `cache`.
+/// A cache that does not answer returns `false`.
+pub async fn is_clickhouse_pushing_back(cache: &dyn CacheBackend) -> bool {
+    matches!(
+        cache.get(TELEMETRY_INSERT_BACKPRESSURE_KEY).await,
+        Ok(Some(_))
+    )
+}
 
 /// How long a ClickHouse insert failure marks backpressure in Valkey (`BACKPRESSURE_WINDOW_MS`).
 pub const BACKPRESSURE_WINDOW: Duration = Duration::from_secs(2 * 60);
@@ -174,7 +188,7 @@ impl TelemetryInsertBackpressure {
 
     /// Returns `true` if any writer marked ClickHouse backpressure within the window.
     pub async fn is_active(&self) -> bool {
-        ou_workers::is_clickhouse_pushing_back(self.cache.as_ref()).await
+        is_clickhouse_pushing_back(self.cache.as_ref()).await
     }
 
     /// Resets the local throttle timestamp (for tests).

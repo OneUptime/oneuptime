@@ -9,6 +9,8 @@
 //! - Read-only HTML UI + JSON API for queue counts, job listing by status,
 //!   dead-letter retry/discard, and delayed-job promotion.
 
+use crate::consumers::probe_ingest_queues::PROBE_INGEST_RAW_QUEUES;
+use crate::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE;
 use crate::queues::ALL_QUEUES;
 use axum::extract::{Path, Query, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
@@ -17,13 +19,44 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use subtle::ConstantTimeEq;
+
+/// Monitor & email raw queues registered alongside [`PROBE_INGEST_RAW_QUEUES`] and
+/// [`PROBE_OFFLINE_REPORT_QUEUE`] so Queue Inspector surfaces every production raw queue.
+pub const MONITOR_RAW_QUEUES: [&str; 6] = [
+    "server-monitor-ingest",
+    "incoming-email",
+    "probe-monitor-test",
+    "probe-snmp-trap",
+    "probe-network-device-poll",
+    "probe-network-device-poll-batch",
+];
+
+static REGISTERED_RAW_QUEUES: LazyLock<RwLock<BTreeSet<String>>> =
+    LazyLock::new(|| RwLock::new(BTreeSet::new()));
+
+/// Registers an additional raw queue name so Queue Inspector lists and inspects it.
+pub(crate) fn register_inspector_raw_queue(name: &str) {
+    if !name.is_empty() {
+        REGISTERED_RAW_QUEUES.write().insert(name.to_string());
+    }
+}
+
+/// Returns all canonical built-in raw queue names (17 probe ingest + probe offline + 6 monitor/email).
+pub fn known_raw_queues() -> Vec<&'static str> {
+    let mut out = Vec::with_capacity(1 + PROBE_INGEST_RAW_QUEUES.len() + MONITOR_RAW_QUEUES.len());
+    out.push(PROBE_OFFLINE_REPORT_QUEUE);
+    out.extend_from_slice(&PROBE_INGEST_RAW_QUEUES);
+    out.extend_from_slice(&MONITOR_RAW_QUEUES);
+    out
+}
 
 const DEFAULT_PAGE_LIMIT: i64 = 50;
 const MAX_PAGE_LIMIT: i64 = 200;
@@ -110,12 +143,16 @@ fn json_no_store(status: StatusCode, body: Value) -> Response {
 
 fn is_known_queue(name: &str) -> bool {
     ALL_QUEUES.iter().any(|q| q.as_str() == name)
+        || name == PROBE_OFFLINE_REPORT_QUEUE
+        || PROBE_INGEST_RAW_QUEUES.contains(&name)
+        || MONITOR_RAW_QUEUES.contains(&name)
+        || REGISTERED_RAW_QUEUES.read().contains(name)
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct QueueSummary {
-    name: &'static str,
+    name: String,
     queued: i64,
     delayed: i64,
     running: i64,
@@ -257,21 +294,47 @@ async fn list_queues(
         }
     }
 
-    let queues: Vec<QueueSummary> = ALL_QUEUES
-        .iter()
-        .map(|q| {
-            let name = q.as_str();
-            let (queued, delayed, running, completed, oldest_ready_ms) =
-                counts.get(name).copied().unwrap_or((0, 0, 0, 0, None));
+    let mut queue_names: Vec<String> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for q in ALL_QUEUES {
+        let name = q.as_str().to_string();
+        if seen.insert(name.clone()) {
+            queue_names.push(name);
+        }
+    }
+    for raw in known_raw_queues() {
+        let name = raw.to_string();
+        if seen.insert(name.clone()) {
+            queue_names.push(name);
+        }
+    }
+    let mut extra: BTreeSet<String> = REGISTERED_RAW_QUEUES.read().clone();
+    extra.extend(counts.keys().cloned());
+    extra.extend(dlq_map.keys().cloned());
+    for name in extra {
+        if seen.insert(name.clone()) {
+            queue_names.push(name);
+        }
+    }
+
+    let queues: Vec<QueueSummary> = queue_names
+        .into_iter()
+        .map(|name| {
+            let (queued, delayed, running, completed, oldest_ready_ms) = counts
+                .get(name.as_str())
+                .copied()
+                .unwrap_or((0, 0, 0, 0, None));
+            let dead_letters = dlq_map.get(name.as_str()).copied().unwrap_or(0);
+            let workers = worker_map.get(name.as_str()).copied().unwrap_or(0);
             QueueSummary {
                 name,
                 queued,
                 delayed,
                 running,
                 completed,
-                dead_letters: dlq_map.get(name).copied().unwrap_or(0),
+                dead_letters,
                 oldest_ready_ms,
-                workers: worker_map.get(name).copied().unwrap_or(0),
+                workers,
             }
         })
         .collect();
@@ -510,6 +573,18 @@ async fn retry_dead_letter(
         }
     };
 
+    if let Err(err) = sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(ou_jobs::JOBS_NOTIFY_CHANNEL)
+        .bind(&queue)
+        .execute(&mut *tx)
+        .await
+    {
+        return json_no_store(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": format!("Failed to notify workers for retried dead letter: {err}") }),
+        );
+    }
+
     if let Err(err) = tx.commit().await {
         return json_no_store(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -583,6 +658,11 @@ async fn promote_job(
     .await
     {
         Ok(res) if res.rows_affected() > 0 => {
+            let _ = sqlx::query("SELECT pg_notify($1, $2)")
+                .bind(ou_jobs::JOBS_NOTIFY_CHANNEL)
+                .bind(&queue)
+                .execute(&state.pool)
+                .await;
             json_no_store(StatusCode::OK, json!({ "promoted": true, "jobId": job_id }))
         }
         Ok(_) => json_no_store(
@@ -764,7 +844,11 @@ mod tests {
             .get("queues")
             .and_then(Value::as_array)
             .ok_or("missing queues array")?;
-        assert_eq!(queues.len(), ALL_QUEUES.len());
+        assert!(
+            queues.len() >= ALL_QUEUES.len() + known_raw_queues().len(),
+            "expected typed + raw queues, got {}",
+            queues.len()
+        );
 
         // Promote delayed job
         let prom = app
@@ -807,6 +891,123 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         assert_eq!(requeued, 1);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn queue_inspector_exposes_raw_queues_and_emits_pg_notify_on_dead_letter_retry(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let queue = ou_jobs::PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+
+        let raw_queue = "probe-host-collection";
+        let dynamic_raw_queue = "custom-dynamic-raw-queue";
+
+        sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "available_at")
+               VALUES ($1, '{"probeId":"p1"}'::jsonb, 'queued', NOW())"#,
+        )
+        .bind(raw_queue)
+        .execute(&pool)
+        .await?;
+
+        let dlq_id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error")
+               VALUES (4242, $1, '{"probeId":"p1"}'::jsonb, 3, 'timeout')
+               RETURNING "id""#,
+        )
+        .bind(raw_queue)
+        .fetch_one(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "available_at")
+               VALUES ($1, '{"custom":true}'::jsonb, 'queued', NOW())"#,
+        )
+        .bind(dynamic_raw_queue)
+        .execute(&pool)
+        .await?;
+
+        let app = build_queue_inspector_router(pool.clone(), "raw-secret".to_string());
+
+        // 1. `/api/queues` includes raw queues with live counts AND dynamically discovered raw queues.
+        let queues_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/worker/inspect/queue/raw-secret/api/queues")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(queues_resp.status(), StatusCode::OK);
+        let bytes = queues_resp.into_body().collect().await?.to_bytes();
+        let body: Value = serde_json::from_slice(&bytes)?;
+        let queues = body
+            .get("queues")
+            .and_then(Value::as_array)
+            .ok_or("missing queues array")?;
+
+        let host_entry = queues
+            .iter()
+            .find(|q| q.get("name").and_then(Value::as_str) == Some(raw_queue))
+            .ok_or("expected probe-host-collection in Queue Inspector")?;
+        assert_eq!(host_entry.get("queued").and_then(Value::as_i64), Some(1));
+        assert_eq!(
+            host_entry.get("deadLetters").and_then(Value::as_i64),
+            Some(1)
+        );
+
+        let dynamic_entry = queues
+            .iter()
+            .find(|q| q.get("name").and_then(Value::as_str) == Some(dynamic_raw_queue))
+            .ok_or("expected dynamically discovered raw queue in Queue Inspector")?;
+        assert_eq!(dynamic_entry.get("queued").and_then(Value::as_i64), Some(1));
+
+        // 2. Listing dead letters on a raw queue returns its rows.
+        let dlq_list = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/worker/inspect/queue/raw-secret/api/queues/{raw_queue}/jobs?status=dead_letter"
+                    ))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(dlq_list.status(), StatusCode::OK);
+        let dlq_body: Value =
+            serde_json::from_slice(&dlq_list.into_body().collect().await?.to_bytes())?;
+        assert_eq!(
+            dlq_body.get("jobs").and_then(Value::as_array).map(Vec::len),
+            Some(1)
+        );
+
+        // 3. Retrying a dead-letter job immediately emits `pg_notify('ou_jobs_available', queue)`.
+        let mut listener = sqlx::postgres::PgListener::connect_with(&pool).await?;
+        listener.listen(ou_jobs::JOBS_NOTIFY_CHANNEL).await?;
+
+        let retry = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/worker/inspect/queue/raw-secret/api/queues/{raw_queue}/dead-letters/{dlq_id}/retry"
+                    ))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(retry.status(), StatusCode::OK);
+
+        let notif = tokio::time::timeout(std::time::Duration::from_secs(3), listener.recv())
+            .await
+            .map_err(|_| "expected pg_notify on ou_jobs_available after dead-letter retry")??;
+        assert_eq!(notif.channel(), ou_jobs::JOBS_NOTIFY_CHANNEL);
+        assert_eq!(notif.payload(), raw_queue);
 
         Ok(())
     }

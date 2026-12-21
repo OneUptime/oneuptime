@@ -182,18 +182,151 @@ impl ScrubRuleStore for InMemoryScrubRuleStore {
     }
 }
 
-/// Sidecar records accumulated during scrubbing of a batch.
-///
-/// A Hash rule keeps nothing of what it hid. Node kept a hidden address or user beside its token
-/// in Security Events' vaults (`SecurityAddressVaultV1`, `SecurityUserVaultV1`) only for its
-/// scans to look tokens up, only when Security Events reads the project's logs or traces, and
-/// never for a person erased on request (`SecurityAddressVaultWriter`,
-/// `SecurityUserVaultWriter`). Nothing here looks a token up, so nothing is kept: a scan that
-/// comes to read the vaults brings those writers, with their conditions.
+/// Sidecar records accumulated during scrubbing of a batch: per-rule value change counts
+/// (`ScrubRuleValueCountV1`) plus optional Security Events vault entries
+/// (`SecurityAddressVaultV1`, `SecurityUserVaultV1`) when enabled for the batch (`#16140`).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ScrubSidecars {
     /// Per-rule value change counts for `ScrubRuleValueCountV1`.
     pub value_counts: Vec<ScrubRuleValueCountV1>,
+    /// Deduplicated `SecurityAddressVaultV1` rows captured during `Hash` IP address scrubbing.
+    pub address_vault: Vec<SecurityAddressVaultV1>,
+    /// Deduplicated `SecurityUserVaultV1` rows captured during `Hash` user scrubbing.
+    pub user_vault: Vec<SecurityUserVaultV1>,
+    capture_addresses: bool,
+    capture_users: bool,
+    address_tokens: HashSet<String>,
+    user_tokens: HashSet<String>,
+    user_log_token_sets: HashSet<String>,
+    user_log_lines_read: usize,
+}
+
+impl ScrubSidecars {
+    /// Creates a `ScrubSidecars` accumulator with Security Events vault capture enabled
+    /// according to `capture_addresses` and `capture_users`.
+    pub fn for_vaults(capture_addresses: bool, capture_users: bool) -> Self {
+        Self {
+            capture_addresses,
+            capture_users,
+            ..Self::default()
+        }
+    }
+
+    /// Returns whether this batch captures `SecurityAddressVaultV1` entries on IP `Hash` rules.
+    pub fn captures_addresses(&self) -> bool {
+        self.capture_addresses
+    }
+
+    /// Returns whether this batch captures `SecurityUserVaultV1` entries on user `Hash` rules.
+    pub fn captures_users(&self) -> bool {
+        self.capture_users
+    }
+
+    /// Records a single `(token, canonical_ip)` pair if address vault capture is enabled.
+    pub fn record_hashed_address(
+        &mut self,
+        project_id: &str,
+        token: &str,
+        canonical_address: &str,
+        now: DateTime<Utc>,
+    ) {
+        if !self.capture_addresses {
+            return;
+        }
+        record_hashed_address_into(
+            &mut self.address_vault,
+            &mut self.address_tokens,
+            project_id,
+            token,
+            canonical_address,
+            now,
+        );
+    }
+
+    /// Records a single `(token, user)` pair if user vault capture is enabled.
+    pub fn record_hashed_user(
+        &mut self,
+        project_id: &str,
+        token: &str,
+        user: &str,
+        now: DateTime<Utc>,
+    ) {
+        if !self.capture_users {
+            return;
+        }
+        record_hashed_user_into(
+            &mut self.user_vault,
+            &mut self.user_tokens,
+            project_id,
+            token,
+            user,
+            now,
+        );
+    }
+
+    /// Extracts and records hashed users from a scrubbed log line when user vault capture is
+    /// enabled, enforcing the per-batch line budget and token-set deduplication.
+    pub(crate) fn record_scrubbed_log_users(
+        &mut self,
+        secret: &str,
+        body_before: &str,
+        attrs_before: &BTreeMap<String, String>,
+        log_after: &LogItemV3,
+        now: DateTime<Utc>,
+    ) {
+        if !self.capture_users
+            || self.user_vault.len() >= MAX_USER_VAULT_ENTRIES_PER_BATCH
+            || self.user_log_lines_read >= MAX_USER_VAULT_LOG_LINES_PER_BATCH
+        {
+            return;
+        }
+        let mut tokens = read_log_row_hash_tokens(log_after);
+        if tokens.is_empty()
+            || tokens.iter().all(|tok| {
+                self.user_tokens.contains(tok)
+                    || is_user_token_recently_written(&log_after.project_id, tok)
+            })
+        {
+            return;
+        }
+        tokens.sort();
+        let token_set = tokens.join(",");
+        if !self.user_log_token_sets.insert(token_set) {
+            return;
+        }
+        self.user_log_lines_read += 1;
+        for (token, user) in read_hashed_users_of_log_line(
+            secret,
+            &log_after.project_id,
+            body_before,
+            attrs_before,
+            log_after,
+            now,
+        ) {
+            self.record_hashed_user(&log_after.project_id, &token, &user, now);
+        }
+    }
+
+    /// Extracts and records a hashed user from a span's before/after user value pair.
+    pub(crate) fn record_scrubbed_span_user(
+        &mut self,
+        secret: &str,
+        project_id: &str,
+        before: &str,
+        after: &str,
+        now: DateTime<Utc>,
+    ) {
+        if !self.capture_users
+            || self.user_vault.len() >= MAX_USER_VAULT_ENTRIES_PER_BATCH
+            || before.is_empty()
+            || before == after
+        {
+            return;
+        }
+        if let Some((token, user)) = read_hashed_user_pair(secret, project_id, before, after) {
+            self.record_hashed_user(project_id, &token, &user, now);
+        }
+    }
 }
 
 /// Pre-compiled scrub rule ready for linear-time execution.
@@ -713,18 +846,24 @@ pub fn scrub_mask_value(value: &str, pattern_type: ScrubPatternType) -> String {
     }
 }
 
-pub(super) fn apply_scrub_action(
+pub(super) fn apply_scrub_action_recording(
     matched: &str,
     rule: &ScrubRule,
     project_id: &str,
     secret: &str,
+    recorded_addresses: Option<&mut Vec<(String, String)>>,
 ) -> String {
     match rule.scrub_action {
         ScrubActionType::Redact => SCRUB_REDACTED_TEXT.to_string(),
         ScrubActionType::Mask => scrub_mask_value(matched, rule.pattern_type),
         ScrubActionType::Hash => {
             if rule.pattern_type == ScrubPatternType::IpAddress {
-                scrub_hash_token(secret, project_id, &canonicalize_ip(matched))
+                let canonical = canonicalize_ip(matched);
+                let token = scrub_hash_token(secret, project_id, &canonical);
+                if let Some(out) = recorded_addresses {
+                    out.push((token.clone(), canonical));
+                }
+                token
             } else {
                 scrub_hash_token(
                     secret,
@@ -734,6 +873,15 @@ pub(super) fn apply_scrub_action(
             }
         }
     }
+}
+
+pub(super) fn apply_scrub_action(
+    matched: &str,
+    rule: &ScrubRule,
+    project_id: &str,
+    secret: &str,
+) -> String {
+    apply_scrub_action_recording(matched, rule, project_id, secret, None)
 }
 
 /// Every match of `re` in `input` as a global JavaScript pattern finds them
@@ -933,25 +1081,33 @@ pub(super) fn custom_read_match(compiled: &CompiledScrubRule, matched: &str) -> 
 
 /// What a rule leaves in place of a match it found: its action on the match as the match reads - a
 /// custom pattern's as the reading it was found in reads it ([`custom_read_match`]).
-pub(super) fn apply_rule_action(
+pub(super) fn apply_rule_action_recording(
     matched: &str,
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
+    recorded_addresses: Option<&mut Vec<(String, String)>>,
 ) -> String {
     let reads_as = matches!(
         compiled.rule.scrub_action,
         ScrubActionType::Mask | ScrubActionType::Hash
     ) && compiled.rule.pattern_type == ScrubPatternType::Custom;
     if reads_as {
-        apply_scrub_action(
+        apply_scrub_action_recording(
             &custom_read_match(compiled, matched),
             &compiled.rule,
             project_id,
             secret,
+            recorded_addresses,
         )
     } else {
-        apply_scrub_action(matched, &compiled.rule, project_id, secret)
+        apply_scrub_action_recording(
+            matched,
+            &compiled.rule,
+            project_id,
+            secret,
+            recorded_addresses,
+        )
     }
 }
 
@@ -1247,18 +1403,27 @@ pub(super) fn found_under_keys(
 /// a text - the number with what the rule hides replaced, the rule's text where it hides it all -
 /// as Node wrote one (#11500), so the JSON stays JSON.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn scrub_value_under_key(
+pub(super) fn scrub_value_under_key_recording(
     input: &str,
     key: Option<&str>,
     held: HeldValue,
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
+    recorded_addresses: Option<&mut Vec<(String, String)>>,
 ) -> (String, u64) {
-    scrub_value_under_keys(input, key.as_slice(), held, compiled, project_id, secret)
+    scrub_value_under_keys_recording(
+        input,
+        key.as_slice(),
+        held,
+        compiled,
+        project_id,
+        secret,
+        recorded_addresses,
+    )
 }
 
-/// [`scrub_value_under_key`], for a value held under every one of `keys` at once.
+/// [`scrub_value_under_key_recording`], for a value held under every one of `keys` at once.
 pub(super) fn scrub_value_under_keys(
     input: &str,
     keys: &[&str],
@@ -1266,6 +1431,19 @@ pub(super) fn scrub_value_under_keys(
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
+) -> (String, u64) {
+    scrub_value_under_keys_recording(input, keys, held, compiled, project_id, secret, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn scrub_value_under_keys_recording(
+    input: &str,
+    keys: &[&str],
+    held: HeldValue,
+    compiled: &CompiledScrubRule,
+    project_id: &str,
+    secret: &str,
+    mut recorded_addresses: Option<&mut Vec<(String, String)>>,
 ) -> (String, u64) {
     let FoundUnderKey { ranges, numbers } = found_under_keys(input, keys, held, compiled);
     if ranges.is_empty() {
@@ -1281,11 +1459,12 @@ pub(super) fn scrub_value_under_keys(
             .filter(|(&(start, _), _)| start < number_start)
         {
             out.push_str(&input[last..start]);
-            out.push_str(&apply_rule_action(
+            out.push_str(&apply_rule_action_recording(
                 &input[start..end],
                 compiled,
                 project_id,
                 secret,
+                recorded_addresses.as_deref_mut(),
             ));
             last = end;
             count += 1;
@@ -1298,11 +1477,12 @@ pub(super) fn scrub_value_under_keys(
             .filter(|(&(start, _), _)| start < number_end)
         {
             text.push_str(&input[in_number..start]);
-            text.push_str(&apply_rule_action(
+            text.push_str(&apply_rule_action_recording(
                 &input[start..end],
                 compiled,
                 project_id,
                 secret,
+                recorded_addresses.as_deref_mut(),
             ));
             in_number = end;
             count += 1;
@@ -1315,11 +1495,12 @@ pub(super) fn scrub_value_under_keys(
     }
     for &(start, end) in pending {
         out.push_str(&input[last..start]);
-        out.push_str(&apply_rule_action(
+        out.push_str(&apply_rule_action_recording(
             &input[start..end],
             compiled,
             project_id,
             secret,
+            recorded_addresses.as_deref_mut(),
         ));
         last = end;
         count += 1;

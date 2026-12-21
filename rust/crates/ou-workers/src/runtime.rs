@@ -984,8 +984,19 @@ impl WorkerRuntime {
     pub(crate) async fn process_claimed_job_with_fallback(
         &self,
         queue: QueueName,
+        claimed: ClaimedJob,
+        fallback_job_name: Option<&str>,
+    ) -> Result<JobProcessOutcome, WorkerError> {
+        self.process_claimed_job_with_deadline(queue, claimed, fallback_job_name, None)
+            .await
+    }
+
+    pub(crate) async fn process_claimed_job_with_deadline(
+        &self,
+        queue: QueueName,
         mut claimed: ClaimedJob,
         fallback_job_name: Option<&str>,
+        lease_deadline: Option<execution::JobDeadline>,
     ) -> Result<JobProcessOutcome, WorkerError> {
         let policy = queue.policy();
         let (base_backoff, max_backoff) = retry_backoff_of(&policy, &claimed.payload);
@@ -1116,8 +1127,16 @@ impl WorkerRuntime {
             };
         }
 
-        // 3. One-off job -> run with cooperative deadline and retry/nack policy.
-        let deadline = execution::JobDeadline::with_timeout(timeout);
+        // 3. One-off job -> run with cooperative deadline (chained to the lease-renewal
+        //    deadline when present so lease loss cancels in-flight work immediately) and
+        //    retry/nack policy.
+        let timeout_ms = i64::try_from(timeout.as_millis()).unwrap_or(i64::MAX);
+        let ends_at = Utc::now() + ChronoDuration::milliseconds(timeout_ms);
+        let deadline = match lease_deadline {
+            Some(parent) => execution::JobDeadline::child(&parent, Some(ends_at)),
+            None => execution::JobDeadline::new(Some(ends_at)),
+        };
+        let deadline_watch = deadline.clone();
         let report = execution::CronRunReport::new();
         let ctx = WorkerJobContext {
             job_name: job_name.clone(),
@@ -1129,15 +1148,56 @@ impl WorkerRuntime {
             max_attempts: claimed.max_attempts,
         };
         let hard_cutoff = timeout.saturating_add(self.config.cron_lock.grace_duration);
-        let res = match tokio::time::timeout(hard_cutoff, handler.run(ctx)).await {
-            Ok(Ok(())) => match report.into_failure() {
-                Some(rep_err) => Err(HandlerError::Failed(rep_err.message)),
-                None => Ok(()),
-            },
-            Ok(Err(err)) => Err(err),
-            Err(_) => Err(HandlerError::Timeout(format!("{job_name} timed out"))),
+        let lease_lost_future = async {
+            loop {
+                deadline_watch.cancelled().await;
+                if matches!(
+                    deadline_watch.reason(),
+                    Some(execution::DeadlineReason::LeaseLost(_))
+                ) {
+                    break;
+                }
+            }
+        };
+        let mut lost_lease = false;
+        let res = tokio::select! {
+            biased;
+            () = lease_lost_future => {
+                lost_lease = true;
+                Err(HandlerError::Failed(
+                    deadline_watch
+                        .reason()
+                        .map_or_else(|| format!("{job_name} lost job lease"), |r| r.to_string()),
+                ))
+            }
+            outcome = tokio::time::timeout(hard_cutoff, handler.run(ctx)) => {
+                match outcome {
+                    Ok(Ok(())) => match report.into_failure() {
+                        Some(rep_err) => Err(HandlerError::Failed(rep_err.message)),
+                        None => Ok(()),
+                    },
+                    Ok(Err(err)) => Err(err),
+                    Err(_) => Err(HandlerError::Timeout(format!("{job_name} timed out"))),
+                }
+            }
         };
         counted.ended_with(res.as_ref().err());
+
+        if lost_lease {
+            // Another worker already reclaimed the lease; do not ack or fail the row we no longer own.
+            tracing::warn!(
+                queue = queue.as_str(),
+                job_id = claimed.id,
+                job_name = %job_name,
+                "Non-cron job cancelled after losing lease; skipping ack/nack"
+            );
+            return Ok(JobProcessOutcome::OneOff {
+                job_id: claimed.id,
+                job_name,
+                succeeded: false,
+                nack: None,
+            });
+        }
 
         match res {
             Ok(()) => {

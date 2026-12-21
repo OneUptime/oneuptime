@@ -149,23 +149,40 @@ const RECLAIM_STALLED_SQL: &str = r#"WITH "lapsed" AS (
    FROM "moved"
    ORDER BY "id""#;
 
-/// BullMQ's stalled-job check on `ou_jobs`: each running job whose lease
-/// lapsed counts a stall (`stalledCounter`, kept in its payload) and goes
-/// back to the queue, the attempt it stalled in given back; past
-/// `max_stalled_count` stalls it fails, into `ou_job_dead_letters` too.
-pub(crate) async fn reclaim_stalled(
+/// BullMQ's stalled-job check on `ou_jobs` for any queue partition name: each
+/// running job whose lease lapsed counts a stall (`stalledCounter`, kept in its
+/// payload) and goes back to the queue, the attempt it stalled in given back;
+/// past `max_stalled_count` stalls it fails, into `ou_job_dead_letters` too.
+pub(crate) async fn reclaim_stalled_for_name(
     pool: &PgPool,
-    queue: QueueName,
+    queue_name: &str,
     max_stalled_count: u32,
 ) -> Result<Vec<StalledJob>, WorkerError> {
     let rows = sqlx::query(RECLAIM_STALLED_SQL)
-        .bind(queue.as_str())
+        .bind(queue_name)
         .bind(i64::from(max_stalled_count))
         .bind(STALLED_TOO_OFTEN)
         .fetch_all(pool)
         .await
         .map_err(queue_error)?;
-    rows.iter().map(stalled_job).collect()
+    let stalled: Vec<StalledJob> = rows.iter().map(stalled_job).collect::<Result<_, _>>()?;
+    if stalled.iter().any(|job| !job.failed) {
+        let _ = sqlx::query("SELECT pg_notify($1, $2)")
+            .bind(ou_jobs::JOBS_NOTIFY_CHANNEL)
+            .bind(queue_name)
+            .execute(pool)
+            .await;
+    }
+    Ok(stalled)
+}
+
+/// BullMQ's stalled-job check on `ou_jobs` for a typed [`QueueName`].
+pub(crate) async fn reclaim_stalled(
+    pool: &PgPool,
+    queue: QueueName,
+    max_stalled_count: u32,
+) -> Result<Vec<StalledJob>, WorkerError> {
+    reclaim_stalled_for_name(pool, queue.as_str(), max_stalled_count).await
 }
 
 fn stalled_job(row: &sqlx::postgres::PgRow) -> Result<StalledJob, WorkerError> {
@@ -176,13 +193,13 @@ fn stalled_job(row: &sqlx::postgres::PgRow) -> Result<StalledJob, WorkerError> {
     })
 }
 
-/// Removes `queue`'s completed and failed jobs past what `retention` keeps
+/// Removes `queue_name`'s completed and failed jobs past what `retention` keeps
 /// of each (BullMQ's `removeOnComplete` and `removeOnFail`: the newest so
 /// many, none older than so long), and its dead letters past what it keeps
 /// of failed jobs.
-pub(crate) async fn trim_finished(
+pub(crate) async fn trim_finished_for_name(
     pool: &PgPool,
-    queue: QueueName,
+    queue_name: &str,
     retention: &QueueRetention,
 ) -> Result<u64, WorkerError> {
     let keep_completed = i64::try_from(retention.keep_completed_count).unwrap_or(i64::MAX);
@@ -202,7 +219,7 @@ pub(crate) async fn trim_finished(
                       ELSE f."newest" > $4 OR f."updated_at" < NOW() - make_interval(secs => $5)
                  END"#,
     )
-    .bind(queue.as_str())
+    .bind(queue_name)
     .bind(keep_completed)
     .bind(seconds(retention.keep_completed_age_secs))
     .bind(keep_failed)
@@ -223,7 +240,7 @@ pub(crate) async fn trim_finished(
            WHERE d."id" = f."id"
              AND (f."newest" > $2 OR f."failed_at" < NOW() - make_interval(secs => $3))"#,
     )
-    .bind(queue.as_str())
+    .bind(queue_name)
     .bind(keep_failed)
     .bind(seconds(retention.keep_failed_age_secs))
     .execute(pool)
@@ -231,6 +248,15 @@ pub(crate) async fn trim_finished(
     .map_err(queue_error)?
     .rows_affected();
     Ok(jobs + dead_letters)
+}
+
+/// Removes typed `queue`'s completed and failed jobs past `retention`.
+pub(crate) async fn trim_finished(
+    pool: &PgPool,
+    queue: QueueName,
+    retention: &QueueRetention,
+) -> Result<u64, WorkerError> {
+    trim_finished_for_name(pool, queue.as_str(), retention).await
 }
 
 /// Listens for `ou_jobs_available` and hands each queue name heard to the

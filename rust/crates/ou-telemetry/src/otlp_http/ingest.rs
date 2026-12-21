@@ -231,12 +231,20 @@ impl OtlpIngestService {
             .await;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
-        let mut sidecars = ScrubSidecars::default();
         let mut pending_batches: Vec<(String, Vec<u8>, usize)> = Vec::new();
 
         // Fail-closed: load scrub rules BEFORE accepting any log rows.
         let scrub_rules =
             LogScrubRuleService::load_compiled(self.scrub_store.as_ref(), project_id).await?;
+        let (capture_addresses, capture_users) = self
+            .vault_capture_flags(
+                project_id,
+                SecurityVaultSignal::Log,
+                &scrub_rules,
+                cfg.security_events_reads_logs,
+            )
+            .await;
+        let mut sidecars = ScrubSidecars::for_vaults(capture_addresses, capture_users);
         // The rules as they read before #11030, for the exceptions they split then.
         let earlier_rules = with_own_phone_and_ssn_patterns(&scrub_rules);
         let drop_filters = LogDropFilterService::compile(
@@ -506,12 +514,20 @@ impl OtlpIngestService {
             .await;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
-        let mut sidecars = ScrubSidecars::default();
         let mut pending_batches: Vec<(String, Vec<u8>, usize)> = Vec::new();
 
         // Fail-closed: load trace scrub rules BEFORE accepting any spans.
         let scrub_rules =
             TraceScrubRuleService::load_compiled(self.scrub_store.as_ref(), project_id).await?;
+        let (capture_addresses, capture_users) = self
+            .vault_capture_flags(
+                project_id,
+                SecurityVaultSignal::Trace,
+                &scrub_rules,
+                cfg.security_events_reads_traces || cfg.security_events_reads_logs,
+            )
+            .await;
+        let mut sidecars = ScrubSidecars::for_vaults(capture_addresses, capture_users);
         let drop_filters = TraceDropFilterService::compile(cfg.trace_drop_filters.clone());
 
         let mut db_keys = DatabaseCallEntityKeys::new(project_id);
@@ -1234,6 +1250,30 @@ impl OtlpIngestService {
         Ok(stats)
     }
 
+    pub(crate) async fn vault_capture_flags(
+        &self,
+        project_id: &str,
+        signal: SecurityVaultSignal,
+        scrub_rules: &[crate::pipelines::CompiledScrubRule],
+        config_reads_signal: bool,
+    ) -> (bool, bool) {
+        let want_addresses = hashes_ip_addresses(scrub_rules);
+        let want_users = hashes_users(scrub_rules);
+        if !want_addresses && !want_users {
+            return (false, false);
+        }
+        let reads = if let Some(pool) = self.service_resolver.pg_pool() {
+            reads_project_telemetry(pool, project_id, signal).await
+        } else {
+            config_reads_signal
+        };
+        if reads {
+            (want_addresses, want_users)
+        } else {
+            (false, false)
+        }
+    }
+
     pub(super) async fn commit_batches_with_sidecars(
         &self,
         project_id: &str,
@@ -1249,6 +1289,19 @@ impl OtlpIngestService {
         self.wal_writer
             .commit_request_batches_for_project(project_id, pending_batches)
             .await?;
+
+        // Fail toward privacy: write Security Events address & user vaults AFTER signal rows are
+        // committed, never failing or delaying the batch if vault storage is unavailable.
+        if !sidecars.address_vault.is_empty() || !sidecars.user_vault.is_empty() {
+            flush_security_vaults(
+                self.wal_writer.as_ref(),
+                self.service_resolver.pg_pool(),
+                project_id,
+                &sidecars.address_vault,
+                &sidecars.user_vault,
+            )
+            .await;
+        }
         Ok(())
     }
 

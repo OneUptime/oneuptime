@@ -74,7 +74,11 @@ pub(super) use crate::pipelines::{
     ScrubSidecars, TraceDropFilterService, TracePipeline, TracePipelineService,
     TraceScrubRuleService,
 };
-pub(super) use crate::service_resolution::{
+pub(super) use crate::security_vault::{
+    flush_security_vaults, hashes_ip_addresses, hashes_users, reads_project_telemetry,
+    SecurityVaultSignal,
+};
+use crate::service_resolution::{
     log_severity_retention_bucket, resolve_telemetry_retention_days, service_name_header,
     span_status_retention_bucket, NonServiceResourceKind, RequestFiling, ResolvedPrimaryEntity,
     ServiceResolutionError, TelemetryPillar, TelemetryServiceResolver, RUM_APPLICATION_ENTITY_TYPE,
@@ -152,8 +156,10 @@ pub struct ProjectPipelineConfig {
     pub log_drop_filters: Vec<DropFilterRule>,
     /// Trace drop filters.
     pub trace_drop_filters: Vec<DropFilterRule>,
-    /// Whether Security Events reads this project's logs (protects security lines from default OpenStack drop filters).
+    /// Whether Security Events reads this project's logs (protects security lines from default OpenStack drop filters and enables log vault capture in tests without PG).
     pub security_events_reads_logs: bool,
+    /// Whether Security Events reads this project's traces (enables trace vault capture in tests without PG).
+    pub security_events_reads_traces: bool,
     /// Ordered log pipelines.
     pub log_pipelines: Vec<LogPipeline>,
     /// Ordered trace pipelines.
