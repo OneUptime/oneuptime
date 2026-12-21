@@ -9,8 +9,8 @@ use super::match_rules::{
     SECURITY_TELEMETRY_READ_TIMEOUT_SECS,
 };
 use super::records::{
-    resolve_connected_records, SecurityConnectedRecord, SecurityConnectionMatch,
-    SecurityConnectionStatusJson,
+    resolve_connected_records, resolve_linkable_records, SecurityConnectedRecord,
+    SecurityConnectionMatch, SecurityConnectionStatusJson,
 };
 use super::{
     is_refused_analytics_error, is_refused_db_error, key_for_inventory_entity,
@@ -31,12 +31,15 @@ use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, ParamOptions, QuerySettings,
     Statement, TimeoutOverflowMode,
 };
-use ou_db_pg::{relation_id, DbError, InteractionProps, PgRow, PgService};
+use ou_db_pg::{
+    relation_id, DbError, InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
+};
 use ou_telemetry::otlp_codec::TABLE_CHANGE_EVENT_V1;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Most incidents, alerts, monitors, schedules, or teams read per kind (`MAX_FACT_ROWS_READ`).
@@ -459,6 +462,96 @@ pub async fn connections_for_case(
         )
         .await,
     ))
+}
+
+/// Filters resolved records to exact matches of Affected Resources kinds, capped at
+/// `SECURITY_CONNECTION_MAX_RESOURCES` (`getLinkableRecords`).
+pub fn get_linkable_records(records: Vec<SecurityConnectedRecord>) -> Vec<SecurityConnectedRecord> {
+    records
+        .into_iter()
+        .filter(|record| {
+            record.certainty == SecurityConnectionCertainty::Exact
+                && record.kind.is_affected_resource()
+        })
+        .take(SECURITY_CONNECTION_MAX_RESOURCES)
+        .collect()
+}
+
+fn root_pg_service(pool: &PgPool) -> PgService {
+    PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    )
+}
+
+/// Exact linkable OneUptime records a security case names, as OneUptime (root)
+/// (`SecurityConnections.readIncidentLinks`).
+///
+/// # Errors
+///
+/// Propagates `DbError` if reading the security case row itself fails.
+pub async fn read_incident_links(
+    pool: &PgPool,
+    clickhouse: Option<&ClickHouseClient>,
+    project_id: Uuid,
+    security_case_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Vec<SecurityConnectedRecord>, DbError> {
+    let service = root_pg_service(pool);
+    let props = InteractionProps::root();
+    let Some(scope) = read_case_scope(
+        pool,
+        &service,
+        clickhouse,
+        project_id,
+        security_case_id,
+        &props,
+        now,
+    )
+    .await?
+    else {
+        return Ok(Vec::new());
+    };
+    let resolved = resolve_linkable_records(
+        pool,
+        &service,
+        project_id,
+        &scope.entities,
+        &scope.log_resources,
+        &scope.log_owners,
+        &props,
+    )
+    .await;
+    Ok(get_linkable_records(resolved.records))
+}
+
+/// Exact linkable OneUptime records named by `entities` and event log sources in `window`, as
+/// OneUptime (root) (`SecurityConnections.readEntityLinks`).
+pub async fn read_entity_links(
+    pool: &PgPool,
+    clickhouse: Option<&ClickHouseClient>,
+    project_id: Uuid,
+    entities: &[SecurityEntity],
+    window: SecurityConnectionWindow,
+) -> Vec<SecurityConnectedRecord> {
+    if entities.is_empty() {
+        return Vec::new();
+    }
+    let service = root_pg_service(pool);
+    let props = InteractionProps::root();
+    let (log_resources, log_owners) =
+        read_log_sources(pool, clickhouse, project_id, entities, window, &props).await;
+    let resolved = resolve_linkable_records(
+        pool,
+        &service,
+        project_id,
+        entities,
+        &log_resources,
+        &log_owners,
+        &props,
+    )
+    .await;
+    get_linkable_records(resolved.records)
 }
 
 /// Resolves Connected Signals for explicit entities (`SecurityConnections.forEntities`).
@@ -1579,7 +1672,7 @@ async fn find_log_resources_naming(
         .push_sql("] AS resourceType, attributes[")
         .push_param(ChParamType::String, SECURITY_LOG_RESOURCE_ID_ATTRIBUTE)
         .push_sql("] AS resourceId, count() AS eventCount FROM ")
-        .push_sql(ch.database())
+        .push_identifier(ch.database())
         .push_sql(".SecurityEventItemV1 WHERE projectId = ")
         .push_param(ChParamType::String, project_id.to_string())
         .push_sql(" AND time >= ")
@@ -1652,7 +1745,7 @@ async fn find_log_owners_naming(
         .push_sql("] AS cloudResourceId, attributes[")
         .push_param(ChParamType::String, SECURITY_LOG_FUNCTION_ATTRIBUTE)
         .push_sql("] AS functionName, count() AS eventCount FROM ")
-        .push_sql(ch.database())
+        .push_identifier(ch.database())
         .push_sql(".SecurityEventItemV1 WHERE projectId = ")
         .push_param(ChParamType::String, project_id.to_string())
         .push_sql(" AND time >= ")

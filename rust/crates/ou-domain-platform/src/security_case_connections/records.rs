@@ -19,7 +19,9 @@ use crate::security_signals::entities::{
     SecurityEntity, ENTITY_HOST, ENTITY_IP_ADDRESS, ENTITY_OTHER, ENTITY_URL,
 };
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
-use ou_security::log_parsers::client_address_trust::canonical_address;
+use ou_security::log_parsers::client_address_trust::{
+    canonical_address, get_security_address_scope, SecurityAddressScope,
+};
 use ou_security::log_parsers::helpers::get_resource_id_match_key;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -235,6 +237,7 @@ impl Collector {
                 .then_with(|| a.kind.order().cmp(&b.kind.order()))
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.id.cmp(&b.id))
         });
         (records, self.unreadable_order, self.failed_order)
     }
@@ -319,6 +322,9 @@ async fn find_ids_as_caller(
     limit: u32,
     props: &InteractionProps,
 ) -> Result<Vec<PgRow>, DbError> {
+    if ids.is_empty() && props.is_root {
+        return Ok(Vec::new());
+    }
     let tbl = table(table_name)?;
     let id_strings: Vec<String> = ids.iter().map(Uuid::to_string).collect();
     let query = object([
@@ -453,16 +459,102 @@ pub async fn resolve_connected_records(
     log_owners: &[SecurityLogOwner],
     props: &InteractionProps,
 ) -> SecurityConnectedRecordsResult {
+    resolve_connected_records_inner(
+        pool,
+        service,
+        project_id,
+        entities,
+        log_resources,
+        log_owners,
+        props,
+        false,
+    )
+    .await
+}
+
+/// Resolves only the Affected Resources kinds that can link onto an `Incident` or `Alert`
+/// (skipping monitors, project members, serverless functions, short-name prefix scans, and
+/// private addresses that can never yield an `Exact` link).
+pub async fn resolve_linkable_records(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: Uuid,
+    entities: &[SecurityEntity],
+    log_resources: &[SecurityLogResource],
+    log_owners: &[SecurityLogOwner],
+    props: &InteractionProps,
+) -> SecurityConnectedRecordsResult {
+    resolve_connected_records_inner(
+        pool,
+        service,
+        project_id,
+        entities,
+        log_resources,
+        log_owners,
+        props,
+        true,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_connected_records_inner(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: Uuid,
+    entities: &[SecurityEntity],
+    log_resources: &[SecurityLogResource],
+    log_owners: &[SecurityLogOwner],
+    props: &InteractionProps,
+    only_linkable: bool,
+) -> SecurityConnectedRecordsResult {
     let lookups = get_security_connection_lookups(entities);
     let mut collector = Collector::default();
 
-    match_names(pool, service, project_id, &lookups, props, &mut collector).await;
-    match_addresses(pool, service, project_id, &lookups, props, &mut collector).await;
+    match_names(
+        pool,
+        service,
+        project_id,
+        &lookups,
+        props,
+        only_linkable,
+        &mut collector,
+    )
+    .await;
+    match_addresses(
+        pool,
+        service,
+        project_id,
+        &lookups,
+        props,
+        only_linkable,
+        &mut collector,
+    )
+    .await;
     match_cloud_resources(pool, service, project_id, &lookups, props, &mut collector).await;
-    match_monitors(pool, service, project_id, &lookups, props, &mut collector).await;
-    match_members(pool, service, project_id, &lookups, props, &mut collector).await;
-    match_log_resources(service, project_id, log_resources, props, &mut collector).await;
-    match_log_owners(pool, service, project_id, log_owners, props, &mut collector).await;
+    if !only_linkable {
+        match_monitors(pool, service, project_id, &lookups, props, &mut collector).await;
+        match_members(pool, service, project_id, &lookups, props, &mut collector).await;
+    }
+    match_log_resources(
+        service,
+        project_id,
+        log_resources,
+        props,
+        only_linkable,
+        &mut collector,
+    )
+    .await;
+    match_log_owners(
+        pool,
+        service,
+        project_id,
+        log_owners,
+        props,
+        only_linkable,
+        &mut collector,
+    )
+    .await;
 
     let (records, unreadable_kinds, failed_kinds) = collector.into_records();
     let mut matched_values: HashSet<String> = HashSet::new();
@@ -499,11 +591,23 @@ async fn match_names(
     project_id: Uuid,
     lookups: &SecurityConnectionLookups,
     props: &InteractionProps,
+    only_linkable: bool,
     collector: &mut Collector,
 ) {
     if lookups.host_names.is_empty() {
         return;
     }
+    let allow_short = !only_linkable;
+    let query_values = if only_linkable {
+        &lookups.host_names
+    } else {
+        &lookups.host_name_query_values
+    };
+    let prefixes: &[String] = if only_linkable {
+        &[]
+    } else {
+        &lookups.host_name_prefixes
+    };
 
     // Host, DockerHost, PodmanHost (hostIdentifier + name, allow short name)
     for (kind, tbl_name) in [
@@ -517,8 +621,8 @@ async fn match_names(
                 tbl_name,
                 &["hostIdentifier", "name"],
                 project_id,
-                &lookups.host_name_query_values,
-                &lookups.host_name_prefixes,
+                query_values,
+                prefixes,
                 MAX_ROWS_PER_READ,
             )
             .await?;
@@ -564,7 +668,7 @@ async fn match_names(
                     &named,
                     lookups,
                     SecurityConnectionReason::HostName,
-                    true,
+                    allow_short,
                 );
             }
             Err(error) => collector.record_error(kind, &error),
@@ -692,8 +796,8 @@ async fn match_names(
             "NetworkDevice",
             &["name", "hostname", "dnsName"],
             project_id,
-            &lookups.host_name_query_values,
-            &lookups.host_name_prefixes,
+            query_values,
+            prefixes,
             MAX_ROWS_PER_READ,
         )
         .await?;
@@ -740,7 +844,7 @@ async fn match_names(
                 &named,
                 lookups,
                 SecurityConnectionReason::DeviceName,
-                true,
+                allow_short,
             );
         }
         Err(error) => collector.record_error(SecurityConnectionKind::NetworkDevice, &error),
@@ -760,6 +864,7 @@ async fn match_addresses(
     project_id: Uuid,
     lookups: &SecurityConnectionLookups,
     props: &InteractionProps,
+    only_linkable: bool,
     collector: &mut Collector,
 ) {
     if lookups.addresses.is_empty() {
@@ -789,6 +894,11 @@ async fn match_addresses(
     let mut cloud_holders: HashMap<String, Vec<AddressHolder>> = HashMap::new();
 
     for address in &lookups.addresses {
+        if only_linkable
+            && get_security_address_scope(address) != Some(SecurityAddressScope::Public)
+        {
+            continue;
+        }
         let spellings = spellings_of(address);
         let mut found: Vec<AddressHolder> = Vec::new();
 
@@ -1518,6 +1628,7 @@ async fn match_log_resources(
     project_id: Uuid,
     log_resources: &[SecurityLogResource],
     props: &InteractionProps,
+    only_linkable: bool,
     collector: &mut Collector,
 ) {
     let mut ids_by_kind: HashMap<SecurityConnectionKind, Vec<Uuid>> = HashMap::new();
@@ -1525,6 +1636,9 @@ async fn match_log_resources(
         let Some(kind) = get_log_resource_kind(&resource.resource_type) else {
             continue;
         };
+        if only_linkable && !kind.is_affected_resource() {
+            continue;
+        }
         let Ok(id) = Uuid::parse_str(&resource.id) else {
             continue;
         };
@@ -1564,6 +1678,7 @@ async fn match_log_owners(
     project_id: Uuid,
     log_owners: &[SecurityLogOwner],
     props: &InteractionProps,
+    only_linkable: bool,
     collector: &mut Collector,
 ) {
     let mut stamped_ids: Vec<String> = Vec::new();
@@ -1579,7 +1694,8 @@ async fn match_log_owners(
         {
             stamped_ids.push(value.to_string());
         }
-        if owner.kind == SecurityConnectionKind::ServerlessFunction
+        if !only_linkable
+            && owner.kind == SecurityConnectionKind::ServerlessFunction
             && !function_names.contains(&value.to_string())
             && function_names.len() < MAX_ROWS_PER_READ as usize
         {
