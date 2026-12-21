@@ -10,7 +10,10 @@ use crate::state::{
 };
 use crate::status_page_content;
 use crate::status_page_subscribers;
-use crate::{caller_reads_in_project, limit_password_attempts, PlatformError, RequestHeaders};
+use crate::{
+    caller_reads_in_project, ip_allowlist_allows, limit_password_attempts, PlatformError,
+    RequestHeaders,
+};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -634,6 +637,14 @@ pub(super) async fn status_page_master_password(
         .filter(|password| !password.is_empty())
         .ok_or_else(|| PlatformError::BadData("Master password is required.".to_string()))?;
     let page = resolve_status_page(&state, &status_page_id).await?;
+    if !ip_allowlist_allows(&page.ip_allowlist, headers.client_ip()) {
+        return Err(PlatformError::Forbidden(match headers.client_ip() {
+            Some(ip) => {
+                format!("Your IP address {ip} is blocked from accessing this status page.")
+            }
+            None => "Unable to verify IP address for status page access.".to_string(),
+        }));
+    }
     if page.is_public {
         return Err(PlatformError::BadData(
             "This status page is already visible to everyone.".to_string(),
@@ -670,10 +681,16 @@ pub(super) async fn status_page_master_password(
         kind: MASTER_PASSWORD_COOKIE.to_string(),
         exp: state.config.now().timestamp() + MASTER_PASSWORD_COOKIE_MAX_AGE_SECS,
     };
-    // Claims of strings and a number always serialize: signing cannot fail.
+    if state.config.token_signing_key.trim().is_empty() {
+        return Err(PlatformError::Internal(
+            "Token signing key is not configured.".to_string(),
+        ));
+    }
     // Signed with the installation's token key, as Node's
     // `JSONWebToken.signJsonPayload` signs it, so either release reads it.
-    let token = sign_hs256_jwt(&claims, &state.config.token_signing_key).unwrap_or_default();
+    let token = sign_hs256_jwt(&claims, &state.config.token_signing_key).map_err(|err| {
+        PlatformError::Internal(format!("Failed to sign master password token: {err}"))
+    })?;
     // `CookieUtil.setCookie`: Secure whenever the browser is talking to
     // OneUptime over HTTPS (`RequestTransport.isHttps`), never over plain HTTP.
     let secure = if is_https_request(&headers, &state.config) {

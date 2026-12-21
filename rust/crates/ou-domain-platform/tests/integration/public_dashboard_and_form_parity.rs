@@ -10,9 +10,10 @@ use axum::http::{Method, StatusCode};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::public_form::FORM_SUBMISSION_BODY_MESSAGE;
 use ou_domain_platform::state::{
-    DashboardRecord, FormRecord, InMemoryDataSourceExecutor, InMemoryHealthProbe,
+    DashboardRecord, DataSourceExecutor, DataSourceQueryRequest, DataSourceQueryResult,
+    DataSourceRecord, FormRecord, InMemoryDataSourceExecutor, InMemoryHealthProbe,
     InMemoryOAuthProvider, PlatformConfig, PlatformDomainState, PlatformStore, SliType,
-    SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType,
+    SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType, StatusPageRecord,
 };
 use ou_domain_platform::status_pages_forms::{FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE};
 use serde_json::{json, Value};
@@ -1456,5 +1457,478 @@ async fn public_form_get_and_submit_full_lifecycle_on_live_postgres() -> TestRes
 
     pool.close().await;
     drop(db);
+    Ok(())
+}
+
+#[tokio::test]
+async fn status_page_master_password_enforces_ip_allowlist_and_propagates_signing_errors(
+) -> TestResult {
+    let page_id = Uuid::new_v4().to_string();
+    let project_id = Uuid::new_v4().to_string();
+    let dash_id = Uuid::new_v4().to_string();
+    let password_hash = common::hashed("correct-secret");
+
+    // 1. Disallowed client IP is refused with 403 BEFORE validating the master password.
+    let (state, store) = common::platform();
+    store.seed_status_page(StatusPageRecord {
+        id: page_id.clone(),
+        project_id: project_id.clone(),
+        name: "Allowlisted Status".to_string(),
+        is_public: false,
+        master_password: Some(password_hash.clone()),
+        ip_allowlist: vec!["10.20.30.0/24".to_string()],
+        ..StatusPageRecord::default()
+    });
+    let router = common::router(Arc::clone(&state));
+
+    for password in ["wrong-secret", "correct-secret"] {
+        let blocked = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/status-page/master-password/{page_id}"),
+            &[("x-forwarded-for", "203.0.113.50")],
+            &json!({ "password": password }),
+        )
+        .await?;
+        assert_eq!(
+            blocked.status,
+            StatusCode::FORBIDDEN,
+            "non-allowlisted IP must receive 403 before password check ({password})"
+        );
+        assert!(blocked.headers.get("set-cookie").is_none());
+    }
+
+    // Allowlisted IP succeeds and receives the master-password cookie.
+    let allowed = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/master-password/{page_id}"),
+        &[("x-forwarded-for", "10.20.30.42")],
+        &json!({ "password": "correct-secret" }),
+    )
+    .await?;
+    assert_eq!(allowed.status, StatusCode::OK);
+    assert!(allowed.headers.get("set-cookie").is_some());
+
+    // 2. Missing / empty signing key returns 500 instead of silently issuing an empty-token cookie.
+    let bad_store = Arc::new(ou_domain_platform::state::InMemoryPlatformStore::new());
+    bad_store.seed_status_page(StatusPageRecord {
+        id: page_id.clone(),
+        project_id: project_id.clone(),
+        name: "Unconfigured Signer Status".to_string(),
+        is_public: false,
+        master_password: Some(password_hash.clone()),
+        ..StatusPageRecord::default()
+    });
+    bad_store.seed_dashboard(DashboardRecord {
+        id: dash_id.clone(),
+        project_id: project_id.clone(),
+        name: "Unconfigured Signer Dashboard".to_string(),
+        is_public: true,
+        enable_master_password: true,
+        master_password: Some(password_hash),
+        ..DashboardRecord::default()
+    });
+    let bad_config = PlatformConfig {
+        token_signing_key: String::new(),
+        ..PlatformConfig::default()
+    };
+    let bad_state = Arc::new(PlatformDomainState::with_components(
+        bad_config,
+        bad_store,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+    ));
+    let bad_router = common::router(bad_state);
+
+    let sp_500 = send_json(
+        &bad_router,
+        Method::POST,
+        &format!("/api/status-page/master-password/{page_id}"),
+        &[],
+        &json!({ "password": "correct-secret" }),
+    )
+    .await?;
+    assert_eq!(sp_500.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(sp_500.headers.get("set-cookie").is_none());
+
+    let dash_500 = send_json(
+        &bad_router,
+        Method::POST,
+        &format!("/api/dashboard/master-password/{dash_id}"),
+        &[],
+        &json!({ "password": "correct-secret" }),
+    )
+    .await?;
+    assert_eq!(dash_500.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(dash_500.headers.get("set-cookie").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn public_dashboard_retention_attribute_allowlist_error_propagation_and_table_shaping(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, ch_client) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["MetricItemV3", "SloHistory"]).await?
+    );
+
+    let project_id = Uuid::new_v4();
+    let dash_id = Uuid::new_v4();
+    let chart_id = Uuid::new_v4();
+    let table_id = Uuid::new_v4();
+    let slo_chart_id = Uuid::new_v4();
+    let slo_id = Uuid::new_v4();
+    let now = chrono::Utc::now();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'PubDash', $2, NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("pubdash-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let view_config = json!({
+        "variables": [
+            {
+                "id": "var-env",
+                "name": "env",
+                "type": "TelemetryAttribute",
+                "attributeKey": "deployment.env"
+            }
+        ],
+        "components": [
+            {
+                "componentId": chart_id.to_string(),
+                "componentType": "Chart",
+                "arguments": {
+                    "chartTitle": "Latency",
+                    "metricQueryConfig": {
+                        "metricQueryData": {
+                            "filterData": {
+                                "metricName": "http.latency",
+                                "attributes": {
+                                    "http.route": "/api/v1"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            {
+                "componentId": table_id.to_string(),
+                "componentType": "DataSourceTable",
+                "arguments": {
+                    "tableTitle": "Top Hosts",
+                    "maxRows": 2,
+                    "sort": "latency:desc",
+                    "query": {
+                        "dataSourceId": "oneuptime-metrics",
+                        "query": "http_latency"
+                    }
+                }
+            },
+            {
+                "componentId": slo_chart_id.to_string(),
+                "componentType": "Slo",
+                "arguments": {
+                    "serviceLevelObjectiveId": slo_id.to_string(),
+                    "sloMetric": "Sli",
+                    "displayType": "Chart",
+                    "widgetTitle": "API SLO"
+                }
+            }
+        ]
+    });
+
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjective" (
+               "_id", "projectId", "name", "description", "slug", "sliType",
+               "targetPercentage", "currentSliPercentage",
+               "errorBudgetRemainingPercentage", "errorBudgetRemainingSeconds",
+               "currentBurnRate", "sloStatus", "windowType", "windowDays",
+               "multiMonitorMode", "atRiskThresholdPercentage", "deploymentsAllowed",
+               "version", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES (
+               $1, $2, 'API SLO', 'API availability SLO', $3, 'Monitor Uptime',
+               99.9, 99.95, 85.5, 2200, 0.4, 'Healthy', 'Rolling', 30,
+               'Any Monitor Down', 20, true, 1, 'System', NOW(), NOW()
+           )"#,
+    )
+    .bind(slo_id)
+    .bind(project_id)
+    .bind(format!("api-slo-{}", slo_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "Dashboard" (
+               "_id", "projectId", "name", "slug", "isPublicDashboard", "isArchived",
+               "enableMasterPassword", "requireSignIn", "dashboardViewConfig",
+               "version", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, 'Public Metrics', $3, TRUE, FALSE, FALSE, FALSE, $4, 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(dash_id)
+    .bind(project_id)
+    .bind(format!("pub-metrics-{}", dash_id.simple()))
+    .bind(&view_config)
+    .execute(&pool)
+    .await?;
+
+    // Seed one active row (retentionDate in future) and one expired row (retentionDate in past).
+    let ts_str = (now - chrono::Duration::minutes(5))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let keep_ret = (now + chrono::Duration::days(30))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let expired_ret = (now - chrono::Duration::days(1))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+
+    ch_client
+        .execute(&format!(
+            "INSERT INTO `{}`.MetricItemV3 \
+             (projectId, name, time, metricPointType, value, attributes, attributeKeys, retentionDate) VALUES \
+             ('{project_id}', 'http.latency', '{ts_str}', 'Gauge', 42.0, {{'deployment.env': 'prod', 'http.route': '/api/v1', 'secret.user': 'alice'}}, ['deployment.env', 'http.route', 'secret.user'], '{keep_ret}'), \
+             ('{project_id}', 'http.latency', '{ts_str}', 'Gauge', 999.0, {{'deployment.env': 'expired-env', 'http.route': '/api/v1'}}, ['deployment.env', 'http.route'], '{expired_ret}')",
+            ch_client.database()
+        ))
+        .await?;
+
+    #[derive(Debug)]
+    struct StaticTableExecutor(DataSourceQueryResult);
+
+    #[async_trait::async_trait]
+    impl DataSourceExecutor for StaticTableExecutor {
+        async fn test_connection(&self, _source: &DataSourceRecord) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn execute_query(
+            &self,
+            _req: DataSourceQueryRequest<'_>,
+        ) -> Result<DataSourceQueryResult, String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    let executor = Arc::new(StaticTableExecutor(DataSourceQueryResult {
+        result_kind: "Table".to_string(),
+        result: json!({
+            "columns": [
+                { "name": "host", "type": "string" },
+                { "name": "latency", "type": "number" }
+            ],
+            "rows": [
+                { "host": "node10", "latency": 12.0 },
+                { "host": "node2", "latency": 55.0 },
+                { "host": "node1", "latency": 30.0 },
+                { "host": "z-missing", "latency": null }
+            ]
+        }),
+        narrowed_service_ids: None,
+        narrowed_series_labels: None,
+    }));
+
+    let config = PlatformConfig::default();
+    let store =
+        Arc::new(PgPlatformStore::new(pool.clone(), &config).with_clickhouse(ch_client.clone()));
+    let state = Arc::new(PlatformDomainState::with_components(
+        config,
+        store,
+        executor,
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+    ));
+    let router = common::router(state);
+
+    // 1. Retention filter excludes expired rows on /attribute-values AND /metrics-aggregate.
+    let attr_resp = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/dashboard/attribute-values/{dash_id}"),
+        &[],
+        &json!({ "attributeKey": "deployment.env", "telemetryType": "Metric" }),
+    )
+    .await?;
+    assert_eq!(attr_resp.status, StatusCode::OK);
+    assert_eq!(attr_resp.json()?["values"], json!(["prod"]));
+
+    let start_iso = (now - chrono::Duration::hours(1)).to_rfc3339();
+    let end_iso = (now + chrono::Duration::minutes(5)).to_rfc3339();
+    let agg_ok = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/dashboard/metrics-aggregate/{dash_id}"),
+        &[],
+        &json!({
+            "aggregateBy": {
+                "query": {
+                    "name": "http.latency",
+                    "attributes": { "deployment.env": "prod", "http.route": "/api/v1" }
+                },
+                "aggregationType": "Max",
+                "startTimestamp": start_iso,
+                "endTimestamp": end_iso
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(agg_ok.status, StatusCode::OK);
+    let agg_data = agg_ok.json()?["data"]
+        .as_array()
+        .cloned()
+        .ok_or("agg data array")?;
+    assert_eq!(agg_data.len(), 1);
+    assert_eq!(agg_data[0]["value"], json!(42.0));
+
+    // 2. Unpermitted attribute filter probe is rejected with 400 BadData.
+    let agg_probe = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/dashboard/metrics-aggregate/{dash_id}"),
+        &[],
+        &json!({
+            "aggregateBy": {
+                "query": {
+                    "name": "http.latency",
+                    "attributes": { "secret.user": "alice" }
+                },
+                "aggregationType": "Max",
+                "startTimestamp": start_iso,
+                "endTimestamp": end_iso
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(agg_probe.status, StatusCode::BAD_REQUEST);
+
+    // 3. DataSourceTable applies widget sort (`latency:desc`) then `maxRows: 2`, honors viewer
+    //    `widgetSort: "host:asc"` with natural ordering (`node1`, `node2` before `node10`), and
+    //    pushes null values to the bottom on `latency:asc`.
+    let tbl_default = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/dashboard/promql-query/{dash_id}"),
+        &[],
+        &json!({
+            "componentId": table_id.to_string(),
+            "startDate": start_iso,
+            "endDate": end_iso
+        }),
+    )
+    .await?;
+    assert_eq!(tbl_default.status, StatusCode::OK);
+    let rows_default = tbl_default.json()?["result"]["rows"]
+        .as_array()
+        .cloned()
+        .ok_or("table rows")?;
+    assert_eq!(rows_default.len(), 2);
+    assert_eq!(rows_default[0]["host"], json!("node2"));
+    assert_eq!(rows_default[1]["host"], json!("node1"));
+
+    let tbl_override = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/dashboard/promql-query/{dash_id}"),
+        &[],
+        &json!({
+            "componentId": table_id.to_string(),
+            "startDate": start_iso,
+            "endDate": end_iso,
+            "widgetSort": "host:asc"
+        }),
+    )
+    .await?;
+    assert_eq!(tbl_override.status, StatusCode::OK);
+    let rows_override = tbl_override.json()?["result"]["rows"]
+        .as_array()
+        .cloned()
+        .ok_or("table override rows")?;
+    assert_eq!(rows_override.len(), 2);
+    assert_eq!(rows_override[0]["host"], json!("node1"));
+    assert_eq!(rows_override[1]["host"], json!("node2"));
+
+    let tbl_nulls_last = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/dashboard/promql-query/{dash_id}"),
+        &[],
+        &json!({
+            "componentId": table_id.to_string(),
+            "startDate": start_iso,
+            "endDate": end_iso,
+            "widgetSort": "latency:asc"
+        }),
+    )
+    .await?;
+    assert_eq!(tbl_nulls_last.status, StatusCode::OK);
+    let rows_nulls_last = tbl_nulls_last.json()?["result"]["rows"]
+        .as_array()
+        .cloned()
+        .ok_or("table nulls-last rows")?;
+    assert_eq!(rows_nulls_last.len(), 2);
+    assert_eq!(rows_nulls_last[0]["host"], json!("node10"));
+    assert_eq!(rows_nulls_last[1]["host"], json!("node1"));
+
+    // 4. ClickHouse query errors propagate as 500 instead of silent empty 200 OK.
+    ch_client
+        .execute(&format!(
+            "DROP TABLE `{}`.MetricItemV3",
+            ch_client.database()
+        ))
+        .await?;
+    ch_client
+        .execute(&format!("DROP TABLE `{}`.SloHistory", ch_client.database()))
+        .await?;
+
+    let attr_err = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/dashboard/attribute-values/{dash_id}"),
+        &[],
+        &json!({ "attributeKey": "deployment.env", "telemetryType": "Metric" }),
+    )
+    .await?;
+    assert_eq!(attr_err.status, StatusCode::INTERNAL_SERVER_ERROR);
+
+    let agg_err = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/dashboard/metrics-aggregate/{dash_id}"),
+        &[],
+        &json!({
+            "aggregateBy": {
+                "query": { "name": "http.latency" },
+                "aggregationType": "Avg",
+                "startTimestamp": start_iso,
+                "endTimestamp": end_iso
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(agg_err.status, StatusCode::INTERNAL_SERVER_ERROR);
+
+    let slo_err = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/dashboard/slo-history-aggregate/{dash_id}"),
+        &[],
+        &json!({
+            "componentId": slo_chart_id.to_string(),
+            "aggregateBy": {
+                "startTimestamp": start_iso,
+                "endTimestamp": end_iso
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(slo_err.status, StatusCode::INTERNAL_SERVER_ERROR);
+
+    pool.close().await;
     Ok(())
 }
