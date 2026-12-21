@@ -1,6 +1,8 @@
 //! Host key verification, ingest backoff, HostCollector, and platform report collection.
 
 use super::*;
+#[cfg(any(target_os = "windows", test))]
+use base64::Engine as _;
 
 // ============================================================================
 // Verification, Backoff & Ingest Protocol
@@ -515,27 +517,52 @@ pub fn collect_platform_report(
     collect_windows_report(secret_key, agent_version, watched)
 }
 
-/// Maximum duration a host metrics OS helper command (macOS/BSD `df`/`ps`/`sysctl`, Windows
-/// PowerShell CIM) may run before being killed to prevent collection-loop hangs.
+/// Maximum duration a host metrics OS helper command (macOS/BSD `df`/`ps`/`sysctl`)
+/// may run before being killed to prevent collection-loop hangs.
 pub const HOST_METRICS_CMD_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Maximum duration a Windows PowerShell host metrics probe may run before being killed.
+/// Stays strictly below [`DEFAULT_HOST_REPORT_INTERVAL`] (30s) while allowing cold-start
+/// PowerShell execution on Windows ARM64 hosts.
+pub const WINDOWS_METRICS_CMD_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// Maximum stdout bytes captured from a host metrics OS helper command (`8 MiB`).
 const MAX_HOST_CMD_STDOUT_BYTES: u64 = 8 * 1024 * 1024;
 
-/// Runs a host-metrics subprocess with a hard wall-clock `timeout` and bounded stdout capture,
-/// killing and reaping the child process if it stalls (e.g., hung NFS `df -kP` or stalled WMI).
-pub fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+/// Maximum stderr bytes captured for diagnostic logging when a helper command fails (`4 KiB`).
+const MAX_HOST_CMD_STDERR_BYTES: u64 = 4 * 1024;
+
+/// Runs a host-metrics subprocess with a hard wall-clock `timeout` and bounded stdout/stderr
+/// capture, killing and reaping the child process if it stalls, and returns a concise
+/// diagnostic reason on failure.
+pub(super) fn run_command_with_timeout_result(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, String> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
-        .ok()?;
-    let stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+        .map_err(|err| format!("spawn {program} failed: {err}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| format!("{program} stdout pipe unavailable"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| format!("{program} stderr pipe unavailable"))?;
+    let stdout_reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.take(MAX_HOST_CMD_STDOUT_BYTES).read_to_end(&mut buf);
+        buf
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr.take(MAX_HOST_CMD_STDERR_BYTES).read_to_end(&mut buf);
         buf
     });
     let deadline = Instant::now() + timeout;
@@ -546,22 +573,118 @@ pub fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration)
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return None;
+                    return Err(format!("{program} timed out after {}s", timeout.as_secs()));
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(_) => {
+            Err(err) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Err(format!("wait {program} failed: {err}"));
             }
         }
     };
-    let output = reader.join().ok()?;
-    status
-        .success()
-        .then(|| String::from_utf8(output).ok())
-        .flatten()
+    let output = stdout_reader
+        .join()
+        .map_err(|_| format!("{program} stdout reader panicked"))?;
+    let stderr_bytes = stderr_reader.join().unwrap_or_default();
+    if !status.success() {
+        let err_snippet = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+        return Err(if err_snippet.is_empty() {
+            format!("{program} exited with {status}")
+        } else {
+            format!("{program} exited with {status}: {err_snippet}")
+        });
+    }
+    String::from_utf8(output).map_err(|err| format!("{program} stdout was not valid UTF-8: {err}"))
+}
+
+/// Runs a host-metrics subprocess with a hard wall-clock `timeout` and bounded stdout capture,
+/// killing and reaping the child process if it stalls (e.g., hung NFS `df -kP` or stalled WMI).
+pub fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    run_command_with_timeout_result(program, args, timeout).ok()
+}
+
+/// PowerShell script used on Windows to gather CPU, memory, fixed disk, OS, and process metrics.
+///
+/// Avoids `Get-CimInstance Win32_Processor` (which blocks 1–3s+ sampling CPU ticks and causes
+/// emulated Windows PowerShell 5.1 on Windows ARM64 to time out) and `Win32_LogicalDisk` in
+/// favor of instant in-process .NET APIs (`[Environment]::ProcessorCount`,
+/// `[System.IO.DriveInfo]::GetDrives()`), a non-blocking perf-counter query for CPU load, and
+/// a single `Win32_OperatingSystem` query (with `ComputerInfo` memory fallback).
+#[cfg(any(target_os = "windows", test))]
+pub(super) const WINDOWS_METRICS_PS_SCRIPT: &str = r#"
+$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'SilentlyContinue'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+$os = try { Get-CimInstance Win32_OperatingSystem -ErrorAction Stop } catch { $null }
+$cores = [int][Environment]::ProcessorCount
+if ($cores -lt 1) { $cores = 1 }
+$load = 0.0
+try {
+  $perf = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction Stop
+  if ($null -ne $perf -and $null -ne $perf.PercentProcessorTime) { $load = [double]$perf.PercentProcessorTime }
+} catch {}
+$disks = @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady } | ForEach-Object {
+  try { @{ diskPath = $_.Name.TrimEnd('\'); total = [uint64]$_.TotalSize; free = [uint64]$_.AvailableFreeSpace; fstype = $_.DriveFormat } } catch {}
+})
+$procs = @(try {
+  Get-Process | Select-Object -First 200 | ForEach-Object {
+    $t = 1
+    try { $t = [int]$_.Threads.Count } catch {}
+    @{ pid = [int]$_.Id; name = $_.ProcessName; command = $_.ProcessName; memoryBytes = [uint64]$_.WorkingSet64; threads = $t; cpuPercent = 0.0 }
+  }
+} catch {})
+$uptime = [uint64]0
+if ($null -ne $os -and $null -ne $os.LastBootUpTime) {
+  $secs = ((Get-Date) - $os.LastBootUpTime).TotalSeconds
+  if ($secs -gt 0) { $uptime = [uint64]$secs }
+}
+$memTotal = if ($null -ne $os -and $null -ne $os.TotalVisibleMemorySize) { [uint64]$os.TotalVisibleMemorySize * 1024 } else { [uint64]0 }
+$memFree = if ($null -ne $os -and $null -ne $os.FreePhysicalMemory) { [uint64]$os.FreePhysicalMemory * 1024 } else { [uint64]0 }
+if ($memTotal -eq 0) {
+  try {
+    Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction Stop
+    $ci = New-Object Microsoft.VisualBasic.Devices.ComputerInfo
+    $memTotal = [uint64]$ci.TotalPhysicalMemory
+    $memFree = [uint64]$ci.AvailablePhysicalMemory
+  } catch {}
+}
+@{
+  hostname = $env:COMPUTERNAME
+  platform = 'windows'
+  platformVersion = if ($null -ne $os -and $null -ne $os.Version) { [string]$os.Version } else { [Environment]::OSVersion.Version.ToString() }
+  kernelVersion = if ($null -ne $os -and $null -ne $os.BuildNumber) { [string]$os.BuildNumber } else { [string][Environment]::OSVersion.Version.Build }
+  uptimeSeconds = $uptime
+  cpu = @{ percentUsed = $load; cores = $cores }
+  memory = @{ total = $memTotal; free = $memFree }
+  disks = $disks
+  processes = $procs
+} | ConvertTo-Json -Depth 4 -Compress
+"#;
+
+/// Encodes a PowerShell script as base64 UTF-16LE for `-EncodedCommand`, avoiding Windows
+/// command-line quoting and newline-escaping hazards in `CreateProcessW`.
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn encode_powershell_command(script: &str) -> String {
+    let mut utf16_le = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        utf16_le.extend_from_slice(&unit.to_le_bytes());
+    }
+    base64::engine::general_purpose::STANDARD.encode(utf16_le)
+}
+
+/// Ordered PowerShell executables to try on Windows: prefers native `pwsh` (PowerShell 7+,
+/// native ARM64 on Windows on Arm) before falling back to Windows PowerShell 5.1 (`powershell`).
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn windows_powershell_candidates() -> Vec<&'static str> {
+    let mut candidates = vec!["pwsh"];
+    const PWSH_DEFAULT_PATH: &str = r"C:\Program Files\PowerShell\7\pwsh.exe";
+    if Path::new(PWSH_DEFAULT_PATH).is_file() {
+        candidates.push(PWSH_DEFAULT_PATH);
+    }
+    candidates.push("powershell");
+    candidates
 }
 
 #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
@@ -771,32 +894,46 @@ pub(super) fn collect_windows_report(
     agent_version: &str,
     watched: Option<&WatchedProcesses>,
 ) -> ServerMonitorReport {
-    const PS_SCRIPT: &str = r#"
-$os = Get-CimInstance Win32_OperatingSystem
-$cpu = Get-CimInstance Win32_Processor
-$cores = ($cpu | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum
-$load = ($cpu | Measure-Object -Property LoadPercentage -Average).Average
-$disks = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object { @{ diskPath = $_.DeviceID; total = [uint64]$_.Size; free = [uint64]$_.FreeSpace; fstype = $_.FileSystem } }
-$procs = Get-Process | Select-Object -First 200 | ForEach-Object { @{ pid = [int]$_.Id; name = $_.ProcessName; command = $_.ProcessName; memoryBytes = [uint64]$_.WorkingSet64; threads = [int]$_.Threads.Count; cpuPercent = 0.0 } }
-$uptime = [uint64]((Get-Date) - $os.LastBootUpTime).TotalSeconds
-@{
-  hostname = $env:COMPUTERNAME
-  platform = "windows"
-  platformVersion = $os.Version
-  kernelVersion = $os.BuildNumber
-  uptimeSeconds = $uptime
-  cpu = @{ percentUsed = [double]$load; cores = [int]$cores }
-  memory = @{ total = ([uint64]$os.TotalVisibleMemorySize * 1024); free = ([uint64]$os.FreePhysicalMemory * 1024) }
-  disks = @($disks)
-  processes = @($procs)
-} | ConvertTo-Json -Depth 4 -Compress
-"#;
-    let parsed = run_command_with_timeout(
-        "powershell",
-        &["-NoProfile", "-NonInteractive", "-Command", PS_SCRIPT],
-        HOST_METRICS_CMD_TIMEOUT,
-    )
-    .and_then(|s| parse_windows_cim_snapshot(&s));
+    let encoded = encode_powershell_command(WINDOWS_METRICS_PS_SCRIPT);
+    let mut parsed = None;
+    let mut errors = Vec::new();
+    for program in windows_powershell_candidates() {
+        match run_command_with_timeout_result(
+            program,
+            &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
+            WINDOWS_METRICS_CMD_TIMEOUT,
+        ) {
+            Ok(stdout) => match parse_windows_cim_snapshot(&stdout) {
+                Some(snapshot) => {
+                    let complete = snapshot.1.cpu_metrics.is_some()
+                        && snapshot.1.memory_metrics.is_some()
+                        && snapshot
+                            .1
+                            .disk_metrics
+                            .as_ref()
+                            .is_some_and(|d| !d.is_empty());
+                    if complete {
+                        parsed = Some(snapshot);
+                        break;
+                    }
+                    errors.push(format!("{program}: incomplete metrics snapshot"));
+                    if parsed.is_none() {
+                        parsed = Some(snapshot);
+                    }
+                }
+                None => {
+                    errors.push(format!("{program}: unparseable JSON snapshot"));
+                }
+            },
+            Err(err) => errors.push(err),
+        }
+    }
+    if parsed.is_none() {
+        warn!(
+            errors = %errors.join("; "),
+            "Windows host metrics collection failed; reporting empty metrics"
+        );
+    }
     let (hostname, metrics, all_procs) = parsed.unwrap_or_else(|| {
         let host = std::env::var("COMPUTERNAME")
             .ok()

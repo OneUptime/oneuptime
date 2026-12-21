@@ -401,10 +401,23 @@ pub fn parse_ps_processes(content: &str, total_memory_bytes: u64) -> Vec<ServerP
 }
 
 /// Parses a structured JSON snapshot produced by the Windows PowerShell CIM probe.
+///
+/// Tolerates a leading UTF-8 BOM, surrounding whitespace, or leading PowerShell
+/// diagnostic lines before the JSON object, and accepts either a JSON array or a
+/// single JSON object for `disks` / `processes` (PowerShell `ConvertTo-Json`
+/// single-item unrolling).
 pub fn parse_windows_cim_snapshot(
     content: &str,
 ) -> Option<(String, BasicInfrastructureMetrics, Vec<ServerProcess>)> {
-    let val: serde_json::Value = serde_json::from_str(content).ok()?;
+    let trimmed = content.trim().trim_start_matches('\u{feff}').trim();
+    let val: serde_json::Value = serde_json::from_str(trimmed).ok().or_else(|| {
+        trimmed
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| line.starts_with('{') && line.ends_with('}'))
+            .and_then(|line| serde_json::from_str(line).ok())
+    })?;
     let hostname = val
         .get("hostname")
         .and_then(|v| v.as_str())
@@ -439,46 +452,60 @@ pub fn parse_windows_cim_snapshot(
             ..MemoryMetrics::default()
         })
     });
-    let disk_metrics = val.get("disks").and_then(|d| d.as_array()).map(|arr| {
-        arr.iter()
-            .filter_map(|item| {
-                let total = item.get("total").and_then(|v| v.as_u64())?;
-                if total == 0 {
-                    return None;
-                }
-                let free = item.get("free").and_then(|v| v.as_u64()).unwrap_or(0);
-                let used = total.saturating_sub(free);
-                let percent_used = (used as f64 / total as f64) * 100.0;
-                let disk_path = item
-                    .get("diskPath")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let fstype = item
-                    .get("fstype")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                Some(BasicDiskMetrics {
-                    total,
-                    free,
-                    used,
-                    disk_path: disk_path.clone(),
-                    percent_used,
-                    percent_free: 100.0 - percent_used,
-                    device: disk_path,
-                    fstype,
-                    ..BasicDiskMetrics::default()
+    fn value_items(v: &serde_json::Value) -> Vec<&serde_json::Value> {
+        match v {
+            serde_json::Value::Array(arr) => arr.iter().collect(),
+            serde_json::Value::Object(_) => vec![v],
+            _ => Vec::new(),
+        }
+    }
+    let disk_metrics = val.get("disks").and_then(|d| {
+        let items = value_items(d);
+        if items.is_empty() && !d.is_array() {
+            return None;
+        }
+        Some(
+            items
+                .into_iter()
+                .filter_map(|item| {
+                    let total = item.get("total").and_then(|v| v.as_u64())?;
+                    if total == 0 {
+                        return None;
+                    }
+                    let free = item.get("free").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let used = total.saturating_sub(free);
+                    let percent_used = (used as f64 / total as f64) * 100.0;
+                    let disk_path = item
+                        .get("diskPath")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let fstype = item
+                        .get("fstype")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    Some(BasicDiskMetrics {
+                        total,
+                        free,
+                        used,
+                        disk_path: disk_path.clone(),
+                        percent_used,
+                        percent_free: 100.0 - percent_used,
+                        device: disk_path,
+                        fstype,
+                        ..BasicDiskMetrics::default()
+                    })
                 })
-            })
-            .collect::<Vec<_>>()
+                .collect::<Vec<_>>(),
+        )
     });
     let total_mem = memory_metrics.as_ref().map_or(0, |m| m.total);
     let processes: Vec<ServerProcess> = val
         .get("processes")
-        .and_then(|p| p.as_array())
-        .map(|arr| {
-            arr.iter()
+        .map(|p| {
+            value_items(p)
+                .into_iter()
                 .filter_map(|item| {
                     let pid = item.get("pid").and_then(|v| v.as_i64())? as i32;
                     if pid <= 0 {
