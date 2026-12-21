@@ -1,6 +1,9 @@
 //! Live PostgreSQL + ClickHouse + Valkey + mock-HTTP integration tests for
 //! `SecurityCases:CheckResponseSteps` and `SecurityCases:CheckResponseStepsNow`.
 
+mod blocks_case_facts_and_runner_pg_ch;
+mod product_readback_and_aws_pg;
+
 use crate::common::TestResult;
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -69,8 +72,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use uuid::Uuid;
 
-const TEST_SECRET: &str = "step-checks-test-encryption-secret";
-const CH_TABLES: &[&str] = &[
+pub(super) const TEST_SECRET: &str = "step-checks-test-encryption-secret";
+pub(super) const CH_TABLES: &[&str] = &[
     "SpanItemV3",
     "LogItemV3",
     "SecurityEventItemV1",
@@ -80,7 +83,7 @@ const CH_TABLES: &[&str] = &[
 
 type TransportHandler = Box<dyn Fn(&HttpRequest) -> HttpResponse + Send + Sync>;
 
-struct ScriptedTransport {
+pub(super) struct ScriptedTransport {
     calls: Mutex<Vec<(String, String, String)>>,
     handler: TransportHandler,
 }
@@ -92,14 +95,16 @@ impl fmt::Debug for ScriptedTransport {
 }
 
 impl ScriptedTransport {
-    fn new(handler: impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static) -> Arc<Self> {
+    pub(super) fn new(
+        handler: impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static,
+    ) -> Arc<Self> {
         Arc::new(Self {
             calls: Mutex::new(Vec::new()),
             handler: Box::new(handler),
         })
     }
 
-    fn recorded(&self) -> Vec<(String, String, String)> {
+    pub(super) fn recorded(&self) -> Vec<(String, String, String)> {
         self.calls.lock().clone()
     }
 }
@@ -124,8 +129,8 @@ impl ConnectorTransport for ScriptedTransport {
 }
 
 #[derive(Default)]
-struct RecordingRealtime {
-    events: Mutex<Vec<RealtimeEvent>>,
+pub(super) struct RecordingRealtime {
+    pub(super) events: Mutex<Vec<RealtimeEvent>>,
 }
 
 #[async_trait]
@@ -135,15 +140,19 @@ impl RealtimeEventEmitter for RecordingRealtime {
     }
 }
 
-fn ok_json(value: Value) -> HttpResponse {
+pub(super) fn ok_json(value: Value) -> HttpResponse {
     HttpResponse::new(200, value.to_string(), BTreeMap::new())
 }
 
-fn status_json(status: u16, value: Value) -> HttpResponse {
+pub(super) fn status_json(status: u16, value: Value) -> HttpResponse {
     HttpResponse::new(status, value.to_string(), BTreeMap::new())
 }
 
-async fn insert_ch_rows(ch: &ClickHouseClient, table: &str, rows: &[Value]) -> TestResult {
+pub(super) async fn insert_ch_rows(
+    ch: &ClickHouseClient,
+    table: &str,
+    rows: &[Value],
+) -> TestResult {
     let mut body = String::new();
     for row in rows {
         body.push_str(&row.to_string());
@@ -155,7 +164,7 @@ async fn insert_ch_rows(ch: &ClickHouseClient, table: &str, rows: &[Value]) -> T
     Ok(())
 }
 
-async fn build_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
+pub(super) async fn build_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
     PgJobQueue::new(pool.clone()).ensure_schema().await?;
     let mut registry = PgHookRegistry::new();
     register_model_hooks(
@@ -175,15 +184,15 @@ async fn build_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
     )))
 }
 
-struct SeededProject {
-    project_id: Uuid,
-    open_status_id: Uuid,
-    contained_status_id: Uuid,
-    closed_status_id: Uuid,
-    priority_id: Uuid,
+pub(super) struct SeededProject {
+    pub(super) project_id: Uuid,
+    pub(super) open_status_id: Uuid,
+    pub(super) contained_status_id: Uuid,
+    pub(super) closed_status_id: Uuid,
+    pub(super) priority_id: Uuid,
 }
 
-async fn seed_project_with_statuses(
+pub(super) async fn seed_project_with_statuses(
     pool: &PgPool,
     mark_contained_when_verified: bool,
 ) -> TestResult<SeededProject> {
@@ -241,22 +250,22 @@ async fn seed_project_with_statuses(
     })
 }
 
-struct CaseSeed<'a> {
-    project_id: Uuid,
-    status_id: Uuid,
-    priority_id: Uuid,
-    number: i32,
-    grouping_key: &'a str,
-    entities: Value,
-    mitre_tactics: Value,
-    mitre_techniques: Value,
-    opened_at: DateTime<Utc>,
-    next_step_check_at: Option<DateTime<Utc>>,
-    closed_at: Option<DateTime<Utc>>,
-    ai_response_state: Option<&'a str>,
+pub(super) struct CaseSeed<'a> {
+    pub(super) project_id: Uuid,
+    pub(super) status_id: Uuid,
+    pub(super) priority_id: Uuid,
+    pub(super) number: i32,
+    pub(super) grouping_key: &'a str,
+    pub(super) entities: Value,
+    pub(super) mitre_tactics: Value,
+    pub(super) mitre_techniques: Value,
+    pub(super) opened_at: DateTime<Utc>,
+    pub(super) next_step_check_at: Option<DateTime<Utc>>,
+    pub(super) closed_at: Option<DateTime<Utc>>,
+    pub(super) ai_response_state: Option<&'a str>,
 }
 
-async fn seed_security_case(pool: &PgPool, spec: CaseSeed<'_>) -> TestResult<Uuid> {
+pub(super) async fn seed_security_case(pool: &PgPool, spec: CaseSeed<'_>) -> TestResult<Uuid> {
     let id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "SecurityCase" (

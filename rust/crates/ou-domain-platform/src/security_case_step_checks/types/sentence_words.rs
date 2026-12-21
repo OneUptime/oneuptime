@@ -117,7 +117,7 @@ pub fn render_english_template(template: &str, values: &BTreeMap<String, String>
             }
             rest = &after_open[close + 2..];
         } else {
-            out.push_str(&rest[open..]);
+            rest = &rest[open..];
             break;
         }
     }
