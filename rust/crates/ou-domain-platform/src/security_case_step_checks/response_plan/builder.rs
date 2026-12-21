@@ -5,6 +5,7 @@ use super::*;
 use crate::security_case_context::matches::{
     DetectionRuleResponseStepJson, SecurityCaseMatchedDetectionJson,
 };
+use crate::security_case_ingest::SOURCE_DETECTION_RULE;
 use crate::security_case_step_checks::helpers::{event_field, get_opening_matched_detection_json};
 use crate::security_case_step_checks::types::{
     ResponseLink, SecurityCaseStepCheckState, SentenceTemplate,
@@ -339,7 +340,7 @@ impl<'a> PlanBuilder<'a> {
             self.add(s);
         }
 
-        if op.source == "DetectionRule" {
+        if op.source == SOURCE_DETECTION_RULE {
             if let Some(rule) = &op.rule {
                 let entity = get_detection_exception_entity(
                     &op.group_value,

@@ -408,7 +408,7 @@ pub struct FixPullRequest {
     pub url: String,
     /// Code host display name (`"GitHub"`, `"GitLab"`, etc.).
     pub host: String,
-    /// Pull request state (`"Open"`, `"Merged"`, `"Closed"`).
+    /// Pull request state (`"open"`, `"merged"`, `"closed"`).
     pub state: String,
     /// Merged timestamp.
     pub merged_at: Option<DateTime<Utc>>,

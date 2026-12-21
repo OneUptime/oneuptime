@@ -16,6 +16,7 @@ use crate::security_case_step_checks::types::{
 };
 use crate::security_signals::entities::SecurityEntity;
 use chrono::{DateTime, Utc};
+use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -693,20 +694,24 @@ pub struct RequestOutcomeSummary {
     pub through: i64,
 }
 
-pub(super) const OUTCOMES_MOST_SERIOUS_FIRST: &[&str] =
-    &["ReachedDatabase", "Errored", "ReachedApp", "Rejected"];
+pub(super) const OUTCOMES_MOST_SERIOUS_FIRST: &[SecurityEventRequestOutcome] = &[
+    SecurityEventRequestOutcome::ReachedDatabase,
+    SecurityEventRequestOutcome::Errored,
+    SecurityEventRequestOutcome::ReachedApp,
+    SecurityEventRequestOutcome::Rejected,
+];
 
 /// Summarizes detection outcome counts (`getRequestOutcomeSummary`).
 pub fn get_request_outcome_summary(outcomes: &BTreeMap<String, u64>) -> RequestOutcomeSummary {
     let mut followed: i64 = 0;
     let mut through: i64 = 0;
     for &outcome in OUTCOMES_MOST_SERIOUS_FIRST {
-        let count = outcomes.get(outcome).copied().unwrap_or(0) as i64;
+        let count = outcomes.get(outcome.as_str()).copied().unwrap_or(0) as i64;
         if count <= 0 {
             continue;
         }
         followed += count;
-        if outcome != "Rejected" {
+        if outcome != SecurityEventRequestOutcome::Rejected {
             through += count;
         }
     }

@@ -10,6 +10,7 @@ use axum::response::IntoResponse;
 use axum::Router;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_code_host::pull_request_state::PullRequestState;
 use ou_config::EnvSource;
 use ou_crypto::encrypt;
 use ou_db_ch::testing::fresh_clickhouse_tables;
@@ -20,18 +21,38 @@ use ou_db_pg::{
 };
 use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
+use ou_domain_platform::security_case_connections::match_rules::{
+    SECURITY_LOG_RESOURCE_ID_ATTRIBUTE, SECURITY_LOG_RESOURCE_TYPE_ATTRIBUTE,
+};
+use ou_domain_platform::security_case_ingest::{SOURCE_CONNECTED_PRODUCT, SOURCE_DETECTION_RULE};
 use ou_domain_platform::security_case_notifications::SETUP_TEST_SOURCE_IP;
+use ou_domain_platform::security_case_step_checks::checks::FIX_ROUTE_ROLLOUT_GRACE_MINUTES;
 use ou_domain_platform::security_case_step_checks::evidence::address_requests::{
     get_bucket_cache_key, AddressRequestsSource, ADDRESS_REQUESTS_BUCKET_MS,
 };
-use ou_domain_platform::security_case_step_checks::evidence::LiveEvidenceDeps;
+use ou_domain_platform::security_case_step_checks::evidence::case_facts::{
+    read_address_facts, read_fix_changes, read_route_attacks,
+};
+use ou_domain_platform::security_case_step_checks::evidence::{
+    LiveEvidenceDeps, LiveStepCheckEvidence,
+};
+use ou_domain_platform::security_case_step_checks::helpers::{
+    RouteAttackScope, RouteMatch, RouteMatchKind,
+};
+use ou_domain_platform::security_case_step_checks::response_plan::{
+    ResponseActionKind, ResponsePlan,
+};
+use ou_domain_platform::security_case_step_checks::types::{words, StepCheckEvidence};
 use ou_domain_platform::security_case_step_checks::{
     SecurityCaseStepCheckExecutor, SecurityCaseStepCheckRunner, CHECK_RESPONSE_STEPS_JOB,
     CHECK_RESPONSE_STEPS_NOW_JOB,
 };
+use ou_domain_platform::security_connections::crowdsec_own_address::CROWDSEC_OWN_ADDRESS_RULE_NAME;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_signals::security_case_grouping_key;
 use ou_jobs::PgJobQueue;
+use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
+use ou_security_connectors::containment::ContainmentAction;
 use ou_security_connectors::transport::{
     ConnectorTransport, HttpBody, HttpRequest, HttpResponse, TransportError,
 };
@@ -54,6 +75,7 @@ const CH_TABLES: &[&str] = &[
     "LogItemV3",
     "SecurityEventItemV1",
     "ChangeEventV1",
+    "ThreatIntelIndicatorItemV1",
 ];
 
 type TransportHandler = Box<dyn Fn(&HttpRequest) -> HttpResponse + Send + Sync>;
@@ -245,7 +267,7 @@ async fn seed_security_case(pool: &PgPool, spec: CaseSeed<'_>) -> TestResult<Uui
                "aiResponseState", "createdByActorType", "createdAt", "updatedAt"
            ) VALUES (
                $1, 1, $2, $3, $4,
-               $5, 'DetectionRule', $6, $7, $8, $9,
+               $5, 'Detection Rule', $6, $7, $8, $9,
                $10, $11,
                $12, $12, $13, $14,
                $15, 'System', $12, $12
@@ -1104,5 +1126,826 @@ async fn executor_dispatches_both_jobs_and_validates_payload() -> TestResult {
         JobDeadline::none(),
     );
     executor.execute(now_spec, &ok_ctx).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn read_address_facts_queries_clickhouse_threat_intel_indicators_and_false_positive_step_check(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(CH_TABLES).await?);
+    let service = build_service(&pool).await?;
+    let seeded = seed_project_with_statuses(&pool, false).await?;
+    let now = Utc::now();
+    let opened_at = now - Duration::minutes(40);
+    let ip = "198.51.100.42";
+
+    let feed_a = Uuid::new_v4();
+    let feed_b = Uuid::new_v4();
+    let feed_revoked = Uuid::new_v4();
+    let feed_expired = Uuid::new_v4();
+    let ti_row =
+        |feed_id: Uuid, feed_name: &str, value: &str, revoked: bool, valid_until: DateTime<Utc>| {
+            json!({
+                "projectId": seeded.project_id.to_string(),
+                "feedId": feed_id.to_string(),
+                "feedName": feed_name,
+                "stixId": format!("indicator--{}", Uuid::new_v4()),
+                "indicatorType": "ipv4-addr",
+                "indicatorValue": value,
+                "indicatorName": value,
+                "confidence": 90,
+                "revoked": revoked,
+                "validFrom": format_clickhouse_datetime64(now - Duration::days(2)),
+                "validUntil": format_clickhouse_datetime64(valid_until),
+                "version": 1,
+                "retentionDate": format_clickhouse_datetime(now + Duration::days(30)),
+                "_id": Uuid::now_v7().to_string(),
+                "createdAt": format_clickhouse_datetime(now),
+            })
+        };
+
+    // Feed A matches twice (exact IP + covering /24 CIDR) -> counts once; Feed B matches once;
+    // Feed C is revoked and Feed D is expired -> both excluded -> distinct feed count = 2.
+    insert_ch_rows(
+        &ch,
+        "ThreatIntelIndicatorItemV1",
+        &[
+            ti_row(feed_a, "Feed A", ip, false, now + Duration::days(2)),
+            ti_row(
+                feed_a,
+                "Feed A",
+                "198.51.100.0/24",
+                false,
+                now + Duration::days(2),
+            ),
+            ti_row(feed_b, "Feed B", ip, false, now + Duration::days(2)),
+            ti_row(feed_revoked, "Revoked", ip, true, now + Duration::days(2)),
+            ti_row(
+                feed_expired,
+                "Expired",
+                ip,
+                false,
+                now - Duration::minutes(5),
+            ),
+        ],
+    )
+    .await?;
+
+    // One successful authentication sign-in from the address in the last 30 days.
+    insert_ch_rows(
+        &ch,
+        "SecurityEventItemV1",
+        &[json!({
+            "projectId": seeded.project_id.to_string(),
+            "primaryEntityId": Uuid::new_v4().to_string(),
+            "time": format_clickhouse_datetime64(now - Duration::days(3)),
+            "eventUid": "auth-success-1",
+            "classUid": 3002,
+            "className": "Authentication",
+            "statusName": "Success",
+            "principalIp": ip,
+            "principalUser": "alice@acme.com",
+            "retentionDate": format_clickhouse_datetime(now + Duration::days(30)),
+            "_id": Uuid::now_v7().to_string(),
+            "createdAt": format_clickhouse_datetime(now - Duration::days(3)),
+        })],
+    )
+    .await?;
+
+    let facts = read_address_facts(&pool, &service, &ch, seeded.project_id, ip, now)
+        .await
+        .map_err(|e| format!("read_address_facts failed: {e:?}"))?;
+    assert_eq!(facts.threat_intel_feeds, 2);
+    assert_eq!(facts.signed_in_users, 1);
+    assert_eq!(facts.signed_in_user, "alice@acme.com");
+
+    // End-to-end: DetectionRule + SecurityDetection ("Detection Rule") generates
+    // confirm:false-positive:<rule_id> and runner persists threatIntelFeeds == 2.
+    let rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DetectionRule" (
+               "_id", "version", "projectId", "name", "sigmaRuleYaml", "groupByField",
+               "isEnabled", "isRealTime", "evaluationIntervalInMinutes", "matchCountThreshold",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES (
+               $1, 1, $2, 'Brute Force IP',
+               E'title: Brute Force IP\nid: 0d1a8d7e-4b3e-46f7-9a4e-333333333333\nlevel: high\ndetection:\n  selection:\n    className: Authentication\n  condition: selection\n',
+               'principalIp', true, false, 5, 1, 'System', NOW(), NOW()
+           )"#,
+    )
+    .bind(rule_id)
+    .bind(seeded.project_id)
+    .execute(&pool)
+    .await?;
+
+    let case_id = seed_security_case(
+        &pool,
+        CaseSeed {
+            project_id: seeded.project_id,
+            status_id: seeded.open_status_id,
+            priority_id: seeded.priority_id,
+            number: 30,
+            grouping_key: "ip:198.51.100.42",
+            entities: json!([{ "type": "IP Address", "value": ip }]),
+            mitre_tactics: json!([]),
+            mitre_techniques: json!([]),
+            opened_at,
+            next_step_check_at: Some(now - Duration::minutes(1)),
+            closed_at: None,
+            ai_response_state: None,
+        },
+    )
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "SecurityDetection" (
+               "_id", "version", "projectId", "securityCaseId", "title", "severity",
+               "source", "fingerprint", "ruleName", "detectionRuleId", "groupValue",
+               "eventCount", "fireCount", "firstSeenAt", "lastSeenAt",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES (
+               $1, 1, $2, $3, 'Brute Force IP', 'High',
+               $4, 'fp-bf-1', 'Brute Force IP', $5, $6,
+               3, 1, $7, $7, 'System', $7, $7
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(seeded.project_id)
+    .bind(case_id)
+    .bind(SOURCE_DETECTION_RULE)
+    .bind(rule_id)
+    .bind(ip)
+    .bind(opened_at)
+    .execute(&pool)
+    .await?;
+
+    let runner = SecurityCaseStepCheckRunner::new(LiveEvidenceDeps {
+        pool: pool.clone(),
+        service: Arc::clone(&service),
+        clickhouse: Some(ch.clone()),
+        cache: None,
+        clouds: None,
+        transport: ScriptedTransport::new(|_| status_json(404, json!({}))),
+        encryption_secret: Some(TEST_SECRET.to_string()),
+        previous_encryption_secret: None,
+    });
+    let outcome = runner
+        .check_case_now(seeded.project_id, case_id, now)
+        .await?;
+    assert!(outcome.is_claimed);
+    let fp_step_key = format!("confirm:false-positive:{rule_id}");
+    assert!(
+        outcome.checked_step_keys.contains(&fp_step_key),
+        "expected false-positive check in {:?}",
+        outcome.checked_step_keys
+    );
+
+    let fp_row = sqlx::query(
+        r#"SELECT "state", "evidence" FROM "SecurityCaseStepCheck"
+           WHERE "securityCaseId" = $1 AND "stepKey" = $2"#,
+    )
+    .bind(case_id)
+    .bind(&fp_step_key)
+    .fetch_one(&pool)
+    .await?;
+    let fp_state: String = fp_row.get("state");
+    let fp_evidence: Value = fp_row.get("evidence");
+    assert_eq!(fp_state, "Cannot Tell");
+    assert_eq!(
+        fp_evidence
+            .pointer("/data/threatIntelFeeds")
+            .and_then(Value::as_i64),
+        Some(2)
+    );
+    assert_eq!(
+        fp_evidence
+            .pointer("/data/signedInUsers")
+            .and_then(Value::as_i64),
+        Some(1)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn read_route_attacks_and_fix_changes_use_canonical_outcomes_and_lowercase_pr_states(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(CH_TABLES).await?);
+    let service = build_service(&pool).await?;
+    let seeded = seed_project_with_statuses(&pool, false).await?;
+    let now = Utc::now();
+    let opened_at = now - Duration::minutes(90);
+    let deploy_at = now - Duration::minutes(40);
+    let settled_at = deploy_at + Duration::minutes(FIX_ROUTE_ROLLOUT_GRACE_MINUTES);
+    let route = "/api/orders";
+
+    let svc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Orders API', 'orders-api', NOW(), NOW())"#,
+    )
+    .bind(svc_id)
+    .bind(seeded.project_id)
+    .execute(&pool)
+    .await?;
+
+    let repo_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (
+               "_id", "version", "projectId", "name", "slug", "repositoryHostedAt",
+               "organizationName", "repositoryName", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'orders-repo', 'orders-repo', 'GitHub', 'acme', 'orders', NOW(), NOW())"#,
+    )
+    .bind(repo_id)
+    .bind(seeded.project_id)
+    .execute(&pool)
+    .await?;
+
+    let case_open_pr = seed_security_case(
+        &pool,
+        CaseSeed {
+            project_id: seeded.project_id,
+            status_id: seeded.open_status_id,
+            priority_id: seeded.priority_id,
+            number: 40,
+            grouping_key: "route:open-pr",
+            entities: json!([{ "type": "IP Address", "value": "198.51.100.60" }]),
+            mitre_tactics: json!(["TA0001"]),
+            mitre_techniques: json!(["T1190"]),
+            opened_at,
+            next_step_check_at: Some(now - Duration::minutes(1)),
+            closed_at: None,
+            ai_response_state: None,
+        },
+    )
+    .await?;
+
+    let case_shipped_pr = seed_security_case(
+        &pool,
+        CaseSeed {
+            project_id: seeded.project_id,
+            status_id: seeded.open_status_id,
+            priority_id: seeded.priority_id,
+            number: 41,
+            grouping_key: "route:shipped-pr",
+            entities: json!([{ "type": "IP Address", "value": "198.51.100.61" }]),
+            mitre_tactics: json!(["TA0001"]),
+            mitre_techniques: json!(["T1190"]),
+            opened_at,
+            next_step_check_at: Some(now - Duration::minutes(1)),
+            closed_at: None,
+            ai_response_state: None,
+        },
+    )
+    .await?;
+
+    let matched_event = json!({
+        "eventUid": "b-db-1",
+        "time": opened_at.to_rfc3339(),
+        "requestOutcome": SecurityEventRequestOutcome::ReachedDatabase.as_str(),
+        "attributes": {
+            "http.route": route,
+            "web.attack.kind": "sqli",
+            SECURITY_LOG_RESOURCE_TYPE_ATTRIBUTE: "OpenTelemetry",
+            SECURITY_LOG_RESOURCE_ID_ATTRIBUTE: svc_id.to_string(),
+        }
+    });
+    let matched_events_payload = json!({
+        "events": [matched_event],
+        "outcomes": {
+            SecurityEventRequestOutcome::ReachedDatabase.as_str(): 2
+        }
+    });
+    for (case_id, fp) in [
+        (case_open_pr, "fp-route-open"),
+        (case_shipped_pr, "fp-route-shipped"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "SecurityDetection" (
+                   "_id", "version", "projectId", "securityCaseId", "title", "severity",
+                   "source", "fingerprint", "ruleName", "groupValue", "eventCount", "fireCount",
+                   "firstSeenAt", "lastSeenAt", "matchedEvents",
+                   "createdByActorType", "createdAt", "updatedAt"
+               ) VALUES (
+                   $1, 1, $2, $3, 'SQL Injection', 'Critical',
+                   $4, $5, 'SQL Injection', '198.51.100.60', 2, 1,
+                   $6, $6, $7, 'System', $6, $6
+               )"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(seeded.project_id)
+        .bind(case_id)
+        .bind(SOURCE_DETECTION_RULE)
+        .bind(fp)
+        .bind(opened_at)
+        .bind(&matched_events_payload)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Open linked PR on case_open_pr (canonical lowercase "open"; deployedAt must be ignored).
+    sqlx::query(
+        r#"INSERT INTO "SecurityCasePullRequest" (
+               "_id", "version", "projectId", "securityCaseId", "codeRepositoryId",
+               "pullRequestUrl", "pullRequestNumber", "pullRequestState", "deployedAt",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES (
+               $1, 1, $2, $3, $4,
+               'https://github.com/acme/orders/pull/42', 42, $5, $6,
+               'System', NOW(), NOW()
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(seeded.project_id)
+    .bind(case_open_pr)
+    .bind(repo_id)
+    .bind(PullRequestState::Open.as_str())
+    .bind(deploy_at)
+    .execute(&pool)
+    .await?;
+
+    // Merged & deployed AI PR on case_shipped_pr (canonical lowercase "merged").
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" (
+               "_id", "version", "projectId", "securityCaseId", "codeRepositoryId",
+               "title", "pullRequestUrl", "pullRequestNumber", "pullRequestState",
+               "mergedAt", "deployedAt", "deployedVersion",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES (
+               $1, 1, $2, $3, $4,
+               'Fix SQLi on /api/orders', 'https://github.com/acme/orders/pull/43', 43, $5,
+               $6, $7, 'v2.4.0',
+               'System', NOW(), NOW()
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(seeded.project_id)
+    .bind(case_shipped_pr)
+    .bind(repo_id)
+    .bind(PullRequestState::Merged.as_str())
+    .bind(deploy_at - Duration::minutes(5))
+    .bind(deploy_at)
+    .execute(&pool)
+    .await?;
+
+    let http_ev = |uid: &str, trace_id: &str, at: DateTime<Utc>, outcome: &str| {
+        json!({
+            "projectId": seeded.project_id.to_string(),
+            "primaryEntityId": svc_id.to_string(),
+            "time": format_clickhouse_datetime64(at),
+            "eventUid": uid,
+            "traceId": trace_id,
+            "classUid": 4002,
+            "className": "HTTP Activity",
+            "requestOutcome": outcome,
+            "attributes": {
+                "http.route": route,
+                "web.attack.kind": "sqli",
+                SECURITY_LOG_RESOURCE_ID_ATTRIBUTE: svc_id.to_string(),
+            },
+            "retentionDate": format_clickhouse_datetime(now + Duration::days(30)),
+            "_id": Uuid::now_v7().to_string(),
+            "createdAt": format_clickhouse_datetime(at),
+        })
+    };
+
+    // Before deploy: 2 Reached Database, 1 Reached App, 1 Rejected.
+    // After rollout: 1 Reached Database (still vulnerable!), 1 Reached App, 3 Rejected.
+    insert_ch_rows(
+        &ch,
+        "SecurityEventItemV1",
+        &[
+            http_ev(
+                "b-db-1",
+                "tr-b-1",
+                opened_at + Duration::minutes(5),
+                SecurityEventRequestOutcome::ReachedDatabase.as_str(),
+            ),
+            http_ev(
+                "b-db-2",
+                "tr-b-2",
+                opened_at + Duration::minutes(10),
+                SecurityEventRequestOutcome::ReachedDatabase.as_str(),
+            ),
+            http_ev(
+                "b-app-1",
+                "tr-b-3",
+                opened_at + Duration::minutes(15),
+                SecurityEventRequestOutcome::ReachedApp.as_str(),
+            ),
+            http_ev(
+                "b-rej-1",
+                "tr-b-4",
+                opened_at + Duration::minutes(20),
+                SecurityEventRequestOutcome::Rejected.as_str(),
+            ),
+            http_ev(
+                "a-db-1",
+                "tr-after-db",
+                settled_at + Duration::minutes(2),
+                SecurityEventRequestOutcome::ReachedDatabase.as_str(),
+            ),
+            http_ev(
+                "a-app-1",
+                "tr-after-app",
+                settled_at + Duration::minutes(4),
+                SecurityEventRequestOutcome::ReachedApp.as_str(),
+            ),
+            http_ev(
+                "a-rej-1",
+                "tr-after-r1",
+                settled_at + Duration::minutes(6),
+                SecurityEventRequestOutcome::Rejected.as_str(),
+            ),
+            http_ev(
+                "a-rej-2",
+                "tr-after-r2",
+                settled_at + Duration::minutes(8),
+                SecurityEventRequestOutcome::Rejected.as_str(),
+            ),
+            http_ev(
+                "a-rej-3",
+                "tr-after-r3",
+                settled_at + Duration::minutes(10),
+                SecurityEventRequestOutcome::Rejected.as_str(),
+            ),
+        ],
+    )
+    .await?;
+
+    let scope = RouteAttackScope {
+        route: route.to_string(),
+        rule: RouteMatch {
+            kind: RouteMatchKind::Exact,
+            path: route.to_string(),
+        },
+        kinds: vec!["sqli".to_string()],
+        service_ids: vec![svc_id.to_string()],
+    };
+    let reading = read_route_attacks(
+        &ch,
+        seeded.project_id,
+        &scope,
+        opened_at - Duration::minutes(10),
+        now,
+        Some(deploy_at),
+        Some(settled_at),
+    )
+    .await
+    .map_err(|e| format!("read_route_attacks failed: {e:?}"))?;
+    assert_eq!(reading.before.reached_database, 2);
+    assert_eq!(reading.before.reached_app, 1);
+    assert_eq!(reading.before.rejected, 1);
+    assert_eq!(reading.after.reached_database, 1);
+    assert_eq!(reading.after.reached_app, 1);
+    assert_eq!(reading.after.rejected, 3);
+    assert!(reading.first_harm_after_at.is_some());
+    assert!(reading
+        .through_after_trace_ids
+        .contains(&"tr-after-db".to_string()));
+    assert!(reading
+        .through_after_trace_ids
+        .contains(&"tr-after-app".to_string()));
+
+    let open_changes = read_fix_changes(
+        &pool,
+        &ch,
+        seeded.project_id,
+        case_open_pr,
+        &[svc_id.to_string()],
+        opened_at,
+        now,
+    )
+    .await
+    .map_err(|e| format!("read_fix_changes(open) failed: {e:?}"))?;
+    assert_eq!(open_changes.pull_requests.len(), 1);
+    assert_eq!(
+        open_changes.pull_requests[0].state,
+        PullRequestState::Open.as_str()
+    );
+    assert!(
+        open_changes.pull_requests[0].deployed_at.is_none(),
+        "open PR must not carry deployed_at"
+    );
+
+    let shipped_changes = read_fix_changes(
+        &pool,
+        &ch,
+        seeded.project_id,
+        case_shipped_pr,
+        &[svc_id.to_string()],
+        opened_at,
+        now,
+    )
+    .await
+    .map_err(|e| format!("read_fix_changes(shipped) failed: {e:?}"))?;
+    assert_eq!(shipped_changes.pull_requests.len(), 1);
+    assert_eq!(
+        shipped_changes.pull_requests[0].state,
+        PullRequestState::Merged.as_str()
+    );
+    assert!(shipped_changes.pull_requests[0].deployed_at.is_some());
+
+    // Run FixRouteStepCheck end-to-end through the runner on both cases.
+    let runner = SecurityCaseStepCheckRunner::new(LiveEvidenceDeps {
+        pool: pool.clone(),
+        service: Arc::clone(&service),
+        clickhouse: Some(ch.clone()),
+        cache: None,
+        clouds: None,
+        transport: ScriptedTransport::new(|_| status_json(404, json!({}))),
+        encryption_secret: Some(TEST_SECRET.to_string()),
+        previous_encryption_secret: None,
+    });
+
+    runner
+        .check_case_now(seeded.project_id, case_open_pr, now)
+        .await?;
+    let open_fix_row = sqlx::query(
+        r#"SELECT "state", "evidence" FROM "SecurityCaseStepCheck"
+           WHERE "securityCaseId" = $1 AND "stepKey" = 'fix:public-app'"#,
+    )
+    .bind(case_open_pr)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(open_fix_row.get::<String, _>("state"), "Not Done");
+    let open_fix_ev: Value = open_fix_row.get("evidence");
+    assert_eq!(
+        open_fix_ev
+            .pointer("/sentence/template")
+            .and_then(Value::as_str),
+        Some(words::CHECK_FIX_LINKED_PULL_REQUEST_OPEN)
+    );
+
+    runner
+        .check_case_now(seeded.project_id, case_shipped_pr, now)
+        .await?;
+    let shipped_fix_row = sqlx::query(
+        r#"SELECT "state", "evidence" FROM "SecurityCaseStepCheck"
+           WHERE "securityCaseId" = $1 AND "stepKey" = 'fix:public-app'"#,
+    )
+    .bind(case_shipped_pr)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        shipped_fix_row.get::<String, _>("state"),
+        "Not Done",
+        "must NOT verify fix while Reached Database attacks still arrive after rollout"
+    );
+    let shipped_fix_ev: Value = shipped_fix_row.get("evidence");
+    assert_eq!(
+        shipped_fix_ev
+            .pointer("/data/criterion")
+            .and_then(Value::as_str),
+        Some("KeptOutOfDatabase")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn runner_response_plan_wires_space_separated_playbooks_waiting_runs_and_crowdsec_connected_product(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let service = build_service(&pool).await?;
+    let seeded = seed_project_with_statuses(&pool, false).await?;
+    let now = Utc::now();
+    let opened_at = now - Duration::minutes(30);
+
+    let rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DetectionRule" (
+               "_id", "version", "projectId", "name", "sigmaRuleYaml", "groupByField",
+               "isEnabled", "isRealTime", "evaluationIntervalInMinutes", "matchCountThreshold",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES (
+               $1, 1, $2, 'Account Takeover',
+               E'title: Account Takeover\nid: 5f2a8d7e-4b3e-46f7-9a4e-444444444444\nlevel: high\ndetection:\n  selection:\n    className: Authentication\n  condition: selection\n',
+               'principalUser', true, false, 5, 1, 'System', NOW(), NOW()
+           )"#,
+    )
+    .bind(rule_id)
+    .bind(seeded.project_id)
+    .execute(&pool)
+    .await?;
+
+    let case_id = seed_security_case(
+        &pool,
+        CaseSeed {
+            project_id: seeded.project_id,
+            status_id: seeded.open_status_id,
+            priority_id: seeded.priority_id,
+            number: 50,
+            grouping_key: "user:alice@acme.com",
+            entities: json!([
+                { "type": "User", "value": "alice@acme.com" },
+                { "type": "Host", "value": "web-01" }
+            ]),
+            mitre_tactics: json!([]),
+            mitre_techniques: json!([]),
+            opened_at,
+            next_step_check_at: Some(now - Duration::minutes(1)),
+            closed_at: None,
+            ai_response_state: None,
+        },
+    )
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "SecurityDetection" (
+               "_id", "version", "projectId", "securityCaseId", "title", "severity",
+               "source", "fingerprint", "ruleName", "detectionRuleId", "groupValue",
+               "eventCount", "fireCount", "firstSeenAt", "lastSeenAt",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES (
+               $1, 1, $2, $3, 'Account Takeover', 'High',
+               $4, 'fp-ato-1', 'Account Takeover', $5, 'alice@acme.com',
+               2, 1, $6, $6, 'System', $6, $6
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(seeded.project_id)
+    .bind(case_id)
+    .bind(SOURCE_DETECTION_RULE)
+    .bind(rule_id)
+    .bind(opened_at)
+    .execute(&pool)
+    .await?;
+
+    // Enabled user & host containment playbooks with canonical space-separated actions.
+    let user_pb_id = Uuid::new_v4();
+    let host_pb_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityPlaybook" (
+               "_id", "version", "projectId", "name", "isEnabled", "trigger", "steps",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES
+               ($1, 1, $3, 'Suspend Okta Account', true, 'Manual', $4, 'System', NOW(), NOW()),
+               ($2, 1, $3, 'Contain CrowdStrike Host', true, 'Manual', $5, 'System', NOW(), NOW())"#,
+    )
+    .bind(user_pb_id)
+    .bind(host_pb_id)
+    .bind(seeded.project_id)
+    .bind(json!([{
+        "id": "s1",
+        "action": ContainmentAction::SuspendOktaUser.as_str(),
+        "config": { "connectionId": Uuid::new_v4() }
+    }]))
+    .bind(json!([{
+        "id": "s2",
+        "action": ContainmentAction::ContainCrowdStrikeHost.as_str(),
+        "config": { "connectionId": Uuid::new_v4() }
+    }]))
+    .execute(&pool)
+    .await?;
+
+    // Active run in canonical "Waiting for Approval" status for the user playbook.
+    sqlx::query(
+        r#"INSERT INTO "SecurityPlaybookRun" (
+               "_id", "version", "projectId", "securityCaseId", "securityPlaybookId",
+               "playbookName", "trigger", "status", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES (
+               $1, 1, $2, $3, $4,
+               'Suspend Okta Account', 'Manual', 'Waiting for Approval', 'System', NOW(), NOW()
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(seeded.project_id)
+    .bind(case_id)
+    .bind(user_pb_id)
+    .execute(&pool)
+    .await?;
+
+    // Second case: Connected Product CrowdSec own-address ban.
+    let own_ip = "198.51.100.99";
+    let cs_case_id = seed_security_case(
+        &pool,
+        CaseSeed {
+            project_id: seeded.project_id,
+            status_id: seeded.open_status_id,
+            priority_id: seeded.priority_id,
+            number: 51,
+            grouping_key: "crowdsec:own-ip",
+            entities: json!([{ "type": "IP Address", "value": own_ip }]),
+            mitre_tactics: json!([]),
+            mitre_techniques: json!([]),
+            opened_at,
+            next_step_check_at: Some(now - Duration::minutes(1)),
+            closed_at: None,
+            ai_response_state: None,
+        },
+    )
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "SecurityDetection" (
+               "_id", "version", "projectId", "securityCaseId", "title", "severity",
+               "source", "fingerprint", "ruleName", "groupValue",
+               "eventCount", "fireCount", "firstSeenAt", "lastSeenAt",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES (
+               $1, 1, $2, $3, $5, 'High',
+               $4, 'fp-cs-own-1', $5, $6,
+               1, 1, $7, $7, 'System', $7, $7
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(seeded.project_id)
+    .bind(cs_case_id)
+    .bind(SOURCE_CONNECTED_PRODUCT)
+    .bind(CROWDSEC_OWN_ADDRESS_RULE_NAME)
+    .bind(own_ip)
+    .bind(opened_at)
+    .execute(&pool)
+    .await?;
+
+    let captured_plans: Arc<Mutex<BTreeMap<Uuid, ResponsePlan>>> =
+        Arc::new(Mutex::new(BTreeMap::new()));
+    let capture_clone = Arc::clone(&captured_plans);
+    let live_deps = LiveEvidenceDeps {
+        pool: pool.clone(),
+        service: Arc::clone(&service),
+        clickhouse: None,
+        cache: None,
+        clouds: None,
+        transport: ScriptedTransport::new(|_| status_json(404, json!({}))),
+        encryption_secret: Some(TEST_SECRET.to_string()),
+        previous_encryption_secret: None,
+    };
+    let deps_for_factory = live_deps.clone();
+    let runner = SecurityCaseStepCheckRunner::new(live_deps).with_evidence_factory(Arc::new(
+        move |step_case| {
+            capture_clone
+                .lock()
+                .insert(step_case.security_case_id, step_case.plan.clone());
+            Arc::new(LiveStepCheckEvidence::new(
+                deps_for_factory.clone(),
+                step_case.clone(),
+                now,
+            )) as Arc<dyn StepCheckEvidence>
+        },
+    ));
+
+    runner
+        .check_case_now(seeded.project_id, case_id, now)
+        .await?;
+    runner
+        .check_case_now(seeded.project_id, cs_case_id, now)
+        .await?;
+
+    let plans = captured_plans.lock();
+    let ato_plan = plans.get(&case_id).ok_or("missing captured ATO plan")?;
+    assert!(
+        ato_plan
+            .steps
+            .iter()
+            .any(|s| s.key == format!("confirm:false-positive:{rule_id}")
+                && s.action
+                    .as_ref()
+                    .is_some_and(|a| a.kind == ResponseActionKind::AddRuleException)),
+        "expected false-positive rule exception step for Detection Rule source"
+    );
+    let user_step = ato_plan
+        .steps
+        .iter()
+        .find(|s| s.key == "contain:user:alice@acme.com")
+        .ok_or("missing user contain step")?;
+    assert!(!user_step.is_outside_oneuptime);
+    assert!(
+        user_step.action.is_none(),
+        "Waiting for Approval run must hide RunPlaybook button"
+    );
+    assert!(user_step.detail.is_some());
+
+    let host_step = ato_plan
+        .steps
+        .iter()
+        .find(|s| s.key == "contain:host:web-01")
+        .ok_or("missing host contain step")?;
+    assert_eq!(
+        host_step
+            .action
+            .as_ref()
+            .and_then(|a| a.playbook_id.as_deref()),
+        Some(host_pb_id.to_string().as_str())
+    );
+
+    let cs_plan = plans
+        .get(&cs_case_id)
+        .ok_or("missing captured CrowdSec plan")?;
+    assert!(
+        cs_plan
+            .steps
+            .iter()
+            .any(|s| s.key == format!("contain:lift-crowdsec-ban:{own_ip}")),
+        "expected lift-crowdsec-ban step for Connected Product detection"
+    );
+    assert!(
+        !cs_plan
+            .steps
+            .iter()
+            .any(|s| s.key == format!("contain:block-ip:{own_ip}")),
+        "own IP banned by CrowdSec must not be offered as contain:block-ip"
+    );
     Ok(())
 }
