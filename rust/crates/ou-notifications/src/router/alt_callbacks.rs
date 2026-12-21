@@ -1318,5 +1318,42 @@ mod tests {
             Some("Error")
         );
         assert!(timeline_outcome_for_call_status("Success").is_none());
+
+        // Telnyx / Vonage / Plivo SMS & Voice status mappers (every arm)
+        assert_eq!(map_telnyx_sms_status("sending_failed"), Some("Failed"));
+        assert_eq!(map_telnyx_sms_status("queued"), Some("Sent"));
+        assert_eq!(map_telnyx_sms_status("other"), None);
+        assert_eq!(map_telnyx_call_status("no_answer", ""), Some("Missed Call"));
+        assert_eq!(map_telnyx_call_status("canceled", ""), Some("Error"));
+        assert_eq!(map_telnyx_call_status("other", ""), None);
+        assert_eq!(map_vonage_sms_status("failed"), Some("Failed"));
+        assert_eq!(map_vonage_sms_status("submitted"), Some("Sent"));
+        assert_eq!(map_vonage_sms_status("other"), None);
+        assert_eq!(map_vonage_call_status("busy"), Some("Busy"));
+        assert_eq!(map_vonage_call_status("rejected"), Some("Error"));
+        assert_eq!(map_plivo_sms_status("undelivered"), Some("Undelivered"));
+        assert_eq!(map_plivo_sms_status("failed"), Some("Failed"));
+        assert_eq!(map_plivo_sms_status("sent"), Some("Sent"));
+        assert_eq!(map_plivo_sms_status("other"), None);
+
+        // Ed25519 PEM & 44-byte SPKI decoding + invalid length + SNS China domain + non-AWS cert URL
+        let raw_32 = [0x42u8; 32];
+        let mut spki = Vec::with_capacity(44);
+        spki.extend_from_slice(&ED25519_SPKI_PREFIX);
+        spki.extend_from_slice(&raw_32);
+        let spki_b64 = STANDARD.encode(&spki);
+        let pem = format!("-----BEGIN PUBLIC KEY-----\n{spki_b64}\n-----END PUBLIC KEY-----");
+        assert_eq!(decode_telnyx_ed25519_public_key(&pem), Some(raw_32));
+        assert_eq!(decode_telnyx_ed25519_public_key(&spki_b64), Some(raw_32));
+        assert_eq!(
+            decode_telnyx_ed25519_public_key(&STANDARD.encode([1u8; 10])),
+            None
+        );
+        assert!(is_valid_aws_sns_subscribe_url(
+            "https://sns.cn-north-1.amazonaws.com.cn/?Action=ConfirmSubscription"
+        ));
+        assert!(!is_valid_aws_sns_subscribe_url(
+            "https://sns.evil.example.com/cert.pem"
+        ));
     }
 }

@@ -1464,6 +1464,114 @@ mod call_keypad_unit_tests {
 
         // StandaloneCallKeypadHandler::default()
         let _standalone = StandaloneCallKeypadHandler::default();
+
+        // PgCallKeypadHandler Debug + missing ack state / already-ack pass-on on live PG
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let data_store: Arc<dyn crate::router::stores::NotificationDataStore> = Arc::new(
+            crate::router::stores::PgNotificationDataStore::new(pool.clone(), Arc::clone(&service)),
+        );
+        let replay: Arc<dyn KeypadReplayGuard> = Arc::new(InMemoryKeypadReplayGuard::new());
+        let handler = PgCallKeypadHandler::new(pool.clone(), data_store, replay);
+        let hdbg = format!("{handler:?}");
+        assert!(hdbg.contains("PgCallKeypadHandler"));
+
+        // Seed Project + Incident with NO acknowledged IncidentState -> acknowledge_triggered_record_in_pg returns Ok(()) gracefully
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let state_id = Uuid::new_v4();
+        let sev_id = Uuid::new_v4();
+        let inc_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'KP Proj', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project_id)
+        .bind(format!("kp-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "name", "email", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'KP User', 'kp@example.test', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(user_id)
+        .bind(format!("kpu-{}", user_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState", "isArchived", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Created', $3, '#ff0000', 1, TRUE, FALSE, FALSE, FALSE, NOW(), NOW(), 1)"#,
+        )
+        .bind(state_id)
+        .bind(project_id)
+        .bind(format!("ks-{}", state_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Sev1', $3, '#ff0000', 1, NOW(), NOW(), 1)"#,
+        )
+        .bind(sev_id)
+        .bind(project_id)
+        .bind(format!("ksev-{}", sev_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Incident"
+               ("_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "declaredAt",
+                "isOwnerNotifiedOfResourceCreation", "isScopedToStatusPages", "linkedAlertCount", "pauseMonitoring",
+                "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'KP Inc', $3, $4, $5, NOW(), FALSE, FALSE, 0, FALSE, NOW(), NOW(), 1)"#,
+        )
+        .bind(inc_id)
+        .bind(project_id)
+        .bind(format!("kinc-{}", inc_id.simple()))
+        .bind(state_id)
+        .bind(sev_id)
+        .execute(&pool)
+        .await?;
+
+        let item = TimelineRow {
+            id: Uuid::new_v4(),
+            project_id: Some(project_id),
+            user_id: Some(user_id),
+            status: "Sent".to_owned(),
+            user_notification_log_id: None,
+            execution_log_id: None,
+            incident_id: Some(inc_id),
+            alert_id: None,
+            incident_episode_id: None,
+            alert_episode_id: None,
+            record_noun: "incident",
+        };
+        handler
+            .acknowledge_triggered_record_in_pg(project_id, &item, Utc::now())
+            .await?;
+
+        // Now add an acknowledged state AND try acknowledging a nonexistent incident_id -> hits current_order None branch
+        let ack_state_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState", "isArchived", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Acked', $3, '#00ff00', 2, FALSE, TRUE, FALSE, FALSE, NOW(), NOW(), 1)"#,
+        )
+        .bind(ack_state_id)
+        .bind(project_id)
+        .bind(format!("kack-{}", ack_state_id.simple()))
+        .execute(&pool)
+        .await?;
+        let missing_item = TimelineRow {
+            incident_id: Some(Uuid::new_v4()),
+            ..item
+        };
+        handler
+            .acknowledge_triggered_record_in_pg(project_id, &missing_item, Utc::now())
+            .await?;
+
         Ok(())
     }
 }

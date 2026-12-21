@@ -81,6 +81,7 @@ mod router_security_hardening_16087;
 mod router_server;
 mod router_voice_sms_endpoints;
 mod router_wave_a_pg;
+mod router_wave_f2_pg;
 mod router_whatsapp_admin;
 mod router_workspace_endpoints;
 mod server_credentials_checks;
