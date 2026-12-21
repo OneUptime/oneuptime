@@ -14,6 +14,8 @@
 //! 5. Erased tokens lookup suppresses tokens immediately while request is Pending
 //! 6. Retry counting & marking `Failed` after `MAX_ERASURE_ATTEMPTS` when ClickHouse is unavailable
 
+mod lifecycle_and_rederive_pg_ch;
+
 use chrono::{Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_crypto::encrypt;
@@ -47,9 +49,9 @@ use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const TEST_SECRET: &str = "test-erasure-full-parity-secret-32b!";
+pub(super) const TEST_SECRET: &str = "test-erasure-full-parity-secret-32b!";
 
 fn ch_client_for(db: &TestClickHouseDatabase) -> TestResult<ClickHouseClient> {
     let srv = db.server();
@@ -60,7 +62,7 @@ fn ch_client_for(db: &TestClickHouseDatabase) -> TestResult<ClickHouseClient> {
     Ok(ClickHouseClient::new(cfg)?)
 }
 
-async fn fresh_ch() -> TestResult<Option<(TestClickHouseDatabase, ClickHouseClient)>> {
+pub(super) async fn fresh_ch() -> TestResult<Option<(TestClickHouseDatabase, ClickHouseClient)>> {
     let Some(db) = TestClickHouseDatabase::reserve()? else {
         return Ok(None);
     };
@@ -70,7 +72,7 @@ async fn fresh_ch() -> TestResult<Option<(TestClickHouseDatabase, ClickHouseClie
     Ok(Some((db, ch)))
 }
 
-async fn seed_project(pool: &PgPool) -> TestResult<Uuid> {
+pub(super) async fn seed_project(pool: &PgPool) -> TestResult<Uuid> {
     let id = Uuid::new_v4();
     let slug = format!("erase-{}", &id.to_string()[..8]);
     sqlx::query(
@@ -84,7 +86,7 @@ async fn seed_project(pool: &PgPool) -> TestResult<Uuid> {
     Ok(id)
 }
 
-async fn seed_severity(
+pub(super) async fn seed_severity(
     pool: &PgPool,
     table: &str,
     project_id: Uuid,
@@ -108,7 +110,7 @@ async fn seed_severity(
     Ok(id)
 }
 
-async fn seed_state(
+pub(super) async fn seed_state(
     pool: &PgPool,
     table: &str,
     project_id: Uuid,
@@ -145,7 +147,7 @@ async fn seed_state(
     Ok(id)
 }
 
-fn base_security_event(
+pub(super) fn base_security_event(
     project_id: Uuid,
     now: chrono::DateTime<Utc>,
     event_uid: &str,

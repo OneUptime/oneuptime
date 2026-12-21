@@ -577,3 +577,111 @@ pub async fn has_stamps_left(
     .await?
     .is_empty())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_and_batch_stamp_rewrites_cover_tokenized_target_and_erased_scrubbed_roles() {
+        let pid = Uuid::nil();
+        let secret = "stamp-secret";
+        let tok = "[HASHED:0123456789abcdef]".to_string();
+        let names = vec![ErasedName {
+            named: "alice@acme.com".to_string(),
+            hashed: format!("auth0|{tok}"),
+        }];
+
+        // Empty id or empty stamp -> None
+        let empty = StampedEventRow {
+            id: String::new(),
+            time: "100".to_string(),
+            indicator_value: "alice@acme.com".to_string(),
+            confidence: String::new(),
+            principal: RoleOfStampedEvent::default(),
+            target: RoleOfStampedEvent::default(),
+        };
+        assert!(
+            plan_stamp_rewrite(&empty, secret, pid, std::slice::from_ref(&tok), &names).is_none()
+        );
+
+        // Already tokenized without confidence -> None; with confidence -> rewrite
+        let tok_clean = StampedEventRow {
+            id: "e1".to_string(),
+            time: "200".to_string(),
+            indicator_value: tok.clone(),
+            confidence: String::new(),
+            principal: RoleOfStampedEvent::default(),
+            target: RoleOfStampedEvent::default(),
+        };
+        assert!(
+            plan_stamp_rewrite(&tok_clean, secret, pid, std::slice::from_ref(&tok), &names)
+                .is_none()
+        );
+
+        let tok_conf = StampedEventRow {
+            confidence: "90".to_string(),
+            ..tok_clean
+        };
+        let rw_conf =
+            plan_stamp_rewrite(&tok_conf, secret, pid, std::slice::from_ref(&tok), &names);
+        assert!(rw_conf.is_some());
+
+        // Target role match + principal mismatch -> rewrites using target.hashed_as
+        let target_row = StampedEventRow {
+            id: "e2".to_string(),
+            time: "150".to_string(),
+            indicator_value: "ALICE@acme.com".to_string(),
+            confidence: "80".to_string(),
+            principal: RoleOfStampedEvent {
+                user: "bob@acme.com".to_string(),
+                hashed_as: tok.clone(),
+                scrubbed: String::new(),
+                is_erased: false,
+            },
+            target: RoleOfStampedEvent {
+                user: "alice@acme.com".to_string(),
+                hashed_as: tok.clone(),
+                scrubbed: String::new(),
+                is_erased: false,
+            },
+        };
+        let rw_target =
+            plan_stamp_rewrite(&target_row, secret, pid, std::slice::from_ref(&tok), &names);
+        assert!(rw_target.is_some());
+
+        // Already erased + share_a_token scrubbed match -> rewrites using scrubbed value
+        let erased_row = StampedEventRow {
+            id: "e3".to_string(),
+            time: "100".to_string(),
+            indicator_value: "alice@acme.com".to_string(),
+            confidence: String::new(),
+            principal: RoleOfStampedEvent {
+                user: tok.clone(),
+                hashed_as: String::new(),
+                scrubbed: format!("prefix|{tok}"),
+                is_erased: true,
+            },
+            target: RoleOfStampedEvent::default(),
+        };
+        let rw_erased =
+            plan_stamp_rewrite(&erased_row, secret, pid, std::slice::from_ref(&tok), &names);
+        assert_eq!(
+            rw_erased.as_ref().map(|r| r.value.as_str()),
+            Some(format!("prefix|{tok}").as_str())
+        );
+
+        // Batch sorting by nanos and chunking
+        let mut rewrites = Vec::new();
+        if let Some(a) = rw_conf {
+            rewrites.push(a);
+        }
+        if let Some(b) = rw_target {
+            rewrites.push(b);
+        }
+        let batches = batch_stamp_rewrites(&rewrites, 1);
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].from_time, "150");
+        assert_eq!(batches[1].from_time, "200");
+    }
+}

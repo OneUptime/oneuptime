@@ -823,4 +823,113 @@ mod tests {
         assert!(cands.contains(&"alice@example.com / 203.0.113.7".to_string()));
         assert!(cands.contains(&"203.0.113.7 / alice@example.com".to_string()));
     }
+
+    #[test]
+    fn edge_cases_cover_empty_unmatched_and_already_erased_inputs() {
+        let names = sample_names();
+        assert_eq!(unname_group_value("", &names), "");
+        assert_eq!(unname_group_value("bob / 1.2.3.4", &names), "bob / 1.2.3.4");
+        assert_eq!(unname_title("alice@example.com", &names), names[0].hashed);
+        assert_eq!(unname_title("No separator", &names), "No separator");
+        assert_eq!(
+            unname_title("Rule — bob / 1.2.3.4", &names),
+            "Rule — bob / 1.2.3.4"
+        );
+
+        // Correlation sentence non-boundary match stays untouched; trailing period & " / " & " and " match
+        assert_eq!(unname_description("", &names), "");
+        let corr = "What happened: saw alice@example.com-extra, and x / alice@example.com.\n\
+                    What happened: user: alice@example.com and bob.";
+        let out = unname_description(corr, &names);
+        assert!(out.contains("alice@example.com-extra"));
+        assert!(out.contains(&format!("x / {}.", as_description_text(&names[0].hashed))));
+        assert!(out.contains(&format!(
+            "user: {} and bob.",
+            as_description_text(&names[0].hashed)
+        )));
+
+        // Grouping keys: non-entity prefix, single part, unchanged multi-part
+        assert_eq!(
+            unname_grouping_key("other:alice@example.com", &names),
+            "other:alice@example.com"
+        );
+        assert_eq!(unname_grouping_key("entity:bob", &names), "entity:bob");
+        assert_eq!(
+            unname_grouping_key("entity:bob / 1.2.3.4", &names),
+            "entity:bob / 1.2.3.4"
+        );
+
+        // JSON & JSON markdown unchanged paths
+        let unchanged = json!({"a": "bob", "b": 42, "c": [true, "carol"]});
+        assert!(!unname_json(&unchanged, &names).1);
+        assert!(!unname_json_markdown(&unchanged, &names).1);
+        let md_json = json!({"msg": "Saw `alice@example.com`."});
+        let (md_out, md_changed) = unname_json_markdown(&md_json, &names);
+        assert!(md_changed);
+        assert_eq!(md_out["msg"], "Saw `[HASHED:0123456789abcdef]`.");
+
+        // Event count suffix variations & empty title / empty group value candidates
+        assert!(get_title_value_candidates("").is_empty());
+        assert!(get_group_value_candidates("", &["a".to_string()], 3).is_empty());
+        assert_eq!(
+            get_title_value_candidates("Rule — alice (1 event)"),
+            vec!["alice (1 event)", "alice"]
+        );
+        assert_eq!(
+            get_title_value_candidates("Rule — alice (many events)"),
+            vec!["alice (many events)"]
+        );
+        assert_eq!(
+            get_title_value_candidates("Rule — alice (events)"),
+            vec!["alice (events)"]
+        );
+
+        // Confidence & STIX edge cases
+        assert_eq!(without_indicator_confidence(""), "");
+        assert_eq!(
+            without_indicator_confidence("(email-addr, confidence )"),
+            "(email-addr, confidence )"
+        );
+        assert_eq!(
+            without_indicator_confidence("(email-addr, confidence 80x)"),
+            "(email-addr, confidence 80x)"
+        );
+        assert!(get_indicator_confidence_texts("no confidence here").is_empty());
+        assert!(!is_threat_intel_match_of("", &names));
+        assert_eq!(
+            unname_threat_intel_description("", &names, |_| String::new()),
+            ""
+        );
+        assert_eq!(
+            unname_threat_intel_description("Unrelated paragraph", &names, |_| String::new()),
+            "Unrelated paragraph"
+        );
+        assert!(get_stix_indicator_id_of(
+            "STIX indicator: indicator--\nSTIX indicator: indicator--abc extra"
+        )
+        .is_none());
+        assert_eq!(with_erased_stix_indicator("", "indicator--1", "id"), "");
+        assert_eq!(with_erased_stix_indicator("text", "", "id"), "text");
+
+        // Kept event stamps: non-object, missing events, non-object event, missing attrs, already-erased
+        assert!(!unname_kept_event_stamps(&json!([]), &names, |_| "x".to_string()).1);
+        assert!(!unname_kept_event_stamps(&json!({}), &names, |_| "x".to_string()).1);
+        let already = json!({
+            "events": [
+                "not-an-object",
+                {},
+                {"attributes": {}},
+                {"attributes": {"threat.indicator_value": "other@example.com"}},
+                {"attributes": {
+                    "threat.indicator_value": "[HASHED:0123456789abcdef]",
+                    "threat.indicator_id": "[INDICATOR:1111222233334444]"
+                }}
+            ]
+        });
+        assert!(
+            !unname_kept_event_stamps(&already, &names, |_| "[INDICATOR:1111222233334444]"
+                .to_string())
+            .1
+        );
+    }
 }
