@@ -11,6 +11,7 @@ use crate::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use crate::email_templates::EmailEnvelope;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_config::escape::escape_html;
 use ou_db_pg::DbError;
 use ou_i18n::ServerTranslator;
 use serde_json::{json, Map};
@@ -1114,7 +1115,6 @@ pub(crate) use handlers::{
 };
 
 use formats::greeting_voice;
-use handlers::escape_html;
 
 #[cfg(test)]
 mod tests {

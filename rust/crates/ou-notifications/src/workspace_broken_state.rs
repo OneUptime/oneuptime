@@ -39,6 +39,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ou_cache::LocalCacheBackend;
+use ou_config::escape::escape_html;
 use ou_db_pg::project_people::{users_holding, ProjectPerson};
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::PgService;
@@ -319,11 +320,6 @@ fn connection_page(workspace_type: WorkspaceType) -> &'static str {
         WorkspaceType::Mattermost => "settings/mattermost-integration",
         WorkspaceType::Matrix => "settings/matrix-integration",
     }
-}
-
-/// `SafeHtml.escape`.
-fn escape_html(text: &str) -> String {
-    ou_config::escape::escape_html(text)
 }
 
 /// A moment as English readers read it (`formatEnglishTime`): `2026-12-19 17:25 UTC`.

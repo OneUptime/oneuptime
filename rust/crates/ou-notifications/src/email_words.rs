@@ -17,9 +17,11 @@
 //! where the engine's backtracking can find a match), with the Unicode classes it names
 //! read from `regex-automata`'s tables.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use ou_i18n::{fill_placeholders, find_placeholders, placeholder_at};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use regex_automata::meta::Regex;
 
@@ -133,57 +135,19 @@ fn next_char(text: &str, at: usize) -> usize {
 // Placeholders (`PLACEHOLDER`: /\{\{\s*([\w.]+)\s*\}\}/g)
 // ============================================================================
 
-/// The `{{ name }}` that starts at byte `at`: its name and where it ends.
-fn placeholder_at(text: &str, at: usize) -> Option<(&str, usize)> {
-    let rest = text.get(at..)?.strip_prefix("{{")?;
-    let inner = rest.trim_start_matches(is_js_space);
-    let name_len = inner
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
-        .unwrap_or(inner.len());
-    let (name, after) = inner.split_at(name_len);
-    let closing = after.trim_start_matches(is_js_space).strip_prefix("}}")?;
-    (!name.is_empty()).then(|| (name, text.len() - closing.len()))
-}
-
-/// Every `{{ name }}` of `text`, leftmost first and none overlapping, as a global
-/// match finds them: where each starts, its name and where it ends.
-fn placeholders(text: &str) -> Vec<(usize, &str, usize)> {
-    let mut found = Vec::new();
-    let mut from = 0;
-    while let Some(offset) = text.get(from..).and_then(|rest| rest.find("{{")) {
-        let at = from + offset;
-        match placeholder_at(text, at) {
-            Some((name, end)) => {
-                found.push((at, name, end));
-                from = end;
-            }
-            None => from = at + 1,
-        }
-    }
-    found
-}
-
 /// `template` with each `{{ name }}` whose name `values` holds written as its value,
 /// and every other left as it is (`fillTemplate`, for the values an email helper
 /// passes).
 pub fn fill_template(template: &str, values: &WordValues) -> String {
-    let mut filled = String::with_capacity(template.len());
-    let mut at = 0;
-    for (start, name, end) in placeholders(template) {
-        if let Some(value) = values.get(name) {
-            filled.push_str(template.get(at..start).unwrap_or_default());
-            filled.push_str(&value.to_text());
-            at = end;
-        }
-    }
-    filled.push_str(template.get(at..).unwrap_or_default());
-    filled
+    fill_placeholders(template, |name| {
+        values.get(name).map(|value| Cow::Owned(value.to_text()))
+    })
 }
 
 /// Whether a template has words of its own besides its placeholders (`hasWords`).
 pub fn has_words(template: &str) -> bool {
     let mut at = 0;
-    for (start, _, end) in placeholders(template) {
+    for (start, _, end) in find_placeholders(template) {
         if template
             .get(at..start)
             .unwrap_or_default()
@@ -740,7 +704,7 @@ fn is_slot_marker(value: &str) -> bool {
 fn fill_setting_values_apart(template: &str, values: &WordValues) -> String {
     let mut filled = String::with_capacity(template.len());
     let mut at = 0;
-    for (start, name, end) in placeholders(template) {
+    for (start, name, end) in find_placeholders(template) {
         if let Some(value) = values.get(name) {
             filled.push_str(template.get(at..start).unwrap_or_default());
             let text = value.to_text();

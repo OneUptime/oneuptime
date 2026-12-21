@@ -7,6 +7,7 @@ pub mod figures;
 pub mod intl;
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
@@ -314,32 +315,82 @@ fn is_url_or_mailto(val: &str) -> bool {
     lower.starts_with("http:") || lower.starts_with("https:") || lower.starts_with("mailto:")
 }
 
-fn fill_template(template: &str, values: &[(&str, &str)], isolate_rtl: bool) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some(start) = rest.find("{{") {
-        out.push_str(&rest[..start]);
-        let after_open = &rest[start + 2..];
-        let Some(end) = after_open.find("}}") else {
-            out.push_str(&rest[start..]);
-            return out;
-        };
-        let key = after_open[..end].trim();
-        if let Some((_, val)) = values.iter().find(|(k, _)| *k == key) {
-            if isolate_rtl && !val.is_empty() && !is_url_or_mailto(val) {
-                out.push('\u{2068}');
-                out.push_str(val);
-                out.push('\u{2069}');
-            } else {
-                out.push_str(val);
+fn is_js_whitespace(ch: char) -> bool {
+    matches!(
+        ch,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
+/// Matches a single `{{ key }}` placeholder starting at byte offset `at`, returning `(key, end_byte)`.
+pub fn placeholder_at(text: &str, at: usize) -> Option<(&str, usize)> {
+    let rest = text.get(at..)?.strip_prefix("{{")?;
+    let inner = rest.trim_start_matches(is_js_whitespace);
+    let name_len = inner
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+        .unwrap_or(inner.len());
+    let (name, after) = inner.split_at(name_len);
+    let closing = after
+        .trim_start_matches(is_js_whitespace)
+        .strip_prefix("}}")?;
+    (!name.is_empty()).then(|| (name, text.len() - closing.len()))
+}
+
+/// Finds every non-overlapping `{{ key }}` placeholder in `text`, leftmost first, where `key`
+/// matches `[A-Za-z0-9_.]+` surrounded by optional JavaScript whitespace (`/\{\{\s*([\w.]+)\s*\}\}/g`).
+///
+/// Returns `(start_byte, key, end_byte)` for each match.
+pub fn find_placeholders(text: &str) -> Vec<(usize, &str, usize)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(offset) = text.get(from..).and_then(|rest| rest.find("{{")) {
+        let at = from + offset;
+        match placeholder_at(text, at) {
+            Some((name, end)) => {
+                found.push((at, name, end));
+                from = end;
             }
-        } else {
-            out.push_str(&rest[start..start + 2 + end + 2]);
+            None => from = at + 1,
         }
-        rest = &after_open[end + 2..];
     }
-    out.push_str(rest);
+    found
+}
+
+/// Replaces each `{{ key }}` placeholder in `template` whose key `resolve` maps to `Some(value)`,
+/// leaving unknown or malformed placeholders untouched in a single pass.
+pub fn fill_placeholders<'a, F>(template: &str, mut resolve: F) -> String
+where
+    F: FnMut(&str) -> Option<Cow<'a, str>>,
+{
+    let mut out = String::with_capacity(template.len());
+    let mut cursor = 0;
+    for (start, key, end) in find_placeholders(template) {
+        if let Some(value) = resolve(key) {
+            out.push_str(template.get(cursor..start).unwrap_or_default());
+            out.push_str(&value);
+            cursor = end;
+        }
+    }
+    out.push_str(template.get(cursor..).unwrap_or_default());
     out
+}
+
+fn fill_template(template: &str, values: &[(&str, &str)], isolate_rtl: bool) -> String {
+    fill_placeholders(template, |key| {
+        let (_, val) = values.iter().find(|(k, _)| *k == key)?;
+        if isolate_rtl && !val.is_empty() && !is_url_or_mailto(val) {
+            Some(Cow::Owned(format!("\u{2068}{val}\u{2069}")))
+        } else {
+            Some(Cow::Borrowed(*val))
+        }
+    })
 }
 
 fn apply_typography(language: &str, text: &str) -> String {
@@ -625,5 +676,26 @@ mod tests {
         let es = ServerTranslator::for_reader(Some("es"));
         assert!(!es.translate_plural("1 item", "Status", 1, &[]).is_empty());
         assert_eq!(from_accept_language("de-DE;extra=1;q=0.8"), Some("de"));
+    }
+
+    #[test]
+    fn placeholder_scanning_and_single_pass_substitution() {
+        assert_eq!(
+            find_placeholders("a {{ first }} {{{second.id}}} {{ bad key }} {{unclosed"),
+            vec![(2, "first", 13), (15, "second.id", 28)]
+        );
+        let filled = fill_placeholders(
+            "Hello {{ name }} ({{ user.id }}), keep {{missing}} and {{{name}}}",
+            |key| match key {
+                // Replacement text containing another placeholder must not be re-expanded.
+                "name" => Some(Cow::Borrowed("{{user.id}}")),
+                "user.id" => Some(Cow::Borrowed("42")),
+                _ => None,
+            },
+        );
+        assert_eq!(
+            filled,
+            "Hello {{user.id}} (42), keep {{missing}} and {{{user.id}}}"
+        );
     }
 }

@@ -2,10 +2,10 @@
 //! fallback selection, and rule scope resolution for [`LiveNotificationDispatcher`].
 
 use super::{
-    db_unavailable, DispatchChannel, DispatchTargetMethod, ExecutionMetaRow,
-    LiveNotificationDispatcher, LoadedPageRow, PageContent, UserPushRow, GLOBAL_CONFIG_ID,
-    PAGE_RULE_TYPES,
+    DispatchChannel, DispatchTargetMethod, ExecutionMetaRow, LiveNotificationDispatcher,
+    LoadedPageRow, PageContent, UserPushRow, GLOBAL_CONFIG_ID, PAGE_RULE_TYPES,
 };
+use crate::pg::pg_err;
 use crate::state::DomainError;
 use ou_db_pg::enterprise_features::custom_channels_are_active;
 use ou_i18n::{to_supported_language, DEFAULT_LANGUAGE};
@@ -42,7 +42,7 @@ async fn load_push_methods(
     .bind(ctx.user_id)
     .fetch_all(ctx.pool)
     .await
-    .map_err(db_unavailable)?;
+    .map_err(pg_err("live_notifications.loading"))?;
 
     for (id, token, device_type, device_name, is_verified, is_critical, sound, volume) in pushes {
         let method = UserNotificationMethod {
@@ -93,7 +93,7 @@ async fn load_admin_capable_methods(
         .bind(ctx.user_id)
         .fetch_all(ctx.pool)
         .await
-        .map_err(db_unavailable)?;
+        .map_err(pg_err("live_notifications.loading"))?;
 
     for (id, destination, is_verified, added_by_admin) in rows {
         let method = UserNotificationMethod {
@@ -144,7 +144,7 @@ async fn load_optional_dest_methods(
         .bind(ctx.user_id)
         .fetch_all(ctx.pool)
         .await
-        .map_err(db_unavailable)?;
+        .map_err(pg_err("live_notifications.loading"))?;
 
     for (id, dest, is_verified) in rows {
         let Some(destination) = dest.filter(|s| !s.trim().is_empty()) else {
@@ -241,7 +241,7 @@ impl LiveNotificationDispatcher {
         .bind(user_id)
         .fetch_all(&self.pool)
         .await
-        .map_err(db_unavailable)?;
+        .map_err(pg_err("live_notifications.loading"))?;
         for (id, url, secret) in webhooks {
             // The address is kept encrypted at rest, as the secret is.
             let Some(url) = self.decrypt_secret(Some(url)) else {
@@ -277,7 +277,7 @@ impl LiveNotificationDispatcher {
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(db_unavailable)?;
+        .map_err(pg_err("live_notifications.loading"))?;
         for (id, name, url, secret, pages_everyone) in custom_channels {
             if let Some(url) = self.decrypt_secret(url) {
                 out.push(DispatchTargetMethod {
@@ -598,7 +598,7 @@ impl LiveNotificationDispatcher {
         .bind(GLOBAL_CONFIG_ID)
         .fetch_optional(&self.pool)
         .await
-        .map_err(db_unavailable)?
+        .map_err(pg_err("live_notifications.loading"))?
         .unwrap_or(false);
 
         let proj_flags: Option<(bool, bool, bool, bool)> = sqlx::query_as(
@@ -612,7 +612,7 @@ impl LiveNotificationDispatcher {
         .bind(project_id)
         .fetch_optional(&self.pool)
         .await
-        .map_err(db_unavailable)?;
+        .map_err(pg_err("live_notifications.loading"))?;
 
         let broken_workspace_rows: Vec<String> = sqlx::query_scalar(
             r#"SELECT DISTINCT "workspaceType"
@@ -709,7 +709,7 @@ impl LiveNotificationDispatcher {
             .bind(inc_id)
             .fetch_optional(&self.pool)
             .await
-            .map_err(db_unavailable)?
+            .map_err(pg_err("live_notifications.loading"))?
             .flatten();
             return Ok((vec![PAGE_RULE_TYPES[0]], true, sev));
         }
@@ -721,7 +721,7 @@ impl LiveNotificationDispatcher {
             .bind(ep_id)
             .fetch_optional(&self.pool)
             .await
-            .map_err(db_unavailable)?
+            .map_err(pg_err("live_notifications.loading"))?
             .flatten();
             return Ok((vec![PAGE_RULE_TYPES[1]], true, sev));
         }
@@ -733,7 +733,7 @@ impl LiveNotificationDispatcher {
             .bind(alert_id)
             .fetch_optional(&self.pool)
             .await
-            .map_err(db_unavailable)?
+            .map_err(pg_err("live_notifications.loading"))?
             .flatten();
             return Ok((vec![PAGE_RULE_TYPES[2]], false, sev));
         }
@@ -745,7 +745,7 @@ impl LiveNotificationDispatcher {
             .bind(ep_id)
             .fetch_optional(&self.pool)
             .await
-            .map_err(db_unavailable)?
+            .map_err(pg_err("live_notifications.loading"))?
             .flatten();
             return Ok((vec![PAGE_RULE_TYPES[3]], false, sev));
         }

@@ -23,6 +23,7 @@
 
 use crate::escalation::EscalationEngine;
 use crate::paging_feed::RunFeedNews;
+use crate::pg::pg_err;
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
@@ -409,7 +410,7 @@ pub async fn review_ai_first_responder_holds(
     .bind(HELD_RUNS_READ_LIMIT)
     .fetch_all(deps.pool)
     .await
-    .map_err(pg_failed)?;
+    .map_err(pg_err("review_ai_first_responder_holds"))?;
 
     let mut seen: HashSet<(AiHeldRecordKind, Uuid)> = HashSet::new();
     let mut records: Vec<(Uuid, AiHeldRecordKind, Uuid)> = Vec::new();
@@ -528,7 +529,7 @@ async fn read_ai_hold_record_state(
         .bind(project_id)
         .fetch_optional(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("review_ai_first_responder_holds"))?;
 
     let (record_created_at, investigation_not_started_title, investigation_wait_until) =
         match rec_row {
@@ -562,7 +563,7 @@ async fn read_ai_hold_record_state(
         .bind(record_id)
         .fetch_optional(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("review_ai_first_responder_holds"))?;
     let (investigation_status, investigation_settled_at) = match run_row {
         Some(row) => {
             let status: Option<String> = row.try_get("status").ok().flatten();
@@ -588,7 +589,7 @@ async fn read_ai_hold_record_state(
         .bind(record_id)
         .fetch_one(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("review_ai_first_responder_holds"))?;
 
     let sugg_sql = format!(
         r#"SELECT "status", "executionMode", "verificationStatus"
@@ -604,7 +605,7 @@ async fn read_ai_hold_record_state(
         .bind(record_id)
         .fetch_all(pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("review_ai_first_responder_holds"))?;
 
     let mut suggestions = Vec::with_capacity(sugg_rows.len());
     for row in sugg_rows {
@@ -664,7 +665,7 @@ async fn resolve_record_by_ai(
             .bind(project_id)
             .fetch_optional(deps.pool)
             .await
-            .map_err(pg_failed)?;
+            .map_err(pg_err("review_ai_first_responder_holds"))?;
 
     let Some(state_id) = resolved_state_id else {
         tracing::warn!(
@@ -759,13 +760,15 @@ async fn hand_off_record_runs(
         .bind(HELD_RUNS_READ_LIMIT)
         .fetch_all(deps.pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("review_ai_first_responder_holds"))?;
 
     let clipped_reason: String = reason.chars().take(MAX_EARLY_REASON_LEN).collect();
     let mut handed = 0u64;
 
     for row in runs {
-        let run_id: Uuid = row.try_get("_id").map_err(pg_failed)?;
+        let run_id: Uuid = row
+            .try_get("_id")
+            .map_err(pg_err("review_ai_first_responder_holds"))?;
         let policy_id: Option<Uuid> = row.try_get("onCallDutyPolicyId").ok().flatten();
         let original_paging_starts_at: Option<DateTime<Utc>> =
             row.try_get("pagingStartsAt").ok().flatten();
@@ -791,7 +794,7 @@ async fn hand_off_record_runs(
         .bind(AI_HOLD_HANDED_OFF)
         .execute(deps.pool)
         .await
-        .map_err(pg_failed)?;
+        .map_err(pg_err("review_ai_first_responder_holds"))?;
         if claimed.rows_affected() == 0 {
             continue;
         }
@@ -955,11 +958,6 @@ async fn hand_off_record_runs(
     Ok(handed)
 }
 
-fn pg_failed(err: sqlx::Error) -> DomainError {
-    tracing::error!(error = %err, "review_ai_first_responder_holds: database error");
-    DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
-}
-
 /// Releases any active AI first-responder holds (`status = 'Waiting' AND aiHoldOutcome = 'Holding'`)
 /// on `record_id` immediately so responders are paged right away (called by "Page now" flows,
 /// `#14416` Finding 3). Returns the number of held runs released.
@@ -999,10 +997,7 @@ pub async fn release_ai_holds_now(
     .bind(AI_HOLD_HOLDING)
     .execute(pool)
     .await
-    .map_err(|e| {
-        tracing::error!(error = %e, "release_ai_holds_now database error");
-        DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
-    })?;
+    .map_err(pg_err("release_ai_holds_now"))?;
     Ok(res.rows_affected())
 }
 

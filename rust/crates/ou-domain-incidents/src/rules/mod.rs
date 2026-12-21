@@ -29,6 +29,7 @@ pub use owner_runbook::*;
 pub use sla_reminders::*;
 
 use crate::grouping::EpisodeGroupingKey;
+pub(super) use crate::pg::pg_failed;
 use crate::record_locks::{RecordLockGuard, RecordLocks};
 use crate::sla::{IncidentSlaEngine, IncidentSlaRecord, IncidentSlaRuleRecord, IncidentSlaStatus};
 use crate::state::{
@@ -285,11 +286,6 @@ impl AdvisoryLockGuard {
             }
         }
     }
-}
-
-pub(super) fn pg_failed(context: &str, err: sqlx::Error) -> DomainError {
-    tracing::error!(context, error = %err, "rules engine PostgreSQL error");
-    DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
 }
 
 // ============================================================================

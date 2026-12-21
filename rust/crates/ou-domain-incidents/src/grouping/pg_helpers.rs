@@ -1,9 +1,5 @@
 use super::*;
-
-pub(super) fn pg_group_err(err: sqlx::Error) -> DomainError {
-    tracing::error!(error = %err, "grouping: database error");
-    DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
-}
+use crate::pg::pg_err;
 
 pub(super) async fn load_pg_join_map(
     pool: &PgPool,
@@ -21,7 +17,7 @@ pub(super) async fn load_pg_join_map(
     .bind(rule_ids)
     .fetch_all(pool)
     .await
-    .map_err(pg_group_err)?;
+    .map_err(pg_err("grouping"))?;
     let mut out: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
     for (rid, tid) in rows {
         let entry = out.entry(rid).or_default();
@@ -74,7 +70,7 @@ pub(super) async fn load_pg_grouping_rules(
         .bind(project_id)
         .fetch_all(pool)
         .await
-        .map_err(pg_group_err)?,
+        .map_err(pg_err("grouping"))?,
         EpisodeKind::Alert => sqlx::query(
             r#"SELECT "_id", "name", "priority", "criteria", "matchCriteria",
                       "alertTitlePattern" AS "titlePattern",
@@ -111,7 +107,7 @@ pub(super) async fn load_pg_grouping_rules(
         .bind(project_id)
         .fetch_all(pool)
         .await
-        .map_err(pg_group_err)?,
+        .map_err(pg_err("grouping"))?,
     };
 
     if rows.is_empty() {
@@ -120,7 +116,7 @@ pub(super) async fn load_pg_grouping_rules(
 
     let mut rule_ids = Vec::with_capacity(rows.len());
     for row in &rows {
-        rule_ids.push(row.try_get::<Uuid, _>("_id").map_err(pg_group_err)?);
+        rule_ids.push(row.try_get::<Uuid, _>("_id").map_err(pg_err("grouping"))?);
     }
 
     let (
@@ -173,7 +169,7 @@ pub(super) async fn load_pg_grouping_rules(
 
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        let id: Uuid = row.try_get("_id").map_err(pg_group_err)?;
+        let id: Uuid = row.try_get("_id").map_err(pg_err("grouping"))?;
         let criteria: Option<Value> = row
             .try_get::<Option<Value>, _>("criteria")
             .ok()
@@ -282,7 +278,7 @@ pub(super) async fn load_pg_record_grouping_extra(
             .bind(project_id)
             .fetch_optional(pool)
             .await
-            .map_err(pg_group_err)?;
+            .map_err(pg_err("grouping"))?;
             let Some(row) = row else {
                 return Ok(None);
             };
@@ -297,7 +293,7 @@ pub(super) async fn load_pg_record_grouping_extra(
             .bind(record_id)
             .fetch_optional(pool)
             .await
-            .map_err(pg_group_err)?;
+            .map_err(pg_err("grouping"))?;
 
             let mut services: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT "serviceId" FROM "IncidentService" WHERE "incidentId" = $1"#,
@@ -305,7 +301,7 @@ pub(super) async fn load_pg_record_grouping_extra(
             .bind(record_id)
             .fetch_all(pool)
             .await
-            .map_err(pg_group_err)?;
+            .map_err(pg_err("grouping"))?;
             services.sort();
             services.dedup();
 
@@ -339,7 +335,7 @@ pub(super) async fn load_pg_record_grouping_extra(
             .bind(project_id)
             .fetch_optional(pool)
             .await
-            .map_err(pg_group_err)?;
+            .map_err(pg_err("grouping"))?;
             let Some(row) = row else {
                 return Ok(None);
             };
@@ -349,7 +345,7 @@ pub(super) async fn load_pg_record_grouping_extra(
             .bind(record_id)
             .fetch_all(pool)
             .await
-            .map_err(pg_group_err)?;
+            .map_err(pg_err("grouping"))?;
             services.sort();
             services.dedup();
 
@@ -395,7 +391,7 @@ pub(super) async fn load_affected_resource_key(
         .bind(record_id)
         .fetch_all(pool)
         .await
-        .map_err(pg_group_err)?;
+        .map_err(pg_err("grouping"))?;
         if !ids.is_empty() {
             ids.sort();
             ids.dedup();
@@ -585,7 +581,7 @@ pub(super) async fn highest_severity_in_tx(
     .bind(&ids)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(pg_group_err)
+    .map_err(pg_err("grouping"))
 }
 
 /// The rule that puts records in an episode, as their member rows keep it
@@ -647,7 +643,7 @@ pub(super) async fn attach_members_in_tx(
         .bind(added_by.are_owners_told)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(pg_group_err)?;
+        .map_err(pg_err("grouping"))?;
         added.extend(member_id);
 
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -664,7 +660,7 @@ pub(super) async fn attach_members_in_tx(
         .bind(rec_id)
         .execute(&mut **tx)
         .await
-        .map_err(pg_group_err)?;
+        .map_err(pg_err("grouping"))?;
     }
 
     let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -680,7 +676,7 @@ pub(super) async fn attach_members_in_tx(
     .bind(episode_id)
     .fetch_one(&mut **tx)
     .await
-    .map_err(pg_group_err)?;
+    .map_err(pg_err("grouping"))?;
     let count_i32 = i32::try_from(count.max(0)).unwrap_or(i32::MAX);
     let count_usize = usize::try_from(count.max(1)).unwrap_or(1);
 
@@ -724,7 +720,7 @@ pub(super) async fn attach_members_in_tx(
     .bind(rendered_desc)
     .execute(&mut **tx)
     .await
-    .map_err(pg_group_err)?;
+    .map_err(pg_err("grouping"))?;
 
     Ok(added)
 }
@@ -755,7 +751,7 @@ pub(super) async fn evaluate_pg_alert_flapping_in_tx(
     .bind(episode_id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(pg_group_err)?
+    .map_err(pg_err("grouping"))?
     .unwrap_or(false);
     if was_flapping {
         return Ok(EpisodeFlapping {
@@ -776,7 +772,7 @@ pub(super) async fn evaluate_pg_alert_flapping_in_tx(
     .bind(cutoff)
     .fetch_one(&mut **tx)
     .await
-    .map_err(pg_group_err)?;
+    .map_err(pg_err("grouping"))?;
 
     let threshold_i64 = i64::try_from(rule.flapping_threshold.max(1)).unwrap_or(3);
     if recent_members < threshold_i64 {
@@ -795,7 +791,7 @@ pub(super) async fn evaluate_pg_alert_flapping_in_tx(
     .bind(now)
     .execute(&mut **tx)
     .await
-    .map_err(pg_group_err)?;
+    .map_err(pg_err("grouping"))?;
     Ok(EpisodeFlapping {
         is_flapping: true,
         entered_with: Some(recent_members),
@@ -860,7 +856,7 @@ pub(super) async fn copy_rule_relations_to_episode_in_tx(
         .bind(lid)
         .execute(&mut **tx)
         .await
-        .map_err(pg_group_err)?;
+        .map_err(pg_err("grouping"))?;
     }
 
     for &pid in &handed_over.on_call_policy_ids {
@@ -872,7 +868,7 @@ pub(super) async fn copy_rule_relations_to_episode_in_tx(
         .bind(pid)
         .execute(&mut **tx)
         .await
-        .map_err(pg_group_err)?;
+        .map_err(pg_err("grouping"))?;
     }
 
     Ok(())
@@ -922,7 +918,7 @@ impl RuleHandOver {
                 .bind(user_id)
                 .fetch_one(&mut **tx)
                 .await
-                .map_err(pg_group_err)?;
+                .map_err(pg_err("grouping"))?;
                 is_member.then_some(user_id)
             }
             None => None,
@@ -992,7 +988,7 @@ pub(super) async fn ids_in_project(
     .bind(project_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(pg_group_err)?;
+    .map_err(pg_err("grouping"))?;
     let mut kept = Vec::new();
     for id in ids {
         if found.contains(id) && !kept.contains(id) {

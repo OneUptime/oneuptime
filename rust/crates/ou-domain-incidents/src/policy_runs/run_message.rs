@@ -12,6 +12,7 @@
 //!   Node's per-run refresh coalescing (concurrent refreshes for the same run collapse into one
 //!   follow-up pass).
 
+use crate::pg::pg_err;
 use crate::state::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -295,76 +296,88 @@ pub async fn read_run_message_view(
     .bind(execution_log_id)
     .fetch_optional(pool)
     .await
-    .map_err(pg_failed)?;
+    .map_err(pg_err("on_call_run_message"))?;
 
     let Some(row) = row else {
         return Ok(None);
     };
 
-    let project_id: Uuid = row.try_get("projectId").map_err(pg_failed)?;
-    let policy_name: String = row.try_get("policy_name").map_err(pg_failed)?;
-    let status: String = row.try_get("status").map_err(pg_failed)?;
+    let project_id: Uuid = row
+        .try_get("projectId")
+        .map_err(pg_err("on_call_run_message"))?;
+    let policy_name: String = row
+        .try_get("policy_name")
+        .map_err(pg_err("on_call_run_message"))?;
+    let status: String = row
+        .try_get("status")
+        .map_err(pg_err("on_call_run_message"))?;
     let status_message: String = row
         .try_get::<Option<String>, _>("statusMessage")
-        .map_err(pg_failed)?
+        .map_err(pg_err("on_call_run_message"))?
         .unwrap_or_default();
-    let paging_starts_at: Option<DateTime<Utc>> =
-        row.try_get("pagingStartsAt").map_err(pg_failed)?;
-    let page_message: Option<String> = row.try_get("pageMessage").map_err(pg_failed)?;
+    let paging_starts_at: Option<DateTime<Utc>> = row
+        .try_get("pagingStartsAt")
+        .map_err(pg_err("on_call_run_message"))?;
+    let page_message: Option<String> = row
+        .try_get("pageMessage")
+        .map_err(pg_err("on_call_run_message"))?;
     let page_again_number: i32 = row
         .try_get::<Option<i32>, _>("pageAgainNumber")
-        .map_err(pg_failed)?
+        .map_err(pg_err("on_call_run_message"))?
         .unwrap_or(0);
-    let acknowledged_by_user_id: Option<Uuid> =
-        row.try_get("acknowledgedByUserId").map_err(pg_failed)?;
-    let ack_user_name: Option<String> = row.try_get("ack_user_name").map_err(pg_failed)?;
+    let acknowledged_by_user_id: Option<Uuid> = row
+        .try_get("acknowledgedByUserId")
+        .map_err(pg_err("on_call_run_message"))?;
+    let ack_user_name: Option<String> = row
+        .try_get("ack_user_name")
+        .map_err(pg_err("on_call_run_message"))?;
     let acknowledged_by_name =
         acknowledged_by_user_id.map(|uid| ack_user_name.unwrap_or_else(|| uid.to_string()));
 
     let record_label = if row
         .try_get::<Option<Uuid>, _>("triggeredByIncidentId")
-        .map_err(pg_failed)?
+        .map_err(pg_err("on_call_run_message"))?
         .is_some()
     {
         match row
             .try_get::<Option<String>, _>("inc_num")
-            .map_err(pg_failed)?
+            .map_err(pg_err("on_call_run_message"))?
         {
             Some(num) => format!("Incident {num}"),
             None => "this incident".to_string(),
         }
     } else if row
         .try_get::<Option<Uuid>, _>("triggeredByAlertId")
-        .map_err(pg_failed)?
+        .map_err(pg_err("on_call_run_message"))?
         .is_some()
     {
         match row
             .try_get::<Option<String>, _>("alert_num")
-            .map_err(pg_failed)?
+            .map_err(pg_err("on_call_run_message"))?
         {
             Some(num) => format!("Alert {num}"),
             None => "this alert".to_string(),
         }
     } else if row
         .try_get::<Option<Uuid>, _>("triggeredByIncidentEpisodeId")
-        .map_err(pg_failed)?
+        .map_err(pg_err("on_call_run_message"))?
         .is_some()
     {
         match row
             .try_get::<Option<String>, _>("ie_num")
-            .map_err(pg_failed)?
+            .map_err(pg_err("on_call_run_message"))?
         {
             Some(num) => format!("Incident Episode {num}"),
             None => "this incident episode".to_string(),
         }
     } else if row
         .try_get::<Option<Uuid>, _>("triggeredByAlertEpisodeId")
-        .map_err(pg_failed)?
+        .map_err(pg_err("on_call_run_message"))?
         .is_some()
     {
         match row
             .try_get::<Option<String>, _>("ae_num")
-            .map_err(pg_failed)?
+            .map_err(pg_err("on_call_run_message"))?
         {
             Some(num) => format!("Alert Episode {num}"),
             None => "this alert episode".to_string(),
@@ -395,19 +408,25 @@ pub async fn read_run_message_view(
     .bind(execution_log_id)
     .fetch_all(pool)
     .await
-    .map_err(pg_failed)?;
+    .map_err(pg_err("on_call_run_message"))?;
 
     let mut order: Vec<Uuid> = Vec::new();
     let mut by_user: BTreeMap<Uuid, (String, BTreeSet<String>, usize, bool, bool)> =
         BTreeMap::new();
     for trow in timeline_rows {
-        let uid: Uuid = trow.try_get("userId").map_err(pg_failed)?;
-        let display_name: String = trow.try_get("display_name").map_err(pg_failed)?;
+        let uid: Uuid = trow
+            .try_get("userId")
+            .map_err(pg_err("on_call_run_message"))?;
+        let display_name: String = trow
+            .try_get("display_name")
+            .map_err(pg_err("on_call_run_message"))?;
         let st: String = trow
             .try_get::<Option<String>, _>("status")
-            .map_err(pg_failed)?
+            .map_err(pg_err("on_call_run_message"))?
             .unwrap_or_default();
-        let ch: String = trow.try_get("channel_name").map_err(pg_failed)?;
+        let ch: String = trow
+            .try_get("channel_name")
+            .map_err(pg_err("on_call_run_message"))?;
         if !by_user.contains_key(&uid) {
             order.push(uid);
         }
@@ -473,7 +492,7 @@ pub async fn refresh_on_call_policy_run_message_now(
     .bind(&key)
     .fetch_all(pool)
     .await
-    .map_err(pg_failed)?;
+    .map_err(pg_err("on_call_run_message"))?;
 
     if kept_rows.is_empty() {
         return Ok(RunMessageRefreshReport::default());
@@ -498,13 +517,25 @@ pub async fn refresh_on_call_policy_run_message_now(
     let mut report = RunMessageRefreshReport::default();
 
     for row in kept_rows {
-        let live_id: Uuid = row.try_get("_id").map_err(pg_failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(pg_failed)?;
-        let workspace_type: String = row.try_get("workspaceType").map_err(pg_failed)?;
-        let channel_id: String = row.try_get("channelId").map_err(pg_failed)?;
-        let message_id: String = row.try_get("messageId").map_err(pg_failed)?;
-        let existing_hash: Option<String> = row.try_get("contentHash").map_err(pg_failed)?;
-        let message_data: Option<Value> = row.try_get("messageData").map_err(pg_failed)?;
+        let live_id: Uuid = row.try_get("_id").map_err(pg_err("on_call_run_message"))?;
+        let project_id: Uuid = row
+            .try_get("projectId")
+            .map_err(pg_err("on_call_run_message"))?;
+        let workspace_type: String = row
+            .try_get("workspaceType")
+            .map_err(pg_err("on_call_run_message"))?;
+        let channel_id: String = row
+            .try_get("channelId")
+            .map_err(pg_err("on_call_run_message"))?;
+        let message_id: String = row
+            .try_get("messageId")
+            .map_err(pg_err("on_call_run_message"))?;
+        let existing_hash: Option<String> = row
+            .try_get("contentHash")
+            .map_err(pg_err("on_call_run_message"))?;
+        let message_data: Option<Value> = row
+            .try_get("messageData")
+            .map_err(pg_err("on_call_run_message"))?;
 
         if message_id.trim().is_empty() {
             continue;
@@ -898,9 +929,4 @@ impl WorkspaceMessaging for OnCallWorkspaceMessaging {
             .refresh_playbook_approvals(project_id, run_id)
             .await;
     }
-}
-
-fn pg_failed(err: sqlx::Error) -> DomainError {
-    tracing::error!(error = %err, "on-call run message: database error");
-    DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
 }
