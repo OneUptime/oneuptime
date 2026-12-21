@@ -37,7 +37,7 @@ const POSTHOG_CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Edition string attached to docs product analytics events (`DocsAnalytics.getEdition()`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DocsEdition {
-    /// OneUptime Cloud (`IS_BILLING_ENABLED=true`).
+    /// OneUptime Cloud (`BILLING_ENABLED=true`).
     Cloud,
     /// Self-hosted Enterprise (`ONEUPTIME_EDITION=enterprise` without billing).
     Enterprise,
@@ -48,11 +48,11 @@ pub enum DocsEdition {
 
 impl DocsEdition {
     /// Reads the edition from `env` exactly as `DocsAnalytics.getEdition()` does:
-    /// `IS_BILLING_ENABLED` -> `"cloud"`, else `ONEUPTIME_EDITION=enterprise` -> `"enterprise"`,
+    /// `BILLING_ENABLED` -> `"cloud"`, else `ONEUPTIME_EDITION=enterprise` -> `"enterprise"`,
     /// else `"community"`.
     pub fn from_env(env: &EnvSource) -> Self {
         let mut warnings = Vec::new();
-        if env.parse_bool("IS_BILLING_ENABLED", false, true, &mut warnings) {
+        if env.parse_bool("BILLING_ENABLED", false, true, &mut warnings) {
             return Self::Cloud;
         }
         if env
