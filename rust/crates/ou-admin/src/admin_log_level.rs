@@ -624,3 +624,80 @@ pub(crate) async fn handle_post_end(
         "currentLevel": controller.current_level_name(),
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dynamic_log_level_controller_covers_cache_claims_refresh_and_end() -> Result<(), String>
+    {
+        let (switch, _layer) = LogLevelSwitch::new("INFO");
+        let ctrl =
+            DynamicLogLevelController::new("INFO", vec!["app"], RaisedLogsOf::Switch(switch))
+                .with_key_prefix("test-ll:");
+        assert!(format!("{ctrl:?}").contains("DynamicLogLevelController"));
+        assert_eq!(ctrl.base_level(), "INFO");
+        assert_eq!(ctrl.services(), &["app"]);
+        assert_eq!(ctrl.current_level_name(), "INFO");
+        assert!(ctrl.known("app").is_none());
+        let wiring = ctrl.wiring();
+        assert_eq!(wiring.len(), 2);
+
+        let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(32));
+        let raised = ctrl
+            .raise("app", "debug", 10, Some("u1".to_string()), Some(&cache))
+            .await
+            .map_err(|e| e.to_string())?;
+        assert!(ctrl.known("app").is_some());
+        assert_eq!(ctrl.current_level_name(), "DEBUG");
+
+        // claim_going_back fails with no cache; succeeds once then returns false on local cache.
+        assert!(ctrl.claim_going_back(&raised, None).await.is_err());
+        assert!(ctrl
+            .claim_going_back(&raised, Some(&cache))
+            .await
+            .map_err(|e| e.to_string())?);
+        assert!(!ctrl
+            .claim_going_back(&raised, Some(&cache))
+            .await
+            .map_err(|e| e.to_string())?);
+
+        // read_all works both with cache and without cache.
+        assert_eq!(
+            ctrl.read_all(Some(&cache))
+                .await
+                .map_err(|e| e.to_string())?
+                .len(),
+            1
+        );
+        assert_eq!(
+            ctrl.read_all(None).await.map_err(|e| e.to_string())?.len(),
+            1
+        );
+
+        // Expired raise in known triggers refresh() ran_out branch.
+        let expired = RaisedLogLevel::new(
+            "worker",
+            "DEBUG",
+            Utc::now() - chrono::Duration::minutes(10),
+            5,
+            None,
+        );
+        ctrl.known.write().insert("worker".to_string(), expired);
+        let _ = ctrl.refresh(Some(&cache)).await;
+
+        // End active raise returns Some(raise); ending again returns None.
+        let ended = ctrl
+            .end("app", Some(&cache))
+            .await
+            .map_err(|e| e.to_string())?;
+        assert!(ended.is_some());
+        assert!(ctrl
+            .end("app", Some(&cache))
+            .await
+            .map_err(|e| e.to_string())?
+            .is_none());
+        Ok(())
+    }
+}

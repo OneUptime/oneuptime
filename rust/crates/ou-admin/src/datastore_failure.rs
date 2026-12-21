@@ -953,4 +953,139 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn setting_to_check_io_sqlstate_and_clickhouse_codes_cover_every_branch() {
+        use DatastoreFailureKind as Kind;
+        let all_kinds = [
+            Kind::Starting,
+            Kind::Unknown,
+            Kind::Refused,
+            Kind::Unreachable,
+            Kind::HostNotFound,
+            Kind::Tls,
+            Kind::Authentication,
+            Kind::DatabaseMissing,
+            Kind::TooManyConnections,
+            Kind::DiskFull,
+        ];
+        for ds in [
+            Datastore::Postgres,
+            Datastore::Valkey,
+            Datastore::ClickHouse,
+        ] {
+            for kind in all_kinds {
+                let s1 = setting_to_check(ds, kind, HintOptions { is_sentinel: false });
+                let s2 = setting_to_check(ds, kind, HintOptions { is_sentinel: true });
+                if matches!(kind, Kind::Starting | Kind::Unknown) {
+                    assert!(s1.is_empty());
+                    assert!(s2.is_empty());
+                } else {
+                    assert!(!s1.is_empty());
+                    assert!(!s2.is_empty());
+                }
+            }
+        }
+
+        for (io_kind, expected_code) in [
+            (ErrorKind::ConnectionRefused, Some("ECONNREFUSED")),
+            (ErrorKind::TimedOut, Some("ETIMEDOUT")),
+            (ErrorKind::HostUnreachable, Some("EHOSTUNREACH")),
+            (ErrorKind::NetworkUnreachable, Some("ENETUNREACH")),
+            (ErrorKind::ConnectionReset, Some("ECONNRESET")),
+            (ErrorKind::ConnectionAborted, Some("ECONNABORTED")),
+            (ErrorKind::BrokenPipe, Some("EPIPE")),
+            (ErrorKind::UnexpectedEof, None),
+        ] {
+            let err = std::io::Error::new(io_kind, "boom");
+            let found = of_io(&err);
+            assert_eq!(
+                found.as_ref().and_then(|f| f.code.as_deref()),
+                expected_code
+            );
+        }
+        assert!(of_io(&std::io::Error::other("other")).is_none());
+
+        for (sqlstate, msg, expected_kind) in [
+            (
+                "28000",
+                "no pg_hba.conf entry for host",
+                Kind::Authentication,
+            ),
+            ("28P01", "password failed", Kind::Authentication),
+            ("3D000", "db missing", Kind::DatabaseMissing),
+            ("53300", "too many clients", Kind::TooManyConnections),
+            ("53100", "disk full", Kind::DiskFull),
+            ("57P03", "starting", Kind::Starting),
+            ("57P01", "shutting down", Kind::Unreachable),
+        ] {
+            let found = of_sqlstate(sqlstate, &[msg.to_string()]);
+            assert_eq!(found.map(|f| f.kind), Some(expected_kind));
+        }
+        assert!(of_sqlstate("99999", &[]).is_none());
+
+        for (code_msg, expected_kind) in [
+            (
+                "Code: 516. DB::Exception: (AUTHENTICATION_FAILED)",
+                Kind::Authentication,
+            ),
+            (
+                "Code: 195. DB::Exception: (IP_ADDRESS_NOT_ALLOWED)",
+                Kind::Authentication,
+            ),
+            (
+                "Code: 81. DB::Exception: (UNKNOWN_DATABASE)",
+                Kind::DatabaseMissing,
+            ),
+            (
+                "Code: 202. DB::Exception: (TOO_MANY_SIMULTANEOUS_QUERIES)",
+                Kind::TooManyConnections,
+            ),
+            ("Code: 225. DB::Exception: (NO_ZOOKEEPER)", Kind::Starting),
+            (
+                "Code: 242. DB::Exception: (TABLE_IS_READ_ONLY)",
+                Kind::Starting,
+            ),
+            (
+                "Code: 243. DB::Exception: (NOT_ENOUGH_SPACE)",
+                Kind::DiskFull,
+            ),
+            (
+                "Code: 159. DB::Exception: (TIMEOUT_EXCEEDED)",
+                Kind::Unreachable,
+            ),
+            (
+                "Code: 210. DB::Exception: (NETWORK_ERROR)",
+                Kind::Unreachable,
+            ),
+            (
+                "Code: 279. DB::Exception: (ALL_CONNECTION_TRIES_FAILED)",
+                Kind::Unreachable,
+            ),
+        ] {
+            let failure = DatastoreFailure::of_message(Datastore::ClickHouse, code_msg);
+            assert_eq!(failure.kind, expected_kind, "{code_msg}");
+            assert!(!failure.reason.is_empty());
+        }
+        assert_eq!(
+            DatastoreFailure::of_postgres(&sqlx::Error::PoolTimedOut).kind,
+            Kind::Unreachable
+        );
+        assert_eq!(
+            DatastoreFailure::of_postgres(&sqlx::Error::Io(std::io::Error::new(
+                ErrorKind::ConnectionRefused,
+                "refused"
+            )))
+            .kind,
+            Kind::Refused
+        );
+        assert_eq!(
+            DatastoreFailure::of_valkey(&CacheError::Backend("WRONGPASS invalid".to_string())).kind,
+            Kind::Authentication
+        );
+        assert_eq!(
+            DatastoreFailure::of_message(Datastore::ClickHouse, "Code: 99999. unknown").kind,
+            Kind::Unknown
+        );
+    }
 }

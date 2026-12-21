@@ -1954,4 +1954,114 @@ mod tests {
             "Probe US-East failed 95% of its checks of 12 monitors in the last 10 minutes while other probes saw the same monitors up."
         );
     }
+
+    #[test]
+    fn degraded_and_inverted_batching_fixes_cover_quickstart_compose_helm_and_unknown() {
+        assert!(name_replicas(&["r1", "r2", "r3", "r4", "r5", "r6"]).ends_with('…'));
+
+        let mut probe_with_issues = probe_of(&[
+            report(json!({
+                "instanceId": "inst-1",
+                "hostname": "probe-host-1",
+                "monitoringWorkers": 20,
+                "monitorFetchLimit": 2,
+                "invertedBatching": true,
+                "icmpCapable": false,
+                "icmpFallbackActive": true,
+                "icmpError": "EPERM",
+                "playwrightReady": false,
+                "playwrightError": "missing chromium",
+                "devShmFreeBytes": 16 * 1024 * 1024,
+                "syntheticSlotsUsed": 2,
+                "syntheticSlotsTotal": 2,
+                "syntheticWaiterCount": 3,
+                "syntheticRejectedCount": 1,
+                "devicePollSlotsUsed": 25,
+                "devicePollSlotsTotal": 25,
+                "devicePollSaturated": true,
+                "monitorBatcherDroppedCount": 4,
+                "monitorBatcherQueueSize": 10,
+                "deviceBatcherDroppedCount": 2,
+                "deviceBatcherQueueSize": 5,
+                "eventLoopMaxDriftMs": HIGH_EVENT_LOOP_DRIFT_MS + 500,
+                "egress": {
+                    "reachable": false,
+                    "hasReached": true,
+                    "lostAt": "2026-12-04T09:50:00.000Z",
+                    "error": "ETIMEDOUT",
+                    "holdsResults": true,
+                    "heldMonitorCount": 7,
+                    "checkedAt": "2026-12-04T09:59:00.000Z"
+                }
+            })),
+            report(json!({
+                "instanceId": "inst-2",
+                "hostname": "probe-host-2",
+                "syntheticSlotsUsed": 2,
+                "syntheticSlotsTotal": 2,
+                "syntheticWaiterCount": 1,
+                "syntheticRejectedCount": 0
+            })),
+        ]);
+        probe_with_issues.disagreement = Some(Disagreement {
+            check_count: 100,
+            failed_check_count: 95,
+            monitor_count: 12,
+            failed_percent: 95,
+        });
+        let fleet_json = to_bundle_json(&[probe_with_issues]);
+        assert_eq!(fleet_json["totalReplicaCount"], 2);
+        assert_eq!(fleet_json["unhealthyReplicaCount"], 2);
+        assert!(fleet_json["probes"][0]["evaluation"]["issues"]
+            .as_array()
+            .is_some_and(|issues| issues.len() >= 9));
+
+        let base_degraded = json!({
+            "monitorBatcherDroppedCount": 3,
+            "deviceBatcherDroppedCount": 2,
+            "syntheticSlotsUsed": 1,
+            "syntheticSlotsTotal": 1,
+            "syntheticWaiterCount": 2,
+            "devicePollSlotsUsed": 25,
+            "devicePollSaturated": true,
+            "eventLoopMaxDriftMs": 3400,
+            "monitoringWorkers": 20,
+            "monitorFetchLimit": 2
+        });
+
+        for (install_kind, extra) in [
+            (
+                InstallKind::DockerComposeQuickstart,
+                json!({ "configEnvPrefix": QUICKSTART_PROBE_CONFIG_ENV_PREFIX }),
+            ),
+            (
+                InstallKind::DockerCompose,
+                json!({ "configEnvPrefix": "GLOBAL_PROBE_1" }),
+            ),
+            (
+                InstallKind::Kubernetes,
+                json!({
+                    "syntheticSlotsTotal": 1,
+                    "helmDeployment": { "valuesPath": "probes.global", "autoscaler": "none" }
+                }),
+            ),
+            (
+                InstallKind::Kubernetes,
+                json!({
+                    "syntheticSlotsTotal": 8,
+                    "helmDeployment": { "valuesPath": "probes.global", "autoscaler": "hpa", "maxReplicas": 4 }
+                }),
+            ),
+            (InstallKind::Unknown, json!({})),
+        ] {
+            let mut body = base_degraded.clone();
+            if let (Some(dst), Some(src)) = (body.as_object_mut(), extra.as_object()) {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            let found = findings_of(&[report(body)], install_kind);
+            assert!(found.len() >= 4, "{install_kind:?}: {found:?}");
+        }
+    }
 }

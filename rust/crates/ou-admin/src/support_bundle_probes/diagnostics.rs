@@ -1592,3 +1592,163 @@ pub async fn tls_certificates_summary(state: &AdminState, now: DateTime<Utc>) ->
         "repeatedFailures": repeated_failures,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row_of(pairs: &[(&str, Value)]) -> ChRow {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn disk_tier_space_bytes_and_ch_row_projection_cover_all_variants() {
+        assert_eq!(classify_disk_tier("cache_disk", "cache"), "cache");
+        assert_eq!(classify_disk_tier("local_cache", "local"), "cache");
+        assert_eq!(classify_disk_tier("s3_cold", "s3"), "cold");
+        assert_eq!(classify_disk_tier("az", "azure_blob_storage"), "cold");
+        assert_eq!(classify_disk_tier("gcs_bucket", "gcs"), "cold");
+        assert_eq!(classify_disk_tier("obj", "object_storage"), "cold");
+        assert_eq!(classify_disk_tier("default", "local"), "hot");
+
+        assert_eq!(space_bytes(Some(&json!(-1)), "hot"), None);
+        assert_eq!(space_bytes(Some(&json!(0)), "cold"), None);
+        assert_eq!(
+            space_bytes(Some(&json!(REMOTE_UNBOUNDED_SPACE_THRESHOLD + 1.0)), "cold"),
+            None
+        );
+        assert_eq!(space_bytes(Some(&json!(4096)), "hot"), Some(4096.0));
+        assert_eq!(space_bytes(Some(&json!(4096)), "cold"), Some(4096.0));
+
+        let rows = vec![row_of(&[
+            ("entry", json!("query-0001")),
+            ("host", json!("ch-1")),
+            ("status", json!("Failed")),
+            ("exception_code", json!(202)),
+            (
+                "exception_text",
+                json!("password=supersecret failed to run DDL"),
+            ),
+            ("query_duration_ms", json!(123)),
+            ("last_exception_time", json!("2026-01-01 00:00:00")),
+        ])];
+        let projected = project_ch_rows(&rows, DDL_ITEM_FIELDS);
+        assert_eq!(projected[0]["entry"], "query-0001");
+        assert_eq!(projected[0]["exceptionCode"], 202);
+        let msg = projected[0]["exceptionText"].as_str().unwrap_or("");
+        assert!(!msg.contains("supersecret"));
+        let empty_msg = project_ch_row(&row_of(&[("exception_text", json!(""))]), DDL_ITEM_FIELDS);
+        assert!(empty_msg["exceptionText"].is_null());
+
+        let insert_proj = project_ch_rows(&rows, INSERT_TABLE_FIELDS);
+        assert!(insert_proj[0]["lastExceptionTime"].is_string());
+    }
+
+    #[test]
+    fn build_tiered_storage_summary_covers_hot_cold_cache_policies_and_warnings() {
+        let disks = vec![
+            row_of(&[
+                ("host", json!("ch-1:9000")),
+                ("name", json!("default")),
+                ("type", json!("local")),
+                ("path", json!("/var/lib/clickhouse/")),
+                ("free_space", json!(100_000_000_u64)),
+                ("total_space", json!(1_000_000_000_u64)),
+                ("keep_free_space", json!(10_000_000_u64)),
+            ]),
+            row_of(&[
+                ("host", json!("ch-1:9000")),
+                ("name", json!("s3_cold")),
+                ("type", json!("s3")),
+                ("path", json!("s3://bucket/prefix")),
+                ("cache_path", json!("/var/cache/s3")),
+                ("free_space", json!(0_u64)),
+                ("total_space", json!(0_u64)),
+            ]),
+            row_of(&[
+                ("host", json!("ch-1:9000")),
+                ("name", json!("s3_cache")),
+                ("type", json!("cache")),
+                ("path", json!("/var/cache/ch")),
+                ("free_space", json!(400_u64)),
+                ("total_space", json!(1000_u64)),
+            ]),
+            row_of(&[("host", json!("ch-1")), ("name", json!(""))]), // skipped empty name
+        ];
+        let policies = vec![
+            row_of(&[
+                ("policy_name", json!("tiered")),
+                ("volume_name", json!("hot")),
+                ("volume_priority", json!(1)),
+                ("disks", json!(["default"])),
+                ("move_factor", json!(0.2)),
+            ]),
+            row_of(&[
+                ("policy_name", json!("tiered")),
+                ("volume_name", json!("hot")), // duplicate skipped
+                ("disks", json!(["default"])),
+            ]),
+            row_of(&[
+                ("policy_name", json!("tiered")),
+                ("volume_name", json!("cold")),
+                ("volume_priority", json!(2)),
+                ("disks", json!("s3_cold, missing_cold_disk")),
+                ("move_factor", json!(0.0)),
+            ]),
+            row_of(&[("policy_name", json!(""))]), // skipped empty policy
+        ];
+        let per_node_parts = vec![
+            row_of(&[
+                ("host", json!("ch-1:9000")),
+                ("disk_name", json!("default")),
+                ("bytes_on_disk", json!(500_000_u64)),
+                ("parts", json!(12)),
+            ]),
+            row_of(&[
+                ("host", json!("ch-1:9000")),
+                ("disk_name", json!("s3_cold")),
+                ("bytes_on_disk", json!(9_000_000_u64)),
+                ("parts", json!(30)),
+            ]),
+            row_of(&[("host", json!("ch-1")), ("disk_name", json!(""))]), // skipped
+        ];
+
+        // 1. Without cluster part rows -> sums from per-node disks
+        let summary_local = build_tiered_storage_summary(&disks, &policies, &per_node_parts, &[]);
+        assert_eq!(summary_local["hasObjectStorage"], true);
+        assert_eq!(summary_local["hotBytesInBytes"], 500_000);
+        assert_eq!(summary_local["coldBytesInBytes"], 9_000_000);
+        assert_eq!(summary_local["cacheUsedInBytes"], 600);
+        assert_eq!(summary_local["cacheTotalInBytes"], 1000);
+        let warnings = summary_local["warnings"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let codes: Vec<&str> = warnings.iter().filter_map(|w| w["code"].as_str()).collect();
+        assert!(codes.contains(&"cold-disk-unavailable"), "{codes:?}");
+        assert!(codes.contains(&"hot-disk-near-move-threshold"), "{codes:?}");
+
+        // 2. With cluster part rows -> sums from cluster part rows instead of local fallback
+        let cluster_parts = vec![
+            row_of(&[
+                ("disk_name", json!("default")),
+                ("bytes_on_disk", json!(700)),
+            ]),
+            row_of(&[
+                ("disk_name", json!("s3_cold")),
+                ("bytes_on_disk", json!(300)),
+            ]),
+            row_of(&[
+                ("disk_name", json!("s3_cache")),
+                ("bytes_on_disk", json!(50)),
+            ]),
+        ];
+        let summary_cluster =
+            build_tiered_storage_summary(&disks, &policies, &per_node_parts, &cluster_parts);
+        assert_eq!(summary_cluster["hotBytesInBytes"], 700);
+        assert_eq!(summary_cluster["coldBytesInBytes"], 300);
+    }
+}

@@ -737,3 +737,122 @@ pub(crate) async fn handle_post_address_check(
     };
     json_ok(address_check_answer(&state, Some(&result)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_gzip_backup_merge_and_host_checks_helpers_cover_all_branches() {
+        let mut h = HeaderMap::new();
+        assert!(!accepts_gzip(&h));
+        h.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("deflate, , gzip;q=0"),
+        );
+        assert!(!accepts_gzip(&h));
+        h.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("x-gzip;q=0.5, *;q=0"),
+        );
+        assert!(accepts_gzip(&h));
+        h.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("*;q=0.8"));
+        assert!(accepts_gzip(&h));
+
+        assert_eq!(host_checks_source_of_tool("diagnose-sh"), "cluster");
+        assert_eq!(host_checks_source_of_tool("npm-run-doctor"), "host");
+
+        let now = Utc::now();
+        let now_iso = now.to_rfc3339();
+        let earlier_iso = (now - chrono::Duration::hours(2)).to_rfc3339();
+        assert_eq!(
+            merge_backup_restore_checks(None, None, None, false, &now_iso),
+            None
+        );
+        let after_ok = merge_backup_restore_checks(
+            Some(&json!({
+                "isScheduled": true,
+                "firstAt": earlier_iso,
+                "notPassed": { "at": earlier_iso, "couldNotRun": true }
+            })),
+            Some("ok"),
+            Some(42),
+            true,
+            &now_iso,
+        );
+        assert_eq!(
+            after_ok
+                .as_ref()
+                .and_then(|v| v["passed"]["restoreSeconds"].as_u64()),
+            Some(42)
+        );
+        assert_eq!(
+            after_ok.as_ref().map(|v| &v["notPassed"]),
+            Some(&Value::Null)
+        );
+
+        let after_unchecked =
+            merge_backup_restore_checks(after_ok.as_ref(), Some("unchecked"), None, true, &now_iso);
+        assert_eq!(
+            after_unchecked
+                .as_ref()
+                .and_then(|v| v["notPassed"]["couldNotRun"].as_bool()),
+            Some(true)
+        );
+
+        assert!(!is_kept_backup_run_newer(None, now, now));
+        assert!(!is_kept_backup_run_newer(
+            Some(&json!({ "at": "not-a-date" })),
+            now,
+            now
+        ));
+        assert!(is_kept_backup_run_newer(
+            Some(&json!({ "at": now_iso })),
+            now - chrono::Duration::minutes(10),
+            now
+        ));
+
+        let (_, k8s_rec) = build_backup_script_run_record(
+            &json!({
+                "clickhouse": "ok",
+                "offsite": "clickhouse-not-copied",
+                "verified": "ok",
+                "verifySeconds": 15,
+                "verifyWeekly": true
+            }),
+            true,
+            Some(1024),
+            Some(now - chrono::Duration::seconds(5)),
+            Some("kubernetes".to_string()),
+            None,
+            now,
+        );
+        assert_eq!(k8s_rec["clickhouse"], json!("ok"));
+        assert_eq!(k8s_rec["offsite"], json!("clickhouse-not-copied"));
+        assert_eq!(k8s_rec["verifySeconds"], json!(15));
+        assert!(k8s_rec.get("restoreChecks").is_none());
+
+        let (_, fail_rec) = build_backup_script_run_record(
+            &json!({ "clickhouse": "custom", "refused": "no-room" }),
+            false,
+            Some(999),
+            None,
+            Some("docker-compose".to_string()),
+            None,
+            now,
+        );
+        assert_eq!(fail_rec["sizeInBytes"], Value::Null);
+        assert_eq!(fail_rec["refused"], json!("no-room"));
+        assert_eq!(fail_rec["clickhouse"], json!("custom"));
+
+        let merged = merge_host_checks_state(
+            Some(json!({ "host": { "everyMinutes": 15 } })),
+            "host",
+            json!({ "everyMinutes": null, "findings": [] }),
+        );
+        assert_eq!(merged["host"]["everyMinutes"], json!(15));
+        let (after_rm, removed) = remove_host_checks_source(Some(merged), "host", "npm-run-doctor");
+        assert!(removed);
+        assert!(after_rm.get("host").is_none());
+    }
+}
