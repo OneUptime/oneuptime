@@ -2116,6 +2116,213 @@ mod tests {
         .await;
         assert!(proc_empty.is_err_and(|e| e.message.contains("is empty")));
 
+        // Profile credential_process failure variants (with can_write_file = false):
+        // missing binary, oversized output, non-JSON, missing Version, missing keys, bad Expiration, expired Expiration, killed by signal!
+        let run_cp = |cmd: &str, name: &str| {
+            let p = tmp.path().join(name);
+            let _ = std::fs::write(&p, format!("[default]\ncredential_process = {cmd}\n"));
+            AwsDefaultCredentialChain::new(AwsChainOptions {
+                env: AwsEnvironment::Given(std::collections::BTreeMap::from([(
+                    "AWS_SHARED_CREDENTIALS_FILE".to_owned(),
+                    p.to_string_lossy().into_owned(),
+                )])),
+                sources: vec![AwsCredentialSource::Profile],
+                home_directory: Some(tmp.path().to_string_lossy().into_owned()),
+                can_write_file: Arc::new(|_| false),
+                ..AwsChainOptions::default()
+            })
+        };
+        assert!(run_cp("/nonexistent/oneuptime-cp-bin", "cp_missing")
+            .credentials(None)
+            .await
+            .is_err_and(|e| e.message.contains("could not be started")));
+        assert!(run_cp(
+            "/bin/sh -c 'head -c 200000 /dev/zero | tr \"\\0\" A'",
+            "cp_big"
+        )
+        .credentials(None)
+        .await
+        .is_err_and(|e| e.message.contains("printed more than")));
+        assert!(run_cp("/bin/sh -c 'kill -9 $$'", "cp_kill")
+            .credentials(None)
+            .await
+            .is_err_and(|e| e.message.contains("was stopped by")));
+        assert!(run_cp("/bin/echo not-json", "cp_nojson")
+            .credentials(None)
+            .await
+            .is_err_and(|e| e.message.contains("JSON object")));
+        assert!(run_cp("/bin/echo '{}'", "cp_noversion")
+            .credentials(None)
+            .await
+            .is_err_and(|e| e.message.contains("no Version")));
+        assert!(run_cp("/bin/echo '{\"Version\":1}'", "cp_nokeys")
+            .credentials(None)
+            .await
+            .is_err_and(|e| e.message.contains("no AccessKeyId")));
+        assert!(run_cp(
+            "/bin/echo '{\"Version\":1,\"AccessKeyId\":\"AKIA1\",\"SecretAccessKey\":\"SEC1\",\"Expiration\":\"not-a-date\"}'",
+            "cp_baddate"
+        )
+        .credentials(None)
+        .await
+        .is_err_and(|e| e.message.contains("not a date")));
+        assert!(run_cp(
+            "/bin/echo '{\"Version\":1,\"AccessKeyId\":\"AKIA1\",\"SecretAccessKey\":\"SEC1\",\"Expiration\":\"2000-01-01T00:00:00Z\"}'",
+            "cp_expired"
+        )
+        .credentials(None)
+        .await
+        .is_err_and(|e| e.message.contains("expired at")));
+
+        // Profile with control character in aws_secret_access_key & partial keys & unreadable dir
+        let creds_ctrl = tmp.path().join("ctrl_creds");
+        std::fs::write(
+            &creds_ctrl,
+            "[default]\naws_access_key_id = AKIA1\naws_secret_access_key = SEC\x07BAD\n",
+        )?;
+        assert!(AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: AwsEnvironment::Given(std::collections::BTreeMap::from([(
+                "AWS_SHARED_CREDENTIALS_FILE".to_owned(),
+                creds_ctrl.to_string_lossy().into_owned(),
+            )])),
+            sources: vec![AwsCredentialSource::Profile],
+            home_directory: Some(tmp.path().to_string_lossy().into_owned()),
+            ..AwsChainOptions::default()
+        })
+        .credentials(None)
+        .await
+        .is_err_and(|e| e.message.contains("control character")));
+
+        let creds_partial = tmp.path().join("partial_creds");
+        std::fs::write(
+            &creds_partial,
+            "[default]\naws_secret_access_key = ONLY_SEC\n",
+        )?;
+        assert!(AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: AwsEnvironment::Given(std::collections::BTreeMap::from([(
+                "AWS_SHARED_CREDENTIALS_FILE".to_owned(),
+                creds_partial.to_string_lossy().into_owned(),
+            )])),
+            sources: vec![AwsCredentialSource::Profile],
+            home_directory: Some(tmp.path().to_string_lossy().into_owned()),
+            ..AwsChainOptions::default()
+        })
+        .credentials(None)
+        .await
+        .is_err());
+
+        // Environment partial key (only secret)
+        assert!(AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: AwsEnvironment::Given(std::collections::BTreeMap::from([(
+                "AWS_SECRET_ACCESS_KEY".to_owned(),
+                "ONLY_SEC".to_owned(),
+            )])),
+            sources: vec![AwsCredentialSource::Environment],
+            ..AwsChainOptions::default()
+        })
+        .credentials(None)
+        .await
+        .is_err());
+
+        // WebIdentity: invalid role ARN, STS transport failure, STS empty credentials, custom session name
+        let valid_tok = tmp.path().join("valid.jwt");
+        std::fs::write(&valid_tok, "eyJ.valid.token")?;
+        assert!(AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: AwsEnvironment::Given(std::collections::BTreeMap::from([
+                ("AWS_ROLE_ARN".to_owned(), "not-an-arn".to_owned()),
+                (
+                    "AWS_WEB_IDENTITY_TOKEN_FILE".to_owned(),
+                    valid_tok.to_string_lossy().into_owned(),
+                ),
+            ])),
+            sources: vec![AwsCredentialSource::WebIdentity],
+            ..AwsChainOptions::default()
+        })
+        .credentials(None)
+        .await
+        .is_err_and(|e| e.message.contains("is not the ARN")));
+
+        assert!(AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: AwsEnvironment::Given(std::collections::BTreeMap::from([
+                (
+                    "AWS_ROLE_ARN".to_owned(),
+                    "arn:aws:iam::111122223333:role/oneuptime".to_owned(),
+                ),
+                (
+                    "AWS_WEB_IDENTITY_TOKEN_FILE".to_owned(),
+                    valid_tok.to_string_lossy().into_owned(),
+                ),
+                (
+                    "AWS_ROLE_SESSION_NAME".to_owned(),
+                    "custom-session".to_owned(),
+                ),
+            ])),
+            http: Arc::new(StubHttp {
+                status: 200,
+                body: String::new(),
+                transport_err: true,
+            }),
+            sources: vec![AwsCredentialSource::WebIdentity],
+            ..AwsChainOptions::default()
+        })
+        .credentials(Some("us-west-2"))
+        .await
+        .is_err_and(|e| e.message.contains("AWS STS could not be reached")));
+
+        assert!(AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: AwsEnvironment::Given(std::collections::BTreeMap::from([
+                (
+                    "AWS_ROLE_ARN".to_owned(),
+                    "arn:aws:iam::111122223333:role/oneuptime".to_owned(),
+                ),
+                (
+                    "AWS_WEB_IDENTITY_TOKEN_FILE".to_owned(),
+                    valid_tok.to_string_lossy().into_owned(),
+                ),
+            ])),
+            http: Arc::new(StubHttp {
+                status: 200,
+                body: r#"{"AssumeRoleWithWebIdentityResponse":{}}"#.to_owned(),
+                transport_err: false,
+            }),
+            sources: vec![AwsCredentialSource::WebIdentity],
+            ..AwsChainOptions::default()
+        })
+        .credentials(None)
+        .await
+        .is_err_and(|e| e.message.contains("answered without credentials")));
+
+        // IMDSv2 second-request transport error ("stopped answering")
+        #[derive(Debug)]
+        struct SecondFailsHttp(std::sync::atomic::AtomicUsize);
+        #[async_trait]
+        impl AwsChainHttpClient for SecondFailsHttp {
+            async fn send(
+                &self,
+                _req: AwsChainHttpRequest,
+            ) -> Result<AwsChainHttpResponse, AwsChainHttpError> {
+                if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    Ok(AwsChainHttpResponse {
+                        status: 200,
+                        body_text: "imds-token".to_owned(),
+                    })
+                } else {
+                    Err(AwsChainHttpError {
+                        message: "reset".to_owned(),
+                        is_timeout: false,
+                    })
+                }
+            }
+        }
+        assert!(AwsDefaultCredentialChain::new(AwsChainOptions {
+            http: Arc::new(SecondFailsHttp(std::sync::atomic::AtomicUsize::new(0))),
+            sources: vec![AwsCredentialSource::InstanceProfile],
+            ..AwsChainOptions::default()
+        })
+        .credentials(None)
+        .await
+        .is_err_and(|e| e.message.contains("stopped answering")));
+
         Ok(())
     }
 }

@@ -1312,6 +1312,104 @@ mod model_hooks_unit_tests {
             .is_err_and(|e| e.contains("Zoom revoke returned HTTP 500")));
 
         srv.abort();
+
+        // Live-PG IncomingCallPolicy hooks: invalid repeatPolicyIfNoOneAnswersTimes, missing workspace group ID,
+        // and policy deletion releasing child + legacy Twilio phone numbers!
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        let inc_table =
+            find_table("IncomingCallPolicy").ok_or("IncomingCallPolicy table missing")?;
+        let inc_hooks = IncomingCallPolicyHooks;
+        let mut bad_repeat = Map::new();
+        bad_repeat.insert("repeatPolicyIfNoOneAnswersTimes".to_owned(), json!(99));
+        let err_rep = inc_hooks
+            .on_before_create(
+                HookContext {
+                    service: &service,
+                    table: inc_table,
+                },
+                CreateBy::new(bad_repeat, InteractionProps::root()),
+            )
+            .await;
+        assert!(err_rep.is_err_and(|e| e.to_string().contains("between 1 and 5")));
+
+        let wug_table =
+            find_table("WorkspaceUserGroup").ok_or("WorkspaceUserGroup table missing")?;
+        let wug_hooks = WorkspaceUserGroupHooks;
+        let mut empty_wug = Map::new();
+        empty_wug.insert("workspaceType".to_owned(), json!("Slack"));
+        empty_wug.insert("workspaceGroupId".to_owned(), json!("   "));
+        let err_wug = wug_hooks
+            .on_before_create(
+                HookContext {
+                    service: &service,
+                    table: wug_table,
+                },
+                CreateBy::new(empty_wug, InteractionProps::root()),
+            )
+            .await;
+        assert!(err_wug.is_err_and(|e| e.to_string().contains("Workspace Group ID is required")));
+
+        // Seed Project + ProjectCallSMSConfig + IncomingCallPolicy + IncomingCallPolicyPhoneNumber and call release_twilio_numbers_for_policy
+        let project_id = Uuid::new_v4();
+        let cfg_id = Uuid::new_v4();
+        let policy_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'MH Proj', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project_id)
+        .bind(format!("mh-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ProjectCallSMSConfig"
+               ("_id", "projectId", "name", "slug", "providerType", "usedFor",
+                "isProjectDefault", "isProjectDefaultForCalls", "isProjectDefaultForSms", "failingNoticeSentToOwners",
+                "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Cfg', $3, 'Twilio', 'Calls and SMS', FALSE, FALSE, FALSE, FALSE, NOW(), NOW(), 1)"#,
+        )
+        .bind(cfg_id)
+        .bind(project_id)
+        .bind(format!("cfg-{}", cfg_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncomingCallPolicy"
+               ("_id", "projectId", "name", "slug", "callProviderPhoneNumberId", "projectCallSMSConfigId", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'Pol', $3, 'PN_LEGACY_1', $4, NOW(), NOW(), 1)"#,
+        )
+        .bind(policy_id)
+        .bind(project_id)
+        .bind(format!("pol-{}", policy_id.simple()))
+        .bind(cfg_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncomingCallPolicyPhoneNumber"
+               ("_id", "projectId", "incomingCallPolicyId", "projectCallSMSConfigId", "phoneNumber", "callProviderPhoneNumberId", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, $4, '+15550001111', 'PN_CHILD_1', NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(policy_id)
+        .bind(cfg_id)
+        .execute(&pool)
+        .await?;
+        release_twilio_numbers_for_policy(&pool, &service, policy_id).await?;
+        let remaining_children: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "IncomingCallPolicyPhoneNumber" WHERE "incomingCallPolicyId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(policy_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(remaining_children, 0);
+
         Ok(())
     }
 }

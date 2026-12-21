@@ -1114,6 +1114,61 @@ mod smpp_snpp_unit_tests {
         .is_err());
         tls_srv.abort();
 
+        // SNPP SSRF blocked host, unresolvable DNS host, malformed non-numeric banner, and EOF on read
+        let blocked =
+            resolve_validated_tcp_target(&SsrfPolicy::default(), "127.0.0.1", 444, false, "SNPP")
+                .await;
+        assert!(blocked.is_err_and(|e| e.to_string().contains("blocked by SSRF")));
+
+        let unres = resolve_validated_tcp_target(
+            &local_policy(),
+            "nonexistent.invalid.oneuptime.test",
+            444,
+            false,
+            "SNPP",
+        )
+        .await;
+        assert!(unres.is_err());
+
+        let nonnum_l = TcpListener::bind("127.0.0.1:0").await?;
+        let nonnum_p = nonnum_l.local_addr()?.port();
+        let nonnum_srv = tokio::spawn(async move {
+            if let Ok((mut s, _)) = nonnum_l.accept().await {
+                let _ = s.write_all(b"ABC Malformed\r\n").await;
+            }
+        });
+        let req_nonnum = SnppSendRequest {
+            host: "127.0.0.1".to_owned(),
+            port: nonnum_p,
+            pager_id: "123".to_owned(),
+            message: "hi".to_owned(),
+            login_id: None,
+            password: None,
+            use_tls: false,
+            use_multi_line_data: false,
+            custom_ca_pem: None,
+            reject_unauthorized: true,
+            timeout: Duration::from_secs(2),
+        };
+        assert!(send_snpp_page(&local_policy(), &req_nonnum)
+            .await
+            .is_err_and(|e| e.to_string().contains("Malformed")));
+        nonnum_srv.abort();
+
+        let eof_l = TcpListener::bind("127.0.0.1:0").await?;
+        let eof_p = eof_l.local_addr()?.port();
+        let eof_srv = tokio::spawn(async move {
+            if let Ok((s, _)) = eof_l.accept().await {
+                drop(s);
+            }
+        });
+        let req_eof = SnppSendRequest {
+            port: eof_p,
+            ..req_nonnum
+        };
+        assert!(send_snpp_page(&local_policy(), &req_eof).await.is_err());
+        eof_srv.abort();
+
         Ok(())
     }
 }

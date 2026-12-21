@@ -881,5 +881,109 @@ async fn smpp_session_debug_status_names_receipt_states_and_closed_errors() -> T
         })
         .await;
     assert!(after_close.is_err());
+
+    // Server-initiated Unbind frame triggers UnbindResp and cleanly terminates reader loop
+    let unbind_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let unbind_port = unbind_listener.local_addr()?.port();
+    let got_unbind_resp = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let got_c = Arc::clone(&got_unbind_resp);
+    let unbind_srv = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = unbind_listener.accept().await {
+            if let Some(frame) = read_pdu(&mut stream).await {
+                let _ = stream
+                    .write_all(&encode_pdu_frame(
+                        SmppCommandId::BindTransceiverResp as u32,
+                        SMPP_STATUS_ROK,
+                        frame.sequence_number,
+                        b"fake-smsc\0",
+                    ))
+                    .await;
+                // Now send a server-initiated Unbind
+                let _ = stream
+                    .write_all(&encode_pdu_frame(
+                        SmppCommandId::Unbind as u32,
+                        SMPP_STATUS_ROK,
+                        77,
+                        &[],
+                    ))
+                    .await;
+                if let Some(resp) = read_pdu(&mut stream).await {
+                    if resp.command_id == SmppCommandId::UnbindResp as u32
+                        && resp.sequence_number == 77
+                    {
+                        got_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+    });
+    let unbind_acc = account(unbind_port, "esme-server-unbind");
+    let unbind_session = SmppSession::bind(&unbind_acc, &loopback(), None).await?;
+    for _ in 0..40 {
+        if !unbind_session.is_alive() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let _ = unbind_srv.await;
+    assert!(got_unbind_resp.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(!unbind_session.is_alive());
+
+    // Pool eviction when exceeding MAX_POOLED_SESSIONS + stale replacement (multi-client fake SMSC)
+    let multi_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let multi_port = multi_listener.local_addr()?.port();
+    let multi_srv = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = multi_listener.accept().await {
+            tokio::spawn(async move {
+                while let Some(frame) = read_pdu(&mut stream).await {
+                    let resp_cmd = if frame.command_id == SmppCommandId::BindTransceiver as u32 {
+                        SmppCommandId::BindTransceiverResp as u32
+                    } else if frame.command_id == SmppCommandId::Unbind as u32 {
+                        let _ = stream
+                            .write_all(&encode_pdu_frame(
+                                SmppCommandId::UnbindResp as u32,
+                                SMPP_STATUS_ROK,
+                                frame.sequence_number,
+                                &[],
+                            ))
+                            .await;
+                        break;
+                    } else {
+                        SmppCommandId::EnquireLinkResp as u32
+                    };
+                    let body: &[u8] = if resp_cmd == SmppCommandId::BindTransceiverResp as u32 {
+                        b"multi-smsc\0"
+                    } else {
+                        &[]
+                    };
+                    let _ = stream
+                        .write_all(&encode_pdu_frame(
+                            resp_cmd,
+                            SMPP_STATUS_ROK,
+                            frame.sequence_number,
+                            body,
+                        ))
+                        .await;
+                }
+            });
+        }
+    });
+    close_all().await;
+    let mut keep_sessions = Vec::new();
+    for i in 0..=MAX_POOLED_SESSIONS {
+        let acc_i = account(multi_port, &format!("esme-pool-evict-{i}"));
+        let s = acquire(&acc_i, &loopback(), None).await?;
+        keep_sessions.push((acc_i, s));
+    }
+    assert!(active_session_count() <= MAX_POOLED_SESSIONS);
+    // Mark last session dead so acquire replaces stale slot
+    if let Some((last_acc, last_s)) = keep_sessions.last() {
+        last_s.shared.end();
+        let fresh = acquire(last_acc, &loopback(), None).await?;
+        assert!(fresh.is_alive());
+    }
+    close_all().await;
+    multi_srv.abort();
+
     Ok(())
 }

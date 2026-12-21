@@ -1349,6 +1349,11 @@ async fn poll_and_settle_receipt_group(
 mod tests {
     use super::*;
     use crate::messaging_push::build_vapid_authorization;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
 
     #[test]
     fn generated_vapid_key_pair_round_trips_and_signs_valid_vapid_header(
@@ -1466,6 +1471,183 @@ mod tests {
             .ok_or("expected cached queue")?;
         let kept: Vec<PendingExpoPushReceipt> = serde_json::from_str(&raw)?;
         assert_eq!(kept.len(), 10_000);
+
+        // UnifiedPush DNS failure & SSRF IP refusal in send_unified_push_to_device
+        let pair_up = generate_vapid_key_pair()?;
+        let bad_dns_token = json!({
+            "endpoint": "https://nonexistent.invalid.oneuptime.test/up",
+            "keys": { "p256dh": pair_up.public_key, "auth": "AAAAAAAAAAAAAAAAAAAAAA" }
+        })
+        .to_string();
+        let up_msg_dns = DevicePushMessage {
+            device_token: &bad_dns_token,
+            device_type: Some("unified_push"),
+            title: "Alert",
+            body: "Down",
+            data: BTreeMap::new(),
+            url: Some("https://app.test/1"),
+            tag: Some("t1"),
+            icon: None,
+            badge: None,
+            level: PushDeliveryLevel::Critical,
+            category_id: None,
+            sound_name: None,
+            volume: None,
+            require_interaction: true,
+        };
+        let up_dns_res = send_unified_push_to_device(&up_msg_dns, &SsrfPolicy::default()).await;
+        assert!(!up_dns_res.accepted);
+        assert!(up_dns_res.server_failure);
+
+        let local_token = json!({
+            "endpoint": "https://localhost/up",
+            "keys": { "p256dh": pair_up.public_key, "auth": "AAAAAAAAAAAAAAAAAAAAAA" }
+        })
+        .to_string();
+        let up_msg_ssrf = DevicePushMessage {
+            device_token: &local_token,
+            ..up_msg_dns
+        };
+        let up_ssrf_res = send_unified_push_to_device(&up_msg_ssrf, &SsrfPolicy::default()).await;
+        assert!(!up_ssrf_res.accepted);
+        assert!(up_ssrf_res.server_failure);
+
+        // Live-PG receipt settlement (DeviceNotRegistered + InvalidCredentials + record_provider_report + SQL fallback)
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+
+        let mock_expo = Router::new().route(
+            "/receipts",
+            post(|| async {
+                Json(json!({
+                    "data": {
+                        "t-gone": { "status": "error", "message": "gone", "details": { "error": "DeviceNotRegistered" } },
+                        "t-cred": { "status": "error", "message": "bad cred", "details": { "error": "InvalidCredentials" } }
+                    }
+                }))
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_expo).await;
+        });
+
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let log_id_1 = Uuid::new_v4();
+        let log_id_2 = Uuid::new_v4();
+        let tl_id_1 = Uuid::new_v4();
+        let tl_id_2 = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'PushF1', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project_id)
+        .bind(format!("pf1-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "name", "email", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'Push User', 'pf1@test.example', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(user_id)
+        .bind(format!("pu-{}", user_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "UserPush" ("_id", "projectId", "userId", "deviceToken", "deviceName", "deviceType", "isVerified", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, 'ExponentPushToken[gone-f1]', 'Phone', 'Expo', TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+        for lid in [log_id_1, log_id_2] {
+            sqlx::query(
+                r#"INSERT INTO "PushNotificationLog" ("_id", "projectId", "title", "body", "deviceName", "deviceType", "status", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, 'T', 'B', 'Phone', 'Expo', 'Sent', NOW(), NOW(), 1)"#,
+            )
+            .bind(lid)
+            .bind(project_id)
+            .execute(&pool)
+            .await?;
+        }
+
+        let expo_client = ExpoPushClient::new(
+            format!("{base}/send"),
+            format!("{base}/receipts"),
+            Some("tok".to_owned()),
+        );
+        let due_1 = vec![PendingExpoPushReceipt {
+            ticket_id: "t-gone".to_owned(),
+            device_token: "ExponentPushToken[gone-f1]".to_owned(),
+            project_id: Some(project_id.to_string()),
+            push_log_id: Some(log_id_1.to_string()),
+            user_on_call_log_timeline_id: Some(tl_id_1.to_string()),
+            user_id: Some(user_id.to_string()),
+            sent_at_ms: Utc::now().timestamp_millis(),
+            via_relay: false,
+            relay_url: None,
+        }];
+        let mut keep = Vec::new();
+        let mut summary = ExpoReceiptSweepSummary::default();
+        poll_and_settle_receipt_group(
+            &pool,
+            Some(&service),
+            &expo_client,
+            due_1,
+            &mut keep,
+            &mut summary,
+        )
+        .await;
+        assert_eq!(summary.errors, 1);
+        assert_eq!(summary.devices_unverified, 1);
+
+        // Second pass with service = None to exercise the direct SQL UserOnCallLogTimeline fallback + InvalidCredentials health failure
+        let due_2 = vec![PendingExpoPushReceipt {
+            ticket_id: "t-cred".to_owned(),
+            device_token: "ExponentPushToken[cred-f1]".to_owned(),
+            project_id: Some(project_id.to_string()),
+            push_log_id: Some(log_id_2.to_string()),
+            user_on_call_log_timeline_id: Some(tl_id_2.to_string()),
+            user_id: Some(user_id.to_string()),
+            sent_at_ms: Utc::now().timestamp_millis(),
+            via_relay: false,
+            relay_url: None,
+        }];
+        poll_and_settle_receipt_group(&pool, None, &expo_client, due_2, &mut keep, &mut summary)
+            .await;
+        assert_eq!(summary.errors, 2);
+
+        // InstanceVapidKey empty/corrupt row keyed at Uuid::nil() exercises both pool and service error paths
+        sqlx::query(
+            r#"INSERT INTO "InstanceVapidKey" ("_id", "publicKey", "privateKey", "createdAt", "updatedAt", "version")
+               VALUES ($1, '', '', NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+        assert!(load_or_create_vapid_keys_with_pool(
+            &pool,
+            None,
+            None,
+            |s| Ok(s.to_owned()),
+            |s| Ok(s.to_owned()),
+        )
+        .await
+        .is_err());
+        assert!(load_or_create_vapid_keys_via_service(&service, None, None)
+            .await
+            .is_err());
+
+        srv.abort();
         Ok(())
     }
 }

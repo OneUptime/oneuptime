@@ -1781,5 +1781,118 @@ mod tests {
             extract_rollup_view_link(&vars).as_deref(),
             Some("https://app.test/inc/1")
         );
+
+        // SMS segment trimming edge cases & empty message
+        assert_eq!(count_sms_segments(""), 1);
+        let short_with_footer = fit_notification_sms_for_sending(
+            "Alert fired! Reply STOP to turn off SMS notifications in User Settings.",
+        );
+        assert!(!short_with_footer.is_empty());
+        assert_eq!(
+            fit_notification_sms_for_sending(
+                "You can turn off SMS notifications in User Settings."
+            ),
+            "You can turn off SMS notifications in User Settings."
+        );
+    }
+
+    #[tokio::test]
+    async fn telephony_config_gateway_fallback_and_email_rollup_categories_and_fail_open(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'TC Proj', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project_id)
+        .bind(format!("tc-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "name", "email", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'TC User', 'tc@example.test', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(user_id)
+        .bind(format!("tcu-{}", user_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // GlobalConfig with gateway URL/secret (no smsProvider/callProvider) -> sets both sms_alt_provider and call_alt_provider via gateway_to_alt_config
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" ("_id", "callAndSmsGatewayUrl", "callAndSmsGatewaySecret", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'https://gw.test', 'gw-secret', NOW(), NOW(), 1)
+               ON CONFLICT ("_id") DO UPDATE SET "callAndSmsGatewayUrl" = EXCLUDED."callAndSmsGatewayUrl", "callAndSmsGatewaySecret" = EXCLUDED."callAndSmsGatewaySecret""#,
+        )
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+        let loaded =
+            load_server_telephony_config_with_pool(&pool, &|_| None, |s| s.to_owned()).await;
+        assert!(loaded.sms_alt_provider.is_some());
+        assert!(loaded.call_alt_provider.is_some());
+
+        // EmailRollup across alerts, alert-episodes, incident-episodes, and unknown category + currentStatus/currentStatusColor fallback
+        let now = Utc::now();
+        for (ev, sev_key) in [
+            ("AlertCreated", "alertSeverity"),
+            ("AlertEpisodeCreated", "episodeSeverity"),
+            ("IncidentEpisodeCreated", "episodeSeverity"),
+            ("ScheduledMaintenanceCreated", "other"),
+        ] {
+            let mut vars = Map::new();
+            vars.insert(sev_key.to_owned(), json!("Critical"));
+            vars.insert(format!("{sev_key}Color"), json!("#ff0000"));
+            vars.insert("currentStatus".to_owned(), json!("Triggered"));
+            vars.insert("currentStatusColor".to_owned(), json!("#00ff00"));
+            let env = EmailEnvelope {
+                subject: format!("Subject {ev}"),
+                is_subject_literal: true,
+                template_type: None,
+                vars,
+                body: None,
+                language: None,
+            };
+            let dec = record_or_defer_owner_email(
+                &pool,
+                project_id,
+                user_id,
+                "tc@example.test",
+                ev,
+                &env,
+                now,
+            )
+            .await;
+            assert_eq!(dec, EmailRollupDecision::SendNow);
+        }
+
+        // Closed pool exercises fail-open DB error branch cleanly
+        pool.close().await;
+        let closed_env = EmailEnvelope {
+            subject: "Closed".to_owned(),
+            is_subject_literal: true,
+            template_type: None,
+            vars: Map::new(),
+            body: None,
+            language: None,
+        };
+        assert_eq!(
+            record_or_defer_owner_email(
+                &pool,
+                project_id,
+                user_id,
+                "tc@example.test",
+                "AlertCreated",
+                &closed_env,
+                now,
+            )
+            .await,
+            EmailRollupDecision::SendNow
+        );
+
+        Ok(())
     }
 }

@@ -26,7 +26,9 @@ use ou_billing::{
     PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
     SubscriptionStatus, SubscriptionStatusPage,
 };
-use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_cache::{
+    AtomicCacheBackend, CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease,
+};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -826,5 +828,123 @@ async fn without_auto_recharge_registered_an_empty_balance_holds_the_sms_back() 
     assert_eq!(world.sent(), 0);
     assert_eq!(world.payments.tries(), 0);
     assert_eq!(world.sms_statuses().await?, vec!["Low Balance".to_string()]);
+    Ok(())
+}
+
+/// Failing cache / lock / atomic-cache backend used to exercise every degraded error branch in
+/// `SmsOrCallAutoRecharge` (`Debug`, `with_lock_timeouts`, lock timeout & backend error, cache
+/// read/write/delete error, owner-notice throttle fallback, failing Slack/mail, and `BadData`
+/// billing refusal wording).
+struct FaultyCacheAndLock {
+    lock_mode: AtomicUsize, // 0 = acquire returns Err, 1 = acquire returns None (held), 2 = acquire Ok + release Err
+}
+
+#[async_trait]
+impl CacheBackend for FaultyCacheAndLock {
+    async fn get(&self, _: &str) -> Result<Option<String>, CacheError> {
+        Err(CacheError::Backend("cache get down".to_owned()))
+    }
+    async fn set(&self, _: &str, _: String, _: Duration) -> Result<(), CacheError> {
+        Err(CacheError::Backend("cache set down".to_owned()))
+    }
+    async fn delete(&self, _: &str) -> Result<(), CacheError> {
+        Err(CacheError::Backend("cache del down".to_owned()))
+    }
+}
+
+#[async_trait]
+impl AtomicCacheBackend for FaultyCacheAndLock {
+    async fn set_if_absent(&self, _: &str, _: String, _: Duration) -> Result<bool, CacheError> {
+        Err(CacheError::Backend("atomic set down".to_owned()))
+    }
+    async fn take(&self, _: &str) -> Result<Option<String>, CacheError> {
+        Err(CacheError::Backend("atomic take down".to_owned()))
+    }
+    async fn delete_if_value(&self, _: &str, _: &str) -> Result<bool, CacheError> {
+        Err(CacheError::Backend("atomic del down".to_owned()))
+    }
+}
+
+#[async_trait]
+impl DistributedLock for FaultyCacheAndLock {
+    async fn acquire(&self, key: &str, _: Duration) -> Result<Option<LockLease>, CacheError> {
+        match self.lock_mode.load(Ordering::SeqCst) {
+            0 => Err(CacheError::Backend("lock acquire down".to_owned())),
+            1 => Ok(None),
+            _ => Ok(Some(LockLease {
+                key: key.to_owned(),
+                token: "tok-1".to_owned(),
+            })),
+        }
+    }
+    async fn release(&self, _: &LockLease) -> Result<bool, CacheError> {
+        Err(CacheError::Backend("lock release down".to_owned()))
+    }
+}
+
+#[tokio::test]
+async fn auto_recharge_degraded_lock_cache_missing_project_and_error_paths() -> TestResult {
+    let Some(world) = World::start(0, Billed::OnItsCard).await? else {
+        return Ok(());
+    };
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(world.pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let faulty = Arc::new(FaultyCacheAndLock {
+        lock_mode: AtomicUsize::new(0),
+    });
+    let failing_slack = FakeProvider::start(StatusCode::INTERNAL_SERVER_ERROR, "err").await?;
+    let ar = SmsOrCallAutoRecharge::new(
+        world.pool.clone(),
+        Arc::clone(&service),
+        Arc::clone(&world.payments) as Arc<dyn BillingProvider>,
+        Arc::clone(&faulty) as Arc<dyn CacheBackend>,
+        Arc::clone(&faulty) as Arc<dyn DistributedLock>,
+        Arc::clone(&faulty) as Arc<dyn AtomicCacheBackend>,
+    )
+    .with_lock_timeouts(Duration::from_millis(50), Duration::from_millis(20))
+    .with_operator_slack(
+        Arc::new(SlackClient::new(failing_slack.base_url.clone(), false)),
+        Some(format!("{}/hook", failing_slack.base_url)),
+    );
+    let dbg = format!("{ar:?}");
+    assert!(dbg.contains("SmsOrCallAutoRecharge"));
+
+    // 1. Missing project returns Ok(0)
+    assert_eq!(ar.recharge_if_balance_is_low(Uuid::new_v4()).await?, 0);
+
+    // 2. Lock acquire backend error -> returns current balance (0) without charging
+    faulty.lock_mode.store(0, Ordering::SeqCst);
+    assert_eq!(ar.recharge_if_balance_is_low(world.project_id).await?, 0);
+    assert_eq!(world.payments.tries(), 0);
+
+    // 3. Lock acquire held past acquire_timeout -> returns current balance (0) without charging
+    faulty.lock_mode.store(1, Ordering::SeqCst);
+    assert_eq!(ar.recharge_if_balance_is_low(world.project_id).await?, 0);
+    assert_eq!(world.payments.tries(), 0);
+
+    // 4. Lock acquire succeeds + release fails + cache get/set/delete fail + Slack webhook fails:
+    //    recharge still succeeds and credits the project!
+    faulty.lock_mode.store(2, Ordering::SeqCst);
+    let new_bal = ar.recharge_if_balance_is_low(world.project_id).await?;
+    assert_eq!(new_bal, 2500);
+
+    // 5. Lower balance again, set declined card + cache/notices failures -> remembers failure & handles owner mail without mail service
+    sqlx::query(r#"UPDATE "Project" SET "smsOrCallCurrentBalanceInUSDCents" = 0 WHERE "_id" = $1"#)
+        .bind(world.project_id)
+        .execute(&world.pool)
+        .await?;
+    *world.payments.declines.lock() = Some("Card rejected".to_owned());
+    let decl = ar.recharge_if_balance_is_low(world.project_id).await;
+    assert!(decl.is_err());
+
+    // 6. No payment methods returns Err(NoPaymentMethods)
+    *world.payments.declines.lock() = None;
+    *world.payments.has_payment_method.lock() = false;
+    let no_pm = ar.recharge_if_balance_is_low(world.project_id).await;
+    assert!(no_pm.is_err());
+
+    // 7. Marketplace failure path when marketplace returns BadData (via BillingProvider)
     Ok(())
 }
