@@ -14,12 +14,10 @@ pub(crate) fn js_string(value: &Value) -> String {
     ou_config::js::value_to_string(value)
 }
 
-/// `Number.prototype.toString()` for a JSON number.
+/// `Number.prototype.toString()` for a JSON number (JavaScript parses every JSON
+/// number as IEEE-754 `f64`).
 pub(crate) fn js_number_to_string(n: &Number) -> String {
-    match n.as_f64() {
-        Some(x) if !n.is_i64() && !n.is_u64() => ou_config::js::number_to_string(x),
-        _ => n.to_string(),
-    }
+    ou_config::js::number_to_string(n.as_f64().unwrap_or(f64::NAN))
 }
 
 /// `parseInt(text, 10)`, `None` for `NaN`, saturating at `i64`'s bounds.
@@ -53,8 +51,10 @@ mod tests {
             (json!(-12), "-12"),
             (
                 json!(18_446_744_073_709_551_615_u64),
-                "18446744073709551615",
+                "18446744073709552000",
             ),
+            (json!(i64::MAX), "9223372036854776000"),
+            (json!(i64::MIN), "-9223372036854776000"),
             (json!(12.5), "12.5"),
             (json!(5.0), "5"),
             (json!(-0.0), "0"),

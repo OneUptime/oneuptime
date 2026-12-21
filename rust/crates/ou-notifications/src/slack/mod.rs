@@ -236,6 +236,68 @@ fn mrkdwn_section(text: &str) -> Value {
     json!({ "type": "section", "text": { "type": "mrkdwn", "text": text } })
 }
 
+/// Drops trailing blank lines (empty or spaces/tabs only) from `markdown`
+/// when `markdown` does not end inside an unclosed CommonMark fenced code block.
+///
+/// `ChatInlineImages::split` intentionally preserves trailing blank lines on
+/// text pieces because they can belong to an unclosed fenced code block; when
+/// rendering a piece into a Slack `mrkdwn` section or a Teams Adaptive Card
+/// `TextBlock`, inter-block blank lines outside a fence are not content.
+pub(crate) fn trim_trailing_blank_lines_outside_fence(markdown: &str) -> &str {
+    let bytes = markdown.as_bytes();
+    let mut open_fence: Option<(u8, usize)> = None;
+    let mut last_non_blank_end: Option<usize> = None;
+    let mut saw_line_ending = false;
+    let mut pos = 0usize;
+
+    while pos < bytes.len() {
+        let line_start = pos;
+        while pos < bytes.len() && bytes[pos] != b'\n' && bytes[pos] != b'\r' {
+            pos += 1;
+        }
+        let line_end = pos;
+        if pos < bytes.len() {
+            saw_line_ending = true;
+            if bytes[pos] == b'\r' && bytes.get(pos + 1) == Some(&b'\n') {
+                pos += 2;
+            } else {
+                pos += 1;
+            }
+        }
+
+        let line = &markdown[line_start..line_end];
+        let is_blank = line.bytes().all(|b| b == b' ' || b == b'\t');
+        if !is_blank {
+            last_non_blank_end = Some(line_end);
+        }
+
+        let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+        if leading_spaces <= 3 {
+            let rest = &line.as_bytes()[leading_spaces..];
+            if let Some((fence_byte, fence_len)) = open_fence {
+                let run = rest.iter().take_while(|&&b| b == fence_byte).count();
+                if run >= fence_len && rest[run..].iter().all(|&b| b == b' ' || b == b'\t') {
+                    open_fence = None;
+                }
+            } else if let Some(&first @ (b'`' | b'~')) = rest.first() {
+                let run = rest.iter().take_while(|&&b| b == first).count();
+                if run >= 3 && (first == b'~' || !rest[run..].contains(&b'`')) {
+                    open_fence = Some((first, run));
+                }
+            }
+        }
+    }
+
+    if open_fence.is_some() || !saw_line_ending {
+        return markdown;
+    }
+
+    match last_non_blank_end {
+        Some(end) => &markdown[..end],
+        None => "",
+    }
+}
+
 /// Converts standard Markdown into Slack `mrkdwn` (`#14450` Finding 9):
 /// - fenced code blocks (`` ```...``` ``) and inline code spans (`` `...` ``) are preserved verbatim
 /// - headings (`# Heading`) become `*Heading*`
@@ -246,6 +308,7 @@ fn mrkdwn_section(text: &str) -> Value {
 /// - raw `&`, `<`, `>` outside Slack angle tokens (`<@U...>`, `<#C...>`, `<!here>`, `<https://...>`)
 ///   are escaped to `&amp;`, `&lt;`, `&gt;`
 pub fn markdown_to_slack_mrkdwn(markdown: &str) -> String {
+    let markdown = trim_trailing_blank_lines_outside_fence(markdown);
     let mut out = String::with_capacity(markdown.len() + 32);
     let mut in_fence = false;
     let lines: Vec<&str> = markdown.split('\n').collect();
@@ -621,4 +684,67 @@ fn slack_blocks(
     }
 
     blocks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{markdown_to_slack_mrkdwn, trim_trailing_blank_lines_outside_fence};
+
+    #[test]
+    fn trailing_blank_lines_are_dropped_outside_fences_and_kept_inside_unclosed_fences() {
+        assert_eq!(trim_trailing_blank_lines_outside_fence(""), "");
+        assert_eq!(trim_trailing_blank_lines_outside_fence("   "), "   ");
+        assert_eq!(trim_trailing_blank_lines_outside_fence("\n\n"), "");
+        assert_eq!(trim_trailing_blank_lines_outside_fence("   \n\t\r\n"), "");
+        assert_eq!(
+            trim_trailing_blank_lines_outside_fence("Before\n\n"),
+            "Before"
+        );
+        assert_eq!(
+            trim_trailing_blank_lines_outside_fence("Before\r\n\r\n"),
+            "Before"
+        );
+        assert_eq!(
+            trim_trailing_blank_lines_outside_fence("Before\n  \t \n"),
+            "Before"
+        );
+        assert_eq!(
+            trim_trailing_blank_lines_outside_fence("Line 1\n\nLine 2\n\n"),
+            "Line 1\n\nLine 2"
+        );
+        // Closed fence: blank line inside stays, trailing blank lines after closing fence drop.
+        assert_eq!(
+            trim_trailing_blank_lines_outside_fence("```rust\nlet x = 1;\n\n```\n\n"),
+            "```rust\nlet x = 1;\n\n```"
+        );
+        // Unclosed backtick or tilde fence: trailing blank lines stay as code.
+        assert_eq!(
+            trim_trailing_blank_lines_outside_fence("```\ncode\n\n"),
+            "```\ncode\n\n"
+        );
+        assert_eq!(
+            trim_trailing_blank_lines_outside_fence("~~~\ncode\n\n"),
+            "~~~\ncode\n\n"
+        );
+        // Shorter backtick run does not close a longer opening fence.
+        assert_eq!(
+            trim_trailing_blank_lines_outside_fence("````\n```\ncode\n\n"),
+            "````\n```\ncode\n\n"
+        );
+        // Backtick in info string is not a fence opening per CommonMark.
+        assert_eq!(
+            trim_trailing_blank_lines_outside_fence("```not`fence\n\n"),
+            "```not`fence"
+        );
+
+        assert_eq!(markdown_to_slack_mrkdwn("Before\n\n"), "Before");
+        assert_eq!(
+            markdown_to_slack_mrkdwn("```\n**raw**\n\n"),
+            "```\n**raw**\n\n"
+        );
+        assert_eq!(
+            markdown_to_slack_mrkdwn("```\n**raw**\n\n```\n\n"),
+            "```\n**raw**\n\n```"
+        );
+    }
 }

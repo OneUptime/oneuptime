@@ -59,8 +59,9 @@ pub(super) use crate::custom_channel::webhook_ssrf_policy_from_process_env;
 pub(super) use crate::matrix_markdown::{matrix_content, MatrixPiece};
 pub(super) use crate::mattermost_text::message_text;
 pub(super) use crate::slack::{
-    markdown_to_slack_mrkdwn, slack_blocks_of_long_message, BuiltSlackBlocks, SlackBlockInput,
-    SlackButton, SlackClient, SlackError, SlackReply,
+    markdown_to_slack_mrkdwn, slack_blocks_of_long_message,
+    trim_trailing_blank_lines_outside_fence, BuiltSlackBlocks, SlackBlockInput, SlackButton,
+    SlackClient, SlackError, SlackReply,
 };
 pub(super) use crate::teams::{
     validate_graph_next_link, MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError,
@@ -610,7 +611,9 @@ fn teams_card(blocks: &[PostBlock], mentions: &[WorkspaceMention], shows_images:
             PostBlock::Markdown(text) if shows_images => {
                 for piece in ChatInlineImages::split(text).pieces {
                     match piece {
-                        ChatMarkdownPiece::Markdown(text) => body.push(text_block(&text)),
+                        ChatMarkdownPiece::Markdown(text) => {
+                            body.push(text_block(trim_trailing_blank_lines_outside_fence(&text)))
+                        }
                         ChatMarkdownPiece::Image(shown)
                             if is_teams_inline_image_supported(&shown.image)
                                 && images.0 < TEAMS_MAX_IMAGES_PER_CARD
