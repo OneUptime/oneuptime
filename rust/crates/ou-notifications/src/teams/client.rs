@@ -1099,7 +1099,7 @@ impl MicrosoftTeamsClient {
         display_name: &str,
         description: Option<&str>,
     ) -> Result<(String, String), TeamsError> {
-        let graph = self.cloud.hosts().graph_origin.trim_end_matches('/');
+        let graph = self.graph_origin();
         let url = format!(
             "{graph}/v1.0/teams/{}/channels",
             encode_uri_segment(team_id)
@@ -1149,7 +1149,7 @@ impl MicrosoftTeamsClient {
         graph_token: &str,
         team_id: &str,
     ) -> Result<Vec<(String, String)>, TeamsError> {
-        let graph = self.cloud.hosts().graph_origin.trim_end_matches('/');
+        let graph = self.graph_origin();
         let url = format!(
             "{graph}/v1.0/teams/{}/channels",
             encode_uri_segment(team_id)
@@ -1203,7 +1203,7 @@ impl MicrosoftTeamsClient {
     ) -> Result<Vec<ChannelMessage>, TeamsError> {
         let mut url = format!(
             "{}/v1.0/teams/{}/channels/{}/messages?$top={}",
-            self.cloud.hosts().graph_origin.trim_end_matches('/'),
+            self.graph_origin(),
             encode_uri_segment(team_id),
             encode_uri_segment(channel_id),
             limit.clamp(1, 50)
@@ -1317,7 +1317,7 @@ impl MicrosoftTeamsClient {
         team_id: &str,
         channel_id: &str,
     ) -> Result<(), TeamsError> {
-        let graph = self.cloud.hosts().graph_origin.trim_end_matches('/');
+        let graph = self.graph_origin();
         let url = format!(
             "{graph}/v1.0/teams/{}/channels/{}/archive",
             encode_uri_segment(team_id),

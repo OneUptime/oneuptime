@@ -117,6 +117,8 @@ mod workspace_app_outcomes_told;
 mod workspace_ask_to_connect;
 mod workspace_broken_posts_pg;
 mod workspace_buttons_pg;
+mod workspace_channel_members_and_posts_pg;
+mod workspace_groups_and_messaging_pg;
 mod workspace_messages_together_pg;
 mod workspace_notification_rules;
 mod workspace_people_pg;
