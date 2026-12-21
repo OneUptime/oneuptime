@@ -301,7 +301,7 @@ pub fn secret_expiry_warning(settings: &ConnectionSettings, now: DateTime<Utc>) 
 
 /// One GET on the management host, signed in as the app, from the read's budget, sent again
 /// while Azure fails for now.
-async fn get(
+pub(super) async fn get(
     clouds: &Clouds,
     token: &str,
     secret: &str,

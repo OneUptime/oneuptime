@@ -5,10 +5,17 @@
 //! - Caller-scoped `CloudResource` label RBAC (`@AccessControlColumn("labels")` via `PgService::find_by`)
 //! - Full `CloudAddedMetric` lifecycle (`/published` `canEdit`, `/add` 10-cap & type promotion, `/keep-for`, `/remove`)
 
+use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
 use axum::body::Body;
+use axum::extract::State as AxumState;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::routing::any;
+use axum::{Json, Router};
+use base64::Engine as _;
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_crypto::encrypt;
 use ou_db_pg::{
     testing::fresh_pool, PlanType, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
@@ -18,12 +25,17 @@ use ou_domain_core::cloud_parity::{
     AZURE_ONLY_STREAMING_MESSAGE, CLOUD_RESOURCE_NOT_FOUND_MESSAGE,
     GCP_MISSING_KEY_PROJECT_MESSAGE,
 };
+use ou_domain_core::cloud_reads::gcp_split::rank_key as gcp_rank_key;
+use ou_domain_core::cloud_savings::aws::AwsKeys;
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
 use sqlx::Row;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use tokio::net::TcpListener;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -646,5 +658,597 @@ async fn group_d_cloud_streaming_rotation_azure_state_label_rbac_and_added_metri
             .await?;
     assert_eq!(pg_added["metrics"].as_array().map(Vec::len), Some(9));
 
+    Ok(())
+}
+
+fn mock_gcp_service_account_json(gcp_project: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+    let der: Pkcs8V1Der<'static> = key.as_der()?;
+    let body = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        body.as_bytes()
+            .chunks(64)
+            .map(|c| String::from_utf8_lossy(c).to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    Ok(json!({
+        "type": "service_account",
+        "project_id": gcp_project,
+        "private_key_id": "0123456789abcdef0123",
+        "client_email": format!("reader@{gcp_project}.iam.gserviceaccount.com"),
+        "private_key": pem,
+        "token_uri": "https://oauth2.googleapis.com/token",
+    })
+    .to_string())
+}
+
+#[derive(Default)]
+struct MockCloudCounters {
+    aws_list_calls: AtomicUsize,
+    aws_data_calls: AtomicUsize,
+    azure_def_calls: AtomicUsize,
+    gcp_desc_calls: AtomicUsize,
+}
+
+async fn mock_cloud_handler(
+    AxumState(counters): AxumState<Arc<MockCloudCounters>>,
+    req: Request<Body>,
+) -> (StatusCode, Json<Value>) {
+    let path = req.uri().path().to_string();
+    let target = req
+        .headers()
+        .get("x-amz-target")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    if path.starts_with("/aws/monitoring/") {
+        if target.ends_with(".ListMetrics") {
+            counters.aws_list_calls.fetch_add(1, Ordering::Relaxed);
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "Metrics": [
+                        {
+                            "Namespace": "AWS/RDS",
+                            "MetricName": "CPUUtilization",
+                            "Dimensions": [{ "Name": "DBInstanceIdentifier", "Value": "orders-db" }]
+                        },
+                        {
+                            "Namespace": "AWS/RDS",
+                            "MetricName": "SwapUsage",
+                            "Dimensions": [{ "Name": "DBInstanceIdentifier", "Value": "orders-db" }]
+                        },
+                        {
+                            "Namespace": "AWS/RDS",
+                            "MetricName": "CustomAdded",
+                            "Dimensions": [{ "Name": "DBInstanceIdentifier", "Value": "orders-db" }]
+                        },
+                        {
+                            "Namespace": "AWS/RDS",
+                            "MetricName": "PerAzLatency",
+                            "Dimensions": [
+                                { "Name": "DBInstanceIdentifier", "Value": "orders-db" },
+                                { "Name": "AvailabilityZone", "Value": "us-east-1a" }
+                            ]
+                        },
+                        {
+                            "Namespace": "AWS/RDS",
+                            "MetricName": "PerAzLatency",
+                            "Dimensions": [
+                                { "Name": "DBInstanceIdentifier", "Value": "orders-db" },
+                                { "Name": "AvailabilityZone", "Value": "us-east-1b" }
+                            ]
+                        }
+                    ]
+                })),
+            );
+        }
+        if target.ends_with(".GetMetricData") {
+            counters.aws_data_calls.fetch_add(1, Ordering::Relaxed);
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "MetricDataResults": [
+                        { "Id": "u3", "Timestamps": [1700000000], "Values": [42.0] }
+                    ]
+                })),
+            );
+        }
+    }
+
+    if path.starts_with("/azure-login/") {
+        return (
+            StatusCode::OK,
+            Json(json!({ "access_token": "az-tok", "expires_in": 3600 })),
+        );
+    }
+    if path.contains("/providers/Microsoft.Insights/metricDefinitions") {
+        counters.azure_def_calls.fetch_add(1, Ordering::Relaxed);
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "value": [
+                    {
+                        "name": { "value": "Percentage CPU", "localizedValue": "Percentage CPU" },
+                        "unit": "Percent",
+                        "primaryAggregationType": "Average",
+                        "supportedAggregationTypes": ["Average", "Maximum"],
+                        "metricAvailabilities": [{ "timeGrain": "PT1M" }]
+                    },
+                    {
+                        "name": { "value": "Data Disk Queue Depth", "localizedValue": "Data Disk Queue Depth" },
+                        "displayDescription": "Current queue depth on data disks",
+                        "unit": "Count",
+                        "primaryAggregationType": "Average",
+                        "supportedAggregationTypes": ["Average"],
+                        "metricAvailabilities": [{ "timeGrain": "PT1M" }],
+                        "dimensions": [{ "value": "LUN", "localizedValue": "Disk LUN" }]
+                    },
+                    {
+                        "name": { "value": "CoarseMetric", "localizedValue": "Coarse Metric" },
+                        "unit": "Count",
+                        "primaryAggregationType": "Total",
+                        "metricAvailabilities": [{ "timeGrain": "P1D" }]
+                    },
+                    {
+                        "name": { "value": "DimRequiredNoValid", "localizedValue": "Dim Required" },
+                        "unit": "Count",
+                        "primaryAggregationType": "Total",
+                        "isDimensionRequired": true,
+                        "metricAvailabilities": [{ "timeGrain": "PT1M" }],
+                        "dimensions": []
+                    }
+                ]
+            })),
+        );
+    }
+
+    if path == "/gcp-token" {
+        return (
+            StatusCode::OK,
+            Json(json!({ "access_token": "gcp-tok", "expires_in": 3600 })),
+        );
+    }
+    if path.contains("/metricDescriptors") {
+        counters.gcp_desc_calls.fetch_add(1, Ordering::Relaxed);
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "metricDescriptors": [
+                    {
+                        "type": "cloudsql.googleapis.com/database/cpu/utilization",
+                        "displayName": "CPU utilization",
+                        "unit": "10^2.%",
+                        "metricKind": "GAUGE",
+                        "valueType": "DOUBLE",
+                        "launchStage": "GA",
+                        "monitoredResourceTypes": ["cloudsql_database"]
+                    },
+                    {
+                        "type": "cloudsql.googleapis.com/database/postgresql/num_backends",
+                        "displayName": "Backends",
+                        "unit": "By",
+                        "metricKind": "DELTA",
+                        "valueType": "INT64",
+                        "launchStage": "GA",
+                        "monitoredResourceTypes": ["cloudsql_database"],
+                        "labels": [{ "key": "protocol", "valueType": "STRING" }]
+                    },
+                    {
+                        "type": "cloudsql.googleapis.com/database/old_metric",
+                        "displayName": "Old Metric",
+                        "unit": "1",
+                        "metricKind": "GAUGE",
+                        "valueType": "DOUBLE",
+                        "launchStage": "DEPRECATED",
+                        "monitoredResourceTypes": ["cloudsql_database"]
+                    },
+                    {
+                        "type": "cloudsql.googleapis.com/database/text_metric",
+                        "displayName": "Text Metric",
+                        "unit": "",
+                        "metricKind": "GAUGE",
+                        "valueType": "STRING",
+                        "launchStage": "GA",
+                        "monitoredResourceTypes": ["cloudsql_database"]
+                    }
+                ]
+            })),
+        );
+    }
+
+    (StatusCode::NOT_FOUND, Json(json!({ "error": path })))
+}
+
+#[tokio::test]
+async fn live_published_metrics_discovers_aws_azure_gcp_enforces_rate_limit_and_persists_learned_units(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let counters = Arc::new(MockCloudCounters::default());
+    let mock_router = Router::new()
+        .route("/{*path}", any(mock_cloud_handler))
+        .with_state(Arc::clone(&counters));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+    let base_url = format!("http://{addr}");
+
+    let project_id = Uuid::new_v4();
+    let owner_id = Uuid::new_v4();
+    let enc_secret = "published-metrics-enc-secret";
+    let jwt_secret = "published-metrics-jwt-secret";
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'CloudPub', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("cloud-pub-{project_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+           VALUES ($1, 1, 'Owner', $2, $3)"#,
+    )
+    .bind(owner_id)
+    .bind(format!("owner-{owner_id}@acme.test"))
+    .bind(format!("owner-{owner_id}"))
+    .execute(&pool)
+    .await?;
+
+    let auth = Arc::new(InMemoryAuthResolver::new(jwt_secret));
+    auth.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    auth.set_user_global_permissions(
+        owner_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project_id.to_string()],
+            global_permissions: vec!["User".to_string()],
+        },
+    );
+    auth.set_user_tenant_permissions(
+        owner_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+        },
+        Vec::new(),
+    );
+    let owner_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: owner_id.to_string(),
+        is_master_admin: false,
+        session_id: None,
+        exp: None,
+    })?;
+
+    let mut state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: enc_secret.to_string(),
+            ..CoreDomainConfig::default()
+        },
+        auth,
+        Arc::new(PgCoreStore::new(pool.clone())),
+    );
+    state.clouds = Some(Clouds::local(
+        &base_url,
+        AwsKeys {
+            access_key_id: "AKIATEST".to_string(),
+            secret_access_key: "SECRETTEST".to_string(),
+            session_token: None,
+        },
+    )?);
+    let app = build_router(Arc::new(state));
+
+    // -------------------------------------------------------------------------
+    // 1. AWS CloudWatch: ListMetrics + unit probe + learned-unit persistence + sorting
+    // -------------------------------------------------------------------------
+    let aws_conn = Uuid::new_v4();
+    let aws_res = Uuid::new_v4();
+    let aws_added_key = format!("resource|aws::rds::dbinstance|{aws_res}|aws/rds|customadded");
+    let aws_secrets = encrypt(
+        &json!({ "accessKeyId": "AKIATEST", "secretAccessKey": "SECRETTEST" }).to_string(),
+        enc_secret,
+    );
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" (
+               "_id", "version", "projectId", "name", "provider",
+               "isEnabled", "config", "secrets", "addedMetrics"
+           ) VALUES ($1, 1, $2, 'AWS', 'aws', true, $3, $4, $5)"#,
+    )
+    .bind(aws_conn)
+    .bind(project_id)
+    .bind(json!({ "authMethod": "aws-access-key", "pollIntervalInMinutes": 5 }))
+    .bind(&aws_secrets)
+    .bind(json!({
+        "metrics": [{
+            "key": aws_added_key,
+            "provider": "aws",
+            "scope": "resource",
+            "resourceType": "AWS::RDS::DBInstance",
+            "cloudResourceId": aws_res.to_string(),
+            "namespace": "AWS/RDS",
+            "name": "CustomAdded",
+            "aggregation": "Average",
+            "unit": "",
+            "addedAt": "2026-01-01T00:00:00.000Z"
+        }]
+    }))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" (
+               "_id", "version", "projectId", "name", "slug", "resourceIdentifier",
+               "cloudProvider", "cloudResourceType", "cloudAccountId", "cloudRegion",
+               "cloudConnectionId", "telemetryAttributes"
+           ) VALUES ($1, 1, $2, 'orders-db', $3, 'aws:111122223333:us-east-1:orders-db',
+                     'aws', 'AWS::RDS::DBInstance', '111122223333', 'us-east-1', $4, $5)"#,
+    )
+    .bind(aws_res)
+    .bind(project_id)
+    .bind(format!("orders-db-{aws_res}"))
+    .bind(aws_conn)
+    .bind(json!({
+        "aws.cloudwatch.namespace": "AWS/RDS",
+        "aws.cloudwatch.dimension.DBInstanceIdentifier": "orders-db"
+    }))
+    .execute(&pool)
+    .await?;
+
+    let (st, _, aws_pub) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/cloud-connection/resource-metrics/{aws_res}/published"),
+        &owner_jwt,
+        project_id,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "aws published failed: {aws_pub}");
+    assert_eq!(aws_pub["addedForResource"], 1);
+    assert_eq!(aws_pub["canEdit"], true);
+    let aws_metrics = aws_pub["metrics"].as_array().ok_or("metrics array")?;
+    let aws_names: Vec<&str> = aws_metrics
+        .iter()
+        .filter_map(|m| m["name"].as_str())
+        .collect();
+    assert_eq!(
+        aws_names,
+        vec!["CustomAdded", "PerAzLatency", "SwapUsage", "CPUUtilization"],
+        "must sort added -> available -> key: {aws_pub}"
+    );
+    assert_eq!(aws_metrics[0]["status"], "added");
+    assert_eq!(aws_metrics[0]["unit"], "Bytes", "unit learned via probe");
+    assert_eq!(aws_metrics[1]["isSplitRequired"], true);
+    assert_eq!(
+        aws_metrics[1]["splits"],
+        json!([{ "name": "AvailabilityZone", "values": 2 }])
+    );
+    assert_eq!(aws_metrics[2]["unit"], "Bytes", "AWS documented unit");
+    assert_eq!(aws_metrics[3]["status"], "key");
+    assert_eq!(counters.aws_data_calls.load(Ordering::Relaxed), 1);
+
+    // Learned unit must be persisted back to CloudConnection.addedMetrics in PostgreSQL.
+    let saved_added: Value =
+        sqlx::query_scalar(r#"SELECT "addedMetrics" FROM "CloudConnection" WHERE "_id" = $1"#)
+            .bind(aws_conn)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(saved_added["metrics"][0]["unit"], "Bytes");
+
+    // -------------------------------------------------------------------------
+    // 2. Azure Monitor: metricDefinitions + azureMetricsInCall + blocks/splits
+    // -------------------------------------------------------------------------
+    let az_conn = Uuid::new_v4();
+    let az_res = Uuid::new_v4();
+    let az_secrets = encrypt(
+        &json!({ "clientSecret": "az-secret" }).to_string(),
+        enc_secret,
+    );
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" (
+               "_id", "version", "projectId", "name", "provider",
+               "isEnabled", "config", "secrets"
+           ) VALUES ($1, 1, $2, 'Azure', 'azure', true, $3, $4)"#,
+    )
+    .bind(az_conn)
+    .bind(project_id)
+    .bind(json!({
+        "cloud": "public",
+        "tenantId": "11111111-1111-4111-8111-111111111111",
+        "clientId": "22222222-2222-4222-8222-222222222222"
+    }))
+    .bind(&az_secrets)
+    .execute(&pool)
+    .await?;
+    let arm_id =
+        "/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1";
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" (
+               "_id", "version", "projectId", "name", "slug", "resourceIdentifier",
+               "cloudProvider", "cloudResourceType", "providerResourceId", "cloudConnectionId"
+           ) VALUES ($1, 1, $2, 'vm-1', $3, $4, 'azure', 'Microsoft.Compute/virtualMachines', $4, $5)"#,
+    )
+    .bind(az_res)
+    .bind(project_id)
+    .bind(format!("vm-1-{az_res}"))
+    .bind(arm_id)
+    .bind(az_conn)
+    .execute(&pool)
+    .await?;
+
+    let (st, _, az_pub) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/cloud-connection/resource-metrics/{az_res}/published"),
+        &owner_jwt,
+        project_id,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "azure published failed: {az_pub}");
+    assert_eq!(az_pub["addedForResource"], 0);
+    assert_eq!(az_pub["azureMetricsInCall"], 1);
+    let az_metrics = az_pub["metrics"].as_array().ok_or("azure metrics array")?;
+    let az_names: Vec<&str> = az_metrics
+        .iter()
+        .filter_map(|m| m["name"].as_str())
+        .collect();
+    assert_eq!(
+        az_names,
+        vec![
+            "Data Disk Queue Depth",
+            "CoarseMetric",
+            "DimRequiredNoValid",
+            "Percentage CPU",
+        ]
+    );
+    assert_eq!(
+        az_metrics[0]["splits"],
+        json!([{ "name": "LUN", "displayName": "Disk LUN" }])
+    );
+    assert_eq!(az_metrics[1]["block"], "coarse-grain");
+    assert_eq!(az_metrics[2]["block"], "needs-dimension");
+    assert_eq!(az_metrics[3]["status"], "key");
+
+    // -------------------------------------------------------------------------
+    // 3. GCP Cloud Monitoring: metricDescriptors + aligner/unit + gcpSplitUnranked
+    // -------------------------------------------------------------------------
+    let gcp_conn = Uuid::new_v4();
+    let gcp_res = Uuid::new_v4();
+    let gcp_project = "acme-prod-123";
+    let sa_json = mock_gcp_service_account_json(gcp_project)?;
+    let gcp_secrets = encrypt(
+        &json!({ "serviceAccountJson": sa_json }).to_string(),
+        enc_secret,
+    );
+    let unranked_key = gcp_rank_key(
+        gcp_project,
+        "cloudsql.googleapis.com/database/postgresql/num_backends",
+        "ALIGN_RATE",
+        "protocol",
+    );
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" (
+               "_id", "version", "projectId", "name", "provider",
+               "isEnabled", "config", "secrets", "pullState"
+           ) VALUES ($1, 1, $2, 'GCP', 'gcp', true, $3, $4, $5)"#,
+    )
+    .bind(gcp_conn)
+    .bind(project_id)
+    .bind(json!({ "projectId": gcp_project }))
+    .bind(&gcp_secrets)
+    .bind(json!({
+        "gcpSplitUnranked": {
+            unranked_key: {
+                "at": "2026-01-01T00:00:00.000Z",
+                "valuesPerResource": 12,
+                "metricType": "cloudsql.googleapis.com/database/postgresql/num_backends",
+                "aligner": "ALIGN_RATE",
+                "label": "protocol",
+                "projectId": gcp_project
+            }
+        }
+    }))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" (
+               "_id", "version", "projectId", "name", "slug", "resourceIdentifier",
+               "cloudProvider", "cloudResourceType", "cloudAccountId", "cloudConnectionId"
+           ) VALUES ($1, 1, $2, 'sql-1', $3, 'gcp:acme-prod-123:sql-1',
+                     'gcp', 'cloudsql_database', $4, $5)"#,
+    )
+    .bind(gcp_res)
+    .bind(project_id)
+    .bind(format!("sql-1-{gcp_res}"))
+    .bind(gcp_project)
+    .bind(gcp_conn)
+    .execute(&pool)
+    .await?;
+
+    let (st, _, gcp_pub) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/cloud-connection/resource-metrics/{gcp_res}/published"),
+        &owner_jwt,
+        project_id,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "gcp published failed: {gcp_pub}");
+    assert_eq!(gcp_pub["addedForResource"], 0);
+    let gcp_metrics = gcp_pub["metrics"].as_array().ok_or("gcp metrics array")?;
+    let gcp_names: Vec<&str> = gcp_metrics
+        .iter()
+        .filter_map(|m| m["name"].as_str())
+        .collect();
+    assert_eq!(
+        gcp_names,
+        vec![
+            "cloudsql.googleapis.com/database/postgresql/num_backends",
+            "cloudsql.googleapis.com/database/old_metric",
+            "cloudsql.googleapis.com/database/text_metric",
+            "cloudsql.googleapis.com/database/cpu/utilization",
+        ]
+    );
+    assert_eq!(gcp_metrics[0]["aggregation"], "ALIGN_RATE");
+    assert_eq!(gcp_metrics[0]["unit"], "By/s");
+    assert_eq!(
+        gcp_metrics[0]["splits"],
+        json!([{
+            "name": "protocol",
+            "isLearnedFromEveryValue": true,
+            "learnedValuesPerResource": 12
+        }])
+    );
+    assert_eq!(gcp_metrics[1]["block"], "deprecated");
+    assert_eq!(gcp_metrics[2]["block"], "unreadable");
+    assert_eq!(gcp_metrics[3]["status"], "key");
+
+    // -------------------------------------------------------------------------
+    // 4. Per-connection CloudLiveReadRateLimit (30/min): 31st request returns 400
+    // -------------------------------------------------------------------------
+    for _ in 0..29 {
+        let (st, _, body) = send_json(
+            &app,
+            Method::POST,
+            &format!("/api/cloud-connection/resource-metrics/{aws_res}/published"),
+            &owner_jwt,
+            project_id,
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "expected OK before limit: {body}");
+    }
+    let (st, _, limited) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/cloud-connection/resource-metrics/{aws_res}/published"),
+        &owner_jwt,
+        project_id,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "expected 400 rate limit: {limited}"
+    );
+    assert_eq!(
+        limited["message"],
+        "This cloud connection was asked for resources' metrics many times in the last minute. Try again in a minute."
+    );
+
+    server.abort();
     Ok(())
 }

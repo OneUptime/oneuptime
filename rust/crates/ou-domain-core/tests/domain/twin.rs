@@ -1586,6 +1586,45 @@ impl UserStore for TwinStore {
         }
     }
 
+    async fn count_people_with_sessions_without_sso(&self) -> Result<usize, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.count_people_with_sessions_without_sso().await,
+            None => self.memory.count_people_with_sessions_without_sso().await,
+        }
+    }
+
+    async fn end_sessions_without_sso(&self) -> Result<u32, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.end_sessions_without_sso().await,
+            None => self.memory.end_sessions_without_sso().await,
+        }
+    }
+
+    async fn end_user_sessions_without_sso(&self, user_id: &str) -> Result<u32, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.end_user_sessions_without_sso(user_id).await,
+            None => self.memory.end_user_sessions_without_sso(user_id).await,
+        }
+    }
+
+    async fn count_people_with_saved_sign_in_settings(&self) -> Result<usize, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.count_people_with_saved_sign_in_settings().await,
+            None => self.memory.count_people_with_saved_sign_in_settings().await,
+        }
+    }
+
+    async fn list_user_ids_with_saved_sign_in_settings(&self) -> Result<Vec<String>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.list_user_ids_with_saved_sign_in_settings().await,
+            None => {
+                self.memory
+                    .list_user_ids_with_saved_sign_in_settings()
+                    .await
+            }
+        }
+    }
+
     async fn revoke_all_user_sessions(
         &self,
         user_id: &str,

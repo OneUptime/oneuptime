@@ -20,10 +20,9 @@ use crate::app_platforms::app_service_activity::read_app_service_site_activity;
 use crate::app_platforms::summary::{app_platforms_summary, read_app_platforms_summary_windows};
 use crate::cloud_parity::{
     add_cloud_added_metric, build_cloud_added_metric_from_context,
-    extract_gcp_push_service_account, generate_cloud_stream_key,
-    get_cloud_added_metrics_of_resource, keep_cloud_added_metric_for, normalize_cloud_provider,
-    remove_cloud_added_metric, validate_outbound_http_url, AddCloudMetricInput,
-    AZURE_ONLY_STREAMING_MESSAGE, CLOUD_RESOURCE_NOT_FOUND_MESSAGE,
+    extract_gcp_push_service_account, generate_cloud_stream_key, keep_cloud_added_metric_for,
+    normalize_cloud_provider, remove_cloud_added_metric, validate_outbound_http_url,
+    AddCloudMetricInput, AZURE_ONLY_STREAMING_MESSAGE, CLOUD_RESOURCE_NOT_FOUND_MESSAGE,
     HOST_SUBSCRIPTION_REQUIRED_MESSAGE,
 };
 use crate::infra_inventory::{self, HostRetry, InventoryPlatform};

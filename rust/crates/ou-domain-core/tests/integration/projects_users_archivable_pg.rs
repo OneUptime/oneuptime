@@ -27,7 +27,8 @@ use ou_db_pg::{
     UserTenantAccessPermission,
 };
 use ou_domain_core::hooks::TeamMemberHooks;
-use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStore};
+use ou_domain_core::pg_store::{SIGNED_IN_WITHOUT_SSO_REASON, SIGN_IN_SETTINGS_CLEARED_REASON};
+use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStore, UserStore};
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, ModelHookDeps, UserSeatLimitChecker,
 };
@@ -1693,5 +1694,286 @@ async fn seat_limit_enforced_on_team_member_invite_and_bulk_update_profiles_emai
     assert!(sent[0].2.contains("Master Admin (master@acme.test)"));
     assert!(sent[0].2.contains("Name, Phone Number, Timezone, Language"));
     assert!(sent[0].2.contains("marked as added by an administrator"));
+    Ok(())
+}
+
+/// `#16137`: `global_config_*` SSO endpoints run targeted SQL without loading
+/// `"File"."file"` BYTEA blobs or overwriting `"User"` rows, and unrelated
+/// `PgCoreStore::upsert_user` calls never implicitly revoke concurrent non-SSO sessions.
+#[tokio::test]
+async fn global_config_sso_sql_paths_never_scan_files_or_clobber_users_and_upsert_preserves_sessions(
+) -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+    let store = PgCoreStore::new(pool.clone()).with_encryption_secret(ENCRYPTION_SECRET);
+
+    // Enable server-wide SSO requirement in GlobalConfig so /end and /clear are permitted.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "requireSsoForLogin" = true WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    // Clear seeded passwords on EDITOR, SCOPED_REMOVER, TARGET, PENDING_USER, NO_READ_USER
+    // so we control exact saved-setting kinds across every user.
+    sqlx::query(
+        r#"UPDATE "User" SET "password" = NULL, "enableTwoFactorAuth" = false,
+           "resetPasswordToken" = NULL, "resetPasswordExpires" = NULL
+           WHERE "_id" <> $1 AND "_id" <> $2"#,
+    )
+    .bind(parse_id(MASTER)?)
+    .bind(parse_id(OWNER)?)
+    .execute(&pool)
+    .await?;
+
+    // Attach a profile picture File row to OWNER so any full-table User+File scan would touch "File".
+    let pic_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "File" ("_id", "file", "name", "fileType", "slug", "isPublic", "createdByUserId", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'avatar.png', 'image/png', 'avatar-png', false, $3, 1, now(), now())"#,
+    )
+    .bind(pic_id)
+    .bind(vec![0x89u8, b'P', b'N', b'G', 1, 2, 3, 4])
+    .bind(parse_id(OWNER)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "User" SET "profilePictureId" = $1 WHERE "_id" = $2"#)
+        .bind(pic_id)
+        .bind(parse_id(OWNER)?)
+        .execute(&pool)
+        .await?;
+
+    // Seed diverse saved sign-in settings across non-master users:
+    // - OWNER: has password (already seeded)
+    // - EDITOR: active (future) resetPasswordToken only
+    // - SCOPED_REMOVER: expired resetPasswordToken only (must NOT count!)
+    // - TARGET: unused backup code only
+    // - PENDING_USER: used backup code only (must NOT count!)
+    // - NO_READ_USER: soft-deleted with password (must NOT count!)
+    sqlx::query(
+        r#"UPDATE "User" SET "resetPasswordToken" = 'future-tok', "resetPasswordExpires" = now() + interval '1 hour' WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(EDITOR)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "User" SET "resetPasswordToken" = 'expired-tok', "resetPasswordExpires" = now() - interval '1 hour' WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(SCOPED_REMOVER)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserTwoFactorBackupCode" ("_id", "userId", "codeHash", "usedAt", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'unused-hash', NULL, 1, now(), now()),
+                  ($3, $4, 'used-hash', now(), 1, now(), now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(parse_id(TARGET)?)
+    .bind(Uuid::new_v4())
+    .bind(parse_id(PENDING_USER)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "User" SET "password" = 'gone-pw', "deletedAt" = now() WHERE "_id" = $1"#,
+    )
+    .bind(parse_id(NO_READ_USER)?)
+    .execute(&pool)
+    .await?;
+
+    // Seed live UserSessions:
+    // - MASTER: 1 non-SSO session (must be excluded & left alive!)
+    // - OWNER: 2 non-SSO sessions + 1 SSO session (only non-SSO revoked; counts as 1 person)
+    // - EDITOR: 1 non-SSO session (revoked; counts as 1 person)
+    let master_sess = Uuid::new_v4();
+    let owner_pw_1 = Uuid::new_v4();
+    let owner_pw_2 = Uuid::new_v4();
+    let owner_sso = Uuid::new_v4();
+    let editor_pw = Uuid::new_v4();
+    for (sid, uid, is_global) in [
+        (master_sess, MASTER, true),
+        (owner_pw_1, OWNER, true),
+        (owner_pw_2, OWNER, true),
+        (owner_sso, OWNER, false),
+        (editor_pw, EDITOR, true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "UserSession" ("_id", "userId", "refreshToken", "refreshTokenExpiresAt",
+               "isRevoked", "additionalInfo", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, now() + interval '7 days', false,
+                       jsonb_build_object('isGlobalLogin', $4), 1, now(), now())"#,
+        )
+        .bind(sid)
+        .bind(parse_id(uid)?)
+        .bind(Uuid::new_v4().simple().to_string())
+        .bind(is_global)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Snapshot OWNER's User version & updatedAt AND File scan count before calling global-config routes.
+    let (owner_ver_before, owner_upd_before): (i32, chrono::DateTime<Utc>) =
+        sqlx::query_as(r#"SELECT "version", "updatedAt" FROM "User" WHERE "_id" = $1"#)
+            .bind(parse_id(OWNER)?)
+            .fetch_one(&pool)
+            .await?;
+
+    // Flush pg_stat and snapshot scans on "File" before calling the 3 SQL-backed endpoints.
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(&pool)
+        .await?;
+    let file_scans_before: i64 = sqlx::query_scalar(
+        r#"SELECT (COALESCE(pg_stat_get_numscans('"File"'::regclass), 0)
+                  + COALESCE((SELECT SUM(pg_stat_get_numscans(indexrelid)) FROM pg_index WHERE indrelid = '"File"'::regclass), 0))::bigint"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+
+    // 1. GET /api/global-config/sessions-without-sso -> 2 distinct people (OWNER + EDITOR)
+    let (st, body) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/global-config/sessions-without-sso",
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "peopleCount": 2 }));
+
+    // 2. GET /api/global-config/saved-sign-in-settings -> 3 people (OWNER, EDITOR, TARGET)
+    let (st, body) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/global-config/saved-sign-in-settings",
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "peopleCount": 3 }));
+
+    // 3. POST /api/global-config/sessions-without-sso/end -> 3 sessions ended, ZERO User writes!
+    let (st, body) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/global-config/sessions-without-sso/end",
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "sessionsEnded": 3 }));
+
+    // Verify "File" was NEVER scanned by any of the three SQL-backed endpoints.
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(&pool)
+        .await?;
+    let file_scans_after: i64 = sqlx::query_scalar(
+        r#"SELECT (COALESCE(pg_stat_get_numscans('"File"'::regclass), 0)
+                  + COALESCE((SELECT SUM(pg_stat_get_numscans(indexrelid)) FROM pg_index WHERE indrelid = '"File"'::regclass), 0))::bigint"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        file_scans_after, file_scans_before,
+        "global_config_* endpoints must never scan \"File\" rows"
+    );
+
+    // Verify OWNER's User row was untouched by /sessions-without-sso/end (no lost-update overwrite).
+    let (owner_ver_after, owner_upd_after): (i32, chrono::DateTime<Utc>) =
+        sqlx::query_as(r#"SELECT "version", "updatedAt" FROM "User" WHERE "_id" = $1"#)
+            .bind(parse_id(OWNER)?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(owner_ver_after, owner_ver_before);
+    assert_eq!(owner_upd_after, owner_upd_before);
+
+    // Verify exact revocation states and reasons.
+    let session_state = |sid: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (bool, Option<String>)>(
+                r#"SELECT "isRevoked", "revokedReason" FROM "UserSession" WHERE "_id" = $1"#,
+            )
+            .bind(sid)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    assert_eq!(session_state(master_sess).await?, (false, None));
+    assert_eq!(session_state(owner_sso).await?, (false, None));
+    assert_eq!(
+        session_state(owner_pw_1).await?,
+        (true, Some(SIGNED_IN_WITHOUT_SSO_REASON.to_string()))
+    );
+    assert_eq!(
+        session_state(owner_pw_2).await?,
+        (true, Some(SIGNED_IN_WITHOUT_SSO_REASON.to_string()))
+    );
+    assert_eq!(
+        session_state(editor_pw).await?,
+        (true, Some(SIGNED_IN_WITHOUT_SSO_REASON.to_string()))
+    );
+
+    // 4. Unrelated PgCoreStore::upsert_user on OWNER (whose snapshot has sessions_without_sso == 0)
+    //    must NEVER revoke a concurrently created live non-SSO session!
+    let mut owner_snapshot = store.get_user(OWNER).await?.ok_or("owner")?;
+    assert_eq!(owner_snapshot.sessions_without_sso, 0);
+    let concurrent_sess = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserSession" ("_id", "userId", "refreshToken", "refreshTokenExpiresAt",
+           "isRevoked", "additionalInfo", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, now() + interval '7 days', false,
+                   '{"isGlobalLogin": true}'::jsonb, 1, now(), now())"#,
+    )
+    .bind(concurrent_sess)
+    .bind(parse_id(OWNER)?)
+    .bind(Uuid::new_v4().simple().to_string())
+    .execute(&pool)
+    .await?;
+    owner_snapshot.name = "Owner Updated Concurrently".to_string();
+    store.upsert_user(owner_snapshot).await?;
+    assert_eq!(
+        session_state(concurrent_sess).await?,
+        (false, None),
+        "unrelated upsert_user must never revoke a newly opened non-SSO session"
+    );
+
+    // 5. POST /api/global-config/saved-sign-in-settings/clear clears the 3 covered people
+    //    (OWNER, EDITOR, TARGET) AND explicitly revokes OWNER's concurrent non-SSO session
+    //    with SignInSettingsCleared's reason.
+    let (st, body) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/global-config/saved-sign-in-settings/clear",
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "peopleCleared": 3 }));
+    assert_eq!(
+        session_state(concurrent_sess).await?,
+        (true, Some(SIGN_IN_SETTINGS_CLEARED_REASON.to_string()))
+    );
+    assert_eq!(session_state(owner_sso).await?, (false, None));
+    assert_eq!(session_state(master_sess).await?, (false, None));
+
+    // Remaining saved count is 0.
+    let (st, body) = send_json(
+        &h.app,
+        Method::GET,
+        "/api/global-config/saved-sign-in-settings",
+        Some(&h.master_jwt),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "peopleCount": 0 }));
     Ok(())
 }

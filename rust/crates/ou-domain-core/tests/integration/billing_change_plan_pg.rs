@@ -16,13 +16,17 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
-use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
+use ou_base_api::{
+    AuthResolver, InMemoryAuthResolver, PgAuthResolver, PgAuthSettings, ProjectAuthState,
+    UserSessionClaims, HEADER_PROJECT_ID,
+};
 use ou_billing::{
     BillingError, BillingProvider, BillingSubscription, ChangePlanOutcome, ChangePlanRequest,
-    Invoice, InvoiceCharge, InvoicePaymentResult, MeteredPlanPrice, MeteredSubscription,
-    MeteredUsageWriteOptions, NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan,
-    SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus,
-    SubscriptionStatusPage,
+    ExtendTrialRequest, Invoice, InvoiceCharge, InvoicePaymentResult, MeteredPlanPrice,
+    MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod, PlanSubscription,
+    SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlans,
+    SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
@@ -58,6 +62,13 @@ struct RecordedChangePlan {
     require_payment_method: bool,
 }
 
+#[derive(Debug, Clone)]
+struct RecordedExtendTrial {
+    subscription_id: String,
+    metered_subscription_id: Option<String>,
+    trial_ends_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Default)]
 struct FakeStripeState {
     has_payment_methods: bool,
@@ -66,6 +77,7 @@ struct FakeStripeState {
     next_trial_ends_at: Option<DateTime<Utc>>,
     status_by_sub_id: HashMap<String, Result<SubscriptionStatus, String>>,
     calls: Vec<RecordedChangePlan>,
+    extend_trial_calls: Vec<RecordedExtendTrial>,
 }
 
 #[derive(Debug, Default)]
@@ -183,6 +195,20 @@ impl BillingProvider for FakeStripe {
     }
     async fn extend_trial(&self, _: &str, _: u32, now_unix: i64) -> Result<i64, BillingError> {
         Ok(now_unix)
+    }
+    async fn extend_trial_to_date(
+        &self,
+        request: ExtendTrialRequest<'_>,
+    ) -> Result<(), BillingError> {
+        self.state
+            .lock()
+            .extend_trial_calls
+            .push(RecordedExtendTrial {
+                subscription_id: request.subscription_id.to_string(),
+                metered_subscription_id: request.metered_subscription_id.map(str::to_string),
+                trial_ends_at: request.trial_ends_at,
+            });
+        Ok(())
     }
     async fn get_subscription_items(
         &self,
@@ -999,6 +1025,272 @@ async fn card_plan_change_refuses_missing_usage_subscription_and_matches_node_se
     assert!(
         (untouched_ping - future_ping).num_seconds().abs() <= 1,
         "already-served project must not have its probes moved"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn extend_trial_enforces_metered_sub_exact_timestamp_cache_invalidation_and_probe_resume(
+) -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "isMasterAdmin")
+           VALUES ($1::uuid, 1, 'Master Admin', 'master-trial@acme.test', $1, true)"#,
+    )
+    .bind(USER_ID)
+    .execute(&pool)
+    .await?;
+
+    let session_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "UserSession" ("_id", "version", "userId", "refreshToken", "refreshTokenExpiresAt", "isRevoked")
+           VALUES ($1::uuid, 1, $2::uuid, $1, now() + interval '1 day', false)"#,
+    )
+    .bind(&session_id)
+    .bind(USER_ID)
+    .execute(&pool)
+    .await?;
+
+    let stripe = FakeStripe::new(false);
+    stripe.set_status("sub_flat_ext", SubscriptionStatus::Trialing);
+    stripe.set_status("sub_met_ext", SubscriptionStatus::Trialing);
+
+    let cache = Arc::new(LocalCacheBackend::new(64));
+    let resolver = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings {
+            encryption_secret: Some(JWT_SECRET.to_string()),
+            previous_encryption_secret: None,
+            billing_enabled: true,
+            subscription_plans: Vec::new(),
+            mcp_oauth_enabled: false,
+            enterprise_edition: false,
+        },
+        JWT_SECRET.to_string(),
+    ));
+    let master_token = sign_session_token(
+        JWT_SECRET,
+        &SessionTokenFields {
+            user_id: USER_ID.to_string(),
+            email: "master-trial@acme.test".to_string(),
+            name: "Master Admin".to_string(),
+            timezone: None,
+            is_master_admin: true,
+            is_global_login: true,
+            session_id,
+            signed_in_at_ms: None,
+            last_active_at_ms: None,
+        },
+        Utc::now().timestamp() - 1,
+        900,
+    );
+
+    let cfg = CoreDomainConfig {
+        billing_enabled: true,
+        ..CoreDomainConfig::default()
+    };
+    let store = Arc::new(PgCoreStore::new(pool.clone()));
+    let mut state = CoreDomainState::with_in_memory_providers(
+        cfg,
+        Arc::clone(&resolver) as Arc<dyn AuthResolver>,
+        store,
+    );
+    state.subscription_plans = test_plans();
+    state.billing_provider = Some(Arc::clone(&stripe) as Arc<dyn BillingProvider>);
+    state.cache = Some(Arc::clone(&cache) as Arc<dyn CacheBackend>);
+    let router = build_router(Arc::new(state));
+
+    let send_extend = |proj: Uuid, body: Value| {
+        let router = router.clone();
+        let token = master_token.clone();
+        async move {
+            let req = Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/project/{proj}/extend-trial"))
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(body.to_string()))?;
+            let resp = router.oneshot(req).await?;
+            let status = resp.status();
+            let bytes = resp.into_body().collect().await?.to_bytes();
+            let json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            Ok::<_, Box<dyn std::error::Error>>((status, json))
+        }
+    };
+
+    // 1. Missing metered subscription must refuse with NO_USAGE_SUBSCRIPTION_MESSAGE (#16134).
+    let no_metered_proj = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (
+               "_id", "version", "name", "slug", "paymentProviderPlanId", "planName",
+               "paymentProviderCustomerId", "paymentProviderSubscriptionId",
+               "paymentProviderMeteredSubscriptionId", "paymentProviderSubscriptionStatus",
+               "paymentProviderMeteredSubscriptionStatus"
+           ) VALUES ($1, 1, 'NoMetered', $2, 'price_growth_m', 'Growth', 'cus_1', 'sub_flat_only', NULL, 'unpaid', NULL)"#,
+    )
+    .bind(no_metered_proj)
+    .bind(format!("no-metered-{no_metered_proj}"))
+    .execute(&pool)
+    .await?;
+
+    let exact_target = Utc::now() + ChronoDuration::hours(36) + ChronoDuration::minutes(17);
+    let exact_target_secs =
+        DateTime::<Utc>::from_timestamp(exact_target.timestamp(), 0).ok_or("valid timestamp")?;
+
+    let (status, body) = send_extend(
+        no_metered_proj,
+        json!({ "data": { "trialEndsAt": exact_target_secs.to_rfc3339() } }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "reply: {body}");
+    assert_eq!(body["message"], NO_USAGE_SUBSCRIPTION_MESSAGE);
+    assert!(stripe.state.lock().extend_trial_calls.is_empty());
+
+    // 2. Unpaid project with cached unpaid state and a paused MonitorProbe.
+    let unpaid_proj = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (
+               "_id", "version", "name", "slug", "paymentProviderPlanId", "planName",
+               "paymentProviderCustomerId", "paymentProviderSubscriptionId",
+               "paymentProviderMeteredSubscriptionId", "paymentProviderSubscriptionStatus",
+               "paymentProviderMeteredSubscriptionStatus", "isBlocked"
+           ) VALUES ($1, 1, 'UnpaidTrial', $2, 'price_growth_m', 'Growth', 'cus_1', 'sub_flat_ext', 'sub_met_ext', 'unpaid', 'unpaid', false)"#,
+    )
+    .bind(unpaid_proj)
+    .bind(format!("unpaid-trial-{unpaid_proj}"))
+    .execute(&pool)
+    .await?;
+
+    // Warm PgAuthResolver's project-state cache so the project is cached as unpaid.
+    let cached_before = resolver
+        .get_project(&unpaid_proj.to_string())
+        .await?
+        .ok_or("expected project state")?;
+    assert!(
+        cached_before.is_subscription_unpaid,
+        "precondition: project must be cached as unpaid before extend_trial"
+    );
+
+    // Seed an enabled MonitorProbe set aside 10 minutes in the future.
+    let status_id = Uuid::new_v4();
+    let monitor_id = Uuid::new_v4();
+    let probe_id = Uuid::new_v4();
+    let mp_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority")
+           VALUES ($1, 1, $2, 'Operational', $3, '#22c55e', 1)"#,
+    )
+    .bind(status_id)
+    .bind(unpaid_proj)
+    .bind(format!("op-{status_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+           VALUES ($1, 1, $2, 'M', $3, 'Website', $4)"#,
+    )
+    .bind(monitor_id)
+    .bind(unpaid_proj)
+    .bind(format!("m-{monitor_id}"))
+    .bind(status_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "key", "name", "slug", "probeVersion", "isGlobalProbe", "projectId")
+           VALUES ($1, 1, $2, 'P', $3, '1.0.0', false, $4)"#,
+    )
+    .bind(probe_id)
+    .bind(format!("k-{probe_id}"))
+    .bind(format!("p-{probe_id}"))
+    .bind(unpaid_proj)
+    .execute(&pool)
+    .await?;
+    let set_aside_at = Utc::now() + ChronoDuration::minutes(10);
+    sqlx::query(
+        r#"INSERT INTO "MonitorProbe" ("_id", "version", "projectId", "monitorId", "probeId", "isEnabled", "nextPingAt")
+           VALUES ($1, 1, $2, $3, $4, true, $5)"#,
+    )
+    .bind(mp_id)
+    .bind(unpaid_proj)
+    .bind(monitor_id)
+    .bind(probe_id)
+    .bind(set_aside_at)
+    .execute(&pool)
+    .await?;
+
+    // Extend the trial to an exact non-midnight timestamp.
+    let (status, body) = send_extend(
+        unpaid_proj,
+        json!({ "data": { "trialEndsAt": exact_target_secs.to_rfc3339() } }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "unexpected reply: {body}");
+
+    // Provider received exact timestamp (no day rounding) with both flat and metered sub IDs.
+    {
+        let calls = &stripe.state.lock().extend_trial_calls;
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].subscription_id, "sub_flat_ext");
+        assert_eq!(
+            calls[0].metered_subscription_id.as_deref(),
+            Some("sub_met_ext")
+        );
+        assert_eq!(calls[0].trial_ends_at, exact_target_secs);
+    }
+
+    // DB stores exact timestamp and trialing statuses.
+    let row = sqlx::query(
+        r#"SELECT "trialEndsAt", "paymentProviderSubscriptionStatus", "paymentProviderMeteredSubscriptionStatus"
+           FROM "Project" WHERE "_id" = $1"#,
+    )
+    .bind(unpaid_proj)
+    .fetch_one(&pool)
+    .await?;
+    let stored_end: DateTime<Utc> = row
+        .try_get::<Option<DateTime<Utc>>, _>("trialEndsAt")?
+        .ok_or("expected trialEndsAt")?;
+    assert_eq!(stored_end, exact_target_secs);
+    assert_eq!(
+        row.try_get::<Option<String>, _>("paymentProviderSubscriptionStatus")?
+            .as_deref(),
+        Some("trialing")
+    );
+    assert_eq!(
+        row.try_get::<Option<String>, _>("paymentProviderMeteredSubscriptionStatus")?
+            .as_deref(),
+        Some("trialing")
+    );
+
+    // Cached unpaid plan was invalidated immediately (no stale 402!).
+    let cached_after = resolver
+        .get_project(&unpaid_proj.to_string())
+        .await?
+        .ok_or("expected project state")?;
+    assert!(
+        !cached_after.is_subscription_unpaid,
+        "extend_trial must invalidate cached unpaid state immediately"
+    );
+
+    // Paused MonitorProbe was resumed immediately and probe pending-work hint written.
+    let after_ping: DateTime<Utc> =
+        sqlx::query_scalar(r#"SELECT "nextPingAt" FROM "MonitorProbe" WHERE "_id" = $1"#)
+            .bind(mp_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        after_ping <= Utc::now() + ChronoDuration::seconds(2),
+        "paused probe must be made due immediately after extend_trial: {after_ping}"
+    );
+    let hint_raw = cache
+        .get(&probe_pending_work::key_for(&probe_id.to_string()))
+        .await?
+        .ok_or("expected probe pending-work hint after extend_trial")?;
+    let hint: ProbePendingWork = serde_json::from_str(&hint_raw)?;
+    assert_eq!(
+        hint.flags.get(probe_pending_work::feature::MONITORS),
+        Some(&true)
     );
 
     Ok(())
