@@ -9,13 +9,13 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::pipelines::InvestigationRecord;
+use crate::store::pipelines::apply_tool_action_decision;
 use crate::store::pipelines::{
     truncate_chars, AiPipelineStore, AiRunEventRecord, AiRunRecord, AiRunUpdate,
     AppendRunEventInput, ApprovalDecisionInput, ApprovalDecisionRecord, BeginInvestigationInput,
     CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
     CreateConversationMessageInput, UpsertConversationInput,
 };
-use crate::store::pipelines_memory::apply_tool_action_decision;
 
 impl PgAiPipelinesStore {
     pub(super) async fn pg_upsert_conversation(

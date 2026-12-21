@@ -247,7 +247,7 @@ async fn post_mcp_tool_call(
 fn all_ten_tools_are_in_data_security_toolset_and_respect_write_policy() {
     let catalog = McpCatalog::build_from_schema_ir();
 
-    // Listed in the catalog and in the `data-security` toolset, never in TOOLS_NOT_OFFERED_YET.
+    // Listed in the catalog and in the `data-security` toolset, never in RETIRED_LEGACY_TOOL_ALIASES.
     let ds_tools: Vec<String> = catalog
         .list_tools(Some(&["data-security"]), WritePolicy::default())
         .into_iter()
@@ -260,8 +260,8 @@ fn all_ten_tools_are_in_data_security_toolset_and_respect_write_policy() {
             "{name} not in data-security toolset"
         );
         assert!(
-            !TOOLS_NOT_OFFERED_YET.contains(&name),
-            "{name} still in TOOLS_NOT_OFFERED_YET"
+            !RETIRED_LEGACY_TOOL_ALIASES.contains(&name),
+            "{name} still in RETIRED_LEGACY_TOOL_ALIASES"
         );
     }
 

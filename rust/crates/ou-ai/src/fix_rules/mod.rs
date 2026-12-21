@@ -8,11 +8,10 @@
 //!   the rule fixes without asking and names its runbooks ([`crate::auto_remediation::plan_runner`]).
 //!   OneUptime AI also works out a fix through the rule's MCP servers - all of the project's
 //!   when it names none - whose changes it proposes, or makes when the rule fixes without asking
-//!   and names its servers ([`crate::auto_remediation::mcp_fix_runner`]). With no rule set up,
-//!   OneUptime AI does both for every new record, and proposes what it finds. The rest of such a
-//!   fix - commands on the rule's Runner or through a cluster's or a host's AI agent - starts
-//!   nothing on this server yet (#14876, #14877): a rule that gets none of its fix says that its
-//!   AI run did not start.
+//!   and names its servers ([`crate::auto_remediation::mcp_fix_runner`]), as well as autonomous
+//!   command plans on a Runner, Kubernetes cluster, or host AI agent
+//!   ([`crate::auto_remediation::execution_runner`]). With no rule set up, OneUptime AI runs
+//!   runbook and MCP proposals for every new record and asks for approval before acting.
 //! - A rule acts once on an incident or alert, and one gets at most
 //!   [`MAX_SUGGESTIONS_PER_SUBJECT`] fixes.
 //!

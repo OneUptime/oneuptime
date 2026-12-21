@@ -255,7 +255,6 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
             user_id: None,
             ai_run_id: None,
             allow_mutations: false,
-            allowed_label_ids: Vec::new(),
             shared_report_of: None,
         },
     );
@@ -407,11 +406,11 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
         .with_clickhouse_client(fake_ch),
     );
     state.register_project(project_id.to_string(), 10_000);
-    let app = pipelines::build_pipelines_router(state);
+    let app = pipelines::build_test_pipelines_router_without_auth(state);
 
     let (st_missing, _) = post_json(
         &app,
-        "/auto-remediation/approve",
+        "/api/auto-remediation/approve",
         json!({"projectId": project_id.to_string()}),
     )
     .await?;
@@ -419,7 +418,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
 
     let (st_not_found, _) = post_json(
         &app,
-        "/auto-remediation/approve",
+        "/api/auto-remediation/approve",
         json!({"projectId": project_id.to_string(), "suggestionId": Uuid::new_v4().to_string()}),
     )
     .await?;
@@ -455,7 +454,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     // Wrong fingerprint -> 409 Conflict.
     let (st_bad_fp, _) = post_json(
         &app,
-        "/auto-remediation/approve",
+        "/api/auto-remediation/approve",
         json!({
             "projectId": project_id.to_string(),
             "suggestionId": risky_sug_id.to_string(),
@@ -473,7 +472,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     // 1st approval records first approver and waits for 2nd.
     let (st_first, body_first) = post_json(
         &app,
-        "/auto-remediation/approve",
+        "/api/auto-remediation/approve",
         json!({
             "projectId": project_id.to_string(),
             "suggestionId": risky_sug_id.to_string(),
@@ -489,7 +488,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     // Same user trying 2nd approval -> 400 BadData.
     let (st_same, _) = post_json(
         &app,
-        "/auto-remediation/approve",
+        "/api/auto-remediation/approve",
         json!({
             "projectId": project_id.to_string(),
             "suggestionId": risky_sug_id.to_string(),
@@ -510,7 +509,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     .await?;
     let (st_second, body_second) = post_json(
         &app,
-        "/auto-remediation/approve",
+        "/api/auto-remediation/approve",
         json!({
             "projectId": project_id.to_string(),
             "suggestionId": risky_sug_id.to_string(),
@@ -719,7 +718,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     // Sending BOTH incidentId and alertId is refused (400).
     let (st_both, _) = post_json(
         &app,
-        "/ai-first-responder/page-now",
+        "/api/ai-first-responder/page-now",
         json!({
             "projectId": project_id.to_string(),
             "incidentId": incident_id.to_string(),
@@ -731,7 +730,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
 
     let (st_page, body_page) = post_json(
         &app,
-        "/ai-first-responder/page-now",
+        "/api/ai-first-responder/page-now",
         json!({
             "projectId": project_id.to_string(),
             "incidentId": incident_id.to_string()

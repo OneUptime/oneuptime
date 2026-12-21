@@ -10,10 +10,13 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
+use ou_ai::governance::{AIBillingService, AlwaysSucceedCharger};
+use ou_ai::llm::LLMClient;
 use ou_ai::unified_approval::build_unified_approval_router;
-use ou_ai::{AiState, LLMProviderConfig, LlmType};
+use ou_ai::{AiState, LLMProviderConfig, LlmType, PgAiPipelinesStore};
 use ou_app::approval_inbox::{approval_inbox_state, ApprovalInboxParts};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_cache::LocalCacheBackend;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{
@@ -268,16 +271,25 @@ async fn inbox() -> Result<Option<Inbox>, Box<dyn std::error::Error + Send + Syn
     )));
     let workflow_engine = Arc::new(workflow);
 
+    let ai_billing = Arc::new(AIBillingService::new(
+        Arc::new(LocalCacheBackend::new(100)),
+        Arc::new(AlwaysSucceedCharger),
+    ));
     let ai = Arc::new(
-        AiState::new(LLMProviderConfig {
-            llm_type: LlmType::OpenAI,
-            api_key: None,
-            base_url: None,
-            model_name: None,
-            is_global_provider: true,
-            request_timeout_in_seconds: None,
-            azure_api_version: None,
-        })
+        AiState::with_pipeline_store(
+            LLMProviderConfig {
+                llm_type: LlmType::OpenAI,
+                api_key: None,
+                base_url: None,
+                model_name: None,
+                is_global_provider: true,
+                request_timeout_in_seconds: None,
+                azure_api_version: None,
+            },
+            ai_billing,
+            Arc::new(LLMClient::new()),
+            Arc::new(PgAiPipelinesStore::new(pool.clone())),
+        )
         .with_auth_resolver(auth),
     );
     let state = approval_inbox_state(

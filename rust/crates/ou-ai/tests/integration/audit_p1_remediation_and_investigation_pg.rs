@@ -13,7 +13,7 @@ use axum::http::{Method, Request, StatusCode};
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use ou_ai::investigation::resolve_project_llm_provider_config;
-use ou_ai::pipelines::build_pipelines_router;
+use ou_ai::pipelines::build_app_pipelines_router;
 use ou_ai::store::{AiPipelineStore, PgAiPipelinesStore};
 use ou_ai::unified_approval::{ApprovalContext, ApprovalSource, AutoRemediationApprovals};
 use ou_ai::{AiState, LLMProviderConfig, LlmType};
@@ -264,7 +264,7 @@ async fn auto_remediation_approve_and_dismiss_enforce_server_products_cas_race_a
             false,
         ));
         state.register_project(project_id.to_string(), 10_000);
-        build_pipelines_router(Arc::new(state))
+        build_app_pipelines_router(Arc::new(state))
     };
 
     let post_json = |router: axum::Router, path: &str, payload: Value| {
@@ -329,7 +329,7 @@ async fn auto_remediation_approve_and_dismiss_enforce_server_products_cas_race_a
     let no_runbooks = make_router("incidents,alerts");
     let (st, body) = post_json(
         no_runbooks,
-        "/auto-remediation/approve",
+        "/api/auto-remediation/approve",
         json!({ "projectId": project_id, "suggestionId": rb_sug }),
     )
     .await?;
@@ -343,7 +343,7 @@ async fn auto_remediation_approve_and_dismiss_enforce_server_products_cas_race_a
     let no_incidents = make_router("alerts,runbooks");
     let (st_app, body_app) = post_json(
         no_incidents.clone(),
-        "/auto-remediation/approve",
+        "/api/auto-remediation/approve",
         json!({ "projectId": project_id, "suggestionId": rb_sug }),
     )
     .await?;
@@ -354,7 +354,7 @@ async fn auto_remediation_approve_and_dismiss_enforce_server_products_cas_race_a
     );
     let (st_dis, body_dis) = post_json(
         no_incidents,
-        "/auto-remediation/dismiss",
+        "/api/auto-remediation/dismiss",
         json!({ "projectId": project_id, "suggestionId": rb_sug }),
     )
     .await?;
@@ -368,7 +368,7 @@ async fn auto_remediation_approve_and_dismiss_enforce_server_products_cas_race_a
     let no_alerts = make_router("incidents,runbooks");
     let (st_alert_dis, body_alert_dis) = post_json(
         no_alerts,
-        "/auto-remediation/dismiss",
+        "/api/auto-remediation/dismiss",
         json!({ "projectId": project_id, "suggestionId": alert_sug }),
     )
     .await?;
@@ -382,7 +382,7 @@ async fn auto_remediation_approve_and_dismiss_enforce_server_products_cas_race_a
     let all_on = make_router("incidents,alerts,runbooks");
     let (st_ok, body_ok) = post_json(
         all_on.clone(),
-        "/auto-remediation/dismiss",
+        "/api/auto-remediation/dismiss",
         json!({ "projectId": project_id, "suggestionId": rb_sug }),
     )
     .await?;
@@ -402,12 +402,12 @@ async fn auto_remediation_approve_and_dismiss_enforce_server_products_cas_race_a
     let (res_approve, res_dismiss) = tokio::join!(
         post_json(
             all_on.clone(),
-            "/auto-remediation/approve",
+            "/api/auto-remediation/approve",
             json!({ "projectId": project_id, "suggestionId": race_sug }),
         ),
         post_json(
             all_on,
-            "/auto-remediation/dismiss",
+            "/api/auto-remediation/dismiss",
             json!({ "projectId": project_id, "suggestionId": race_sug }),
         ),
     );

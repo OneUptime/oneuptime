@@ -15,7 +15,9 @@ use regex_automata::meta::Regex;
 use regex_automata::util::captures::Captures;
 use regex_automata::Input;
 
-use crate::private_key_blocks::replace_private_key_blocks;
+use crate::private_key_blocks::{
+    replace_private_key_blocks, replace_private_key_blocks_including_truncated,
+};
 use crate::{looks_like_secret_code_text, REDACTED};
 
 /// JavaScript's white space and line terminators, the characters `\s` matches, for a class.
@@ -312,6 +314,90 @@ pub fn redact_log_string(value: &str) -> String {
     // `private-key-block`.
     text = replace_private_key_blocks(&text, REDACTED).text;
     rules.url_basic_auth.apply(&text)
+}
+
+/// Additional key words redacted by [`redact_strict_text`] beyond Node's `LogRedaction.ts`
+/// (`account_key`, `signing_key`, `connection_string`, `dsn`).
+const STRICT_EXTRA_WORDS: &str = "account[_-]?key|signing[_-]?key|connection[_-]?string|dsn";
+
+/// Fast pre-check for [`STRICT_RULES`]: skips extra scans when none of the extra tokens or keys
+/// appear in the text.
+static STRICT_HINT: LazyLock<Pattern> = LazyLock::new(|| {
+    Pattern::new(&format!(
+        r"(?i-u:{STRICT_EXTRA_WORDS}|oumcp_(?:at|rt|ac|cs)_)|sk-"
+    ))
+});
+
+/// Additional rules applied by [`redact_strict_text`] on top of [`redact_log_string`].
+struct StrictRules {
+    extra_json_string_member: PatternRule,
+    extra_key_value_text: Pattern,
+    mcp_oauth_token: PatternRule,
+    llm_api_key: PatternRule,
+}
+
+static STRICT_RULES: LazyLock<StrictRules> = LazyLock::new(|| {
+    let escaped_char = r"\\[^\n\r\x{2028}\x{2029}]";
+    let member_parts: &'static [Part] = &[
+        Part::Text("\""),
+        Part::Group(1),
+        Part::Text("\""),
+        Part::Group(2),
+        Part::Text("\""),
+        REDACTED_PART,
+        Part::Text("\""),
+    ];
+    StrictRules {
+        extra_json_string_member: PatternRule::new(
+            &format!(
+                r#""({KEY_PART}(?i-u:{STRICT_EXTRA_WORDS}){KEY_PART})"([{WS}]*:[{WS}]*)"(?:[^"\\]|{escaped_char})*""#
+            ),
+            member_parts,
+        ),
+        extra_key_value_text: Pattern::new(&format!(
+            r#"(?-u:\b)({KEY_PART}(?i-u:{STRICT_EXTRA_WORDS}){KEY_PART})([{WS}]*[=:][{WS}]*)("[^"]*"|'[^']*'|(?i-u:bearer|basic|token)[{WS}]+(?:\[REDACTED\]|[^{WS},;&)\]}}"'])+|(?:\[REDACTED\]|[^{WS},;&)\]}}"'])+)"#
+        )),
+        mcp_oauth_token: PatternRule::new(
+            r"(?-u:\b)oumcp_(?:at|rt|ac|cs)_[A-Za-z0-9_-]{16,}",
+            &[REDACTED_PART],
+        ),
+        llm_api_key: PatternRule::new(
+            r"(?-u:\b)sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}",
+            &[REDACTED_PART],
+        ),
+    }
+});
+
+/// Superset of [`redact_log_string`] for outbound event payloads (SSE, webhooks, closed-loop
+/// notifications): redacts truncated PEM private key blocks without a closing `END` marker,
+/// applies all [`redact_log_string`] rules, and also redacts OneUptime MCP OAuth tokens
+/// (`oumcp_*`), OpenAI/Anthropic API keys (`sk-*`), and additional credential key words
+/// (`account_key`, `signing_key`, `connection_string`, `dsn`).
+pub fn redact_strict_text(value: &str) -> String {
+    if value.is_empty() {
+        return String::new();
+    }
+    let mut text = replace_private_key_blocks_including_truncated(value, REDACTED).text;
+    let strict = &*STRICT_RULES;
+    if STRICT_HINT.is_match(&text) {
+        text = strict.extra_json_string_member.apply(&text);
+        text = replace_all(&text, &strict.extra_key_value_text, |t, captures| {
+            if group(t, captures, 3) == REDACTED {
+                return None;
+            }
+            Some(format!(
+                "{}{}{REDACTED}",
+                group(t, captures, 1),
+                group(t, captures, 2)
+            ))
+        });
+    }
+    text = redact_log_string(&text);
+    if !STRICT_HINT.is_match(&text) {
+        return text;
+    }
+    text = strict.mcp_oauth_token.apply(&text);
+    strict.llm_api_key.apply(&text)
 }
 
 /// Rewrites every match a hand-read rule finds: `find(text, at)` says whether one starts at
@@ -621,8 +707,10 @@ mod tests {
     #[test]
     fn every_pattern_compiles() {
         let rules = &*RULES;
+        let strict = &*STRICT_RULES;
         for pattern in [
             &*HINT,
+            &*STRICT_HINT,
             &rules.json_string_member.pattern,
             &rules.json_number_member.pattern,
             &rules.internal_key,
@@ -638,6 +726,10 @@ mod tests {
             &rules.cloud_ai_agent_key.pattern,
             &rules.telegram_bot_token_path.pattern,
             &rules.url_basic_auth.pattern,
+            &strict.extra_json_string_member.pattern,
+            &strict.extra_key_value_text,
+            &strict.mcp_oauth_token.pattern,
+            &strict.llm_api_key.pattern,
         ] {
             assert!(pattern.0.is_some());
         }
@@ -672,5 +764,40 @@ mod tests {
             out,
             r#"{\"secret\": \"[REDACTED]\", \"password\": \"[REDACTED]\", \"token\": \"[REDACTED]\".}"#
         );
+    }
+
+    #[test]
+    fn strict_text_redacts_extra_tokens_keys_truncated_pems_and_is_idempotent() {
+        assert_eq!(redact_strict_text(""), "");
+        assert_eq!(
+            redact_strict_text("oumcp_at_abcdefghijklmnopqrstuvwxyz"),
+            REDACTED
+        );
+        assert_eq!(
+            redact_strict_text("sk-proj-abcdefghijklmnopqrstuvwxyz1234"),
+            REDACTED
+        );
+        assert_eq!(
+            redact_strict_text("sk-ant-abcdefghijklmnopqrstuvwxyz1234"),
+            REDACTED
+        );
+        assert_eq!(
+            redact_strict_text(
+                r#"{"connectionString":"Server=x;Pwd=123"} account_key=abc123 dsn=https://u:p@h/1"#
+            ),
+            r#"{"connectionString":"[REDACTED]"} account_key=[REDACTED] dsn=[REDACTED]"#
+        );
+        // Already-redacted extra keys must stay `[REDACTED]` without double-bracketing,
+        // and embedded `[REDACTED]` inside a value (e.g. a partially-redacted URL) must not
+        // split the value at `]`.
+        assert_eq!(redact_strict_text("dsn=[REDACTED]"), "dsn=[REDACTED]");
+        assert_eq!(
+            redact_strict_text("dsn=https://u:[REDACTED]@h/1"),
+            "dsn=[REDACTED]"
+        );
+        assert_eq!(redact_strict_text("[dsn=secret]"), "[dsn=[REDACTED]]");
+        let once = redact_strict_text("signing_key=mysecret12345");
+        assert_eq!(once, "signing_key=[REDACTED]");
+        assert_eq!(redact_strict_text(&once), once);
     }
 }

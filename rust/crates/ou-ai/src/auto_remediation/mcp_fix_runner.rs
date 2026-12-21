@@ -125,10 +125,9 @@ const fn question(mode: McpFixMode) -> &'static str {
     }
 }
 
-/// Works the claimed `RemediationExecution` run `run_id` (`executeRemediation`'s start): a fix
-/// through MCP servers is worked out here. A round of commands on a cluster, a resource or a
-/// Runner is not composed on this server yet (#14877): its run ends at once, saying so, and the
-/// sweep over stranded fixes settles the round.
+/// Works the claimed `RemediationExecution` run `run_id` (`executeRemediation`'s entry point):
+/// dispatches MCP tool-call suggestions to `execute_mcp_fix` and autonomous command-plan rounds
+/// (on a cluster, resource, or Runner) to [`super::execution_runner::execute_command_plan`].
 pub(crate) async fn execute_remediation(
     services: &QueuedRunServices,
     remediation: &RemediationServices,

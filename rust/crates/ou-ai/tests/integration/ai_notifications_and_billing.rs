@@ -32,8 +32,8 @@ use ou_ai::notifications::{
     PROJECT_AI_DAILY_LIMIT_OWNER_FREQUENCY_SENTENCE,
 };
 use ou_ai::pipelines::{
-    build_pipelines_router, AiState, ClosedLoopEventNotification, ClosedLoopEventPublisher,
-    CodeFixTaskRecord,
+    build_test_pipelines_router_without_auth, AiState, ClosedLoopEventNotification,
+    ClosedLoopEventPublisher, CodeFixTaskRecord,
 };
 use ou_ai::service::{AiLogRequest, AiService, ProjectLlm};
 use ou_ai::store::pg::PgAiStore;
@@ -1174,7 +1174,7 @@ async fn no_closed_loop_event_is_made_up_for_triage_a_revert_or_a_workers_status
             pull_request_url: None,
         })
         .await?;
-    let app = build_pipelines_router(Arc::clone(&state));
+    let app = build_test_pipelines_router_without_auth(Arc::clone(&state));
 
     // 1. Polling the insight triage panel reads the insight's run: it starts no model call and
     //    sends no event (an insight that is not there is not found).
@@ -1183,7 +1183,7 @@ async fn no_closed_loop_event_is_made_up_for_triage_a_revert_or_a_workers_status
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/ai-insight/triage-run")
+                .uri("/api/ai-insight/triage-run")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
@@ -1205,7 +1205,7 @@ async fn no_closed_loop_event_is_made_up_for_triage_a_revert_or_a_workers_status
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/ai-insight/deploy-regression-revert")
+                .uri("/api/ai-insight/deploy-regression-revert")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({

@@ -1,4 +1,4 @@
-//! Chat providers, first-responder paging, postmortems/notes, AI insights, and auto-remediation handlers.
+//! First-responder paging, AI insights, and auto-remediation pipeline handlers.
 
 use super::*;
 use crate::auto_remediation::approval::{Approver, Decision, Person};
@@ -11,7 +11,7 @@ use crate::auto_remediation::round::{
 };
 use crate::auto_remediation::suggestion::Subject;
 use crate::fix_rules::{evaluate_rules_for_alert, evaluate_rules_for_incident};
-use crate::governance::{AI_INCIDENT_CALL_SUMMARY_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE};
+use crate::governance::AI_REMEDIATION_EXECUTION_FEATURE;
 use crate::investigation::release_first_responder_holds_in_pg_with_feed;
 use crate::investigation_report::did_not_finish;
 use crate::remediation::{
@@ -26,7 +26,7 @@ use crate::unified_approval::auto_remediation::{
 };
 use crate::viewer::{Signal, Viewer};
 use crate::AiError;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::Json;
 use chrono::{DateTime, Utc};
@@ -36,21 +36,6 @@ use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
-
-pub(super) async fn chat_providers(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id =
-        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Read)?;
-    let list = state
-        .pipeline_store
-        .list_chat_providers(project_id.as_deref())
-        .await?;
-    Ok(Json(json!({ "providers": list })))
-}
 
 // --- Fixes OneUptime AI offers from an investigation, a trace, a profile or a service ---
 
@@ -168,133 +153,6 @@ pub(super) async fn first_responder_page_now(
         "paged": false,
         "holdReleased": false
     })))
-}
-
-// --- Postmortems & Notes handlers ---
-
-pub(super) async fn generate_incident_postmortem(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Path(incident_id): Path<String>,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    let pm = state
-        .generate_text(
-            &project_id,
-            "Postmortem Generation",
-            &format!("Generate postmortem for incident {incident_id}"),
-            Some(&incident_id),
-            None,
-        )
-        .await?;
-    Ok(Json(json!({
-        "incidentId": incident_id,
-        "postmortem": pm
-    })))
-}
-
-pub(super) async fn generate_incident_note(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Path(incident_id): Path<String>,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    let note = state
-        .generate_text(
-            &project_id,
-            "Incident Note Generation",
-            &format!("Draft operator note for incident {incident_id}"),
-            Some(&incident_id),
-            None,
-        )
-        .await?;
-    Ok(Json(json!({ "incidentId": incident_id, "note": note })))
-}
-
-pub(super) async fn generate_episode_postmortem(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Path(episode_id): Path<String>,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    let pm = state
-        .generate_text(
-            &project_id,
-            "Episode Postmortem Generation",
-            &format!("Generate postmortem for incident episode {episode_id}"),
-            None,
-            None,
-        )
-        .await?;
-    Ok(Json(json!({ "episodeId": episode_id, "postmortem": pm })))
-}
-
-pub(super) async fn generate_alert_note(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Path(alert_id): Path<String>,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    let note = state
-        .generate_text(
-            &project_id,
-            "Alert Note Generation",
-            &format!("Draft note for alert {alert_id}"),
-            None,
-            Some(&alert_id),
-        )
-        .await?;
-    Ok(Json(json!({ "alertId": alert_id, "note": note })))
-}
-
-pub(super) async fn generate_maintenance_note(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Path(maintenance_id): Path<String>,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    let note = state
-        .generate_text(
-            &project_id,
-            "Scheduled Maintenance Note Generation",
-            &format!("Draft update note for maintenance {maintenance_id}"),
-            None,
-            None,
-        )
-        .await?;
-    Ok(Json(
-        json!({ "scheduledMaintenanceId": maintenance_id, "note": note }),
-    ))
-}
-
-pub(super) async fn generate_call_summary(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Path(call_id): Path<String>,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    let summary = state
-        .generate_text(
-            &project_id,
-            AI_INCIDENT_CALL_SUMMARY_FEATURE,
-            &format!("Summarize incident call {call_id}"),
-            opt_str(&body, "incidentId"),
-            None,
-        )
-        .await?;
-    Ok(Json(json!({ "callId": call_id, "summary": summary })))
 }
 
 // --- AI Insights & Exceptions handlers ---

@@ -268,6 +268,6 @@ fn all_twelve_setup_tools_are_listed_with_who_is_told_read_only_and_none_not_off
                 "{tool}"
             );
         }
-        assert!(!TOOLS_NOT_OFFERED_YET.contains(&tool), "{tool}");
+        assert!(!RETIRED_LEGACY_TOOL_ALIASES.contains(&tool), "{tool}");
     }
 }

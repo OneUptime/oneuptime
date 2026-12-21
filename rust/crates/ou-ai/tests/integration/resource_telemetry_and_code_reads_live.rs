@@ -76,7 +76,6 @@ fn caller(project: Uuid) -> ToolCallerContext {
         user_id: None,
         ai_run_id: None,
         allow_mutations: false,
-        allowed_label_ids: Vec::new(),
         shared_report_of: None,
     }
 }

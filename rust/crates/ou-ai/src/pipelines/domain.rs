@@ -12,25 +12,26 @@ use crate::code_task::RepositoryReaders;
 use crate::external_mcp::check::ExternalMcpSettings;
 use crate::external_mcp::store::ExternalMcpServerStore;
 use crate::external_mcp::toolkit::ExternalMcpAccess;
+#[cfg(any(test, feature = "testkit"))]
+use crate::governance::AlwaysSucceedCharger;
 use crate::governance::{
     get_daily_usage_lanes, untrusted_line, AIBillingService, AiDailyUsageCounter,
-    AlwaysSucceedCharger, AutoRechargeCharger, LlmLogEntry, LlmLogStatus, LlmLogStore,
-    ProjectBillingState, AI_BALANCE_INSUFFICIENT_MESSAGE, AI_DISABLED_MESSAGE,
+    AutoRechargeCharger, LlmLogEntry, LlmLogStatus, LlmLogStore, ProjectBillingState,
+    AI_BALANCE_INSUFFICIENT_MESSAGE, AI_DISABLED_MESSAGE,
 };
-use crate::investigation::resolve_project_llm_provider_config;
-use crate::llm::{
-    DnsLookup, LLMClient, LLMCompletionRequest, LLMMessage, LLMProviderConfig, LlmType,
-    SystemDnsLookup, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
-};
+#[cfg(any(test, feature = "testkit"))]
+use crate::llm::LLMClient;
+use crate::llm::{DnsLookup, LLMProviderConfig, LlmType, SystemDnsLookup};
 use crate::notifications::{
     AiCreditsUsedUpOwnerNotice, AiNotificationSender, NoopAiNotificationSender,
 };
-use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::run_limits::{AiRunLimitsSource, PgAiRunLimitsReader};
-use crate::service::{AiLogRequest, ProjectLlm};
+use crate::service::ProjectLlm;
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::InMemoryAiPipelinesStore;
 use crate::store::{
-    is_unowned_global_provider, AiLogStore, AiPipelineStore, InMemoryAiPipelinesStore,
-    LlmLogRecord, LlmLogStatus as StoreLlmLogStatus, LlmProviderStore, ProjectAiStore,
+    is_unowned_global_provider, AiLogStore, AiPipelineStore, LlmLogRecord,
+    LlmLogStatus as StoreLlmLogStatus, LlmProviderStore, ProjectAiStore,
 };
 use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
 use crate::toolbox::{ClickHouseQueryClient, ProjectScopedToolExecutor};
@@ -38,7 +39,9 @@ use crate::AiError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_base_api::AuthResolver;
-use ou_cache::{AtomicCacheBackend, DistributedLock, LocalCacheBackend};
+use ou_cache::AtomicCacheBackend;
+#[cfg(any(test, feature = "testkit"))]
+use ou_cache::{DistributedLock, LocalCacheBackend};
 use ou_code_host::github::app::GitHubApp;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
@@ -714,7 +717,9 @@ pub(super) fn agentic_runner_for(
 
 impl AiState {
     /// Creates an `AiState` with in-process lock, default billing charger, default LLM client,
-    /// and an in-memory pipeline store.
+    /// and an in-memory pipeline store (test-only; production builds use
+    /// [`Self::with_pipeline_store`]).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new(default_provider: LLMProviderConfig) -> Self {
         let cache = Arc::new(LocalCacheBackend::new(1_000));
         let lock: Arc<dyn DistributedLock> = cache;
@@ -724,7 +729,9 @@ impl AiState {
     }
 
     /// Creates an `AiState` with custom billing service and LLM completion backend,
-    /// using an in-memory pipeline store.
+    /// using an in-memory pipeline store (test-only; production builds use
+    /// [`Self::with_pipeline_store`]).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_backends(
         default_provider: LLMProviderConfig,
         billing: Arc<AIBillingService>,
@@ -1195,26 +1202,6 @@ impl AiState {
         self
     }
 
-    /// Resolves the project's configured `LLMProviderConfig` from PostgreSQL (decrypting
-    /// `apiKey` when encrypted), falling back to `self.default_provider` when running without
-    /// a Postgres-backed provider row.
-    pub(super) async fn resolve_provider_config(&self, project_id: &str) -> LLMProviderConfig {
-        if let (Some(pool), Ok(pid)) = (
-            self.pipeline_store.pg_pool(),
-            Uuid::parse_str(project_id.trim()),
-        ) {
-            let (enc, prev) = self
-                .pipeline_store
-                .encryption_keys()
-                .map(|(s, p)| (Some(s), p))
-                .unwrap_or((None, None));
-            if let Ok(cfg) = resolve_project_llm_provider_config(pool, pid, None, enc, prev).await {
-                return cfg;
-            }
-        }
-        self.default_provider.clone()
-    }
-
     pub(super) fn auth_required(&self) -> bool {
         self.require_auth || self.auth_resolver.is_some()
     }
@@ -1467,85 +1454,6 @@ impl AiState {
                 "Failed to persist pipeline LlmLog row"
             );
         }
-    }
-
-    /// Runs a single prompt completion through the configured backend with redaction and logging.
-    pub(super) async fn generate_text(
-        &self,
-        project_id: &str,
-        feature: &str,
-        prompt: &str,
-        incident_id: Option<&str>,
-        alert_id: Option<&str>,
-    ) -> Result<String, AiError> {
-        let safe_prompt = ToolResultSerializer::redact_and_omit_embedded_data(
-            prompt,
-            RedactionOptions::default(),
-        )
-        .text;
-        if let Some(project_llm) = &self.project_llm {
-            let project_uuid = Uuid::parse_str(project_id.trim())
-                .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
-            let mut request = AiLogRequest::new(
-                project_uuid,
-                feature,
-                vec![
-                    LLMMessage::system(
-                        "You are OneUptime AI SRE assistant. Be concise and factual.",
-                    ),
-                    LLMMessage::user(safe_prompt),
-                ],
-            );
-            request.incident_id = incident_id.and_then(|id| Uuid::parse_str(id.trim()).ok());
-            request.alert_id = if request.incident_id.is_some() {
-                None
-            } else {
-                alert_id.and_then(|id| Uuid::parse_str(id.trim()).ok())
-            };
-            request.temperature = Some(0.2);
-            request.max_tokens = Some(1_024);
-            request.request_timeout_in_ms = Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS);
-            request.request_retries = Some(0);
-            request.protect_request_parameters = true;
-            request.store_error_details = false;
-            let answer = project_llm.execute_with_logging(request).await?;
-            return Ok(answer.content);
-        }
-        self.gate_ai_call(project_id, feature, incident_id, alert_id)
-            .await?;
-        let started_at = Utc::now();
-        let provider_cfg = self.resolve_provider_config(project_id).await;
-        let fallback_model = provider_cfg.llm_type.default_model().to_string();
-        let req = LLMCompletionRequest {
-            messages: vec![
-                LLMMessage::system("You are OneUptime AI SRE assistant. Be concise and factual."),
-                LLMMessage::user(safe_prompt),
-            ],
-            temperature: Some(0.2),
-            max_tokens: Some(1_024),
-            additional_params: None,
-            tools: None,
-            request_timeout_in_ms: None,
-            request_retries: Some(0),
-            protect_request_parameters: true,
-            include_provider_error_details: false,
-            prompt_cache_key: None,
-            llm_provider_config: provider_cfg,
-        }
-        .into_interactive();
-        let resp = self.llm_backend.complete(&req).await?;
-        let usage = resp.usage.unwrap_or_default();
-        self.record_usage_and_log_with_timing(
-            project_id,
-            feature,
-            resp.model_name.as_deref().unwrap_or(&fallback_model),
-            &usage,
-            incident_id,
-            alert_id,
-            started_at,
-        )
-        .await;
-        Ok(resp.content)
     }
 
     /// Returns or creates the CAS settle-once `RemediationHandoff` for an investigation.

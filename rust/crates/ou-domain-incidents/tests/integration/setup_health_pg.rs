@@ -1051,7 +1051,6 @@ async fn oneuptime_ai_reads_setup_health_as_the_page_shows_it_with_where_each_is
             user_id: None,
             ai_run_id: None,
             allow_mutations: false,
-            allowed_label_ids: Vec::new(),
             shared_report_of: None,
         },
     )

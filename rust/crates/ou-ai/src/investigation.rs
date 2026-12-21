@@ -583,8 +583,8 @@ async fn mcp_servers(
         })
 }
 
-/// What a security case's response is told it is. Its own triage and response are not ported
-/// here (#14511).
+/// System persona for a security case first-look investigation. Security case triage and
+/// response routes themselves are served by `ou-domain-platform`.
 const SECURITY_CASE_PERSONA: &str = "You are OneUptime AI. A security case needs a first look: investigate it with your read tools and write a short note for the people who will work on it - what happened, the evidence for it, each factual claim carrying its [C#] citation, up to 5 causes you ruled out and why, and the next steps. If the evidence is inconclusive, say so plainly. You are read-only: never claim to have changed anything.";
 
 /// Investigates a claimed run to its end (`AIInvestigationEngine.executeRun`): what the team
@@ -685,7 +685,6 @@ pub async fn run_agentic_investigation(
                     user_id: run.user_id,
                     ai_run_id: Some(run_id),
                     allow_mutations: false,
-                    allowed_label_ids: Vec::new(),
                     shared_report_of: Some(subject_id),
                 },
             )),
@@ -1147,10 +1146,10 @@ fn executed(
     }
 }
 
-/// Why a run that was to work out a fix ends at once: a round of commands on a cluster, a
-/// resource or a Runner (#14877).
+/// Message used when a `Remediation*` run is claimed by a worker that has no remediation
+/// services configured (or an unrecognized remediation run type).
 pub(crate) const FIXES_NOT_WORKED_OUT: &str =
-    "OneUptime AI does not work out fixes by itself on this server yet, so nothing was changed.";
+    "OneUptime AI remediation services are not configured on this worker, so nothing was changed.";
 
 /// Ends a claimed run that cannot be run, for good, with why.
 pub(crate) async fn refuse_run(pool: &PgPool, project_id: Uuid, run_id: Uuid, why: &str) -> String {
@@ -1243,8 +1242,9 @@ pub async fn execute_queued_ai_run(
                     .await;
             }
         }
-        // A run that was to compose a fix's commands is no investigation: it ends saying so,
-        // and posts nothing (#14877).
+        // A remediation run that was not handled above (e.g. remediation services unavailable on
+        // this worker or an unknown `Remediation*` run type) is not an investigation: refuse it
+        // cleanly without posting an investigation report.
         let is_fix = run_type.is_some_and(|run_type| run_type.starts_with("Remediation"));
         let (kind, sid) = if is_fix {
             return Err(refuse_run(pool, pid, rid, FIXES_NOT_WORKED_OUT).await);

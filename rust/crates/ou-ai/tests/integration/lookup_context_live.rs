@@ -219,7 +219,6 @@ async fn lookup_context_answers_what_its_type_asks_of_the_project() -> TestResul
             user_id: None,
             ai_run_id: None,
             allow_mutations: false,
-            allowed_label_ids: Vec::new(),
             shared_report_of: None,
         },
     );

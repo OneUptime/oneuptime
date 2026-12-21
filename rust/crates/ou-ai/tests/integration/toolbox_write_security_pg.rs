@@ -96,7 +96,6 @@ fn caller_ctx(project_id: Uuid, user_id: Uuid) -> ToolCallerContext {
         user_id: Some(user_id),
         ai_run_id: None,
         allow_mutations: true,
-        allowed_label_ids: Vec::new(),
         shared_report_of: None,
     }
 }

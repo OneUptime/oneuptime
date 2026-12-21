@@ -55,7 +55,6 @@ fn caller(project_id: Uuid, user_id: Option<Uuid>, allow_mutations: bool) -> Too
         user_id,
         ai_run_id: None,
         allow_mutations,
-        allowed_label_ids: Vec::new(),
         shared_report_of: None,
     }
 }

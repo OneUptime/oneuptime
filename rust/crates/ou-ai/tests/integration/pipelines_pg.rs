@@ -1,5 +1,5 @@
 //! Live PostgreSQL integration tests for `PgAiPipelinesStore` and the full
-//! `ou_ai::pipelines::build_pipelines_router` HTTP pipeline stack backed by PostgreSQL.
+//! `ou_ai::pipelines::build_app_pipelines_router` HTTP pipeline stack backed by PostgreSQL.
 
 // UX rule: Docs/ux/README.md#asking-people
 
@@ -1751,7 +1751,7 @@ async fn pg_a_run_ends_once_and_a_passing_failure_is_tried_again_while_nothing_w
         }),
         Arc::new(PgAiPipelinesStore::new(pool.clone())),
     ));
-    let app = pipelines::build_pipelines_router(state);
+    let app = pipelines::build_test_pipelines_router_without_auth(state);
     let report = |run_id: Uuid, fields: Value| {
         let mut body = fields;
         body["taskId"] = json!(run_id.to_string());
@@ -1959,29 +1959,29 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
             .with_pull_request_opened(opened.clone()),
     );
     state.register_project(project_id.to_string(), 10_000);
-    let app = pipelines::build_pipelines_router(Arc::clone(&state));
+    let app = pipelines::build_test_pipelines_router_without_auth(Arc::clone(&state));
 
     // 2. The investigation card and its buttons are read and pressed by a signed-in person
     // (`tests/investigation_card.rs`): on this harness, with no one signed in, each says so.
     for (path, body) in [
         (
-            "/ai-investigation/conversation",
+            "/api/ai-investigation/conversation",
             json!({"subjectType": "incident", "subjectId": incident_id.to_string()}),
         ),
         (
-            "/ai-investigation/investigate-now",
+            "/api/ai-investigation/investigate-now",
             json!({"subjectType": "incident", "subjectId": incident_id.to_string()}),
         ),
         (
-            "/ai-investigation/try-again",
+            "/api/ai-investigation/try-again",
             json!({"subjectType": "alert", "subjectId": alert_id.to_string()}),
         ),
         (
-            "/ai-investigation/incident",
+            "/api/ai-investigation/incident",
             json!({"incidentId": incident_id.to_string()}),
         ),
         (
-            "/ai-investigation/alert",
+            "/api/ai-investigation/alert",
             json!({"alertId": alert_id.to_string()}),
         ),
     ] {
@@ -2045,7 +2045,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (st, rem_resp) = send_json(
         &app,
         Method::POST,
-        "/auto-remediation/approve",
+        "/api/auto-remediation/approve",
         Some(json!({
             "projectId": project_id.to_string(),
             "suggestionId": rem_id
@@ -2076,7 +2076,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (st, _) = send_json(
         &app,
         Method::POST,
-        "/auto-remediation/dismiss",
+        "/api/auto-remediation/dismiss",
         Some(json!({
             "projectId": project_id.to_string(),
             "suggestionId": dismiss_id
@@ -2098,7 +2098,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (st, saved) = send_json(
         &app,
         Method::POST,
-        "/auto-remediation/save-as-runbook",
+        "/api/auto-remediation/save-as-runbook",
         Some(json!({
             "projectId": project_id.to_string(),
             "suggestionId": rem_id
@@ -2156,7 +2156,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (st, resp) = send_json(
         &app,
         Method::POST,
-        "/ai-insight/verdict",
+        "/api/ai-insight/verdict",
         Some(json!({"insightId": insight_id, "verdict": "Dismissed"})),
     )
     .await?;
@@ -2171,7 +2171,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (st, resp) = send_json(
         &app,
         Method::POST,
-        "/ai-insight/verdict",
+        "/api/ai-insight/verdict",
         Some(json!({"insightId": insight_id, "verdict": "Confirmed"})),
     )
     .await?;
@@ -2185,7 +2185,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (st, resp) = send_json(
         &app,
         Method::POST,
-        "/ai-insight/verdict",
+        "/api/ai-insight/verdict",
         Some(json!({"insightId": insight_id, "verdict": "confirmed"})),
     )
     .await?;
@@ -2198,7 +2198,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (st, resp) = send_json(
         &app,
         Method::POST,
-        "/ai-insight/triage-run",
+        "/api/ai-insight/triage-run",
         Some(json!({"projectId": project_id.to_string(), "insightId": insight_id})),
     )
     .await?;
@@ -2208,7 +2208,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (st, highlights) = send_json(
         &app,
         Method::POST,
-        "/ai-insight/highlights",
+        "/api/ai-insight/highlights",
         Some(json!({"projectId": project_id.to_string()})),
     )
     .await?;
@@ -2221,7 +2221,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (st, resp) = send_json(
         &app,
         Method::POST,
-        "/ai-insight/resolve",
+        "/api/ai-insight/resolve",
         Some(json!({"insightId": insight_id})),
     )
     .await?;
@@ -2233,7 +2233,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (st, resp) = send_json(
         &app,
         Method::POST,
-        "/ai-insight/resolve",
+        "/api/ai-insight/resolve",
         Some(json!({"insightId": insight_id})),
     )
     .await?;
@@ -2247,7 +2247,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (st, highlights) = send_json(
         &app,
         Method::POST,
-        "/ai-insight/highlights",
+        "/api/ai-insight/highlights",
         Some(json!({"projectId": project_id.to_string()})),
     )
     .await?;
@@ -2258,7 +2258,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (st, resp) = send_json(
         &app,
         Method::POST,
-        "/ai-insight/reopen",
+        "/api/ai-insight/reopen",
         Some(json!({"insightId": insight_id})),
     )
     .await?;
@@ -2276,7 +2276,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (st, resp) = send_json(
         &app,
         Method::POST,
-        "/ai-insight/deploy-regression-revert",
+        "/api/ai-insight/deploy-regression-revert",
         Some(json!({"insightId": insight_id, "sha": "deadbeef"})),
     )
     .await?;
@@ -2296,7 +2296,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (st, resp) = send_json(
         &app,
         Method::POST,
-        "/ai-insight/reopen",
+        "/api/ai-insight/reopen",
         Some(json!({"insightId": Uuid::new_v4().to_string()})),
     )
     .await?;
@@ -2598,53 +2598,30 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         })
         .await?;
 
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        &format!("/security-case/{case_id}/ai-triage/start"),
-        Some(json!({"projectId": project_id.to_string()})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, sec_ev_resp) = send_json(
-        &app,
-        Method::POST,
-        &format!("/security-case/{case_id}/ai-triage/evidence"),
-        Some(json!({})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(sec_ev_resp["hasTriage"], json!(true));
-    assert_eq!(sec_ev_resp["evidence"].as_array().map(Vec::len), Some(1));
-
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        &format!("/security-case/{case_id}/ai-response/actions/{action_id}/approve"),
-        Some(json!({})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        &format!("/security-case/{case_id}/ai-response/take-over"),
-        Some(json!({})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        &format!("/security-case/{case_id}/ai-response/page-now"),
-        Some(json!({})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
+    // Security-case AI HTTP routes live in `ou-domain-platform` and global LLMs live in
+    // `ou_ai::api::build_ai_api_router`: exercise PG store persistence directly here and verify
+    // the legacy stub routes are not mounted on the pipelines router.
+    pg_store
+        .record_security_case_triage(
+            &case_id.to_string(),
+            &project_id.to_string(),
+            "PG triage summary",
+            Some("Confirmed"),
+        )
+        .await?;
+    let sec_ev = pg_store
+        .list_security_case_evidence(&case_id.to_string())
+        .await?;
+    assert_eq!(sec_ev.len(), 1);
+    pg_store
+        .decide_security_case_ai_action(&case_id.to_string(), &action_id, "approve", None)
+        .await?;
+    pg_store
+        .take_over_security_case(&case_id.to_string(), None)
+        .await?;
+    pg_store
+        .page_now_security_case(&case_id.to_string(), None)
+        .await?;
     let sec_state = pg_store
         .get_security_case_ai(&case_id.to_string())
         .await?
@@ -2655,30 +2632,17 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         Some("Done")
     );
 
-    // 7. Global LLMs over HTTP backed by PG; Node has no route that discovers an MCP server.
-    let (st, llms_resp) = send_json(
-        &app,
-        Method::POST,
-        "/llm-provider/global-llms",
-        Some(json!({})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(llms_resp["globalLlms"][0]["name"], json!("Global OpenAI"));
+    let global_llms = pg_store.list_global_llms().await?;
+    assert_eq!(global_llms[0].name, "Global OpenAI");
 
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        "/external-mcp-server/discover",
-        Some(json!({
-            "projectId": project_id.to_string(),
-            "name": "Prod MCP",
-            "url": "https://mcp.example.com/mcp",
-            "tools": ["status_check", "metrics_read"]
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::NOT_FOUND);
+    for unmounted in [
+        format!("/api/security-case/{case_id}/ai-triage/start"),
+        "/api/llm-provider/global-llms".to_string(),
+        "/api/external-mcp-server/discover".to_string(),
+    ] {
+        let (st, _) = send_json(&app, Method::POST, &unmounted, Some(json!({}))).await?;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{unmounted}");
+    }
 
     Ok(())
 }

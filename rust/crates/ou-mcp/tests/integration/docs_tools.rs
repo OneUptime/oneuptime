@@ -234,7 +234,7 @@ async fn the_docs_tools_are_listed_to_anyone_as_node_described_them() -> TestRes
     for name in [SEARCH_DOCS_TOOL_NAME, READ_DOCS_TOOL_NAME] {
         assert!(catalog.not_offered_yet(name).is_none(), "{name}");
         assert!(catalog.resolve_callable_tool(name, None, read_only).is_ok());
-        assert!(!TOOLS_NOT_OFFERED_YET.contains(&name));
+        assert!(!RETIRED_LEGACY_TOOL_ALIASES.contains(&name));
     }
     Ok(())
 }

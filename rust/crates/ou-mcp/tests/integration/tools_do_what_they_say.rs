@@ -317,12 +317,12 @@ fn each_of_nodes_tools_is_offered_or_refused_in_words() -> TestResult {
             Err(other) => return Err(format!("'{name}' is refused as {other:?}").into()),
         }
     }
-    // Every name the server refuses this way is one of Node's, or one this server offered in
-    // place of one of Node's.
+    // Every name the server refuses this way is a retired legacy alias superseded by its
+    // canonical tool name (all 92 active Node hand-written tools are offered).
     for name in catalog.tools_not_offered_yet() {
         assert!(
-            NODE_HAND_WRITTEN_TOOLS.contains(&name) || TOOLS_NOT_OFFERED_YET.contains(&name),
-            "'{name}' is said to be not offered yet, but no OneUptime server offered it"
+            RETIRED_LEGACY_TOOL_ALIASES.contains(&name),
+            "'{name}' is refused as not offered, but is not in RETIRED_LEGACY_TOOL_ALIASES"
         );
     }
     Ok(())

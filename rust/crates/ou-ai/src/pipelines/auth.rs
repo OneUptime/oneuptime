@@ -1,9 +1,7 @@
 //! Authentication, tenant isolation, RBAC, AI agent auth, and SSRF guards.
 
 use super::*;
-use crate::api::{
-    AI_RECHARGE_PERMISSIONS, AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
-};
+use crate::api::{AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE};
 use crate::llm::{build_llm_ssrf_policy, scrub_internal_addresses, DnsLookup};
 use crate::store::{AiAgentRecord, AiRunRecord};
 use crate::AiError;
@@ -81,8 +79,6 @@ pub(super) const AI_PIPELINE_WRITE_PERMISSIONS: &[&str] = &[
 pub(crate) enum PipelineAccess {
     Read,
     Write,
-    Billing,
-    MasterAdmin,
     /// A member of the project, to read: the route reads its record with the person's own
     /// permissions ([`crate::viewer::Viewer`]), as Node's route does, so no list is asked here.
     MemberRead,
@@ -174,11 +170,6 @@ pub(super) fn authorize_project(
         }
         return Ok(());
     }
-    if access == PipelineAccess::MasterAdmin {
-        return Err(AiError::Forbidden(
-            "Only master administrators can perform this action.".to_string(),
-        ));
-    }
     // Project-scoped API keys are pinned to their owning project.
     if props.user_type == UserType::Api {
         if let Some(key_tenant) = props.normalized_tenant_id() {
@@ -205,8 +196,6 @@ pub(super) fn authorize_project(
     let required: &[&str] = match access {
         PipelineAccess::Read => AI_PIPELINE_READ_PERMISSIONS,
         PipelineAccess::Write => AI_PIPELINE_WRITE_PERMISSIONS,
-        PipelineAccess::Billing => &AI_RECHARGE_PERMISSIONS,
-        PipelineAccess::MasterAdmin => &[],
         // The route reads its record with the person's own permissions.
         PipelineAccess::MemberRead | PipelineAccess::MemberWrite => return Ok(()),
     };
@@ -242,39 +231,6 @@ pub(crate) fn require_authorized_project_id(
         (None, None) => return Err(AiError::BadData("projectId is required".to_string())),
     };
     authorize_project(props, &project_id, access)?;
-    Ok(project_id)
-}
-
-/// Authorizes access when a route targets an optional `projectId` (body or tenant header).
-pub(super) fn authorize_optional_project(
-    body: Option<&Map<String, Value>>,
-    caller: Option<&InteractionProps>,
-    access: PipelineAccess,
-) -> Result<Option<String>, AiError> {
-    let body_pid = body
-        .and_then(|b| opt_str(b, "projectId"))
-        .map(ToString::to_string);
-    let Some(props) = caller else {
-        return Ok(body_pid);
-    };
-    let caller_tid = props.normalized_tenant_id();
-    let project_id = match (body_pid, caller_tid) {
-        (Some(bp), Some(ct)) if !bp.eq_ignore_ascii_case(&ct) => {
-            return Err(AiError::Forbidden(
-                NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
-            ));
-        }
-        (Some(bp), _) => Some(bp),
-        (None, Some(ct)) => Some(ct),
-        (None, None) => None,
-    };
-    if let Some(ref pid) = project_id {
-        authorize_project(props, pid, access)?;
-    } else if access.is_write() && props.is_read_only_credential {
-        return Err(AiError::Forbidden(
-            "Read-only credentials cannot perform write operations.".to_string(),
-        ));
-    }
     Ok(project_id)
 }
 

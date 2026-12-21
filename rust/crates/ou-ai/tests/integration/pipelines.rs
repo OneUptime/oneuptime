@@ -61,7 +61,10 @@ fn app() -> (axum::Router, Arc<AiState>) {
         AiState::with_backends(provider(), billing, Arc::new(Nameless)).with_dns_lookup(dns),
     );
     state.register_project("p1", 5_000);
-    (pipelines::build_pipelines_router(Arc::clone(&state)), state)
+    (
+        pipelines::build_test_pipelines_router_without_auth(Arc::clone(&state)),
+        state,
+    )
 }
 
 async fn post(
@@ -89,28 +92,22 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
     let bad = StatusCode::BAD_REQUEST;
     let cases = [
         (
-            "/ai-first-responder/page-now",
+            "/api/ai-first-responder/page-now",
             json!({}),
             bad,
             "projectId is required",
         ),
         (
-            "/ai-first-responder/page-now",
+            "/api/ai-first-responder/page-now",
             json!({"projectId": "p1"}),
             bad,
             "incidentId or alertId is required",
         ),
         (
-            "/ai-insight/resolve",
+            "/api/ai-insight/resolve",
             json!({}),
             bad,
             "insightId is required",
-        ),
-        (
-            "/detection-rule/draft-with-ai",
-            json!({"projectId": "p1"}),
-            bad,
-            "description is required",
         ),
         (
             "/api/ai-agent-task/update-task-status",
@@ -179,19 +176,13 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
             "toolName is required",
         ),
         (
-            "/ai/recharge",
-            json!({"projectId": "p1", "amountUsdCents": 0}),
-            bad,
-            "positive amountUsdCents is required",
-        ),
-        (
-            "/llm-provider/test",
+            "/api/llm-provider/test",
             json!({}),
             bad,
             "llmProviderId is required",
         ),
         (
-            "/llm-provider/test",
+            "/api/llm-provider/test",
             json!({"llmProviderId": "not-an-id"}),
             bad,
             "LLM Provider not found, or you do not have access to it.",
@@ -199,19 +190,19 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
         // The Dashboard's Test connection names a saved MCP server
         // (`ExternalMcpServerTestApi`): a URL in the body is never connected to.
         (
-            "/external-mcp-server/test",
+            "/api/external-mcp-server/test",
             json!({}),
             bad,
             "externalMcpServerId is required",
         ),
         (
-            "/external-mcp-server/test",
+            "/api/external-mcp-server/test",
             json!({"externalMcpServerId": "not-an-id"}),
             bad,
             "MCP server not found, or you do not have access to it.",
         ),
         (
-            "/external-mcp-server/test",
+            "/api/external-mcp-server/test",
             json!({"externalMcpServerId": uuid::Uuid::new_v4().to_string(), "url": "http://169.254.169.254/latest"}),
             bad,
             "MCP server not found, or you do not have access to it.",
@@ -229,7 +220,7 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
     // Node has no route that discovers a server described in the body.
     let (status, _) = post(
         &app,
-        "/external-mcp-server/discover",
+        "/api/external-mcp-server/discover",
         json!({"projectId": "p1", "url": "http://169.254.169.254/latest"}),
     )
     .await?;
@@ -237,7 +228,7 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
     // The Dashboard's Test names a saved provider; the server tests the one it holds.
     let (status, reply) = post(
         &app,
-        "/llm-provider/test",
+        "/api/llm-provider/test",
         json!({"llmProviderId": uuid::Uuid::new_v4().to_string()}),
     )
     .await?;
@@ -272,11 +263,11 @@ async fn the_provider_test_asks_the_saved_provider() -> TestResult {
         AiState::with_backends(provider(), billing, Arc::new(Nameless))
             .with_llm_provider_store(store as Arc<dyn ou_ai::store::LlmProviderStore>),
     );
-    let app = pipelines::build_pipelines_router(state);
+    let app = pipelines::build_test_pipelines_router_without_auth(state);
 
     let (status, reply) = post(
         &app,
-        "/llm-provider/test",
+        "/api/llm-provider/test",
         json!({"llmProviderId": provider_id.to_string()}),
     )
     .await?;
@@ -299,13 +290,13 @@ async fn the_provider_test_asks_the_saved_provider() -> TestResult {
 async fn ask_ai_refuses_everyone_when_the_server_cannot_tell_callers_apart() -> TestResult {
     let (app, _) = app();
     for uri in [
-        "/ai-chat/send-message",
-        "/ai-chat/respond-to-approval",
-        "/ai-chat/cancel-run",
-        "/ai-chat/message-feedback",
-        "/ai-chat/message-test-page",
-        "/ai-chat/rename-conversation",
-        "/setup-actions/run",
+        "/api/ai-chat/send-message",
+        "/api/ai-chat/respond-to-approval",
+        "/api/ai-chat/cancel-run",
+        "/api/ai-chat/message-feedback",
+        "/api/ai-chat/message-test-page",
+        "/api/ai-chat/rename-conversation",
+        "/api/setup-actions/run",
     ] {
         let (status, reply) = post(&app, uri, json!({"content": "hello"})).await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}: {reply}");
@@ -321,14 +312,6 @@ async fn ask_ai_refuses_everyone_when_the_server_cannot_tell_callers_apart() -> 
 #[tokio::test]
 async fn records_that_do_not_exist_are_left_alone() -> TestResult {
     let (app, _) = app();
-    for uri in [
-        "/security-case/none/ai-response/take-over",
-        "/security-case/none/ai-response/page-now",
-        "/security-case/none/ai-response/actions/a1/approve",
-    ] {
-        let (status, _) = post(&app, uri, json!({})).await?;
-        assert_eq!(status, StatusCode::OK, "{uri}");
-    }
     // A pull request is recorded only on a run that is there: none is made up for one that
     // is not (Node's `record-pull-request`).
     let (status, reply) = post(
@@ -353,7 +336,7 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
     // Missing suggestionId is refused (400), never inserts a stray row (#14463 #2).
     let (status, _) = post(
         &app,
-        "/auto-remediation/approve",
+        "/api/auto-remediation/approve",
         json!({"projectId": "p1"}),
     )
     .await?;
@@ -378,14 +361,14 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
     // A kubectl plan changes no cloud account: nothing to dry-run.
     let (status, _) = post(
         &app,
-        "/auto-remediation/dry-run",
+        "/api/auto-remediation/dry-run",
         json!({"projectId": "p1", "suggestionId": "sug-p1"}),
     )
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = post(
         &app,
-        "/auto-remediation/approve",
+        "/api/auto-remediation/approve",
         json!({"projectId": "p1", "suggestionId": "sug-p1"}),
     )
     .await?;
@@ -408,7 +391,7 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
         .await?;
     let (status, reply) = post(
         &app,
-        "/auto-remediation/approve",
+        "/api/auto-remediation/approve",
         json!({"projectId": "p1", "suggestionId": "sug-p2"}),
     )
     .await?;
@@ -442,20 +425,6 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn a_generated_text_without_a_model_name_is_logged_under_the_default_model() -> TestResult {
-    let (app, state) = app();
-    let (status, reply) = post(
-        &app,
-        "/detection-rule/draft-with-ai",
-        json!({"projectId": "p1", "description": "Brute force"}),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK, "{reply}");
-    assert!(format!("{state:?}").starts_with("AiState"));
-    Ok(())
-}
-
 #[test]
 fn the_domain_helpers_decide_as_they_say() {
     assert_eq!(
@@ -470,4 +439,5 @@ fn the_domain_helpers_decide_as_they_say() {
 
     let state = AiState::new(provider());
     assert_eq!(state.default_provider.llm_type, LlmType::OpenAI);
+    assert!(format!("{state:?}").starts_with("AiState"));
 }

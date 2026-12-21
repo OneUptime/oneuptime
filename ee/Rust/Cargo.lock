@@ -4038,6 +4038,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-log-redaction",
  "ou-model-hooks",
  "ou-monitor",
  "ou-runtime",
