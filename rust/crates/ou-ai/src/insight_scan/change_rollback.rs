@@ -1564,3 +1564,7 @@ mod tests {
         assert_eq!(found.map(|c| c.id.as_str()), Some("c4"));
     }
 }
+
+#[cfg(test)]
+#[path = "change_rollback_tests.rs"]
+mod change_rollback_tests;

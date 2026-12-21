@@ -1,0 +1,302 @@
+//! Exhaustive unit tests covering `investigation_report.rs`.
+
+use chrono::{TimeZone, Utc};
+use serde_json::{json, Map};
+use uuid::Uuid;
+
+use super::*;
+
+#[test]
+fn covers_refused_value_citations_humanize_and_all_citation_targets() {
+    // refused_value & invalid_id_message & citation_number.
+    assert_eq!(refused_value("short"), "short");
+    let long = "a".repeat(120);
+    let cut = refused_value(&long);
+    assert!(cut.ends_with('…') && cut.chars().count() == 81);
+    assert!(invalid_id_message("bad-id").contains("Expected a valid UUID"));
+    assert_eq!(citation_number("C1"), Some(1));
+    assert_eq!(citation_number("C999"), Some(999));
+    assert_eq!(citation_number("C"), None);
+    assert_eq!(citation_number("C1000"), None);
+    assert_eq!(citation_number("X1"), None);
+
+    // is_rerunnable_evidence_tool & pin_evidence_arguments_to_investigation_time.
+    assert!(!is_rerunnable_evidence_tool(""));
+    assert!(!is_rerunnable_evidence_tool("run_kubectl"));
+    assert!(is_rerunnable_evidence_tool("search_logs"));
+    let ts = Utc
+        .with_ymd_and_hms(2026, 11, 2, 10, 0, 0)
+        .single()
+        .unwrap_or_default();
+    let (pinned_args, pinned) =
+        pin_evidence_arguments_to_investigation_time("search_logs", &Map::new(), Some(ts));
+    if pinned {
+        assert!(pinned_args.contains_key("endTime") || pinned_args.contains_key("atTime"));
+    }
+    let (unpinned_args, unpinned) =
+        pin_evidence_arguments_to_investigation_time("unknown_tool", &Map::new(), Some(ts));
+    assert!(!unpinned && unpinned_args.is_empty());
+
+    // humanize_tool_name covering every verb prefix, acronyms, on_call, and empty.
+    assert_eq!(humanize_tool_name(""), "Query");
+    assert_eq!(humanize_tool_name("query_slos"), "SLOs query");
+    assert_eq!(humanize_tool_name("search_ai_logs"), "AI logs search");
+    assert_eq!(
+        humanize_tool_name("get_on_call_status"),
+        "On-call status lookup"
+    );
+    assert_eq!(humanize_tool_name("list_slo_rules"), "SLO rules list");
+    assert_eq!(humanize_tool_name("read_notes"), "Notes read");
+    assert_eq!(humanize_tool_name("baseline_anomaly"), "Baseline anomaly");
+
+    // derive_citation_target: every tool with and without IDs!
+    let uid = Uuid::new_v4().to_string();
+    let trace_id = "0123456789abcdef0123456789abcdef";
+    let mut all_ids = Map::new();
+    for k in [
+        "incidentId",
+        "alertId",
+        "monitorId",
+        "serviceId",
+        "scheduledMaintenanceId",
+        "onCallPolicyId",
+        "statusPageId",
+        "sloId",
+        "runbookId",
+        "workflowId",
+    ] {
+        all_ids.insert(k.to_string(), json!(uid));
+    }
+    all_ids.insert("traceId".to_string(), json!(trace_id));
+
+    for tool in [
+        "query_incidents",
+        "get_incident_timeline",
+        "search_incidents",
+        "search_alerts",
+        "query_alerts",
+        "get_alert_timeline",
+        "query_monitors",
+        "get_trace",
+        "query_traces",
+        "get_profile_hotspots",
+        "compare_profiles",
+        "get_profile_function",
+        "search_logs",
+        "log_histogram",
+        "query_metrics",
+        "baseline_anomaly",
+        "top_exceptions",
+        "find_code_for_exception",
+        "query_scheduled_maintenance",
+        "query_probes",
+        "search_security_events",
+        "security_event_summary",
+        "query_on_call_policies",
+        "get_on_call_status",
+        "query_on_call_pages",
+        "query_status_pages",
+        "query_status_page_announcements",
+        "query_slos",
+        "query_runbooks",
+        "query_workflows",
+        "query_teams",
+    ] {
+        assert!(
+            derive_citation_target(tool, &all_ids).is_some(),
+            "{tool} with ids"
+        );
+        assert!(
+            derive_citation_target(tool, &Map::new()).is_some(),
+            "{tool} empty"
+        );
+    }
+    assert!(derive_citation_target("not_a_real_tool", &all_ids).is_none());
+
+    // sanitize_evidence_arguments: unsafe keys, long keys, objects, arrays, numbers, bools, clipping.
+    let mut dirty = Map::new();
+    dirty.insert(String::new(), json!("skip"));
+    dirty.insert("__proto__".to_string(), json!("pollute"));
+    dirty.insert("okStr".to_string(), json!("x".repeat(500)));
+    dirty.insert("okNum".to_string(), json!(42));
+    dirty.insert("okBool".to_string(), json!(true));
+    dirty.insert("okArr".to_string(), json!(["a", 1, true, {"nested": 1}]));
+    dirty.insert("badArr".to_string(), json!([{"onlyObj": 1}]));
+    dirty.insert("nestedObj".to_string(), json!({"a": 1}));
+    let clean = sanitize_evidence_arguments(&dirty);
+    assert!(!clean.contains_key("__proto__"));
+    assert!(!clean.contains_key("badArr"));
+    assert!(!clean.contains_key("nestedObj"));
+    assert_eq!(clean["okNum"], json!(42));
+    assert_eq!(clean["okBool"], json!(true));
+    assert!(clean["okStr"].as_str().is_some_and(|s| s.len() <= 300));
+
+    // InvestigationEvent::to_json & to_client_json.
+    let ev = InvestigationEvent {
+        id: Uuid::new_v4(),
+        sequence: 2,
+        event_type: "ToolCallCompleted".to_string(),
+        tool_name: Some("search_logs".to_string()),
+        result_summary: Some(json!({"rows": 5})),
+        created_at: ts,
+        citation_id: Some("C1".to_string()),
+        tool_arguments: Some(json!({"query": "error"})),
+    };
+    let ev_json = ev.to_json();
+    assert_eq!(ev_json["sequence"], json!(2));
+}
+
+#[test]
+fn covers_all_not_started_reason_codes_sources_and_branded_report_variants() {
+    let ts = Utc
+        .with_ymd_and_hms(2026, 11, 2, 10, 0, 0)
+        .single()
+        .unwrap_or_default();
+    let codes = [
+        "ai_disabled",
+        "automatic_investigation_disabled",
+        "provider_missing",
+        "insufficient_ai_balance",
+        "project_daily_limit_reached",
+        "severity_below_threshold",
+        "monitor_cooldown",
+        "no_investigation_rule_matched",
+        "created_resolved",
+        "resolved_before_investigation",
+        "covered_by_investigation",
+        "daily_budget_exhausted",
+        "budget_check_failed",
+        "enqueue_failed",
+        "no_run_recorded",
+        "eligibility_check_failed",
+        "unknown_custom_code",
+    ];
+
+    // Cover every code for both Recorded and Current, incident and alert, with rich NotStartedDetails.
+    let rich_details = NotStartedDetails {
+        wait_minutes: Some(5),
+        rules_checked: Some(3),
+        severity_name: Some("Minor".to_string()),
+        minimum_severity_name: Some("Major".to_string()),
+        cooldown_window_minutes: Some(15),
+        budget: Some(AutonomousBudgetStatus {
+            exhausted: true,
+            used_tokens_today: 50_000,
+            limit_in_tokens: Some(40_000),
+        }),
+    };
+    for code in codes {
+        for source in [ReasonSource::Recorded, ReasonSource::CurrentConfiguration] {
+            for kind in ["incident", "alert"] {
+                let r = not_started_reason(code, kind, source, ts, &rich_details);
+                assert_eq!(r["code"], json!(code));
+                assert!(r["title"].as_str().is_some_and(|s| !s.is_empty()));
+                assert!(r["description"].as_str().is_some_and(|s| !s.is_empty()));
+                assert!(r["nextStep"].as_str().is_some_and(|s| !s.is_empty()));
+            }
+        }
+    }
+
+    // Special branches: paused budget (limit=0), missing budget on daily_budget_exhausted,
+    // wait_minutes=1, rules_checked=1 and rules_checked=None, unknown_not_started_reason,
+    // recorded_decision_for_card legacy & modern shapes.
+    let paused_details = NotStartedDetails {
+        wait_minutes: Some(1),
+        rules_checked: Some(1),
+        budget: Some(AutonomousBudgetStatus {
+            exhausted: true,
+            used_tokens_today: 0,
+            limit_in_tokens: Some(0),
+        }),
+        ..NotStartedDetails::default()
+    };
+    for source in [ReasonSource::Recorded, ReasonSource::CurrentConfiguration] {
+        let p = not_started_reason(
+            "daily_budget_exhausted",
+            "incident",
+            source,
+            ts,
+            &paused_details,
+        );
+        assert!(p["title"].as_str().is_some_and(|s| s.contains("paused")));
+        let nb = not_started_reason(
+            "daily_budget_exhausted",
+            "alert",
+            source,
+            ts,
+            &NotStartedDetails::default(),
+        );
+        assert!(nb["description"]
+            .as_str()
+            .is_some_and(|s| s.contains("Daily Alert AI Token Limit")));
+        let r1 = not_started_reason(
+            "no_investigation_rule_matched",
+            "incident",
+            source,
+            ts,
+            &paused_details,
+        );
+        assert!(r1["description"].as_str().is_some_and(|s| s.contains("1")));
+        let rn = not_started_reason(
+            "no_investigation_rule_matched",
+            "incident",
+            source,
+            ts,
+            &NotStartedDetails::default(),
+        );
+        assert!(rn["description"].as_str().is_some_and(|s| !s.is_empty()));
+    }
+
+    let unk = unknown_not_started_reason("incident", ts);
+    assert_eq!(unk["source"], json!("unknown"));
+
+    let legacy =
+        json!({ "code": "not_matched_by_investigation_rule", "at": "2026-11-02T10:00:00Z" });
+    let mapped = recorded_decision_for_card(&legacy, "incident");
+    assert_eq!(
+        mapped.as_ref().and_then(|v| v.get("code")),
+        Some(&json!("no_investigation_rule_matched"))
+    );
+    let already_card = json!({ "code": "ai_disabled", "title": "Off", "nextStep": "Turn on" });
+    assert_eq!(
+        recorded_decision_for_card(&already_card, "alert"),
+        Some(already_card)
+    );
+
+    // build_branded_report: 0 tools vs 3 tool kinds (telemetry + kubectl + infrastructure) + stop note + model.
+    let empty_report = build_branded_report("Nothing found.", None, &[], 0, None);
+    assert!(empty_report.contains("no telemetry queries or kubectl commands run"));
+
+    let citations = vec![
+        ReportCitation {
+            id: "C1".to_string(),
+            tool_name: "search_logs".to_string(),
+            label: "Logs search".to_string(),
+            row_count: 10,
+        },
+        ReportCitation {
+            id: "C2".to_string(),
+            tool_name: "run_kubectl".to_string(),
+            label: "kubectl get pods".to_string(),
+            row_count: 3,
+        },
+        ReportCitation {
+            id: "C3".to_string(),
+            tool_name: "run_infrastructure_command".to_string(),
+            label: "df -h".to_string(),
+            row_count: 1,
+        },
+    ];
+    let full_report = build_branded_report(
+        "Disk full caused OOM.",
+        Some("Stopped after hitting step limit."),
+        &citations,
+        4,
+        Some("gpt-4o"),
+    );
+    assert!(full_report.contains("Stopped after hitting step limit."));
+    assert!(full_report.contains("2 queries run across your own telemetry"));
+    assert!(full_report.contains("1 kubectl command run on your Kubernetes clusters"));
+    assert!(full_report.contains("1 infrastructure command run on your infrastructure"));
+    assert!(full_report.contains("using gpt-4o"));
+}

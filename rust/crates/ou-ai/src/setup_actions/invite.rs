@@ -1080,3 +1080,7 @@ mod tests {
         assert_eq!(picked.map(|t| t.id), Some("t-fallback".to_string()));
     }
 }
+
+#[cfg(test)]
+#[path = "invite_tests.rs"]
+mod invite_tests;

@@ -1044,3 +1044,7 @@ pub(super) fn describe_levels_done_in_english(
     }
     out
 }
+
+#[cfg(test)]
+#[path = "paging_mod_tests.rs"]
+mod paging_mod_tests;

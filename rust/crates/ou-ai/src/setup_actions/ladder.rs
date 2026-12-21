@@ -1777,3 +1777,7 @@ mod tests {
         assert!(plan.delete.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "ladder_tests.rs"]
+mod ladder_tests;

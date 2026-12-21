@@ -1763,3 +1763,7 @@ mod tests {
         assert_eq!(truncate_text("abcdefghij", 5), "abcd…");
     }
 }
+
+#[cfg(test)]
+#[path = "approval_tests.rs"]
+mod approval_tests;

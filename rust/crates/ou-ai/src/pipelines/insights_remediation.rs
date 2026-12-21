@@ -1609,4 +1609,8 @@ pub(super) async fn auto_remediation_round_try_again(
     Ok(Json(json!({ "runId": new_run_id.to_string() })))
 }
 
+#[cfg(test)]
+#[path = "insights_remediation_tests.rs"]
+mod insights_remediation_tests;
+
 // --- Security AI handlers ---

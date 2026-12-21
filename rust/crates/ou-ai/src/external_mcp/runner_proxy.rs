@@ -1403,3 +1403,7 @@ mod tests {
         assert_eq!(describe_seconds(1_500), "2s");
     }
 }
+
+#[cfg(test)]
+#[path = "runner_proxy_tests.rs"]
+mod runner_proxy_tests;

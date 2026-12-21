@@ -1065,3 +1065,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "prompt_tests.rs"]
+mod prompt_tests;
