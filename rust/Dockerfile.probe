@@ -22,6 +22,15 @@ WORKDIR /src/rust
 RUN RUSTFLAGS="--cfg ou_mssql_integrated_auth" \
     cargo build --release --bin oneuptime --bin oneuptime-healthcheck
 
+# Data Security's local names-and-addresses NER model (ou-data-classifier::ner_model):
+# fetched from the revision name_address_model.json pins and checked against each
+# file's exact byte size and SHA-256 into /usr/src/DataSecurityModel.
+FROM public.ecr.aws/docker/library/node:26-alpine3.24 AS model
+COPY ./rust/crates/ou-data-classifier/src/ner_model/name_address_model.json /tmp/NameAddressModel.json
+COPY ./Scripts/Docker/FetchDataSecurityModel.js /tmp/FetchDataSecurityModel.js
+RUN node /tmp/FetchDataSecurityModel.js --manifest /tmp/NameAddressModel.json \
+    && rm /tmp/FetchDataSecurityModel.js /tmp/NameAddressModel.json
+
 FROM ${DEBIAN_IMAGE} AS runtime
 
 LABEL org.opencontainers.image.title="OneUptime Probe"
@@ -63,6 +72,7 @@ RUN apt-get update -qq \
 WORKDIR /app
 COPY --from=builder /src/rust/target/release/oneuptime /usr/local/bin/oneuptime
 COPY --from=builder /src/rust/target/release/oneuptime-healthcheck /usr/local/bin/oneuptime-healthcheck
+COPY --from=model /usr/src/DataSecurityModel /usr/src/DataSecurityModel
 
 ARG GIT_SHA=unknown
 ARG APP_VERSION=unknown

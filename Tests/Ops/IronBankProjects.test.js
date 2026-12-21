@@ -380,7 +380,7 @@ describe.each(NAMES)("IronBank/%s follows Iron Bank's rules", (name) => {
 
   test("the release's files reach it without the release's tests, in no layer of the image", () => {
     if (RUST_PROJECTS.includes(name)) {
-      // Rust release images never copy Common/Tests, app/Tests, or DataSecurityModel,
+      // Rust release images never copy Common/Tests or app/Tests,
       // and distroless Rust images have no shell for an intermediate rm stage.
       expect(
         project.stages.find((stage) => {
