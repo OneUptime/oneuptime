@@ -458,8 +458,44 @@ def load_json(path: Path) -> Dict[str, Any]:
         return json.load(file)
 
 
+def chart_uses_browser_runner(chart: Path) -> bool:
+    """True when the chart runs the browser-runner sidecar (the Rust probe releases)."""
+    return (chart / "templates" / "_browser-runner.tpl").is_file()
+
+
+GOOGLE_CLOUD_BROWSER_RUNNER_SCHEMA_BLOCK: "re.Pattern[str]" = re.compile(
+    r"    browser-runner:\n"
+    r"      properties:\n"
+    r"        image\.overrides\.browser-runner:\n"
+    r"          type: FULL\n"
+)
+
+
+def render_google_cloud_schema(schema: str, include_browser_runner: bool) -> str:
+    """
+    Google's schema.yaml, omitting browser-runner when building a released chart
+    from before the browser-runner sidecar (18.7.x and earlier), whose release
+    publishes no browser-runner image.
+    """
+    if include_browser_runner:
+        return schema
+
+    rendered, removed = GOOGLE_CLOUD_BROWSER_RUNNER_SCHEMA_BLOCK.subn("", schema, count=1)
+
+    if removed != 1:
+        raise ValueError(
+            "google-cloud/schema.yaml has no browser-runner image block to omit. "
+            "Update GOOGLE_CLOUD_BROWSER_RUNNER_SCHEMA_BLOCK in build.py with schema.yaml."
+        )
+
+    return rendered
+
+
 def plan_images(
-    marketplace: str, version: str, edition: Dict[str, Any]
+    marketplace: str,
+    version: str,
+    edition: Dict[str, Any],
+    include_browser_runner: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Where each image goes in the marketplace's registry. OneUptime's images
@@ -473,6 +509,9 @@ def plan_images(
     plan: List[Dict[str, Any]] = []
 
     for key, image in images.items():
+        if not include_browser_runner and key == "browser-runner":
+            continue
+
         source: str = image["source"].replace("{version}", version)
         _, source_tag = split_reference(source)
         tag: str = version if image["oneuptime"] else source_tag
@@ -602,9 +641,11 @@ def reference_values(
 
 
 def build_aws(out: Path, version: str, edition: Dict[str, Any]) -> List[Dict[str, Any]]:
-    plan: List[Dict[str, Any]] = plan_images("aws", version, edition)
     chart: Path = out / "oneuptime"
     copy_chart(chart, version)
+    plan: List[Dict[str, Any]] = plan_images(
+        "aws", version, edition, include_browser_runner=chart_uses_browser_runner(chart)
+    )
 
     if AWS_IMAGE_FORM not in (chart / "templates" / "_helpers.tpl").read_text(encoding="utf-8"):
         raise ValueError(
@@ -625,9 +666,11 @@ def build_aws(out: Path, version: str, edition: Dict[str, Any]) -> List[Dict[str
 
 
 def build_azure(out: Path, version: str, edition: Dict[str, Any]) -> List[Dict[str, Any]]:
-    plan: List[Dict[str, Any]] = plan_images("azure", version, edition)
     chart: Path = out / "oneuptime"
     copy_chart(chart, version)
+    plan: List[Dict[str, Any]] = plan_images(
+        "azure", version, edition, include_browser_runner=chart_uses_browser_runner(chart)
+    )
 
     values_path: Path = chart / "values.yaml"
     editor: ValuesEditor = ValuesEditor(values_path.read_text(encoding="utf-8"))
@@ -675,9 +718,12 @@ def build_azure(out: Path, version: str, edition: Dict[str, Any]) -> List[Dict[s
 def build_google_cloud(
     out: Path, version: str, edition: Dict[str, Any]
 ) -> List[Dict[str, Any]]:
-    plan: List[Dict[str, Any]] = plan_images("google-cloud", version, edition)
     chart: Path = out / "chart" / "oneuptime"
     copy_chart(chart, version)
+    include_browser_runner: bool = chart_uses_browser_runner(chart)
+    plan: List[Dict[str, Any]] = plan_images(
+        "google-cloud", version, edition, include_browser_runner=include_browser_runner
+    )
 
     values_path: Path = chart / "values.yaml"
     editor: ValuesEditor = ValuesEditor(values_path.read_text(encoding="utf-8"))
@@ -717,7 +763,11 @@ def build_google_cloud(
     shutil.copyfile(google / "logo.png", chart / "logo.png")
     # Kept as deployer.Dockerfile: the repository ignores files named Dockerfile.
     shutil.copyfile(google / "deployer.Dockerfile", out / "Dockerfile")
-    shutil.copyfile(google / "schema.yaml", out / "schema.yaml")
+    schema_text: str = (google / "schema.yaml").read_text(encoding="utf-8")
+    (out / "schema.yaml").write_text(
+        render_google_cloud_schema(schema_text, include_browser_runner=include_browser_runner),
+        encoding="utf-8",
+    )
 
     for entry in plan:
         if "build" in entry:

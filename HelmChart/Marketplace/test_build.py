@@ -255,7 +255,7 @@ class PlanImagesTest(unittest.TestCase):
         registry: str = self.editions()["aws"]["registry"]
 
         self.assertEqual(targets["app"], f"{registry}/app:14.0.65")
-        self.assertEqual(targets["postgres"], f"{registry}/postgres:15.19-alpine")
+        self.assertEqual(targets["postgres"], f"{registry}/postgres:15.20-alpine")
         self.assertEqual(
             {entry["source"] for entry in plan if entry["key"] == "app"},
             {"docker.io/oneuptime/app:enterprise-14.0.65"},
@@ -618,6 +618,44 @@ class BuildTest(unittest.TestCase):
 
         self.assertIn("type: REPORTING_SECRET", schema)
         self.assertIn('publishedVersion: "$TAG"', schema)
+
+    def test_omits_browser_runner_for_a_released_chart_without_it(self) -> None:
+        # Releases cut before the Rust probe split (18.7.x and earlier) have no
+        # _browser-runner.tpl and publish no browser-runner image on Docker Hub.
+        old_chart: Path = self.out / "pre-browser-runner-chart"
+        shutil.copytree(build.PUBLIC_CHART, old_chart)
+        partial: Path = (
+            old_chart / "charts" / build.PARTIALS_LIBRARY / "templates" / "_browser-runner.tpl"
+        )
+        partial.unlink()
+
+        with mock.patch.object(build, "PUBLIC_CHART", old_chart):
+            for marketplace, chart_rel in (
+                ("aws", "oneuptime"),
+                ("azure", "oneuptime"),
+                ("google-cloud", "chart/oneuptime"),
+            ):
+                edition_out: Path = self.out / marketplace
+                plan = build.build(marketplace, "18.7.6", edition_out)
+                keys = sorted(entry["key"] for entry in plan)
+                self.assertEqual(
+                    keys,
+                    sorted(["app", "nginx", "probe", "runner", "postgres", "clickhouse", "valkey"]),
+                    marketplace,
+                )
+                values_text: str = (edition_out / chart_rel / "values.yaml").read_text()
+                values_editor = build.ValuesEditor(values_text)
+                if marketplace == "azure":
+                    with self.assertRaises(KeyError):
+                        values_editor.get_scalar(["global", "azure", "images", "browser-runner"])
+                else:
+                    with self.assertRaises(KeyError):
+                        values_editor.get_scalar(["image", "overrides", "browser-runner"])
+
+            google_schema: str = (self.out / "google-cloud" / "schema.yaml").read_text()
+            self.assertNotIn("browser-runner", google_schema)
+            self.assertIn("image.overrides.probe:", google_schema)
+            self.assertIn("image.overrides.runner:", google_schema)
 
 
 class GoogleCloudDeployerTest(unittest.TestCase):

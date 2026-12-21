@@ -28,13 +28,14 @@ RUN apt-get update \
 # The kubectl the deployer runs, in place of the one Google's deployer_helm
 # ships. 13.0.18, the newest, ships kubectl v1.37.2, built with Go 1.26.10:
 # Google's vulnerability scan refuses it (CVE-2026-97040, fixed in Go 1.26.11),
-# in the deployer as in every other image. v1.37.3 is built with Go 1.26.11.
+# in the deployer as in every other image. v1.37.4 is built with Go 1.26.11 and
+# golang.org/x/net v0.62.0 (fixing CVE-2026-78663 / GO-2026-6612 in v1.37.3).
 # Pinned by version and sha256 (dl.k8s.io publishes kubectl.sha256 next to the
 # binary). Drop this, and the COPY below, once deployer_helm's own kubectl is
 # built with a Go the scan accepts; move it to a newer patch when the scan
 # flags this one.
-ARG KUBECTL_VERSION=v1.37.3
-ARG KUBECTL_SHA256=9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
+ARG KUBECTL_VERSION=v1.37.4
+ARG KUBECTL_SHA256=dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8
 RUN curl -fsSL --retry 6 --retry-all-errors -o /tmp/kubectl \
         "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \
     && echo "${KUBECTL_SHA256}  /tmp/kubectl" | sha256sum -c - \

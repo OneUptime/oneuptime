@@ -27,17 +27,17 @@
       "oneuptime": true
     },
     "postgres": {
-      "source": "docker.io/library/postgres:15.19-alpine",
+      "source": "docker.io/library/postgres:15.20-alpine",
       "name": "postgres",
       "oneuptime": false
     },
     "clickhouse": {
-      "source": "docker.io/clickhouse/clickhouse-server:26.7.32.7-alpine",
+      "source": "docker.io/clickhouse/clickhouse-server:26.7.38.18-alpine",
       "name": "clickhouse-server",
       "oneuptime": false
     },
     "valkey": {
-      "source": "docker.io/valkey/valkey:9.1.2-alpine",
+      "source": "docker.io/valkey/valkey:9.1.5-alpine",
       "name": "valkey",
       "oneuptime": false
     }
