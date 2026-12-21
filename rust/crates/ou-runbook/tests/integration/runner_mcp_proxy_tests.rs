@@ -616,6 +616,40 @@ while true; do sleep 0.05; done
     Ok(())
 }
 
+#[tokio::test]
+async fn a_stdio_server_is_killed_via_rustix_even_when_path_has_no_bash() -> TestResult {
+    let tmp = TempDir::new()?;
+    let empty_bin = tmp.path().join("empty-bin");
+    std::fs::create_dir_all(&empty_bin)?;
+    let stubborn = tmp.path().join("stubborn_sh.sh");
+    std::fs::write(
+        &stubborn,
+        r#"#!/bin/sh
+trap '' TERM
+echo $$ > "$1"
+read -r line
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"x"}}'
+while true; do /bin/sleep 0.05; done
+"#,
+    )?;
+    std::fs::set_permissions(&stubborn, std::fs::Permissions::from_mode(0o755))?;
+    let stubborn = stubborn.display().to_string();
+    let mut executor = runner(tmp.path(), std::slice::from_ref(&stubborn))?;
+    if let Some(env) = executor.base_env_override.as_mut() {
+        env.insert("PATH".to_string(), empty_bin.display().to_string());
+    }
+    let pid_file = tmp.path().join("pid");
+    let payload = answering(json!({"command": stubborn, "args": [pid_file]}));
+    let result = executor.execute(&job(payload, None)).await;
+    assert!(result.success, "{result:?}");
+    // Child is already reaped before execute() returns, with zero bash spawns.
+    assert!(
+        gone(&pid_file).await?,
+        "stubborn stdio server outlived its call without bash on PATH"
+    );
+    Ok(())
+}
+
 /// Whether the process whose pid `pid_file` holds is gone, or left for its
 /// parent to reap, within 20 s: a loaded machine can be slow to start the
 /// `kill` that the Runner stops a server with.

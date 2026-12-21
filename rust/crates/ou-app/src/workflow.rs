@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,7 +34,7 @@ use ou_domain_incidents::escalation::{
 };
 use ou_domain_incidents::policy_runs::jobs::paging_engine;
 use ou_domain_incidents::state::DomainError;
-use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_http_kit::{AllowlistEntry, SsrfPolicy, TrustRoots};
 use ou_jobs::PgJobQueue;
 use ou_runbook::{PgRunbookQueueDispatcher, QueuedRunbookJob, RunbookQueueDispatcher};
 use ou_security::{
@@ -45,13 +46,13 @@ use ou_workflow::oauth2_token::{
 };
 use ou_workflow::{
     AiGenerateTextRequest, AiGenerateTextResult, AiTextBackend, ApprovalStorage, ApprovalStore,
-    BaseModelStore, CohortMetrics, LiveIntegrationBackend, MonitorObservation, OnCallPageAbout,
-    OnCallPageAs, OnCallPageBackend, OnCallPageRequest, OnCallPageResult, PageTargetKind,
-    PagedPerson, PgApprovalStorage, PgBaseModelStore, PgWorkflowQueue, PgWorkflowStore,
-    ProductionHealthQuery, ProductionHealthReader, ProductionHealthSnapshot, RunbookStartBackend,
-    RunbookStartRequest, RunbookStartResult, SloObservation, ValkeyApprovalStorage, WorkflowEngine,
-    WorkflowEngineConfig, WorkflowEngineParts, WorkflowError, WorkflowQueue, WorkflowState,
-    WorkflowStore,
+    BaseModelStore, CohortMetrics, IrcTlsConnector, LiveIntegrationBackend, MonitorObservation,
+    OnCallPageAbout, OnCallPageAs, OnCallPageBackend, OnCallPageRequest, OnCallPageResult,
+    PageTargetKind, PagedPerson, PgApprovalStorage, PgBaseModelStore, PgWorkflowQueue,
+    PgWorkflowStore, ProductionHealthQuery, ProductionHealthReader, ProductionHealthSnapshot,
+    RunbookStartBackend, RunbookStartRequest, RunbookStartResult, RustlsIrcTlsConnector,
+    SloObservation, ValkeyApprovalStorage, WorkflowEngine, WorkflowEngineConfig,
+    WorkflowEngineParts, WorkflowError, WorkflowQueue, WorkflowState, WorkflowStore,
 };
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -109,6 +110,26 @@ fn build_smtp_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
     SsrfPolicy {
         allow_private_networks: !billing_enabled && !block_private,
         ..SsrfPolicy::default()
+    }
+}
+
+fn build_irc_tls_connector(env: &EnvSource) -> Option<Arc<dyn IrcTlsConnector>> {
+    let roots = match env.get_non_empty("NODE_EXTRA_CA_CERTS") {
+        Some(path) => {
+            let (roots, warning) = TrustRoots::web_pki_and(Some(Path::new(&path)));
+            if let Some(warning) = warning {
+                tracing::warn!("{warning}");
+            }
+            roots
+        }
+        None => TrustRoots::of_process(),
+    };
+    match RustlsIrcTlsConnector::with_roots(&roots) {
+        Ok(connector) => Some(Arc::new(connector)),
+        Err(err) => {
+            tracing::error!("Failed to initialize IRC TLS connector: {err}");
+            None
+        }
     }
 }
 
@@ -202,7 +223,7 @@ fn build_parts(
         ),
     );
 
-    let integration_backend = LiveIntegrationBackend::new()
+    let mut integration_backend = LiveIntegrationBackend::new()
         .with_pg_workspace_auth_with_secrets(
             pool,
             crate::keys::encryption_secret(env),
@@ -224,6 +245,9 @@ fn build_parts(
             mail,
             config.base_url(),
         )));
+    if let Some(irc_tls_connector) = build_irc_tls_connector(env) {
+        integration_backend = integration_backend.with_irc_tls_connector(irc_tls_connector);
+    }
 
     // An OAuth 2.0 variable's token, asked of its identity provider through the egress
     // checks the SMTP OAuth token endpoint goes through, under a lock every replica shares.
@@ -1509,7 +1533,7 @@ impl ProductionHealthReader for PgClickHouseHealthReader {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_webhook_ssrf_policy, PgWorkflowOnCallPageBackend};
+    use super::{build_irc_tls_connector, build_webhook_ssrf_policy, PgWorkflowOnCallPageBackend};
     use ou_config::EnvSource;
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_domain_incidents::escalation::EscalationEngine;
@@ -1764,5 +1788,12 @@ mod tests {
             assert!(!policy(near_miss), "{near_miss:?}");
         }
         assert!(!build_webhook_ssrf_policy(&EnvSource::new()).allow_private_networks);
+    }
+
+    #[test]
+    fn workflow_irc_tls_connector_builds_with_default_and_extra_ca_env() {
+        assert!(build_irc_tls_connector(&EnvSource::new()).is_some());
+        let env = EnvSource::from_pairs([("NODE_EXTRA_CA_CERTS", "/nonexistent/ca.pem")]);
+        assert!(build_irc_tls_connector(&env).is_some());
     }
 }

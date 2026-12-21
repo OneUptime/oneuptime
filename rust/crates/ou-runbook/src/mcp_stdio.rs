@@ -13,6 +13,7 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use rand::distributions::{Alphanumeric, DistString};
+use rustix::process::{Pid, Signal};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
@@ -577,49 +578,141 @@ fn exit_words(status: ExitStatus) -> String {
 
 /// Stops the server once the call is over, as Node's `finally` does (its
 /// stdin closes with the conversation): one still running is killed
-/// outright, or sent SIGTERM at once after a failure, and given a moment to
-/// exit before it is sent SIGTERM again.
+/// outright, or sent SIGTERM and waited on before escalating to SIGKILL
+/// while the child is still unreaped (preventing PID/PGID reuse races).
 async fn stop(child: &mut Child, stop: Stop) {
     let Some(group) = child.id() else { return };
     match stop {
         Stop::Kill => {
-            signal_group(group, "KILL").await;
-            let _ = child.start_kill();
-            return;
+            signal_group(group, Signal::KILL);
+            let _ = child.kill().await;
         }
-        Stop::Terminate => terminate(group).await,
-        Stop::Graceful => {}
+        Stop::Terminate => {
+            terminate_and_reap(child, group).await;
+        }
+        Stop::Graceful => {
+            if tokio::time::timeout(GRACEFUL_EXIT_WAIT, child.wait())
+                .await
+                .is_err()
+            {
+                terminate_and_reap(child, group).await;
+            }
+        }
     }
-    if tokio::time::timeout(GRACEFUL_EXIT_WAIT, child.wait())
+}
+
+/// Sends SIGTERM to the child's process group and waits up to
+/// [`KILL_ESCALATION`] for the child to exit before escalating to SIGKILL.
+/// Because `child` is not reaped until `child.wait()` completes, its PID
+/// and process group cannot be recycled before any escalated SIGKILL.
+async fn terminate_and_reap(child: &mut Child, group: u32) {
+    signal_group(group, Signal::TERM);
+    if tokio::time::timeout(KILL_ESCALATION, child.wait())
         .await
         .is_err()
     {
-        terminate(group).await;
+        signal_group(group, Signal::KILL);
+        let _ = child.kill().await;
     }
 }
 
-/// Node's `killProcessGroup` without `immediateKill`: SIGTERM now, and
-/// SIGKILL a moment later.
-async fn terminate(group: u32) {
-    signal_group(group, "TERM").await;
-    tokio::spawn(async move {
-        tokio::time::sleep(KILL_ESCALATION).await;
-        signal_group(group, "KILL").await;
-    });
+/// `process.kill(-group, signal)`, sent directly via safe `rustix` without
+/// spawning a shell subprocess.
+fn signal_group(group: u32, signal: Signal) {
+    if let Some(pgid) = i32::try_from(group).ok().and_then(Pid::from_raw) {
+        let _ = rustix::process::kill_process_group(pgid, signal);
+    }
 }
 
-/// `process.kill(-group, signal)`, sent with bash's own `kill`: the Runner
-/// makes no system call it cannot make safely.
-async fn signal_group(group: u32, signal: &str) {
-    let _ = Command::new("bash")
-        .arg("-c")
-        .arg("kill -s \"$1\" -- \"-$2\" 2>/dev/null")
-        .arg("bash")
-        .arg(signal)
-        .arg(group.to_string())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stop_terminate_reaps_prompt_exit_without_waiting_for_kill_escalation(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Use `/bin/sh` with an empty PATH so `bash` is unreachable: signaling must
+        // work purely through safe `rustix::process::kill_process_group`.
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "trap 'exit 0' TERM; while true; do sleep 0.05; done"])
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()?;
+
+        // Wait briefly so `/bin/sh` installs its TERM trap before we signal it.
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let started = Instant::now();
+        stop(&mut child, Stop::Terminate).await;
+        let elapsed = started.elapsed();
+
+        assert!(
+            child.id().is_none(),
+            "child must already be reaped when stop() returns"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "prompt SIGTERM exit should return quickly without waiting for escalation, took {elapsed:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stop_terminate_escalates_to_sigkill_for_entire_process_group_without_bash(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let child_pid_file = tmp.path().join("bg.pid");
+        let script = format!(
+            "trap '' TERM; sleep 60 & echo $! > '{}'; while true; do sleep 0.05; done",
+            child_pid_file.display()
+        );
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", &script])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()?;
+
+        // Wait until the background grandchild PID has been written.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let bg_pid: i32 = loop {
+            if let Ok(text) = std::fs::read_to_string(&child_pid_file) {
+                if let Ok(pid) = text.trim().parse::<i32>() {
+                    break pid;
+                }
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for bg.pid");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+
+        stop(&mut child, Stop::Terminate).await;
+        assert!(
+            child.id().is_none(),
+            "stubborn child must be reaped after SIGKILL escalation"
+        );
+
+        // Verify the background grandchild in the same process group was killed too.
+        let check_deadline = Instant::now() + Duration::from_secs(5);
+        let bg_gone = loop {
+            let alive = Pid::from_raw(bg_pid)
+                .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok());
+            if !alive {
+                break true;
+            }
+            if Instant::now() >= check_deadline {
+                break false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert!(
+            bg_gone,
+            "grandchild pid {bg_pid} outlived its process group"
+        );
+        Ok(())
+    }
 }

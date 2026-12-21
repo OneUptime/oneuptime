@@ -1929,3 +1929,63 @@ async fn each_run_and_each_component_is_counted_as_node_counted_them() -> TestRe
     );
     Ok(())
 }
+
+/// An unknown component anywhere in the graph — even downstream of a side-effect step or
+/// colliding on a duplicate node ID — must abort the run before ANY upstream step executes.
+#[tokio::test]
+async fn unknown_component_fails_before_executing_upstream_side_effects() -> TestResult {
+    let trigger = || node("t", "manual", json!({}));
+    let side_effect = || {
+        node(
+            "notify",
+            "slack-send-message-to-channel",
+            json!({
+                "webhook-url": "https://hooks.slack.com/services/T0/B0/X",
+                "text": "must not fire",
+            }),
+        )
+    };
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    store.upsert_workflow(workflow(
+        "upstream-side-effect",
+        vec![
+            trigger(),
+            side_effect(),
+            node("bad", "definitely-unknown-component", json!({})),
+        ],
+        vec![edge("t", "out", "notify"), edge("notify", "out", "bad")],
+    ));
+    store.upsert_workflow(workflow(
+        "duplicate-id-unknown",
+        vec![
+            trigger(),
+            side_effect(),
+            // Duplicate node ID with an unknown component must not slip past upfront validation.
+            node("notify", "definitely-unknown-component", json!({})),
+        ],
+        vec![edge("t", "out", "notify")],
+    ));
+
+    let backend = Arc::new(RecordingIntegrationBackend::default());
+    let mut engine = WorkflowEngine::in_memory(
+        Arc::clone(&store) as _,
+        Arc::new(InMemoryWorkflowQueue::default()) as _,
+    );
+    engine.integration_backend = Arc::clone(&backend) as Arc<dyn IntegrationBackend>;
+
+    for wf_id in ["upstream-side-effect", "duplicate-id-unknown"] {
+        let log = engine.execute(request(wf_id)).await?;
+        assert_eq!(log.workflow_status, WorkflowStatus::Error, "{wf_id}");
+        assert_eq!(
+            log.logs, "Metadata not found for definitely-unknown-component",
+            "{wf_id}"
+        );
+        assert!(steps(&log).is_empty(), "{wf_id}: no step should run");
+        assert!(log.completed_at.is_some(), "{wf_id}");
+    }
+    assert!(
+        backend.calls.lock().is_empty(),
+        "upstream integration side-effect step must never execute when graph has an unknown component"
+    );
+    Ok(())
+}

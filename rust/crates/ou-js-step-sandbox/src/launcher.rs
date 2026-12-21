@@ -107,8 +107,9 @@ mod linux {
     };
     use rustix::io::Errno;
     use rustix::process::{
-        getgid, getppid, getuid, kill_process, kill_process_group, set_parent_process_death_signal,
-        umask, waitpid, Gid, Pid, Signal, Uid, WaitOptions, WaitStatus,
+        getgid, getppid, getrlimit, getuid, kill_process, kill_process_group,
+        set_parent_process_death_signal, umask, waitpid, Gid, Pid, Resource, Signal, Uid,
+        WaitOptions, WaitStatus,
     };
     use rustix::thread::{set_no_new_privs, set_thread_res_gid, set_thread_res_uid};
     use std::ffi::{OsStr, OsString};
@@ -271,11 +272,48 @@ mod linux {
     }
 
     /// Every standard stream on `/dev/null`, and nothing else open.
-    fn detach_streams() {
+    pub(super) fn detach_streams() {
         if let Ok(null) = OpenOptions::new().read(true).write(true).open("/dev/null") {
             let _ = rustix::stdio::dup2_stdin(&null);
             let _ = rustix::stdio::dup2_stdout(&null);
             let _ = rustix::stdio::dup2_stderr(&null);
+        }
+        close_fds_from(3);
+    }
+
+    /// Closes every open file descriptor `>= first`, matching Node's `close_fds_from`.
+    ///
+    /// Reads `/proc/self/fd` into a `Vec` first so the directory stream closes before any
+    /// descriptor is closed, and skips the directory's own descriptor. Falls back to scanning
+    /// up to `RLIMIT_NOFILE` (capped at 65,536) if `/proc/self/fd` is unavailable.
+    fn close_fds_from(first: i32) {
+        let listing = format!("/proc/{}/fd", std::process::id());
+        let fds: Vec<i32> = match std::fs::read_dir("/proc/self/fd") {
+            Ok(entries) => entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    let fd = entry.file_name().to_str()?.parse::<i32>().ok()?;
+                    if fd < first {
+                        return None;
+                    }
+                    if std::fs::read_link(entry.path())
+                        .is_ok_and(|target| target == Path::new(&listing))
+                    {
+                        return None;
+                    }
+                    Some(fd)
+                })
+                .collect(),
+            Err(_) => {
+                let limit = getrlimit(Resource::Nofile)
+                    .current
+                    .and_then(|v| i32::try_from(v.min(65_536)).ok())
+                    .unwrap_or(65_536);
+                (first..limit).collect()
+            }
+        };
+        for fd in fds {
+            let _ = nix::unistd::close(fd);
         }
     }
 
@@ -317,6 +355,12 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use std::os::fd::AsRawFd as _;
+    #[cfg(target_os = "linux")]
+    use std::path::Path;
+    #[cfg(target_os = "linux")]
+    use std::process::Command;
 
     #[test]
     fn the_steps_environment_holds_only_the_names_node_passed() {
@@ -350,5 +394,67 @@ mod tests {
 
         let many = (0..40).map(|_| (OsString::from("PATH"), OsString::from("/bin")));
         assert_eq!(allowed_environment(many).len(), MAX_ENVIRONMENT_ENTRIES);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detach_streams_closes_inherited_non_cloexec_fds() -> Result<(), Box<dyn std::error::Error>> {
+        const CHILD_ENV: &str = "OU_JS_SANDBOX_TEST_LEAKED_FD";
+
+        if let Ok(raw) = std::env::var(CHILD_ENV) {
+            let leaked_fd: i32 = raw.parse()?;
+            let leaked_path = format!("/proc/self/fd/{leaked_fd}");
+            if !Path::new(&leaked_path).exists() {
+                std::process::exit(11);
+            }
+
+            linux::detach_streams();
+
+            let listing = format!("/proc/{}/fd", std::process::id());
+            let mut remaining = Vec::new();
+            for entry in std::fs::read_dir("/proc/self/fd")? {
+                let entry = entry?;
+                let Some(fd) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|s| s.parse::<i32>().ok())
+                else {
+                    continue;
+                };
+                if std::fs::read_link(entry.path())
+                    .is_ok_and(|target| target == Path::new(&listing))
+                {
+                    continue;
+                }
+                remaining.push(fd);
+            }
+            if remaining.contains(&leaked_fd) || remaining.iter().any(|&fd| fd > 2) {
+                std::process::exit(12);
+            }
+            return Ok(());
+        }
+
+        // Parent test process: duplicate `/dev/null` WITHOUT `O_CLOEXEC` via safe
+        // `rustix::io::dup`, spawn this exact test in a child process, and assert
+        // `detach_streams()` closes the inherited descriptor (> 2).
+        let file = std::fs::File::open("/dev/null")?;
+        let inherited = rustix::io::dup(&file)?;
+        let leaked_fd = inherited.as_raw_fd();
+        assert!(leaked_fd > 2, "expected dup'd fd > 2, got {leaked_fd}");
+
+        let status = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "launcher::tests::detach_streams_closes_inherited_non_cloexec_fds",
+                "--test-threads=1",
+            ])
+            .env(CHILD_ENV, leaked_fd.to_string())
+            .status()?;
+        drop(inherited);
+        assert!(
+            status.success(),
+            "child process failed to verify inherited FD closure: {status}"
+        );
+        Ok(())
     }
 }

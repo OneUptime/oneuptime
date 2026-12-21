@@ -19,5 +19,7 @@ workspace = true
 # checked on macOS too).
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
+# Safe wrapper around close(2) for closing inherited descriptors > 2 in detach_streams.
+nix = { version = "0.31", default-features = false }
 rustix = { workspace = true, features = ["fs", "net", "stdio", "thread"] }
 seccompiler.workspace = true

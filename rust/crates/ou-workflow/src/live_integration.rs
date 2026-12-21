@@ -49,7 +49,7 @@ use crate::domain_steps::{
     OnCallPageBackend, RunbookStartBackend,
 };
 use crate::from_another_tool::{run_from_another_tool, FromAnotherToolKind};
-use crate::irc::{run_irc_send_message, IrcTlsConnector};
+use crate::irc::{run_irc_send_message, IrcTlsConnector, RustlsIrcTlsConnector};
 use crate::openstack_fix::{run_openstack_propose_fix, OpenStackFixProposer};
 use crate::production_verify::{run_verify_production_health, ProductionHealthReader};
 use crate::record_files::{run_get_attachments_from_record, run_get_files_from_markdown};
@@ -308,6 +308,14 @@ impl LiveIntegrationBackend {
         let teams_cloud =
             MicrosoftTeamsCloud::parse(std::env::var("MICROSOFT_TEAMS_CLOUD").ok().as_deref())
                 .unwrap_or(MicrosoftTeamsCloud::Commercial);
+        let irc_tls_connector: Option<Arc<dyn IrcTlsConnector>> = match RustlsIrcTlsConnector::new()
+        {
+            Ok(connector) => Some(Arc::new(connector)),
+            Err(err) => {
+                tracing::error!("Failed to initialize default IRC TLS connector: {err}");
+                None
+            }
+        };
         Self {
             mail_transport: None,
             twilio_client: None,
@@ -321,7 +329,7 @@ impl LiveIntegrationBackend {
             ai_backend: None,
             openstack_fix_proposer: None,
             production_health_reader: None,
-            irc_tls_connector: None,
+            irc_tls_connector,
             ssrf_policy: webhook_ssrf_policy_from_process_env(),
             smtp_ssrf_policy: None,
             dns_lookup: default_dns_lookup(),
@@ -1429,4 +1437,18 @@ fn is_valid_telegram_bot_token(token: &str) -> bool {
         && secret
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_integration_backend_wires_default_irc_tls_connector() {
+        let backend = LiveIntegrationBackend::new();
+        assert!(
+            backend.irc_tls_connector.is_some(),
+            "LiveIntegrationBackend::new() must provide a default RustlsIrcTlsConnector"
+        );
+    }
 }

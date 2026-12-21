@@ -3962,6 +3962,7 @@ name = "ou-js-step-sandbox"
 version = "18.8.0"
 dependencies = [
  "libc",
+ "nix",
  "rustix",
  "seccompiler",
 ]
@@ -4746,6 +4747,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "regex-automata",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4753,6 +4755,7 @@ dependencies = [
  "subtle",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "unicode-normalization",
  "url",

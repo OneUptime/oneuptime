@@ -115,17 +115,20 @@ impl WorkflowEngine {
         .await?;
 
         // Every step with its component (Node's `makeRunStack`): a step whose
-        // component is unknown stops the run before any step runs.
-        let steps: HashMap<String, (WorkflowNode, &ComponentDescriptor)> = state
-            .workflow
-            .graph
-            .nodes
-            .iter()
-            .filter_map(|node| {
-                let desc = self.registry.get(&node.component_id)?;
-                Some((node.id.clone(), (node.clone(), desc)))
-            })
-            .collect();
+        // component is unknown stops the run before any step runs or any
+        // principal/side-effect work happens.
+        let mut steps: HashMap<String, (WorkflowNode, &ComponentDescriptor)> =
+            HashMap::with_capacity(state.workflow.graph.nodes.len());
+        for node in &state.workflow.graph.nodes {
+            let Some(desc) = self.registry.get(&node.component_id) else {
+                state
+                    .raw_logs
+                    .push(format!("Metadata not found for {}", node.component_id));
+                state.final_status = WorkflowStatus::Error;
+                return state.finalize_and_save().await;
+            };
+            steps.insert(node.id.clone(), (node.clone(), desc));
+        }
 
         state.seed_initial_queue(&steps);
 
@@ -364,18 +367,7 @@ impl<'a> WorkflowRunState<'a> {
         &mut self,
         steps: &HashMap<String, (WorkflowNode, &ComponentDescriptor)>,
     ) {
-        let unknown_step = self
-            .workflow
-            .graph
-            .nodes
-            .iter()
-            .find(|node| !steps.contains_key(node.id.as_str()));
-
-        if let Some(node) = unknown_step {
-            self.raw_logs
-                .push(format!("Metadata not found for {}", node.component_id));
-            self.final_status = WorkflowStatus::Error;
-        } else if let Some(resume) = self.req.resume_state.take() {
+        if let Some(resume) = self.req.resume_state.take() {
             self.pending_stack = resume.pending_stack;
             self.executed_components = resume.executed_components.into_iter().collect();
             for (node_id, rv) in resume.component_return_values {
