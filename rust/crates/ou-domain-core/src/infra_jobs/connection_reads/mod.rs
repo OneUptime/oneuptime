@@ -887,13 +887,16 @@ pub async fn read_single_cloud_connection_with_audit(
         client = client.with_probe_override_url(ov);
     }
 
+    let ctx = crate::state::ConnectionTestContext {
+        project_id: Some(project_id.to_string()),
+        encryption_secret: Some(encryption_secret.to_string()),
+        previous_encryption_secret: None,
+    };
     let payload = json!({
         "connectionId": connection_id.to_string(),
-        "_projectId": project_id.to_string(),
-        "_encryptionSecret": encryption_secret,
     });
 
-    let outcome = match client.test_connection(&payload).await {
+    let outcome = match client.test_connection(&ctx, &payload).await {
         Ok(val) => val,
         Err(err) => json!({
             "provider": provider,

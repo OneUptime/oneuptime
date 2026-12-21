@@ -53,6 +53,7 @@ pub(super) struct MemState {
     pub(super) user_attributions: HashMap<String, SignUpAttribution>,
     pub(super) user_signup_profiles: HashMap<String, SignUpProfile>,
     pub(super) pending_email_changes: HashMap<String, String>,
+    pub(super) email_verified_events: Vec<String>,
     pub(super) server_email_config: Option<ServerEmailConfig>,
     pub(super) is_session_revocation_down: bool,
     pub(super) is_account_store_down: bool,
@@ -377,5 +378,10 @@ impl InMemoryIdentityStore {
             .private_sessions
             .entry(session_id.to_string())
             .and_modify(|s| s.expires_at = expires_at);
+    }
+
+    /// Returns user IDs for which `on_email_verified` was invoked, in call order.
+    pub fn email_verified_events(&self) -> Vec<String> {
+        self.inner.read().email_verified_events.clone()
     }
 }

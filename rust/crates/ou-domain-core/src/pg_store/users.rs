@@ -98,7 +98,8 @@ pub(crate) const ROUTINE_EMAIL_EVENT_TYPES: [&str; 33] = [
 const SELECT_USERS: &str = r#"SELECT u."_id", u."email", u."name", u."timezone", u."companyName",
     u."isMasterAdmin", u."isEmailVerified", u."password", u."passwordSalt", u."isPasswordGenerated",
     u."enableTwoFactorAuth", u."webauthnRegistrationChallenge", u."resetPasswordToken",
-    u."resetPasswordExpires", f."file" AS "pictureBytes", f."fileType" AS "pictureType"
+    u."resetPasswordExpires", u."magicLinkToken", u."magicLinkExpires",
+    f."file" AS "pictureBytes", f."fileType" AS "pictureType"
     FROM "User" u LEFT JOIN "File" f ON f."_id" = u."profilePictureId" AND f."deletedAt" IS NULL
         AND f."createdByUserId" = u."_id"
     WHERE u."deletedAt" IS NULL"#;
@@ -117,6 +118,8 @@ fn user_from(row: &PgRow) -> Result<(Uuid, UserRecord), sqlx::Error> {
     user.pending_webauthn_challenge = row.try_get("webauthnRegistrationChallenge")?;
     user.reset_password_token_hash = row.try_get("resetPasswordToken")?;
     user.reset_password_expires_at_ms = ms_of(row, "resetPasswordExpires")?;
+    user.magic_link_token_hash = row.try_get("magicLinkToken")?;
+    user.magic_link_expires_at_ms = ms_of(row, "magicLinkExpires")?;
     user.profile_picture_bytes = row.try_get("pictureBytes")?;
     user.profile_picture_mime = row.try_get("pictureType")?;
     Ok((id, user))
@@ -533,10 +536,10 @@ impl UserStore for PgCoreStore {
             r#"INSERT INTO "User" AS u ("_id", "email", "name", "slug", "timezone", "companyName",
                "isMasterAdmin", "password", "passwordSalt", "isPasswordGenerated",
                "enableTwoFactorAuth", "webauthnRegistrationChallenge", "resetPasswordToken",
-               "resetPasswordExpires", "isEmailVerified", "isBlocked", "version",
-               "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, false,
-               1, $16, now(), now())
+               "resetPasswordExpires", "magicLinkToken", "magicLinkExpires", "isEmailVerified",
+               "isBlocked", "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+               false, 1, $18, now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "email" = EXCLUDED."email",
                "name" = EXCLUDED."name", "timezone" = EXCLUDED."timezone",
                "companyName" = EXCLUDED."companyName", "isMasterAdmin" = EXCLUDED."isMasterAdmin",
@@ -550,6 +553,8 @@ impl UserStore for PgCoreStore {
                  ELSE u."webauthnRegistrationChallengeExpiresAt" END,
                "resetPasswordToken" = EXCLUDED."resetPasswordToken",
                "resetPasswordExpires" = EXCLUDED."resetPasswordExpires",
+               "magicLinkToken" = EXCLUDED."magicLinkToken",
+               "magicLinkExpires" = EXCLUDED."magicLinkExpires",
                "version" = u."version" + 1, "updatedAt" = now()"#,
         )
         .bind(id)
@@ -566,6 +571,8 @@ impl UserStore for PgCoreStore {
         .bind(&user.pending_webauthn_challenge)
         .bind(&user.reset_password_token_hash)
         .bind(user.reset_password_expires_at_ms.and_then(at))
+        .bind(&user.magic_link_token_hash)
+        .bind(user.magic_link_expires_at_ms.and_then(at))
         .bind(user.is_email_verified)
         .bind(SYSTEM_ACTOR)
         .execute(&self.pool)

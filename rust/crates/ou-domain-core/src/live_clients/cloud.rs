@@ -1087,17 +1087,30 @@ pub(super) async fn test_gcp_connection(
 
 #[async_trait]
 impl CloudConnectionClient for LiveCloudConnectionClient {
-    async fn test_connection(&self, payload: &Value) -> Result<Value, DomainError> {
+    async fn test_connection(
+        &self,
+        ctx: &ConnectionTestContext,
+        payload: &Value,
+    ) -> Result<Value, DomainError> {
         let started = Instant::now();
-        let primary_secret = payload_internal_str(payload, "_encryptionSecret")
+        let primary_secret = ctx
+            .encryption_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .or(self.encryption_secret.as_deref());
-        let previous_secret = payload_internal_str(payload, "_previousEncryptionSecret")
+        let previous_secret = ctx
+            .previous_encryption_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .or(self.previous_encryption_secret.as_deref());
-        let scoped_project_id = payload_internal_str(payload, "_projectId")
-            .or_else(|| payload_internal_str(payload, "projectId"))
-            .and_then(|s| Uuid::parse_str(s).ok());
-        let project_id_str = payload_internal_str(payload, "_projectId")
-            .or_else(|| payload_internal_str(payload, "projectId"));
+        let project_id_str = ctx
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let scoped_project_id = project_id_str.and_then(|s| Uuid::parse_str(s).ok());
 
         let incoming_config = parse_optional_object(payload.get("config"));
         let incoming_secrets = parse_optional_object(payload.get("secrets"));

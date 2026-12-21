@@ -383,6 +383,14 @@ impl NotificationAccountMailer {
                     "TwoFactorBackupCodesCreated.hbs",
                 )
             }
+            AccountSecurityEvent::PasswordChanged => {
+                set("homeURL", home.clone());
+                set(
+                    "forgotPasswordUrl",
+                    format!("{home}/accounts/forgot-password"),
+                );
+                ("Password Changed.".to_string(), "PasswordChanged.hbs")
+            }
         };
         insert_origin_vars(&mut vars, &mail.origin);
         (subject, template, vars)

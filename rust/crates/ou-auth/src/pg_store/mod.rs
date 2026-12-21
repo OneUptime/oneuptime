@@ -198,6 +198,11 @@ impl PgIdentityStore {
         self
     }
 
+    /// Returns the underlying PostgreSQL pool.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
     fn milestones(&self) -> Arc<ProjectMilestones> {
         if let Some(existing) = self.milestones.get() {
             return Arc::clone(existing);

@@ -1542,4 +1542,12 @@ impl IdentityStore for InMemoryIdentityStore {
         session.is_revoked = true;
         Ok(true)
     }
+
+    async fn on_email_verified(&self, user_id: &str) -> Result<(), AuthError> {
+        self.inner
+            .write()
+            .email_verified_events
+            .push(user_id.to_string());
+        Ok(())
+    }
 }

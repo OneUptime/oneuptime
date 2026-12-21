@@ -286,11 +286,46 @@ impl GitHubClient for InMemoryGitHubClient {
     }
 }
 
+/// Server-side authorization and decryption context for connection-test handlers
+/// (`#16139`): passed alongside user request JSON rather than smuggled through `_` keys.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ConnectionTestContext {
+    /// Authenticated tenant project UUID.
+    pub project_id: Option<String>,
+    /// Primary installation encryption secret used to decrypt saved connection secrets.
+    pub encryption_secret: Option<String>,
+    /// Optional previous encryption secret during key rotation.
+    pub previous_encryption_secret: Option<String>,
+}
+
+impl std::fmt::Debug for ConnectionTestContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionTestContext")
+            .field("project_id", &self.project_id)
+            .field(
+                "encryption_secret",
+                &self.encryption_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "previous_encryption_secret",
+                &self
+                    .previous_encryption_secret
+                    .as_ref()
+                    .map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
 /// Pluggable network controller prober (Meraki / UniFi / Cisco Catalyst).
 #[async_trait]
 pub trait ControllerProber: Send + Sync + std::fmt::Debug {
-    /// Tests credentials against a network controller.
-    async fn test_connection(&self, payload: &Value) -> Result<Value, DomainError>;
+    /// Tests credentials against a network controller using server-provided `ctx`.
+    async fn test_connection(
+        &self,
+        ctx: &ConnectionTestContext,
+        payload: &Value,
+    ) -> Result<Value, DomainError>;
     /// Reads current inventory from a network controller connection.
     async fn read_now(&self, project_id: &str, connection_id: &str) -> Result<Value, DomainError>;
 }
@@ -303,7 +338,11 @@ pub struct InMemoryControllerProber;
 #[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl ControllerProber for InMemoryControllerProber {
-    async fn test_connection(&self, payload: &Value) -> Result<Value, DomainError> {
+    async fn test_connection(
+        &self,
+        _ctx: &ConnectionTestContext,
+        payload: &Value,
+    ) -> Result<Value, DomainError> {
         let controller_type = payload
             .get("controllerType")
             .and_then(Value::as_str)
@@ -328,8 +367,12 @@ impl ControllerProber for InMemoryControllerProber {
 /// Pluggable cloud connection and Resource AI Agent client.
 #[async_trait]
 pub trait CloudConnectionClient: Send + Sync + std::fmt::Debug {
-    /// Tests cloud account credentials.
-    async fn test_connection(&self, payload: &Value) -> Result<Value, DomainError>;
+    /// Tests cloud account credentials using server-provided `ctx`.
+    async fn test_connection(
+        &self,
+        ctx: &ConnectionTestContext,
+        payload: &Value,
+    ) -> Result<Value, DomainError>;
     /// Triggers immediate sync for a cloud connection.
     async fn read_now(&self, project_id: &str, connection_id: &str) -> Result<Value, DomainError>;
     /// Runs read-only diagnostic test commands through the Resource AI Agent
@@ -352,7 +395,11 @@ pub struct InMemoryCloudConnectionClient;
 #[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl CloudConnectionClient for InMemoryCloudConnectionClient {
-    async fn test_connection(&self, payload: &Value) -> Result<Value, DomainError> {
+    async fn test_connection(
+        &self,
+        _ctx: &ConnectionTestContext,
+        payload: &Value,
+    ) -> Result<Value, DomainError> {
         let provider = payload
             .get("provider")
             .and_then(Value::as_str)

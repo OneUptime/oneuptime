@@ -290,8 +290,9 @@ pub(super) async fn link_account_that_may_sign_in(
     }
     let user = find_sign_in_link_account(state, token).await?;
     if user.password_hash.is_empty() {
+        // Non-empty dummy so `spend_verification_time` actually runs scrypt (#16132).
         PasswordHash::spend_verification_time(
-            "",
+            "magic-link-timing-equalization",
             &state.config.encryption_secret,
             state.config.previous_encryption_secret.as_deref(),
         )?;
@@ -372,12 +373,17 @@ pub(super) async fn spend_link_in(
     if !user.is_email_verified {
         let read = user.clone();
         user.is_email_verified = true;
-        if let Err(error) = store.update_user(&read, user).await {
-            tracing::error!(
-                %error,
-                user_id = %user.id,
-                "Failed to mark email verified after spending sign-in link."
-            );
+        match store.update_user(&read, user).await {
+            Ok(_) => {
+                let _ = store.on_email_verified(&user.id).await;
+            }
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    user_id = %user.id,
+                    "Failed to mark email verified after spending sign-in link."
+                );
+            }
         }
     }
     Ok(())

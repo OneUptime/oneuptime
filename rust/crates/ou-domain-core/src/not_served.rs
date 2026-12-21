@@ -11,8 +11,8 @@
 //! (a 400 with its message), that this server does not serve it yet.
 
 use crate::state::{
-    AiQueryConverter, CloudConnectionClient, ControllerProber, DnsVerificationOutcome,
-    DomainVerifier, GitHubClient, ProbeNotifier,
+    AiQueryConverter, CloudConnectionClient, ConnectionTestContext, ControllerProber,
+    DnsVerificationOutcome, DomainVerifier, GitHubClient, ProbeNotifier,
 };
 use crate::DomainError;
 use async_trait::async_trait;
@@ -100,7 +100,11 @@ impl ProbeNotifier for NotServed {
 
 #[async_trait]
 impl ControllerProber for NotServed {
-    async fn test_connection(&self, _payload: &Value) -> Result<Value, DomainError> {
+    async fn test_connection(
+        &self,
+        _ctx: &ConnectionTestContext,
+        _payload: &Value,
+    ) -> Result<Value, DomainError> {
         refused(CONTROLLER_TEST_NOT_SERVED_MESSAGE)
     }
 
@@ -115,7 +119,11 @@ impl ControllerProber for NotServed {
 
 #[async_trait]
 impl CloudConnectionClient for NotServed {
-    async fn test_connection(&self, _payload: &Value) -> Result<Value, DomainError> {
+    async fn test_connection(
+        &self,
+        _ctx: &ConnectionTestContext,
+        _payload: &Value,
+    ) -> Result<Value, DomainError> {
         refused(CLOUD_TEST_NOT_SERVED_MESSAGE)
     }
 
