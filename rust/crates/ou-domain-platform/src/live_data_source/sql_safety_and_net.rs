@@ -6,6 +6,9 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, TimeZone, Utc};
+use ou_database_agent::statements::{
+    has_balanced_parens, strip_sql_comments_and_literals_for_dialect, SqlReadOnlyDialect,
+};
 use ou_http_kit::ssrf::SsrfPolicy;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,13 +19,69 @@ use url::Url;
 // SqlQueryGuard (Port of Node's SqlQueryGuard.ts)
 // ============================================================================
 
-/// Validates that `sql` is a single read-only SQL statement (exact parity with
-/// Node's `SqlQueryGuard.assertReadOnly`).
+const FORBIDDEN_SQL_FUNCTIONS_ALWAYS: &[&str] = &[
+    "pg_read_file",
+    "pg_read_binary_file",
+    "pg_ls_dir",
+    "pg_stat_file",
+    "pg_ls_logdir",
+    "pg_ls_waldir",
+    "pg_ls_archive_statusdir",
+    "pg_ls_tmpdir",
+    "lo_import",
+    "lo_export",
+    "lo_get",
+    "lo_put",
+    "lo_from_bytea",
+    "lo_unlink",
+    "dblink",
+    "dblink_exec",
+    "dblink_connect",
+    "dblink_connect_u",
+    "dblink_send_query",
+    "load_file",
+];
+
+const FORBIDDEN_SQL_CALL_FUNCTIONS: &[&str] = &[
+    "url",
+    "remote",
+    "remotesecure",
+    "s3",
+    "s3cluster",
+    "gcs",
+    "hdfs",
+    "azureblobstorage",
+    "file",
+    "mysql",
+    "postgresql",
+    "jdbc",
+    "odbc",
+    "input",
+    "executable",
+];
+
+/// Validates that `sql` is a single read-only SQL statement under the conservative
+/// dialect-agnostic mode ([`SqlReadOnlyDialect::Generic`]).
 pub fn validate_read_only_sql(sql: &str) -> Result<(), String> {
+    validate_read_only_sql_for_dialect(sql, SqlReadOnlyDialect::Generic).map(|_| ())
+}
+
+/// Validates that `sql` is a single read-only SQL statement under `dialect` using
+/// the shared dialect-aware comment/literal blanker from `ou-database-agent`,
+/// returning the uppercased leading head keyword (`SELECT`, `WITH`, `SHOW`,
+/// `EXPLAIN`, `DESCRIBE`, or `DESC`).
+pub fn validate_read_only_sql_for_dialect(
+    sql: &str,
+    dialect: SqlReadOnlyDialect,
+) -> Result<String, String> {
     if sql.trim().is_empty() {
         return Err("SQL query is required.".to_string());
     }
-    let stripped = strip_sql_literals_and_comments(sql)?;
+    let stripped = strip_sql_comments_and_literals_for_dialect(
+        sql,
+        dialect,
+        "SQL query contains comments, quotes, or syntax that is not allowed in read-only data source queries.",
+    )?;
     let without_trailing_semi = stripped.trim_end();
     let without_trailing_semi = without_trailing_semi
         .strip_suffix(';')
@@ -30,11 +89,14 @@ pub fn validate_read_only_sql(sql: &str) -> Result<(), String> {
     if without_trailing_semi.contains(';') {
         return Err("Only a single SQL statement is allowed per query.".to_string());
     }
+    if !has_balanced_parens(without_trailing_semi) {
+        return Err("SQL query has unbalanced parentheses.".to_string());
+    }
 
-    let words = extract_sql_words(without_trailing_semi);
+    let words = extract_sql_words_with_spans(without_trailing_semi);
     let first = words
         .first()
-        .map(|w| w.to_ascii_uppercase())
+        .map(|(_, _, w)| w.to_ascii_uppercase())
         .unwrap_or_default();
     if !ALLOWED_SQL_HEAD_KEYWORDS.contains(&first.as_str()) {
         return Err(format!(
@@ -43,12 +105,27 @@ pub fn validate_read_only_sql(sql: &str) -> Result<(), String> {
         ));
     }
 
-    for word in &words {
+    for (idx, &(_, end, word)) in words.iter().enumerate() {
         let upper = word.to_ascii_uppercase();
         if FORBIDDEN_SQL_KEYWORDS.contains(&upper.as_str()) {
             return Err(format!(
                 "Query contains a keyword that is not allowed in read-only data source queries: {upper}. Quote it if it is a column or table name."
             ));
+        }
+        // Reject PostgreSQL row-locking clauses `FOR SHARE` / `FOR KEY SHARE`
+        // without blocking legitimate column identifiers named `share`.
+        if upper == "FOR" {
+            let next_upper = words.get(idx + 1).map(|(_, _, w)| w.to_ascii_uppercase());
+            let next2_upper = words.get(idx + 2).map(|(_, _, w)| w.to_ascii_uppercase());
+            if matches!(next_upper.as_deref(), Some("SHARE"))
+                || (matches!(next_upper.as_deref(), Some("KEY"))
+                    && matches!(next2_upper.as_deref(), Some("SHARE")))
+            {
+                return Err(
+                    "Row-locking clauses (FOR SHARE) are not allowed in read-only data source queries."
+                        .to_string(),
+                );
+            }
         }
         let lower = word.to_ascii_lowercase();
         if lower.starts_with("xp_") || lower.starts_with("sp_") {
@@ -57,181 +134,31 @@ pub fn validate_read_only_sql(sql: &str) -> Result<(), String> {
                     .to_string(),
             );
         }
-    }
-
-    Ok(())
-}
-
-pub(super) fn strip_sql_literals_and_comments(sql: &str) -> Result<String, String> {
-    let bytes = sql.as_bytes();
-    let len = bytes.len();
-    let mut out = String::with_capacity(len);
-    let mut i = 0;
-
-    while i < len {
-        // Line comment: `-- ... \n`
-        if bytes[i] == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
-            out.push(' ');
-            i += 2;
-            while i < len && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
+        if FORBIDDEN_SQL_FUNCTIONS_ALWAYS.contains(&lower.as_str()) {
+            return Err(format!(
+                "Query contains a server-side function that is not allowed in read-only data source queries: {lower}."
+            ));
         }
-        // Block comment: `/* ... */` (reject MySQL conditional `/*!` and nested `/*`)
-        if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
-            if i + 2 < len && bytes[i + 2] == b'!' {
-                return Err(
-                    "MySQL conditional comments (/*! ... */) are not allowed in data source queries."
-                        .to_string(),
-                );
-            }
-            out.push(' ');
-            i += 2;
-            let mut closed = false;
-            while i + 1 < len {
-                if bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                    return Err(
-                        "Nested block comments are not allowed in data source queries.".to_string(),
-                    );
-                }
-                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                    i += 2;
-                    closed = true;
-                    break;
-                }
-                i += 1;
-            }
-            if !closed {
-                return Err("Unterminated block comment in SQL query.".to_string());
-            }
-            continue;
-        }
-        // Backslash-escaped quote anywhere outside comments is rejected outright.
-        if bytes[i] == b'\\' && i + 1 < len && (bytes[i + 1] == b'\'' || bytes[i + 1] == b'"') {
-            return Err(
-                "Backslash-escaped quotes are not allowed; use doubled quotes ('') instead."
-                    .to_string(),
-            );
-        }
-        // Single-quoted string literal (`'...'` with `''` escaping)
-        if bytes[i] == b'\'' {
-            out.push(' ');
-            i += 1;
-            let mut closed = false;
-            while i < len {
-                if bytes[i] == b'\\'
-                    && i + 1 < len
-                    && (bytes[i + 1] == b'\'' || bytes[i + 1] == b'"')
-                {
-                    return Err(
-                        "Backslash-escaped quotes are not allowed; use doubled quotes ('') instead."
-                            .to_string(),
-                    );
-                }
-                if bytes[i] == b'\'' {
-                    if i + 1 < len && bytes[i + 1] == b'\'' {
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    closed = true;
-                    break;
-                }
-                i += 1;
-            }
-            if !closed {
-                return Err("Unterminated string literal in SQL query.".to_string());
-            }
-            continue;
-        }
-        // Double-quoted or backtick-quoted identifier
-        if bytes[i] == b'"' || bytes[i] == b'`' {
-            let quote = bytes[i];
-            out.push(' ');
-            i += 1;
-            let mut closed = false;
-            while i < len {
-                if bytes[i] == b'\\'
-                    && i + 1 < len
-                    && (bytes[i + 1] == b'\'' || bytes[i + 1] == b'"')
-                {
-                    return Err(
-                        "Backslash-escaped quotes are not allowed; use doubled quotes instead."
-                            .to_string(),
-                    );
-                }
-                if bytes[i] == quote {
-                    if i + 1 < len && bytes[i + 1] == quote {
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    closed = true;
-                    break;
-                }
-                i += 1;
-            }
-            if !closed {
-                return Err("Unterminated quoted identifier in SQL query.".to_string());
-            }
-            continue;
-        }
-        // T-SQL bracket-quoted identifier `[...]`
-        if bytes[i] == b'[' {
-            out.push(' ');
-            i += 1;
-            let mut closed = false;
-            while i < len {
-                if bytes[i] == b']' {
-                    if i + 1 < len && bytes[i + 1] == b']' {
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    closed = true;
-                    break;
-                }
-                i += 1;
-            }
-            if !closed {
-                return Err("Unterminated bracket identifier in SQL query.".to_string());
-            }
-            continue;
-        }
-        // Dollar-quoted PostgreSQL strings (`$$...$$` or `$tag$...$tag$`) are rejected to prevent smuggling
-        if bytes[i] == b'$' {
-            let rest = &sql[i..];
-            if !rest.starts_with("$__") {
-                if let Some(end_tag) = rest[1..].find('$') {
-                    let tag_inner = &rest[1..1 + end_tag];
-                    if tag_inner.is_empty()
-                        || tag_inner
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    {
-                        return Err(
-                            "Dollar-quoted SQL strings are not allowed in data source queries."
-                                .to_string(),
-                        );
-                    }
-                }
-            }
-        }
-
-        // Regular character (UTF-8 safe step)
-        if let Some(ch) = sql[i..].chars().next() {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
-            break;
+        if FORBIDDEN_SQL_CALL_FUNCTIONS.contains(&lower.as_str())
+            && is_followed_by_open_paren(without_trailing_semi, end)
+        {
+            return Err(format!(
+                "Query contains an external or filesystem function call that is not allowed in read-only data source queries: {lower}()."
+            ));
         }
     }
 
-    Ok(out)
+    Ok(first)
 }
 
-pub(super) fn extract_sql_words(stripped: &str) -> Vec<&str> {
+fn is_followed_by_open_paren(stripped: &str, after_word: usize) -> bool {
+    stripped[after_word..]
+        .bytes()
+        .find(|b| !b.is_ascii_whitespace())
+        == Some(b'(')
+}
+
+fn extract_sql_words_with_spans(stripped: &str) -> Vec<(usize, usize, &str)> {
     let mut words = Vec::new();
     let mut start: Option<usize> = None;
     for (idx, ch) in stripped.char_indices() {
@@ -239,14 +166,14 @@ pub(super) fn extract_sql_words(stripped: &str) -> Vec<&str> {
         match (start, is_word) {
             (None, true) => start = Some(idx),
             (Some(s), false) => {
-                words.push(&stripped[s..idx]);
+                words.push((s, idx, &stripped[s..idx]));
                 start = None;
             }
             _ => {}
         }
     }
     if let Some(s) = start {
-        words.push(&stripped[s..]);
+        words.push((s, stripped.len(), &stripped[s..]));
     }
     words
 }

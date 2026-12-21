@@ -7,10 +7,11 @@ use axum::http::{HeaderName, HeaderValue, Method};
 use bytes::Bytes;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use futures::TryStreamExt as _;
+use ou_database_agent::statements::SqlReadOnlyDialect;
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use serde_json::{Map, Value};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow, PgSslMode};
 use sqlx::{Column as _, ConnectOptions as _, Connection as _, Executor as _, Row, TypeInfo as _};
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -531,8 +532,8 @@ impl LiveDataSourceExecutor {
         source: &DataSourceRecord,
         req: &DataSourceQueryRequest<'_>,
     ) -> Result<DataSourceQueryResult, String> {
-        validate_read_only_sql(req.query)?;
         let sql = apply_sql_time_macros(req.query, req.start_date, req.end_date);
+        validate_read_only_sql_for_dialect(&sql, SqlReadOnlyDialect::ClickHouse)?;
         let sql_clean = sql.trim().trim_end_matches(';');
         let is_table = req.result_kind.eq_ignore_ascii_case("Table");
         let max_rows = if is_table {
@@ -683,8 +684,8 @@ impl LiveDataSourceExecutor {
         source: &DataSourceRecord,
         req: &DataSourceQueryRequest<'_>,
     ) -> Result<DataSourceQueryResult, String> {
-        validate_read_only_sql(req.query)?;
         let sql = apply_sql_time_macros(req.query, req.start_date, req.end_date);
+        let head = validate_read_only_sql_for_dialect(&sql, SqlReadOnlyDialect::Postgres)?;
         let sql_clean = sql.trim().trim_end_matches(';');
         let is_table = req.result_kind.eq_ignore_ascii_case("Table");
         let max_rows = if is_table {
@@ -696,35 +697,69 @@ impl LiveDataSourceExecutor {
         let pool = self
             .build_postgres_pool(source, self.connect_timeout)
             .await?;
-        let wrapped = format!(
-            "SELECT row_to_json(ou_q) AS row_json FROM ({sql_clean}) AS ou_q LIMIT {}",
-            max_rows + 1
-        );
-        let res = tokio::time::timeout(
-            self.query_timeout,
-            sqlx::query(sqlx::AssertSqlSafe(wrapped.as_str())).fetch_all(&pool),
-        )
-        .await;
-        pool.close().await;
+        let can_wrap = matches!(head.as_str(), "SELECT" | "WITH");
+        let rows = if can_wrap {
+            let wrapped = format!(
+                "SELECT row_to_json(ou_q) AS row_json FROM ({sql_clean}) AS ou_q LIMIT {}",
+                max_rows + 1
+            );
+            let res = tokio::time::timeout(
+                self.query_timeout,
+                sqlx::query(sqlx::AssertSqlSafe(wrapped.as_str()))
+                    .persistent(false)
+                    .fetch_all(&pool),
+            )
+            .await;
+            pool.close().await;
 
-        let pg_rows = match res {
-            Ok(Ok(rows)) => rows,
-            Ok(Err(err)) => {
-                return Err(format!(
-                    "PostgreSQL query failed: {}",
-                    truncate_chars(&err.to_string(), ERROR_TEXT_MAX_CHARS)
-                ))
+            let pg_rows = match res {
+                Ok(Ok(rows)) => rows,
+                Ok(Err(err)) => {
+                    return Err(format!(
+                        "PostgreSQL query failed: {}",
+                        truncate_chars(&err.to_string(), ERROR_TEXT_MAX_CHARS)
+                    ))
+                }
+                Err(_) => return Err("PostgreSQL query timed out.".to_string()),
+            };
+
+            let mut out = Vec::with_capacity(pg_rows.len());
+            for row in pg_rows {
+                let json_row: Value = row
+                    .try_get("row_json")
+                    .map_err(|err| format!("Failed to decode PostgreSQL row: {err}"))?;
+                out.push(json_row);
             }
-            Err(_) => return Err("PostgreSQL query timed out.".to_string()),
-        };
+            out
+        } else {
+            // `SHOW` and `EXPLAIN` cannot be wrapped in `FROM (...)`; run them directly
+            // on the read-only pool and decode each `PgRow` column into JSON.
+            let res = tokio::time::timeout(
+                self.query_timeout,
+                sqlx::query(sqlx::AssertSqlSafe(sql_clean))
+                    .persistent(false)
+                    .fetch_all(&pool),
+            )
+            .await;
+            pool.close().await;
 
-        let mut rows = Vec::with_capacity(pg_rows.len());
-        for row in pg_rows {
-            let json_row: Value = row
-                .try_get("row_json")
-                .map_err(|err| format!("Failed to decode PostgreSQL row: {err}"))?;
-            rows.push(json_row);
-        }
+            let pg_rows = match res {
+                Ok(Ok(rows)) => rows,
+                Ok(Err(err)) => {
+                    return Err(format!(
+                        "PostgreSQL query failed: {}",
+                        truncate_chars(&err.to_string(), ERROR_TEXT_MAX_CHARS)
+                    ))
+                }
+                Err(_) => return Err("PostgreSQL query timed out.".to_string()),
+            };
+
+            pg_rows
+                .into_iter()
+                .take(max_rows + 1)
+                .map(|row| pg_row_to_json(&row))
+                .collect()
+        };
 
         let shaped = if is_table {
             shape_json_rows_to_table(&rows, self.max_table_rows)
@@ -760,10 +795,9 @@ impl LiveDataSourceExecutor {
             })?;
         let port = source.database_port.unwrap_or(3306);
         let ips = resolve_and_validate_host(host, port, &self.ssrf_policy).await?;
-        let validated_ip = ips
-            .first()
-            .copied()
-            .ok_or_else(|| "Could not resolve host for MySQL.".to_string())?;
+        if ips.is_empty() {
+            return Err("Could not resolve host for MySQL.".to_string());
+        }
 
         let ssl_enabled = source
             .additional_options
@@ -777,48 +811,35 @@ impl LiveDataSourceExecutor {
             .and_then(|m| m.get("sslRejectUnauthorized"))
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        // Always dial the approved address (DNS rebinding). With an IP as the
-        // host, the certificate's chain is still verified (VerifyCa); its host
-        // name cannot be, since sqlx offers no separate TLS server name.
-        let ssl_mode = match (ssl_enabled, reject_unauthorized) {
-            (false, _) => MySqlSslMode::Disabled,
-            (true, true) => MySqlSslMode::VerifyCa,
-            (true, false) => MySqlSslMode::Required,
-        };
-        let connect_host = validated_ip.to_string();
-
-        let mut opts = MySqlConnectOptions::new()
-            .host(&connect_host)
-            .port(port)
-            .ssl_mode(ssl_mode)
-            .pipes_as_concat(false)
-            .no_engine_substitution(false)
-            .timezone(None)
-            .set_names(false)
-            .statement_cache_capacity(0);
-        if let Some(ref db) = source.database_name {
-            if !db.trim().is_empty() {
-                opts = opts.database(db.trim());
+        let base_opts = build_mysql_connect_options(
+            host,
+            port,
+            source.database_name.as_deref(),
+            source.username.as_deref(),
+            source.password.as_deref(),
+            ssl_enabled,
+            reject_unauthorized,
+        );
+        let timeout = self.connect_timeout;
+        first_answering(&ips, |ip| {
+            let opts = base_opts.clone().host(&ip.to_string());
+            async move {
+                tokio::time::timeout(timeout, opts.connect())
+                    .await
+                    .map_err(|_| sqlx::Error::PoolTimedOut)?
             }
-        }
-        if let Some(ref user) = source.username {
-            if !user.is_empty() {
-                opts = opts.username(user);
-            }
-        }
-        if let Some(ref pass) = source.password {
-            opts = opts.password(pass);
-        }
-
-        tokio::time::timeout(self.connect_timeout, opts.connect())
-            .await
-            .map_err(|_| "Connection to MySQL timed out.".to_string())?
-            .map_err(|err| {
+        })
+        .await
+        .map_err(|err| {
+            if matches!(err, sqlx::Error::PoolTimedOut) {
+                "Connection to MySQL timed out.".to_string()
+            } else {
                 format!(
                     "Could not connect to MySQL: {}",
                     sanitize_sql_error(&err.to_string(), source)
                 )
-            })
+            }
+        })
     }
 
     pub(super) async fn test_mysql(&self, source: &DataSourceRecord) -> Result<(), String> {
@@ -842,7 +863,7 @@ impl LiveDataSourceExecutor {
         req: &DataSourceQueryRequest<'_>,
     ) -> Result<DataSourceQueryResult, String> {
         let with_macros = apply_sql_time_macros(req.query, req.start_date, req.end_date);
-        validate_read_only_sql(&with_macros)?;
+        validate_read_only_sql_for_dialect(&with_macros, SqlReadOnlyDialect::MySql)?;
         let final_sql = with_macros.trim().trim_end_matches(';');
         let is_table = req.result_kind.eq_ignore_ascii_case("Table");
         let max_rows = if is_table {
@@ -1112,7 +1133,7 @@ impl LiveDataSourceExecutor {
         req: &DataSourceQueryRequest<'_>,
     ) -> Result<DataSourceQueryResult, String> {
         let final_sql = apply_sql_time_macros(req.query, req.start_date, req.end_date);
-        validate_read_only_sql(&final_sql)?;
+        validate_read_only_sql_for_dialect(&final_sql, SqlReadOnlyDialect::MsSql)?;
         let is_table = req.result_kind.eq_ignore_ascii_case("Table");
         let max_rows = if is_table {
             self.max_table_rows
@@ -1140,6 +1161,123 @@ impl LiveDataSourceExecutor {
             narrowed_series_labels: req.series_labels.cloned(),
         })
     }
+}
+
+/// Builds `MySqlConnectOptions` preserving `host` for TLS SNI and certificate
+/// identity verification (`VerifyIdentity`) while letting callers dial each
+/// SSRF-validated IP directly via `.host(&ip.to_string())`.
+pub(crate) fn build_mysql_connect_options(
+    host: &str,
+    port: u16,
+    database: Option<&str>,
+    username: Option<&str>,
+    password: Option<&str>,
+    ssl_enabled: bool,
+    reject_unauthorized: bool,
+) -> MySqlConnectOptions {
+    let ssl_mode = match (ssl_enabled, reject_unauthorized) {
+        (false, _) => MySqlSslMode::Disabled,
+        (true, true) => MySqlSslMode::VerifyIdentity,
+        (true, false) => MySqlSslMode::Required,
+    };
+    let sni_host = host.trim().trim_matches(['[', ']']);
+    let mut opts = MySqlConnectOptions::new()
+        .host(sni_host)
+        .port(port)
+        .tls_sni_servername(sni_host)
+        .ssl_mode(ssl_mode)
+        .pipes_as_concat(false)
+        .no_engine_substitution(false)
+        .timezone(None)
+        .set_names(false)
+        .statement_cache_capacity(0);
+    if matches!(ssl_mode, MySqlSslMode::VerifyIdentity) {
+        if let Some(pem) = ou_http_kit::process_extra_certificates_pem() {
+            opts = opts.ssl_ca_from_pem(pem);
+        }
+    }
+    if let Some(db) = database.map(str::trim).filter(|s| !s.is_empty()) {
+        opts = opts.database(db);
+    }
+    if let Some(user) = username.filter(|s| !s.is_empty()) {
+        opts = opts.username(user);
+    }
+    if let Some(pass) = password {
+        opts = opts.password(pass);
+    }
+    opts
+}
+
+pub(super) fn pg_row_to_json(row: &PgRow) -> Value {
+    let mut obj = Map::new();
+    for (idx, col) in row.columns().iter().enumerate() {
+        let val = match col.type_info().name() {
+            "BOOL" => row
+                .try_get::<Option<bool>, _>(idx)
+                .ok()
+                .flatten()
+                .map_or(Value::Null, Value::Bool),
+            "INT2" => row
+                .try_get::<Option<i16>, _>(idx)
+                .ok()
+                .flatten()
+                .map_or(Value::Null, Value::from),
+            "INT4" => row
+                .try_get::<Option<i32>, _>(idx)
+                .ok()
+                .flatten()
+                .map_or(Value::Null, Value::from),
+            "INT8" => row
+                .try_get::<Option<i64>, _>(idx)
+                .ok()
+                .flatten()
+                .map_or(Value::Null, Value::from),
+            "FLOAT4" => row
+                .try_get::<Option<f32>, _>(idx)
+                .ok()
+                .flatten()
+                .and_then(|v| serde_json::Number::from_f64(f64::from(v)))
+                .map_or(Value::Null, Value::Number),
+            "FLOAT8" => row
+                .try_get::<Option<f64>, _>(idx)
+                .ok()
+                .flatten()
+                .and_then(serde_json::Number::from_f64)
+                .map_or(Value::Null, Value::Number),
+            "JSON" | "JSONB" => row
+                .try_get::<Option<Value>, _>(idx)
+                .ok()
+                .flatten()
+                .unwrap_or(Value::Null),
+            "UUID" => row
+                .try_get::<Option<uuid::Uuid>, _>(idx)
+                .ok()
+                .flatten()
+                .map_or(Value::Null, |u| Value::String(u.to_string())),
+            "TIMESTAMPTZ" => row
+                .try_get::<Option<DateTime<Utc>>, _>(idx)
+                .ok()
+                .flatten()
+                .map_or(Value::Null, |dt| Value::String(dt.to_rfc3339())),
+            "TIMESTAMP" => row
+                .try_get::<Option<NaiveDateTime>, _>(idx)
+                .ok()
+                .flatten()
+                .map_or(Value::Null, |dt| Value::String(dt.and_utc().to_rfc3339())),
+            "DATE" => row
+                .try_get::<Option<NaiveDate>, _>(idx)
+                .ok()
+                .flatten()
+                .map_or(Value::Null, |d| Value::String(d.to_string())),
+            _ => row
+                .try_get::<Option<String>, _>(idx)
+                .ok()
+                .flatten()
+                .map_or(Value::Null, Value::String),
+        };
+        obj.insert(col.name().to_string(), val);
+    }
+    Value::Object(obj)
 }
 
 /// Redacts sensitive connection credentials from SQL driver errors before
