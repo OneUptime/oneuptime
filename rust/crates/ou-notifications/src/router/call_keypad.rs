@@ -1399,3 +1399,71 @@ impl CallKeypadHandler for StandaloneCallKeypadHandler {
         }
     }
 }
+
+#[cfg(test)]
+mod call_keypad_unit_tests {
+    use super::*;
+    use ou_cache::{AtomicCacheBackend, CacheError, LocalCacheBackend};
+
+    #[derive(Debug)]
+    struct DummyAtomic;
+
+    #[async_trait]
+    impl AtomicCacheBackend for DummyAtomic {
+        async fn set_if_absent(
+            &self,
+            _key: &str,
+            _value: String,
+            _ttl: Duration,
+        ) -> Result<bool, CacheError> {
+            Ok(true)
+        }
+        async fn take(&self, _key: &str) -> Result<Option<String>, CacheError> {
+            Ok(None)
+        }
+        async fn delete_if_value(&self, _key: &str, _expected: &str) -> Result<bool, CacheError> {
+            Ok(true)
+        }
+    }
+
+    #[tokio::test]
+    async fn keypad_helpers_escaping_replay_guard_and_noop_default(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(default_prompt_timeout(), DEFAULT_PROMPT_TIMEOUT_IN_SECONDS);
+
+        // read_wrong_key_count edge cases
+        assert_eq!(read_wrong_key_count(&[]), 0);
+        assert_eq!(read_wrong_key_count(&[""]), 0);
+        assert_eq!(read_wrong_key_count(&["1"]), 1);
+        assert_eq!(read_wrong_key_count(&["1", "2"]), CALL_WRONG_KEY_ASKS);
+        assert_eq!(read_wrong_key_count(&["   "]), CALL_WRONG_KEY_ASKS);
+        assert_eq!(read_wrong_key_count(&["1234"]), CALL_WRONG_KEY_ASKS);
+        assert_eq!(read_wrong_key_count(&["abc"]), CALL_WRONG_KEY_ASKS);
+        assert_eq!(read_wrong_key_count(&["99"]), CALL_WRONG_KEY_ASKS);
+
+        // XML text & attribute escaping
+        let mut escaped_text = String::new();
+        push_xml_text(&mut escaped_text, "a & b < c > d\re");
+        assert_eq!(escaped_text, "a &amp; b &lt; c &gt; d&#xD;e");
+        let mut escaped_attr = String::new();
+        push_xml_attr(&mut escaped_attr, "a < \"b\"\t\n\r");
+        assert!(escaped_attr.contains("&lt;"));
+        assert!(escaped_attr.contains("&quot;"));
+        assert!(escaped_attr.contains("&#x9;"));
+        assert!(escaped_attr.contains("&#xA;"));
+        assert!(escaped_attr.contains("&#xD;"));
+
+        // CacheKeypadReplayGuard with_atomic + Debug + claim_once
+        let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(128));
+        let atomic: Arc<dyn AtomicCacheBackend> = Arc::new(DummyAtomic);
+        let guard = CacheKeypadReplayGuard::with_atomic(cache, atomic, "kp:");
+        let dbg = format!("{guard:?}");
+        assert!(dbg.contains("CacheKeypadReplayGuard"));
+        assert!(dbg.contains("has_atomic: true"));
+        assert!(guard.claim_once("tok-1", Duration::from_secs(60)).await?);
+
+        // StandaloneCallKeypadHandler::default()
+        let _standalone = StandaloneCallKeypadHandler::default();
+        Ok(())
+    }
+}

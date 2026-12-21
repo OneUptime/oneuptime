@@ -809,3 +809,77 @@ async fn a_private_smsc_is_reached_where_the_instance_allows_private_targets() -
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn smpp_session_debug_status_names_receipt_states_and_closed_errors() -> TestResult {
+    for code in [
+        0x0000_0000_u32,
+        0x0000_0001,
+        0x0000_0002,
+        0x0000_0003,
+        0x0000_0004,
+        0x0000_0005,
+        0x0000_0008,
+        0x0000_000a,
+        0x0000_000b,
+        0x0000_000d,
+        0x0000_000e,
+        0x0000_000f,
+        0x0000_0014,
+        0x0000_0045,
+        0x0000_0058,
+        0x0000_00ff,
+    ] {
+        assert!(!describe_smpp_status(code).is_empty());
+    }
+
+    for state_byte in [2_u8, 3, 4, 5, 6, 8, 99] {
+        let name = stat_of_message_state(state_byte);
+        assert!(!name.is_empty());
+    }
+
+    // SmppAccount Debug redacts password
+    let acc = account(2775, "esme-debug");
+    let dbg = format!("{acc:?}");
+    assert!(dbg.contains("SmppAccount"));
+    assert!(dbg.contains("[REDACTED]"));
+    assert!(!dbg.contains("secret-pass"));
+
+    // Connect refused against closed loopback port
+    let dead = TcpListener::bind("127.0.0.1:0").await?;
+    let dead_port = dead.local_addr()?.port();
+    drop(dead);
+    let dead_acc = account(dead_port, "esme-dead");
+    let err = acquire(&dead_acc, &loopback(), None).await;
+    assert!(err.is_err());
+
+    // Bind against a real mock SMSC, exercise SmppSession::fmt, last_used, close, and post-close send error!
+    let (port, _log) = fake_smsc().await?;
+    let live_acc = account(port, "esme-close-test");
+    let session = SmppSession::bind(&live_acc, &loopback(), None).await?;
+    let sdbg = format!("{session:?}");
+    assert!(sdbg.contains("SmppSession"));
+    let _ = session.last_used();
+    session.close().await;
+    let after_close = session
+        .submit_sm(&SmppSubmitSmParams {
+            sequence_number: 1,
+            service_type: String::new(),
+            source_addr: "OneUptime".to_owned(),
+            dest_addr: "+15551234567".to_owned(),
+            source_addr_ton: 0,
+            source_addr_npi: 0,
+            dest_addr_ton: 1,
+            dest_addr_npi: 1,
+            protocol_id: 0,
+            priority_flag: 0,
+            registered_delivery: 0,
+            data_coding: 0,
+            esm_class: 0,
+            short_message: b"after close".to_vec(),
+            tlvs: Vec::new(),
+        })
+        .await;
+    assert!(after_close.is_err());
+    Ok(())
+}

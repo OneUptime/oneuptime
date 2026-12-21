@@ -388,6 +388,22 @@ async fn remove_webhook(client: &TelegramClient, bot_token: &str) -> TelegramPol
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::router::stores::{
+        CallLogCallbackRecord, NewCallLog, NewSmsLog, NewWorkspaceLog, NotificationDataStore,
+        PolicyPhoneNumberRow, PolicyPhoneOwnerRecord, PreviewIncidentRecord,
+        PreviewStatusPagesResult, ProjectCallSmsConfigRecord, SmsLogCallbackRecord,
+        UserContactRecord, UserPushDeviceRecord,
+    };
+    use async_trait::async_trait;
+    use axum::http::StatusCode as AxumStatus;
+    use axum::routing::any;
+    use axum::{Json, Router};
+    use ou_cache::redis_semaphore::Semaphore;
+    use ou_db_pg::DbError;
+    use ou_security::{InMemoryRateLimitStore, VerificationCodeRateLimitConfig};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
 
     #[test]
     fn updates_are_read_oldest_first_and_only_with_an_id() {
@@ -413,5 +429,253 @@ mod tests {
         assert!(is_worth_fetching_again(&young, now));
         assert!(!is_worth_fetching_again(&old, now));
         assert!(!is_worth_fetching_again(&json!({}), now));
+    }
+
+    #[derive(Debug)]
+    struct PollingTestStore;
+
+    #[async_trait]
+    impl NotificationDataStore for PollingTestStore {
+        async fn find_call_sms_config(
+            &self,
+            _: &str,
+        ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
+            Ok(None)
+        }
+        async fn list_project_twilio_auth_tokens(&self, _: &str) -> Result<Vec<String>, DbError> {
+            Ok(Vec::new())
+        }
+        async fn create_sms_log(&self, _: &NewSmsLog) -> Result<String, DbError> {
+            Ok("s".to_owned())
+        }
+        async fn find_sms_log_for_callback(
+            &self,
+            _: &str,
+        ) -> Result<Option<SmsLogCallbackRecord>, DbError> {
+            Ok(None)
+        }
+        async fn update_sms_log_status(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn create_call_log(&self, _: &NewCallLog) -> Result<String, DbError> {
+            Ok("c".to_owned())
+        }
+        async fn find_call_log_for_callback(
+            &self,
+            _: &str,
+        ) -> Result<Option<CallLogCallbackRecord>, DbError> {
+            Ok(None)
+        }
+        async fn update_call_log_status(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn create_workspace_log(&self, _: &NewWorkspaceLog) -> Result<String, DbError> {
+            Ok("w".to_owned())
+        }
+        async fn find_user_contact(&self, _: &str) -> Result<Option<UserContactRecord>, DbError> {
+            Ok(None)
+        }
+        async fn list_user_push_devices(
+            &self,
+            _: &str,
+        ) -> Result<Vec<UserPushDeviceRecord>, DbError> {
+            Ok(Vec::new())
+        }
+        async fn find_incoming_call_policy(
+            &self,
+            _: &str,
+        ) -> Result<Option<PolicyPhoneOwnerRecord>, DbError> {
+            Ok(None)
+        }
+        async fn is_phone_number_attached(&self, _: &str) -> Result<bool, DbError> {
+            Ok(false)
+        }
+        async fn attach_policy_phone_number(
+            &self,
+            _: &crate::router::stores::AttachPolicyPhoneNumber<'_>,
+        ) -> Result<String, DbError> {
+            Ok("r".to_owned())
+        }
+        async fn list_policy_phone_numbers(
+            &self,
+            _: &str,
+        ) -> Result<Vec<PolicyPhoneNumberRow>, DbError> {
+            Ok(Vec::new())
+        }
+        async fn delete_policy_phone_number(&self, _: &str) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn clear_legacy_policy_phone_number(&self, _: &str) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn find_preview_incident(
+            &self,
+            _: &str,
+            _: &str,
+            _: &ou_db_pg::InteractionProps,
+        ) -> Result<Option<PreviewIncidentRecord>, DbError> {
+            Ok(None)
+        }
+        async fn list_preview_status_pages(
+            &self,
+            _: &str,
+            _: &[String],
+            _: &[String],
+            _: &str,
+            _: &ou_db_pg::InteractionProps,
+        ) -> Result<PreviewStatusPagesResult, DbError> {
+            Ok(PreviewStatusPagesResult::default())
+        }
+        async fn load_global_telegram_config(
+            &self,
+        ) -> Result<crate::router::stores::GlobalTelegramConfig, DbError> {
+            Ok(crate::router::stores::GlobalTelegramConfig {
+                bot_token: Some("123:ABC".to_owned()),
+                bot_username: Some("bot".to_owned()),
+                webhook_secret_token: None,
+                poll_for_updates: true,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn poll_error_paths_lock_busy_conflict_refused_confirm_and_webhook_removal(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        log_repeated_failure("unit-test-kind", "first message");
+        log_repeated_failure("unit-test-kind", "suppressed second message");
+
+        let rl = VerificationCodeRateLimit::new(
+            Arc::new(InMemoryRateLimitStore::new()),
+            VerificationCodeRateLimitConfig::default(),
+        );
+        let store = PollingTestStore;
+        let sem = Semaphore::in_process();
+
+        // 1. Busy when polling lock is already held
+        let held = sem
+            .lock(LockRequest {
+                lock_timeout: Some(POLL_LOCK_TIMEOUT),
+                acquire_attempts_limit: Some(1),
+                ..LockRequest::new(POLL_LOCK_NAMESPACE, TELEGRAM_POLL_JOB_NAME)
+            })
+            .await?;
+        let busy_client = TelegramClient::new("http://127.0.0.1:1");
+        let busy_res = run_telegram_polling(&sem, &busy_client, &store, Some(&rl), 15).await?;
+        assert_eq!(busy_res.outcome, TelegramPollOutcome::Busy);
+        sem.release(&held).await?;
+
+        // 2. Network fetch failure against closed port
+        let fail_fetch = run_telegram_polling(&sem, &busy_client, &store, Some(&rl), 15).await?;
+        assert_eq!(fail_fetch.outcome, TelegramPollOutcome::Failed);
+
+        // 3. Mock Telegram server: 409 conflict, 500 refused, 409 webhook + deleteWebhook 500, confirm 500
+        let mode = Arc::new(AtomicUsize::new(0));
+        let confirm_seen = Arc::new(AtomicBool::new(false));
+        let app = Router::new()
+            .route(
+                "/bot{tok}/getUpdates",
+                any({
+                    let mode = Arc::clone(&mode);
+                    let confirm_seen = Arc::clone(&confirm_seen);
+                    move |Json(body): Json<Value>| {
+                        let mode = Arc::clone(&mode);
+                        let confirm_seen = Arc::clone(&confirm_seen);
+                        async move {
+                            if body.get("offset").is_some() {
+                                confirm_seen.store(true, Ordering::SeqCst);
+                                return (
+                                    AxumStatus::INTERNAL_SERVER_ERROR,
+                                    Json(json!({ "ok": false, "description": "confirm refused" })),
+                                );
+                            }
+                            match mode.load(Ordering::SeqCst) {
+                                0 => (
+                                    AxumStatus::CONFLICT,
+                                    Json(json!({ "ok": false, "description": "terminated by other getUpdates request" })),
+                                ),
+                                1 => (
+                                    AxumStatus::INTERNAL_SERVER_ERROR,
+                                    Json(json!({ "ok": false, "description": "internal error" })),
+                                ),
+                                2 => (
+                                    AxumStatus::CONFLICT,
+                                    Json(json!({ "ok": false, "description": "can't use getUpdates method while webhook is active" })),
+                                ),
+                                _ => (
+                                    AxumStatus::OK,
+                                    Json(json!({
+                                        "ok": true,
+                                        "result": [{ "update_id": 100, "message": { "chat": { "id": 1 }, "text": "hello" } }]
+                                    })),
+                                ),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/bot{tok}/deleteWebhook",
+                any(|| async {
+                    (
+                        AxumStatus::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "ok": false, "description": "cannot delete webhook" })),
+                    )
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = TelegramClient::new(&base);
+        let make_ctx = || TelegramUpdateContext {
+            store: &store,
+            rate_limit: Some(&rl),
+            client: &client,
+            bot_token: Some("123:ABC"),
+            code_expiry_minutes: 15,
+        };
+
+        mode.store(0, Ordering::SeqCst);
+        assert_eq!(
+            poll_once(&client, "123:ABC", make_ctx()).await.outcome,
+            TelegramPollOutcome::Failed
+        );
+        mode.store(1, Ordering::SeqCst);
+        assert_eq!(
+            poll_once(&client, "123:ABC", make_ctx()).await.outcome,
+            TelegramPollOutcome::Failed
+        );
+        mode.store(2, Ordering::SeqCst);
+        assert_eq!(
+            poll_once(&client, "123:ABC", make_ctx()).await.outcome,
+            TelegramPollOutcome::Failed
+        );
+        mode.store(3, Ordering::SeqCst);
+        let ok_res = poll_once(&client, "123:ABC", make_ctx()).await;
+        assert_eq!(ok_res.outcome, TelegramPollOutcome::Polled);
+        assert!(confirm_seen.load(Ordering::SeqCst));
+
+        confirm_updates(&busy_client, "123:ABC", 55).await;
+        assert_eq!(
+            remove_webhook(&busy_client, "123:ABC").await.outcome,
+            TelegramPollOutcome::Failed
+        );
+
+        server.abort();
+        Ok(())
     }
 }

@@ -795,4 +795,62 @@ mod tests {
             .preview_text
             .contains("482913 is your verification code"));
     }
+
+    #[test]
+    fn all_on_call_page_templates_and_empty_fallbacks_render_cleanly() {
+        assert_eq!(clean_whatsapp_record_number("  ###  "), "0");
+        assert_eq!(clean_whatsapp_record_number("#42"), "42");
+
+        let alert = build_on_call_whatsapp_page(
+            WhatsAppTemplateId::AlertCreated,
+            "#ALT-9",
+            "CPU high",
+            "Acme",
+            "https://ack.test/a",
+            "https://app.test/a",
+        );
+        assert_eq!(alert.template_key, "oneuptime_created_alert");
+        assert!(alert.preview_text.contains("ALT-9"));
+
+        let inc_ep = build_on_call_whatsapp_page(
+            WhatsAppTemplateId::IncidentEpisodeCreated,
+            "#IE-3",
+            "Multi-region blip",
+            "Acme",
+            "https://ack.test/ie",
+            "https://app.test/ie",
+        );
+        assert_eq!(inc_ep.template_key, "oneuptime_created_incident_episode");
+        assert!(inc_ep.preview_text.contains("IE-3"));
+
+        let alt_ep = build_on_call_whatsapp_page(
+            WhatsAppTemplateId::AlertEpisodeCreated,
+            "#AE-7",
+            "Disk storm",
+            "Acme",
+            "https://ack.test/ae",
+            "https://app.test/ae",
+        );
+        assert_eq!(alt_ep.template_key, "oneuptime_created_alert_episode");
+        assert!(alt_ep.preview_text.contains("AE-7"));
+
+        let fallback =
+            build_on_call_whatsapp_page(WhatsAppTemplateId::TestNotification, "", "", "", "", "");
+        assert_eq!(fallback.template_key, "oneuptime_test_notification");
+
+        // Empty/missing variable falls back to "-" and unclosed placeholder stops cleanly
+        let blank_vars =
+            build_whatsapp_template_from_map(WhatsAppTemplateId::IncidentCreated, HashMap::new());
+        assert_eq!(
+            blank_vars
+                .variables
+                .get("incident_title")
+                .map(String::as_str),
+            Some("-")
+        );
+        let unclosed = extract_whatsapp_placeholders("Hello {{unclosed");
+        assert!(unclosed.is_empty());
+        let empty_name = extract_whatsapp_placeholders("Hello {{   }} world {{ok}}");
+        assert_eq!(empty_name, vec!["ok"]);
+    }
 }

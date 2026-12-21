@@ -917,3 +917,203 @@ pub(crate) async fn wrap_tls_trusting(
         .map_err(|_| TelephonyError::Transport(format!("{label}: TLS handshake timed out")))?
         .map_err(|e| TelephonyError::Transport(format!("{label}: TLS handshake failed: {e}")))
 }
+
+#[cfg(test)]
+mod smpp_snpp_unit_tests {
+    use super::*;
+    use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn local_policy() -> SsrfPolicy {
+        SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: AllowlistEntry::parse("127.0.0.1")
+                .into_iter()
+                .chain(AllowlistEntry::parse("localhost"))
+                .collect(),
+            ..SsrfPolicy::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn smpp_snpp_error_paths_ssrf_malformed_pdu_and_tls_validation(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. resolve_validated_tcp_target validation: empty host, SSRF blocked, localhost DNS, unresolvable host
+        assert!(
+            resolve_validated_tcp_target(&local_policy(), "", 444, false, "SNPP")
+                .await
+                .is_err_and(|e| e.to_string().contains("host is required"))
+        );
+        assert!(resolve_validated_tcp_target(
+            &SsrfPolicy::default(),
+            "127.0.0.1",
+            444,
+            false,
+            "SNPP"
+        )
+        .await
+        .is_err_and(|e| e.to_string().contains("SSRF")));
+        let resolved =
+            resolve_validated_tcp_target(&local_policy(), "localhost", 444, true, "SNPP").await?;
+        assert_eq!(resolved.port(), 444);
+        assert!(resolve_validated_tcp_target(
+            &local_policy(),
+            "nonexistent.invalid.oneuptime.test",
+            444,
+            false,
+            "SNPP"
+        )
+        .await
+        .is_err());
+
+        // 2. read_smpp_pdu invalid command_length (< 16) and truncated body
+        let (mut s1, mut c1) = tokio::io::duplex(64);
+        s1.write_all(&8u32.to_be_bytes()).await?;
+        s1.write_all(&[0u8; 12]).await?;
+        drop(s1);
+        assert!(read_smpp_pdu(&mut c1)
+            .await
+            .is_err_and(|e| e.to_string().contains("invalid response PDU length")));
+
+        let (mut s2, mut c2) = tokio::io::duplex(64);
+        s2.write_all(&32u32.to_be_bytes()).await?;
+        s2.write_all(&[0u8; 12]).await?;
+        drop(s2);
+        assert!(read_smpp_pdu(&mut c2)
+            .await
+            .is_err_and(|e| e.to_string().contains("read body failed")));
+
+        // 3. SNPP validation: empty pager destination against a ready SNPP banner
+        let empty_to_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let empty_to_port = empty_to_listener.local_addr()?.port();
+        let empty_to_srv = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = empty_to_listener.accept().await {
+                let _ = stream.write_all(b"220 SNPP Ready\r\n").await;
+            }
+        });
+        let empty_to = SnppSendRequest {
+            host: "127.0.0.1".to_owned(),
+            port: empty_to_port,
+            use_tls: false,
+            login_id: None,
+            password: None,
+            pager_id: "   ".to_owned(),
+            message: "hi".to_owned(),
+            use_multi_line_data: false,
+            timeout: Duration::from_secs(2),
+            custom_ca_pem: None,
+            reject_unauthorized: true,
+        };
+        assert!(send_snpp_page(&local_policy(), &empty_to)
+            .await
+            .is_err_and(|e| e.to_string().contains("pager ID")));
+        empty_to_srv.abort();
+
+        // 4. Mock SNPP servers: malformed banner, short banner, message rejected, closed port
+        let malformed_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let malformed_port = malformed_listener.local_addr()?.port();
+        let malformed_srv = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = malformed_listener.accept().await {
+                let _ = stream.write_all(b"XYZ bad banner\r\n").await;
+            }
+        });
+        let req_malformed = SnppSendRequest {
+            host: "127.0.0.1".to_owned(),
+            port: malformed_port,
+            use_tls: false,
+            login_id: None,
+            password: None,
+            pager_id: "12345".to_owned(),
+            message: "alert".to_owned(),
+            use_multi_line_data: false,
+            timeout: Duration::from_secs(2),
+            custom_ca_pem: None,
+            reject_unauthorized: true,
+        };
+        assert!(send_snpp_page(&local_policy(), &req_malformed)
+            .await
+            .is_err_and(|e| e.to_string().contains("Malformed")));
+        malformed_srv.abort();
+
+        let short_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let short_port = short_listener.local_addr()?.port();
+        let short_srv = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = short_listener.accept().await {
+                let _ = stream.write_all(b"2\r\n").await;
+            }
+        });
+        let req_short = SnppSendRequest {
+            port: short_port,
+            ..req_malformed.clone()
+        };
+        assert!(send_snpp_page(&local_policy(), &req_short)
+            .await
+            .is_err_and(|e| e.to_string().contains("Malformed")));
+        short_srv.abort();
+
+        let rej_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let rej_port = rej_listener.local_addr()?.port();
+        let rej_srv = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = rej_listener.accept().await {
+                let _ = stream.write_all(b"220 SNPP Ready\r\n").await;
+                let mut buf = [0u8; 256];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(b"250 Pager ID Accepted\r\n").await;
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(b"550 Message rejected\r\n").await;
+            }
+        });
+        let req_rej = SnppSendRequest {
+            port: rej_port,
+            ..req_malformed.clone()
+        };
+        assert!(send_snpp_page(&local_policy(), &req_rej)
+            .await
+            .is_err_and(|e| e.to_string().contains("rejected")));
+        rej_srv.abort();
+
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let closed_port = closed_listener.local_addr()?.port();
+        drop(closed_listener);
+        let req_closed = SnppSendRequest {
+            port: closed_port,
+            ..req_malformed
+        };
+        assert!(send_snpp_page(&local_policy(), &req_closed).await.is_err());
+
+        // wrap_tls_trusting invalid server name & handshake failure/timeout
+        let tls_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let tls_addr = tls_listener.local_addr()?;
+        let tls_srv = tokio::spawn(async move {
+            let _accepted = tls_listener.accept().await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let tcp1 = TcpStream::connect(tls_addr).await?;
+        assert!(wrap_tls_trusting(
+            tcp1,
+            "not a valid host!!",
+            Duration::from_millis(200),
+            "SMPP",
+            None,
+            true,
+        )
+        .await
+        .is_err_and(|e| e.to_string().contains("invalid TLS server name")));
+
+        let tcp2 = TcpStream::connect(tls_addr).await?;
+        assert!(wrap_tls_trusting(
+            tcp2,
+            "[::1]",
+            Duration::from_millis(50),
+            "SMPP",
+            Some("-----BEGIN CERTIFICATE-----\nINVALID\n-----END CERTIFICATE-----"),
+            true,
+        )
+        .await
+        .is_err());
+        tls_srv.abort();
+
+        Ok(())
+    }
+}

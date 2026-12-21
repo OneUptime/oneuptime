@@ -1030,3 +1030,344 @@ pub(super) async fn handle_gateway_status_callback(
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
+
+#[cfg(test)]
+mod callback_gateway_unit_tests {
+    use super::*;
+    use crate::router::stores::{
+        AttachPolicyPhoneNumber, CallLogCallbackRecord, NewCallLog, NewSmsLog, NewWorkspaceLog,
+        NotificationDataStore, PolicyPhoneNumberRow, PolicyPhoneOwnerRecord, PreviewIncidentRecord,
+        PreviewStatusPagesResult, ProjectCallSmsConfigRecord, SmsLogCallbackRecord,
+        UserContactRecord, UserPushDeviceRecord,
+    };
+    use crate::sending_health::ServerSendingOutcome;
+    use crate::telephony_config::{ServerGatewayConfig, ServerTelephonyConfig};
+    use crate::voice_sms::compute_twilio_signature;
+    use async_trait::async_trait;
+    use axum::http::HeaderValue;
+    use ou_crypto::hmac_sha256_hex;
+    use ou_db_pg::DbError;
+    use std::collections::BTreeMap;
+
+    #[derive(Debug)]
+    struct FaultyCallbackStore {
+        fail_log_writes: bool,
+        fail_aux_writes: bool,
+    }
+
+    #[async_trait]
+    impl NotificationDataStore for FaultyCallbackStore {
+        async fn find_call_sms_config(
+            &self,
+            _: &str,
+        ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
+            Ok(None)
+        }
+        async fn list_project_twilio_auth_tokens(&self, _: &str) -> Result<Vec<String>, DbError> {
+            Ok(vec!["proj-tw-tok".to_owned()])
+        }
+        async fn list_call_sms_configs_by_provider(
+            &self,
+            _: Option<&str>,
+            _: &str,
+        ) -> Result<Vec<ProjectCallSmsConfigRecord>, DbError> {
+            Ok(vec![ProjectCallSmsConfigRecord {
+                id: "c1".to_owned(),
+                project_id: "p1".to_owned(),
+                provider_type: Some("Gateway".to_owned()),
+                twilio_account_sid: None,
+                twilio_auth_token: None,
+                twilio_primary_phone_number: None,
+                twilio_call_voice: None,
+                provider_config: None,
+                provider_secrets: Some(
+                    json!({ "gatewaySecret": "gw-proj-sec", "sharedSecret": "gw-shared-sec" })
+                        .to_string(),
+                ),
+            }])
+        }
+        async fn create_sms_log(&self, _: &NewSmsLog) -> Result<String, DbError> {
+            Ok("sms-1".to_owned())
+        }
+        async fn find_sms_log_for_callback(
+            &self,
+            id: &str,
+        ) -> Result<Option<SmsLogCallbackRecord>, DbError> {
+            Ok(Some(SmsLogCallbackRecord {
+                id: id.to_owned(),
+                project_id: Some("p1".to_owned()),
+                status: Some("Sent".to_owned()),
+                status_callback_token: Some("cb-tok-1".to_owned()),
+                user_on_call_log_timeline_id: Some("tl-1".to_owned()),
+                created_at: None,
+            }))
+        }
+        async fn update_sms_log_status(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> Result<(), DbError> {
+            if self.fail_log_writes {
+                Err(DbError::Database("sms write err".to_owned()))
+            } else {
+                Ok(())
+            }
+        }
+        async fn create_call_log(&self, _: &NewCallLog) -> Result<String, DbError> {
+            Ok("call-1".to_owned())
+        }
+        async fn find_call_log_for_callback(
+            &self,
+            id: &str,
+        ) -> Result<Option<CallLogCallbackRecord>, DbError> {
+            Ok(Some(CallLogCallbackRecord {
+                id: id.to_owned(),
+                project_id: Some("p1".to_owned()),
+                status: Some("Calling".to_owned()),
+                status_callback_token: Some("cb-tok-1".to_owned()),
+                user_on_call_log_timeline_id: Some("tl-1".to_owned()),
+                created_at: None,
+            }))
+        }
+        async fn update_call_log_status(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> Result<(), DbError> {
+            if self.fail_log_writes {
+                Err(DbError::Database("call write err".to_owned()))
+            } else {
+                Ok(())
+            }
+        }
+        async fn create_workspace_log(&self, _: &NewWorkspaceLog) -> Result<String, DbError> {
+            Ok("w1".to_owned())
+        }
+        async fn find_user_contact(&self, _: &str) -> Result<Option<UserContactRecord>, DbError> {
+            Ok(None)
+        }
+        async fn list_user_push_devices(
+            &self,
+            _: &str,
+        ) -> Result<Vec<UserPushDeviceRecord>, DbError> {
+            Ok(Vec::new())
+        }
+        async fn find_incoming_call_policy(
+            &self,
+            _: &str,
+        ) -> Result<Option<PolicyPhoneOwnerRecord>, DbError> {
+            Ok(None)
+        }
+        async fn is_phone_number_attached(&self, _: &str) -> Result<bool, DbError> {
+            Ok(false)
+        }
+        async fn attach_policy_phone_number(
+            &self,
+            _: &AttachPolicyPhoneNumber<'_>,
+        ) -> Result<String, DbError> {
+            Ok("r1".to_owned())
+        }
+        async fn list_policy_phone_numbers(
+            &self,
+            _: &str,
+        ) -> Result<Vec<PolicyPhoneNumberRow>, DbError> {
+            Ok(Vec::new())
+        }
+        async fn delete_policy_phone_number(&self, _: &str) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn clear_legacy_policy_phone_number(&self, _: &str) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn find_preview_incident(
+            &self,
+            _: &str,
+            _: &str,
+            _: &ou_db_pg::InteractionProps,
+        ) -> Result<Option<PreviewIncidentRecord>, DbError> {
+            Ok(None)
+        }
+        async fn list_preview_status_pages(
+            &self,
+            _: &str,
+            _: &[String],
+            _: &[String],
+            _: &str,
+            _: &ou_db_pg::InteractionProps,
+        ) -> Result<PreviewStatusPagesResult, DbError> {
+            Ok(PreviewStatusPagesResult::default())
+        }
+        async fn load_server_telephony_config(&self) -> Result<ServerTelephonyConfig, DbError> {
+            Ok(ServerTelephonyConfig {
+                gateway: Some(ServerGatewayConfig {
+                    url: "http://127.0.0.1:9".to_owned(),
+                    secret: "gw-srv-sec".to_owned(),
+                }),
+                ..ServerTelephonyConfig::default()
+            })
+        }
+        async fn record_on_call_timeline_provider_report(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<bool, DbError> {
+            if self.fail_aux_writes {
+                Err(DbError::Database("timeline err".to_owned()))
+            } else {
+                Ok(true)
+            }
+        }
+        async fn is_on_call_timeline_acknowledged(&self, _: &str) -> Result<bool, DbError> {
+            if self.fail_aux_writes {
+                Err(DbError::Database("ack check err".to_owned()))
+            } else {
+                Ok(false)
+            }
+        }
+        async fn record_server_sending_health(
+            &self,
+            _: &ServerSendingOutcome,
+        ) -> Result<(), DbError> {
+            if self.fail_aux_writes {
+                Err(DbError::Database("health err".to_owned()))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn status_mappers_and_callback_error_and_health_branches_execute_cleanly(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Every status mapper arm
+        assert_eq!(map_twilio_sms_status("queued"), "Queued");
+        assert_eq!(map_twilio_sms_status("sending"), "Sending");
+        assert_eq!(map_twilio_sms_status("failed"), "Failed");
+        assert_eq!(map_twilio_sms_status("mystery"), "Sent");
+
+        assert_eq!(map_twilio_call_status("no-answer"), "Missed Call");
+        assert_eq!(map_twilio_call_status("failed"), "Error");
+        assert_eq!(map_twilio_call_status("ringing"), "Calling");
+        assert_eq!(map_twilio_call_status("mystery"), "Calling");
+
+        assert_eq!(map_gateway_sms_status("undelivered"), Some("Undelivered"));
+        assert_eq!(map_gateway_sms_status("sent"), Some("Sent"));
+        assert_eq!(map_gateway_sms_status("other"), None);
+
+        assert_eq!(map_gateway_call_status("completed"), Some("Success"));
+        assert_eq!(map_gateway_call_status("busy"), Some("Busy"));
+        assert_eq!(map_gateway_call_status("no-answer"), Some("Missed Call"));
+        assert_eq!(map_gateway_call_status("failed"), Some("Error"));
+        assert_eq!(map_gateway_call_status("ringing"), Some("Calling"));
+        assert_eq!(map_gateway_call_status("other"), None);
+
+        for (fail_log_writes, fail_aux_writes) in [(true, true), (false, true), (false, false)] {
+            let mut state = NotificationRouterState::default();
+            state.twilio_public_base_url = "https://oneuptime.test".to_owned();
+            state.data_store = Some(Arc::new(FaultyCallbackStore {
+                fail_log_writes,
+                fail_aux_writes,
+            }));
+            let state = Arc::new(state);
+            let expected_status = if fail_log_writes {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::OK
+            };
+
+            // Signed Twilio SMS callback ("failed") -> updates SMS log, records timeline & health
+            let sms_uri: axum::http::Uri =
+                "/notification/sms/status-callback/sms-1/cb-tok-1".parse()?;
+            let sms_url = "https://oneuptime.test/notification/sms/status-callback/sms-1/cb-tok-1";
+            let sms_params = BTreeMap::from([
+                ("MessageStatus".to_owned(), vec!["failed".to_owned()]),
+                ("ErrorCode".to_owned(), vec!["30003".to_owned()]),
+                ("ErrorMessage".to_owned(), vec!["Unreachable".to_owned()]),
+            ]);
+            let sms_sig = compute_twilio_signature("proj-tw-tok", sms_url, &sms_params);
+            let mut sms_hdrs = HeaderMap::new();
+            sms_hdrs.insert("x-twilio-signature", HeaderValue::from_str(&sms_sig)?);
+            let r_sms = handle_sms_status_callback_per_log(
+                State(Arc::clone(&state)),
+                Path(("sms-1".to_owned(), "cb-tok-1".to_owned())),
+                OriginalUri(sms_uri),
+                sms_hdrs,
+                Bytes::from("MessageStatus=failed&ErrorCode=30003&ErrorMessage=Unreachable"),
+            )
+            .await;
+            assert_eq!(r_sms.status(), expected_status);
+
+            // Signed Twilio Call callback ("failed")
+            let call_uri: axum::http::Uri =
+                "/notification/call/status-callback/call-1/cb-tok-1".parse()?;
+            let call_url =
+                "https://oneuptime.test/notification/call/status-callback/call-1/cb-tok-1";
+            let call_params = BTreeMap::from([
+                ("CallStatus".to_owned(), vec!["failed".to_owned()]),
+                ("ErrorCode".to_owned(), vec!["31000".to_owned()]),
+            ]);
+            let call_sig = compute_twilio_signature("proj-tw-tok", call_url, &call_params);
+            let mut call_hdrs = HeaderMap::new();
+            call_hdrs.insert("x-twilio-signature", HeaderValue::from_str(&call_sig)?);
+            let r_call = handle_call_status_callback_per_log(
+                State(Arc::clone(&state)),
+                Path(("call-1".to_owned(), "cb-tok-1".to_owned())),
+                OriginalUri(call_uri),
+                call_hdrs,
+                Bytes::from("CallStatus=failed&ErrorCode=31000"),
+            )
+            .await;
+            assert_eq!(r_call.status(), expected_status);
+
+            // Signed Twilio AMD callback ("machine_start")
+            let amd_uri: axum::http::Uri =
+                "/notification/call/amd-callback/call-1/cb-tok-1".parse()?;
+            let amd_url = "https://oneuptime.test/notification/call/amd-callback/call-1/cb-tok-1";
+            let amd_params =
+                BTreeMap::from([("AnsweredBy".to_owned(), vec!["machine_start".to_owned()])]);
+            let amd_sig = compute_twilio_signature("proj-tw-tok", amd_url, &amd_params);
+            let mut amd_hdrs = HeaderMap::new();
+            amd_hdrs.insert("x-twilio-signature", HeaderValue::from_str(&amd_sig)?);
+            let r_amd = handle_call_amd_callback(
+                State(Arc::clone(&state)),
+                Path(("call-1".to_owned(), "cb-tok-1".to_owned())),
+                OriginalUri(amd_uri),
+                amd_hdrs,
+                Bytes::from("AnsweredBy=machine_start"),
+            )
+            .await;
+            assert_eq!(r_amd.status(), expected_status);
+
+            // Gateway delivery callbacks for SMS (delivered & failed) and Call (completed & failed)
+            for (kind, status_str) in [
+                ("sms", "delivered"),
+                ("sms", "failed"),
+                ("call", "completed"),
+                ("call", "failed"),
+            ] {
+                let body_bytes = serde_json::to_vec(&json!({
+                    "status": status_str,
+                    "errorCode": "E1",
+                    "errorMessage": "carrier note"
+                }))?;
+                let sig = format!("sha256={}", hmac_sha256_hex(b"gw-proj-sec", &body_bytes));
+                let mut hdrs = HeaderMap::new();
+                hdrs.insert("x-oneuptime-signature", HeaderValue::from_str(&sig)?);
+                let resp = handle_gateway_status_callback_per_log(
+                    State(Arc::clone(&state)),
+                    Path((kind.to_owned(), "log-1".to_owned(), "cb-tok-1".to_owned())),
+                    hdrs,
+                    Bytes::from(body_bytes),
+                )
+                .await;
+                assert_eq!(resp.status(), expected_status);
+            }
+        }
+        Ok(())
+    }
+}

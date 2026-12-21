@@ -1542,6 +1542,7 @@ pub fn build_channel_verification_call(code: &str) -> (String, Vec<TwimlStep>) {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use serde_json::json;
 
     #[test]
     fn a_hunt_s_email_rolls_up_with_hunts_and_never_with_scheduled_maintenance() {
@@ -1701,5 +1702,84 @@ mod tests {
         assert!(!is_gsm7_outside_links("tab\there"));
         assert!(is_gsm7_outside_links("Line one\nLine two"));
         assert!(is_gsm7_outside_links(""));
+    }
+
+    #[test]
+    fn telephony_config_transliteration_segments_pg_row_str_and_env_gateway_derivation() {
+        // pg_row_str wrapped {"value": "..."} and non-string
+        let mut row = PgRow::new();
+        row.insert("wrapped".to_owned(), json!({ "value": "  hello  " }));
+        row.insert("blank".to_owned(), json!({ "value": "   " }));
+        row.insert("num".to_owned(), json!(123));
+        assert_eq!(pg_row_str(&row, "wrapped").as_deref(), Some("hello"));
+        assert_eq!(pg_row_str(&row, "blank"), None);
+        assert_eq!(pg_row_str(&row, "num"), None);
+
+        // ServerTelephonyConfig::twilio_credentials primary fallback & gateway derivation from call_alt_provider
+        let env_map = std::collections::HashMap::from([
+            ("GLOBAL_CALL_PROVIDER", "Gateway"),
+            (
+                "GLOBAL_CALL_PROVIDER_CONFIG_JSON",
+                r#"{"url":"https://gw.example.com","fromNumber":"+15550000001"}"#,
+            ),
+            (
+                "GLOBAL_CALL_PROVIDER_SECRETS_JSON",
+                r#"{"secret":"gw-sec-from-call"}"#,
+            ),
+        ]);
+        let derived = load_env_telephony_portion(&|k| env_map.get(k).map(|v| (*v).to_owned()));
+        assert_eq!(
+            derived.gateway_config(),
+            Some((
+                "https://gw.example.com".to_owned(),
+                "gw-sec-from-call".to_owned()
+            ))
+        );
+
+        let tw_only = ServerTelephonyConfig {
+            twilio: Some(ServerTwilioConfig {
+                account_sid: "AC1".to_owned(),
+                auth_token: "tok1".to_owned(),
+                primary_phone_number: "+15550000099".to_owned(),
+                secondary_phone_numbers: vec![],
+                sms_phone_numbers: vec![],
+                used_for: "Calls and SMS".to_owned(),
+                call_voice: None,
+            }),
+            ..ServerTelephonyConfig::default()
+        };
+        assert_eq!(
+            tw_only.twilio_credentials(false),
+            Some((
+                "AC1".to_owned(),
+                "tok1".to_owned(),
+                "+15550000099".to_owned()
+            ))
+        );
+
+        // GSM-7 extended chars + UCS-2 fallback in count_sms_segments
+        assert_eq!(count_sms_segments("hello ^€{}[]~|"), 1);
+        assert!(count_sms_segments(&"€".repeat(90)) >= 2);
+        assert!(count_sms_segments(&"Ж".repeat(80)) >= 2);
+
+        // Full diacritic & symbol transliteration table coverage
+        let diacritics = "ÁÂÃÀĀĂĄ çćĉċč ĆĈĊČ đď ĐĎ êëēĕėęě ÈÊËĒĔĖĘĚ íîïĩīĭįı ÌÍÎÏĨĪĬĮİ łĺļľ ŁĹĻĽ ńņňŋ ŃŅŇŊ óôõōŏő ÒÓÔÕŌŎŐ œ Œ ŕŗř ŔŖŘ śŝşšș ŚŜŞŠȘ ţťŧț ŢŤŦȚ úûũūŭůűų ÙÚÛŨŪŬŮŰŲ ýÿŷ ÝŸŶ źżž ŹŻŽ þ Þ \t\u{2018}\u{2026}\u{2044}×±≤≥≠≈";
+        let normalized = write_sms_message(diacritics);
+        assert!(normalized.contains("AAAAAAA"));
+        assert!(normalized.contains("OE"));
+        assert!(normalized.contains("TH"));
+        assert!(normalized.contains("..."));
+        assert!(normalized.contains("+/-"));
+
+        // extract_rollup_view_link
+        let mut vars = Map::new();
+        vars.insert(
+            "incidentViewLink".to_owned(),
+            json!("https://app.test/inc/1"),
+        );
+        assert_eq!(
+            extract_rollup_view_link(&vars).as_deref(),
+            Some("https://app.test/inc/1")
+        );
     }
 }

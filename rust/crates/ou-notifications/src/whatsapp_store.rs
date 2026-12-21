@@ -527,3 +527,72 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
         Ok(exists)
     }
 }
+
+#[cfg(test)]
+mod whatsapp_store_unit_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn whatsapp_status_helpers_and_in_memory_store_cover_all_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let minimal = WhatsAppSentRecord::minimal("wamid-1", WhatsAppDeliveryStatus::Sent);
+        assert_eq!(minimal.message_id, "wamid-1");
+        assert_eq!(minimal.status, WhatsAppDeliveryStatus::Sent);
+        assert!(minimal.whats_app_log_id.is_none());
+        assert!(minimal.project_id.is_none());
+
+        assert_eq!(
+            parse_whatsapp_db_status("failed"),
+            Some(WhatsAppDeliveryStatus::Failed)
+        );
+        assert_eq!(parse_whatsapp_db_status("queued"), None);
+
+        let rich = json!({
+            "status": "failed",
+            "timestamp": "not-a-unix-ts",
+            "conversation": {
+                "id": "conv-42",
+                "origin": { "type": "utility" }
+            },
+            "errors": [{
+                "title": "Undeliverable",
+                "code": 131026,
+                "detail": "Message undeliverable to recipient"
+            }]
+        });
+        let msg = build_whatsapp_status_message(&rich).ok_or("expected message")?;
+        assert!(msg.contains("Status: failed"));
+        assert!(msg.contains("Timestamp: not-a-unix-ts"));
+        assert!(msg.contains("Conversation: conv-42"));
+        assert!(msg.contains("Origin: utility"));
+        assert!(msg.contains("Error: Undeliverable - code=131026 - Message undeliverable"));
+
+        let huge_ts = json!({ "timestamp": i64::MAX });
+        let huge_msg = build_whatsapp_status_message(&huge_ts).ok_or("expected huge ts msg")?;
+        assert!(huge_msg.contains("Timestamp:"));
+
+        assert!(build_whatsapp_status_message(&json!({})).is_none());
+        assert!(
+            build_whatsapp_status_message(&json!({ "status": null, "errors": [{}] })).is_none()
+        );
+
+        let long_detail = "Z".repeat(MAX_WHATSAPP_STATUS_MESSAGE_LENGTH + 50);
+        let truncated = build_whatsapp_status_message(&json!({
+            "errors": [{ "detail": long_detail }]
+        }))
+        .ok_or("expected truncated msg")?;
+        assert_eq!(
+            truncated.chars().count(),
+            MAX_WHATSAPP_STATUS_MESSAGE_LENGTH
+        );
+        assert!(truncated.ends_with("..."));
+
+        let mem = InMemoryWhatsAppStatusStore::new();
+        mem.insert("m1", WhatsAppDeliveryStatus::Sent);
+        assert_eq!(mem.get("m1"), Some(WhatsAppDeliveryStatus::Sent));
+        assert_eq!(mem.snapshot().len(), 1);
+        assert!(!mem.has_send_on_its_way().await?);
+        Ok(())
+    }
+}
