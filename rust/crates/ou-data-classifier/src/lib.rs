@@ -22,12 +22,12 @@
 //!   search is narrowed by.
 //!
 //! Not here: non-Office ZIP archives are answered "not scanned"
-//! ([`content_classifier`]); the names-and-addresses model is not run, though what it found can be
-//! given ([`field_classifier::ModelRecognitions`]); and a project's own pattern, someone's own
-//! regular expression, is matched by what the caller passes in ([`CandidateFinder`]).
+//! ([`content_classifier`]); and a project's own pattern, someone's own regular expression, is
+//! matched by what the caller passes in ([`CandidateFinder`]). The local names-and-addresses ONNX
+//! NER model lives in [`ner_model`], reading only pinned local files with zero network I/O.
 //!
-//! Pure: no I/O and no logging, and nothing of what is read leaves a scan but as a masked sample.
-//! Everything a scan shares is `Send + Sync`.
+//! No network I/O and no server crate; nothing of what is read leaves a scan but as a masked
+//! sample. Everything a scan shares is `Send + Sync`.
 
 pub mod code_words;
 pub mod content_classifier;
@@ -52,6 +52,7 @@ pub mod js;
 pub mod json;
 pub mod markup;
 pub mod masking;
+pub mod ner_model;
 pub mod office_documents;
 pub mod password_hashes;
 pub mod path_pattern;
@@ -87,5 +88,11 @@ mod tests {
         shared::<crate::FieldClassification>();
         shared::<crate::TextMatch>();
         shared::<crate::content_classifier::ContentClassification>();
+        shared::<crate::ner_model::ModelBudget>();
+        shared::<crate::ner_model::ModelStoreBudget>();
+        shared::<crate::ner_model::ModelScanContext>();
+        shared::<crate::ner_model::ModelRereads>();
+        shared::<crate::ner_model::NameAddressRecognizer>();
+        shared::<crate::ner_model::QuantizedBertNer>();
     }
 }
