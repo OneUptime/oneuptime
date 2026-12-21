@@ -306,7 +306,8 @@ fn render_pulldown_email_html(markdown: &str, held: &HeldBack) -> String {
                 Tag::Image {
                     dest_url, title, ..
                 } => {
-                    let parsed = parse_markdown_video_url(&dest_url);
+                    let restored_url = held.put_back(&dest_url, false);
+                    let parsed = parse_markdown_video_url(&restored_url);
                     active_image = Some(ActiveImage {
                         src: parsed.src,
                         title: title.into_string(),
@@ -1100,9 +1101,10 @@ impl EmailSize {
             .map(str::to_owned)
     }
 
-    /// Turns [`EMAIL_TRUNCATED_TEXT_NOTE_HTML`] phrases into clickable links to `link`.
+    /// Turns [`EMAIL_TRUNCATED_TEXT_NOTE_HTML`] phrases into clickable links to `link`,
+    /// accepting only valid `http(s)://` web addresses.
     pub fn link_truncated_text_notes(html: &str, link: Option<&str>) -> String {
-        let Some(url) = link.filter(|u| !u.is_empty()) else {
+        let Some(url) = link.map(js_trim).filter(|u| is_web_address(u)) else {
             return html.to_owned();
         };
         if !html.contains(EMAIL_TRUNCATED_TEXT_NOTE_HTML) {

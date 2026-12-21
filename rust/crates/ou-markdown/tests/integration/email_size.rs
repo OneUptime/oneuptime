@@ -163,3 +163,33 @@ fn an_image_with_room_for_its_base64_is_attached() {
     assert_eq!(fitted.inline_images.len(), 1);
     assert!(!fitted.was_fitted);
 }
+
+#[test]
+fn link_truncated_text_notes_rejects_non_web_schemes_and_links_https() {
+    let html = format!("<p>Body</p>{EMAIL_TRUNCATED_TEXT_NOTE_HTML}");
+    for bad in [
+        "javascript:alert(1)",
+        "JAVASCRIPT:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "vbscript:msgbox(1)",
+        "/relative/path",
+        "   ",
+    ] {
+        assert_eq!(
+            EmailSize::link_truncated_text_notes(&html, Some(bad)),
+            html,
+            "unsafe link must not be embedded: {bad}"
+        );
+    }
+
+    let linked = EmailSize::link_truncated_text_notes(
+        &html,
+        Some("  https://oneuptime.com/dashboard/p1/incidents/i1  "),
+    );
+    assert!(
+        linked.contains(
+            r#"<a href="https://oneuptime.com/dashboard/p1/incidents/i1" style="color:#64748b;">"#
+        ),
+        "valid https link should be embedded: {linked}"
+    );
+}

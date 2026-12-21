@@ -1220,11 +1220,14 @@ async fn poll_and_settle_receipt_group(
         );
         if receipt.status.eq_ignore_ascii_case("ok") {
             summary.delivered += 1;
-            let _ = record_server_sending_outcome(
+            if let Err(err) = record_server_sending_outcome(
                 pool,
                 &ServerSendingOutcome::success(ServerSendingChannel::Push),
             )
-            .await;
+            .await
+            {
+                tracing::warn!(error = %err, "Failed recording push server sending health success");
+            }
             continue;
         }
 
@@ -1237,16 +1240,20 @@ async fn poll_and_settle_receipt_group(
 
         if err_code == "DeviceNotRegistered" {
             let sent_at = DateTime::from_timestamp_millis(entry.sent_at_ms);
-            if let Ok(deactivated) =
-                deactivate_gone_push_device(pool, &entry.device_token, sent_at).await
-            {
-                summary.devices_unverified += deactivated;
+            match deactivate_gone_push_device(pool, &entry.device_token, sent_at).await {
+                Ok(deactivated) => summary.devices_unverified += deactivated,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "Failed deactivating gone push device after DeviceNotRegistered receipt"
+                    );
+                }
             }
         } else if matches!(
             err_code,
             "InvalidCredentials" | "MismatchSenderId" | "InvalidProviderToken"
         ) {
-            let _ = record_server_sending_outcome(
+            if let Err(err) = record_server_sending_outcome(
                 pool,
                 &ServerSendingOutcome::failure(
                     ServerSendingChannel::Push,
@@ -1254,7 +1261,14 @@ async fn poll_and_settle_receipt_group(
                     Some(err_code.to_owned()),
                 ),
             )
-            .await;
+            .await
+            {
+                tracing::warn!(
+                    error = %err,
+                    err_code,
+                    "Failed recording push server sending health failure"
+                );
+            }
         }
 
         if let Some(log_id) = entry
@@ -1262,7 +1276,7 @@ async fn poll_and_settle_receipt_group(
             .as_deref()
             .and_then(|s| Uuid::try_parse(s).ok())
         {
-            let _ = sqlx::query(
+            if let Err(err) = sqlx::query(
                 r#"UPDATE "PushNotificationLog"
                    SET "status" = 'Error',
                        "statusMessage" = $2,
@@ -1273,7 +1287,14 @@ async fn poll_and_settle_receipt_group(
             .bind(log_id)
             .bind(&status_msg)
             .execute(pool)
-            .await;
+            .await
+            {
+                tracing::warn!(
+                    error = %err,
+                    push_log_id = %log_id,
+                    "Failed updating PushNotificationLog after Expo error receipt"
+                );
+            }
         }
 
         if let (Some(tl_id), Some(service)) = (
@@ -1299,7 +1320,7 @@ async fn poll_and_settle_receipt_group(
             .as_deref()
             .and_then(|s| Uuid::try_parse(s).ok())
         {
-            let _ = sqlx::query(
+            if let Err(err) = sqlx::query(
                 r#"UPDATE "UserOnCallLogTimeline"
                    SET "status" = 'Error',
                        "statusMessage" = $2,
@@ -1312,7 +1333,14 @@ async fn poll_and_settle_receipt_group(
             .bind(tl_id)
             .bind(&status_msg)
             .execute(pool)
-            .await;
+            .await
+            {
+                tracing::warn!(
+                    error = %err,
+                    timeline_id = %tl_id,
+                    "Failed updating UserOnCallLogTimeline after Expo error receipt"
+                );
+            }
         }
     }
 }

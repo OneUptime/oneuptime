@@ -1,0 +1,809 @@
+//! Integration tests for #16128 (CLOUD-10):
+//! - Teams `messageReaction` Bot webhook + `MicrosoftTeamsReactionNotes` Graph sync (no bogus or duplicate notes)
+//! - Atomic `CacheKeypadReplayGuard::claim_once` under concurrency (Valkey + LocalCacheBackend)
+//! - Fail-closed Plivo answer webhook when auth tokens are empty
+//! - Cross-instance email event deduplication backed by Valkey (`SET NX PX`)
+//! - Twilio SMS / Call / AMD status callbacks returning 500 when primary DB writes fail
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use aws_lc_rs::encoding::AsDer;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+use aws_lc_rs::signature::{KeyPair, RsaKeyPair, RSA_PKCS1_SHA256};
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use chrono::Utc;
+use hmac::{Hmac, Mac};
+use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_notifications::microsoft_teams_reaction_notes::MicrosoftTeamsReactionNotes;
+use ou_notifications::router::alt_callbacks::AltProviderCallbackSecrets;
+use ou_notifications::router::{
+    CacheKeypadReplayGuard, EmailEventSecrets, KeypadReplayGuard, NotificationRouterState,
+};
+use ou_notifications::teams::{
+    BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
+};
+use ou_notifications::voice_sms::compute_twilio_signature;
+use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
+use ou_notifications::workspace_user_groups::TeamsAppCredentials;
+use serde_json::json;
+use sha2::Sha256;
+use sqlx::{PgPool, Row};
+use tokio::net::TcpListener;
+use uuid::Uuid;
+
+use crate::router_support::{router, send, FakeProvider, TestResult};
+
+const BOT_APP_ID: &str = "11111111-2222-3333-4444-555555555555";
+const TEAMS_TENANT: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+const TEAMS_TEAM_ID: &str = "team-graph-uuid-1";
+const TEAMS_CHANNEL_ID: &str = "19:incident-notes@thread.tacv2";
+const RESPONDER_AAD_ID: &str = "aad-responder-16128";
+
+async fn bot_keys() -> Result<(RsaKeyPair, FakeProvider, FakeProvider), Box<dyn std::error::Error>>
+{
+    let private_key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+    let key_pair = RsaKeyPair::from_pkcs8(private_key.as_der()?.as_ref())?;
+    let public_key = key_pair.public_key();
+    let jwks = json!({
+        "keys": [{
+            "kid": "bot-key-16128",
+            "kty": "RSA",
+            "n": URL_SAFE_NO_PAD.encode(public_key.modulus().big_endian_without_leading_zero()),
+            "e": URL_SAFE_NO_PAD.encode(public_key.exponent().big_endian_without_leading_zero()),
+            "endorsements": ["msteams"]
+        }]
+    });
+    let jwks_srv = FakeProvider::start(StatusCode::OK, &jwks.to_string()).await?;
+    let openid_srv = FakeProvider::start(
+        StatusCode::OK,
+        &json!({ "jwks_uri": format!("{}/keys", jwks_srv.base_url) }).to_string(),
+    )
+    .await?;
+    Ok((key_pair, openid_srv, jwks_srv))
+}
+
+fn sign_bot_jwt(key_pair: &RsaKeyPair) -> Result<String, Box<dyn std::error::Error>> {
+    let now = Utc::now().timestamp();
+    let header = json!({ "alg": "RS256", "kid": "bot-key-16128", "typ": "JWT" });
+    let claims = json!({
+        "iss": "https://api.botframework.com",
+        "aud": BOT_APP_ID,
+        "exp": now + 600,
+        "nbf": now - 60,
+        "serviceurl": "https://smba.trafficmanager.net/teams/"
+    });
+    let signing_input = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header.to_string()),
+        URL_SAFE_NO_PAD.encode(claims.to_string())
+    );
+    let mut sig = vec![0u8; key_pair.public_modulus_len()];
+    key_pair.sign(
+        &RSA_PKCS1_SHA256,
+        &SystemRandom::new(),
+        signing_input.as_bytes(),
+        &mut sig,
+    )?;
+    Ok(format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(sig)))
+}
+
+async fn seed_project_and_user(pool: &PgPool) -> Result<(Uuid, Uuid), sqlx::Error> {
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'Acme', $2, NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("acme-{}", project_id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug", "isEmailVerified", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, true, NOW(), NOW())"#,
+    )
+    .bind(user_id)
+    .bind(format!("u-{}@acme.test", user_id.simple()))
+    .bind(format!("u-{}", user_id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Responders', $3, NOW(), NOW())"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .bind(format!("team-{}", team_id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+               "hasAcceptedInvitation", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, true, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission",
+               "isBlockPermission", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'ProjectOwner', false, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .execute(pool)
+    .await?;
+    Ok((project_id, user_id))
+}
+
+fn pg_service(pool: &PgPool) -> Arc<PgService> {
+    Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ))
+}
+
+#[tokio::test]
+async fn teams_message_reaction_webhook_does_not_create_bogus_or_duplicate_notes_with_sync(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, user_id) = seed_project_and_user(&pool).await?;
+    let service = pg_service(&pool);
+
+    // Seed IncidentState, IncidentSeverity, and an open public Incident watched in Teams.
+    let state_id = Uuid::new_v4();
+    let severity_id = Uuid::new_v4();
+    let incident_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color",
+               "order", "isCreatedState", "isResolvedState", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Investigating', $3, '#ef4444', 1, true, false, NOW(), NOW())"#,
+    )
+    .bind(state_id)
+    .bind(project_id)
+    .bind(format!("is-{}", state_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color",
+               "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Critical', $3, '#dc2626', 1, NOW(), NOW())"#,
+    )
+    .bind(severity_id)
+    .bind(project_id)
+    .bind(format!("isev-{}", severity_id.simple()))
+    .execute(&pool)
+    .await?;
+    let channels_json = json!([{
+        "id": TEAMS_CHANNEL_ID,
+        "name": "incident-notes",
+        "workspaceType": "MicrosoftTeams",
+        "teamId": TEAMS_TEAM_ID,
+    }]);
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+               "currentIncidentStateId", "incidentSeverityId", "postUpdatesToWorkspaceChannels",
+               "isPrivate", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Checkout outage', $3, $4, $5, $6, false, NOW(), NOW())"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .bind(format!("inc-{}", incident_id.simple()))
+    .bind(state_id)
+    .bind(severity_id)
+    .bind(&channels_json)
+    .execute(&pool)
+    .await?;
+
+    // Start fake Microsoft Entra + Graph + Bot Connector server.
+    let now_iso = Utc::now().to_rfc3339();
+    let graph_messages = json!({
+        "value": [
+            {
+                "id": "msg-private-1",
+                "createdDateTime": now_iso,
+                "from": { "user": { "id": RESPONDER_AAD_ID, "displayName": "Ana" } },
+                "body": { "contentType": "text", "content": "Root cause isolated to shard 4." },
+                "reactions": [{
+                    "reactionType": "📌",
+                    "createdDateTime": now_iso,
+                    "user": { "user": { "id": RESPONDER_AAD_ID, "displayName": "Ana" } }
+                }],
+                "replies": []
+            },
+            {
+                "id": "msg-public-2",
+                "createdDateTime": now_iso,
+                "from": { "user": { "id": RESPONDER_AAD_ID, "displayName": "Ana" } },
+                "body": { "contentType": "text", "content": "Mitigation deployed; monitoring recovery." },
+                "reactions": [{
+                    "reactionType": "📣",
+                    "createdDateTime": now_iso,
+                    "user": { "user": { "id": RESPONDER_AAD_ID, "displayName": "Ana" } }
+                }],
+                "replies": []
+            }
+        ]
+    });
+    let graph_messages_clone = graph_messages.clone();
+    let mock_ms = Router::new()
+        .route(
+            "/{tenant}/oauth2/v2.0/token",
+            post(|| async { Json(json!({ "access_token": "mock-token", "expires_in": 3600 })) }),
+        )
+        .route(
+            "/v1.0/teams/{team}/channels/{channel}/messages",
+            get(move || {
+                let payload = graph_messages_clone.clone();
+                async move { Json(payload) }
+            }),
+        )
+        .route(
+            "/v3/conversations/{conv}/activities",
+            post(|| async { Json(json!({ "id": "bot-reply-1" })) }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let mock_base = format!("http://{}", listener.local_addr()?);
+    let mock_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_ms).await;
+    });
+
+    // Connect project & responder to Microsoft Teams.
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken" ("_id", "version", "projectId", "workspaceType",
+               "workspaceProjectId", "authToken", "miscData", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'MicrosoftTeams', $3, 'encrypted-app-tok', $4, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(TEAMS_TENANT)
+    .bind(json!({
+        "tenantId": TEAMS_TENANT,
+        "serviceUrl": mock_base,
+        "adminConsentGranted": true,
+        "installedTeams": { TEAMS_TEAM_ID: { "aadGroupId": TEAMS_TEAM_ID, "serviceUrl": mock_base } }
+    }))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceUserAuthToken" ("_id", "version", "projectId", "userId",
+               "workspaceType", "workspaceUserId", "authToken", "miscData", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'MicrosoftTeams', $4, 'user-tok', '{}'::jsonb, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user_id)
+    .bind(RESPONDER_AAD_ID)
+    .execute(&pool)
+    .await?;
+
+    // 1. Send Bot Framework `messageReaction` webhooks for 📌 and 📣.
+    let (key_pair, openid, _jwks) = bot_keys().await?;
+    let verifier = BotFrameworkTokenVerifier::new(
+        MicrosoftTeamsCloud::Commercial,
+        BOT_APP_ID,
+        Some(format!("{}/openid", openid.base_url)),
+    );
+    let app = router(
+        NotificationRouterState {
+            bot_verifier: Some(Arc::new(verifier)),
+            teams_client: Some(Arc::new(MicrosoftTeamsClient::new(
+                MicrosoftTeamsCloud::Commercial,
+                false,
+            ))),
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool.clone(), Arc::clone(&service), None),
+    );
+    let jwt = sign_bot_jwt(&key_pair)?;
+    for (emoji, reply_id) in [("📌", "msg-private-1"), ("📣", "msg-public-2")] {
+        let activity = json!({
+            "type": "messageReaction",
+            "channelId": "msteams",
+            "serviceUrl": mock_base,
+            "from": { "id": format!("29:{RESPONDER_AAD_ID}"), "aadObjectId": RESPONDER_AAD_ID },
+            "conversation": { "id": TEAMS_CHANNEL_ID, "tenantId": TEAMS_TENANT },
+            "replyToId": reply_id,
+            "reactionsAdded": [{ "type": emoji }]
+        });
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/microsoft-bot/messages")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {jwt}"))
+            .body(Body::from(activity.to_string()))?;
+        let resp = send(&app, req).await?;
+        assert_eq!(resp.status, StatusCode::OK);
+    }
+
+    // Webhook must NOT create bogus "Saved Teams reaction note" rows!
+    let private_after_webhook: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentInternalNote" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(incident_id)
+    .fetch_one(&pool)
+    .await?;
+    let public_after_webhook: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentPublicNote" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(incident_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        private_after_webhook, 0,
+        "messageReaction webhook must not save bogus private notes"
+    );
+    assert_eq!(public_after_webhook, 0);
+
+    // 2. Run MicrosoftTeamsReactionNotes::sync_all_projects — saves exactly 1 private and 1 public note with real text.
+    let mut teams_client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+    teams_client.sign_in_origin_override = Some(mock_base.clone());
+    teams_client.graph_origin_override = Some(mock_base.clone());
+    let posts = WorkspaceBotPosts::new(pool.clone(), Arc::clone(&service))
+        .with_teams_client(teams_client)
+        .with_teams_app(TeamsAppCredentials {
+            client_id: Some(BOT_APP_ID.to_owned()),
+            client_secret: Some("bot-secret".to_owned()),
+            tenant_id: None,
+        });
+    let claims = Arc::new(LocalCacheBackend::new(1024));
+    let sync = MicrosoftTeamsReactionNotes::new(
+        pool.clone(),
+        Arc::clone(&service),
+        claims,
+        posts,
+        "https://oneuptime.com/dashboard",
+        "OneUptime",
+    );
+    let first_saved = sync.sync_all_projects(|| true).await?;
+    assert_eq!(first_saved, 2);
+
+    // Second pass produces zero duplicates.
+    let second_saved = sync.sync_all_projects(|| true).await?;
+    assert_eq!(second_saved, 0);
+
+    let private_rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "note", "postedFromSlackMessageId" FROM "IncidentInternalNote"
+           WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(incident_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(private_rows.len(), 1);
+    assert!(
+        private_rows[0]
+            .0
+            .contains("Root cause isolated to shard 4."),
+        "private note must hold real Graph message text: {}",
+        private_rows[0].0
+    );
+    assert_eq!(
+        private_rows[0].1.as_deref(),
+        Some(format!("{TEAMS_CHANNEL_ID}:msg-private-1").as_str())
+    );
+
+    let public_rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "note", "postedFromSlackMessageId" FROM "IncidentPublicNote"
+           WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(incident_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(public_rows.len(), 1);
+    assert!(
+        public_rows[0]
+            .0
+            .contains("Mitigation deployed; monitoring recovery."),
+        "public note must hold real Graph message text: {}",
+        public_rows[0].0
+    );
+    assert_eq!(
+        public_rows[0].1.as_deref(),
+        Some(format!("{TEAMS_CHANNEL_ID}:msg-public-2").as_str())
+    );
+
+    mock_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn keypad_replay_guard_claims_once_atomically_under_concurrency_on_valkey_and_local_cache(
+) -> TestResult {
+    // 1. Concurrency test on real Valkey (SET NX PX via as_valkey()).
+    let Some(valkey_url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+    let prefix = format!("ou-notif-keypad-test-{}", Uuid::new_v4().simple());
+    let token = format!("keypad-tok-{}", Uuid::new_v4());
+    let guard = Arc::new(CacheKeypadReplayGuard::new(
+        Arc::clone(&valkey) as Arc<dyn CacheBackend>,
+        prefix.clone(),
+    ));
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(16));
+    let mut handles = Vec::new();
+    for _ in 0..16 {
+        let guard = Arc::clone(&guard);
+        let barrier = Arc::clone(&barrier);
+        let token = token.clone();
+        handles.push(tokio::spawn(async move {
+            barrier.wait().await;
+            guard.claim_once(&token, Duration::from_secs(60)).await
+        }));
+    }
+    let mut won = 0usize;
+    for h in handles {
+        if h.await?? {
+            won += 1;
+        }
+    }
+    // Clean up our prefixed Valkey key before asserting.
+    let fp = ou_crypto::sha256_hex(token.as_bytes());
+    let _ = valkey
+        .delete(&format!("{prefix}:oncall-keypad-used:{fp}"))
+        .await;
+    assert_eq!(
+        won, 1,
+        "exactly one concurrent claim_once must succeed against Valkey"
+    );
+
+    // 2. Concurrency test on in-process LocalCacheBackend fallback.
+    let local = Arc::new(LocalCacheBackend::new(1024));
+    let local_guard = Arc::new(CacheKeypadReplayGuard::new(
+        local as Arc<dyn CacheBackend>,
+        "local-test",
+    ));
+    let barrier = Arc::new(tokio::sync::Barrier::new(16));
+    let mut handles = Vec::new();
+    for _ in 0..16 {
+        let guard = Arc::clone(&local_guard);
+        let barrier = Arc::clone(&barrier);
+        let token = token.clone();
+        handles.push(tokio::spawn(async move {
+            barrier.wait().await;
+            guard.claim_once(&token, Duration::from_secs(60)).await
+        }));
+    }
+    let mut local_won = 0usize;
+    for h in handles {
+        if h.await?? {
+            local_won += 1;
+        }
+    }
+    assert_eq!(
+        local_won, 1,
+        "exactly one concurrent claim_once must succeed against LocalCacheBackend"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn plivo_answer_webhook_fails_closed_when_auth_tokens_are_empty() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, _) = seed_project_and_user(&pool).await?;
+    let call_log_id = Uuid::new_v4();
+    let cb_token = "valid-plivo-callback-token";
+    sqlx::query(
+        r#"INSERT INTO "CallLog" ("_id", "version", "projectId", "toNumber", "fromNumber",
+               "callData", "status", "statusCallbackToken", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, '+15550001111', '+15550002222', '{"message":"Alert"}'::jsonb,
+                   'Initiated', $3, NOW(), NOW())"#,
+    )
+    .bind(call_log_id)
+    .bind(project_id)
+    .bind(cb_token)
+    .execute(&pool)
+    .await?;
+
+    let service = pg_service(&pool);
+    let app = router(
+        NotificationRouterState {
+            alt_callback_secrets: AltProviderCallbackSecrets {
+                plivo_auth_tokens: vec![],
+                ..AltProviderCallbackSecrets::default()
+            },
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool, service, None),
+    );
+
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/notification/call/plivo-answer/{call_log_id}/{cb_token}"
+        ))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("CallUUID=123"))?;
+    let reply = send(&app, req).await?;
+    assert_eq!(
+        reply.status,
+        StatusCode::FORBIDDEN,
+        "Plivo answer webhook must fail closed when no Plivo auth tokens are configured"
+    );
+    assert!(reply.text().contains("invalid plivo signature"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn email_event_dedupe_is_shared_across_instances_via_valkey() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some(valkey_url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+    let (project_id, _) = seed_project_and_user(&pool).await?;
+
+    let email_log_id = Uuid::new_v4();
+    let msg_id = format!("<dedupe-{}@mg.acme.test>", Uuid::new_v4().simple());
+    let recipient = "oncall@acme.test";
+    sqlx::query(
+        r#"INSERT INTO "EmailLog" ("_id", "version", "projectId", "toEmail", "fromEmail",
+               "subject", "status", "providerMessageId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'alerts@acme.test', 'Alert', 'Success', $4, NOW(), NOW())"#,
+    )
+    .bind(email_log_id)
+    .bind(project_id)
+    .bind(recipient)
+    .bind(&msg_id)
+    .execute(&pool)
+    .await?;
+
+    let signing_key = "mailgun-test-signing-key";
+    let build_router = || {
+        let svc = pg_service(&pool);
+        router(
+            NotificationRouterState {
+                email_event_secrets: EmailEventSecrets {
+                    mailgun_signing_key: Some(signing_key.to_owned()),
+                    ..EmailEventSecrets::default()
+                },
+                ..NotificationRouterState::default()
+            }
+            .with_pg_stores(
+                pool.clone(),
+                svc,
+                Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>),
+            ),
+        )
+    };
+    let router_a = build_router();
+    let router_b = build_router();
+
+    let ts = Utc::now().timestamp().to_string();
+    let tok = "mg-tok-16128";
+    let mut mac = Hmac::<Sha256>::new_from_slice(signing_key.as_bytes())?;
+    mac.update(format!("{ts}{tok}").as_bytes());
+    let sig = hex::encode(mac.finalize().into_bytes());
+    let body = json!({
+        "signature": { "timestamp": ts, "token": tok, "signature": sig },
+        "event-data": {
+            "event": "failed",
+            "recipient": recipient,
+            "message": { "headers": { "message-id": msg_id } },
+            "delivery-status": { "code": 550, "message": "User unknown" }
+        }
+    })
+    .to_string();
+
+    let dedupe_raw = format!("mailgun:Bounced:{msg_id}:{recipient}");
+    let dedupe_key = format!(
+        "email-event-dedupe:{}",
+        ou_crypto::sha256_hex(dedupe_raw.as_bytes())
+    );
+
+    // Instance A receives the event and updates EmailLog to Bounced.
+    let resp_a = send(
+        &router_a,
+        Request::builder()
+            .method("POST")
+            .uri("/api/notification/email/events/mailgun")
+            .header("content-type", "application/json")
+            .body(Body::from(body.clone()))?,
+    )
+    .await?;
+    assert_eq!(resp_a.status, StatusCode::OK);
+    let status_after_a: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "EmailLog" WHERE "_id" = $1"#)
+            .bind(email_log_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(status_after_a, "Bounced");
+
+    // Reset EmailLog back to Success to verify Instance B actually skips the DB write via Valkey dedupe.
+    sqlx::query(r#"UPDATE "EmailLog" SET "status" = 'Success' WHERE "_id" = $1"#)
+        .bind(email_log_id)
+        .execute(&pool)
+        .await?;
+
+    let resp_b = send(
+        &router_b,
+        Request::builder()
+            .method("POST")
+            .uri("/api/notification/email/events/mailgun")
+            .header("content-type", "application/json")
+            .body(Body::from(body))?,
+    )
+    .await?;
+    assert_eq!(resp_b.status, StatusCode::OK);
+    let status_after_b: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "EmailLog" WHERE "_id" = $1"#)
+            .bind(email_log_id)
+            .fetch_one(&pool)
+            .await?;
+    let valkey_had_key = valkey.get(&dedupe_key).await?.is_some();
+    let _ = valkey.delete(&dedupe_key).await;
+
+    assert!(
+        valkey_had_key,
+        "dedupe key should have been persisted in Valkey"
+    );
+    assert_eq!(
+        status_after_b, "Success",
+        "Instance B must deduplicate the event via Valkey and skip duplicate DB update"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn twilio_status_callbacks_return_500_when_primary_db_write_fails() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, _) = seed_project_and_user(&pool).await?;
+    let sms_log_id = Uuid::new_v4();
+    let call_log_id = Uuid::new_v4();
+    let cb_token = "twilio-db-fail-token";
+    let auth_token = "twilio-secret-auth-token";
+
+    sqlx::query(
+        r#"INSERT INTO "SmsLog" ("_id", "version", "projectId", "toNumber", "fromNumber",
+               "smsText", "status", "statusCallbackToken", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, '+15550001111', '+15550002222', 'Alert', 'Sent', $3, NOW(), NOW())"#,
+    )
+    .bind(sms_log_id)
+    .bind(project_id)
+    .bind(cb_token)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CallLog" ("_id", "version", "projectId", "toNumber", "fromNumber",
+               "callData", "status", "statusCallbackToken", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, '+15550001111', '+15550002222', '{}'::jsonb, 'Calling', $3, NOW(), NOW())"#,
+    )
+    .bind(call_log_id)
+    .bind(project_id)
+    .bind(cb_token)
+    .execute(&pool)
+    .await?;
+
+    // Install triggers that fail every UPDATE on SmsLog and CallLog to simulate DB write errors.
+    sqlx::query(
+        r#"CREATE OR REPLACE FUNCTION fail_update_for_test() RETURNS trigger AS $$
+           BEGIN
+               RAISE EXCEPTION 'simulated db failure';
+           END;
+           $$ LANGUAGE plpgsql;"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER fail_sms_log_update BEFORE UPDATE ON "SmsLog"
+           FOR EACH ROW EXECUTE FUNCTION fail_update_for_test();"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER fail_call_log_update BEFORE UPDATE ON "CallLog"
+           FOR EACH ROW EXECUTE FUNCTION fail_update_for_test();"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let service = pg_service(&pool);
+    let public_base = "https://oneuptime.test";
+    let app = router(
+        NotificationRouterState {
+            twilio_webhook_auth_token: Some(auth_token.to_owned()),
+            twilio_public_base_url: public_base.to_owned(),
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool.clone(), service, None),
+    );
+
+    // 1. Twilio SMS status callback returns 500 on SmsLog UPDATE failure.
+    let sms_path = format!("/api/notification/sms/status-callback/{sms_log_id}/{cb_token}");
+    let sms_url = format!("{public_base}/notification/sms/status-callback/{sms_log_id}/{cb_token}");
+    let mut sms_params = BTreeMap::new();
+    sms_params.insert("MessageStatus".to_owned(), vec!["delivered".to_owned()]);
+    let sms_sig = compute_twilio_signature(auth_token, &sms_url, &sms_params);
+    let sms_resp = send(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri(&sms_path)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("x-twilio-signature", sms_sig)
+            .body(Body::from("MessageStatus=delivered"))?,
+    )
+    .await?;
+    assert_eq!(
+        sms_resp.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Twilio SMS callback must propagate SmsLog DB write failures as 500"
+    );
+
+    // 2. Twilio Call status callback returns 500 on CallLog UPDATE failure.
+    let call_path = format!("/api/notification/call/status-callback/{call_log_id}/{cb_token}");
+    let call_url =
+        format!("{public_base}/notification/call/status-callback/{call_log_id}/{cb_token}");
+    let mut call_params = BTreeMap::new();
+    call_params.insert("CallStatus".to_owned(), vec!["completed".to_owned()]);
+    let call_sig = compute_twilio_signature(auth_token, &call_url, &call_params);
+    let call_resp = send(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri(&call_path)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("x-twilio-signature", call_sig)
+            .body(Body::from("CallStatus=completed"))?,
+    )
+    .await?;
+    assert_eq!(
+        call_resp.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Twilio Call callback must propagate CallLog DB write failures as 500"
+    );
+
+    // 3. Twilio AMD callback returns 500 on CallLog UPDATE failure.
+    let amd_path = format!("/api/notification/call/amd-callback/{call_log_id}/{cb_token}");
+    let amd_url = format!("{public_base}/notification/call/amd-callback/{call_log_id}/{cb_token}");
+    let mut amd_params = BTreeMap::new();
+    amd_params.insert("AnsweredBy".to_owned(), vec!["machine_start".to_owned()]);
+    let amd_sig = compute_twilio_signature(auth_token, &amd_url, &amd_params);
+    let amd_resp = send(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri(&amd_path)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("x-twilio-signature", amd_sig)
+            .body(Body::from("AnsweredBy=machine_start"))?,
+    )
+    .await?;
+    assert_eq!(
+        amd_resp.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Twilio AMD callback must propagate CallLog DB write failures as 500"
+    );
+
+    // Confirm row untouched (still at version 1).
+    let row = sqlx::query(r#"SELECT "status", "version" FROM "CallLog" WHERE "_id" = $1"#)
+        .bind(call_log_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(row.get::<String, _>("status"), "Calling");
+    assert_eq!(row.get::<i32, _>("version"), 1);
+    Ok(())
+}

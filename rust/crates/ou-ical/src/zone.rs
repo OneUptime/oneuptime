@@ -28,31 +28,26 @@ struct Change {
     offset: i64,
     /// The offset until then.
     previous: i64,
-    is_daylight: bool,
 }
 
 impl Timezone {
     /// The offset in force when the zone's clocks say `wall` (seconds, read as if UTC's). A time
-    /// the clocks repeat is the one in standard time, and one they skip is read as the clocks
-    /// after it are.
+    /// the clocks repeat is resolved to its first (earliest) occurrence per RFC 5545 §3.3.5
+    /// (matching [`instant_in`]), and one they skip is read as the clocks after it are.
     pub(crate) fn offset_at(&self, wall: i64) -> i64 {
         let reached = self
             .changes
             .partition_point(|change| change.at + change.offset.min(change.previous) <= wall);
-        let before = |index: usize| {
-            index
-                .checked_sub(1)
-                .and_then(|index| self.changes.get(index))
-        };
-        let Some(change) = before(reached) else {
+        let Some(change) = reached
+            .checked_sub(1)
+            .and_then(|index| self.changes.get(index))
+        else {
             // Before the first change it tells of.
             return self.changes.first().map_or(0, |first| first.previous);
         };
         let is_repeated = change.offset < change.previous && wall < change.at + change.previous;
-        if is_repeated && change.is_daylight {
-            if let Some(standard) = before(reached - 1).filter(|before| !before.is_daylight) {
-                return standard.offset;
-            }
+        if is_repeated {
+            return change.previous;
         }
         change.offset
     }
@@ -84,12 +79,10 @@ fn changes_of(
     let start = time_of("dtstart")?.wall;
     let offset = parse_offset(&observance.first("tzoffsetto")?.value)?;
     let previous = parse_offset(&observance.first("tzoffsetfrom")?.value)?;
-    let is_daylight = observance.name == "daylight";
     let at = |at: i64| Change {
         at,
         offset,
         previous,
-        is_daylight,
     };
     // Its times are on the clock it is leaving.
     let on_wall = |wall: NaiveDateTime| at(wall.and_utc().timestamp() - previous);
@@ -271,8 +264,8 @@ mod tests {
             ("2026-03-29 02:30", 120),
             ("2026-03-29 03:00", 120),
             ("2026-10-25 01:59", 120),
-            // Repeated: 02:00 to 03:00, read in standard time.
-            ("2026-10-25 02:30", 60),
+            // Repeated: 02:00 to 03:00, first occurrence (RFC 5545 §3.3.5, matching IANA).
+            ("2026-10-25 02:30", 120),
             ("2026-10-25 03:00", 60),
             ("2030-07-01 00:00", 120),
         ] {
@@ -295,7 +288,8 @@ mod tests {
             ("2027-03-28 01:59", 60),
             ("2027-03-28 03:00", 120),
             ("2027-10-31 01:59", 120),
-            ("2027-10-31 02:00", 60),
+            ("2027-10-31 02:00", 120),
+            ("2027-10-31 03:00", 60),
         ] {
             assert_eq!(offset(&here, at)?, minutes, "{at}");
         }
@@ -351,6 +345,58 @@ mod tests {
         assert_eq!(at("2026-03-29 02:30")?, "2026-03-29 01:30");
         assert_eq!(at("2026-10-25 02:30")?, "2026-10-25 00:30");
         assert_eq!(at("2026-07-01 12:00")?, "2026-07-01 10:00");
+        Ok(())
+    }
+
+    #[test]
+    fn vtimezone_and_iana_resolve_dst_fallback_ambiguity_identically() -> Result<(), String> {
+        let ny_vtz = concat!(
+            "BEGIN:VCALENDAR\n",
+            "BEGIN:VTIMEZONE\n",
+            "TZID:Eastern Standard Time\n",
+            "BEGIN:DAYLIGHT\n",
+            "DTSTART:20070311T020000\n",
+            "TZOFFSETFROM:-0500\n",
+            "TZOFFSETTO:-0400\n",
+            "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\n",
+            "END:DAYLIGHT\n",
+            "BEGIN:STANDARD\n",
+            "DTSTART:20071104T020000\n",
+            "TZOFFSETFROM:-0400\n",
+            "TZOFFSETTO:-0500\n",
+            "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\n",
+            "END:STANDARD\n",
+            "END:VTIMEZONE\n",
+            "END:VCALENDAR"
+        );
+        let vtz = zone(ny_vtz, "Eastern Standard Time")?;
+        let iana = iana_zone("America/New_York").ok_or("no America/New_York")?;
+
+        for local in [
+            "2026-11-01 00:30",
+            "2026-11-01 01:00",
+            "2026-11-01 01:30",
+            "2026-11-01 01:59",
+            "2026-11-01 02:00",
+            "2026-11-01 02:30",
+        ] {
+            let dt = wall(local).map_err(|e| e.to_string())?;
+            let vtz_utc = dt.and_utc().timestamp() - vtz.offset_at(dt.and_utc().timestamp());
+            let iana_utc = instant_in(iana, dt).ok_or("no iana instant")?.timestamp();
+            assert_eq!(
+                vtz_utc, iana_utc,
+                "VTIMEZONE vs IANA mismatch at {local} in America/New_York"
+            );
+        }
+        // 2026-11-01 01:30 EDT = 2026-11-01 05:30 UTC (first occurrence).
+        let ambiguous = wall("2026-11-01 01:30").map_err(|e| e.to_string())?;
+        assert_eq!(
+            ambiguous.and_utc().timestamp() - vtz.offset_at(ambiguous.and_utc().timestamp()),
+            wall("2026-11-01 05:30")
+                .map_err(|e| e.to_string())?
+                .and_utc()
+                .timestamp()
+        );
         Ok(())
     }
 }

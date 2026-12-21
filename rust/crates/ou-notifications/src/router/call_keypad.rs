@@ -22,7 +22,7 @@ use axum::response::{IntoResponse, Response};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use ou_cache::CacheBackend;
+use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::DbError;
 use parking_lot::Mutex;
@@ -462,10 +462,12 @@ impl KeypadReplayGuard for InMemoryKeypadReplayGuard {
     }
 }
 
-/// Shared Valkey/Redis-backed replay guard (`ou_cache::CacheBackend`).
+/// Shared Valkey/Redis-backed replay guard (`ou_cache::CacheBackend` + atomic `SET NX PX`).
 #[derive(Clone)]
 pub struct CacheKeypadReplayGuard {
     cache: Arc<dyn CacheBackend>,
+    atomic: Option<Arc<dyn AtomicCacheBackend>>,
+    local_claim_lock: Arc<tokio::sync::Mutex<()>>,
     prefix: String,
 }
 
@@ -473,6 +475,7 @@ impl fmt::Debug for CacheKeypadReplayGuard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CacheKeypadReplayGuard")
             .field("prefix", &self.prefix)
+            .field("has_atomic", &self.atomic.is_some())
             .finish()
     }
 }
@@ -481,6 +484,23 @@ impl CacheKeypadReplayGuard {
     pub fn new(cache: Arc<dyn CacheBackend>, prefix: impl Into<String>) -> Self {
         Self {
             cache,
+            atomic: None,
+            local_claim_lock: Arc::new(tokio::sync::Mutex::new(())),
+            prefix: prefix.into(),
+        }
+    }
+
+    /// Creates a replay guard backed by an explicit [`AtomicCacheBackend`] (for atomic
+    /// `set_if_absent` across replicas or in-memory test backends).
+    pub fn with_atomic(
+        cache: Arc<dyn CacheBackend>,
+        atomic: Arc<dyn AtomicCacheBackend>,
+        prefix: impl Into<String>,
+    ) -> Self {
+        Self {
+            cache,
+            atomic: Some(atomic),
+            local_claim_lock: Arc::new(tokio::sync::Mutex::new(())),
             prefix: prefix.into(),
         }
     }
@@ -500,6 +520,20 @@ impl KeypadReplayGuard for CacheKeypadReplayGuard {
     async fn claim_once(&self, token: &str, ttl: Duration) -> Result<bool, DbError> {
         let key = self.key(token);
         let effective_ttl = ttl.max(Duration::from_secs(60));
+        if let Some(atomic) = &self.atomic {
+            return atomic
+                .set_if_absent(&key, "1".to_owned(), effective_ttl)
+                .await
+                .map_err(|e| DbError::Database(e.to_string()));
+        }
+        if let Some(valkey) = self.cache.as_valkey() {
+            return valkey
+                .set_if_absent(&key, "1".to_owned(), effective_ttl)
+                .await
+                .map_err(|e| DbError::Database(e.to_string()));
+        }
+        // Single-node in-process CacheBackend fallback: serialize check-and-set to avoid TOCTOU races.
+        let _guard = self.local_claim_lock.lock().await;
         if self
             .cache
             .get(&key)
