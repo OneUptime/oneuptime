@@ -1217,5 +1217,206 @@ dormant,arn:aws:iam::111122223333:user/dormant,2024-01-01T00:00:00Z,no_informati
         assert!(alice.is_some_and(|u| u.last_used_at.is_some() && !u.has_no_recorded_use));
         let dormant = uses.get("arn:aws:iam::111122223333:user/dormant");
         assert!(dormant.is_some_and(|u| u.last_used_at.is_none() && u.has_no_recorded_use));
+        assert!(read_credential_report("only-header\n", now).is_empty());
+        assert!(read_credential_report("user,foo\na,b\n", now).is_empty());
+    }
+
+    #[test]
+    fn covers_groups_boundaries_not_action_not_resource_wildcards_public_trust_and_dynamodb() {
+        let now = DateTime::parse_from_rfc3339("2026-06-01T00:00:00Z")
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_default();
+
+        // Decode & statement edge cases
+        assert!(decode_policy_document("   ").is_none());
+        assert!(statements_of(None).is_empty());
+        let single_stmt = decode_policy_document(
+            r#"{"Statement":{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}}"#,
+        );
+        assert_eq!(statements_of(single_stmt.as_ref()).len(), 1);
+
+        // Wildcard edge cases (backtracking, ?, prefix extension, cover every extension)
+        assert!(wildcard_matches_some_extension(
+            "arn:aws:s3:::bkt/a*c/foo",
+            "arn:aws:s3:::bkt/a"
+        ));
+        assert!(wildcard_matches_some_extension(
+            "arn:aws:s3:::bkt/?bc*",
+            "arn:aws:s3:::bkt/xbc"
+        ));
+        assert!(!wildcard_matches_some_extension(
+            "arn:aws:s3:::other/*",
+            "arn:aws:s3:::bkt/"
+        ));
+        assert!(wildcard_covers_every_extension(
+            "arn:aws:s3:::bkt/*",
+            "arn:aws:s3:::bkt/"
+        ));
+        assert!(!wildcard_covers_every_extension(
+            "arn:aws:s3:::bkt/exact",
+            "arn:aws:s3:::bkt/"
+        ));
+
+        // clamp_via & describe_via variants
+        let long_name = format!("{INLINE_POLICY_PREFIX}{}", "x".repeat(MAX_VIA_LENGTH + 20));
+        let via_long = IamReach {
+            level: level::READ,
+            via: long_name,
+            is_conditional: true,
+        };
+        assert!(describe_via(&via_long, false).ends_with("..."));
+        assert!(describe_via(&via_long, true).starts_with("inline IAM policy"));
+        let via_grp = IamReach {
+            level: level::WRITE,
+            via: format!("group devs: {INLINE_POLICY_PREFIX}my-pol"),
+            is_conditional: false,
+        };
+        assert_eq!(
+            describe_via(&via_grp, false),
+            "Group devs: inline IAM policy my-pol"
+        );
+        let via_other_colon = IamReach {
+            level: level::ADMIN,
+            via: "weird: name".to_string(),
+            is_conditional: false,
+        };
+        assert!(describe_via(&via_other_colon, false).contains("IAM policy weird: name"));
+
+        // XML covering: Group (inline + attached + missing attached), User with boundary (present & missing),
+        // Role with public trust (*), Service-linked role skipped, NotAction & NotResource, Explicit Deny,
+        // Conditional allow, DynamoDB access
+        let long_inline = "%7B%22Statement%22%3A%5B%7B%22Effect%22%3A%22Allow%22%2C%22NotAction%22%3A%22ec2%3A*%22%2C%22NotResource%22%3A%22arn%3Aaws%3As3%3A%3A%3Aexcluded%2F*%22%7D%2C%7B%22Effect%22%3A%22Deny%22%2C%22Action%22%3A%22s3%3APutBucketPolicy%22%2C%22Resource%22%3A%22*%22%7D%5D%7D";
+        let cond_boundary = "%7B%22Statement%22%3A%5B%7B%22Effect%22%3A%22Allow%22%2C%22Action%22%3A%22*%22%2C%22Resource%22%3A%22*%22%2C%22Condition%22%3A%7B%22Bool%22%3A%7B%22aws%3ASecureTransport%22%3A%22true%22%7D%7D%7D%2C%7B%22Effect%22%3A%22Deny%22%2C%22Action%22%3A%22s3%3APutObject%22%2C%22Resource%22%3A%22arn%3Aaws%3As3%3A%3A%3Adenied-bkt%2F*%22%7D%5D%7D";
+        let dynamo_doc = "%7B%22Statement%22%3A%5B%7B%22Effect%22%3A%22Allow%22%2C%22Action%22%3A%22dynamodb%3A*%22%2C%22Resource%22%3A%22*%22%2C%22Condition%22%3A%7B%22StringEquals%22%3A%7B%22a%22%3A%22b%22%7D%7D%7D%5D%7D";
+        let public_trust = "%7B%22Statement%22%3A%5B%7B%22Effect%22%3A%22Allow%22%2C%22Principal%22%3A%22*%22%2C%22Action%22%3A%22sts%3AAssumeRole%22%7D%2C%7B%22Effect%22%3A%22Allow%22%2C%22Principal%22%3A%7B%22Service%22%3A%22ec2.amazonaws.com%22%7D%2C%22Action%22%3A%22sts%3AAssumeRole%22%7D%5D%7D";
+        let xml = format!(
+            r#"<GetAccountAuthorizationDetailsResult>
+                <GroupDetailList>
+                    <member>
+                        <GroupName>analysts</GroupName>
+                        <GroupPolicyList>
+                            <member><PolicyName></PolicyName><PolicyDocument>{long_inline}</PolicyDocument></member>
+                        </GroupPolicyList>
+                        <AttachedManagedPolicies>
+                            <member><PolicyArn>arn:aws:iam::111122223333:policy/DynamoCond</PolicyArn></member>
+                            <member><PolicyArn>arn:aws:iam::111122223333:policy/MissingGroupPol</PolicyArn></member>
+                        </AttachedManagedPolicies>
+                    </member>
+                </GroupDetailList>
+                <UserDetailList>
+                    <member>
+                        <Arn>arn:aws:iam::111122223333:user/alice</Arn>
+                        <CreateDate>2024-01-01T00:00:00Z</CreateDate>
+                        <GroupList><member>analysts</member><member>missing-group</member></GroupList>
+                        <AttachedManagedPolicies>
+                            <member><PolicyArn>arn:aws:iam::111122223333:policy/MissingUserPol</PolicyArn></member>
+                        </AttachedManagedPolicies>
+                        <PermissionsBoundary><PermissionsBoundaryArn>arn:aws:iam::111122223333:policy/CondBoundary</PermissionsBoundaryArn></PermissionsBoundary>
+                    </member>
+                    <member>
+                        <Arn>arn:aws:iam::111122223333:user/bob</Arn>
+                        <UserName>bob</UserName>
+                        <Path>/eng/</Path>
+                        <UserPolicyList>
+                            <member><PolicyName>inline-dynamo</PolicyName><PolicyDocument>{dynamo_doc}</PolicyDocument></member>
+                        </UserPolicyList>
+                        <PermissionsBoundary><PermissionsBoundaryArn>arn:aws:iam::111122223333:policy/MissingBoundary</PermissionsBoundaryArn></PermissionsBoundary>
+                    </member>
+                </UserDetailList>
+                <RoleDetailList>
+                    <member>
+                        <Arn>arn:aws:iam::111122223333:role/public-role</Arn>
+                        <RoleName>public-role</RoleName>
+                        <AssumeRolePolicyDocument>{public_trust}</AssumeRolePolicyDocument>
+                        <AttachedManagedPolicies>
+                            <member><PolicyArn>arn:aws:iam::111122223333:policy/DynamoCond</PolicyArn></member>
+                        </AttachedManagedPolicies>
+                        <RoleLastUsed><LastUsedDate>2026-05-15T00:00:00Z</LastUsedDate></RoleLastUsed>
+                    </member>
+                    <member>
+                        <Arn>arn:aws:iam::111122223333:role/aws-service-role/slr</Arn>
+                        <RoleName>slr</RoleName>
+                        <Path>/aws-service-role/s3.amazonaws.com/</Path>
+                        <AttachedManagedPolicies>
+                            <member><PolicyArn>arn:aws:iam::111122223333:policy/DynamoCond</PolicyArn></member>
+                        </AttachedManagedPolicies>
+                    </member>
+                </RoleDetailList>
+                <Policies>
+                    <member>
+                        <Arn>arn:aws:iam::111122223333:policy/CondBoundary</Arn>
+                        <DefaultVersionId>v1</DefaultVersionId>
+                        <PolicyVersionList>
+                            <member><VersionId>v1</VersionId><Document>{cond_boundary}</Document></member>
+                        </PolicyVersionList>
+                    </member>
+                    <member>
+                        <Arn>arn:aws:iam::111122223333:policy/DynamoCond</Arn>
+                        <PolicyName>DynamoCond</PolicyName>
+                        <DefaultVersionId>v1</DefaultVersionId>
+                        <PolicyVersionList>
+                            <member><VersionId>v1</VersionId><IsDefaultVersion>true</IsDefaultVersion><Document>{dynamo_doc}</Document></member>
+                        </PolicyVersionList>
+                    </member>
+                </Policies>
+            </GetAccountAuthorizationDetailsResult>"#
+        );
+
+        let auth = read_authorization_details(&[xml], now, true);
+        assert_eq!(auth.unread_policy_arns.len(), 3);
+        let targets = vec![
+            IamStoreTarget {
+                kind: kind::AWS_S3_BUCKET,
+                arn: "arn:aws:s3:::prod-bkt".to_string(),
+            },
+            IamStoreTarget {
+                kind: kind::AWS_S3_BUCKET,
+                arn: "arn:aws:s3:::denied-bkt".to_string(),
+            },
+            IamStoreTarget {
+                kind: kind::AWS_DYNAMODB_TABLE,
+                arn: "arn:aws:dynamodb:us-east-1:111122223333:table/orders".to_string(),
+            },
+            IamStoreTarget {
+                kind: kind::AWS_RDS_INSTANCE,
+                arn: "arn:aws:rds:us-east-1:111122223333:db:unsupported".to_string(),
+            },
+        ];
+        let mut user_uses = HashMap::new();
+        user_uses.insert(
+            "arn:aws:iam::111122223333:user/alice".to_string(),
+            CredentialReportUse {
+                last_used_at: Some(now - Duration::days(10)),
+                has_no_recorded_use: false,
+            },
+        );
+        let map = build_iam_access_entries(
+            &auth,
+            &targets,
+            |acc| acc == "111122223333",
+            Some(&user_uses),
+            now,
+        );
+        let s3_prod = map
+            .get("arn:aws:s3:::prod-bkt")
+            .cloned()
+            .unwrap_or_default();
+        assert!(s3_prod
+            .entries
+            .iter()
+            .any(|e| e.principal.ends_with("/alice") && e.granted_via.contains("with conditions")));
+        let ddb = map
+            .get("arn:aws:dynamodb:us-east-1:111122223333:table/orders")
+            .cloned()
+            .unwrap_or_default();
+        assert!(ddb
+            .entries
+            .iter()
+            .any(|e| e.is_public && e.principal == "*"));
+        assert!(ddb.entries.iter().any(|e| e.principal.ends_with("/bob")));
+        assert!(!ddb.entries.iter().any(|e| e.principal.ends_with("/slr")));
+        assert!(map
+            .get("arn:aws:rds:us-east-1:111122223333:db:unsupported")
+            .is_some_and(|a| a.entries.is_empty()));
     }
 }

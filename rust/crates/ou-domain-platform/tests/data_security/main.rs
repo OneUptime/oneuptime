@@ -4,6 +4,7 @@
 
 mod ai;
 mod ai_docs_types;
+mod cloud_responses;
 mod discovery;
 mod evaluation;
 mod group_naming;
@@ -11,6 +12,7 @@ mod grouping;
 mod owners;
 mod partial_jobs_live;
 mod production_review;
+mod pure_units;
 mod registry;
 mod rules;
 mod support;

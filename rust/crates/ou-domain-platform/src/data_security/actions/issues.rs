@@ -16,7 +16,8 @@ use crate::data_security::ai::engine::read_data_types;
 use crate::data_security::ai::fix_request::data_security_fix_request;
 use crate::data_security::checks::{is_telemetry_finding_check, SECRETS_IN_TELEMETRY};
 use crate::data_security::feed::{write_issue_line, IssueLine};
-use crate::data_security::kinds::kind;
+use crate::data_security::kinds::{kind, telemetry_store_key, telemetry_store_key_owner};
+use crate::data_security::reconciler::status as issue_status;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, SecondsFormat, TimeZone, Utc};
 use ou_ai::code_task::{CodeTaskRepository, CODE_TASK_ASK_REFUSED_MESSAGE};
 use ou_ai::setup_actions::words::{Sentence, SentenceValue};
@@ -209,9 +210,9 @@ impl IssueChange {
 
     fn is_offered_for_status(self, status: &str) -> bool {
         match self {
-            Self::AcceptRisk => matches!(status, "Open" | "Accepted"),
-            Self::NotAnIssue => status != "NotAnIssue",
-            Self::Reopen => status != "Open",
+            Self::AcceptRisk => matches!(status, issue_status::OPEN | issue_status::ACCEPTED),
+            Self::NotAnIssue => status != issue_status::NOT_AN_ISSUE,
+            Self::Reopen => status != issue_status::OPEN,
             Self::Assign | Self::Unassign => true,
         }
     }
@@ -568,7 +569,7 @@ pub async fn execute_change_issue(
             if reason.is_empty() {
                 return Err(DbError::BadData("Not an Issue takes a reason.".to_string()));
             }
-            data.insert("status".to_string(), json!("NotAnIssue"));
+            data.insert("status".to_string(), json!(issue_status::NOT_AN_ISSUE));
             data.insert("notAnIssueReason".to_string(), json!(reason));
         }
         IssueChange::Reopen => {
@@ -710,10 +711,8 @@ async fn telemetry_owner_of_issue(
     }
     if store_kind == kind::TELEMETRY_SESSION_REPLAYS {
         let store_key: String = row.try_get("storeKey").ok()?;
-        let app_id = store_key
-            .rsplit(':')
-            .next()
-            .and_then(|part| Uuid::parse_str(part).ok())?;
+        let app_id =
+            telemetry_store_key_owner(&store_key).and_then(|part| Uuid::parse_str(part).ok())?;
         let name: String = sqlx::query_scalar(
             r#"SELECT "name" FROM "RumApplication" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
@@ -753,14 +752,15 @@ async fn open_telemetry_issues_for_owner(
             .await
         }
         TelemetryOwner::RumApplication { id, .. } => {
-            let suffix = format!(":{id}");
+            let store_key = telemetry_store_key(&id.to_string(), kind::TELEMETRY_SESSION_REPLAYS)
+                .to_lowercase();
             sqlx::query_as(
                 r#"SELECT i."_id", i."checkId"
                    FROM "DataSecurityIssue" i
                    JOIN "DataStore" s ON s."_id" = i."dataStoreId"
                    WHERE i."projectId" = $1 AND s."projectId" = $1
                      AND s."kind" = 'Session Replays'
-                     AND s."storeKey" LIKE '%' || $2
+                     AND lower(s."storeKey") = $2
                      AND i."status" = 'Open'
                      AND i."checkId" IN ('sensitive-data-in-telemetry', 'secrets-in-telemetry')
                      AND i."deletedAt" IS NULL AND s."deletedAt" IS NULL
@@ -768,7 +768,7 @@ async fn open_telemetry_issues_for_owner(
                    LIMIT 50"#,
             )
             .bind(ctx.project_id)
-            .bind(suffix)
+            .bind(store_key)
             .fetch_all(ctx.pool)
             .await
         }
