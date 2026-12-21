@@ -1,4 +1,13 @@
 use super::*;
+use axum::http::StatusCode;
+use axum::response::Redirect;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use ou_http_kit::AllowlistEntry;
+use std::future::IntoFuture;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::net::TcpListener;
 
 #[test]
 fn a_card_draws_titles_and_markdown_and_no_divider() {
@@ -88,4 +97,171 @@ fn teams_card_with_inline_image_drops_inter_paragraph_blank_lines_before_image()
             { "type": "TextBlock", "text": "After", "wrap": true, "markdown": true }
         ])
     );
+}
+
+#[tokio::test]
+async fn mattermost_and_matrix_reject_private_metadata_dns_and_empty_ips_before_connecting(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_for_route = Arc::clone(&hits);
+    let app = Router::new()
+        .route(
+            "/api/v4/posts",
+            post(move || {
+                let hits = Arc::clone(&hits_for_route);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::OK, Json(json!({ "id": "p1" })))
+                }
+            }),
+        )
+        .route(
+            "/redirect",
+            get(|| async { Redirect::temporary("http://169.254.169.254/latest/meta-data") }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+
+    let strict = SsrfPolicy::default();
+    let bad_ip_sets: Vec<Vec<IpAddr>> = vec![
+        vec![],
+        vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        vec![IpAddr::V6(Ipv6Addr::LOCALHOST)],
+        vec![IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))],
+        vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))],
+        // Mixed public + private resolution must also be refused.
+        vec![
+            IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+        ],
+    ];
+    for workspace in [WorkspaceType::Mattermost, WorkspaceType::Matrix] {
+        for ips in &bad_ip_sets {
+            let err = call_pinned_server(
+                &strict,
+                workspace,
+                Method::POST,
+                &format!("http://chat.public-example.test:{port}"),
+                "/api/v4/posts",
+                "secret-bot-token",
+                Some(&json!({"message": "hi"})),
+                ips.clone(),
+            )
+            .await;
+            assert!(
+                err.is_err(),
+                "{workspace:?} with ips {ips:?} must be refused by SSRF policy"
+            );
+        }
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    // Redirects must never be followed even when the initial host is allowlisted.
+    let loopback_allowed = SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: AllowlistEntry::parse("chat.pinned.test")
+            .into_iter()
+            .collect(),
+        ..SsrfPolicy::default()
+    };
+    let redirect_err = call_pinned_server(
+        &loopback_allowed,
+        WorkspaceType::Mattermost,
+        Method::GET,
+        &format!("http://chat.pinned.test:{port}"),
+        "/redirect",
+        "secret-bot-token",
+        None,
+        vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+    )
+    .await;
+    assert!(
+        matches!(
+            redirect_err,
+            Err(ServerError {
+                status: Some(307),
+                ..
+            })
+        ),
+        "expected non-redirected 307 error, got {redirect_err:?}"
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn mattermost_and_matrix_pin_dns_to_validated_ips_and_block_live_localhost_under_default_policy(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_for_route = Arc::clone(&hits);
+    let app = Router::new().route(
+        "/api/v4/posts",
+        post(move |headers: axum::http::HeaderMap| {
+            let hits = Arc::clone(&hits_for_route);
+            async move {
+                assert_eq!(
+                    headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("Bearer pinned-token")
+                );
+                hits.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::OK, Json(json!({ "id": "post-pinned" })))
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+
+    // Unresolvable `.test` domain MUST dial the pinned loopback IP via PinnedDnsResolver.
+    let loopback_allowed = SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: AllowlistEntry::parse("mattermost.pinned.test")
+            .into_iter()
+            .collect(),
+        ..SsrfPolicy::default()
+    };
+    let answer = call_pinned_server(
+        &loopback_allowed,
+        WorkspaceType::Mattermost,
+        Method::POST,
+        &format!("http://mattermost.pinned.test:{port}"),
+        "/api/v4/posts",
+        "pinned-token",
+        Some(&json!({"message": "hello"})),
+        vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+    )
+    .await
+    .map_err(|e| format!("expected pinned call to succeed: {e:?}"))?;
+    assert_eq!(answer["id"], "post-pinned");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // Default SSRF policy on `WorkspaceBotPosts::call_server` refuses live `localhost`
+    // before any TCP connection is attempted.
+    let lazy_pool = PgPool::connect_lazy("postgres://postgres:postgres@127.0.0.1:1/postgres")?;
+    let svc = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(lazy_pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    ));
+    let posts = WorkspaceBotPosts::new(lazy_pool, svc).with_ssrf_policy(SsrfPolicy::default());
+    let refused = posts
+        .call_server(
+            WorkspaceType::Matrix,
+            Method::POST,
+            &format!("http://localhost:{port}"),
+            "/api/v4/posts",
+            "pinned-token",
+            Some(&json!({"body": "blocked"})),
+        )
+        .await;
+    assert!(refused.is_err(), "default SSRF policy must block localhost");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "blocked localhost call must never hit server"
+    );
+    server.abort();
+    Ok(())
 }

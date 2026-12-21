@@ -38,7 +38,7 @@ pub(super) use ou_delivery_ledger::{
     count_failed_before_send, count_not_sent, DeliveryChannel, DeliveryConfig, DeliveryDestination,
     DeliveryDispatch, DeliveryOutcome, DeliveryProvider,
 };
-pub(super) use ou_http_kit::{trusting_process_roots, SsrfPolicy};
+pub(super) use ou_http_kit::{trusting_process_roots, PinnedDnsResolver, SsrfPolicy};
 pub(super) use ou_markdown::{
     fit_text_to_length, is_teams_inline_image_supported, neutralize_chat_control_sequences,
     ChatInlineImages, ChatMarkdownPiece, FeedMarkdown, MarkdownArg, MicrosoftTeamsMessageSize,
@@ -50,8 +50,10 @@ pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::PgPool;
 pub(super) use std::collections::HashMap;
 pub(super) use std::fmt;
+pub(super) use std::net::IpAddr;
 pub(super) use std::sync::Arc;
 pub(super) use std::time::Duration;
+pub(super) use url::{Host, Url};
 pub(super) use uuid::Uuid;
 
 pub(super) use crate::blocked_projects::not_sent_reason;

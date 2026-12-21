@@ -670,112 +670,7 @@ pub async fn send_push_to_device(
             }
         }
         PushTransportKind::UnifiedPush => {
-            let sub = match parse_unified_push_subscription(msg.device_token.trim()) {
-                Ok(s) => s,
-                Err(err) => {
-                    return SinglePushDispatchResult {
-                        accepted: false,
-                        provider_label: "UnifiedPush",
-                        status_message: format!("Invalid UnifiedPush subscription: {err}"),
-                        ticket_id: None,
-                        device_gone: false,
-                        via_relay: false,
-                        server_failure: false,
-                        error_code: None,
-                    };
-                }
-            };
-            let icon = msg
-                .icon
-                .filter(|s| !s.is_empty())
-                .unwrap_or(DEFAULT_WEB_PUSH_ICON);
-            let badge = msg
-                .badge
-                .filter(|s| !s.is_empty())
-                .unwrap_or(DEFAULT_WEB_PUSH_BADGE);
-            let tag = msg
-                .tag
-                .filter(|s| !s.is_empty())
-                .unwrap_or(DEFAULT_WEB_PUSH_TAG);
-            let mut payload = json!({
-                "title": msg.title,
-                "body": msg.body,
-                "icon": icon,
-                "badge": badge,
-                "data": msg.data,
-                "tag": tag,
-                "requireInteraction": msg.require_interaction,
-            });
-            if let Some(u) = msg.url.filter(|s| !s.is_empty()) {
-                payload["url"] = Value::String(u.to_owned());
-            }
-            let payload_bytes = payload.to_string().into_bytes();
-            let resolved_ips = match resolve_endpoint_ips(&sub.endpoint).await {
-                Ok(ips) => ips,
-                Err(err) => {
-                    return SinglePushDispatchResult {
-                        accepted: false,
-                        provider_label: "UnifiedPush",
-                        status_message: clip_text(&err, 500),
-                        ticket_id: None,
-                        device_gone: false,
-                        via_relay: false,
-                        server_failure: true,
-                        error_code: None,
-                    };
-                }
-            };
-            if let Err(err) =
-                unified_push_ssrf_policy.validate_url_and_ips(&sub.endpoint, &resolved_ips)
-            {
-                return SinglePushDispatchResult {
-                    accepted: false,
-                    provider_label: "UnifiedPush",
-                    status_message: clip_text(&err.to_string(), 500),
-                    ticket_id: None,
-                    device_gone: false,
-                    via_relay: false,
-                    server_failure: true,
-                    error_code: None,
-                };
-            }
-            let urgency = match msg.level {
-                PushDeliveryLevel::Critical => "high",
-                PushDeliveryLevel::Standard => "normal",
-            };
-            match send_unified_push(&sub, &payload_bytes, urgency).await {
-                Ok(PushEndpointOutcome::Delivered) => SinglePushDispatchResult {
-                    accepted: true,
-                    provider_label: "UnifiedPush",
-                    status_message: "UnifiedPush notification sent.".to_owned(),
-                    ticket_id: None,
-                    device_gone: false,
-                    via_relay: false,
-                    server_failure: false,
-                    error_code: None,
-                },
-                Ok(PushEndpointOutcome::UnverifySubscription) => SinglePushDispatchResult {
-                    accepted: false,
-                    provider_label: "UnifiedPush",
-                    status_message: "UnifiedPush endpoint returned 404/410; device unregistered."
-                        .to_owned(),
-                    ticket_id: None,
-                    device_gone: true,
-                    via_relay: false,
-                    server_failure: false,
-                    error_code: Some("DeviceNotRegistered".to_owned()),
-                },
-                Err(err) => SinglePushDispatchResult {
-                    accepted: false,
-                    provider_label: "UnifiedPush",
-                    status_message: clip_text(&err.to_string(), 500),
-                    ticket_id: None,
-                    device_gone: false,
-                    via_relay: false,
-                    server_failure: true,
-                    error_code: None,
-                },
-            }
+            send_unified_push_to_device(msg, unified_push_ssrf_policy).await
         }
         PushTransportKind::ExpoIos | PushTransportKind::ExpoAndroid => {
             let platform = if matches!(
@@ -839,6 +734,136 @@ pub async fn send_push_to_device(
                 },
             }
         }
+    }
+}
+
+async fn send_unified_push_to_device(
+    msg: &DevicePushMessage<'_>,
+    unified_push_ssrf_policy: &SsrfPolicy,
+) -> SinglePushDispatchResult {
+    let sub = match parse_unified_push_subscription(msg.device_token.trim()) {
+        Ok(s) => s,
+        Err(err) => {
+            return SinglePushDispatchResult {
+                accepted: false,
+                provider_label: "UnifiedPush",
+                status_message: format!("Invalid UnifiedPush subscription: {err}"),
+                ticket_id: None,
+                device_gone: false,
+                via_relay: false,
+                server_failure: false,
+                error_code: None,
+            };
+        }
+    };
+    let icon = msg
+        .icon
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_WEB_PUSH_ICON);
+    let badge = msg
+        .badge
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_WEB_PUSH_BADGE);
+    let tag = msg
+        .tag
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_WEB_PUSH_TAG);
+    let mut payload = json!({
+        "title": msg.title,
+        "body": msg.body,
+        "icon": icon,
+        "badge": badge,
+        "data": msg.data,
+        "tag": tag,
+        "requireInteraction": msg.require_interaction,
+    });
+    if let Some(u) = msg.url.filter(|s| !s.is_empty()) {
+        payload["url"] = Value::String(u.to_owned());
+    }
+    let payload_bytes = payload.to_string().into_bytes();
+    if let Err(err) = unified_push_ssrf_policy.validate_url(&sub.endpoint) {
+        return SinglePushDispatchResult {
+            accepted: false,
+            provider_label: "UnifiedPush",
+            status_message: clip_text(&err.to_string(), 500),
+            ticket_id: None,
+            device_gone: false,
+            via_relay: false,
+            server_failure: true,
+            error_code: None,
+        };
+    }
+    let resolved_ips = match resolve_endpoint_ips(&sub.endpoint).await {
+        Ok(ips) => ips,
+        Err(err) => {
+            return SinglePushDispatchResult {
+                accepted: false,
+                provider_label: "UnifiedPush",
+                status_message: clip_text(&err, 500),
+                ticket_id: None,
+                device_gone: false,
+                via_relay: false,
+                server_failure: true,
+                error_code: None,
+            };
+        }
+    };
+    if let Err(err) = unified_push_ssrf_policy.validate_url_and_ips(&sub.endpoint, &resolved_ips) {
+        return SinglePushDispatchResult {
+            accepted: false,
+            provider_label: "UnifiedPush",
+            status_message: clip_text(&err.to_string(), 500),
+            ticket_id: None,
+            device_gone: false,
+            via_relay: false,
+            server_failure: true,
+            error_code: None,
+        };
+    }
+    let urgency = match msg.level {
+        PushDeliveryLevel::Critical => "high",
+        PushDeliveryLevel::Standard => "normal",
+    };
+    match send_unified_push(
+        unified_push_ssrf_policy,
+        &sub,
+        resolved_ips,
+        &payload_bytes,
+        urgency,
+    )
+    .await
+    {
+        Ok(PushEndpointOutcome::Delivered) => SinglePushDispatchResult {
+            accepted: true,
+            provider_label: "UnifiedPush",
+            status_message: "UnifiedPush notification sent.".to_owned(),
+            ticket_id: None,
+            device_gone: false,
+            via_relay: false,
+            server_failure: false,
+            error_code: None,
+        },
+        Ok(PushEndpointOutcome::UnverifySubscription) => SinglePushDispatchResult {
+            accepted: false,
+            provider_label: "UnifiedPush",
+            status_message: "UnifiedPush endpoint returned 404/410; device unregistered."
+                .to_owned(),
+            ticket_id: None,
+            device_gone: true,
+            via_relay: false,
+            server_failure: false,
+            error_code: Some("DeviceNotRegistered".to_owned()),
+        },
+        Err(err) => SinglePushDispatchResult {
+            accepted: false,
+            provider_label: "UnifiedPush",
+            status_message: clip_text(&err.to_string(), 500),
+            ticket_id: None,
+            device_gone: false,
+            via_relay: false,
+            server_failure: true,
+            error_code: None,
+        },
     }
 }
 

@@ -14,6 +14,7 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_markdown::parse_inline_image_data_uri;
 use ou_notifications::email::{
     verify_amazon_sns_event, AmazonSesTransport, EmailMessage, HttpMailApi, MailTransport,
@@ -48,6 +49,7 @@ use ou_notifications::voice_sms::{
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -418,7 +420,20 @@ async fn messaging_push_error_and_validation_branches() -> TestResult {
         auth: dev.auth.clone(),
         distributor: None,
     };
-    assert!(send_unified_push(&sub, b"hello", "high").await.is_err());
+    let up_policy = SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    };
+    assert!(send_unified_push(
+        &up_policy,
+        &sub,
+        vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        b"hello",
+        "high",
+    )
+    .await
+    .is_err());
 
     assert!(send_web_push(
         "https://evil.example/sub",

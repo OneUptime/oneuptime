@@ -304,20 +304,41 @@ pub fn encrypt_rfc8291_aes128gcm(
     Ok(wire)
 }
 
-/// Sends an RFC 8291 encrypted push payload to a UnifiedPush distributor endpoint.
+/// Sends an RFC 8291 encrypted push payload to a UnifiedPush distributor endpoint,
+/// validating the URL and resolved IPs against `policy` and pinning DNS resolution to
+/// `resolved_ips` so DNS rebinding cannot bypass SSRF protection.
 pub async fn send_unified_push(
+    policy: &SsrfPolicy,
     subscription: &UnifiedPushSubscription,
+    resolved_ips: Vec<IpAddr>,
     plaintext_payload: &[u8],
     urgency: &str,
 ) -> Result<PushEndpointOutcome, MessagingError> {
+    let validated = policy
+        .validate_url_and_ips(&subscription.endpoint, &resolved_ips)
+        .map_err(|e| MessagingError::SsrfBlocked(e.to_string()))?;
+    if matches!(validated.host(), Some(Host::Domain(_))) && resolved_ips.is_empty() {
+        return Err(MessagingError::SsrfBlocked(
+            "outbound target blocked by SSRF policy: domain has no resolved IP addresses"
+                .to_owned(),
+        ));
+    }
     let ciphertext = encrypt_rfc8291_aes128gcm(
         plaintext_payload,
         &subscription.p256dh,
         &subscription.auth,
         None,
     )?;
-    let resp = non_redirecting_client(Duration::from_secs(15))
-        .post(&subscription.endpoint)
+    let mut builder = trusting_process_roots(Client::builder())
+        .redirect(redirect::Policy::none())
+        .timeout(Duration::from_secs(15));
+    // Pin hostnames strictly to the IP addresses that passed SSRF validation.
+    if let Some(Host::Domain(domain)) = validated.host() {
+        builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, resolved_ips)));
+    }
+    let client = builder.build().map_err(transport_error)?;
+    let resp = client
+        .post(validated)
         .header(http::header::CONTENT_ENCODING, "aes128gcm")
         .header(http::header::CONTENT_TYPE, "application/octet-stream")
         .header("ttl", "86400")
