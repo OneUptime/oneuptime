@@ -1120,20 +1120,35 @@ async fn teams_submit(
 }
 
 /// The cards the bot posted in the conversation the card was pressed in, with its own token.
+///
+/// Channel messages whose `channelData.team` omits `aadGroupId` also trigger a best-effort
+/// `GET /v3/teams/{teamId}` lookup (Node's `captureTeamFromBotActivity`, `#16013`) to backfill
+/// `installedTeams` before replying; every request must carry the bot token and hit either that
+/// exact lookup endpoint or the conversation reply endpoint.
 fn teams_replies(connector: &FakeProvider) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
     let mut cards = Vec::new();
+    let mut team_lookups = 0usize;
     for request in connector.requests() {
+        assert_eq!(
+            request.header("authorization"),
+            Some(format!("Bearer {TEAMS_BOT_TOKEN}").as_str())
+        );
+        if request.method == "GET" {
+            assert_eq!(request.path, "/v3/teams/19%3Ateam%40thread.tacv2");
+            team_lookups += 1;
+            continue;
+        }
         assert_eq!(request.method, "POST");
         assert_eq!(
             request.path,
             format!("/v3/conversations/{TEAMS_CONVERSATION}/activities")
         );
-        assert_eq!(
-            request.header("authorization"),
-            Some(format!("Bearer {TEAMS_BOT_TOKEN}").as_str())
-        );
         cards.push(request.json()?["attachments"][0]["content"].clone());
     }
+    assert!(
+        team_lookups >= 1,
+        "expected channel submit without aadGroupId to attempt /v3/teams backfill"
+    );
     Ok(cards)
 }
 

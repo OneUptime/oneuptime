@@ -36,6 +36,7 @@ use ou_runtime::app_metrics::notification::ON_CALL_POLICY_START_FAILURE_COUNT;
 use ou_workers::monitor_resources::{resolve_many_series, series_resources, ResourceKind};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use std::error::Error;
 use std::sync::Arc;
@@ -2202,7 +2203,13 @@ async fn an_incident_on_an_openstack_hypervisor_hands_over_who_its_notices_tell(
     Ok(())
 }
 
+/// Reads exact `"Host"` table scan counts from `pg_stat_user_tables` on a single-connection
+/// pool after forcing PostgreSQL 15+ to flush the backend's pending statistics immediately
+/// (`pg_stat_force_next_flush` bypasses the 500ms `PGSTAT_MIN_INTERVAL` throttle).
 async fn host_table_scans(pool: &PgPool) -> Result<i64, Box<dyn Error>> {
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(pool)
+        .await?;
     sqlx::query("SELECT pg_stat_clear_snapshot()")
         .execute(pool)
         .await?;
@@ -2219,7 +2226,7 @@ async fn host_table_scans(pool: &PgPool) -> Result<i64, Box<dyn Error>> {
 #[tokio::test]
 async fn grouped_monitor_resolves_many_series_together_with_per_series_fallback_and_bounded_reads(
 ) -> TestResult {
-    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
     let node = Node::load()?;
     let scenario = node.scenario("offline-opens")?;
     seed_project(&pool, &node, scenario).await?;
@@ -2329,8 +2336,16 @@ async fn grouped_monitor_resolves_many_series_together_with_per_series_fallback_
     .cloned()
     .unwrap_or_default();
 
+    // Use a single-connection pool for all Host reads measured via `pg_stat_user_tables` so
+    // `pg_stat_force_next_flush()` flushes every prior Host scan on that exact backend before
+    // `scans_before` and never races another pooled connection's 500ms flush timer.
+    let single_conn_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(pg.url())
+        .await?;
+
     let batch = resolve_many_series(
-        &pool,
+        &single_conn_pool,
         project_id,
         &[
             &s_by_braced_id,
@@ -2353,7 +2368,7 @@ async fn grouped_monitor_resolves_many_series_together_with_per_series_fallback_
         .into_iter()
         .enumerate()
     {
-        let single = series_resources(&pool, project_id, labels, "Metrics").await?;
+        let single = series_resources(&single_conn_pool, project_id, labels, "Metrics").await?;
         assert_eq!(
             batch[idx].as_ref(),
             Some(&single),
@@ -2414,18 +2429,51 @@ async fn grouped_monitor_resolves_many_series_together_with_per_series_fallback_
     let mut batch_refs: Vec<&Map<String, Value>> = fleet_labels.iter().collect();
     batch_refs.push(&s_bad_uuid);
 
-    // Warm configured/linked/device_owners once, then measure Host table scans strictly for the
-    // 12-series batch resolve + 24 record creations.
-    let scans_before = host_table_scans(&pool).await?;
+    // Measure `"Host"` table scans strictly for the 12-series batch resolve on `single_conn_pool`
+    // so `pg_stat_force_next_flush()` flushes that exact backend's stats immediately (without
+    // racing PG's 500ms `PGSTAT_MIN_INTERVAL` or confounding with the per-record
+    // `project_references` + `IncidentHost`/`AlertHost` FK checks on `create`).
+    let scans_before = host_table_scans(&single_conn_pool).await?;
     resources
-        .resolve_series(&pool, project_id, &identity.monitor_type, &batch_refs)
+        .resolve_series(
+            &single_conn_pool,
+            project_id,
+            &identity.monitor_type,
+            &batch_refs,
+        )
         .await;
+    let scans_after_batch = host_table_scans(&single_conn_pool).await?;
+    let batch_host_scans = scans_after_batch - scans_before;
+    assert_eq!(
+        batch_host_scans, 1,
+        "12 host series must batch into exactly 1 Host table scan, got {batch_host_scans}"
+    );
     for labels in &fleet_labels {
         assert!(resources.is_series_resolved(labels));
     }
     assert!(
         !resources.is_series_resolved(&s_bad_uuid),
         "bad-UUID series must stay uncached for isolated per-series fallback"
+    );
+
+    // Rename every host's `hostIdentifier` after batch resolution (preserving `_id` and
+    // `projectId` so `project_references` and `IncidentHost`/`AlertHost` FKs still validate).
+    // If any of the 24 record creations bypassed `MonitorRecordResources` and ran a per-series
+    // `series_resources` lookup by `hostIdentifier`, it would find no Host and fail below!
+    sqlx::query(
+        r#"UPDATE "Host"
+           SET "hostIdentifier" = "hostIdentifier" || '-renamed-after-batch'
+           WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    assert!(
+        series_resources(&pool, project_id, &fleet_labels[0], &identity.monitor_type)
+            .await?
+            .ids(ResourceKind::Host)
+            .is_empty(),
+        "uncached per-series lookup must see renamed hostIdentifier and return no host"
     );
 
     let none = DependencySuppression::default();
@@ -2461,26 +2509,16 @@ async fn grouped_monitor_resolves_many_series_together_with_per_series_fallback_
         assert_eq!(
             last_inc.data.get("hosts"),
             Some(&json!([expected_host_id.to_string()])),
-            "incident for {ident} must link its host"
+            "incident for {ident} must link its host from the batch cache"
         );
         let alert_handed = stand_ins.handed("Alert");
         let last_alert = alert_handed.last().ok_or("alert handed")?;
         assert_eq!(
             last_alert.data.get("hosts"),
             Some(&json!([expected_host_id.to_string()])),
-            "alert for {ident} must link its host"
+            "alert for {ident} must link its host from the batch cache"
         );
     }
-
-    // PostgreSQL's stats collector updates asynchronously by a few ms; flush/poll briefly isn't
-    // needed because pg_stat_user_tables reports at transaction commit, and we only need an upper
-    // bound proving it did NOT scan Host 24 times (1 batch by-name scan << 24!).
-    let scans_after = host_table_scans(&pool).await?;
-    let host_scans = scans_after - scans_before;
-    assert!(
-        host_scans <= 2,
-        "12 series x (incident + alert) = 24 records must batch Host reads into <= 2 scans, got {host_scans}"
-    );
 
     // Also verify the bad-UUID series falls back safely without failing record creation.
     let fallback_opened = records
