@@ -5,23 +5,116 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ou_db_pg::server_products::ProductKey;
+use ou_db_pg::{find_table, DbError};
 use ou_wire::ExceptionCode;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::router::answers;
 use crate::router::auth::{
-    require_authenticated_project_member, ProjectRouteAccess,
-    INCOMING_CALL_POLICY_READ_PERMISSIONS, INCOMING_CALL_POLICY_UPDATE_PERMISSIONS,
-    PHONE_NUMBER_CHANGE_REFUSAL_MESSAGE, PHONE_NUMBER_LOOKUP_REFUSAL_MESSAGE,
-    PROJECT_CALL_SMS_CONFIG_READ_PERMISSIONS,
+    refuse_while_product_off, require_authenticated_project_member, tenant_holds_permission_group,
+    AuthenticatedProjectCaller, ProjectRouteAccess, INCOMING_CALL_POLICY_READ_PERMISSIONS,
+    INCOMING_CALL_POLICY_UPDATE_PERMISSIONS, PHONE_NUMBER_CHANGE_REFUSAL_MESSAGE,
+    PHONE_NUMBER_LOOKUP_REFUSAL_MESSAGE, PROJECT_CALL_SMS_CONFIG_READ_PERMISSIONS,
 };
-use crate::router::stores::{AttachPolicyPhoneNumber, ProjectCallSmsConfigRecord};
+use crate::router::stores::{
+    AttachPolicyPhoneNumber, NotificationDataStore, ProjectCallSmsConfigRecord,
+};
 use crate::router::NotificationRouterState;
 use crate::voice_sms::TwilioClient;
 
 use super::*;
+
+const EDIT_INCOMING_CALL_POLICY_REFUSAL_MESSAGE: &str =
+    "You do not have permission to edit this incoming call policy.";
+
+/// Ensures the caller holds an UNLABELLED grant in `allowed` (used when a route acts without a
+/// target `IncomingCallPolicy` record that can be scoped through `PgService`).
+fn assert_holds_unlabelled_permission(
+    caller: &AuthenticatedProjectCaller,
+    allowed: &[&str],
+    refusal: &str,
+    request_id: &str,
+) -> Result<(), Response> {
+    if caller.is_master_admin {
+        return Ok(());
+    }
+    let tenant_key = caller.project_id.to_ascii_lowercase();
+    let allowed_now = caller
+        .props
+        .user_tenant_access_permission
+        .get(&tenant_key)
+        .is_some_and(|perms| tenant_holds_permission_group(perms, allowed));
+    if allowed_now {
+        Ok(())
+    } else {
+        Err(answers::exception_answer(
+            ExceptionCode::NotAuthorizedException,
+            refusal,
+            request_id,
+        ))
+    }
+}
+
+/// Reapplies `IncomingCallPolicy`'s normal update authorization (`assertCanEditIncomingCallPolicy`)
+/// including label/owner scoping and block permissions via `PgService::find_one_updatable_by_id`.
+async fn assert_can_edit_incoming_call_policy(
+    store: &dyn NotificationDataStore,
+    caller: &AuthenticatedProjectCaller,
+    policy_id: &str,
+    request_id: &str,
+) -> Result<(), Response> {
+    if caller.is_master_admin {
+        return Ok(());
+    }
+    let Some(pg_service) = store.pg_service() else {
+        return assert_holds_unlabelled_permission(
+            caller,
+            INCOMING_CALL_POLICY_UPDATE_PERMISSIONS,
+            EDIT_INCOMING_CALL_POLICY_REFUSAL_MESSAGE,
+            request_id,
+        );
+    };
+    let Ok(policy_uuid) = Uuid::try_parse(policy_id.trim()) else {
+        return Err(answers::exception_answer(
+            ExceptionCode::NotAuthorizedException,
+            EDIT_INCOMING_CALL_POLICY_REFUSAL_MESSAGE,
+            request_id,
+        ));
+    };
+    let Some(table) = find_table("IncomingCallPolicy") else {
+        tracing::error!("IncomingCallPolicy table missing from schema metadata");
+        return Err(answers::unexplained_answer(request_id));
+    };
+    let mut scoped_props = caller.props.clone();
+    scoped_props.is_multi_tenant_request = false;
+    scoped_props.tenant_id = Some(caller.project_id.clone());
+
+    let mut select = Map::new();
+    select.insert("_id".to_owned(), Value::Bool(true));
+
+    match pg_service
+        .find_one_updatable_by_id(table, policy_uuid, &select, &scoped_props)
+        .await
+    {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) | Err(DbError::NotAuthorized(_) | DbError::Forbidden(_)) => {
+            Err(answers::exception_answer(
+                ExceptionCode::NotAuthorizedException,
+                EDIT_INCOMING_CALL_POLICY_REFUSAL_MESSAGE,
+                request_id,
+            ))
+        }
+        Err(err) => {
+            tracing::error!(
+                "Failed to verify IncomingCallPolicy update permission for {policy_id}: {err}"
+            );
+            Err(answers::unexplained_answer(request_id))
+        }
+    }
+}
 
 // ============================================================================
 // Phone Number Management Routes (`/phone-number/*`)
@@ -128,10 +221,8 @@ pub(crate) async fn handle_phone_number_search(
         Err(resp) => return resp,
     };
     let access = ProjectRouteAccess {
-        required_permission_groups: &[
-            INCOMING_CALL_POLICY_READ_PERMISSIONS,
-            PROJECT_CALL_SMS_CONFIG_READ_PERMISSIONS,
-        ],
+        required_permission_groups: &[PROJECT_CALL_SMS_CONFIG_READ_PERMISSIONS],
+        record_scoped_permission_groups: &[INCOMING_CALL_POLICY_READ_PERMISSIONS],
         require_write: false,
         require_human_user: false,
         permission_refusal: PHONE_NUMBER_LOOKUP_REFUSAL_MESSAGE,
@@ -220,10 +311,8 @@ pub(crate) async fn handle_phone_number_list_owned(
         Err(resp) => return resp,
     };
     let access = ProjectRouteAccess {
-        required_permission_groups: &[
-            INCOMING_CALL_POLICY_READ_PERMISSIONS,
-            PROJECT_CALL_SMS_CONFIG_READ_PERMISSIONS,
-        ],
+        required_permission_groups: &[PROJECT_CALL_SMS_CONFIG_READ_PERMISSIONS],
+        record_scoped_permission_groups: &[INCOMING_CALL_POLICY_READ_PERMISSIONS],
         require_write: false,
         require_human_user: false,
         permission_refusal: PHONE_NUMBER_LOOKUP_REFUSAL_MESSAGE,
@@ -294,7 +383,8 @@ pub(crate) async fn handle_phone_number_purchase(
         Err(resp) => return resp,
     };
     let access = ProjectRouteAccess {
-        required_permission_groups: &[INCOMING_CALL_POLICY_UPDATE_PERMISSIONS],
+        required_permission_groups: &[],
+        record_scoped_permission_groups: &[INCOMING_CALL_POLICY_UPDATE_PERMISSIONS],
         require_write: true,
         require_human_user: true,
         permission_refusal: PHONE_NUMBER_CHANGE_REFUSAL_MESSAGE,
@@ -311,6 +401,9 @@ pub(crate) async fn handle_phone_number_purchase(
         Ok(c) => c,
         Err(refusal) => return refusal,
     };
+    if let Err(refusal) = refuse_while_product_off(&state, ProductKey::OnCall, &request_id).await {
+        return refusal;
+    }
 
     let Some(phone_number) = read_str_field(&body, &["phoneNumber", "phone_number"]) else {
         return answers::exception_answer(
@@ -320,12 +413,12 @@ pub(crate) async fn handle_phone_number_purchase(
         );
     };
     let policy_id = read_str_field(&body, &["incomingCallPolicyId", "incoming_call_policy_id"]);
-    let explicit_voice_url = read_str_field(&body, &["voiceUrl", "voice_url"]);
-    let default_voice_url = format!(
+    // Always construct the voice webhook URL from the server's own public base URL
+    // (Node `PhoneNumber.ts:749,932`) — never trust a caller-supplied `voiceUrl`.
+    let voice_url = format!(
         "{}/notification/incoming-call/voice",
         state.twilio_public_base_url.trim_end_matches('/')
     );
-    let voice_url = explicit_voice_url.unwrap_or(&default_voice_url);
 
     let mut config_id_for_persist: Option<String> = None;
     let mut validated_policy_id: Option<String> = None;
@@ -359,6 +452,12 @@ pub(crate) async fn handle_phone_number_purchase(
                 return answers::unexplained_answer(&request_id);
             }
         };
+        if let Err(refusal) =
+            assert_can_edit_incoming_call_policy(store.as_ref(), &caller, &policy.id, &request_id)
+                .await
+        {
+            return refusal;
+        }
         if store
             .is_phone_number_attached(phone_number)
             .await
@@ -372,6 +471,13 @@ pub(crate) async fn handle_phone_number_purchase(
         }
         config_id_for_persist = policy.project_call_sms_config_id;
         validated_policy_id = Some(policy.id);
+    } else if let Err(refusal) = assert_holds_unlabelled_permission(
+        &caller,
+        INCOMING_CALL_POLICY_UPDATE_PERMISSIONS,
+        PHONE_NUMBER_CHANGE_REFUSAL_MESSAGE,
+        &request_id,
+    ) {
+        return refusal;
     }
 
     let twilio = match resolve_twilio_for_config(
@@ -386,7 +492,7 @@ pub(crate) async fn handle_phone_number_purchase(
         Err(resp) => return resp,
     };
 
-    let purchased = match twilio.purchase_number(phone_number, Some(voice_url)).await {
+    let purchased = match twilio.purchase_number(phone_number, Some(&voice_url)).await {
         Ok(p) => p,
         Err(err) => {
             tracing::error!("Twilio purchase_number failed: {err}");
@@ -409,6 +515,7 @@ pub(crate) async fn handle_phone_number_purchase(
                 provider_phone_number_id: &purchased.sid,
                 country_code: read_str_field(&body, &["countryCode", "country_code"]),
                 area_code: read_str_field(&body, &["areaCode", "area_code"]),
+                actor_user_id: Some(&caller.user_id),
             })
             .await
         {
@@ -449,7 +556,8 @@ pub(crate) async fn handle_phone_number_assign_existing(
         Err(resp) => return resp,
     };
     let access = ProjectRouteAccess {
-        required_permission_groups: &[INCOMING_CALL_POLICY_UPDATE_PERMISSIONS],
+        required_permission_groups: &[],
+        record_scoped_permission_groups: &[INCOMING_CALL_POLICY_UPDATE_PERMISSIONS],
         require_write: true,
         require_human_user: true,
         permission_refusal: PHONE_NUMBER_CHANGE_REFUSAL_MESSAGE,
@@ -466,6 +574,9 @@ pub(crate) async fn handle_phone_number_assign_existing(
         Ok(c) => c,
         Err(refusal) => return refusal,
     };
+    if let Err(refusal) = refuse_while_product_off(&state, ProductKey::OnCall, &request_id).await {
+        return refusal;
+    }
 
     let Some(phone_number_id) = read_str_field(&body, &["phoneNumberId", "phone_number_id"]) else {
         return answers::exception_answer(
@@ -520,6 +631,11 @@ pub(crate) async fn handle_phone_number_assign_existing(
             return answers::unexplained_answer(&request_id);
         }
     };
+    if let Err(refusal) =
+        assert_can_edit_incoming_call_policy(store.as_ref(), &caller, &policy.id, &request_id).await
+    {
+        return refusal;
+    }
     let Some(config_id) = policy.project_call_sms_config_id.as_deref() else {
         return answers::exception_answer(
             ExceptionCode::BadDataException,
@@ -548,6 +664,7 @@ pub(crate) async fn handle_phone_number_assign_existing(
             provider_phone_number_id: phone_number_id,
             country_code: None,
             area_code: None,
+            actor_user_id: Some(&caller.user_id),
         })
         .await
     {
@@ -594,7 +711,8 @@ async fn release_policy_numbers(
 ) -> Response {
     let request_id = answers::request_id(&headers);
     let access = ProjectRouteAccess {
-        required_permission_groups: &[INCOMING_CALL_POLICY_UPDATE_PERMISSIONS],
+        required_permission_groups: &[],
+        record_scoped_permission_groups: &[INCOMING_CALL_POLICY_UPDATE_PERMISSIONS],
         require_write: true,
         require_human_user: true,
         permission_refusal: PHONE_NUMBER_CHANGE_REFUSAL_MESSAGE,
@@ -606,6 +724,9 @@ async fn release_policy_numbers(
             Ok(c) => c,
             Err(refusal) => return refusal,
         };
+    if let Err(refusal) = refuse_while_product_off(&state, ProductKey::OnCall, &request_id).await {
+        return refusal;
+    }
 
     if Uuid::try_parse(policy_id).is_err() {
         return answers::exception_answer(
@@ -646,6 +767,11 @@ async fn release_policy_numbers(
             return answers::unexplained_answer(&request_id);
         }
     };
+    if let Err(refusal) =
+        assert_can_edit_incoming_call_policy(store.as_ref(), &caller, &policy.id, &request_id).await
+    {
+        return refusal;
+    }
 
     let rows = store
         .list_policy_phone_numbers(&policy.id)
@@ -711,7 +837,8 @@ pub(crate) async fn handle_phone_number_release_post(
         Err(resp) => return resp,
     };
     let access = ProjectRouteAccess {
-        required_permission_groups: &[INCOMING_CALL_POLICY_UPDATE_PERMISSIONS],
+        required_permission_groups: &[],
+        record_scoped_permission_groups: &[INCOMING_CALL_POLICY_UPDATE_PERMISSIONS],
         require_write: true,
         require_human_user: true,
         permission_refusal: PHONE_NUMBER_CHANGE_REFUSAL_MESSAGE,
@@ -728,6 +855,9 @@ pub(crate) async fn handle_phone_number_release_post(
         Ok(c) => c,
         Err(refusal) => return refusal,
     };
+    if let Err(refusal) = refuse_while_product_off(&state, ProductKey::OnCall, &request_id).await {
+        return refusal;
+    }
 
     if let Some(policy_id) =
         read_str_field(&body, &["incomingCallPolicyId", "incoming_call_policy_id"])
@@ -740,6 +870,16 @@ pub(crate) async fn handle_phone_number_release_post(
             ],
         );
         return release_policy_numbers(state, headers, policy_id, row_id).await;
+    }
+
+    // Releasing by raw provider SID without a target policy requires an unlabelled update grant.
+    if let Err(refusal) = assert_holds_unlabelled_permission(
+        &caller,
+        INCOMING_CALL_POLICY_UPDATE_PERMISSIONS,
+        PHONE_NUMBER_CHANGE_REFUSAL_MESSAGE,
+        &request_id,
+    ) {
+        return refusal;
     }
 
     let Some(sid) = read_str_field(&body, &["phoneNumberId", "incoming_number_sid"]) else {

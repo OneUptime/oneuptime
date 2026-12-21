@@ -5,6 +5,8 @@ use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ou_db_pg::server_products::ProductKey;
+use ou_db_pg::InteractionProps;
 use ou_security::{
     SubscriberNotificationPreviewRateLimit, SubscriberNotificationTestSendRateLimit,
 };
@@ -17,12 +19,83 @@ use crate::email_service::{EmailSendOptions, OutgoingEmail};
 use crate::email_templates::EmailEnvelope;
 use crate::router::answers;
 use crate::router::auth::{
-    require_authenticated_project_member, ProjectRouteAccess, SUBSCRIBER_PREVIEW_PERMISSIONS,
-    TEST_NOTIFICATION_PERMISSION_MESSAGE,
+    refuse_while_product_off, require_authenticated_project_member, ProjectRouteAccess,
+    SUBSCRIBER_PREVIEW_PERMISSIONS, TEST_NOTIFICATION_PERMISSION_MESSAGE,
 };
+use crate::router::stores::PreviewStatusPageRecord;
 use crate::router::NotificationRouterState;
 
 use super::*;
+
+const EVENT_TYPE_INCIDENT_CREATED: &str = "Subscriber Incident Created";
+const EVENT_TYPE_INCIDENT_NOTE_CREATED: &str = "Subscriber Incident Note Created";
+
+struct TemplateChoice {
+    uses_custom_template: bool,
+    reason: &'static str,
+    custom_template_name: Option<String>,
+}
+
+/// Evaluates which template a status page uses and why (`SubscriberIncidentEmailBuilder.chooseTemplate`).
+fn choose_template(page: &PreviewStatusPageRecord) -> TemplateChoice {
+    let has_template = page.custom_template_name.is_some()
+        || page.custom_template_body.is_some()
+        || page.custom_template_subject.is_some();
+    if !has_template {
+        return TemplateChoice {
+            uses_custom_template: false,
+            reason: "NoCustomTemplate",
+            custom_template_name: None,
+        };
+    }
+    let body_empty = page
+        .custom_template_body
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty();
+    if body_empty {
+        return TemplateChoice {
+            uses_custom_template: false,
+            reason: "CustomTemplateIsEmpty",
+            custom_template_name: page.custom_template_name.clone(),
+        };
+    }
+    if page.smtp_config_id.is_none() {
+        return TemplateChoice {
+            uses_custom_template: false,
+            reason: "CustomTemplateNeedsCustomSmtp",
+            custom_template_name: page.custom_template_name.clone(),
+        };
+    }
+    TemplateChoice {
+        uses_custom_template: true,
+        reason: "CustomTemplate",
+        custom_template_name: page.custom_template_name.clone(),
+    }
+}
+
+/// Substitutes common incident/status-page placeholders in a custom template string.
+fn render_custom_template_text(
+    template: &str,
+    status_page_name: &str,
+    title: &str,
+    body_text: &str,
+    escape_html: bool,
+) -> String {
+    let val = |s: &str| {
+        if escape_html {
+            ou_markdown::escape::safe_html_escape(s)
+        } else {
+            s.to_owned()
+        }
+    };
+    template
+        .replace("{{statusPageName}}", &val(status_page_name))
+        .replace("{{incidentTitle}}", &val(title))
+        .replace("{{incidentDescription}}", &val(body_text))
+        .replace("{{note}}", &val(body_text))
+}
 
 // ============================================================================
 // Subscriber Notification Preview Routes (`/subscriber-notification-preview/*`)
@@ -144,6 +217,7 @@ struct RenderedPreviewPage {
     smtp_config_id: Option<String>,
     subject: String,
     html: String,
+    template_choice: TemplateChoice,
     email_subscribers: u64,
     sms_subscribers: u64,
     webhook_subscribers: u64,
@@ -155,15 +229,25 @@ struct PreviewBuildOutcome {
     event: &'static str,
     nothing_sent_reason: Option<&'static str>,
     pages: Vec<RenderedPreviewPage>,
+    hidden_status_page_count: u64,
 }
 
 async fn build_subscriber_preview(
     state: &NotificationRouterState,
     project_id: &str,
+    caller_props: &InteractionProps,
     parsed: &ParsedPreviewRequest,
     only_status_page_id: Option<&str>,
 ) -> Result<PreviewBuildOutcome, (ExceptionCode, String)> {
-    let (event_name, title, body_md, monitor_ids, status_page_ids, draft_reason) = match parsed {
+    let (
+        event_name,
+        template_event_type,
+        title,
+        body_md,
+        monitor_ids,
+        status_page_ids,
+        draft_reason,
+    ) = match parsed {
         ParsedPreviewRequest::IncidentCreated {
             title,
             description,
@@ -183,6 +267,7 @@ async fn build_subscriber_preview(
             };
             (
                 "IncidentCreated",
+                EVENT_TYPE_INCIDENT_CREATED,
                 if title.is_empty() {
                     "New Incident".to_owned()
                 } else {
@@ -202,7 +287,7 @@ async fn build_subscriber_preview(
                 ));
             };
             let inc = store
-                .find_preview_incident(project_id, incident_id)
+                .find_preview_incident(project_id, incident_id, caller_props)
                 .await
                 .map_err(|e| (ExceptionCode::ServerException, e.to_string()))?
                 .ok_or_else(|| {
@@ -222,6 +307,7 @@ async fn build_subscriber_preview(
             };
             (
                 "IncidentPublicNoteCreated",
+                EVENT_TYPE_INCIDENT_NOTE_CREATED,
                 inc.title,
                 note.clone(),
                 inc.monitor_ids,
@@ -236,34 +322,41 @@ async fn build_subscriber_preview(
             event: event_name,
             nothing_sent_reason: Some(reason),
             pages: Vec::new(),
+            hidden_status_page_count: 0,
         });
     }
 
-    let pages_raw = match &state.data_store {
+    let pages_result = match &state.data_store {
         Some(store) => store
-            .list_preview_status_pages(project_id, &monitor_ids, &status_page_ids)
+            .list_preview_status_pages(
+                project_id,
+                &monitor_ids,
+                &status_page_ids,
+                template_event_type,
+                caller_props,
+            )
             .await
             .map_err(|e| (ExceptionCode::ServerException, e.to_string()))?,
-        None => Vec::new(),
+        None => Default::default(),
     };
 
-    if pages_raw.is_empty() {
-        return Ok(PreviewBuildOutcome {
-            event: event_name,
-            nothing_sent_reason: Some("NoStatusPages"),
-            pages: Vec::new(),
-        });
-    }
-
-    let notifying_pages: Vec<_> = pages_raw
+    let notifying_pages: Vec<_> = pages_result
+        .readable_pages
         .into_iter()
-        .filter(|p| p.send_subscriber_notifications)
+        .filter(|p| p.show_incidents_on_status_page && p.send_subscriber_notifications)
         .collect();
-    if notifying_pages.is_empty() {
+
+    if notifying_pages.is_empty() && pages_result.hidden_notifying_page_count == 0 {
+        let reason = if pages_result.any_page_shows_incidents {
+            "NotificationsOff"
+        } else {
+            "NoStatusPages"
+        };
         return Ok(PreviewBuildOutcome {
             event: event_name,
-            nothing_sent_reason: Some("NotificationsOff"),
+            nothing_sent_reason: Some(reason),
             pages: Vec::new(),
+            hidden_status_page_count: 0,
         });
     }
 
@@ -275,23 +368,39 @@ async fn build_subscriber_preview(
                 continue;
             }
         }
-        let subject = if event_name == "IncidentCreated" {
+        let template_choice = choose_template(&page);
+        let default_subject = if event_name == "IncidentCreated" {
             format!("[{}] New Incident: {}", page.name, title)
         } else {
             format!("[{}] Update on Incident: {}", page.name, title)
         };
-        let html = format!(
-            "<h2>{}</h2><h3>{}</h3><div>{}</div>",
-            ou_markdown::escape::safe_html_escape(&page.name),
-            ou_markdown::escape::safe_html_escape(&title),
-            rendered_md
-        );
+        let (subject, html) = if template_choice.uses_custom_template {
+            let subject = page
+                .custom_template_subject
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|tpl| render_custom_template_text(tpl, &page.name, &title, &body_md, false))
+                .unwrap_or(default_subject);
+            let body_tpl = page.custom_template_body.as_deref().unwrap_or_default();
+            let html = render_custom_template_text(body_tpl, &page.name, &title, &body_md, true);
+            (subject, html)
+        } else {
+            let html = format!(
+                "<h2>{}</h2><h3>{}</h3><div>{}</div>",
+                ou_markdown::escape::safe_html_escape(&page.name),
+                ou_markdown::escape::safe_html_escape(&title),
+                rendered_md
+            );
+            (default_subject, html)
+        };
         rendered_pages.push(RenderedPreviewPage {
             status_page_id: page.status_page_id,
             name: page.name,
             smtp_config_id: page.smtp_config_id,
             subject,
             html,
+            template_choice,
             email_subscribers: page.email_subscribers,
             sms_subscribers: page.sms_subscribers,
             webhook_subscribers: page.webhook_subscribers,
@@ -304,6 +413,7 @@ async fn build_subscriber_preview(
         event: event_name,
         nothing_sent_reason: None,
         pages: rendered_pages,
+        hidden_status_page_count: pages_result.hidden_notifying_page_count,
     })
 }
 
@@ -319,7 +429,8 @@ pub(crate) async fn handle_subscriber_preview(
         Err(resp) => return resp,
     };
     let access = ProjectRouteAccess {
-        required_permission_groups: &[SUBSCRIBER_PREVIEW_PERMISSIONS],
+        required_permission_groups: &[],
+        record_scoped_permission_groups: &[SUBSCRIBER_PREVIEW_PERMISSIONS],
         require_write: false,
         require_human_user: false,
         permission_refusal: "You do not have permission to preview subscriber notifications.",
@@ -352,10 +463,13 @@ pub(crate) async fn handle_subscriber_preview(
         }
     };
 
-    let outcome = match build_subscriber_preview(&state, &caller.project_id, &parsed, None).await {
-        Ok(o) => o,
-        Err((code, msg)) => return answers::exception_answer(code, &msg, &request_id),
-    };
+    let outcome =
+        match build_subscriber_preview(&state, &caller.project_id, &caller.props, &parsed, None)
+            .await
+        {
+            Ok(o) => o,
+            Err((code, msg)) => return answers::exception_answer(code, &msg, &request_id),
+        };
 
     let mut total_email = 0u64;
     let mut total_sms = 0u64;
@@ -385,9 +499,9 @@ pub(crate) async fn handle_subscriber_preview(
                 "subject": p.subject,
                 "html": p.html,
                 "templateChoice": {
-                    "usesCustomTemplate": false,
-                    "reason": "DefaultTemplate",
-                    "customTemplateName": null,
+                    "usesCustomTemplate": p.template_choice.uses_custom_template,
+                    "reason": p.template_choice.reason,
+                    "customTemplateName": p.template_choice.custom_template_name,
                 },
             })
         })
@@ -405,7 +519,7 @@ pub(crate) async fn handle_subscriber_preview(
                 "slack": total_slack,
                 "microsoftTeams": total_teams,
             },
-            "hiddenStatusPageCount": 0,
+            "hiddenStatusPageCount": outcome.hidden_status_page_count,
         },
     });
 
@@ -431,7 +545,8 @@ pub(crate) async fn handle_subscriber_preview_send_test(
         Err(resp) => return resp,
     };
     let access = ProjectRouteAccess {
-        required_permission_groups: &[SUBSCRIBER_PREVIEW_PERMISSIONS],
+        required_permission_groups: &[],
+        record_scoped_permission_groups: &[SUBSCRIBER_PREVIEW_PERMISSIONS],
         require_write: true,
         require_human_user: true,
         permission_refusal: TEST_NOTIFICATION_PERMISSION_MESSAGE,
@@ -448,6 +563,11 @@ pub(crate) async fn handle_subscriber_preview_send_test(
         Ok(c) => c,
         Err(refusal) => return refusal,
     };
+    if let Err(refusal) =
+        refuse_while_product_off(&state, ProductKey::StatusPages, &request_id).await
+    {
+        return refusal;
+    }
     // Test emails a person sends themselves, bounded per person
     // (`SubscriberNotificationTestSendRateLimit`).
     let limit = SubscriberNotificationTestSendRateLimit::new(Arc::clone(
@@ -518,13 +638,18 @@ pub(crate) async fn handle_subscriber_preview_send_test(
         );
     }
 
-    let outcome =
-        match build_subscriber_preview(&state, &caller.project_id, &parsed, Some(status_page_id))
-            .await
-        {
-            Ok(o) => o,
-            Err((code, msg)) => return answers::exception_answer(code, &msg, &request_id),
-        };
+    let outcome = match build_subscriber_preview(
+        &state,
+        &caller.project_id,
+        &caller.props,
+        &parsed,
+        Some(status_page_id),
+    )
+    .await
+    {
+        Ok(o) => o,
+        Err((code, msg)) => return answers::exception_answer(code, &msg, &request_id),
+    };
 
     let Some(page) = outcome.pages.into_iter().next() else {
         return answers::exception_answer(

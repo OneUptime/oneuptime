@@ -3,11 +3,14 @@
 //! `CommonAPI.assertAuthenticatedProjectMember`, `CommonAPI.assertCanCreateTable`,
 //! `TestSendAccess`, and `IncomingCallPhoneNumberAccess`.
 
-use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use ou_base_api::router::route_error_answer;
 use ou_base_api::{
     resolve_user_middleware, AuthRefusal, AuthRequestInput, AuthResolver, RefusedBy,
 };
+use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission};
 use ou_wire::ExceptionCode;
 use serde_json::{Map, Value};
@@ -63,14 +66,21 @@ pub struct AuthenticatedMasterAdmin {
     pub user_id: Option<String>,
 }
 
-/// Permission groups required for a project-scoped route. Every group in `all_groups`
+/// Permission groups required for a project-scoped route. Every group in
+/// `required_permission_groups` (project-wide, unlabelled) and
+/// `record_scoped_permission_groups` (record-scoped, verified per-record by the handler)
 /// must be satisfied (each group is an OR-list of acceptable tenant permissions, matching
 /// Node's model permission arrays and `IncomingCallPhoneNumberAccess.getNeeds`).
 #[derive(Debug, Clone)]
 pub struct ProjectRouteAccess<'a> {
-    /// Each slice is a model operation's allowed permission list; caller must hold at least
-    /// one allow grant (and no unlabelled block) for EVERY slice unless master admin.
+    /// Project-wide permission lists (e.g., `ProjectSMTPConfig`, `ProjectCallSMSConfig`);
+    /// caller must hold an UNLABELLED allow grant (`label_ids.is_empty()`) and no unlabelled
+    /// block for EVERY slice unless master admin.
     pub required_permission_groups: &'a [&'a [&'a str]],
+    /// Record-scoped permission lists (e.g., `IncomingCallPolicy`, `Incident`, `StatusPage`);
+    /// label-scoped allow grants are accepted at the route gate ONLY because the handler
+    /// immediately enforces record-level `PgService` authorization on the target record(s).
+    pub record_scoped_permission_groups: &'a [&'a [&'a str]],
     /// Whether read-only credentials (e.g., read-only MCP grant) must be refused.
     pub require_write: bool,
     /// Whether Project API keys / Master API keys are refused (Node's `TestSendAccess`
@@ -132,12 +142,34 @@ fn auth_refusal_response(refusal: AuthRefusal, request_id: &str) -> Response {
     }
 }
 
-/// Returns whether `tenant_perms` holds at least one allow grant from `allowed` AND has no
-/// unlabelled block row for any permission in `allowed` (matching Node's `CallerPermission`
-/// and `TablePermission.checkTableLevelBlockPermissions`).
+/// Returns whether `tenant_perms` holds at least one **project-wide (unlabelled)** allow grant
+/// from `allowed` AND has no unlabelled block row for any permission in `allowed`.
+///
+/// Label-scoped grants (`!perm.label_ids.is_empty()`) do NOT satisfy project-wide permission
+/// checks such as `ProjectSMTPConfig` or `ProjectCallSMSConfig` (which carry no labels).
 pub fn tenant_holds_permission_group(
     tenant_perms: &UserTenantAccessPermission,
     allowed: &[&str],
+) -> bool {
+    tenant_holds_permission_group_inner(tenant_perms, allowed, true)
+}
+
+/// Returns whether `tenant_perms` holds at least one allow grant (project-wide OR label-scoped)
+/// from `allowed` AND has no unlabelled block row for any permission in `allowed`.
+///
+/// Callers using this at a route gate MUST immediately enforce record-level label/owner/privacy
+/// authorization via `PgService` on every target record.
+pub(crate) fn tenant_holds_record_permission_group(
+    tenant_perms: &UserTenantAccessPermission,
+    allowed: &[&str],
+) -> bool {
+    tenant_holds_permission_group_inner(tenant_perms, allowed, false)
+}
+
+fn tenant_holds_permission_group_inner(
+    tenant_perms: &UserTenantAccessPermission,
+    allowed: &[&str],
+    require_unlabelled: bool,
 ) -> bool {
     if allowed.is_empty() {
         return false;
@@ -158,10 +190,29 @@ pub fn tenant_holds_permission_group(
         return false;
     }
 
-    tenant_perms
-        .permissions
-        .iter()
-        .any(|perm| !perm.is_block_permission && matches_any(perm))
+    tenant_perms.permissions.iter().any(|perm| {
+        !perm.is_block_permission
+            && (!require_unlabelled || perm.label_ids.is_empty())
+            && matches_any(perm)
+    })
+}
+
+/// Refuses the request with HTTP 403 (`ProductSwitchedOffException`) while `product` is turned off
+/// on the server (`ServerProductRoutes.refuseWhileOff`).
+pub(crate) async fn refuse_while_product_off(
+    state: &NotificationRouterState,
+    product: ProductKey,
+    request_id: &str,
+) -> Result<(), Response> {
+    let Some(products) = &state.server_products else {
+        return Ok(());
+    };
+    if let Err(err) = products.assert_product_is_on(product).await {
+        let wire = route_error_answer(&err, Some(request_id));
+        let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::FORBIDDEN);
+        return Err((status, Json(Value::Object(wire.body))).into_response());
+    }
+    Ok(())
 }
 
 /// Resolves and authorizes a signed-in project member (or master admin acting in a project)
@@ -289,6 +340,16 @@ pub(crate) async fn require_authenticated_project_member(
 
     for group in access.required_permission_groups {
         if !tenant_holds_permission_group(tenant_perms, group) {
+            return Err(answers::exception_answer(
+                ExceptionCode::NotAuthorizedException,
+                access.permission_refusal,
+                request_id,
+            ));
+        }
+    }
+
+    for group in access.record_scoped_permission_groups {
+        if !tenant_holds_record_permission_group(tenant_perms, group) {
             return Err(answers::exception_answer(
                 ExceptionCode::NotAuthorizedException,
                 access.permission_refusal,

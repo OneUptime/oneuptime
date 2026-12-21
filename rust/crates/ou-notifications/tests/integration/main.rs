@@ -73,6 +73,7 @@ mod router_messaging_endpoints;
 mod router_pg_keypad_incoming_and_stores;
 mod router_project_test_sends;
 mod router_push_relay;
+mod router_security_hardening_16087;
 mod router_server;
 mod router_voice_sms_endpoints;
 mod router_whatsapp_admin;

@@ -4,7 +4,8 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
 use ou_db_pg::on_call_run_feed::OnCallRunFeedNews;
-use ou_db_pg::DbError;
+use ou_db_pg::{find_table, DbError, InteractionProps};
+use serde_json::{json, Map, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -23,10 +24,141 @@ use crate::telegram_updates::{
 use super::*;
 
 impl PgNotificationDataStore {
+    /// Checks whether `caller_props` may read `incident_id` inside `proj_uuid` through `PgService`,
+    /// enforcing tenant isolation, label/owner permissions, block rows, and private-incident rules.
+    async fn caller_may_read_incident(
+        &self,
+        proj_uuid: Uuid,
+        inc_uuid: Uuid,
+        caller_props: &InteractionProps,
+    ) -> Result<bool, DbError> {
+        let Some(table) = find_table("Incident") else {
+            return Err(DbError::Database("Incident table missing".to_owned()));
+        };
+        let mut scoped_props = caller_props.clone();
+        scoped_props.is_multi_tenant_request = false;
+        scoped_props.tenant_id = Some(proj_uuid.to_string());
+
+        let mut select = Map::new();
+        select.insert("_id".to_owned(), Value::Bool(true));
+        select.insert("projectId".to_owned(), Value::Bool(true));
+
+        match self
+            .service
+            .find_one_by_id(table, inc_uuid, Some(&select), &scoped_props)
+            .await
+        {
+            Ok(Some(row)) => Ok(pg_string_field(&row, "projectId")
+                .is_some_and(|pid| pid.eq_ignore_ascii_case(&proj_uuid.to_string()))),
+            Ok(None) | Err(DbError::NotAuthorized(_) | DbError::Forbidden(_)) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Returns the subset of `candidate_ids` in `proj_uuid` that `caller_props` may read on
+    /// `StatusPage` through `PgService` (enforcing tenant, label, owner, and block permissions).
+    async fn readable_status_page_ids(
+        &self,
+        proj_uuid: Uuid,
+        candidate_ids: &[Uuid],
+        caller_props: &InteractionProps,
+    ) -> Result<HashSet<Uuid>, DbError> {
+        if candidate_ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let Some(table) = find_table("StatusPage") else {
+            return Err(DbError::Database("StatusPage table missing".to_owned()));
+        };
+        let mut scoped_props = caller_props.clone();
+        scoped_props.is_multi_tenant_request = false;
+        scoped_props.tenant_id = Some(proj_uuid.to_string());
+
+        let id_values: Vec<Value> = candidate_ids
+            .iter()
+            .map(|id| Value::String(id.to_string()))
+            .collect();
+        let mut query = Map::new();
+        query.insert(
+            "_id".to_owned(),
+            json!({ "_type": "Includes", "value": id_values }),
+        );
+        query.insert("projectId".to_owned(), Value::String(proj_uuid.to_string()));
+
+        let mut select = Map::new();
+        select.insert("_id".to_owned(), Value::Bool(true));
+
+        match self
+            .service
+            .find_by(
+                table,
+                query,
+                Some(&select),
+                None,
+                0,
+                candidate_ids.len().min(u32::MAX as usize) as u32,
+                &scoped_props,
+                false,
+            )
+            .await
+        {
+            Ok(result) => Ok(result
+                .rows
+                .iter()
+                .filter_map(|row| pg_string_field(row, "_id"))
+                .filter_map(|raw| Uuid::try_parse(&raw).ok())
+                .collect()),
+            Err(DbError::NotAuthorized(_) | DbError::Forbidden(_)) => Ok(HashSet::new()),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Looks up the newest linked custom email template for `status_page_id` in `proj_uuid`
+    /// matching `event_type` and `notificationMethod = 'Email'`.
+    async fn find_custom_email_template(
+        &self,
+        proj_uuid: Uuid,
+        status_page_id: Uuid,
+        event_type: &str,
+    ) -> Result<Option<(String, Option<String>, Option<String>)>, DbError> {
+        let row = sqlx::query(
+            r#"
+            SELECT t."templateName", t."emailSubject", t."templateBody"
+            FROM "StatusPageSubscriberNotificationTemplateStatusPage" l
+            JOIN "StatusPageSubscriberNotificationTemplate" t
+              ON t."_id" = l."statusPageSubscriberNotificationTemplateId"
+            WHERE l."statusPageId" = $1
+              AND l."projectId" = $2
+              AND l."deletedAt" IS NULL
+              AND t."projectId" = $2
+              AND t."eventType" = $3
+              AND t."notificationMethod" = 'Email'
+              AND t."deletedAt" IS NULL
+            ORDER BY t."createdAt" DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(status_page_id)
+        .bind(proj_uuid)
+        .bind(event_type)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        Ok(row.map(|r| {
+            (
+                r.get::<Option<String>, _>("templateName")
+                    .unwrap_or_default(),
+                r.get::<Option<String>, _>("emailSubject"),
+                r.get::<Option<String>, _>("templateBody"),
+            )
+        }))
+    }
+
     pub(super) async fn find_preview_incident_impl(
         &self,
         project_id: &str,
         incident_id: &str,
+        caller_props: &InteractionProps,
     ) -> Result<Option<PreviewIncidentRecord>, DbError> {
         let Ok(proj_uuid) = parse_uuid(project_id) else {
             return Ok(None);
@@ -34,6 +166,16 @@ impl PgNotificationDataStore {
         let Ok(inc_uuid) = parse_uuid(incident_id) else {
             return Ok(None);
         };
+        // Enforce caller read permissions (including label/owner scoping and private-incident
+        // visibility) BEFORE reading any incident details, so unreadable incidents return None
+        // (404) without leaking private-incident existence.
+        if !self
+            .caller_may_read_incident(proj_uuid, inc_uuid, caller_props)
+            .await?
+        {
+            return Ok(None);
+        }
+
         let row = sqlx::query(
             r#"
             SELECT "_id", "projectId", "title", "description", "isPrivate", "isVisibleOnStatusPage"
@@ -51,7 +193,7 @@ impl PgNotificationDataStore {
             return Ok(None);
         };
 
-        // Read incident's monitors from the join table if present; tolerate absent rows gracefully.
+        // Read incident's monitors and explicit status pages from join tables.
         let monitor_rows = sqlx::query(
             r#"
             SELECT "monitorId"
@@ -72,6 +214,26 @@ impl PgNotificationDataStore {
             })
             .collect();
 
+        let status_page_rows = sqlx::query(
+            r#"
+            SELECT "statusPageId"
+            FROM "IncidentStatusPage"
+            WHERE "incidentId" = $1
+            "#,
+        )
+        .bind(inc_uuid)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        let status_page_ids = status_page_rows
+            .into_iter()
+            .filter_map(|sp| {
+                sp.try_get::<Uuid, _>("statusPageId")
+                    .ok()
+                    .map(|u| u.to_string())
+            })
+            .collect();
+
         Ok(Some(PreviewIncidentRecord {
             id: r.get::<Uuid, _>("_id").to_string(),
             project_id: r.get::<Uuid, _>("projectId").to_string(),
@@ -84,7 +246,7 @@ impl PgNotificationDataStore {
                 .get::<Option<bool>, _>("isVisibleOnStatusPage")
                 .unwrap_or(true),
             monitor_ids,
-            status_page_ids: Vec::new(),
+            status_page_ids,
         }))
     }
 
@@ -93,9 +255,11 @@ impl PgNotificationDataStore {
         project_id: &str,
         monitor_ids: &[String],
         status_page_ids: &[String],
-    ) -> Result<Vec<PreviewStatusPageRecord>, DbError> {
+        event_type: &str,
+        caller_props: &InteractionProps,
+    ) -> Result<PreviewStatusPagesResult, DbError> {
         let Ok(proj_uuid) = parse_uuid(project_id) else {
-            return Ok(Vec::new());
+            return Ok(PreviewStatusPagesResult::default());
         };
 
         let mut candidate_page_ids: HashSet<Uuid> = HashSet::new();
@@ -134,14 +298,14 @@ impl PgNotificationDataStore {
         }
 
         if candidate_page_ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(PreviewStatusPagesResult::default());
         }
 
         let sp_uuids: Vec<Uuid> = candidate_page_ids.into_iter().collect();
         let page_rows = sqlx::query(
             r#"
-            SELECT "_id", "name", "sendSubscriberNotifications", "smtpConfigId",
-                   "logoFileId", "subscriberEmailNotificationFooterText"
+            SELECT "_id", "name", "sendSubscriberNotifications", "showIncidentsOnStatusPage",
+                   "smtpConfigId", "logoFileId", "subscriberEmailNotificationFooterText"
             FROM "StatusPage"
             WHERE "projectId" = $1
               AND "_id" = ANY($2)
@@ -155,9 +319,32 @@ impl PgNotificationDataStore {
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
 
-        let mut out = Vec::with_capacity(page_rows.len());
+        let existing_ids: Vec<Uuid> = page_rows.iter().map(|r| r.get::<Uuid, _>("_id")).collect();
+        let readable_ids = self
+            .readable_status_page_ids(proj_uuid, &existing_ids, caller_props)
+            .await?;
+
+        let mut readable_pages = Vec::with_capacity(readable_ids.len());
+        let mut hidden_notifying_page_count = 0u64;
+        let mut any_page_shows_incidents = false;
+
         for row in page_rows {
             let sp_id: Uuid = row.get("_id");
+            let send_subscriber_notifications = row
+                .get::<Option<bool>, _>("sendSubscriberNotifications")
+                .unwrap_or(true);
+            let show_incidents_on_status_page = row
+                .get::<Option<bool>, _>("showIncidentsOnStatusPage")
+                .unwrap_or(true);
+            any_page_shows_incidents |= show_incidents_on_status_page;
+
+            if !readable_ids.contains(&sp_id) {
+                if show_incidents_on_status_page && send_subscriber_notifications {
+                    hidden_notifying_page_count += 1;
+                }
+                continue;
+            }
+
             let counts = sqlx::query(
                 r#"
                 SELECT
@@ -180,12 +367,23 @@ impl PgNotificationDataStore {
             .await
             .map_err(|e| DbError::Database(e.to_string()))?;
 
-            out.push(PreviewStatusPageRecord {
+            let custom_template = self
+                .find_custom_email_template(proj_uuid, sp_id, event_type)
+                .await?;
+            let (custom_template_name, custom_template_subject, custom_template_body) =
+                match custom_template {
+                    Some((name, subject, body)) => {
+                        let name = (!name.trim().is_empty()).then_some(name);
+                        (name, subject, body)
+                    }
+                    None => (None, None, None),
+                };
+
+            readable_pages.push(PreviewStatusPageRecord {
                 status_page_id: sp_id.to_string(),
                 name: row.get::<Option<String>, _>("name").unwrap_or_default(),
-                send_subscriber_notifications: row
-                    .get::<Option<bool>, _>("sendSubscriberNotifications")
-                    .unwrap_or(true),
+                send_subscriber_notifications,
+                show_incidents_on_status_page,
                 smtp_config_id: row
                     .get::<Option<Uuid>, _>("smtpConfigId")
                     .map(|u| u.to_string()),
@@ -198,10 +396,17 @@ impl PgNotificationDataStore {
                 webhook_subscribers: counts.get::<i64, _>("webhook_count").max(0) as u64,
                 slack_subscribers: counts.get::<i64, _>("slack_count").max(0) as u64,
                 microsoft_teams_subscribers: counts.get::<i64, _>("teams_count").max(0) as u64,
+                custom_template_name,
+                custom_template_subject,
+                custom_template_body,
             });
         }
 
-        Ok(out)
+        Ok(PreviewStatusPagesResult {
+            readable_pages,
+            hidden_notifying_page_count,
+            any_page_shows_incidents,
+        })
     }
 
     pub(super) async fn claim_telegram_verification_code_impl(

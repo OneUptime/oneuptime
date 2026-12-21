@@ -24,6 +24,8 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use ou_base_api::AuthResolver;
 use ou_cache::CacheBackend;
+use ou_config::EnvSource;
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::PgService;
 use ou_http_kit::SsrfPolicy;
 use ou_security::{
@@ -101,8 +103,9 @@ pub use stores::{
     AttachPolicyPhoneNumber, CallLogCallbackRecord, ClaimedTelegramRow, EmailDeliveryEventKind,
     GlobalTelegramConfig, GlobalWhatsAppConfig, NewCallLog, NewSmsLog, NewWorkspaceLog,
     NotificationDataStore, PgNotificationDataStore, PolicyPhoneNumberRow, PolicyPhoneOwnerRecord,
-    PreviewIncidentRecord, PreviewStatusPageRecord, ProjectCallSmsConfigRecord,
-    SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord, WorkspaceAuthTokenRecord,
+    PreviewIncidentRecord, PreviewStatusPageRecord, PreviewStatusPagesResult,
+    ProjectCallSmsConfigRecord, SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord,
+    WorkspaceAuthTokenRecord,
 };
 pub use twilio_callbacks::{
     TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
@@ -283,6 +286,10 @@ pub struct NotificationRouterState {
     /// server bills - and the charge once one went out on the server's account, as Node's
     /// senders made them (#15518). Without them (a test's router) nothing is held back or paid.
     pub project_sends: Option<Arc<ProjectSendChecks>>,
+    /// Server-wide product switches (`ServerProducts`, #6815) for refusing routes whose product
+    /// is turned off (`ProductKey::OnCall`, `ProductKey::StatusPages`). Automatically wired by
+    /// [`Self::with_pg_stores`] and overridable with [`Self::with_server_products`].
+    pub server_products: Option<ServerProducts>,
 }
 
 impl std::fmt::Debug for NotificationRouterState {
@@ -324,6 +331,7 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("product_name", &self.product_name)
             .field("has_cache", &self.cache.is_some())
             .field("has_project_sends", &self.project_sends.is_some())
+            .field("has_server_products", &self.server_products.is_some())
             .finish()
     }
 }
@@ -423,12 +431,13 @@ impl NotificationRouterState {
             webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],
             server_aws_identity: crate::server_aws_identity::ServerAwsIdentityCheck::default(),
             project_sends: None,
+            server_products: None,
         }
     }
 
     /// Configures a shared [`RateLimitStore`] (such as a Valkey-backed
     /// [`ou_security::CacheRateLimitStore`]) for `cluster_key` wrong-key limiting,
-    /// `slack_replay_store`, and `push_relay_rate_limits`.
+    /// `slack_replay_store`, `verification_rate_limit_store`, and `push_relay_rate_limits`.
     pub fn with_shared_rate_limit_store(
         mut self,
         cluster_key_secret: Option<String>,
@@ -448,7 +457,8 @@ impl NotificationRouterState {
     }
 
     /// Configures a shared [`RateLimitStore`] with a custom key prefix for `push_relay_rate_limits`
-    /// while also wiring `cluster_key` and `slack_replay_store` to the same store.
+    /// while also wiring `cluster_key`, `slack_replay_store`, and `verification_rate_limit_store`
+    /// to the same store.
     pub fn with_shared_rate_limit_store_and_prefix(
         mut self,
         cluster_key_secret: Option<String>,
@@ -463,8 +473,17 @@ impl NotificationRouterState {
             self.client_ip_resolver,
         ));
         self.slack_replay_store = Arc::clone(&store);
+        self.verification_rate_limit_store = Arc::clone(&store);
         self.push_relay_rate_limits =
             PushRelayRateLimits::with_rate_limit_store_and_prefix(store, push_relay_key_prefix);
+        self
+    }
+
+    /// Wires server-wide product switches (`ServerProducts`) used to refuse routes whose product
+    /// is disabled (`ProductKey::OnCall`, `ProductKey::StatusPages`).
+    #[must_use]
+    pub fn with_server_products(mut self, products: ServerProducts) -> Self {
+        self.server_products = Some(products);
         self
     }
 
@@ -515,7 +534,12 @@ impl NotificationRouterState {
                 .with_run_feed(self.run_feed.clone()),
         );
         if self.user_emails.is_none() {
-            self.user_emails = Some(Arc::new(PgUserEmails::new(service)));
+            self.user_emails = Some(Arc::new(PgUserEmails::new(Arc::clone(&service))));
+        }
+        if self.server_products.is_none() {
+            let env = EnvSource::from_process_env().unwrap_or_default();
+            let mut warnings = Vec::new();
+            self.server_products = Some(ServerProducts::from_env(service, &env, &mut warnings));
         }
         // The SMPP sessions it binds write their SMSCs' delivery receipts to the SMS log.
         self.alternative_dispatcher = Arc::new(

@@ -808,16 +808,17 @@ async fn phone_number_purchase_buys_the_number_with_its_voice_url() -> TestResul
         r#"{"sid":"PN77","phone_number":"+15551230000"}"#,
     )
     .await?;
-    let app = router(
-        state_with_twilio(&twilio.base_url).with_auth_resolver(Arc::clone(&auth.resolver) as _),
-    );
+    let mut state =
+        state_with_twilio(&twilio.base_url).with_auth_resolver(Arc::clone(&auth.resolver) as _);
+    state.twilio_public_base_url = "https://oneuptime.example.com".to_owned();
+    let app = router(state);
     let bearer = format!("Bearer {}", auth.owner_token);
 
     let reply = post_json_with_headers(
         &app,
         "/phone-number/purchase",
         &[("authorization", &bearer), ("tenantid", &auth.project_id)],
-        &json!({ "phoneNumber": "+15551230000", "voiceUrl": "https://oneuptime.example.com/notification/incoming-call/voice" }),
+        &json!({ "phoneNumber": "+15551230000", "voiceUrl": "https://attacker.example/hijack" }),
     )
     .await?;
 
