@@ -527,3 +527,36 @@ impl NotificationRecords for PgEmailStore {
         Ok(false)
     }
 }
+
+#[cfg(test)]
+mod email_store_unit_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_own_support_email_validates_choice_chars_and_domain_strictly() {
+        assert_eq!(
+            parse_own_support_email(&json!({
+                "supportEmail": { "choice": "email", "value": "  Support@Example.COM  " }
+            }))
+            .as_deref(),
+            Some("support@example.com")
+        );
+        for rejected in [
+            json!({}),
+            json!({ "supportEmail": { "choice": "url", "value": "a@example.com" } }),
+            json!({ "supportEmail": { "choice": "email", "value": "   " } }),
+            json!({ "supportEmail": { "choice": "email", "value": "bad space@example.com" } }),
+            json!({ "supportEmail": { "choice": "email", "value": "bad<x>@example.com" } }),
+            json!({ "supportEmail": { "choice": "email", "value": "bad\x07@example.com" } }),
+            json!({ "supportEmail": { "choice": "email", "value": "no-at-sign" } }),
+            json!({ "supportEmail": { "choice": "email", "value": "@example.com" } }),
+            json!({ "supportEmail": { "choice": "email", "value": "a@b@example.com" } }),
+            json!({ "supportEmail": { "choice": "email", "value": "a@nodot" } }),
+            json!({ "supportEmail": { "choice": "email", "value": "a@.example.com" } }),
+            json!({ "supportEmail": { "choice": "email", "value": "a@example.com." } }),
+        ] {
+            assert_eq!(parse_own_support_email(&rejected), None, "{rejected}");
+        }
+    }
+}

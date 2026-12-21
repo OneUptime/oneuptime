@@ -1878,4 +1878,244 @@ mod tests {
         assert_eq!(js_number(2.0), "2");
         assert_eq!(js_number(1.5), "1.5");
     }
+
+    #[tokio::test]
+    async fn aws_credential_chain_debug_display_control_chars_ecs_imds_and_token_files(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // AwsCredentialSource::as_str & Debug/Display impls
+        for (src, name) in [
+            (AwsCredentialSource::Environment, "environment"),
+            (AwsCredentialSource::Profile, "profile"),
+            (AwsCredentialSource::WebIdentity, "web-identity"),
+            (AwsCredentialSource::Container, "container"),
+            (AwsCredentialSource::InstanceProfile, "instance-profile"),
+        ] {
+            assert_eq!(src.as_str(), name);
+        }
+        let creds = AwsChainCredentials {
+            access_key_id: "AKIA1234567890".to_owned(),
+            secret_access_key: "SUPER_SECRET".to_owned(),
+            session_token: Some("SESS".to_owned()),
+            expires_at: None,
+            source: AwsCredentialSource::Environment,
+        };
+        let cdbg = format!("{creds:?}");
+        assert!(cdbg.contains("AKIA1234567890"));
+        assert!(!cdbg.contains("SUPER_SECRET"));
+        let err = AwsCredentialChainError::new(
+            "bad creds".to_owned(),
+            false,
+            AwsCredentialSource::Profile,
+        );
+        assert_eq!(format!("{err}"), "bad creds");
+        let opts_dbg = format!("{:?}", AwsChainOptions::default());
+        assert!(opts_dbg.contains("AwsChainOptions"));
+
+        // Control character in environment credentials
+        let bad_env = AwsEnvironment::Given(std::collections::BTreeMap::from([
+            ("AWS_ACCESS_KEY_ID".to_owned(), "AKIA\nBAD".to_owned()),
+            ("AWS_SECRET_ACCESS_KEY".to_owned(), "SECRET".to_owned()),
+        ]));
+        let env_err = AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: bad_env,
+            sources: vec![AwsCredentialSource::Environment],
+            ..AwsChainOptions::default()
+        })
+        .credentials(Some("us-east-1"))
+        .await;
+        assert!(env_err.is_err_and(|e| e.message.contains("control character")));
+
+        // Oversized shared credentials file (> MAX_SHARED_FILE_LENGTH)
+        let tmp = tempfile::tempdir()?;
+        let big_file = tmp.path().join("big_creds");
+        std::fs::write(&big_file, vec![b'a'; MAX_SHARED_FILE_LENGTH + 16])?;
+        let big_env = AwsEnvironment::Given(std::collections::BTreeMap::from([(
+            "AWS_SHARED_CREDENTIALS_FILE".to_owned(),
+            big_file.to_string_lossy().into_owned(),
+        )]));
+        let big_err = AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: big_env,
+            sources: vec![AwsCredentialSource::Profile],
+            home_directory: Some(tmp.path().to_string_lossy().into_owned()),
+            ..AwsChainOptions::default()
+        })
+        .credentials(Some("us-east-1"))
+        .await;
+        assert!(big_err.is_err_and(|e| e.message.contains("longer than")));
+
+        // Empty token file & oversized token file for WebIdentity
+        let empty_tok = tmp.path().join("empty.jwt");
+        std::fs::write(&empty_tok, "   ")?;
+        let wi_empty = AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: AwsEnvironment::Given(std::collections::BTreeMap::from([
+                (
+                    "AWS_ROLE_ARN".to_owned(),
+                    "arn:aws:iam::123456789012:role/wi".to_owned(),
+                ),
+                (
+                    "AWS_WEB_IDENTITY_TOKEN_FILE".to_owned(),
+                    empty_tok.to_string_lossy().into_owned(),
+                ),
+            ])),
+            sources: vec![AwsCredentialSource::WebIdentity],
+            ..AwsChainOptions::default()
+        })
+        .credentials(Some("us-east-1"))
+        .await;
+        assert!(wi_empty.is_err_and(|e| e.message.contains("is empty")));
+
+        let newline_tok = tmp.path().join("bad.jwt");
+        std::fs::write(&newline_tok, "header.payload\n.sig")?;
+        let wi_nl = AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: AwsEnvironment::Given(std::collections::BTreeMap::from([
+                (
+                    "AWS_ROLE_ARN".to_owned(),
+                    "arn:aws:iam::123456789012:role/wi".to_owned(),
+                ),
+                (
+                    "AWS_WEB_IDENTITY_TOKEN_FILE".to_owned(),
+                    newline_tok.to_string_lossy().into_owned(),
+                ),
+            ])),
+            sources: vec![AwsCredentialSource::WebIdentity],
+            ..AwsChainOptions::default()
+        })
+        .credentials(Some("us-east-1"))
+        .await;
+        assert!(wi_nl.is_err_and(|e| e.message.contains("not a token")));
+
+        // Container endpoint with control character in authorization token
+        let bad_ecs_tok = AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: AwsEnvironment::Given(std::collections::BTreeMap::from([
+                (
+                    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI".to_owned(),
+                    "/v2/credentials/1".to_owned(),
+                ),
+                (
+                    "AWS_CONTAINER_AUTHORIZATION_TOKEN".to_owned(),
+                    "bad\ntok".to_owned(),
+                ),
+            ])),
+            sources: vec![AwsCredentialSource::Container],
+            ..AwsChainOptions::default()
+        })
+        .credentials(Some("us-east-1"))
+        .await;
+        assert!(bad_ecs_tok.is_err_and(|e| e.message.contains("control character")));
+
+        // Container endpoint HTTP error & missing credentials JSON via mock AwsChainHttpClient
+        #[derive(Debug)]
+        struct StubHttp {
+            status: u16,
+            body: String,
+            transport_err: bool,
+        }
+        #[async_trait]
+        impl AwsChainHttpClient for StubHttp {
+            async fn send(
+                &self,
+                _req: AwsChainHttpRequest,
+            ) -> Result<AwsChainHttpResponse, AwsChainHttpError> {
+                if self.transport_err {
+                    Err(AwsChainHttpError {
+                        message: "connect refused".to_owned(),
+                        is_timeout: false,
+                    })
+                } else {
+                    Ok(AwsChainHttpResponse {
+                        status: self.status,
+                        body_text: self.body.clone(),
+                    })
+                }
+            }
+        }
+
+        let ecs_err = AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: AwsEnvironment::Given(std::collections::BTreeMap::from([(
+                "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI".to_owned(),
+                "/v2/credentials/1".to_owned(),
+            )])),
+            http: Arc::new(StubHttp {
+                status: 200,
+                body: "{}".to_owned(),
+                transport_err: true,
+            }),
+            sources: vec![AwsCredentialSource::Container],
+            ..AwsChainOptions::default()
+        })
+        .credentials(Some("us-east-1"))
+        .await;
+        assert!(ecs_err.is_err_and(|e| e.message.contains("did not answer")));
+
+        let ecs_empty = AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: AwsEnvironment::Given(std::collections::BTreeMap::from([(
+                "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI".to_owned(),
+                "/v2/credentials/1".to_owned(),
+            )])),
+            http: Arc::new(StubHttp {
+                status: 200,
+                body: "{}".to_owned(),
+                transport_err: false,
+            }),
+            sources: vec![AwsCredentialSource::Container],
+            ..AwsChainOptions::default()
+        })
+        .credentials(Some("us-east-1"))
+        .await;
+        assert!(ecs_empty.is_err_and(|e| e.message.contains("answered without credentials")));
+
+        // IMDSv2 IPv6 mode + transport error (first attempt hop limit message)
+        let imds_v6 = AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: AwsEnvironment::Given(std::collections::BTreeMap::from([(
+                "AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE".to_owned(),
+                "IPv6".to_owned(),
+            )])),
+            http: Arc::new(StubHttp {
+                status: 200,
+                body: String::new(),
+                transport_err: true,
+            }),
+            sources: vec![AwsCredentialSource::InstanceProfile],
+            ..AwsChainOptions::default()
+        })
+        .credentials(Some("us-east-1"))
+        .await;
+        assert!(imds_v6.is_err_and(|e| e.message.contains("hop limit")));
+
+        // Profile with unparseable credential_process & empty credential_process
+        let creds_bad_proc = tmp.path().join("bad_proc");
+        std::fs::write(
+            &creds_bad_proc,
+            "[default]\ncredential_process = \"unterminated\n",
+        )?;
+        let proc_err = AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: AwsEnvironment::Given(std::collections::BTreeMap::from([(
+                "AWS_SHARED_CREDENTIALS_FILE".to_owned(),
+                creds_bad_proc.to_string_lossy().into_owned(),
+            )])),
+            sources: vec![AwsCredentialSource::Profile],
+            home_directory: Some(tmp.path().to_string_lossy().into_owned()),
+            ..AwsChainOptions::default()
+        })
+        .credentials(Some("us-east-1"))
+        .await;
+        assert!(proc_err.is_err_and(|e| e.message.contains("is not one program")));
+
+        let creds_empty_proc = tmp.path().join("empty_proc");
+        std::fs::write(&creds_empty_proc, "[default]\ncredential_process = \"\"\n")?;
+        let proc_empty = AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: AwsEnvironment::Given(std::collections::BTreeMap::from([(
+                "AWS_SHARED_CREDENTIALS_FILE".to_owned(),
+                creds_empty_proc.to_string_lossy().into_owned(),
+            )])),
+            sources: vec![AwsCredentialSource::Profile],
+            home_directory: Some(tmp.path().to_string_lossy().into_owned()),
+            ..AwsChainOptions::default()
+        })
+        .credentials(Some("us-east-1"))
+        .await;
+        assert!(proc_empty.is_err_and(|e| e.message.contains("is empty")));
+
+        Ok(())
+    }
 }

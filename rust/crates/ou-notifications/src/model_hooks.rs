@@ -1205,3 +1205,113 @@ pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookReg
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+mod model_hooks_unit_tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::{Json, Router};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn str_field_zoom_revoke_errors_and_default_hooks(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // str_field with wrapped {"value": "..."} and blank/non-string
+        let mut map = Map::new();
+        map.insert("wrapped".to_owned(), json!({ "value": "  trimmed  " }));
+        map.insert("blank".to_owned(), json!({ "value": "   " }));
+        map.insert("num".to_owned(), json!(7));
+        assert_eq!(non_empty_field_str(&map, "wrapped"), Some("trimmed"));
+        assert_eq!(non_empty_field_str(&map, "blank"), None);
+        assert_eq!(non_empty_field_str(&map, "num"), None);
+
+        // VideoCallConnectionOAuthRevocationHooks::default()
+        let _def_hooks = VideoCallConnectionOAuthRevocationHooks::default();
+
+        // Zoom OAuth revocation error paths: missing refreshToken, refresh HTTP error,
+        // refresh missing access_token, and revoke HTTP error!
+        let mode = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/oauth/token",
+                any({
+                    let mode = Arc::clone(&mode);
+                    move || {
+                        let mode = Arc::clone(&mode);
+                        async move {
+                            match mode.load(Ordering::SeqCst) {
+                                0 => (
+                                    StatusCode::BAD_REQUEST,
+                                    Json(json!({ "error": "invalid_grant" })),
+                                ),
+                                1 => (StatusCode::OK, Json(json!({ "token_type": "bearer" }))),
+                                _ => (
+                                    StatusCode::OK,
+                                    Json(json!({ "access_token": "fresh-zoom-tok" })),
+                                ),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/oauth/revoke",
+                any(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "zoom revoke failed") }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let hooks = VideoCallConnectionOAuthRevocationHooks {
+            zoom_client_id: Some("cid".to_owned()),
+            zoom_client_secret: Some("csec".to_owned()),
+            zoom_token_url: format!("{base}/oauth/token"),
+            zoom_revoke_url: format!("{base}/oauth/revoke"),
+            google_revoke_url: "http://127.0.0.1:1/revoke".to_owned(),
+        };
+
+        // 1. Expired access token + missing refreshToken
+        let row_no_ref = json!({
+            "accessToken": "old-tok",
+            "tokenExpiresAt": "2000-01-01T00:00:00Z"
+        });
+        assert!(hooks
+            .revoke_at_provider("Zoom", &row_no_ref)
+            .await
+            .is_err_and(|e| e.contains("Missing Zoom refreshToken")));
+
+        // 2. Expired access token + refresh HTTP 400
+        let row_exp = json!({
+            "accessToken": "old-tok",
+            "refreshToken": "ref-1",
+            "tokenExpiresAt": "2000-01-01T00:00:00Z"
+        });
+        mode.store(0, Ordering::SeqCst);
+        assert!(hooks
+            .revoke_at_provider("Zoom", &row_exp)
+            .await
+            .is_err_and(|e| e.contains("HTTP 400")));
+
+        // 3. Expired access token + refresh response missing access_token
+        mode.store(1, Ordering::SeqCst);
+        assert!(hooks
+            .revoke_at_provider("Zoom", &row_exp)
+            .await
+            .is_err_and(|e| e.contains("missing access_token")));
+
+        // 4. Expired access token + refresh ok + revoke HTTP 500
+        mode.store(2, Ordering::SeqCst);
+        assert!(hooks
+            .revoke_at_provider("Zoom", &row_exp)
+            .await
+            .is_err_and(|e| e.contains("Zoom revoke returned HTTP 500")));
+
+        srv.abort();
+        Ok(())
+    }
+}

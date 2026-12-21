@@ -1402,4 +1402,70 @@ mod tests {
         assert!(!is_valid_critical_alert_sound("chime"));
         assert!(!is_valid_critical_alert_sound("urgent"));
     }
+
+    #[tokio::test]
+    async fn vapid_mismatch_unified_push_detection_dns_and_receipt_queue_bounds(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Invalid VAPID private key base64url & mismatched public/private key pair
+        let pair_a = generate_vapid_key_pair()?;
+        let pair_b = generate_vapid_key_pair()?;
+        assert!(vapid_key_pair_from_b64url(&pair_a.public_key, "!!!not-base64!!!").is_err());
+        assert!(
+            vapid_key_pair_from_b64url(&pair_a.public_key, &pair_b.private_key)
+                .is_err_and(|e| e.to_string().contains("failed P-256 validation"))
+        );
+
+        // classify_push_device_type for UnifiedPush explicit type, WebPush JSON fallback, and unknown JSON fallback
+        let up_sub = serde_json::json!({
+            "endpoint": "https://ntfy.example.com/up/abc",
+            "keys": { "p256dh": pair_a.public_key, "auth": "AAAAAAAAAAAAAAAAAAAAAA" }
+        })
+        .to_string();
+        assert_eq!(
+            classify_push_device_type(Some("unified_push"), &up_sub),
+            PushTransportKind::UnifiedPush
+        );
+        assert_eq!(
+            classify_push_device_type(None, &up_sub),
+            PushTransportKind::WebPush
+        );
+        assert_eq!(
+            classify_push_device_type(None, r#"{"endpoint":"https://ntfy.example.com/up/abc"}"#),
+            PushTransportKind::ExpoAndroid
+        );
+
+        // resolve_endpoint_ips for localhost & nonexistent host
+        let ips = resolve_endpoint_ips("http://localhost:8080/push").await?;
+        assert!(!ips.is_empty());
+        assert!(
+            resolve_endpoint_ips("https://nonexistent.invalid.oneuptime.test/push")
+                .await
+                .is_err()
+        );
+
+        // enqueue_pending_expo_push_receipts enforces 10,000 cap
+        let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(64));
+        let mut entries = Vec::with_capacity(10_005);
+        for i in 0..10_005 {
+            entries.push(PendingExpoPushReceipt {
+                ticket_id: format!("t-{i}"),
+                device_token: "ExponentPushToken[x]".to_owned(),
+                project_id: None,
+                push_log_id: None,
+                user_on_call_log_timeline_id: None,
+                user_id: None,
+                sent_at_ms: 1,
+                via_relay: false,
+                relay_url: None,
+            });
+        }
+        enqueue_pending_expo_push_receipts(&cache, &entries).await?;
+        let raw = cache
+            .get(EXPO_PUSH_PENDING_KEY)
+            .await?
+            .ok_or("expected cached queue")?;
+        let kept: Vec<PendingExpoPushReceipt> = serde_json::from_str(&raw)?;
+        assert_eq!(kept.len(), 10_000);
+        Ok(())
+    }
 }

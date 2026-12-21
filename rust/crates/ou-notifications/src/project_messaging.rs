@@ -757,5 +757,23 @@ mod tests {
             not_sent_reason(PaidMessagingChannel::Sms.refusal_name()),
             "SMS not sent: This project has been blocked. Please contact your administrator."
         );
+        assert_eq!(
+            PaidMessagingChannel::Call.not_sent_words(),
+            "Call not placed"
+        );
+        assert_eq!(
+            PaidMessagingChannel::WhatsApp.not_sent_words(),
+            "WhatsApp message not sent"
+        );
+        assert_eq!(
+            PaidMessagingChannel::Telegram.not_sent_words(),
+            "Telegram message not sent"
+        );
+        let high_call_costs = MessagingCostConfig {
+            call_default_cents_per_min: 7,
+            call_high_risk_cents_per_min: 25,
+            ..MessagingCostConfig::default()
+        };
+        assert_eq!(high_call_costs.call_cost_cents("+5352345678"), 25);
     }
 }

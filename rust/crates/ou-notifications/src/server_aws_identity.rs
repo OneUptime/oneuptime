@@ -290,6 +290,14 @@ fn scrub(text: &str, secrets: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::aws_credentials::{AwsChainOptions, AwsCredentialSource, AwsEnvironment};
+    use axum::http::StatusCode;
+    use axum::routing::any;
+    use axum::Router;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
 
     #[test]
     fn the_region_is_read_as_node_reads_it() {
@@ -322,6 +330,155 @@ mod tests {
             scrub("a SECRET and TOKEN and abc", &["SECRET", "TOKEN", "abc"]),
             "a [redacted] and [redacted] and abc"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn server_aws_identity_via_mapping_and_sts_error_variants(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Test every `via` mapping branch
+        for (env_pairs, src, expected_via) in [
+            (
+                vec![],
+                AwsCredentialSource::Profile,
+                ServerAwsIdentityVia::Profile,
+            ),
+            (
+                vec![],
+                AwsCredentialSource::WebIdentity,
+                ServerAwsIdentityVia::WebIdentity,
+            ),
+            (
+                vec![],
+                AwsCredentialSource::InstanceProfile,
+                ServerAwsIdentityVia::InstanceProfile,
+            ),
+            (
+                vec![(
+                    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+                    "/v2/credentials/1",
+                )],
+                AwsCredentialSource::Container,
+                ServerAwsIdentityVia::EcsTaskRole,
+            ),
+            (
+                vec![
+                    (
+                        "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+                        "http://169.254.170.23/v1/credentials",
+                    ),
+                    (
+                        "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+                        "/var/run/secrets/eks.amazonaws.com/token",
+                    ),
+                ],
+                AwsCredentialSource::Container,
+                ServerAwsIdentityVia::EksPodIdentity,
+            ),
+            (
+                vec![(
+                    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+                    "http://127.0.0.1:8080/creds",
+                )],
+                AwsCredentialSource::Container,
+                ServerAwsIdentityVia::Container,
+            ),
+        ] {
+            let env = AwsEnvironment::Given(
+                env_pairs
+                    .into_iter()
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                    .collect::<BTreeMap<_, _>>(),
+            );
+            let chain = Arc::new(AwsDefaultCredentialChain::new(AwsChainOptions {
+                env,
+                ..AwsChainOptions::default()
+            }));
+            let check = ServerAwsIdentityCheck::new(chain, None);
+            assert_eq!(check.via_of(Some(src)), Some(expected_via));
+        }
+
+        // Mock STS returning error variants (message only, code only, plain text, missing Account)
+        let mode = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().fallback(any({
+            let mode = Arc::clone(&mode);
+            move || {
+                let mode = Arc::clone(&mode);
+                async move {
+                    match mode.load(Ordering::SeqCst) {
+                        0 => (
+                            StatusCode::FORBIDDEN,
+                            "<ErrorResponse><Error><Message>Only message</Message></Error></ErrorResponse>",
+                        ),
+                        1 => (
+                            StatusCode::FORBIDDEN,
+                            "<ErrorResponse><Error><Code>InvalidClientTokenId</Code></Error></ErrorResponse>",
+                        ),
+                        2 => (StatusCode::BAD_GATEWAY, "raw gateway error text"),
+                        _ => (
+                            StatusCode::OK,
+                            "<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::123456789012:root</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>",
+                        ),
+                    }
+                }
+            }
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let env = AwsEnvironment::Given(BTreeMap::from([
+            ("AWS_ACCESS_KEY_ID".to_owned(), "AKIA1234567890".to_owned()),
+            (
+                "AWS_SECRET_ACCESS_KEY".to_owned(),
+                "SUPERSECRETKEY1234".to_owned(),
+            ),
+        ]));
+        let chain = Arc::new(AwsDefaultCredentialChain::new(AwsChainOptions {
+            env: env.clone(),
+            sources: vec![AwsCredentialSource::Environment],
+            ..AwsChainOptions::default()
+        }));
+        let check = ServerAwsIdentityCheck::new(chain, Some(base));
+
+        for (m, expected_substr) in [
+            (0, "Only message"),
+            (1, "InvalidClientTokenId"),
+            (2, "raw gateway error text"),
+            (3, "which account"),
+        ] {
+            mode.store(m, Ordering::SeqCst);
+            let ans = check.check(Some("us-east-1")).await;
+            assert!(!ans.is_signed_in);
+            assert!(
+                ans.problem
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains(expected_substr),
+                "mode {m}: {:?}",
+                ans.problem
+            );
+        }
+
+        // Connection failure against closed port
+        let dead_chain = Arc::new(AwsDefaultCredentialChain::new(AwsChainOptions {
+            env,
+            sources: vec![AwsCredentialSource::Environment],
+            ..AwsChainOptions::default()
+        }));
+        let dead_check =
+            ServerAwsIdentityCheck::new(dead_chain, Some("http://127.0.0.1:1".to_owned()));
+        let dead_ans = dead_check.check(Some("us-east-1")).await;
+        assert!(!dead_ans.is_signed_in);
+        assert!(dead_ans
+            .problem
+            .as_deref()
+            .unwrap_or_default()
+            .contains("did not complete"));
+
+        srv.abort();
         Ok(())
     }
 }

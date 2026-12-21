@@ -239,6 +239,8 @@ fn signal_name(_: std::process::ExitStatus) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt as _;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -384,5 +386,32 @@ mod tests {
         }
         assert!(!left.exists(), "what the program started ran on");
         Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_names_map_every_known_unix_signal_and_unknown_fallback() {
+        for (sig, expected) in [
+            (1, "SIGHUP"),
+            (2, "SIGINT"),
+            (3, "SIGQUIT"),
+            (4, "SIGILL"),
+            (6, "SIGABRT"),
+            (7, "SIGBUS"),
+            (8, "SIGFPE"),
+            (9, "SIGKILL"),
+            (11, "SIGSEGV"),
+            (13, "SIGPIPE"),
+            (14, "SIGALRM"),
+            (15, "SIGTERM"),
+            (99, "a signal"),
+        ] {
+            let status = std::process::ExitStatus::from_raw(sig);
+            assert_eq!(signal_name(status), expected);
+        }
+        assert_eq!(
+            signal_name(std::process::ExitStatus::from_raw(0)),
+            "a signal"
+        );
     }
 }

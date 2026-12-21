@@ -1872,4 +1872,180 @@ mod tests {
         assert_eq!(parsed["event"], json!("test"));
         Ok(())
     }
+
+    #[tokio::test]
+    async fn custom_channel_error_classification_dns_host_and_mqtt_eof(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Error classification branches
+        assert_eq!(
+            classify_http_error("request timed out waiting"),
+            CustomChannelFailure::Timeout
+        );
+        assert_eq!(
+            classify_http_error("tcp connection refused"),
+            CustomChannelFailure::ConnectionRefused
+        );
+        assert_eq!(
+            classify_http_error("dns lookup failed"),
+            CustomChannelFailure::HostNotFound
+        );
+        assert_eq!(
+            classify_http_error("tls certificate expired"),
+            CustomChannelFailure::Certificate
+        );
+
+        // resolve_host_ips with localhost and unresolvable host
+        let ips = resolve_host_ips("localhost", 1883)
+            .await
+            .map_err(|(_, msg)| msg)?;
+        assert!(!ips.is_empty());
+        assert!(resolve_host_ips("nonexistent.invalid.oneuptime.test", 1883)
+            .await
+            .is_err_and(|(f, _)| f == CustomChannelFailure::HostNotFound));
+
+        // MQTT URL with no host & DNS lookup failure
+        let payload = json!({
+            "version": CUSTOM_CHANNEL_PAYLOAD_VERSION,
+            "event": "test",
+            "id": "e-err",
+            "channel": { "id": "ch-1", "name": "Bad MQTT" },
+            "user": { "id": "u-1", "name": "Alice", "email": "alice@example.com" }
+        });
+        let policy = SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+            ..SsrfPolicy::default()
+        };
+        let no_host_cfg = MqttChannelConfig {
+            broker_url: "mqtt:///path-only".to_owned(),
+            topic_template: "t".to_owned(),
+            qos: 0,
+            retain: false,
+            client_id_prefix: "ou".to_owned(),
+            username: None,
+            password: None,
+            ca_cert_pem: None,
+            client_cert_pem: None,
+            client_key_pem: None,
+        };
+        let r_no_host = publish_mqtt_message(
+            &policy,
+            &no_host_cfg,
+            &payload,
+            [Duration::from_millis(1), Duration::from_millis(1)],
+        )
+        .await;
+        assert_eq!(r_no_host.failure, Some(CustomChannelFailure::UrlRefused));
+
+        let bad_dns_cfg = MqttChannelConfig {
+            broker_url: "mqtt://nonexistent.invalid.oneuptime.test:1883".to_owned(),
+            ..no_host_cfg.clone()
+        };
+        let r_bad_dns = publish_mqtt_message(
+            &policy,
+            &bad_dns_cfg,
+            &payload,
+            [Duration::from_millis(1), Duration::from_millis(1)],
+        )
+        .await;
+        assert_eq!(r_bad_dns.failure, Some(CustomChannelFailure::HostNotFound));
+
+        // Direct mqtt_publish_on_stream EOF error paths at CONNACK, PUBACK, PUBREC, PUBCOMP!
+        let (s_connack, mut c_connack) = tokio::io::duplex(256);
+        drop(s_connack);
+        let res_connack = mqtt_publish_on_stream(
+            &mut c_connack,
+            "ou-test",
+            &MqttChannelConfig {
+                qos: 1,
+                ..no_host_cfg.clone()
+            },
+            "topic/1",
+            b"{}",
+        )
+        .await;
+        assert_eq!(
+            res_connack.err().map(|(f, _)| f),
+            Some(CustomChannelFailure::NoAnswer)
+        );
+
+        // QoS 1 PUBACK EOF (broker sends CONNACK then closes)
+        let (mut s_puback, mut c_puback) = tokio::io::duplex(256);
+        let puback_task = tokio::spawn(async move {
+            let mut buf = [0u8; 256];
+            let _ = s_puback.read(&mut buf).await;
+            let _ = s_puback.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
+            let _ = s_puback.read(&mut buf).await;
+        });
+        let res_puback = mqtt_publish_on_stream(
+            &mut c_puback,
+            "ou-test",
+            &MqttChannelConfig {
+                qos: 1,
+                ..no_host_cfg.clone()
+            },
+            "topic/1",
+            b"{}",
+        )
+        .await;
+        assert_eq!(
+            res_puback.err().map(|(f, _)| f),
+            Some(CustomChannelFailure::NoAnswer)
+        );
+        let _ = puback_task.await;
+
+        // QoS 2 PUBREC EOF
+        let (mut s_pubrec, mut c_pubrec) = tokio::io::duplex(256);
+        let pubrec_task = tokio::spawn(async move {
+            let mut buf = [0u8; 256];
+            let _ = s_pubrec.read(&mut buf).await;
+            let _ = s_pubrec.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
+            let _ = s_pubrec.read(&mut buf).await;
+        });
+        let res_pubrec = mqtt_publish_on_stream(
+            &mut c_pubrec,
+            "ou-test",
+            &MqttChannelConfig {
+                qos: 2,
+                ..no_host_cfg.clone()
+            },
+            "topic/2",
+            b"{}",
+        )
+        .await;
+        assert_eq!(
+            res_pubrec.err().map(|(f, _)| f),
+            Some(CustomChannelFailure::NoAnswer)
+        );
+        let _ = pubrec_task.await;
+
+        // QoS 2 PUBCOMP EOF (broker sends CONNACK + PUBREC then closes)
+        let (mut s_pubcomp, mut c_pubcomp) = tokio::io::duplex(256);
+        let pubcomp_task = tokio::spawn(async move {
+            let mut buf = [0u8; 256];
+            let _ = s_pubcomp.read(&mut buf).await;
+            let _ = s_pubcomp.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
+            let _ = s_pubcomp.read(&mut buf).await;
+            let _ = s_pubcomp.write_all(&[0x50, 0x02, 0x00, 0x01]).await;
+            let _ = s_pubcomp.read(&mut buf).await;
+        });
+        let res_pubcomp = mqtt_publish_on_stream(
+            &mut c_pubcomp,
+            "ou-test",
+            &MqttChannelConfig {
+                qos: 2,
+                ..no_host_cfg
+            },
+            "topic/2",
+            b"{}",
+        )
+        .await;
+        assert_eq!(
+            res_pubcomp.err().map(|(f, _)| f),
+            Some(CustomChannelFailure::NoAnswer)
+        );
+        let _ = pubcomp_task.await;
+
+        Ok(())
+    }
 }

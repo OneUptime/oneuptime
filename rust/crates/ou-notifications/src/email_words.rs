@@ -1406,3 +1406,51 @@ pub fn mailto_href(address: &str) -> String {
         None => format!("mailto:{}", encode_uri_component(address)),
     }
 }
+
+#[cfg(test)]
+mod email_words_unit_tests {
+    use super::*;
+
+    #[test]
+    fn html_markup_walker_handles_repeated_less_than_raw_text_and_unclosed_tags() {
+        // Repeated `<` before non-markup (`<<< 5`) and before real markup (`<<<p>hi</p>`)
+        let reading = HtmlMarkupReading {
+            less_than_as_text: true,
+            raw_text_elements: true,
+        };
+        let stripped =
+            replace_html_markup_as("<<< 5 and <<<p>Hello</p>", |_| String::new(), reading);
+        assert_eq!(stripped, "<<< 5 and Hello");
+
+        let dir1 = email_html_value("<p>Hello</p>");
+        assert!(dir1.starts_with("<div dir="));
+
+        // Raw text elements (`<textarea>`, `<title>`, `<script>`, `<style>`) containing `<`
+        // and both closed & unclosed end tags
+        let raw_with_lt = "<textarea>a < b << c</textarea><title>x << y</title><script>var z = 1 < 2;</script><style>a > b</style>";
+        let raw_stripped = replace_html_markup_as(raw_with_lt, |_| String::new(), reading);
+        assert!(raw_stripped.contains("a < b << c"));
+        assert!(!raw_stripped.contains("var z"));
+        let dir2 = email_html_value(raw_with_lt);
+        assert!(dir2.contains("<textarea>"));
+
+        let unclosed_raw = "<textarea>never closed < 1 <textarea>again";
+        let unclosed_stripped = replace_html_markup_as(unclosed_raw, |_| String::new(), reading);
+        assert!(unclosed_stripped.contains("never closed"));
+        let unclosed_hidden = "<script>hidden forever<script>still text";
+        assert_eq!(
+            replace_html_markup_as(unclosed_hidden, |_| String::new(), reading),
+            "hidden foreverstill text"
+        );
+        let dir3 = email_html_value(unclosed_raw);
+        assert!(dir3.contains("never closed"));
+
+        // `starts_markup` edge cases
+        assert!(starts_markup(Some(b'a')));
+        assert!(starts_markup(Some(b'/')));
+        assert!(starts_markup(Some(b'!')));
+        assert!(starts_markup(Some(b'?')));
+        assert!(!starts_markup(Some(b' ')));
+        assert!(!starts_markup(None));
+    }
+}
