@@ -47,8 +47,10 @@ use crate::dashboards_integrations::{
     platform_origin,
 };
 use crate::oauth_state::{
-    self, ConnectCallbackError, ConnectProvider, ConnectStartPage, WorkspaceOAuthFlow,
-    WorkspaceOAuthStateRecord,
+    self, ConnectCallbackError, ConnectProvider, ConnectRequestOutcome, ConnectStartPage,
+    WorkspaceOAuthFlow, WorkspaceOAuthStateRecord, CONNECT_REQUEST_OUTCOME_QUERY_PARAM,
+    CONNECT_REQUEST_QUERY_PARAM, CONNECT_REQUEST_SLACK_CHANNEL_QUERY_PARAM,
+    CONNECT_REQUEST_SLACK_TEAM_QUERY_PARAM,
 };
 use crate::state::PlatformDomainState;
 use crate::tool_import::support::encode_component;
@@ -83,10 +85,6 @@ pub const CONNECT_REQUEST_GONE_MESSAGE: &str =
 
 /// What a route that needs the app's client ID answers without it.
 const CLIENT_ID_NOT_SET: &str = "Slack App Client ID is not set";
-
-/// `CONNECT_REQUEST_QUERY_PARAM`: the press of a Connect button in Slack
-/// that a sign-in is to finish.
-const CONNECT_REQUEST_QUERY_PARAM: &str = "connect";
 
 /// The workspace type a Slack connection is stored as.
 const SLACK: &str = "Slack";
@@ -795,12 +793,30 @@ pub(crate) async fn sign_in_url(
     let Some(client_id) = state.slack_connect.client_id.as_deref() else {
         return json_error_response(StatusCode::BAD_REQUEST, CLIENT_ID_NOT_SET);
     };
-    // A sign-in started from a Connect button in Slack (`?connect=`) finishes
-    // the press behind it. This server keeps no such press, so the button is
-    // answered as one that expired, and the page offers its own Connect.
-    if query.contains_key(CONNECT_REQUEST_QUERY_PARAM) {
-        return json_error_response(StatusCode::BAD_REQUEST, CONNECT_REQUEST_GONE_MESSAGE);
-    }
+    // A sign-in started from a Connect button in Slack (`?connect=`) carries the
+    // request token forward in OAuth state so the callback verifies the Slack
+    // account matches and finishes the queued press.
+    let payload = if let Some(raw_token) = query.get(CONNECT_REQUEST_QUERY_PARAM) {
+        let valid = oauth_state::peek_connect_request(
+            state.workspace_cache.as_ref(),
+            state.config.now(),
+            raw_token,
+            SLACK,
+            &project.to_string(),
+        )
+        .await;
+        if valid.is_none() {
+            return json_error_response(StatusCode::BAD_REQUEST, CONNECT_REQUEST_GONE_MESSAGE);
+        }
+        let mut map = Map::new();
+        map.insert(
+            "connectToken".to_owned(),
+            Value::String(raw_token.trim().to_owned()),
+        );
+        Some(map)
+    } else {
+        None
+    };
     let created = match oauth_state::create_oauth_state(
         state.oauth_state_cache.as_ref(),
         &state.config,
@@ -810,7 +826,7 @@ pub(crate) async fn sign_in_url(
         &user.to_string(),
         ConnectStartPage::from_query(query.get("from").map(String::as_str)),
         false,
-        None,
+        payload,
     )
     .await
     {
@@ -1091,6 +1107,35 @@ async fn finish_sign_in(
     if slack_user_id.is_empty() {
         return Err(could_not_finish("Slack's ID token named no Slack user."));
     }
+    // Started from a Connect button in Slack: verify the signed-in Slack user is the
+    // one that pressed it BEFORE saving any account link.
+    let connect_token = record
+        .payload
+        .as_ref()
+        .and_then(|p| p.get("connectToken"))
+        .and_then(Value::as_str);
+    let peeked_connect_request = match connect_token {
+        Some(token) => {
+            oauth_state::peek_connect_request(
+                state.workspace_cache.as_ref(),
+                state.config.now(),
+                token,
+                SLACK,
+                &record.project_id,
+            )
+            .await
+        }
+        None => None,
+    };
+    if let Some(ref req) = peeked_connect_request {
+        if req.workspace_user_id != slack_user_id {
+            return Err(refused(
+                ConnectCallbackError::SlackOtherAccount,
+                "The Slack account signed in is not the one that pressed the Connect button.",
+            ));
+        }
+    }
+
     save_person_link(
         pool,
         project,
@@ -1105,7 +1150,115 @@ async fn finish_sign_in(
     // The app's Home tab, which asked them to connect, fills in (`SlackHome`) while the browser
     // is already on its way back.
     refresh_home_after_connect(state, pool, project, slack_user_id);
-    Ok(back_to_page(state, record))
+
+    let Some(token) = connect_token else {
+        return Ok(back_to_page(state, record));
+    };
+    let params = finish_slack_connect_request(
+        state,
+        pool,
+        project,
+        user,
+        token,
+        peeked_connect_request.is_some(),
+        &connection,
+        &slack,
+    )
+    .await;
+    Ok(back_to_page_with_params(state, record, &params))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_slack_connect_request(
+    state: &PlatformDomainState,
+    pool: &PgPool,
+    project: Uuid,
+    user: Uuid,
+    token: &str,
+    was_peeked: bool,
+    connection: &ProjectConnection,
+    slack: &SlackClient,
+) -> Vec<(String, String)> {
+    let spent = if was_peeked {
+        oauth_state::take_connect_request(
+            state.workspace_lock_cache.as_ref(),
+            state.config.now(),
+            token,
+            SLACK,
+            &project.to_string(),
+        )
+        .await
+    } else {
+        None
+    };
+    let Some(request) = spent else {
+        return vec![(
+            CONNECT_REQUEST_OUTCOME_QUERY_PARAM.to_owned(),
+            ConnectRequestOutcome::Expired.as_str().to_owned(),
+        )];
+    };
+
+    let (outcome, answer_text) =
+        oauth_state::complete_connect_request(state, pool, project, user, &request).await;
+
+    let mut delivered = false;
+    if !connection.auth_token.is_empty() {
+        if let Some(channel_id) = request
+            .slack
+            .as_ref()
+            .and_then(|s| s.channel_id.as_deref())
+            .filter(|c| !c.is_empty())
+        {
+            delivered = slack
+                .chat_post_ephemeral(
+                    &connection.auth_token,
+                    channel_id,
+                    &request.workspace_user_id,
+                    &answer_text,
+                    None,
+                )
+                .await
+                .is_ok();
+        }
+    }
+
+    let final_outcome = if outcome.points_to_chat_answer()
+        && request
+            .slack
+            .as_ref()
+            .and_then(|s| s.channel_id.as_deref())
+            .is_some()
+        && !delivered
+    {
+        ConnectRequestOutcome::NotAnswered
+    } else {
+        outcome
+    };
+
+    let mut params = vec![(
+        CONNECT_REQUEST_OUTCOME_QUERY_PARAM.to_owned(),
+        final_outcome.as_str().to_owned(),
+    )];
+    if let Some(ref slack_place) = request.slack {
+        let back_to = slack_place
+            .channel_id
+            .as_deref()
+            .or(slack_place.direct_message_channel_id.as_deref());
+        let team = slack_place.team_id.as_deref();
+        if let (Some(ch), Some(tm)) = (back_to, team) {
+            if oauth_state::is_valid_slack_id(ch) && oauth_state::is_valid_slack_id(tm) {
+                params.push((
+                    CONNECT_REQUEST_SLACK_CHANNEL_QUERY_PARAM.to_owned(),
+                    ch.to_owned(),
+                ));
+                params.push((
+                    CONNECT_REQUEST_SLACK_TEAM_QUERY_PARAM.to_owned(),
+                    tm.to_owned(),
+                ));
+            }
+        }
+    }
+    params
 }
 
 /// Draws the Slack Home tab of somebody who has just connected their Slack account
@@ -1139,12 +1292,24 @@ fn refresh_home_after_connect(
 
 /// The page the connection started from, the connection made.
 fn back_to_page(state: &PlatformDomainState, record: &WorkspaceOAuthStateRecord) -> Response {
+    back_to_page_with_params(state, record, &[])
+}
+
+fn back_to_page_with_params(
+    state: &PlatformDomainState,
+    record: &WorkspaceOAuthStateRecord,
+    params: &[(String, String)],
+) -> Response {
+    let borrowed: Vec<(&str, &str)> = params
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     oauth_state::redirect_response(&oauth_state::page_url(
         &state.config,
         ConnectProvider::Slack,
         &record.project_id,
         record.start_page,
-        &[],
+        &borrowed,
     ))
 }
 
