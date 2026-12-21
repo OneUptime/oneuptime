@@ -284,7 +284,7 @@ pub(super) async fn load_excluded_exception_fingerprints(
     state: &AnalyticsApiState,
     project_id: &str,
     body: &Map<String, Value>,
-) -> Vec<String> {
+) -> Result<Vec<String>, AnalyticsApiError> {
     let include_resolved = body
         .get("includeResolved")
         .and_then(Value::as_bool)
@@ -294,13 +294,13 @@ pub(super) async fn load_excluded_exception_fingerprints(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if include_resolved && include_archived {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let Some(pool) = state.pg_pool() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     if Uuid::parse_str(project_id).is_err() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let sql = match (!include_resolved, !include_archived) {
         (true, true) => {
@@ -322,13 +322,17 @@ pub(super) async fn load_excluded_exception_fingerprints(
                  AND "isArchived" = true AND "fingerprint" IS NOT NULL
                ORDER BY "lastSeenAt" DESC NULLS LAST LIMIT 1000"#
         }
-        (false, false) => return Vec::new(),
+        (false, false) => return Ok(Vec::new()),
     };
     sqlx::query_scalar::<_, String>(sql)
         .bind(project_id)
         .fetch_all(pool)
         .await
-        .unwrap_or_default()
+        .map_err(|err| {
+            AnalyticsApiError::Internal(format!(
+                "Failed to load excluded exception fingerprints: {err}"
+            ))
+        })
 }
 
 pub(super) async fn exceptions_monitor_preview(
@@ -343,7 +347,8 @@ pub(super) async fn exceptions_monitor_preview(
         .and_then(Value::as_i64)
         .unwrap_or(300)
         .clamp(5, 86_400);
-    let excluded_fps = load_excluded_exception_fingerprints(&st, &req.project_id, &req.body).await;
+    let excluded_fps =
+        load_excluded_exception_fingerprints(&st, &req.project_id, &req.body).await?;
     run_bucketed_monitor_preview(&st, SIG_EXCEPTION, &req, window_secs, &excluded_fps).await
 }
 
@@ -375,7 +380,7 @@ pub(super) async fn exceptions_monitor_preview_list(
     let skip = q.skip.unwrap_or(0);
     let limit = q.limit.unwrap_or(20).clamp(1, 200);
     let excluded_fps =
-        load_excluded_exception_fingerprints(&st, &req.project_id, monitor_obj).await;
+        load_excluded_exception_fingerprints(&st, &req.project_id, monitor_obj).await?;
 
     let mut stmt = Statement::from_sql(
         "SELECT _id, createdAt, projectId, primaryEntityId, primaryEntityType, time, \
