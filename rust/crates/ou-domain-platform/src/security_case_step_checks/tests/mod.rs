@@ -1,6 +1,14 @@
 //! Unit tests for Security Case Response Plan builder, step-check helpers,
 //! settling/wording/bucketing logic, and all 13 `decide_*` functions.
 
+mod account_changes_and_policy;
+mod account_fixes;
+mod aws_iam_unit;
+mod containment_and_network;
+mod fix_route;
+mod response_plan;
+mod types_and_buckets;
+
 use crate::security_case_connections::match_rules::{
     SECURITY_LOG_RESOURCE_ID_ATTRIBUTE, SECURITY_LOG_RESOURCE_TYPE_ATTRIBUTE,
 };
@@ -43,32 +51,229 @@ use crate::security_case_step_checks::types::{
     AccountChangeFacts, AccountChangePolicyDocument, AccountChangeState, AccountChangesReading,
     AccountFixFacts, AccountFixReading, AccountProductAnswer, AddressBlockEvidence,
     AddressCoverage, AddressCoverageReading, AddressFactsReading, AddressRequestsReading,
-    ContainmentProductAnswer, ContainmentStateReading, EvidenceBuilder, FixChangesReading,
-    FixPullRequest, IndicatorBlock, IndicatorBlockDestination, IndicatorBlockReading,
-    MonitorOutage, MonitorSummary, MonitorsDownReading, ProductContainment, ProductContainmentHow,
-    ProductContainmentReading, RouteAttackCounts, RouteAttacksReading,
-    SecurityCaseStepCheckEvidence, SecurityCaseStepCheckState, SentenceExtras, StepCheckResult,
-    StepCheckTarget,
+    ContainmentProductAnswer, ContainmentStateReading, EvidenceBuilder, EvidenceReadError,
+    FixChangesReading, FixPullRequest, IndicatorBlock, IndicatorBlockDestination,
+    IndicatorBlockReading, MonitorOutage, MonitorSummary, MonitorsDownReading, ProductContainment,
+    ProductContainmentHow, ProductContainmentReading, RouteAttackCounts, RouteAttacksReading,
+    SecurityCaseStepCheckEvidence, SecurityCaseStepCheckState, SentenceExtras, StepCheckEvidence,
+    StepCheckResult, StepCheckTarget,
 };
 use crate::security_connections::crowdsec_own_address::CROWDSEC_OWN_ADDRESS_RULE_NAME;
 use crate::security_signals::entities::{
     SecurityEntity, ENTITY_HOST, ENTITY_IP_ADDRESS, ENTITY_USER,
 };
+use async_trait::async_trait;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ou_code_host::pull_request_state::PullRequestState;
 use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
 use ou_security_connectors::containment::ContainmentAction;
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
-fn dt(y: i32, m: u32, d: u32, h: u32, min: u32, s: u32) -> Result<DateTime<Utc>, &'static str> {
+pub(super) struct MockEvidence {
+    pub(super) address_requests: Result<AddressRequestsReading, EvidenceReadError>,
+    pub(super) address_count: Result<i64, EvidenceReadError>,
+    pub(super) coverage: Result<AddressCoverageReading, EvidenceReadError>,
+    pub(super) address_blocks: Result<Vec<AddressBlockEvidence>, EvidenceReadError>,
+    pub(super) indicator_blocks: Result<IndicatorBlockReading, EvidenceReadError>,
+    pub(super) user_state: Result<ContainmentStateReading, EvidenceReadError>,
+    pub(super) host_state: Result<ContainmentStateReading, EvidenceReadError>,
+    pub(super) monitors_down: Result<MonitorsDownReading, EvidenceReadError>,
+    pub(super) address_facts: Result<AddressFactsReading, EvidenceReadError>,
+    pub(super) route_attacks_queue: Mutex<Vec<Result<RouteAttacksReading, EvidenceReadError>>>,
+    pub(super) fix_changes: Result<FixChangesReading, EvidenceReadError>,
+    pub(super) account_credentials: Result<AccountFixReading, EvidenceReadError>,
+    pub(super) account_mfa: Result<AccountFixReading, EvidenceReadError>,
+    pub(super) kept_events: Result<Vec<Value>, EvidenceReadError>,
+    pub(super) account_changes: Result<AccountChangesReading, EvidenceReadError>,
+}
+
+impl Default for MockEvidence {
+    fn default() -> Self {
+        let now = Utc::now();
+        Self {
+            address_requests: Ok(AddressRequestsReading {
+                address: String::new(),
+                window_start: now,
+                window_end: now,
+                since: None,
+                total: 0,
+                first_seen_at: None,
+                last_seen_at: None,
+                after_since: 0,
+                first_after_since: None,
+                rejected: 0,
+                through: 0,
+                unknown: 0,
+                through_after_since: 0,
+                first_through_after_since: None,
+                recent: 0,
+                through_trace_ids: Vec::new(),
+            }),
+            address_count: Ok(0),
+            coverage: Ok(AddressCoverageReading::default()),
+            address_blocks: Ok(Vec::new()),
+            indicator_blocks: Ok(IndicatorBlockReading::default()),
+            user_state: Ok(ContainmentStateReading {
+                answers: Vec::new(),
+            }),
+            host_state: Ok(ContainmentStateReading {
+                answers: Vec::new(),
+            }),
+            monitors_down: Ok(MonitorsDownReading::default()),
+            address_facts: Ok(AddressFactsReading::default()),
+            route_attacks_queue: Mutex::new(Vec::new()),
+            fix_changes: Ok(FixChangesReading::default()),
+            account_credentials: Ok(AccountFixReading::default()),
+            account_mfa: Ok(AccountFixReading::default()),
+            kept_events: Ok(Vec::new()),
+            account_changes: Ok(AccountChangesReading::default()),
+        }
+    }
+}
+
+#[async_trait]
+impl StepCheckEvidence for MockEvidence {
+    async fn read_address_requests(
+        &self,
+        _address: &str,
+        _start: DateTime<Utc>,
+        _end: DateTime<Utc>,
+        _since: Option<DateTime<Utc>>,
+    ) -> Result<AddressRequestsReading, EvidenceReadError> {
+        self.address_requests.clone()
+    }
+
+    async fn count_address_requests(
+        &self,
+        _address: &str,
+        _start: DateTime<Utc>,
+        _end: DateTime<Utc>,
+    ) -> Result<i64, EvidenceReadError> {
+        self.address_count.clone()
+    }
+
+    async fn read_address_coverage(&self) -> Result<AddressCoverageReading, EvidenceReadError> {
+        self.coverage.clone()
+    }
+
+    async fn read_address_blocks(
+        &self,
+        _address: &str,
+    ) -> Result<Vec<AddressBlockEvidence>, EvidenceReadError> {
+        self.address_blocks.clone()
+    }
+
+    async fn read_indicator_blocks(
+        &self,
+        _value: &str,
+    ) -> Result<IndicatorBlockReading, EvidenceReadError> {
+        self.indicator_blocks.clone()
+    }
+
+    async fn read_user_state(
+        &self,
+        _user: &str,
+    ) -> Result<ContainmentStateReading, EvidenceReadError> {
+        self.user_state.clone()
+    }
+
+    async fn read_host_state(
+        &self,
+        _host: &str,
+    ) -> Result<ContainmentStateReading, EvidenceReadError> {
+        self.host_state.clone()
+    }
+
+    async fn read_monitors_down(&self) -> Result<MonitorsDownReading, EvidenceReadError> {
+        self.monitors_down.clone()
+    }
+
+    async fn read_address_facts(
+        &self,
+        _address: &str,
+    ) -> Result<AddressFactsReading, EvidenceReadError> {
+        self.address_facts.clone()
+    }
+
+    async fn read_route_attacks(
+        &self,
+        scope: &RouteAttackScope,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        split_at: Option<DateTime<Utc>>,
+        settled_at: Option<DateTime<Utc>>,
+    ) -> Result<RouteAttacksReading, EvidenceReadError> {
+        let mut queue = self.route_attacks_queue.lock();
+        if !queue.is_empty() {
+            return queue.remove(0);
+        }
+        Ok(RouteAttacksReading {
+            scope: scope.clone(),
+            window_start: start,
+            window_end: end,
+            split_at,
+            settled_at,
+            before: RouteAttackCounts::default(),
+            after: RouteAttackCounts::default(),
+            all: RouteAttackCounts::default(),
+            last_through_at: None,
+            last_harm_at: None,
+            first_through_after_at: None,
+            first_harm_after_at: None,
+            through_after_trace_ids: Vec::new(),
+            edge_stopped_after: 0,
+        })
+    }
+
+    async fn read_fix_changes(
+        &self,
+        _service_ids: &[String],
+        _since: DateTime<Utc>,
+    ) -> Result<FixChangesReading, EvidenceReadError> {
+        self.fix_changes.clone()
+    }
+
+    async fn read_account_credentials(
+        &self,
+        _user: &str,
+        _since: DateTime<Utc>,
+    ) -> Result<AccountFixReading, EvidenceReadError> {
+        self.account_credentials.clone()
+    }
+
+    async fn read_account_mfa(&self, _user: &str) -> Result<AccountFixReading, EvidenceReadError> {
+        self.account_mfa.clone()
+    }
+
+    async fn read_kept_events(&self) -> Result<Vec<Value>, EvidenceReadError> {
+        self.kept_events.clone()
+    }
+
+    async fn read_account_changes(
+        &self,
+        _changes: &[AccountChange],
+    ) -> Result<AccountChangesReading, EvidenceReadError> {
+        self.account_changes.clone()
+    }
+}
+
+pub(super) fn dt(
+    y: i32,
+    m: u32,
+    d: u32,
+    h: u32,
+    min: u32,
+    s: u32,
+) -> Result<DateTime<Utc>, &'static str> {
     Utc.with_ymd_and_hms(y, m, d, h, min, s)
         .single()
         .ok_or("invalid test datetime")
 }
 
-fn empty_target(key: &'static str, value: &str) -> StepCheckTarget {
+pub(super) fn empty_target(key: &'static str, value: &str) -> StepCheckTarget {
     StepCheckTarget {
         step: ResponseStep {
             key: key.to_string(),
@@ -97,7 +302,7 @@ fn empty_target(key: &'static str, value: &str) -> StepCheckTarget {
     }
 }
 
-fn prev_check(
+pub(super) fn prev_check(
     key: &str,
     state: SecurityCaseStepCheckState,
     state_since: DateTime<Utc>,
@@ -118,7 +323,7 @@ fn prev_check(
     }
 }
 
-fn sample_detection(
+pub(super) fn sample_detection(
     events: Vec<Value>,
     outcomes: BTreeMap<String, u64>,
 ) -> SecurityCaseMatchedDetectionJson {

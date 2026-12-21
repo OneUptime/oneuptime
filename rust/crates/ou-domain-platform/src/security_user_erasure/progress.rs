@@ -220,3 +220,91 @@ pub fn get_events_unnamed(progress: &SecurityUserErasureProgress) -> u64 {
         .named_events
         .saturating_add(progress.unnamed_findings.max(current_findings))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn read_erasure_progress_parses_all_nested_passes_and_rejects_malformed_fields() {
+        assert_eq!(
+            read_erasure_progress(None),
+            SecurityUserErasureProgress::default()
+        );
+        assert_eq!(
+            read_erasure_progress(Some(&json!("not-an-object"))),
+            SecurityUserErasureProgress::default()
+        );
+        assert_eq!(parse_time_ms(None), 0);
+        assert_eq!(parse_time_ms(Some("")), 0);
+        assert_eq!(parse_time_ms(Some("not-a-time")), 0);
+        assert!(parse_time_ms(Some("2026-04-10T10:00:00.000Z")) > 0);
+
+        // Full progress round-trip with string & float counts, check, tell (Names/Records/Events), findings + cursor
+        for (step_name, expected_step) in [
+            ("Names", SecurityUserErasureTellStep::Names),
+            ("Records", SecurityUserErasureTellStep::Records),
+            ("Events", SecurityUserErasureTellStep::Events),
+        ] {
+            let raw = json!({
+                "toldAt": "2026-04-10T10:00:00.000Z",
+                "checkedAt": "invalid-date",
+                "check": {
+                    "startedAt": "2026-04-10T10:01:00.000Z",
+                    "readFrom": "2026-04-10T09:00:00.000Z"
+                },
+                "tell": {
+                    "startedAt": "2026-04-10T10:02:00.000Z",
+                    "step": step_name,
+                    "readFrom": "2026-04-10T08:00:00.000Z",
+                    "namedEvents": "12",
+                    "stamps": 3.7
+                },
+                "namedEvents": 5,
+                "cleanSince": "2026-04-10T10:05:00.000Z",
+                "unnamedFindings": "4",
+                "findings": {
+                    "number": 0,
+                    "startedAt": "2026-04-10T10:06:00.000Z",
+                    "after": { "time": "1700000000000000000", "id": "f-1" },
+                    "changed": 2,
+                    "unnamed": 9,
+                    "isFinal": true,
+                    "endedAt": "2026-04-10T10:07:00.000Z"
+                }
+            });
+            let parsed = read_erasure_progress(Some(&raw));
+            assert_eq!(parsed.checked_at, None);
+            assert!(parsed.check.is_some());
+            assert_eq!(parsed.tell.as_ref().map(|t| t.step), Some(expected_step));
+            assert_eq!(parsed.tell.as_ref().map(|t| t.named_events), Some(12));
+            assert_eq!(parsed.tell.as_ref().map(|t| t.stamps), Some(3));
+            assert_eq!(parsed.findings.as_ref().map(|f| f.number), Some(1));
+            assert_eq!(
+                parsed.findings.as_ref().and_then(|f| f.after.as_ref()),
+                Some(&FindingsCursor {
+                    time: "1700000000000000000".to_string(),
+                    id: "f-1".to_string(),
+                })
+            );
+            assert_eq!(get_events_unnamed(&parsed), 14);
+            let stored = to_stored_erasure_progress(&parsed);
+            assert_eq!(read_erasure_progress(Some(&stored)), parsed);
+        }
+
+        // Unknown tell step & invalid cursor rejected cleanly
+        let bad = json!({
+            "tell": { "startedAt": "2026-04-10T10:00:00Z", "step": "Bogus" },
+            "findings": {
+                "startedAt": "2026-04-10T10:00:00Z",
+                "after": { "time": "abc", "id": "f-1" }
+            },
+            "namedEvents": -5
+        });
+        let p = read_erasure_progress(Some(&bad));
+        assert!(p.tell.is_none());
+        assert!(p.findings.as_ref().and_then(|f| f.after.as_ref()).is_none());
+        assert_eq!(p.named_events, 0);
+    }
+}
