@@ -336,12 +336,14 @@ pub(super) async fn log_remediation_button_press(
     alert_id: Option<Uuid>,
 ) {
     let now = Utc::now();
-    let _ = sqlx::query(
+    let message = format!("User pressed button: {button_action}");
+    if let Err(err) = sqlx::query(
         r#"INSERT INTO "WorkspaceNotificationLog"
                ("_id", "createdAt", "updatedAt", "version", "projectId", "workspaceType",
-                "channelId", "userId", "actionType", "actionSummary", "status",
+                "channelId", "userId", "actionType", "message", "status", "statusMessage",
                 "incidentId", "alertId")
-           VALUES ($1, $2, $2, 1, $3, $4, $5, $6, 'ButtonPressed', $7, 'Success', $8, $9)"#,
+           VALUES ($1, $2, $2, 1, $3, $4, $5, $6, 'ButtonPressed', $7, 'Success',
+                   'Button interaction completed', $8, $9)"#,
     )
     .bind(Uuid::new_v4())
     .bind(now)
@@ -349,11 +351,20 @@ pub(super) async fn log_remediation_button_press(
     .bind(workspace_type.as_str())
     .bind(channel_id)
     .bind(user_id)
-    .bind(button_action)
+    .bind(&message)
     .bind(incident_id)
     .bind(alert_id)
     .execute(pool)
-    .await;
+    .await
+    {
+        tracing::warn!(
+            %project_id,
+            %user_id,
+            button_action,
+            error = %err,
+            "Failed to record remediation button press in WorkspaceNotificationLog"
+        );
+    }
 }
 
 /// Handles a press of `ViewApproveRemediation`, `SubmitApproveRemediation`, or

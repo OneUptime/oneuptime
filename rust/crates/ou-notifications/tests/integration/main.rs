@@ -90,6 +90,7 @@ mod slack_blocks;
 mod slack_client;
 mod slack_teams_e2e;
 mod slack_teams_goldens;
+mod slack_teams_home_and_bot_posts_pg;
 mod slack_uninstall_pg;
 mod sms_or_call_auto_recharge;
 mod smtp_egress;
