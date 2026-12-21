@@ -528,40 +528,48 @@ pub(crate) fn last_postgres_hostaddr(connection_string: &str) -> Result<Option<S
         Ok(named_hosts(&url, &["hostaddr"])
             .into_iter()
             .flat_map(|v| v.split(',').map(str::to_string).collect::<Vec<_>>())
-            .filter(|v| !v.is_empty())
-            .next_back())
+            .rfind(|v| !v.is_empty()))
     } else {
         let pairs = parse_libpq_pairs(value)?;
         Ok(pairs
             .into_iter()
             .filter(|(k, _)| k == "hostaddr")
             .flat_map(|(_, v)| v.split(',').map(str::to_string).collect::<Vec<_>>())
-            .filter(|v| !v.is_empty())
-            .next_back())
+            .rfind(|v| !v.is_empty()))
     }
 }
 
 /// Validates a PostgreSQL/Redshift connection string (refusing file-reading parameters, socket
-/// paths, and unsafe `options=`) and resolves the guard-approved IP addresses for dialing while
-/// ensuring any explicit `hostaddr` and every host named in the connection string was approved.
+/// paths, and unsafe `options=`) and verifies every host/hostaddr named in the string is approved
+/// in `approved` before the driver parses the string.
+pub(crate) fn verify_postgres_hosts_approved(
+    engine: &str,
+    connection_string: &str,
+    approved: &ApprovedHosts,
+) -> Result<(), String> {
+    let hosts = database_connection_hosts(engine, connection_string)?;
+    for host in &hosts {
+        if approved.addresses_of(host).is_none_or(<[IpAddr]>::is_empty) {
+            return Err(format!("Database host {host} could not be reached."));
+        }
+    }
+    Ok(())
+}
+
+/// Resolves the guard-approved IP addresses for dialing a parsed `PgConnectOptions`, ensuring
+/// any explicit `hostaddr` and every host named in `connection_string` was approved.
 pub(crate) fn resolve_postgres_approved_addresses<'a>(
     engine: &str,
     connection_string: &str,
     options: &sqlx::postgres::PgConnectOptions,
     approved: &'a ApprovedHosts,
 ) -> Result<&'a [IpAddr], String> {
-    let hosts = database_connection_hosts(engine, connection_string)?;
+    verify_postgres_hosts_approved(engine, connection_string, approved)?;
     if let Some(addr) = last_postgres_hostaddr(connection_string)? {
-        let addresses = approved
+        return approved
             .addresses_of(&addr)
             .filter(|addrs| !addrs.is_empty())
-            .ok_or_else(|| format!("Database host {addr} could not be reached."))?;
-        for host in &hosts {
-            if approved.addresses_of(host).is_none_or(<[IpAddr]>::is_empty) {
-                return Err(format!("Database host {host} could not be reached."));
-            }
-        }
-        return Ok(addresses);
+            .ok_or_else(|| format!("Database host {addr} could not be reached."));
     }
     let host = options.get_host();
     approved

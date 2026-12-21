@@ -10,7 +10,7 @@
 use crate::data_observability::asset_facts::{asset_kind, data_table_key};
 use crate::data_observability::check_planner::CheckLimits;
 use crate::data_observability::collection::{
-    database_connection_hosts, resolve_postgres_approved_addresses, ApprovedHosts,
+    resolve_postgres_approved_addresses, verify_postgres_hosts_approved, ApprovedHosts,
 };
 use crate::data_observability::engines::http::EngineError;
 use crate::data_observability::engines::{
@@ -157,7 +157,8 @@ impl RedshiftCatalog {
         connection_string: &str,
         approved: &ApprovedHosts,
     ) -> Result<Self, EngineError> {
-        database_connection_hosts("redshift", connection_string).map_err(EngineError::plain)?;
+        verify_postgres_hosts_approved("redshift", connection_string, approved)
+            .map_err(EngineError::plain)?;
         let normalized = normalize_redshift_connection_string(connection_string);
         let options = PgConnectOptions::from_str(&normalized)
             .map_err(|e| EngineError::plain(e.to_string()))?
@@ -492,17 +493,19 @@ mod tests {
             "expected file-param refusal, got: {file_err}"
         );
 
-        let hostaddr_err = RedshiftCatalog::open(
+        for payload in [
             "host=cluster.example.com hostaddr=169.254.169.254 dbname=dev",
-            &approved,
-        )
-        .await
-        .err()
-        .map(EngineError::into_message)
-        .unwrap_or_default();
-        assert_eq!(
-            hostaddr_err,
-            "Database host 169.254.169.254 could not be reached."
-        );
+            "redshift://u:p@cluster.example.com:5439/dev?hostaddr=169.254.169.254",
+        ] {
+            let hostaddr_err = RedshiftCatalog::open(payload, &approved)
+                .await
+                .err()
+                .map(EngineError::into_message)
+                .unwrap_or_default();
+            assert_eq!(
+                hostaddr_err, "Database host 169.254.169.254 could not be reached.",
+                "{payload}"
+            );
+        }
     }
 }

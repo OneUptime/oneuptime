@@ -18,7 +18,7 @@ use crate::data_observability::check_planner::{
     CheckLimits, PlannedDataCheck, PlannedFreshnessRead, PlannedSample,
 };
 use crate::data_observability::collection::{
-    database_connection_hosts, parse_libpq_pairs, resolve_postgres_approved_addresses,
+    parse_libpq_pairs, resolve_postgres_approved_addresses, verify_postgres_hosts_approved,
     ApprovedHosts,
 };
 use crate::data_observability::engines::athena::read_athena_connection;
@@ -693,7 +693,8 @@ pub(crate) async fn open_session(
 ) -> Result<ReadOnlySession, SessionError> {
     match engine {
         "postgresql" => {
-            database_connection_hosts("postgresql", connection_string).map_err(SessionError)?;
+            verify_postgres_hosts_approved("postgresql", connection_string, approved)
+                .map_err(SessionError)?;
             let options =
                 PgConnectOptions::from_str(connection_string.trim()).map_err(SessionError::from)?;
             let addresses = resolve_postgres_approved_addresses(
@@ -1447,18 +1448,19 @@ mod tests {
             "expected file-param refusal, got: {file_err}"
         );
 
-        let hostaddr_err = open_session(
-            "postgresql",
+        for payload in [
             "host=db.example.com hostaddr=169.254.169.254 dbname=app",
-            &approved,
-        )
-        .await
-        .err()
-        .map(|e| e.0)
-        .unwrap_or_default();
-        assert_eq!(
-            hostaddr_err,
-            "Database host 169.254.169.254 could not be reached."
-        );
+            "postgres://u:p@db.example.com/app?hostaddr=169.254.169.254",
+        ] {
+            let hostaddr_err = open_session("postgresql", payload, &approved)
+                .await
+                .err()
+                .map(|e| e.0)
+                .unwrap_or_default();
+            assert_eq!(
+                hostaddr_err, "Database host 169.254.169.254 could not be reached.",
+                "{payload}"
+            );
+        }
     }
 }
