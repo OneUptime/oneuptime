@@ -4877,9 +4877,13 @@ dependencies = [
  "ou-cache",
  "ou-config",
  "ou-crypto",
+ "ou-db-ch",
  "ou-db-pg",
+ "ou-markdown",
  "ou-schema-ir",
  "ou-testkit",
+ "ou-tz",
+ "rcgen",
  "regex-automata",
  "serde",
  "serde_json",
@@ -4888,6 +4892,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]

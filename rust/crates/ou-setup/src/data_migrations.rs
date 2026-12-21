@@ -4,20 +4,25 @@
 //! time under the data migration lock, and the version the database is
 //! migrated to (`MigratedVersion.record`).
 //!
-//! Every data migration the Node release ships comes with the baseline but
-//! one: `UpdateGlobalConfigFromEnv`, which a database an earlier Rust
-//! release made does not have, and which this step runs as the Node
-//! release does ([`crate::global_config`]).
+//! Every data migration the Node release ships before `18.0.0` comes with
+//! the baseline. The 25 data migrations introduced in `18.0.0`..`18.7.0`
+//! ([`crate::migrations_18x`]) and `UpdateGlobalConfigFromEnv`
+//! ([`crate::global_config`]) are run in order by this step whenever a
+//! database upgrading from an earlier `18.x` release does not yet record
+//! them.
 
 use crate::failure_log::{record_migration_failure, MigrationFailureType};
 use crate::global_config::{
     update_global_config_from_env, CapacitySeed, UPDATE_GLOBAL_CONFIG_FROM_ENV,
 };
 use crate::migrated_version::record_migrated_version;
+use crate::migrations_18x::{run_18x_data_migration, ClickHouseMigrationContext, MIGRATIONS_18X};
 use crate::run_record::RunRecorder;
 use crate::{error_text, lock_error_message};
 use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
-use ou_db_pg::{AdvisoryLockPolicy, DATA_MIGRATION_ADVISORY_LOCK_ID};
+use ou_db_pg::{
+    AdvisoryLockPolicy, DATA_MIGRATIONS_RUN_BY_THIS_RELEASE, DATA_MIGRATION_ADVISORY_LOCK_ID,
+};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sqlx::{Connection, PgPool};
@@ -123,6 +128,9 @@ pub struct DataMigrationStep<'a> {
     pub schema_migrations: &'a [&'a str],
     /// What `UpdateGlobalConfigFromEnv` writes.
     pub global_config: GlobalConfigUpdate<'a>,
+    /// ClickHouse handle used by the 18.x ClickHouse data migrations when
+    /// upgrading a pre-18.7.0 database.
+    pub clickhouse: Option<ClickHouseMigrationContext<'a>>,
     /// How long it waits for another process's data migrations.
     pub lock_wait: Duration,
 }
@@ -177,24 +185,34 @@ async fn record_migrated_by(
 
 /// The data migrations this release runs that have not run.
 fn pending(executed: Option<&BTreeSet<String>>) -> Vec<&'static str> {
-    [UPDATE_GLOBAL_CONFIG_FROM_ENV]
-        .into_iter()
+    DATA_MIGRATIONS_RUN_BY_THIS_RELEASE
+        .iter()
+        .copied()
         .filter(|name| executed.is_none_or(|executed| !executed.contains(*name)))
         .collect()
 }
 
 /// Says what a dry run of the step would do, and changes nothing: in the
 /// database of `pool`, or in a new one (none), whose baseline records every
-/// data migration but one it leaves pending ([`crate::global_config::baseline_for`]).
+/// historical 18.x data migration and leaves `UpdateGlobalConfigFromEnv`
+/// pending only when the configuration settings could not be seeded into the
+/// baseline ([`crate::global_config::baseline_for`]).
 pub async fn plan_data_migrations(
     pool: Option<&PgPool>,
     step: &DataMigrationStep<'_>,
 ) -> DataMigrationReport {
     let executed = match pool {
         Some(pool) => executed_names(pool).await.ok(),
-        None => Some(step.global_config.messaging.map_or(BTreeSet::new(), |_| {
-            BTreeSet::from([UPDATE_GLOBAL_CONFIG_FROM_ENV.to_string()])
-        })),
+        None => {
+            let mut seeded: BTreeSet<String> = MIGRATIONS_18X
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect();
+            if step.global_config.messaging.is_ok() {
+                seeded.insert(UPDATE_GLOBAL_CONFIG_FROM_ENV.to_string());
+            }
+            Some(seeded)
+        }
     };
     let migrated_by = executed.as_ref().and_then(|executed| {
         migrated_by_record_name(
@@ -295,7 +313,7 @@ async fn run_pending(
                 .migration_started(name, index + 1, pending.len())
                 .await;
             let started = Instant::now();
-            run_one(pool, step).await?;
+            run_one(pool, name, step).await?;
             Ok(Some(started.elapsed()))
         }
         .await;
@@ -329,15 +347,19 @@ async fn run_pending(
     Ok(())
 }
 
-/// Runs `UpdateGlobalConfigFromEnv`, and records that it ran.
-async fn run_one(pool: &PgPool, step: &DataMigrationStep<'_>) -> Result<(), String> {
-    update_global_config_from_env(
-        pool,
-        step.global_config.messaging,
-        step.global_config.capacity,
-    )
-    .await?;
-    record_executed(pool, UPDATE_GLOBAL_CONFIG_FROM_ENV)
+/// Runs one pending data migration, and records that it ran.
+async fn run_one(pool: &PgPool, name: &str, step: &DataMigrationStep<'_>) -> Result<(), String> {
+    if name == UPDATE_GLOBAL_CONFIG_FROM_ENV {
+        update_global_config_from_env(
+            pool,
+            step.global_config.messaging,
+            step.global_config.capacity,
+        )
+        .await?;
+    } else {
+        run_18x_data_migration(name, pool, step.clickhouse).await?;
+    }
+    record_executed(pool, name)
         .await
         .map_err(|err| err.to_string())
 }
@@ -371,6 +393,7 @@ mod tests {
                 messaging,
                 capacity,
             },
+            clickhouse: None,
             lock_wait,
         }
     }
@@ -640,7 +663,10 @@ mod tests {
         assert_eq!(
             plan_data_migrations(Some(&pool), &step).await,
             DataMigrationReport {
-                ran: vec![UPDATE_GLOBAL_CONFIG_FROM_ENV.to_string()],
+                ran: DATA_MIGRATIONS_RUN_BY_THIS_RELEASE
+                    .iter()
+                    .map(|name| (*name).to_string())
+                    .collect(),
                 ..DataMigrationReport::default()
             }
         );
@@ -698,12 +724,31 @@ mod tests {
 
     #[test]
     fn only_what_has_not_run_is_pending() {
-        assert_eq!(pending(None), [UPDATE_GLOBAL_CONFIG_FROM_ENV]);
-        let ran = BTreeSet::from([UPDATE_GLOBAL_CONFIG_FROM_ENV.to_string()]);
-        assert!(pending(Some(&ran)).is_empty());
+        assert_eq!(pending(None), DATA_MIGRATIONS_RUN_BY_THIS_RELEASE);
+        let all_ran: BTreeSet<String> = DATA_MIGRATIONS_RUN_BY_THIS_RELEASE
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        assert!(pending(Some(&all_ran)).is_empty());
         assert_eq!(
             pending(Some(&BTreeSet::new())),
+            DATA_MIGRATIONS_RUN_BY_THIS_RELEASE
+        );
+        let mut only_18x_ran: BTreeSet<String> = MIGRATIONS_18X
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        assert_eq!(
+            pending(Some(&only_18x_ran)),
             [UPDATE_GLOBAL_CONFIG_FROM_ENV]
+        );
+        only_18x_ran.remove("ClearServiceOnProviderLlmCostBudgets");
+        assert_eq!(
+            pending(Some(&only_18x_ran)),
+            [
+                "ClearServiceOnProviderLlmCostBudgets",
+                UPDATE_GLOBAL_CONFIG_FROM_ENV
+            ]
         );
     }
 }

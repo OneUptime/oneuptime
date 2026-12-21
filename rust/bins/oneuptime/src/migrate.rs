@@ -55,6 +55,7 @@ use ou_setup::data_migrations::{
 use ou_setup::global_config::{baseline_for, messaging_values, read_capacity_seed, CapacitySeed};
 use ou_setup::key_check::check_at_boot;
 use ou_setup::migrated_version::{parse_version_parts, read_migrated_version};
+use ou_setup::migrations_18x::ClickHouseMigrationContext;
 use ou_setup::pre_upgrade_backup::{
     before_applying, BackupOptions, PreUpgradeBackupSettings, SystemEffects,
 };
@@ -435,6 +436,11 @@ impl Prepared {
                 messaging: self.messaging.as_ref().map_err(String::as_str),
                 capacity: &self.capacity,
             },
+            clickhouse: Some(ClickHouseMigrationContext {
+                client: &self.clickhouse,
+                baseline: self.clickhouse_baseline,
+                target: &self.target,
+            }),
             lock_wait: DATA_MIGRATION_LOCK_WAIT,
         }
     }
@@ -456,8 +462,9 @@ async fn migrate(run: &Run<'_>) -> Result<Value, String> {
 
     // The PostgreSQL schema. With the Enterprise Edition's backups set up, a
     // backup is taken first, in the run's turn, as the Node release takes it
-    // (PreUpgradeBackup, #12908). An 18.7.0 database missing the 2 post-18.7.0
-    // TypeORM migrations is bridged idempotently before the baseline check (#14395).
+    // (PreUpgradeBackup, #12908). Any 18.x database (18.0.0..18.7.6) missing
+    // later 18.x or post-18.7.0 TypeORM migrations is bridged idempotently
+    // before the baseline check (#14395).
     recorder.use_pool(pool).await;
     recorder.enter_phase(RunPhase::PostgresSchema).await;
     let effects = SystemEffects::default();
