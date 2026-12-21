@@ -2,8 +2,12 @@
 //! (`Common/Utils/XcpNg/XcpNgConnectionAddress.ts` and
 //! `Common/Utils/VMware/VMwareCertificateFingerprint.ts` at `9d77202ce4e`).
 
+pub use crate::pinned_tls::{
+    fingerprints_equal, is_forbidden_collector_host as is_forbidden_xcp_ng_host,
+    is_forbidden_collector_ip as is_forbidden_xcp_ng_ip, normalize_certificate_fingerprint,
+};
 use serde::{Deserialize, Serialize};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use url::Url;
 
 /// Default HTTPS port for Xen Orchestra and XAPI.
@@ -19,18 +23,6 @@ const XO_ACCEPTED_PATHS: &[&str] = &[
 ];
 
 const XAPI_ACCEPTED_PATHS: &[&str] = &["/", "/jsonrpc"];
-
-const FORBIDDEN_HOST_NAMES: &[&str] = &[
-    "localhost",
-    "localhost.localdomain",
-    "ip6-localhost",
-    "ip6-loopback",
-    "metadata",
-    "metadata.google.internal",
-    "metadata.goog",
-    "instance-data",
-    "instance-data.ec2.internal",
-];
 
 /// Connection mode stored on `XcpNgConnection.connectionType` (`XcpNgConnectionType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,87 +243,6 @@ fn extract_scheme(raw: &str) -> Option<String> {
     } else {
         None
     }
-}
-
-/// Returns `true` when `host` is a forbidden hostname or IP (loopback, link-local,
-/// unspecified, multicast, or cloud metadata). Private LAN RFC1918 / RFC4193 addresses
-/// are permitted.
-pub fn is_forbidden_xcp_ng_host(host: &str) -> bool {
-    let lower = host.trim().to_ascii_lowercase();
-    if FORBIDDEN_HOST_NAMES.contains(&lower.as_str()) || lower.ends_with(".localhost") {
-        return true;
-    }
-    if let Ok(ip) = lower.parse::<IpAddr>() {
-        return is_forbidden_xcp_ng_ip(ip);
-    }
-    false
-}
-
-/// Returns `true` when `ip` is loopback, link-local, unspecified, multicast, broadcast,
-/// or cloud metadata (`169.254.169.254`, `fd00:ec2::254`, IPv4-mapped forbidden IPv6).
-/// Allows RFC1918 (`10/8`, `172.16/12`, `192.168/16`) and RFC4193 (`fc00::/7`) LAN hosts.
-pub fn is_forbidden_xcp_ng_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_forbidden_ipv4(v4),
-        IpAddr::V6(v6) => is_forbidden_ipv6(v6),
-    }
-}
-
-fn is_forbidden_ipv4(ip: Ipv4Addr) -> bool {
-    let [a, _, _, _] = ip.octets();
-    ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || ip.is_broadcast()
-        || a == 0
-}
-
-fn is_forbidden_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return is_forbidden_ipv4(v4);
-    }
-    let segs = ip.segments();
-    // AWS IMDSv2 IPv6 endpoint fd00:ec2::254
-    if segs == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254] {
-        return true;
-    }
-    ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || ip.is_unicast_link_local()
-}
-
-/// Normalizes a 32-byte SHA-256 certificate fingerprint into `"AA:BB:..."` uppercase hex
-/// (`VMwareCertificateFingerprint.normalize`).
-pub fn normalize_certificate_fingerprint(input: &str) -> Option<String> {
-    let mut trimmed = input.trim();
-    if let Some(rest) = trimmed
-        .strip_prefix("sha256:")
-        .or_else(|| trimmed.strip_prefix("SHA256:"))
-        .or_else(|| trimmed.strip_prefix("sha-256:"))
-        .or_else(|| trimmed.strip_prefix("SHA-256:"))
-    {
-        trimmed = rest.trim();
-    }
-    let hex_only: String = trimmed
-        .chars()
-        .filter(|&c| !matches!(c, ':' | ' ' | '-'))
-        .collect();
-    if hex_only.len() != 64 || !hex_only.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let upper = hex_only.to_ascii_uppercase();
-    let pairs: Vec<&str> = (0..64).step_by(2).map(|i| &upper[i..i + 2]).collect();
-    Some(pairs.join(":"))
-}
-
-/// Constant-time comparison of two optional SHA-256 certificate fingerprints.
-pub fn fingerprints_equal(left: Option<&str>, right: Option<&str>) -> bool {
-    let (Some(a), Some(b)) = (
-        left.and_then(normalize_certificate_fingerprint),
-        right.and_then(normalize_certificate_fingerprint),
-    ) else {
-        return false;
-    };
-    subtle::ConstantTimeEq::ct_eq(a.as_bytes(), b.as_bytes()).into()
 }
 
 #[cfg(test)]
