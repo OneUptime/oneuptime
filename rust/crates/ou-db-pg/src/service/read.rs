@@ -16,7 +16,7 @@ use crate::query::{
 };
 use crate::rbac::RbacEngine;
 use crate::record_privacy::{relation_conditions, service_narrowing, ServiceRequest};
-use ou_schema_ir::PgTableDescriptor;
+use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -597,28 +597,19 @@ impl PgService {
             DatabaseRequestType::Read,
             None,
         )?;
-        let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
-        // Nor by a column the caller reads only on the records they or their teams own: its groups
-        // would say what it holds on every other record, where a list leaves it out of them and an
-        // order by it is refused (Node's `countByGroup`, after the columns are found groupable).
-        let grouped = group_by
+        let grouped: Vec<&PgColumnDescriptor> = group_by
             .iter()
             .filter_map(|name| find_column(table, name))
-            .filter(|column| is_count_by_group_column(column));
-        if let Some(refusal) = crate::kept_columns::group_refusal(table, grouped, props, &held) {
-            return Err(DbError::NotAuthorized(refusal));
-        }
-        // A column grouped by that the caller reads on fewer of the records than the count
-        // reaches by labels counts only the records it is read on: its groups say what it holds
-        // (Node's `aggregateBy`, narrowed by the columns it reads).
-        let mut narrowed_by = count_by.narrowed_by.clone();
-        narrowed_by.extend(crate::kept_columns::query_narrowing(
+            .filter(|column| is_count_by_group_column(column))
+            .collect();
+        let branches = apply_kept_columns_to_count_by_group_branches(
             table,
+            rbac_res.branches,
+            &grouped,
             &pseudo_select,
+            &count_by.narrowed_by,
             props,
-            &held,
-        ));
-        let branches = narrowed(rbac_res.branches, &narrowed_by);
+        )?;
         let compiled = compile_count_by_group(table, &branches, group_by, props, include_deleted)?;
         let use_replica = self.should_use_replica(props, table.table_name, true).await;
         self.executor
@@ -971,4 +962,65 @@ impl PgService {
         self.read_ids(table, &[branch], &unhooked_root(), (0, limit), false)
             .await
     }
+}
+
+/// Evaluates `kept_columns` per tenant branch for `count_by_group` (#16131) so multi-tenant
+/// requests enforce each project's own owner-kept refusals and label-scoped narrowing.
+pub(super) fn apply_kept_columns_to_count_by_group_branches(
+    table: &'static PgTableDescriptor,
+    raw_branches: Vec<ScopedQueryBranch>,
+    grouped: &[&PgColumnDescriptor],
+    pseudo_select: &Map<String, Value>,
+    extra_narrowed_by: &[ScopePredicate],
+    props: &InteractionProps,
+) -> Result<Vec<ScopedQueryBranch>, DbError> {
+    let mut branches = Vec::with_capacity(raw_branches.len());
+    let mut last_refusal: Option<String> = None;
+    for mut branch in raw_branches {
+        let branch_props = if props.is_multi_tenant_request {
+            if let Some(tid) = table
+                .tenant_column
+                .and_then(|tc| branch.query.get(tc))
+                .and_then(Value::as_str)
+            {
+                props.pinned_to_tenant(tid)
+            } else {
+                props.clone()
+            }
+        } else {
+            props.clone()
+        };
+        let branch_held = RbacEngine::held_permissions_for(
+            &branch_props,
+            branch_props.normalized_tenant_id().as_deref(),
+        );
+        if let Some(refusal) = crate::kept_columns::group_refusal(
+            table,
+            grouped.iter().copied(),
+            &branch_props,
+            &branch_held,
+        ) {
+            last_refusal = Some(refusal);
+            continue;
+        }
+        let mut branch_narrow = extra_narrowed_by.to_vec();
+        branch_narrow.extend(crate::kept_columns::query_narrowing(
+            table,
+            pseudo_select,
+            &branch_props,
+            &branch_held,
+        ));
+        for pred in branch_narrow {
+            if !branch.scope_predicates.contains(&pred) {
+                branch.scope_predicates.push(pred);
+            }
+        }
+        branches.push(branch);
+    }
+    if branches.is_empty() {
+        if let Some(refusal) = last_refusal {
+            return Err(DbError::NotAuthorized(refusal));
+        }
+    }
+    Ok(branches)
 }

@@ -12,9 +12,10 @@ use crate::read_replica::ReplicaReads;
 use crate::record_privacy::private_parent_write_reason;
 use async_trait::async_trait;
 use ou_cache::{LocalCacheBackend, PubSubBackend};
-use ou_schema_ir::find_pg_table;
+use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 const P1: &str = "11111111-1111-4111-8111-111111111111";
@@ -4057,5 +4058,166 @@ fn a_write_holds_its_pipeline_boxed_so_the_writes_its_hooks_make_stay_small(
              hold its whole pipeline again"
         );
     }
+    Ok(())
+}
+
+/// Multi-tenant `count_by_group` evaluates `kept_columns` per tenant branch (#16131):
+/// owner-kept columns refuse projects where the caller holds only owned access, and
+/// label-kept columns narrow each project's branch to that project's own labels.
+#[tokio::test]
+async fn multi_tenant_count_by_group_enforces_kept_columns_per_tenant(
+) -> Result<(), Box<dyn std::error::Error>> {
+    static MT_PROBE: OnceLock<PgTableDescriptor> = OnceLock::new();
+    let probe_base = find_table("Probe").ok_or("Probe")?;
+    let mt_probe: &'static PgTableDescriptor = MT_PROBE.get_or_init(|| {
+        let mut desc = *probe_base;
+        desc.is_multi_tenant_query_allowed = true;
+        desc
+    });
+
+    const EGRESS: &str = "egressIpAddress";
+    let p1_l1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+    let p1_unlabeled = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+    let p2_l2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+    let p2_unlabeled = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
+
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    for (id, project_id, egress) in [
+        (p1_l1, P1, "10.1.0.1"),
+        (p1_unlabeled, P1, "10.1.0.2"),
+        (p2_l2, P2, "10.2.0.1"),
+        (p2_unlabeled, P2, "10.2.0.2"),
+    ] {
+        exec.seed_row(
+            "Probe",
+            row_of(json!({
+                "_id": id,
+                "projectId": project_id,
+                "name": egress,
+                EGRESS: egress,
+            })),
+        );
+    }
+    exec.seed_m2m("ProbeLabel", Uuid::parse_str(p1_l1)?, Uuid::parse_str(L1)?);
+    exec.seed_m2m("ProbeLabel", Uuid::parse_str(p2_l2)?, Uuid::parse_str(L2)?);
+
+    let service = PgService::new(exec.clone(), PgServiceConfig::default());
+
+    let mt_props = |p1_perms: Vec<UserPermission>, p2_perms: Vec<UserPermission>| {
+        let mut props = InteractionProps::for_user(U1, None::<String>);
+        props.is_multi_tenant_request = true;
+        props.user_tenant_access_permission.insert(
+            P1.to_string(),
+            UserTenantAccessPermission {
+                permissions: p1_perms,
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        props.user_tenant_access_permission.insert(
+            P2.to_string(),
+            UserTenantAccessPermission {
+                permissions: p2_perms,
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        props
+    };
+
+    let label_read = |label: &str, team: &str| {
+        UserPermission::allow("ReadProjectProbe")
+            .with_labels([label])
+            .with_scope(PermissionScope::Labels)
+            .with_team(team, None::<String>)
+    };
+
+    // 1. End-to-end `PgService::count_by_group` across two tenants where P1 holds ProjectUser +
+    //    Label(L1) ReadProjectProbe and P2 holds ProjectUser + Label(L2) ReadProjectProbe:
+    //    each tenant branch is narrowed to its own label so unlabeled probes never leak.
+    let label_both = mt_props(
+        vec![UserPermission::allow("ProjectUser"), label_read(L1, T1)],
+        vec![UserPermission::allow("ProjectUser"), label_read(L2, T2)],
+    );
+    let res = service
+        .count_by_group(
+            mt_probe,
+            Map::new(),
+            &[EGRESS.to_string()],
+            &label_both,
+            false,
+        )
+        .await?;
+    let mut label_vals: Vec<String> = res
+        .groups
+        .iter()
+        .filter_map(|g| g.values.get(EGRESS).and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    label_vals.sort();
+    assert_eq!(label_vals, vec!["10.1.0.1", "10.2.0.1"]);
+
+    // 2. Owner-kept `group_refusal` evaluated per tenant branch on Monitor's edit-only column:
+    //    all-refused returns NotAuthorized; mixed drops only the refused tenant branch.
+    let monitor = find_table("Monitor").ok_or("Monitor")?;
+    let address = crate::metadata::find_column(monitor, "incomingEmailCustomLocalPart")
+        .ok_or("incomingEmailCustomLocalPart")?;
+    let pseudo_select = Map::from_iter([(
+        "incomingEmailCustomLocalPart".to_string(),
+        Value::Bool(true),
+    )]);
+    let two_branches = || {
+        vec![
+            crate::query::ScopedQueryBranch {
+                query: Map::from_iter([("projectId".to_string(), json!(P1))]),
+                scope_predicates: Vec::new(),
+            },
+            crate::query::ScopedQueryBranch {
+                query: Map::from_iter([("projectId".to_string(), json!(P2))]),
+                scope_predicates: Vec::new(),
+            },
+        ]
+    };
+    let owned_edit = |team: &str| {
+        UserPermission::allow("EditProjectMonitor")
+            .with_scope(PermissionScope::Owned)
+            .with_team(team, None::<String>)
+    };
+
+    let owned_both = mt_props(
+        vec![UserPermission::allow("Viewer"), owned_edit(T1)],
+        vec![UserPermission::allow("Viewer"), owned_edit(T2)],
+    );
+    let err = super::read::apply_kept_columns_to_count_by_group_branches(
+        monitor,
+        two_branches(),
+        &[address],
+        &pseudo_select,
+        &[],
+        &owned_both,
+    )
+    .err()
+    .ok_or("multi-tenant owned-kept group_by must be refused when every branch is refused")?;
+    assert!(matches!(err, DbError::NotAuthorized(_)), "{err:?}");
+    assert!(
+        err.to_string().contains(
+            "only of the Monitors you or your teams own, so you cannot count Monitors by it."
+        ),
+        "{err}"
+    );
+
+    let mixed = mt_props(
+        vec![UserPermission::allow("Viewer"), owned_edit(T1)],
+        vec![UserPermission::allow("ProjectOwner")],
+    );
+    let kept_branches = super::read::apply_kept_columns_to_count_by_group_branches(
+        monitor,
+        two_branches(),
+        &[address],
+        &pseudo_select,
+        &[],
+        &mixed,
+    )?;
+    assert_eq!(kept_branches.len(), 1);
+    assert_eq!(kept_branches[0].query["projectId"], json!(P2));
+
     Ok(())
 }
