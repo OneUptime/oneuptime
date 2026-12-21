@@ -3,7 +3,7 @@
 //! (`POST /api/data-security-issue/:id/containment`) against real PostgreSQL, real ClickHouse,
 //! and local HTTP mock cloud servers.
 
-use super::support::Platform;
+use super::support::{refused, Platform};
 use crate::common::TestResult;
 use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
@@ -1065,6 +1065,143 @@ async fn issue_containment_returns_covering_rules_and_clickhouse_value_counts() 
         .await?;
     assert_eq!(status, StatusCode::OK, "{ans}");
     assert!(ans["containment"].is_null(), "{ans}");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn label_scoped_caller_cannot_read_response_actions_or_respond_across_labels() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let team_a = Uuid::new_v4().to_string();
+    let team_b = Uuid::new_v4().to_string();
+    let (reader_a, _) = platform
+        .member_with(&[("ReadDataStore", &[team_a.clone()][..])])
+        .await?;
+    let (operator_a, _) = platform
+        .member_with(&[("SecurityMember", &[team_a.clone()][..])])
+        .await?;
+    // Holds ReadDataStore on team-b and EditDataStore on team-a: must NOT mutate team-b store.
+    let (read_b_edit_a, _) = platform
+        .member_with(&[
+            ("ReadDataStore", &[team_b.clone()][..]),
+            ("EditDataStore", &[team_a.clone()][..]),
+        ])
+        .await?;
+    // Holds Read/EditDataStore on team-a and ReadDataSecurityIssue on team-b only: can act on
+    // store_a, but cannot read team-a's DataSecurityIssue.
+    let (edit_a_issue_b, _) = platform
+        .member_with(&[
+            ("ReadDataStore", &[team_a.clone()][..]),
+            ("EditDataStore", &[team_a.clone()][..]),
+            ("ReadDataSecurityIssue", &[team_b.clone()][..]),
+        ])
+        .await?;
+
+    let (store_a, store_b, issue_a, issue_b) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+                   VALUES ('{team_a}', 1, '{{project}}', 'team-a', 'team-a', '#111111'),
+                          ('{team_b}', 1, '{{project}}', 'team-b', 'team-b', '#222222')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "provider", "region")
+                   VALUES ('{store_a}', 1, '{{project}}', 'bucket-a', 's3://bucket-a', 'AWS S3 Bucket', 'aws', 'us-east-1'),
+                          ('{store_b}', 1, '{{project}}', 'bucket-b', 's3://bucket-b', 'AWS S3 Bucket', 'aws', 'us-east-1')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId")
+                   VALUES ('{store_a}', '{team_a}'), ('{store_b}', '{team_b}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataSecurityIssue" ("_id", "version", "projectId", "dataStoreId", "issueKey",
+                                                    "checkId", "title", "severity", "status")
+                   VALUES ('{issue_a}', 1, '{{project}}', '{store_a}', 'ia', 'public-store', 'A public', 'High', 'Open'),
+                          ('{issue_b}', 1, '{{project}}', '{store_b}', 'ib', 'public-store', 'B public', 'High', 'Open')"#
+            ),
+        ])
+        .await?;
+
+    // 1. response-actions on team-b store is refused for both team-a reader and team-a operator.
+    for caller in [&reader_a, &operator_a] {
+        let (status, ans) = platform
+            .post_api(
+                caller,
+                &format!("/data-store/{store_b}/response-actions"),
+                json!({}),
+            )
+            .await?;
+        assert_eq!(
+            (status, ans),
+            (StatusCode::BAD_REQUEST, refused("Data store not found."))
+        );
+    }
+
+    // 2. response-actions on team-a store succeeds for team-a reader.
+    let (status, ans) = platform
+        .post_api(
+            &reader_a,
+            &format!("/data-store/{store_a}/response-actions"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{ans}");
+    assert!(ans["actions"].is_array(), "{ans}");
+
+    // 3. respond on team-b store is refused for team-a operator AND for read-b + edit-a caller.
+    for caller in [&operator_a, &read_b_edit_a] {
+        let (status, ans) = platform
+            .post_api(
+                caller,
+                &format!("/data-store/{store_b}/respond"),
+                json!({ "action": "Block public access" }),
+            )
+            .await?;
+        assert_eq!(
+            (status, ans),
+            (StatusCode::BAD_REQUEST, refused("Data store not found."))
+        );
+    }
+
+    // 4. respond on team-a store with an issue outside the caller's DataSecurityIssue label scope is refused.
+    let (status, ans) = platform
+        .post_api(
+            &edit_a_issue_b,
+            &format!("/data-store/{store_a}/respond"),
+            json!({
+                "action": "Block public access",
+                "dataSecurityIssueId": issue_a.to_string(),
+            }),
+        )
+        .await?;
+    assert_eq!(
+        (status, ans),
+        (StatusCode::BAD_REQUEST, refused("Issue not found."))
+    );
+
+    // 5. respond on team-a store referencing team-b's issue is also refused.
+    let (status, ans) = platform
+        .post_api(
+            &operator_a,
+            &format!("/data-store/{store_a}/respond"),
+            json!({
+                "action": "Block public access",
+                "dataSecurityIssueId": issue_b.to_string(),
+            }),
+        )
+        .await?;
+    assert_eq!(
+        (status, ans),
+        (StatusCode::BAD_REQUEST, refused("Issue not found."))
+    );
 
     Ok(())
 }

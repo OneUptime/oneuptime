@@ -202,3 +202,201 @@ async fn a_badge_is_shown_to_whoever_has_its_link_until_it_is_reset() -> TestRes
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn label_scoped_caller_cannot_run_cross_label_reconciliation_or_reset_cross_label_product_badge(
+) -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let team_a = Uuid::new_v4().to_string();
+    let team_b = Uuid::new_v4().to_string();
+    let (caller_a, _) = platform
+        .member_with(&[("DataObservabilityMember", &[team_a.clone()][..])])
+        .await?;
+
+    let (store_a, asset_a, check_a1, check_a2) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let (store_b, asset_b, check_b) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (rec_a, rec_mixed, rec_b_unset) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (prod_a, prod_b_asset, prod_b_mon, monitor_status, monitor_b) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+                   VALUES ('{team_a}', 1, '{{project}}', 'team-a', 'team-a', '#111111'),
+                          ('{team_b}', 1, '{{project}}', 'team-b', 'team-b', '#222222')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                                            "connectionString", "nextTableHealthCollectionAt")
+                   VALUES ('{store_a}', 1, '{{project}}', 'db-a', 'manual:{store_a}', 'PostgreSQL', 'kept',
+                           now() + interval '1 day'),
+                          ('{store_b}', 1, '{{project}}', 'db-b', 'manual:{store_b}', 'PostgreSQL', 'kept',
+                           now() + interval '1 day')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId")
+                   VALUES ('{store_a}', '{team_a}'), ('{store_b}', '{team_b}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "assetKey", "name")
+                   VALUES ('{asset_a}', 1, '{{project}}', '{store_a}', 'public.orders_a', 'orders_a'),
+                          ('{asset_b}', 1, '{{project}}', '{store_b}', 'public.orders_b', 'orders_b')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataCheck" ("_id", "version", "projectId", "dataStoreId", "dataAssetId",
+                                            "name", "checkType", "health", "nextRunAt")
+                   VALUES ('{check_a1}', 1, '{{project}}', '{store_a}', '{asset_a}', 'a1', 'Row Count',
+                           'Passing', now() + interval '1 day'),
+                          ('{check_a2}', 1, '{{project}}', '{store_a}', '{asset_a}', 'a2', 'Row Count',
+                           'Passing', now() + interval '1 day'),
+                          ('{check_b}', 1, '{{project}}', '{store_b}', '{asset_b}', 'b1', 'Row Count',
+                           'Passing', now() + interval '1 day')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataReconciliation" ("_id", "version", "projectId", "name", "toleranceType",
+                                                     "tolerance", "sourceMeasure", "targetMeasure",
+                                                     "sourceDataAssetId", "targetDataAssetId",
+                                                     "sourceDataCheckId", "targetDataCheckId")
+                   VALUES ('{rec_a}', 1, '{{project}}', 'Team A match', 'Percent', 1, 'Row Count',
+                           'Row Count', '{asset_a}', '{asset_a}', '{check_a1}', '{check_a2}'),
+                          ('{rec_mixed}', 1, '{{project}}', 'Cross-team match', 'Percent', 1, 'Row Count',
+                           'Row Count', NULL, NULL, '{check_a1}', '{check_b}'),
+                          ('{rec_b_unset}', 1, '{{project}}', 'Team B unset', 'Percent', 1, 'Row Count',
+                           'Row Count', '{asset_b}', NULL, NULL, NULL)"#
+            ),
+            &format!(
+                r##"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority")
+                    VALUES ('{monitor_status}', 1, '{{project}}', 'Operational', 'operational', '#00ff00', 1)"##
+            ),
+            &format!(
+                r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType",
+                                          "currentMonitorStatusId")
+                   VALUES ('{monitor_b}', 1, '{{project}}', 'Team B Product Monitor', 'team-b-mon', 'Metrics',
+                           '{monitor_status}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId")
+                   VALUES ('{monitor_b}', '{team_b}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataProduct" ("_id", "version", "projectId", "name", "badgeToken", "status", "monitorId")
+                   VALUES ('{prod_a}', 1, '{{project}}', 'Product A', 'tok-a', 'Fresh', NULL),
+                          ('{prod_b_asset}', 1, '{{project}}', 'Product B Asset', 'tok-b-asset', 'Fresh', NULL),
+                          ('{prod_b_mon}', 1, '{{project}}', 'Product B Monitor', 'tok-b-mon', 'Fresh', '{monitor_b}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataProductDataAsset" ("dataProductId", "dataAssetId")
+                   VALUES ('{prod_a}', '{asset_a}'), ('{prod_b_asset}', '{asset_b}')"#
+            ),
+        ])
+        .await?;
+
+    // Cross-label reconciliation (target check on team-b) is refused; neither check runs and no collection queues.
+    let (status, answer) = platform
+        .post(
+            &caller_a,
+            &format!("/reconciliations/{rec_mixed}/run-now"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (StatusCode::BAD_REQUEST, refused("Data check not found."))
+    );
+    assert_eq!(
+        platform
+            .read(&is_due("DataCheck", check_b, "nextRunAt"))
+            .await?,
+        vec![json!({ "isDue": false })]
+    );
+    assert_eq!(
+        platform
+            .read(&is_due("DataCheck", check_a1, "nextRunAt"))
+            .await?,
+        vec![json!({ "isDue": false })]
+    );
+    assert!(platform.take_collections().await?.is_empty());
+
+    // Half-configured team-b reconciliation returns not found instead of leaking setup state.
+    let (status, answer) = platform
+        .post(
+            &caller_a,
+            &format!("/reconciliations/{rec_b_unset}/run-now"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::BAD_REQUEST,
+            refused("Reconciliation not found.")
+        )
+    );
+
+    // Same-label reconciliation succeeds for team-a caller.
+    platform
+        .ask(
+            &caller_a,
+            &format!("/reconciliations/{rec_a}/run-now"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        platform
+            .read(&is_due("DataCheck", check_a1, "nextRunAt"))
+            .await?,
+        vec![json!({ "isDue": true })]
+    );
+    assert_eq!(
+        platform.take_collections().await?,
+        vec![store_a.to_string()]
+    );
+
+    // Cross-label product badge resets (both via linked team-b asset and via team-b monitor) are refused; tokens stay unchanged.
+    for (prod_id, original_token) in [(prod_b_asset, "tok-b-asset"), (prod_b_mon, "tok-b-mon")] {
+        let (status, answer) = platform
+            .post(
+                &caller_a,
+                &format!("/data-products/{prod_id}/badge/reset"),
+                json!({}),
+            )
+            .await?;
+        assert_eq!(
+            (status, answer),
+            (StatusCode::BAD_REQUEST, refused("Data product not found."))
+        );
+        assert_eq!(
+            platform
+                .read(&format!(
+                    r#"SELECT "badgeToken" FROM "DataProduct" WHERE "_id" = '{prod_id}'"#
+                ))
+                .await?,
+            vec![json!({ "badgeToken": original_token })]
+        );
+    }
+
+    // Same-label product badge reset succeeds for team-a caller.
+    let reset = platform
+        .ask(
+            &caller_a,
+            &format!("/data-products/{prod_a}/badge/reset"),
+            json!({}),
+        )
+        .await?;
+    let new_token = reset["badgeToken"].as_str().unwrap_or_default();
+    assert!(!new_token.is_empty() && new_token != "tok-a");
+    Ok(())
+}

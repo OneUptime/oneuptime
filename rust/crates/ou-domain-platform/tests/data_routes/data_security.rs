@@ -506,3 +506,221 @@ async fn one_decision_is_made_on_the_findings_like_it_the_person_keeps_ticked() 
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn label_scoped_caller_overview_and_store_actions_isolate_cross_label_resources() -> TestResult
+{
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let team_a = Uuid::new_v4().to_string();
+    let team_b = Uuid::new_v4().to_string();
+    let (viewer_a, _) = platform
+        .member_with(&[("SecurityViewer", &[team_a.clone()][..])])
+        .await?;
+    let (store_only_a, _) = platform
+        .member_with(&[("ReadDataStore", &[team_a.clone()][..])])
+        .await?;
+    let (operator_a, _) = platform
+        .member_with(&[("SecurityMember", &[team_a.clone()][..])])
+        .await?;
+
+    let (store_a, logs_a, store_b, logs_b, conn_b) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+                   VALUES ('{team_a}', 1, '{{project}}', 'team-a', 'team-a', '#111111'),
+                          ('{team_b}', 1, '{{project}}', 'team-b', 'team-b', '#222222')"#
+            ),
+            &format!(
+                r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "secrets")
+                   VALUES ('{conn_b}', 1, '{{project}}', 'prod-b', 'aws', '')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "provider",
+                                            "cloudConnectionId", "sensitivity", "exposure", "dataCategories",
+                                            "configurationReadAt", "contentScannedAt", "isArchived",
+                                            "isContentScanEnabled", "nextContentScanAt")
+                   VALUES ('{store_a}', 1, '{{project}}', 'orders-a', 'a1', 'PostgreSQL', 'self-managed', NULL,
+                           'Restricted', 'Public', '["Financial"]', now(), now(), false, true,
+                           now() + interval '1 day'),
+                          ('{logs_a}', 1, '{{project}}', 'logs-a', 'a2', 'Logs', 'self-managed', NULL,
+                           'Public', 'Unknown', NULL, NULL, now(), false, true, NULL),
+                          ('{store_b}', 1, '{{project}}', 'secret-team-b-db', 'b1', 'AWS S3 Bucket', 'aws', '{conn_b}',
+                           'Restricted', 'Public', '["Health"]', now(), now(), false, false,
+                           now() + interval '1 day'),
+                          ('{logs_b}', 1, '{{project}}', 'secret-team-b-logs', 'b2', 'Logs', 'self-managed', NULL,
+                           'Public', 'Unknown', NULL, NULL, now(), false, true, NULL)"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId")
+                   VALUES ('{store_a}', '{team_a}'), ('{logs_a}', '{team_a}'),
+                          ('{store_b}', '{team_b}'), ('{logs_b}', '{team_b}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataSecurityIssue" ("version", "projectId", "dataStoreId", "issueKey", "checkId", "title",
+                                                    "severity", "riskScore", "status", "resolution", "firstDetectedAt", "resolvedAt")
+                   VALUES (1, '{{project}}', '{store_a}', 'ia1', 'public-store', 'Team A public store', 'High', 60,
+                           'Open', NULL, now(), NULL),
+                          (1, '{{project}}', '{logs_a}', 'ia2', 'leak', 'Team A resolved leak', 'Medium', 40,
+                           'Resolved', 'FixedInCode', now() - interval '2 days', now() - interval '1 day'),
+                          (1, '{{project}}', '{store_b}', 'ib1', 'public-store', 'SECRET TEAM B BREACH', 'Critical', 99,
+                           'Open', NULL, now(), NULL),
+                          (1, '{{project}}', '{logs_b}', 'ib2', 'leak', 'SECRET TEAM B CONTAINED', 'High', 70,
+                           'Resolved', 'ContainedAtIngest', now() - interval '2 days', now() - interval '1 day')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreFinding" ("version", "projectId", "dataStoreId", "findingKey", "location",
+                                                   "dataTypeId", "matchCount", "isScrubbed", "isSuppressed")
+                   VALUES (1, '{{project}}', '{logs_a}', 'fa1', 'body', 'email-address', 4, false, false),
+                          (1, '{{project}}', '{logs_b}', 'fb1', 'body', 'us-ssn', 9, false, false)"#
+            ),
+        ])
+        .await?;
+
+    // 1. Overview for team-a SecurityViewer: strictly counts team-a stores, issues, resolutions, trend, and findings.
+    let (status, overview) = platform
+        .post_api(&viewer_a, "/data-security/overview", json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{overview}");
+    let serialized = overview.to_string();
+    assert!(
+        !serialized.contains("secret-team-b"),
+        "leaked team-b store: {serialized}"
+    );
+    assert!(
+        !serialized.contains("SECRET TEAM B"),
+        "leaked team-b issue: {serialized}"
+    );
+    assert_eq!(overview["storeCount"], 2);
+    assert_eq!(overview["evaluatedStoreCount"], 2);
+    assert_eq!(overview["contentScannedStoreCount"], 2);
+    assert_eq!(overview["exposedSensitiveStoreCount"], 1);
+    assert_eq!(
+        overview["storesBySensitivity"],
+        json!({ "Restricted": 1, "Confidential": 0, "Internal": 0, "Public": 1 })
+    );
+    assert_eq!(
+        overview["storesByCategory"],
+        json!([{ "category": "Financial", "storeCount": 1 }])
+    );
+    assert_eq!(
+        overview["openIssuesBySeverity"],
+        json!({ "Critical": 0, "High": 1, "Medium": 0, "Low": 0 })
+    );
+    assert_eq!(
+        overview["topIssues"].as_array().map(Vec::len),
+        Some(1),
+        "{overview}"
+    );
+    assert_eq!(overview["topIssues"][0]["title"], "Team A public store");
+    assert_eq!(overview["topIssues"][0]["dataStoreName"], "orders-a");
+    let trend = overview["issueTrend"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let sum = |col: &str| -> i64 { trend.iter().filter_map(|d| d[col].as_i64()).sum() };
+    assert_eq!(
+        (sum("opened"), sum("resolved"), sum("contained")),
+        (2, 1, 0)
+    );
+    assert_eq!(
+        overview["resolutions"],
+        json!({ "fixedAtSource": 1, "verifiedFixes": 1, "contained": 0, "other": 0 })
+    );
+    assert_eq!(overview["telemetryFindingCount"], 1);
+    assert_eq!(overview["unscrubbedTelemetryFindingCount"], 1);
+
+    // 2. Overview for ReadDataStore-only (team-a) caller: succeeds with team-a stores and zero issues/findings.
+    let (status, store_only_overview) = platform
+        .post_api(&store_only_a, "/data-security/overview", json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{store_only_overview}");
+    assert_eq!(store_only_overview["storeCount"], 2);
+    assert_eq!(
+        store_only_overview["openIssuesBySeverity"],
+        json!({ "Critical": 0, "High": 0, "Medium": 0, "Low": 0 })
+    );
+    assert_eq!(store_only_overview["topIssues"], json!([]));
+    assert_eq!(store_only_overview["telemetryFindingCount"], 0);
+
+    // 3. scan-now on team-b store (even with isContentScanEnabled=false) returns Data store not found, mutates nothing, queues no job.
+    let (status, answer) = platform
+        .post_api(
+            &operator_a,
+            &format!("/data-store/{store_b}/scan-now"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (StatusCode::BAD_REQUEST, refused("Data store not found."))
+    );
+    assert_eq!(
+        platform
+            .read(&format!(
+                r#"SELECT "nextContentScanAt" <= now() AS "isDue" FROM "DataStore" WHERE "_id" = '{store_b}'"#
+            ))
+            .await?,
+        vec![json!({ "isDue": false })]
+    );
+    assert!(platform
+        .take_jobs("DataSecurity:ScanStore")
+        .await?
+        .is_empty());
+
+    // 4. check-now on team-b store returns Data store not found and queues zero jobs.
+    let (status, answer) = platform
+        .post_api(
+            &operator_a,
+            &format!("/data-store/{store_b}/check-now"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (StatusCode::BAD_REQUEST, refused("Data store not found."))
+    );
+    assert!(platform
+        .take_jobs("DataSecurity:ReadConnection")
+        .await?
+        .is_empty());
+    assert!(platform
+        .take_jobs("DataSecurity:EvaluateProject")
+        .await?
+        .is_empty());
+
+    // 5. scan-now and check-now on team-a store succeed for team-a operator.
+    let (status, answer) = platform
+        .post_api(
+            &operator_a,
+            &format!("/data-store/{store_a}/scan-now"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!((status, answer), (StatusCode::OK, json!({})));
+    assert_eq!(
+        platform.take_jobs("DataSecurity:ScanStore").await?,
+        vec![json!({ "projectId": platform.project, "dataStoreId": store_a.to_string() })]
+    );
+    let (status, answer) = platform
+        .post_api(
+            &operator_a,
+            &format!("/data-store/{store_a}/check-now"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!((status, answer), (StatusCode::OK, json!({})));
+    assert_eq!(
+        platform.take_jobs("DataSecurity:EvaluateProject").await?,
+        vec![json!({ "projectId": platform.project })]
+    );
+    Ok(())
+}
