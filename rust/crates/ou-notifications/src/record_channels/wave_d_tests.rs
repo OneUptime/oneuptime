@@ -1146,6 +1146,47 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
         .await?;
     assert!(rc.connections(&project_id.to_string()).await.is_empty());
 
+    // Wave F3: rule_test Teams missing teamId, archive skipping Teams channels,
+    // and closed-pool unavailable error helpers!
+    sqlx::query(r#"UPDATE "Project" SET "isBlocked" = FALSE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "WorkspaceProjectAuthToken" SET "miscData" = '{}'::jsonb WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams'"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let r_teams_no_team = Uuid::new_v4();
+    insert_rule(
+        r_teams_no_team,
+        WorkspaceType::MicrosoftTeams.as_str(),
+        json!({ "shouldCreateNewChannel": true, "newChannelTemplateName": "inc-" }),
+    )
+    .await?;
+    assert!(matches!(
+        test_rule(&posts, &pool, r_teams_no_team, u1).await,
+        Err(RuleTestError::Refused(msg)) if msg.contains("teamId is required")
+    ));
+
+    // Archive on a record with a Teams channel skips Teams gracefully
+    let teams_chan_f3 = WorkspaceRecordChannel::new(
+        WorkspaceType::MicrosoftTeams,
+        "19:teams-ch@thread.tacv2",
+        "TeamsCh",
+    );
+    store_channels(&pool, &alert_rec, std::slice::from_ref(&teams_chan_f3)).await?;
+    rc.archive(&alert_rec, "Resolved teams test").await;
+
+    // Closed pool hits unavailable() & live.rs DB read error fallbacks cleanly
+    pool.close().await;
+    assert!(matches!(
+        test_rule(&posts, &pool, r_teams_no_team, u1).await,
+        Err(RuleTestError::Unavailable(_))
+    ));
+    let _ = rc.connections(&project_id.to_string()).await;
+
     srv.abort();
     Ok(())
 }

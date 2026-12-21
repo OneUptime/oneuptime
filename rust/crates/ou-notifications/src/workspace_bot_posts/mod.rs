@@ -2019,6 +2019,101 @@ mod workspace_bot_posts_unit_tests {
             .await
             .is_err());
 
+        // 6. Teams assert_can_post_in_teams + missing teamId + chat not connected + Mattermost/Matrix missing server URL + Matrix empty room!
+        let teams_null_misc = ProjectAuth {
+            id: Some(Uuid::new_v4()),
+            auth_token: "t-tok".to_owned(),
+            auth_token_expires_at: None,
+            workspace_project_id: "tenant-1".to_owned(),
+            misc_data: Value::Null,
+            is_broken: false,
+        };
+        assert!(posts.assert_can_post_in_teams(&teams_null_misc).is_err());
+        let teams_no_bot = ProjectAuth {
+            misc_data: json!({}),
+            ..teams_null_misc.clone()
+        };
+        assert!(posts
+            .assert_can_post_in_teams(&teams_no_bot)
+            .is_err_and(|e| e.contains("Bot ID")));
+        let teams_no_tenant = ProjectAuth {
+            workspace_project_id: String::new(),
+            misc_data: json!({"botId": "b1"}),
+            ..teams_null_misc.clone()
+        };
+        assert!(posts
+            .assert_can_post_in_teams(&teams_no_tenant)
+            .is_err_and(|e| e.contains("Tenant ID")));
+        let posts_no_app = WorkspaceBotPosts::new(pool.clone(), Arc::clone(&svc));
+        let teams_good_misc = ProjectAuth {
+            misc_data: json!({"botId": "b1"}),
+            ..teams_null_misc
+        };
+        assert!(posts_no_app
+            .assert_can_post_in_teams(&teams_good_misc)
+            .is_err_and(|e| e.contains("Client ID")));
+
+        // Seed Teams token & post without team_id (channel_names & channel_ids) and unconnected chat_id!
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceProjectAuthToken" ("_id", "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, 'MicrosoftTeams', 'tenant-1', $3, $4, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(ou_crypto::encrypt("teams-tok", secret))
+        .bind(json!({"botId": "b1", "serviceUrl": base}))
+        .execute(&pool)
+        .await?;
+        let mut t_post_names = BotPost::new(WorkspaceType::MicrosoftTeams, &blocks);
+        let t_names = vec!["General".to_owned()];
+        t_post_names.channel_names = &t_names;
+        let r_tn = posts.post(project_id, &t_post_names).await;
+        assert!(r_tn
+            .errors
+            .first()
+            .is_some_and(|e| e.error.contains("Team ID is required")));
+
+        let mut t_post_ids = BotPost::new(WorkspaceType::MicrosoftTeams, &blocks);
+        let t_ids = vec!["19:ch@thread".to_owned()];
+        t_post_ids.channel_ids = &t_ids;
+        let r_ti = posts.post(project_id, &t_post_ids).await;
+        assert!(r_ti
+            .errors
+            .first()
+            .is_some_and(|e| e.error.contains("Team ID is required")));
+
+        let mut t_post_chat = BotPost::new(WorkspaceType::MicrosoftTeams, &blocks);
+        let t_chats = vec!["19:unknown-chat@thread.v2".to_owned()];
+        t_post_chat.chat_ids = &t_chats;
+        let r_tc = posts.post(project_id, &t_post_chat).await;
+        assert!(r_tc
+            .errors
+            .first()
+            .is_some_and(|e| e.error.contains("not connected")));
+
+        // Matrix post with empty room name & missing homeserverUrl + Mattermost missing serverUrl
+        let mx_empty_auth = ProjectAuth {
+            misc_data: json!({}),
+            ..mx_auth.clone()
+        };
+        assert!(matrix_server(&mx_empty_auth).is_err());
+        let mm_empty_auth = ProjectAuth {
+            misc_data: json!({}),
+            ..mm_auth
+        };
+        assert!(mattermost_server(&mm_empty_auth).is_err());
+        assert!(posts
+            .create_channel(
+                project_id,
+                WorkspaceType::Matrix,
+                &mx_auth,
+                "   ",
+                false,
+                None
+            )
+            .await
+            .is_err());
+
         srv.abort();
         Ok(())
     }

@@ -1682,27 +1682,53 @@ mod token_store_unit_tests {
             Err(VideoCallTokenError::MissingCredential(_))
         ));
 
-        // 4. Zoom / Google / Teams OAuth token endpoints returning 200 {} -> InvalidResponse
-        for (prov, acct) in [
-            ("Zoom", "z-empty"),
-            ("GoogleMeet", "g-empty"),
-            ("MicrosoftTeams", "m-empty"),
+        // 4. Zoom / Google / Teams OAuth + AppCredentials token endpoints returning 200 {} -> InvalidResponse + NotFound
+        assert!(matches!(
+            store
+                .get_access_token(&pool, Uuid::new_v4(), Some(project_id), Utc::now())
+                .await,
+            Err(VideoCallTokenError::NotFound(_))
+        ));
+        for (prov, auth_method, acct, sec) in [
+            (
+                "Zoom",
+                "OAuth",
+                "z-empty",
+                json!({ "refreshToken": "rt-1", "accessToken": "old", "accessTokenExpiresAt": "2020-01-01T00:00:00Z" }),
+            ),
+            (
+                "Zoom",
+                "AppCredentials",
+                "z-app-empty",
+                json!({ "accountId": "acct-1", "clientId": "cid-1", "clientSecret": "csec-1" }),
+            ),
+            (
+                "GoogleMeet",
+                "OAuth",
+                "g-empty",
+                json!({ "refreshToken": "rt-1", "accessToken": "old", "accessTokenExpiresAt": "2020-01-01T00:00:00Z" }),
+            ),
+            (
+                "MicrosoftTeams",
+                "OAuth",
+                "m-empty",
+                json!({ "refreshToken": "rt-1", "accessToken": "old", "accessTokenExpiresAt": "2020-01-01T00:00:00Z" }),
+            ),
+            (
+                "MicrosoftTeams",
+                "AppCredentials",
+                "m-app-empty",
+                json!({ "tenantId": "t-1", "clientId": "cid-1", "clientSecret": "csec-1" }),
+            ),
         ] {
             let cid = Uuid::new_v4();
-            insert_conn(
-                cid,
-                prov,
-                "OAuth",
-                Some(acct),
-                json!({ "refreshToken": "rt-1", "accessToken": "old", "accessTokenExpiresAt": "2020-01-01T00:00:00Z" }),
-            )
-            .await?;
+            insert_conn(cid, prov, auth_method, Some(acct), sec).await?;
             let err = store
                 .get_access_token(&pool, cid, Some(project_id), Utc::now())
                 .await;
             assert!(
                 matches!(err, Err(VideoCallTokenError::InvalidResponse(_))),
-                "expected InvalidResponse for {prov}, got {err:?}"
+                "expected InvalidResponse for {prov}/{auth_method}, got {err:?}"
             );
         }
 

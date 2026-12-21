@@ -988,6 +988,26 @@ mod sns_cert_and_dedupe_tests {
         let ses_other = serde_json::to_vec(&json!({ "eventType": "Open" }))?;
         assert!(parse_verified_email_events("amazon-ses", &ses_other).is_empty());
 
+        // Single JSON object for SendGrid (not array), unknown event skipped, destination[0] fallback for SES, unknown provider
+        let sg_single = serde_json::to_vec(&json!({
+            "event": "delivered",
+            "sg_message_id": "sg-single-1",
+            "email": "s@example.com"
+        }))?;
+        assert_eq!(parse_verified_email_events("sendgrid", &sg_single).len(), 1);
+        let sg_skip = serde_json::to_vec(&json!([{"event": "open", "email": "x@example.com"}]))?;
+        assert!(parse_verified_email_events("sendgrid", &sg_skip).is_empty());
+        let ses_dest_fallback = serde_json::to_vec(&json!({
+            "eventType": "Delivery",
+            "mail": { "messageId": "ses-d0", "destination": ["dest0@example.com"] },
+            "delivery": { "recipients": [] }
+        }))?;
+        let d0 = parse_verified_email_events("amazon-ses", &ses_dest_fallback);
+        assert_eq!(d0.len(), 1);
+        assert_eq!(d0[0].recipient.as_deref(), Some("dest0@example.com"));
+        assert!(parse_verified_email_events("unknown-provider", b"{}").is_empty());
+        assert!(parse_verified_email_events("sendgrid", b"not-json").is_empty());
+
         Ok(())
     }
 }

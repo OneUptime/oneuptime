@@ -776,4 +776,115 @@ mod tests {
         };
         assert_eq!(high_call_costs.call_cost_cents("+5352345678"), 25);
     }
+
+    #[tokio::test]
+    async fn project_send_checks_debug_missing_blocked_and_closed_pool_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let svc = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let records: Arc<dyn NotificationRecords> =
+            Arc::new(crate::email_store::PgEmailStore::new(svc));
+        let checks =
+            ProjectSendChecks::new(pool.clone(), records, true, MessagingCostConfig::default());
+        let dbg = format!("{checks:?}");
+        assert!(dbg.contains("ProjectSendChecks"));
+
+        // 1. Missing project -> NotSent("Project not found.") & check_project_channel_gate_with_notice -> ChannelDisabled
+        let missing_pid = Uuid::new_v4();
+        assert!(matches!(
+            check_project_channel_gate_with_notice(
+                &pool,
+                missing_pid,
+                PaidMessagingChannel::Sms,
+                5,
+                true,
+                None,
+                "https://app.test",
+            )
+            .await?,
+            ChannelGateOutcome::ChannelDisabled(_)
+        ));
+        assert!(matches!(
+            checks
+                .hold(
+                    &missing_pid.to_string(),
+                    None,
+                    PaidMessagingChannel::Sms,
+                    5,
+                    true,
+                )
+                .await,
+            Some(SendHeld::NotSent { .. })
+        ));
+        assert!(matches!(
+            checks
+                .hold("not-a-uuid", None, PaidMessagingChannel::Sms, 5, true)
+                .await,
+            Some(SendHeld::NotSent { .. })
+        ));
+
+        // 2. Blocked project -> ProjectBlocked / SendHeld::Blocked
+        let blocked_pid = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "isBlocked", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'Blk Proj', $2, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(blocked_pid)
+        .bind(format!("bp-{}", blocked_pid.simple()))
+        .execute(&pool)
+        .await?;
+        assert!(matches!(
+            check_project_channel_gate_with_notice(
+                &pool,
+                blocked_pid,
+                PaidMessagingChannel::Call,
+                5,
+                true,
+                None,
+                "https://app.test",
+            )
+            .await?,
+            ChannelGateOutcome::ProjectBlocked
+        ));
+        assert!(matches!(
+            checks
+                .hold(
+                    &blocked_pid.to_string(),
+                    None,
+                    PaidMessagingChannel::Call,
+                    5,
+                    true,
+                )
+                .await,
+            Some(SendHeld::Blocked(_))
+        ));
+
+        // 3. Closed pool -> Unchecked + deduct error None + timeline report error logged
+        pool.close().await;
+        assert!(matches!(
+            checks
+                .hold(
+                    &blocked_pid.to_string(),
+                    None,
+                    PaidMessagingChannel::Sms,
+                    5,
+                    true,
+                )
+                .await,
+            Some(SendHeld::Unchecked(_))
+        ));
+        assert!(deduct_project_messaging_balance(&pool, blocked_pid, 5)
+            .await
+            .is_none());
+        checks
+            .mark_not_sent(Some(&Uuid::new_v4().to_string()), "held")
+            .await;
+
+        Ok(())
+    }
 }
