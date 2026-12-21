@@ -140,6 +140,12 @@ impl CoreDomainConfig {
             .previous_encryption_secret()
             .filter(|previous| *previous != server.encryption_secret);
         let billing_enabled = env.parse_switch("BILLING_ENABLED", false, true, warnings);
+        let data_source_block_private_addresses = env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            false,
+            false,
+            warnings,
+        );
         Self {
             encryption_secret: server.encryption_secret,
             previous_encryption_secret,
@@ -154,6 +160,7 @@ impl CoreDomainConfig {
             verification_resend_cooldown_seconds: limits.verification_resend_cooldown_seconds,
             free_plan_active_monitor_limit: limits.free_plan_active_monitor_limit,
             billing_enabled,
+            data_source_block_private_addresses,
             server_version: set(env.get("APP_VERSION"))
                 .unwrap_or(UNKNOWN_VERSION)
                 .to_string(),

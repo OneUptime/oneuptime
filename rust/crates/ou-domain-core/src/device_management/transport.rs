@@ -108,8 +108,25 @@ impl Unsent {
 /// What sends the requests: the guarded one in production, a service's fake in tests.
 #[async_trait]
 pub trait Transport: Send + Sync + std::fmt::Debug {
+    /// Checks whether `request.url` is allowed by this transport's egress policy without dialing
+    /// a socket. Used before requesting a token from an external auth host so disallowed tenant
+    /// servers fail immediately (#16094).
+    async fn check_allowed(&self, request: &Request) -> Result<(), Unsent> {
+        let _ = request;
+        Ok(())
+    }
+
     /// Sends one request.
     async fn send(&self, request: Request) -> Result<Answer, Unsent>;
+}
+
+fn parse_https_url(raw: &str) -> Result<Url, Unsent> {
+    Url::parse(raw)
+        .ok()
+        .filter(|url| {
+            url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+        })
+        .ok_or_else(|| Unsent::Refused("That is not an https address.".to_string()))
 }
 
 /// The server's transport.
@@ -196,14 +213,17 @@ impl Guarded {
 
 #[async_trait]
 impl Transport for Guarded {
+    async fn check_allowed(&self, request: &Request) -> Result<(), Unsent> {
+        let url = parse_https_url(&request.url)?;
+        self.allowed_addresses(&url, request)
+            .await
+            .map(|_| ())
+            .map_err(Unsent::Refused)
+    }
+
     async fn send(&self, request: Request) -> Result<Answer, Unsent> {
         let refused = |message: String| Unsent::Refused(message);
-        let url = Url::parse(&request.url)
-            .ok()
-            .filter(|url| {
-                url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
-            })
-            .ok_or_else(|| refused("That is not an https address.".to_string()))?;
+        let url = parse_https_url(&request.url)?;
         let resolved_ips = self
             .allowed_addresses(&url, &request)
             .await

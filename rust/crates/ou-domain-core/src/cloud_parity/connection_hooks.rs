@@ -823,7 +823,7 @@ pub(super) fn validate_mdm_config_and_secrets(
                 ));
             }
         }
-        "workspace-one" => {
+        "workspaceone" | "workspace-one" => {
             let method = row_str(cfg, "authMethod");
             if method == "basic" {
                 if row_str(cfg, "username").is_empty()

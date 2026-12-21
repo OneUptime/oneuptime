@@ -52,6 +52,26 @@ pub fn cluster_key_gate() -> Arc<ClusterKeyAuthorization> {
     ))
 }
 
+/// Inserts a live master-admin row in PostgreSQL `"User"` so `master_admin_auth` live
+/// verification passes for tests with a real pool.
+pub async fn seed_master_admin(pool: &sqlx::PgPool) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    let slug = format!("master-{}", id.simple());
+    let email = format!("{slug}@example.com");
+    sqlx::query(
+        r#"
+        INSERT INTO "User" ("_id", "createdAt", "updatedAt", "version", "email", "slug", "isMasterAdmin")
+        VALUES ($1, NOW(), NOW(), 1, $2, $3, true)
+        "#,
+    )
+    .bind(id)
+    .bind(email)
+    .bind(slug)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
 /// No certificates, and no question asked of them.
 #[derive(Debug, Default)]
 pub struct NoRows;

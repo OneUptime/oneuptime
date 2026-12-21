@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use crate::support::{cluster_key_gate, seed_master_admin, send, TestResult};
 use axum::body::Body;
 use axum::http::Request;
 use chrono::{Duration, SecondsFormat, Utc};
@@ -12,9 +13,6 @@ use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState};
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, UserSessionClaims};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use serde_json::{json, Value};
-use uuid::Uuid;
-
-use crate::support::{cluster_key_gate, send, TestResult};
 
 #[tokio::test]
 async fn the_doctor_serves_the_kept_answer_while_it_is_young_and_re_check_checks_again(
@@ -22,9 +20,10 @@ async fn the_doctor_serves_the_kept_answer_while_it_is_young_and_re_check_checks
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
+    let master_id = seed_master_admin(&pool).await?;
     let auth = Arc::new(InMemoryAuthResolver::new("doctor-jwt-secret"));
     let jwt = auth.sign_user_jwt(&UserSessionClaims {
-        user_id: Uuid::new_v4().to_string(),
+        user_id: master_id.to_string(),
         session_id: Some("doctor-session".to_string()),
         is_master_admin: true,
         exp: Some((Utc::now() + Duration::hours(1)).timestamp()),
@@ -119,9 +118,10 @@ async fn the_doctor_says_when_the_dashboard_was_opened_where_the_links_do_not_po
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
+    let master_id = seed_master_admin(&pool).await?;
     let auth = Arc::new(InMemoryAuthResolver::new("opened-at-jwt-secret"));
     let jwt = auth.sign_user_jwt(&UserSessionClaims {
-        user_id: Uuid::new_v4().to_string(),
+        user_id: master_id.to_string(),
         session_id: Some("opened-at-session".to_string()),
         is_master_admin: true,
         exp: Some((Utc::now() + Duration::hours(1)).timestamp()),

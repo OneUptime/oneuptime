@@ -147,13 +147,31 @@ async fn send(
     Ok((status, text, parsed))
 }
 
+async fn seed_master_admin(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    let slug = format!("master-{}", id.simple());
+    let email = format!("{slug}@example.com");
+    sqlx::query(
+        r#"
+        INSERT INTO "User" ("_id", "createdAt", "updatedAt", "version", "email", "slug", "isMasterAdmin")
+        VALUES ($1, NOW(), NOW(), 1, $2, $3, true)
+        "#,
+    )
+    .bind(id)
+    .bind(email)
+    .bind(slug)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
 #[tokio::test]
 async fn admin_routes_enforce_master_admin_auth_via_auth_resolver() -> TestResult {
     let Some((_db, pool)) = fresh_pg().await? else {
         return Ok(());
     };
 
-    let master_id = Uuid::new_v4();
+    let master_id = seed_master_admin(&pool).await?;
     let demoted_id = Uuid::new_v4();
     let regular_id = Uuid::new_v4();
     let blocked_id = Uuid::new_v4();
@@ -319,6 +337,159 @@ async fn admin_routes_enforce_master_admin_auth_via_auth_resolver() -> TestResul
             "master API key refused on {session_only}"
         );
     }
+
+    Ok(())
+}
+
+/// Regression test for #16093: master-admin middleware fails closed on deleted accounts,
+/// non-UUID user IDs, and PostgreSQL lookup errors, and shares `ou-base-api`'s
+/// cookie-before-Bearer + percent-decoding token extraction.
+#[tokio::test]
+async fn master_admin_auth_fails_closed_and_unifies_token_extraction() -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+
+    let master_id = seed_master_admin(&pool).await?;
+    let deleted_master_id = seed_master_admin(&pool).await?;
+    sqlx::query(r#"UPDATE "User" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+        .bind(deleted_master_id)
+        .execute(&pool)
+        .await?;
+
+    let auth = Arc::new(InMemoryAuthResolver::new("admin-fail-closed-secret"));
+    let exp = Some((Utc::now() + ChronoDuration::hours(1)).timestamp());
+    let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: master_id.to_string(),
+        session_id: Some("sess-live-master".to_string()),
+        is_master_admin: true,
+        exp,
+    })?;
+    let deleted_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: deleted_master_id.to_string(),
+        session_id: Some("sess-deleted-master".to_string()),
+        is_master_admin: true,
+        exp,
+    })?;
+    let nonexistent_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: Uuid::new_v4().to_string(),
+        session_id: Some("sess-missing-master".to_string()),
+        is_master_admin: true,
+        exp,
+    })?;
+    let non_uuid_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: "not-a-valid-uuid".to_string(),
+        session_id: Some("sess-bad-uuid".to_string()),
+        is_master_admin: true,
+        exp,
+    })?;
+
+    let state = base_admin_state(pool.clone())
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+        .with_pg_installation_health(HealthThresholds::default());
+    let router = build_admin_router(state);
+
+    // 1. Soft-deleted master admin with valid unexpired JWT -> 422 NotAuthorized (never fail-open).
+    let (st, _, _) = send(
+        &router,
+        Method::GET,
+        "/api/admin/configuration",
+        &[("authorization", &format!("Bearer {deleted_jwt}"))],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 2. Nonexistent master admin UUID -> 422 NotAuthorized.
+    let (st, _, _) = send(
+        &router,
+        Method::GET,
+        "/api/admin/configuration",
+        &[("authorization", &format!("Bearer {nonexistent_jwt}"))],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 3. Invalid non-UUID user_id with live pool -> 422 NotAuthorized.
+    let (st, _, _) = send(
+        &router,
+        Method::GET,
+        "/api/admin/configuration",
+        &[("authorization", &format!("Bearer {non_uuid_jwt}"))],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 4. Cookie-before-Bearer precedence matches Node `UserMiddleware` & `ou-base-api`:
+    //    - Valid `user-token` cookie wins over an invalid `Authorization: Bearer` header -> 200.
+    let master_cookie = format!("user-token={master_jwt}");
+    let (st, _, _) = send(
+        &router,
+        Method::GET,
+        "/api/admin/configuration",
+        &[
+            ("cookie", master_cookie.as_str()),
+            ("authorization", "Bearer invalid-token"),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    //    - Invalid `user-token` cookie takes precedence over a valid Bearer header -> 401.
+    let master_bearer = format!("Bearer {master_jwt}");
+    let (st, _, _) = send(
+        &router,
+        Method::GET,
+        "/api/admin/configuration",
+        &[
+            ("cookie", "user-token=invalid-cookie-token"),
+            ("authorization", master_bearer.as_str()),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    //    - Empty `user-token=` cookie falls through to valid Bearer header -> 200.
+    let (st, _, _) = send(
+        &router,
+        Method::GET,
+        "/api/admin/configuration",
+        &[
+            ("cookie", "user-token="),
+            ("authorization", master_bearer.as_str()),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // 5. Percent-encoded `user-token` cookie decodes properly -> 200.
+    let encoded_cookie = format!("user-token={}", master_jwt.replace('.', "%2E"));
+    let (st, _, _) = send(
+        &router,
+        Method::GET,
+        "/api/admin/configuration",
+        &[("cookie", encoded_cookie.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // 6. Unreachable/closed PostgreSQL pool fails closed with 500 Internal Server Error.
+    pool.close().await;
+    let (st, _, _) = send(
+        &router,
+        Method::GET,
+        "/api/admin/configuration",
+        &[("authorization", master_bearer.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
 
     Ok(())
 }
@@ -517,9 +688,10 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     let jobs = PgJobQueue::new(pool.clone());
     jobs.ensure_schema().await?;
 
+    let master_id = seed_master_admin(&pool).await?;
     let auth = Arc::new(InMemoryAuthResolver::new("health-jwt-secret"));
     let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
-        user_id: Uuid::new_v4().to_string(),
+        user_id: master_id.to_string(),
         session_id: Some("sess-h".to_string()),
         is_master_admin: true,
         exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
@@ -1962,7 +2134,7 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
     .execute(&pool)
     .await?;
 
-    let master_id = Uuid::new_v4();
+    let master_id = seed_master_admin(&pool).await?;
     let regular_id = Uuid::new_v4();
     let master_api_key = Uuid::new_v4();
     let auth = Arc::new(InMemoryAuthResolver::new("all-routes-jwt-secret"));
@@ -2445,10 +2617,11 @@ async fn queue_liveness_worker_counts_and_self_heartbeat_surface_in_admin_health
     let jobs = PgJobQueue::new(pool.clone());
     jobs.ensure_schema().await?;
 
+    let master_id = seed_master_admin(&pool).await?;
     let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(64));
     let auth = Arc::new(InMemoryAuthResolver::new("liveness-jwt-secret"));
     let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
-        user_id: Uuid::new_v4().to_string(),
+        user_id: master_id.to_string(),
         session_id: Some("sess-live".to_string()),
         is_master_admin: true,
         exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
@@ -4313,9 +4486,10 @@ async fn the_network_check_reaches_each_host_the_settings_use_and_the_page_reads
     let Some((_db, pool)) = fresh_pg().await? else {
         return Ok(());
     };
+    let master_id = seed_master_admin(&pool).await?;
     let auth = Arc::new(InMemoryAuthResolver::new("network-jwt-secret"));
     let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
-        user_id: Uuid::new_v4().to_string(),
+        user_id: master_id.to_string(),
         session_id: Some("sess-network".to_string()),
         is_master_admin: true,
         exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
@@ -4501,10 +4675,11 @@ async fn the_address_check_opens_host_as_a_visitor_does_and_the_page_reads_it() 
     let Some((_db, pool)) = fresh_pg().await? else {
         return Ok(());
     };
+    let master_id = seed_master_admin(&pool).await?;
     let port = one_uptime_behind_a_small_nginx().await?;
     let auth = Arc::new(InMemoryAuthResolver::new("address-check-jwt-secret"));
     let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
-        user_id: Uuid::new_v4().to_string(),
+        user_id: master_id.to_string(),
         session_id: Some("sess-address".to_string()),
         is_master_admin: true,
         exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
@@ -4744,9 +4919,10 @@ async fn the_delivery_page_reads_what_every_sender_counted() -> TestResult {
     ] {
         ledger.write(&written).await?;
     }
+    let master_id = seed_master_admin(&pool).await?;
     let auth = Arc::new(InMemoryAuthResolver::new("delivery-jwt-secret"));
     let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
-        user_id: Uuid::new_v4().to_string(),
+        user_id: master_id.to_string(),
         session_id: Some("sess-delivery".to_string()),
         is_master_admin: true,
         exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
@@ -4872,9 +5048,10 @@ async fn without_valkey_the_delivery_page_is_not_checked() -> TestResult {
     let Some((_db, pool)) = fresh_pg().await? else {
         return Ok(());
     };
+    let master_id = seed_master_admin(&pool).await?;
     let auth = Arc::new(InMemoryAuthResolver::new("delivery-unchecked-secret"));
     let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
-        user_id: Uuid::new_v4().to_string(),
+        user_id: master_id.to_string(),
         session_id: Some("sess-delivery-unchecked".to_string()),
         is_master_admin: true,
         exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),

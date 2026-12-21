@@ -16,6 +16,29 @@ use std::collections::HashSet;
 
 const MAX_DEVICE_PAGES: usize = 200;
 const DEVICES_PATH: &str = "/v1.0/deviceManagement/managedDevices";
+const OVERVIEW_PATH: &str = "/v1.0/deviceManagement/managedDeviceOverview";
+
+/// `IntuneConnector.testConnection`: verifies managed device access and best-effort reads the
+/// enrolled device overview count.
+pub(crate) async fn probe_connection(api: &mut Api) -> Result<Option<u64>, Stop> {
+    api.get(
+        DEVICES_PATH,
+        &[("$top", "1"), ("$select", "id")],
+        "device list request",
+    )
+    .await?;
+
+    let device_count = api
+        .get(OVERVIEW_PATH, &[], "device overview request")
+        .await
+        .ok()
+        .and_then(|overview| {
+            number(object(overview.json.as_ref()).get("enrolledDeviceCount"))
+                .filter(|count| *count >= 0.0)
+                .map(|count| count.floor() as u64)
+        });
+    Ok(device_count)
+}
 
 fn device_path(device_id: &str) -> String {
     format!(

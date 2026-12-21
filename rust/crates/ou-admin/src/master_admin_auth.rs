@@ -3,10 +3,10 @@
 //! `isAuthorizedMasterAdminOrMasterApiKeyMiddleware`).
 
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderMap};
+use axum::http::HeaderMap;
 use axum::middleware::Next;
 use axum::response::Response;
-use ou_base_api::{AuthResolver, ResolvedApiKey};
+use ou_base_api::{extract_user_access_token, AuthResolver, ResolvedApiKey};
 use ou_wire::ExceptionCode;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -33,39 +33,6 @@ const ACCESS_TOKEN_REQUIRED_MSG: &str = "Unauthorized: Access token is required.
 const ACCESS_TOKEN_INVALID_MSG: &str = "Unauthorized: Invalid or expired access token.";
 const USER_BLOCKED_MSG: &str = "This account has been blocked by an administrator.";
 const MASTER_ADMIN_ONLY_MSG: &str = "Unauthorized: Only master admins can perform this action.";
-
-/// Extracts a raw user session JWT from `Authorization: Bearer <token>`,
-/// `user-token` header, or `user-token` cookie (matching Node's `UserMiddleware`).
-fn extract_session_token(headers: &HeaderMap) -> Option<String> {
-    if let Some(auth) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Some(token) = auth
-            .strip_prefix("Bearer ")
-            .or_else(|| auth.strip_prefix("bearer "))
-        {
-            let trimmed = token.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-
-    if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
-        for part in cookie_hdr.split(';') {
-            let trimmed = part.trim();
-            if let Some(val) = trimmed.strip_prefix("user-token=") {
-                let token = val.trim().trim_matches('"');
-                if !token.is_empty() {
-                    return Some(token.to_string());
-                }
-            }
-        }
-    }
-
-    None
-}
 
 fn extract_api_key(headers: &HeaderMap) -> Option<String> {
     headers
@@ -147,7 +114,7 @@ pub async fn master_admin_of(
         }
     }
 
-    let Some(token) = extract_session_token(headers) else {
+    let Some(token) = extract_user_access_token(headers) else {
         return Err(exception_answer(
             ExceptionCode::NotAuthenticatedException,
             ACCESS_TOKEN_REQUIRED_MSG,
@@ -182,19 +149,36 @@ pub async fn master_admin_of(
     }
 
     let mut is_master_admin = claims.is_master_admin;
-    // Live check against PostgreSQL `"User"."isMasterAdmin"` when a user row exists so
-    // revoking master-admin privileges takes effect before token expiry.
+    // Live check against PostgreSQL `"User"."isMasterAdmin"` so revoking master-admin
+    // privileges or deleting an account takes effect before token expiry. Fail closed on
+    // missing/deleted rows, invalid user IDs, or PostgreSQL errors (#16093).
     if is_master_admin {
-        if let (Some(pool), Ok(uid)) = (pool, Uuid::parse_str(&claims.user_id)) {
-            if let Ok(Some(live_flag)) = sqlx::query_scalar::<_, Option<bool>>(
-                r#"SELECT "isMasterAdmin" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(uid)
-            .fetch_optional(pool)
-            .await
-            {
-                is_master_admin = live_flag.unwrap_or(false);
-            }
+        if let Some(pool) = pool {
+            is_master_admin = match Uuid::parse_str(&claims.user_id) {
+                Err(_) => false,
+                Ok(uid) => match sqlx::query_scalar::<_, Option<bool>>(
+                    r#"SELECT "isMasterAdmin" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(uid)
+                .fetch_optional(pool)
+                .await
+                {
+                    Ok(Some(live_flag)) => live_flag.unwrap_or(false),
+                    Ok(None) => false,
+                    Err(err) => {
+                        tracing::error!(
+                            error = %err,
+                            user_id = %uid,
+                            "failed to verify live master-admin status in PostgreSQL"
+                        );
+                        return Err(exception_answer(
+                            ExceptionCode::ServerException,
+                            "",
+                            &req_id,
+                        ));
+                    }
+                },
+            };
         }
     }
 
