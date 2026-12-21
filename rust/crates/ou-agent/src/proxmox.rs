@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
 use tracing::warn;
@@ -169,7 +171,9 @@ impl ProxmoxClient {
 
     /// Constructs a new `ProxmoxClient`, optionally trusting a custom PEM CA bundle (`PVE_CA_FILE`).
     pub fn new_with_ca(config: ProxmoxClientConfig, ca_file: Option<&str>) -> AgentResult<Self> {
-        let mut builder = Client::builder().timeout(config.timeout);
+        let mut builder = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(config.timeout);
         if let Some(ca_path) = ca_file.map(str::trim).filter(|p| !p.is_empty()) {
             let pem = fs::read(ca_path).map_err(|e| {
                 AgentError::Other(format!("failed to read PVE_CA_FILE '{ca_path}': {e}"))
@@ -297,6 +301,12 @@ impl ProxmoxClient {
             .await
             .map_err(|e| AgentError::Http(format!("Proxmox {method} {path} failed: {e}")))?;
         let status = resp.status();
+        if status.is_redirection() {
+            return Err(AgentError::Http(format!(
+                "Proxmox {method} {path} returned HTTP {} redirect (redirects are not followed)",
+                status.as_u16()
+            )));
+        }
         if !status.is_success() {
             let body_snippet: String = resp
                 .text()
@@ -1148,6 +1158,69 @@ mod tests {
         };
         let (_tx, rx) = watch::channel(true);
         assert!(ProxmoxCollector::new().run(ctx, rx).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn proxmox_client_does_not_follow_http_redirects(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let sentinel_hits = Arc::new(AtomicUsize::new(0));
+        let sentinel_hits_bg = Arc::clone(&sentinel_hits);
+        let sentinel_app = Router::new().fallback(move || {
+            let hits = Arc::clone(&sentinel_hits_bg);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                axum::Json(json!({ "data": [] }))
+            }
+        });
+        let sentinel_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let sentinel_addr = sentinel_listener.local_addr()?;
+        let sentinel_srv = tokio::spawn(async move {
+            let _ = axum::serve(sentinel_listener, sentinel_app).await;
+        });
+
+        let redirect_target = format!("http://{sentinel_addr}/api2/json/cluster/resources");
+        let redirect_app = Router::new().fallback(move || {
+            let loc = redirect_target.clone();
+            async move {
+                (
+                    axum::http::StatusCode::FOUND,
+                    [(axum::http::header::LOCATION, loc)],
+                    "",
+                )
+            }
+        });
+        let redirect_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let redirect_addr = redirect_listener.local_addr()?;
+        let redirect_srv = tokio::spawn(async move {
+            let _ = axum::serve(redirect_listener, redirect_app).await;
+        });
+
+        let client = ProxmoxClient::new(ProxmoxClientConfig {
+            candidates: vec![format!("http://{redirect_addr}")],
+            token_id: Some("root@pam!tok".to_string()),
+            token_secret: Some("super-secret-pve-token".to_string()),
+            verify_tls: false,
+            timeout: Duration::from_secs(5),
+        })?;
+        let err = client
+            .get_api_json(&format!("http://{redirect_addr}"), "/cluster/resources")
+            .await
+            .err()
+            .ok_or("expected redirect refusal from ProxmoxClient")?;
+        let msg = err.to_string();
+        assert!(
+            msg.contains("302") && msg.contains("redirect"),
+            "unexpected error: {msg}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            sentinel_hits.load(Ordering::SeqCst),
+            0,
+            "redirect target must never receive Proxmox API requests"
+        );
+        sentinel_srv.abort();
+        redirect_srv.abort();
         Ok(())
     }
 }

@@ -515,14 +515,58 @@ pub fn collect_platform_report(
     collect_windows_report(secret_key, agent_version, watched)
 }
 
+/// Maximum duration a host metrics OS helper command (macOS/BSD `df`/`ps`/`sysctl`, Windows
+/// PowerShell CIM) may run before being killed to prevent collection-loop hangs.
+pub const HOST_METRICS_CMD_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Maximum stdout bytes captured from a host metrics OS helper command (`8 MiB`).
+const MAX_HOST_CMD_STDOUT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Runs a host-metrics subprocess with a hard wall-clock `timeout` and bounded stdout capture,
+/// killing and reaping the child process if it stalls (e.g., hung NFS `df -kP` or stalled WMI).
+pub fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.take(MAX_HOST_CMD_STDOUT_BYTES).read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let output = reader.join().ok()?;
+    status
+        .success()
+        .then(|| String::from_utf8(output).ok())
+        .flatten()
+}
+
 #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
 pub(super) fn run_text_cmd(program: &str, args: &[&str]) -> Option<String> {
-    Command::new(program)
-        .args(args)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
+    run_command_with_timeout(program, args, HOST_METRICS_CMD_TIMEOUT)
 }
 
 #[cfg(any(target_os = "freebsd", target_os = "openbsd"))]
@@ -747,13 +791,12 @@ $uptime = [uint64]((Get-Date) - $os.LastBootUpTime).TotalSeconds
   processes = @($procs)
 } | ConvertTo-Json -Depth 4 -Compress
 "#;
-    let parsed = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", PS_SCRIPT])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| parse_windows_cim_snapshot(&s));
+    let parsed = run_command_with_timeout(
+        "powershell",
+        &["-NoProfile", "-NonInteractive", "-Command", PS_SCRIPT],
+        HOST_METRICS_CMD_TIMEOUT,
+    )
+    .and_then(|s| parse_windows_cim_snapshot(&s));
     let (hostname, metrics, all_procs) = parsed.unwrap_or_else(|| {
         let host = std::env::var("COMPUTERNAME")
             .ok()

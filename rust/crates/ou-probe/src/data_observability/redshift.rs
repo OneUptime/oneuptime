@@ -140,6 +140,23 @@ pub(super) fn redshift_tables_sql(with_info: bool) -> String {
     }
 }
 
+pub(super) async fn set_redshift_statement_timeout(
+    conn: &mut PgConnection,
+    timeout: Duration,
+) -> Result<(), String> {
+    let sql = format!("SET statement_timeout TO {}", timeout.as_millis());
+    let inner = tokio::time::timeout(timeout, conn.execute(sqlx::raw_sql(AssertSqlSafe(sql))))
+        .await
+        .map_err(|_| "Setting Redshift statement_timeout timed out.".to_string())?;
+    inner.map_err(|e| {
+        format!(
+            "Setting Redshift statement_timeout failed: {}",
+            SessionError::from(e)
+        )
+    })?;
+    Ok(())
+}
+
 pub(super) async fn collect_redshift(
     connection_string: &str,
     work: &DataObservabilityProbeStoreWork,
@@ -156,19 +173,9 @@ pub(super) async fn collect_redshift(
         .map_err(|_| "Connecting to Redshift timed out.".to_string())?
         .map_err(|e| SessionError::from(e).to_string())?;
 
-    if let Err(err) = tokio::time::timeout(
-        STATEMENT_TIMEOUT,
-        conn.execute(sqlx::raw_sql(AssertSqlSafe(format!(
-            "SET statement_timeout TO {}",
-            STATEMENT_TIMEOUT.as_millis()
-        )))),
-    )
-    .await
-    {
+    if let Err(err) = set_redshift_statement_timeout(&mut conn, STATEMENT_TIMEOUT).await {
         let _ = conn.close().await;
-        return Err(format!(
-            "Setting Redshift statement_timeout timed out: {err}"
-        ));
+        return Err(err);
     }
 
     let collected_at = Utc::now();
