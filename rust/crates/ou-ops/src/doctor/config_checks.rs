@@ -5,6 +5,9 @@
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use base64::engine::{general_purpose::GeneralPurpose, DecodePaddingMode, GeneralPurposeConfig};
+use base64::Engine as _;
+
 use super::finding::{Finding, Level};
 use crate::console::listed;
 use crate::preflight_checks::{
@@ -126,10 +129,6 @@ pub fn is_valid_lets_encrypt_email(value: &str) -> bool {
 
 /// ReplacePlaceholderSecrets.js's `isValidLetsEncryptAccountKey`: base64 of a PEM private key.
 pub fn is_valid_lets_encrypt_account_key(value: &str) -> bool {
-    use base64::engine::{
-        general_purpose::GeneralPurpose, DecodePaddingMode, GeneralPurposeConfig,
-    };
-    use base64::Engine as _;
     const LENIENT: GeneralPurpose = GeneralPurpose::new(
         &base64::alphabet::STANDARD,
         GeneralPurposeConfig::new()

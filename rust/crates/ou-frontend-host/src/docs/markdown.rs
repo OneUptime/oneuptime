@@ -359,62 +359,269 @@ pub fn add_english_anchor_aliases(html: &str, aliases: &[DocsAnchorAlias]) -> St
     out
 }
 
-/// Applies French typographic no-break spaces (`\u{202F}` before `;`, `!`, `?`; `\u{00A0}`
-/// before `:` and `»` and after `«`) to the text of a page's HTML, never in a tag or inside
-/// `<code>`/`<pre>`, as NoBreakSpaces.ts's withFrenchSpacingInHtml sets a French page; a
-/// `<` that no `>` closes is text, as it is there.
-///
-/// Not ported yet (a follow-up): Node sets a space only between a word and its mark
-/// (`BEFORE_A_MARK`/`AFTER_A_MARK`, so "Essayez !, @" keeps its space), makes a run of
-/// spaces one no-break space, also leaves `kbd`, `samp`, `script`, `style`, `textarea` and
-/// comments as written, and reads `<` as a tag only before a letter or `/`.
-pub fn apply_french_nbsp_in_html(html: &str) -> String {
-    let mut out = String::with_capacity(html.len() + 32);
-    let mut code_depth = 0usize;
-    let mut pre_depth = 0usize;
-    let mut rest = html;
-    while !rest.is_empty() {
-        let tag_len = rest
-            .starts_with('<')
-            .then(|| rest.find('>'))
-            .flatten()
-            .map(|close| close + 1);
-        if let Some(len) = tag_len {
-            let lower = rest[..len].to_ascii_lowercase();
-            if lower.starts_with("<code") {
-                code_depth += 1;
-            } else if lower.starts_with("</code") {
-                code_depth = code_depth.saturating_sub(1);
-            } else if lower.starts_with("<pre") {
-                pre_depth += 1;
-            } else if lower.starts_with("</pre") {
-                pre_depth = pre_depth.saturating_sub(1);
-            }
-            out.push_str(&rest[..len]);
-            rest = &rest[len..];
+fn is_breaking_space(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200A}' | '\u{205F}'
+    )
+}
+
+fn is_protected_html_block_tag(tag_lower: &str) -> bool {
+    matches!(
+        tag_lower,
+        "pre" | "code" | "kbd" | "samp" | "script" | "style" | "textarea"
+    )
+}
+
+/// Finds non-overlapping `[start, end)` byte ranges matching Node `NoBreakSpaces.ts`'s
+/// `AS_WRITTEN_IN_HTML`:
+/// `<(pre|code|kbd|samp|script|style|textarea)\b[^>]*>[\s\S]*?</\1\s*>|<!--[\s\S]*?-->|</?[A-Za-z][^<>]*>`
+fn find_as_written_html_ranges(html: &str) -> Vec<(usize, usize)> {
+    let bytes = html.as_bytes();
+    let len = bytes.len();
+    let mut ranges = Vec::new();
+    let mut i = 0usize;
+
+    while i < len {
+        if bytes[i] != b'<' {
+            i += 1;
             continue;
         }
-        let text_len = rest
-            .char_indices()
-            .skip(1)
-            .find(|&(_, c)| c == '<')
-            .map_or(rest.len(), |(at, _)| at);
-        let segment = &rest[..text_len];
-        if code_depth == 0 && pre_depth == 0 {
-            out.push_str(
-                &segment
-                    .replace(" ;", "\u{202F};")
-                    .replace(" !", "\u{202F}!")
-                    .replace(" ?", "\u{202F}?")
-                    .replace(" :", "\u{00A0}:")
-                    .replace(" \u{00BB}", "\u{00A0}\u{00BB}")
-                    .replace("\u{00AB} ", "\u{00AB}\u{00A0}"),
-            );
-        } else {
-            out.push_str(segment);
+        // HTML comment: `<!--[\s\S]*?-->`
+        if html[i..].starts_with("<!--") {
+            if let Some(rel) = html[i + 4..].find("-->") {
+                let end = i + 4 + rel + 3;
+                ranges.push((i, end));
+                i = end;
+                continue;
+            }
+            i += 1;
+            continue;
         }
-        rest = &rest[text_len..];
+        // Protected block elements: `<(pre|code|kbd|samp|script|style|textarea)\b[^>]*>[\s\S]*?</\1\s*>`
+        if bytes.get(i + 1).is_some_and(u8::is_ascii_alphabetic) {
+            let mut tag_end = i + 1;
+            while tag_end < len && bytes[tag_end].is_ascii_alphabetic() {
+                tag_end += 1;
+            }
+            let boundary_ok = bytes
+                .get(tag_end)
+                .is_none_or(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
+            let tag_lower = html[i + 1..tag_end].to_ascii_lowercase();
+            if boundary_ok && is_protected_html_block_tag(&tag_lower) {
+                if let Some(open_rel) = html[tag_end..].find('>') {
+                    let body_start = tag_end + open_rel + 1;
+                    if let Some(close_end) = find_closing_tag_end(html, body_start, &tag_lower) {
+                        ranges.push((i, close_end));
+                        i = close_end;
+                        continue;
+                    }
+                }
+            }
+        }
+        // Generic HTML tag: `</?[A-Za-z][^<>]*>`
+        let mut pos = i + 1;
+        if bytes.get(pos) == Some(&b'/') {
+            pos += 1;
+        }
+        if bytes.get(pos).is_some_and(u8::is_ascii_alphabetic) {
+            pos += 1;
+            while pos < len && bytes[pos] != b'<' && bytes[pos] != b'>' {
+                pos += 1;
+            }
+            if bytes.get(pos) == Some(&b'>') {
+                ranges.push((i, pos + 1));
+                i = pos + 1;
+                continue;
+            }
+        }
+        i += 1;
     }
+
+    ranges
+}
+
+fn find_closing_tag_end(html: &str, from: usize, tag_lower: &str) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let tag_len = tag_lower.len();
+    let mut scan = from;
+    while let Some(rel) = html[scan..].find("</") {
+        let candidate = scan + rel;
+        let name_start = candidate + 2;
+        let name_end = name_start + tag_len;
+        if name_end <= bytes.len()
+            && html
+                .get(name_start..name_end)
+                .is_some_and(|s| s.eq_ignore_ascii_case(tag_lower))
+        {
+            let rest = &html[name_end..];
+            let trimmed = rest.trim_start_matches(is_js_space);
+            if trimmed.starts_with('>') {
+                let ws_len = rest.len() - trimmed.len();
+                return Some(name_end + ws_len + 1);
+            }
+        }
+        scan = candidate + 2;
+    }
+    None
+}
+
+fn is_inside_sorted_ranges(ranges: &[(usize, usize)], pos: usize) -> bool {
+    let mut low = 0usize;
+    let mut high = ranges.len();
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let (start, end) = ranges[mid];
+        if pos < start {
+            high = mid;
+        } else if pos >= end {
+            low = mid + 1;
+        } else {
+            return true;
+        }
+    }
+    false
+}
+
+/// Matches `NoBreakSpaces.ts`'s `BEFORE_A_MARK`:
+/// `(?<=[\p{L}\p{M}\p{N}»›”’"'\)\]}*_`%….>]|&#?\w+;)`
+fn ends_with_before_a_mark(prefix: &str) -> bool {
+    let Some(last) = prefix.chars().next_back() else {
+        return false;
+    };
+    if super::search_words::is_word_char(last)
+        || matches!(
+            last,
+            '»' | '›'
+                | '”'
+                | '’'
+                | '"'
+                | '\''
+                | ')'
+                | ']'
+                | '}'
+                | '*'
+                | '_'
+                | '`'
+                | '%'
+                | '…'
+                | '.'
+                | '>'
+        )
+    {
+        return true;
+    }
+    if last == ';' {
+        let without_semi = &prefix[..prefix.len() - 1];
+        let word_bytes = without_semi
+            .bytes()
+            .rev()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count();
+        if word_bytes > 0 {
+            let before_word = &without_semi[..without_semi.len() - word_bytes];
+            if before_word.ends_with('&') || before_word.ends_with("&#") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Matches `NoBreakSpaces.ts`'s `AFTER_A_MARK`:
+/// `(?:$|\s|[»›”’"'\)\]*_<.…?!`])`
+fn starts_with_after_a_mark(after_mark: &str) -> bool {
+    let Some(next) = after_mark.chars().next() else {
+        return true;
+    };
+    is_js_space(next)
+        || matches!(
+            next,
+            '»' | '›'
+                | '”'
+                | '’'
+                | '"'
+                | '\''
+                | ')'
+                | ']'
+                | '*'
+                | '_'
+                | '<'
+                | '.'
+                | '…'
+                | '?'
+                | '!'
+                | '`'
+        )
+}
+
+/// Applies French typographic no-break spaces matching `NoBreakSpaces.ts`'s
+/// `withFrenchSpacingInHtml`:
+/// - `\u{202F}` before `;`, `!`, `?` and `\u{00A0}` before `:` only at `BEFORE_A_MARK` /
+///   `AFTER_A_MARK` boundaries (so `"Essayez !, @, # ou $"`, `"MR !{{number}}"`, `"à :{{minute}}"`,
+///   and `"texte, ? un caractère"` keep their plain spaces),
+/// - `\u{00A0}` before `»`/`›` (after `\S`) and after `«`/`‹` (before `\S`),
+/// - collapses runs of breaking spaces (`' '`, `U+2000..=U+2006`, `U+2008..=U+200A`, `U+205F`;
+///   never `U+2007` figure space) into a single no-break space,
+/// - leaves `<pre>`, `<code>`, `<kbd>`, `<samp>`, `<script>`, `<style>`, `<textarea>`,
+///   HTML comments `<!-- ... -->`, and tags `</?[A-Za-z][^<>]*>` verbatim (a bare `<` not
+///   starting a tag is treated as plain text).
+pub fn apply_french_nbsp_in_html(html: &str) -> String {
+    if !html.chars().any(is_breaking_space) {
+        return html.to_string();
+    }
+    let protected = find_as_written_html_ranges(html);
+    let mut out = String::with_capacity(html.len() + 32);
+    let mut iter = html.char_indices().peekable();
+
+    while let Some((idx, ch)) = iter.next() {
+        if !is_breaking_space(ch) {
+            out.push(ch);
+            continue;
+        }
+        let run_start = idx;
+        let mut run_end = idx + ch.len_utf8();
+        while let Some(&(next_idx, next_ch)) = iter.peek() {
+            if is_breaking_space(next_ch) {
+                run_end = next_idx + next_ch.len_utf8();
+                let _ = iter.next();
+            } else {
+                break;
+            }
+        }
+        if is_inside_sorted_ranges(&protected, run_start) {
+            out.push_str(&html[run_start..run_end]);
+            continue;
+        }
+        let prefix = &html[..run_start];
+        let suffix = &html[run_end..];
+        let next_char = suffix.chars().next();
+        let replacement = match next_char {
+            Some(mark @ (';' | '!' | '?'))
+                if ends_with_before_a_mark(prefix)
+                    && starts_with_after_a_mark(&suffix[mark.len_utf8()..]) =>
+            {
+                Some('\u{202F}')
+            }
+            Some(':')
+                if ends_with_before_a_mark(prefix) && starts_with_after_a_mark(&suffix[1..]) =>
+            {
+                Some('\u{00A0}')
+            }
+            Some('»' | '›') if prefix.chars().next_back().is_some_and(|c| !is_js_space(c)) => {
+                Some('\u{00A0}')
+            }
+            Some(c) if matches!(prefix.chars().next_back(), Some('«' | '‹')) && !is_js_space(c) => {
+                Some('\u{00A0}')
+            }
+            _ => None,
+        };
+        match replacement {
+            Some(nbsp) => out.push(nbsp),
+            None => out.push_str(&html[run_start..run_end]),
+        }
+    }
+
     out
 }
 
@@ -541,7 +748,7 @@ pub fn render_docs_markdown(
     english_raw_markdown: Option<&str>,
 ) -> String {
     let stripped = strip_leading_h1_line(raw_markdown);
-    let substituted = placeholders.render_placeholders(&stripped);
+    let substituted = placeholders.render_placeholders_for_locale(&stripped, locale_strings);
     let mut html_out = extensions::render_docs_markdown_extensions(
         &substituted,
         lang,

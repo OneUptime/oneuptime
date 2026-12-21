@@ -443,11 +443,10 @@ fn docs_static_cache_control(
 
 /// The docs' own files (`/docs/static`), as Index.ts serves them: each script, stylesheet
 /// and drawing as the image compressed it to a browser that takes it, the rest as it is,
-/// with DocsStaticAssets.ts's Cache-Control, the installers (`.ps1`, `.sh`) as text; a
-/// dotfile, a path that steps out and a file that is not there are no file.
-///
-/// Not ported yet (a follow-up): serve-static's ETag, Last-Modified, conditional and range
-/// requests, and its redirect of a folder's address to the same with a `/`.
+/// with DocsStaticAssets.ts's Cache-Control, `ETag`, `Last-Modified`, conditional `304`,
+/// byte `Range` requests (`206` / `416`), directory trailing-slash `301` redirect, and
+/// installers (`.ps1`, `.sh`) as `text/plain; charset=utf-8`; a dotfile, a path that
+/// steps out, and a missing file return `404`.
 pub(super) async fn docs_static_asset(
     State(engine): State<Arc<DocsEngine>>,
     AxumPath(rel): AxumPath<String>,
@@ -466,31 +465,19 @@ pub(super) async fn docs_static_asset(
     let version = single_query_value(&uri, "v");
     let cache_control =
         docs_static_cache_control(&engine.static_urls, &file, folder, version.as_deref());
-    let accept_encoding = headers
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok());
-    let mut response = match serve_precompressed_file(root, &rel, accept_encoding, cache_control) {
-        Some(compressible) => compressible,
-        None => match std::fs::read(&file) {
-            Ok(data) => (
-                StatusCode::OK,
-                [
-                    (header::CONTENT_TYPE, content_type_for_path(&file)),
-                    (header::CACHE_CONTROL, cache_control),
-                ],
-                data,
-            )
-                .into_response(),
-            Err(_) => return StatusCode::NOT_FOUND.into_response(),
-        },
-    };
-    if rel.ends_with(".ps1") || rel.ends_with(".sh") {
-        response.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/plain; charset=utf-8"),
-        );
+    if file.is_dir() {
+        if !uri.path().ends_with('/') {
+            let target = with_query(&format!("{}/", uri.path()), &uri);
+            return redirect_response(StatusCode::MOVED_PERMANENTLY, &target, false);
+        }
+        let index_rel = format!("{}/index.html", segments.join("/"));
+        return serve_static_file_with_headers(root, &index_rel, &headers, cache_control, None)
+            .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response());
     }
-    response
+    let content_type_override =
+        (rel.ends_with(".ps1") || rel.ends_with(".sh")).then_some("text/plain; charset=utf-8");
+    serve_static_file_with_headers(root, &rel, &headers, cache_control, content_type_override)
+        .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
 }
 
 pub(super) async fn docs_as_markdown_dispatch(
@@ -546,7 +533,9 @@ pub(super) async fn docs_as_markdown_dispatch(
             .into_response();
     };
     let expanded = expand_screen_addresses_in_markdown(
-        &engine.placeholders.render_placeholders(&md),
+        &engine
+            .placeholders
+            .render_placeholders_for_locale(&md, engine.locales.get(content_lang)),
         content_lang,
         &engine.screens,
     );

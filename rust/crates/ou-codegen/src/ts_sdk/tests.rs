@@ -3,6 +3,7 @@ use super::*;
 use flate2::read::GzDecoder;
 use std::collections::BTreeSet;
 use std::path::Path;
+use RelationReaders::{ColumnReaders, EveryReaderOfTheRelation};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -761,7 +762,6 @@ fn columns_no_permission_may_use_are_left_out_with_the_relations_stored_in_them(
 
 #[test]
 fn who_reads_a_column_through_a_relation_is_decided_as_the_server_decides_it() {
-    use RelationReaders::{ColumnReaders, EveryReaderOfTheRelation};
     // Common's RelationReadersUtil: no relation reads a column that does not say one may, and
     // a column its own readers alone read through one says so; any other is a label on the row.
     assert_eq!(RelationReaders::of(false, Some(COLUMN_READERS)), None);

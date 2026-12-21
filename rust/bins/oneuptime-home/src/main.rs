@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::net::TcpListener;
+#[cfg(unix)]
+use tokio::signal::unix::{signal, SignalKind};
 
 /// CLI flags for `oneuptime-home`.
 #[derive(Debug, Parser)]
@@ -265,7 +267,6 @@ fn spawn_os_signal_handler(
     shutdown: Arc<ShutdownController>,
     gate: StartupGate,
 ) -> Result<(), String> {
-    use tokio::signal::unix::{signal, SignalKind};
     const CANNOT_LISTEN: &str = "cannot listen for SIGINT/SIGTERM";
     let mut sigint = signal(SignalKind::interrupt()).ok().ok_or(CANNOT_LISTEN)?;
     let mut sigterm = signal(SignalKind::terminate()).ok().ok_or(CANNOT_LISTEN)?;
@@ -383,6 +384,8 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::IntoFuture;
+    use std::time::Duration;
 
     /// Tests never install process-wide signal handlers.
     fn no_signals(_: Arc<ShutdownController>, _: StartupGate) -> Result<(), String> {
@@ -662,9 +665,6 @@ mod tests {
     #[tokio::test]
     async fn background_jobs_run_while_serving_and_stop_with_the_server(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use std::future::IntoFuture;
-        use std::time::Duration;
-
         // A GitHub API that records what it is asked and is always unavailable.
         let (asked_tx, mut asked_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let github = axum::Router::new().fallback(move |uri: axum::http::Uri| {

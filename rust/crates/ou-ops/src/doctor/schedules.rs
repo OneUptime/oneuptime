@@ -4,6 +4,8 @@
 
 use std::collections::HashMap;
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -333,7 +335,6 @@ fn is_executable_file(path: &Path) -> bool {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         (meta.permissions().mode() & 0o111) != 0
     }
     #[cfg(not(unix))]
@@ -421,7 +422,6 @@ impl ScheduleEffects for SystemScheduleEffects {
         fs::write(path, text).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o644));
         }
         Ok(())

@@ -14,6 +14,8 @@
 //! no OneUptime in it, ends as theirs do: its finding, or with `--json` the
 //! report of it, and exit 2.
 
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 
@@ -533,7 +535,6 @@ fn refused(entry: Finding, argv: &[String], folder: &Path) -> String {
 /// The name Node.js gives the signal that ended a process.
 #[cfg(unix)]
 fn signal_name_of(status: &std::process::ExitStatus) -> String {
-    use std::os::unix::process::ExitStatusExt;
     match status.signal() {
         Some(1) => "SIGHUP".to_string(),
         Some(2) => "SIGINT".to_string(),

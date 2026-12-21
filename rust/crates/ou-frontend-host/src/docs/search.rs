@@ -105,7 +105,8 @@ pub(super) struct IndexedSection {
     pub(super) heading: String,
     pub(super) anchor: String,
     pub(super) text: String,
-    tokens: HashSet<String>,
+    token_counts: HashMap<String, usize>,
+    word_count: usize,
     heading_tokens: HashSet<String>,
 }
 
@@ -121,7 +122,7 @@ pub(super) struct IndexedPage {
     group_tokens: HashSet<String>,
     summary_tokens: HashSet<String>,
     headings_tokens: HashSet<String>,
-    text_tokens: HashSet<String>,
+    text_counts: HashMap<String, usize>,
     pub(super) sections: Vec<IndexedSection>,
 }
 
@@ -321,12 +322,18 @@ fn split_markdown_into_sections(markdown: &str) -> (String, Vec<IndexedSection>)
             let text = lines.join(" ");
             let heading_tokens: HashSet<String> =
                 tokenize_search_words(&heading).into_iter().collect();
-            let tokens: HashSet<String> = tokenize_search_words(&text).into_iter().collect();
+            let section_words = tokenize_search_words(&text);
+            let word_count = section_words.len();
+            let mut token_counts: HashMap<String, usize> = HashMap::new();
+            for word in section_words {
+                *token_counts.entry(word).or_insert(0) += 1;
+            }
             IndexedSection {
                 heading,
                 anchor,
                 text,
-                tokens,
+                token_counts,
+                word_count,
                 heading_tokens,
             }
         })
@@ -340,6 +347,8 @@ fn split_markdown_into_sections(markdown: &str) -> (String, Vec<IndexedSection>)
 pub struct DocsLanguageSearchIndex {
     pub(super) pages: Vec<IndexedPage>,
     vocabulary: Vec<String>,
+    doc_freq: HashMap<String, usize>,
+    avg_section_len: f64,
 }
 
 impl DocsLanguageSearchIndex {
@@ -347,6 +356,9 @@ impl DocsLanguageSearchIndex {
     pub fn build(entries: &[(&DocsNavLink, &str, String)]) -> Self {
         let mut pages = Vec::with_capacity(entries.len());
         let mut vocab_set = HashSet::new();
+        let mut doc_freq: HashMap<String, usize> = HashMap::new();
+        let mut total_section_words = 0usize;
+        let mut section_count = 0usize;
 
         for (link, group, markdown) in entries {
             let Some(page_key) = link.page_key() else {
@@ -370,18 +382,27 @@ impl DocsLanguageSearchIndex {
             let mut full_parts = vec![summary.clone()];
             for s in &sections {
                 headings_tokens.extend(s.heading_tokens.iter().cloned());
+                total_section_words += s.word_count;
+                section_count += 1;
                 full_parts.push(s.heading.clone());
                 full_parts.push(s.text.clone());
             }
             let full_text = full_parts.join(" ");
-            let text_tokens: HashSet<String> =
-                tokenize_search_words(&full_text).into_iter().collect();
+            let mut text_counts: HashMap<String, usize> = HashMap::new();
+            for word in tokenize_search_words(&full_text) {
+                *text_counts.entry(word).or_insert(0) += 1;
+            }
 
-            vocab_set.extend(title_tokens.iter().cloned());
-            vocab_set.extend(group_tokens.iter().cloned());
-            vocab_set.extend(summary_tokens.iter().cloned());
-            vocab_set.extend(headings_tokens.iter().cloned());
-            vocab_set.extend(text_tokens.iter().cloned());
+            let mut page_terms: HashSet<&str> = HashSet::new();
+            page_terms.extend(title_tokens.iter().map(String::as_str));
+            page_terms.extend(group_tokens.iter().map(String::as_str));
+            page_terms.extend(summary_tokens.iter().map(String::as_str));
+            page_terms.extend(headings_tokens.iter().map(String::as_str));
+            page_terms.extend(text_counts.keys().map(String::as_str));
+            for term in page_terms {
+                *doc_freq.entry(term.to_string()).or_insert(0) += 1;
+                vocab_set.insert(term.to_string());
+            }
 
             pages.push(IndexedPage {
                 page_key: page_key.to_string(),
@@ -394,24 +415,164 @@ impl DocsLanguageSearchIndex {
                 group_tokens,
                 summary_tokens,
                 headings_tokens,
-                text_tokens,
+                text_counts,
                 sections,
             });
         }
 
         let mut vocabulary: Vec<String> = vocab_set.into_iter().collect();
         vocabulary.sort();
-        Self { pages, vocabulary }
+        let avg_section_len = (total_section_words as f64 / section_count.max(1) as f64).max(1.0);
+        Self {
+            pages,
+            vocabulary,
+            doc_freq,
+            avg_section_len,
+        }
     }
 
-    /// Executes full-text search with `DocsSearch.ts`'s field weights, typo tolerance,
-    /// prefix matching, synonyms, question-word stripping, guide boost, and max 3 hits/page.
-    ///
-    /// A smaller ranking than Node's, which reads Ask AI's index (AIDocsReader): not yet
-    /// ported (a follow-up) are its per-word IDF weights, section-length normalisation,
-    /// word folding and stemming, each language's own synonyms and question words (only
-    /// English synonyms and a few question words are here), hyphenated words, and its
-    /// question handling (#8334, #8698). Results can come in another order than Node's.
+    fn pages_holding(&self, term: &str) -> usize {
+        self.doc_freq.get(term).copied().unwrap_or(0)
+    }
+
+    /// Inverse document frequency matching `DocsSearch.ts`: `ln(1 + N / (1 + df))`.
+    fn idf(&self, term: &str) -> f64 {
+        (1.0 + (self.pages.len() as f64) / (1.0 + self.pages_holding(term) as f64)).ln()
+    }
+
+    fn resolve_query_word(&self, word: &str) -> Vec<(String, f64)> {
+        let mut alts: Vec<(String, f64)> = Vec::new();
+        let syns = synonyms_for(word);
+        let exact_weight = if syns.is_empty() { 1.0 } else { 0.3 };
+
+        if self
+            .vocabulary
+            .binary_search_by(|v| v.as_str().cmp(word))
+            .is_ok()
+        {
+            alts.push((word.to_string(), exact_weight));
+        }
+        for &syn in syns {
+            for syn_tok in tokenize_search_words(syn) {
+                if self.vocabulary.binary_search(&syn_tok).is_ok() {
+                    alts.push((syn_tok, 1.0));
+                } else {
+                    for cand in self
+                        .vocabulary
+                        .iter()
+                        .filter(|v| v.starts_with(&syn_tok))
+                        .take(4)
+                    {
+                        alts.push((cand.clone(), 0.95));
+                    }
+                }
+            }
+        }
+        // Prefix matches ("kube" -> "kubernetes"), weighted by usage (`DocsSearch.addByUse`)
+        if word.chars().count() >= 3 {
+            let prefix_weight = if alts.is_empty() { 0.7 } else { 0.3 };
+            let prefixes: Vec<&String> = self
+                .vocabulary
+                .iter()
+                .filter(|v| v.starts_with(word) && v.as_str() != word)
+                .take(12)
+                .collect();
+            let most_used = prefixes
+                .iter()
+                .map(|cand| self.pages_holding(cand))
+                .max()
+                .unwrap_or(1)
+                .max(1) as f64;
+            for cand in prefixes {
+                let use_scale = 0.5 + 0.5 * (self.pages_holding(cand) as f64 / most_used);
+                alts.push((cand.clone(), prefix_weight * use_scale));
+            }
+        }
+        // Typo edit-distance tolerance, weighted by usage (`DocsSearch.addByUse`)
+        let max_edits = typo_allowance(word);
+        if max_edits > 0 && alts.is_empty() {
+            let mut typos: Vec<(usize, &String)> = self
+                .vocabulary
+                .iter()
+                .filter_map(|cand| {
+                    let diff = cand.chars().count().abs_diff(word.chars().count());
+                    if diff > max_edits {
+                        return None;
+                    }
+                    let dist = damerau_levenshtein(word, cand);
+                    (dist >= 1 && dist <= max_edits).then_some((dist, cand))
+                })
+                .collect();
+            typos.sort_by_key(|&(d, _)| d);
+            let top_typos: Vec<(usize, &String)> = typos.into_iter().take(6).collect();
+            let most_used = top_typos
+                .iter()
+                .map(|&(_, cand)| self.pages_holding(cand))
+                .max()
+                .unwrap_or(1)
+                .max(1) as f64;
+            for (dist, cand) in top_typos {
+                let base_w = if dist == 1 { 0.75 } else { 0.5 };
+                let use_scale = 0.5 + 0.5 * (self.pages_holding(cand) as f64 / most_used);
+                alts.push((cand.clone(), base_w * use_scale));
+            }
+        }
+        alts
+    }
+
+    /// Best field weight for `term` on `page` (`DocsSearch.pageFieldWeight`).
+    fn page_field_weight(page: &IndexedPage, term: &str) -> f64 {
+        const PAGE_TITLE_W: f64 = 10.0;
+        const SUMMARY_W: f64 = 3.0;
+        const HEADINGS_W: f64 = 3.0;
+        const GROUP_W: f64 = 2.0;
+        const PAGE_TEXT_W: f64 = 1.5;
+
+        let count = page.text_counts.get(term).copied().unwrap_or(0) as f64;
+        let mut field_score = 0.0_f64;
+        if page.title_tokens.contains(term) {
+            field_score = field_score.max(PAGE_TITLE_W);
+        }
+        if page.summary_tokens.contains(term) {
+            field_score = field_score.max(SUMMARY_W);
+        }
+        if page.headings_tokens.contains(term) {
+            field_score = field_score.max(HEADINGS_W);
+        }
+        if page.group_tokens.contains(term) {
+            field_score = field_score.max(GROUP_W);
+        }
+        if count > 0.0 {
+            field_score = field_score.max((PAGE_TEXT_W * count) / (count + 2.0));
+        }
+        field_score
+    }
+
+    /// BM25 length-normalized field weight for `term` on `sec` (`DocsSearch.sectionFieldWeight`).
+    fn section_field_weight(&self, page: &IndexedPage, sec: &IndexedSection, term: &str) -> f64 {
+        const SECTION_TITLE_W: f64 = 8.0;
+        const PAGE_TITLE_FOR_SECTION_W: f64 = 2.0;
+        const SECTION_TEXT_W: f64 = 3.0;
+
+        let count = sec.token_counts.get(term).copied().unwrap_or(0) as f64;
+        let length_ratio = sec.word_count as f64 / self.avg_section_len;
+        let mut field_score = 0.0_f64;
+        if sec.heading_tokens.contains(term) {
+            field_score = field_score.max(SECTION_TITLE_W);
+        }
+        if count > 0.0 {
+            let bm25 = (SECTION_TEXT_W * count) / (count + 1.5 * (0.25 + 0.75 * length_ratio));
+            field_score = field_score.max(bm25);
+        }
+        if page.title_tokens.contains(term) {
+            field_score = field_score.max(PAGE_TITLE_FOR_SECTION_W);
+        }
+        field_score
+    }
+
+    /// Executes full-text search with `DocsSearch.ts`'s field weights, per-word IDF weights,
+    /// BM25 section-length normalization, usage-weighted prefix/typo alternatives, synonyms,
+    /// question-word stripping, guide boost, and max 3 hits/page.
     pub fn search(&self, raw_query: &str, lang: &str, limit: Option<usize>) -> DocsSearchAnswer {
         // DocsSearch.rank: `query.slice(0, 100)` (UTF-16 code units), then trimmed.
         let bounded = js_prefix(raw_query, DOCS_SEARCH_QUERY_MAX_LENGTH)
@@ -443,77 +604,11 @@ impl DocsLanguageSearchIndex {
         let phrase_lower = bounded.to_lowercase();
         let use_phrase_boost = query_words.len() >= 3;
 
-        // Resolve each query word into weighted (vocab_term, match_weight) alternatives
-        let mut resolved_words: Vec<Vec<(String, f64)>> = Vec::with_capacity(query_words.len());
-        for word in &query_words {
-            let mut alts: Vec<(String, f64)> = Vec::new();
-            let syns = synonyms_for(word);
-            let exact_weight = if syns.is_empty() { 1.0 } else { 0.3 };
+        let resolved_words: Vec<Vec<(String, f64)>> = query_words
+            .iter()
+            .map(|word| self.resolve_query_word(word))
+            .collect();
 
-            if self.vocabulary.binary_search(word).is_ok() {
-                alts.push((word.clone(), exact_weight));
-            }
-            for &syn in syns {
-                for syn_tok in tokenize_search_words(syn) {
-                    if self.vocabulary.binary_search(&syn_tok).is_ok() {
-                        alts.push((syn_tok, 1.0));
-                    } else {
-                        for cand in self
-                            .vocabulary
-                            .iter()
-                            .filter(|v| v.starts_with(&syn_tok))
-                            .take(4)
-                        {
-                            alts.push((cand.clone(), 0.95));
-                        }
-                    }
-                }
-            }
-            // Prefix matches ("kube" -> "kubernetes")
-            if word.chars().count() >= 3 {
-                let prefix_weight = if alts.is_empty() { 0.7 } else { 0.3 };
-                for cand in self
-                    .vocabulary
-                    .iter()
-                    .filter(|v| v.starts_with(word.as_str()) && v.as_str() != word.as_str())
-                    .take(12)
-                {
-                    alts.push((cand.clone(), prefix_weight));
-                }
-            }
-            // Typo edit-distance tolerance
-            let max_edits = typo_allowance(word);
-            if max_edits > 0 && alts.is_empty() {
-                let mut typos: Vec<(usize, &String)> = self
-                    .vocabulary
-                    .iter()
-                    .filter_map(|cand| {
-                        let diff = cand.chars().count().abs_diff(word.chars().count());
-                        if diff > max_edits {
-                            return None;
-                        }
-                        let dist = damerau_levenshtein(word, cand);
-                        (dist >= 1 && dist <= max_edits).then_some((dist, cand))
-                    })
-                    .collect();
-                typos.sort_by_key(|&(d, _)| d);
-                for (dist, cand) in typos.into_iter().take(6) {
-                    let w = if dist == 1 { 0.75 } else { 0.5 };
-                    alts.push((cand.clone(), w));
-                }
-            }
-            resolved_words.push(alts);
-        }
-
-        // Exact weights from DocsSearch.ts
-        const PAGE_TITLE_W: f64 = 10.0;
-        const SECTION_TITLE_W: f64 = 8.0;
-        const SUMMARY_W: f64 = 3.0;
-        const HEADINGS_W: f64 = 3.0;
-        const GROUP_W: f64 = 2.0;
-        const PAGE_TITLE_FOR_SECTION_W: f64 = 2.0;
-        const SECTION_TEXT_W: f64 = 3.0;
-        const PAGE_TEXT_W: f64 = 1.5;
         const GUIDE_BOOST: f64 = 1.4;
         const PHRASE_BOOST: f64 = 3.0;
         const NAME_BOOST: f64 = 3.0;
@@ -547,23 +642,7 @@ impl DocsLanguageSearchIndex {
                 }
                 let mut best: Option<(f64, &str)> = None;
                 for (term, mw) in alts {
-                    let mut field_score = 0.0;
-                    if page.title_tokens.contains(term) {
-                        field_score += PAGE_TITLE_W;
-                    }
-                    if page.summary_tokens.contains(term) {
-                        field_score += SUMMARY_W;
-                    }
-                    if page.headings_tokens.contains(term) {
-                        field_score += HEADINGS_W;
-                    }
-                    if page.group_tokens.contains(term) {
-                        field_score += GROUP_W;
-                    }
-                    if page.text_tokens.contains(term) {
-                        field_score += PAGE_TEXT_W;
-                    }
-                    let total = field_score * mw;
+                    let total = Self::page_field_weight(page, term) * self.idf(term) * mw;
                     if total > best.map_or(0.0, |(score, _)| score) {
                         best = Some((total, term.as_str()));
                     }
@@ -604,17 +683,8 @@ impl DocsLanguageSearchIndex {
                     }
                     let mut best: Option<(f64, &str)> = None;
                     for (term, mw) in alts {
-                        let mut field_score = 0.0;
-                        if sec.heading_tokens.contains(term) {
-                            field_score += SECTION_TITLE_W;
-                        }
-                        if sec.tokens.contains(term) {
-                            field_score += SECTION_TEXT_W;
-                        }
-                        if page.title_tokens.contains(term) {
-                            field_score += PAGE_TITLE_FOR_SECTION_W;
-                        }
-                        let total = field_score * mw;
+                        let total =
+                            self.section_field_weight(page, sec, term) * self.idf(term) * mw;
                         if total > best.map_or(0.0, |(score, _)| score) {
                             best = Some((total, term.as_str()));
                         }

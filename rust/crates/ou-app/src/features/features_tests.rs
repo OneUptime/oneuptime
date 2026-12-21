@@ -3,8 +3,14 @@ use super::*;
 use axum::body::Body;
 use axum::http::StatusCode;
 use http_body_util::BodyExt;
+use ou_notifications::smpp_session::active_session_count;
+use ou_notifications::smpp_snpp::{decode_smpp_pdu, SmppCommandId, SMPP_HEADER_LENGTH};
+use ou_notifications::voice_sms::{
+    AlternativeProviderConfig, AlternativeTelephonyDispatcher, TelephonyProviderKind,
+};
 use ou_runbook::{AiStepExecutionContext, RunbookStep, WorkerStepExecutor};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
 async fn drain_background_tasks_awaits_workers_then_flushes_otlp() {
@@ -108,13 +114,6 @@ async fn drain_background_tasks_aborts_hung_worker_and_still_flushes_otlp() {
 #[tokio::test]
 async fn drain_background_tasks_unbinds_every_smpp_session(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    use ou_notifications::smpp_session::active_session_count;
-    use ou_notifications::smpp_snpp::{decode_smpp_pdu, SmppCommandId, SMPP_HEADER_LENGTH};
-    use ou_notifications::voice_sms::{
-        AlternativeProviderConfig, AlternativeTelephonyDispatcher, TelephonyProviderKind,
-    };
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
     fn frame(command_id: u32, sequence: u32, body: &[u8]) -> Vec<u8> {
         let length = u32::try_from(SMPP_HEADER_LENGTH + body.len()).unwrap_or(u32::MAX);
         let mut out = length.to_be_bytes().to_vec();

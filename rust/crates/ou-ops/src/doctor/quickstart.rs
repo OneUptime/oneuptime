@@ -19,6 +19,8 @@
 use std::fmt;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
+#[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -789,7 +791,6 @@ pub fn parse_http_response(raw: &[u8]) -> Result<HttpAnswer, ProbeError> {
 
 #[cfg(unix)]
 fn is_unix_socket(path: &Path) -> bool {
-    use std::os::unix::fs::FileTypeExt;
     std::fs::metadata(path).is_ok_and(|meta| meta.file_type().is_socket())
 }
 

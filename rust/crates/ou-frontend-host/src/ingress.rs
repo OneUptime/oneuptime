@@ -3,15 +3,21 @@
 //! and precompressed asset serving (`.br` / `.gz` + level-5 gzip fallback)
 //! (`#13756`, `#14410`).
 
+use crate::feeds::format_rfc2822_utc;
 use crate::tls::normalize_hostname;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
+use chrono::{DateTime, Utc};
 use flate2::write::GzEncoder;
 use flate2::Compression;
+use ou_http_kit::content_negotiation::{
+    accepted_encodings_from_headers, etag_for_encoding, if_none_match_matches,
+};
 use parking_lot::Mutex;
 use rand::RngCore;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::IpAddr;
@@ -405,22 +411,37 @@ pub struct PrecompressedAsset {
     pub vary_accept_encoding: bool,
 }
 
-/// Serves a file from `root` with sibling `.br` / `.gz` negotiation (`compressed_mtime >= orig_mtime`),
-/// falling back to on-the-fly level-5 gzip for compressible bodies `>= 1000` bytes.
-pub fn serve_precompressed_file(
-    root: &Path,
-    request_path: &str,
-    accept_encoding: Option<&str>,
-    cache_control: &str,
-) -> Option<Response> {
-    let orig_path = resolve_compressible_file(root, request_path)?;
-    let orig_meta = std::fs::metadata(&orig_path).ok()?;
-    if !orig_meta.is_file() {
+fn is_compressible_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| format!(".{}", e.to_ascii_lowercase()))
+        .is_some_and(|ext| COMPRESSIBLE_EXTENSIONS.iter().any(|&c| c == ext))
+}
+
+fn resolve_safe_static_path(root: &Path, request_path: &str) -> Option<PathBuf> {
+    if request_path.contains('\0') {
         return None;
     }
-    let orig_mtime = orig_meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    let content_type = content_type_for_path(&orig_path);
+    let segments: Vec<&str> = request_path
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.is_empty() || segments.iter().any(|s| s.starts_with('.')) {
+        return None;
+    }
+    let mut joined = root.to_path_buf();
+    for seg in segments {
+        joined.push(seg);
+    }
+    joined.starts_with(root).then_some(joined)
+}
 
+fn load_compressible_asset(
+    orig_path: &Path,
+    orig_mtime: SystemTime,
+    accepted: &[PrecompressedEncoding],
+    content_type: &'static str,
+) -> Option<PrecompressedAsset> {
     let mut available = Vec::new();
     for enc in [PrecompressedEncoding::Brotli, PrecompressedEncoding::Gzip] {
         let mut sibling = orig_path.as_os_str().to_os_string();
@@ -436,25 +457,24 @@ pub fn serve_precompressed_file(
         }
     }
 
-    let accepted = accepted_encodings(accept_encoding);
     let chosen = accepted
         .iter()
         .find_map(|wanted| available.iter().find(|(encoding, _)| encoding == wanted));
-    let asset = match chosen {
-        Some((encoding, sibling)) => PrecompressedAsset {
+    match chosen {
+        Some((encoding, sibling)) => Some(PrecompressedAsset {
             body: Bytes::from(std::fs::read(sibling).ok()?),
             content_type,
             content_encoding: Some(encoding.as_str()),
             vary_accept_encoding: true,
-        },
+        }),
         None => {
-            let raw = std::fs::read(&orig_path).ok()?;
+            let raw = std::fs::read(orig_path).ok()?;
             let gzip_eligible = raw.len() >= GZIP_MIN_LENGTH_BYTES;
             let gzipped = (gzip_eligible && accepted.contains(&PrecompressedEncoding::Gzip))
                 .then(|| gzip_bytes_level5(&raw))
                 .flatten();
             let vary_accept_encoding = gzip_eligible || !available.is_empty();
-            match gzipped {
+            Some(match gzipped {
                 Some(gzipped) => PrecompressedAsset {
                     body: Bytes::from(gzipped),
                     content_type,
@@ -467,9 +487,28 @@ pub fn serve_precompressed_file(
                     content_encoding: None,
                     vary_accept_encoding,
                 },
-            }
+            })
         }
-    };
+    }
+}
+
+/// Serves a file from `root` with sibling `.br` / `.gz` negotiation (`compressed_mtime >= orig_mtime`),
+/// falling back to on-the-fly level-5 gzip for compressible bodies `>= 1000` bytes.
+pub fn serve_precompressed_file(
+    root: &Path,
+    request_path: &str,
+    accept_encoding: Option<&str>,
+    cache_control: &str,
+) -> Option<Response> {
+    let orig_path = resolve_compressible_file(root, request_path)?;
+    let orig_meta = std::fs::metadata(&orig_path).ok()?;
+    if !orig_meta.is_file() {
+        return None;
+    }
+    let orig_mtime = orig_meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+    let content_type = content_type_for_path(&orig_path);
+    let accepted = accepted_encodings(accept_encoding);
+    let asset = load_compressible_asset(&orig_path, orig_mtime, &accepted, content_type)?;
 
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -486,6 +525,242 @@ pub fn serve_precompressed_file(
         headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(enc));
     }
 
+    Some((StatusCode::OK, headers, Body::from(asset.body)).into_response())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ByteRangeParse {
+    Ignore,
+    Satisfiable(usize, usize),
+    Unsatisfiable,
+}
+
+fn parse_single_byte_range(raw: &str, total: usize) -> ByteRangeParse {
+    let trimmed = raw.trim();
+    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("bytes=") {
+        return ByteRangeParse::Ignore;
+    }
+    let spec = trimmed[6..].trim();
+    if spec.is_empty() || spec.contains(',') {
+        return ByteRangeParse::Ignore;
+    }
+    let Some((start_str, end_str)) = spec.split_once('-') else {
+        return ByteRangeParse::Ignore;
+    };
+    let start_str = start_str.trim();
+    let end_str = end_str.trim();
+    if start_str.is_empty() && end_str.is_empty() {
+        return ByteRangeParse::Ignore;
+    }
+    if start_str.is_empty() {
+        let Ok(suffix) = end_str.parse::<usize>() else {
+            return ByteRangeParse::Ignore;
+        };
+        if suffix == 0 || total == 0 {
+            return ByteRangeParse::Unsatisfiable;
+        }
+        return ByteRangeParse::Satisfiable(total.saturating_sub(suffix), total - 1);
+    }
+    let Ok(start) = start_str.parse::<usize>() else {
+        return ByteRangeParse::Ignore;
+    };
+    if end_str.is_empty() {
+        if start >= total {
+            return ByteRangeParse::Unsatisfiable;
+        }
+        return ByteRangeParse::Satisfiable(start, total - 1);
+    }
+    let Ok(end) = end_str.parse::<usize>() else {
+        return ByteRangeParse::Ignore;
+    };
+    if start > end || start >= total || total == 0 {
+        return ByteRangeParse::Unsatisfiable;
+    }
+    ByteRangeParse::Satisfiable(start, end.min(total - 1))
+}
+
+fn static_etag(body: &[u8], encoding: Option<&str>) -> String {
+    let digest = hex::encode(Sha256::digest(body));
+    let short = &digest[..32];
+    match encoding {
+        Some("gzip") => etag_for_encoding(short, true),
+        Some(enc) => format!("\"{short}-{enc}\""),
+        None => etag_for_encoding(short, false),
+    }
+}
+
+fn request_asks_no_cache(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::CACHE_CONTROL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|directive| directive.trim().eq_ignore_ascii_case("no-cache"))
+}
+
+fn is_conditional_not_modified(
+    request_headers: &HeaderMap,
+    etag: &str,
+    last_modified: DateTime<Utc>,
+) -> bool {
+    if request_asks_no_cache(request_headers) {
+        return false;
+    }
+    let has_if_none_match = request_headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .any(|v| !v.is_empty());
+    if has_if_none_match {
+        return if_none_match_matches(request_headers, etag);
+    }
+    let Some(ims_raw) = request_headers
+        .get(header::IF_MODIFIED_SINCE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    DateTime::parse_from_rfc2822(ims_raw.trim())
+        .is_ok_and(|ims_dt| last_modified.timestamp() <= ims_dt.timestamp())
+}
+
+fn if_range_allows_partial(
+    request_headers: &HeaderMap,
+    etag: &str,
+    last_modified: DateTime<Utc>,
+) -> bool {
+    let Some(raw) = request_headers
+        .get(header::IF_RANGE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return true;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with('"') || trimmed.starts_with("W/") {
+        return !trimmed.starts_with("W/") && trimmed == etag;
+    }
+    DateTime::parse_from_rfc2822(trimmed)
+        .is_ok_and(|ir_dt| last_modified.timestamp() == ir_dt.timestamp())
+}
+
+/// Serves a static file from `root` with full HTTP static-file semantics:
+/// - rejects NUL bytes, path traversal (`..`), and dotfiles (`.foo`),
+/// - negotiates precompressed sibling `.br`/`.gz` files (`compressed_mtime >= orig_mtime`) and
+///   level-5 on-the-fly gzip fallback for compressible extensions `>= 1000` bytes (disabled while
+///   answering a byte `Range` request so byte offsets always match the uncompressed file),
+/// - emits RFC 9110 strong encoding-distinct `ETag`, `Last-Modified` (IMF-fixdate `GMT`),
+///   `Accept-Ranges: bytes`, `Cache-Control`, and `Vary: Accept-Encoding` when compressible,
+/// - answers conditional `If-None-Match` and `If-Modified-Since` with `304 Not Modified`,
+/// - honors single byte-range `Range: bytes=...` (and `If-Range`) with `206 Partial Content`
+///   or `416 Range Not Satisfiable`.
+pub fn serve_static_file_with_headers(
+    root: &Path,
+    request_path: &str,
+    request_headers: &HeaderMap,
+    cache_control: &str,
+    content_type_override: Option<&'static str>,
+) -> Option<Response> {
+    let orig_path = resolve_safe_static_path(root, request_path)?;
+    let orig_meta = std::fs::metadata(&orig_path).ok()?;
+    if !orig_meta.is_file() {
+        return None;
+    }
+    let orig_mtime = orig_meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+    let last_modified_dt: DateTime<Utc> = orig_mtime.into();
+    let last_modified_str = format_rfc2822_utc(last_modified_dt);
+    let content_type = content_type_override.unwrap_or_else(|| content_type_for_path(&orig_path));
+
+    let range_header = request_headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok());
+    let compressible = is_compressible_path(&orig_path);
+
+    let asset = if range_header.is_none() && compressible {
+        let accepted = accepted_encodings_from_headers(request_headers);
+        load_compressible_asset(&orig_path, orig_mtime, &accepted, content_type)?
+    } else {
+        let raw = std::fs::read(&orig_path).ok()?;
+        let vary_accept_encoding = compressible
+            && (raw.len() >= GZIP_MIN_LENGTH_BYTES
+                || [PrecompressedEncoding::Brotli, PrecompressedEncoding::Gzip]
+                    .iter()
+                    .any(|enc| {
+                        let mut sibling = orig_path.as_os_str().to_os_string();
+                        sibling.push(enc.suffix());
+                        std::fs::metadata(PathBuf::from(sibling)).is_ok_and(|m| m.is_file())
+                    }));
+        PrecompressedAsset {
+            body: Bytes::from(raw),
+            content_type,
+            content_encoding: None,
+            vary_accept_encoding,
+        }
+    };
+
+    let etag = static_etag(&asset.body, asset.content_encoding);
+    let mut headers = HeaderMap::new();
+    if let Ok(cc) = HeaderValue::from_str(cache_control) {
+        headers.insert(header::CACHE_CONTROL, cc);
+    }
+    if let Ok(val) = HeaderValue::from_str(&etag) {
+        headers.insert(header::ETAG, val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&last_modified_str) {
+        headers.insert(header::LAST_MODIFIED, val);
+    }
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if asset.vary_accept_encoding {
+        headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
+    if let Some(enc) = asset.content_encoding {
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(enc));
+    }
+
+    if is_conditional_not_modified(request_headers, &etag, last_modified_dt) {
+        return Some((StatusCode::NOT_MODIFIED, headers).into_response());
+    }
+
+    if let Some(raw_range) = range_header {
+        if if_range_allows_partial(request_headers, &etag, last_modified_dt) {
+            let total = asset.body.len();
+            match parse_single_byte_range(raw_range, total) {
+                ByteRangeParse::Ignore => {}
+                ByteRangeParse::Unsatisfiable => {
+                    if let Ok(val) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                        headers.insert(header::CONTENT_RANGE, val);
+                    }
+                    return Some((StatusCode::RANGE_NOT_SATISFIABLE, headers).into_response());
+                }
+                ByteRangeParse::Satisfiable(start, end) => {
+                    let slice = asset.body.slice(start..=end);
+                    headers.insert(
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static(asset.content_type),
+                    );
+                    if let Ok(val) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}"))
+                    {
+                        headers.insert(header::CONTENT_RANGE, val);
+                    }
+                    if let Ok(val) = HeaderValue::from_str(&slice.len().to_string()) {
+                        headers.insert(header::CONTENT_LENGTH, val);
+                    }
+                    return Some(
+                        (StatusCode::PARTIAL_CONTENT, headers, Body::from(slice)).into_response(),
+                    );
+                }
+            }
+        }
+    }
+
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(asset.content_type),
+    );
+    if let Ok(val) = HeaderValue::from_str(&asset.body.len().to_string()) {
+        headers.insert(header::CONTENT_LENGTH, val);
+    }
     Some((StatusCode::OK, headers, Body::from(asset.body)).into_response())
 }
 

@@ -22,6 +22,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -151,7 +152,6 @@ pub fn is_transient_startup_failure(error: &sqlx::Error) -> bool {
             }
         }
         sqlx::Error::Io(io) => {
-            use std::io::ErrorKind;
             matches!(
                 io.kind(),
                 ErrorKind::ConnectionRefused

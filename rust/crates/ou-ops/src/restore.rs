@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use clap::Args;
+#[cfg(unix)]
+use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
@@ -487,8 +489,6 @@ impl RestoreInterrupt {
 
 #[cfg(unix)]
 fn spawn_os_signal_forwarder(interrupt: &RestoreInterrupt) -> OsSignalGuard {
-    use tokio::signal::unix::{signal, SignalKind};
-
     let sigint = signal(SignalKind::interrupt()).ok();
     let sigterm = signal(SignalKind::terminate()).ok();
     if sigint.is_none() && sigterm.is_none() {

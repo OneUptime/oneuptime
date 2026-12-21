@@ -1489,7 +1489,9 @@ impl ReaderShared {
                 &format!("navGroups.{}", nav_page.group_title),
             ),
             language: copy_language.to_string(),
-            markdown: self.placeholders().render_placeholders(body),
+            markdown: self
+                .placeholders()
+                .render_placeholders_for_locale(body, source.locales.get(copy_language)),
             sections: summarize_docs_page(&markdown)
                 .headings
                 .into_iter()

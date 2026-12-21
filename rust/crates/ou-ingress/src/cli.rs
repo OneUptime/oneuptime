@@ -25,6 +25,8 @@ use ou_config::EnvSource;
 use ou_http_kit::process_extra_certificates_pem;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{ConnectOptions, Connection};
+#[cfg(unix)]
+use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::watch;
 
 use crate::files::NginxOwner;
@@ -78,8 +80,8 @@ async fn run_stopped_by(args: &[String], env: Env, stop: Wait) -> i32 {
 
 /// SIGTERM or SIGINT, whichever comes first of those that can be listened
 /// for: with neither, nothing stops it but its end.
+#[cfg(unix)]
 async fn stop_signal() {
-    use tokio::signal::unix::{signal, SignalKind};
     let signals = [SignalKind::terminate(), SignalKind::interrupt()]
         .into_iter()
         .filter_map(|kind| signal(kind).ok())
@@ -90,6 +92,11 @@ async fn stop_signal() {
         });
     let never: Wait = Box::pin(std::future::pending());
     futures::future::select_all(signals.chain([never])).await;
+}
+
+#[cfg(not(unix))]
+async fn stop_signal() {
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// The copies from the app, as the container runs them.
