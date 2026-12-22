@@ -48,9 +48,14 @@ import OnCallDutyPolicyEscalationRuleSchedule from "Common/Models/DatabaseModels
 import OnCallDutyPolicyEscalationRuleTeam from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleTeam";
 import OnCallDutyPolicyEscalationRuleUser from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleUser";
 import OnCallDutyPolicySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
+import OnCallDutyPolicyScheduleLayerUser from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
 import User from "Common/Models/DatabaseModels/User";
 import AcknowledgementTimeoutPolicySentence from "./AcknowledgementTimeout/AcknowledgementTimeoutPolicySentence";
 import { getAcknowledgementTimeoutMinutes } from "./AcknowledgementTimeout/AcknowledgementTimeout";
+import {
+  getLargestRotation,
+  NO_ONE_NEXT_LABEL,
+} from "./EscalationRule/EscalationRuleReadiness";
 import React, {
   Fragment,
   FunctionComponent,
@@ -74,7 +79,14 @@ interface OnCallRosterPerson {
 interface EscalationChainSchedule {
   id: string;
   name: string;
+  pageNextInRotation: boolean;
   isCovered: boolean;
+  /*
+   * Next in rotation entries only: somebody is on call, but nobody else is
+   * next in the schedule's rotation (e.g. single-person layers), so this
+   * entry would page no one (#16078).
+   */
+  isNobodyNextInRotation: boolean;
   /*
    * Nobody on call because the schedule is in its off hours (#12654): when
    * its on-call hours begin. Null when somebody is on call and when nobody
@@ -82,6 +94,7 @@ interface EscalationChainSchedule {
    */
   offHoursUntil: Date | null;
   currentUser: OnCallRosterPerson | null;
+  nextUser: OnCallRosterPerson | null;
 }
 
 interface EscalationChainResponder {
@@ -287,11 +300,13 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
           select: {
             _id: true,
             onCallDutyPolicyEscalationRuleId: true,
+            pageNextInRotation: true,
             onCallDutyPolicySchedule: {
               _id: true,
               name: true,
               // See levelsUncoveredBySchedule below.
               currentUserIdOnRoster: true,
+              nextUserIdOnRoster: true,
               rosterOffHoursUntil: true,
             },
           },
@@ -335,14 +350,38 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
         string,
         {
           currentUserIdOnRoster: string | null;
+          nextUserIdOnRoster: string | null;
           rosterOffHoursUntil: Date | null;
           currentUser: OnCallRosterPerson | null;
+          nextUser: OnCallRosterPerson | null;
         }
       > = new Map();
 
+      const nextInRotationScheduleIds: Array<string> = Array.from(
+        new Set(
+          scheduleJoins.data
+            .filter((join: OnCallDutyPolicyEscalationRuleSchedule): boolean => {
+              return Boolean(join.pageNextInRotation);
+            })
+            .map((join: OnCallDutyPolicyEscalationRuleSchedule): string => {
+              return (
+                join.onCallDutyPolicySchedule?.id?.toString() ||
+                join.onCallDutyPolicySchedule?._id?.toString() ||
+                ""
+              );
+            })
+            .filter(Boolean),
+        ),
+      );
+
+      const largestRotationByScheduleId: Map<string, number> = new Map();
+
       if (uniqueScheduleIds.length > 0) {
-        const rosterResult: ListResult<OnCallDutyPolicySchedule> | null =
-          await ModelAPI.getList<OnCallDutyPolicySchedule>({
+        const [rosterResult, layerUsersResult]: [
+          ListResult<OnCallDutyPolicySchedule> | null,
+          ListResult<OnCallDutyPolicyScheduleLayerUser> | null,
+        ] = await Promise.all([
+          ModelAPI.getList<OnCallDutyPolicySchedule>({
             modelType: OnCallDutyPolicySchedule,
             query: {
               projectId: props.projectId,
@@ -353,8 +392,15 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
             select: {
               _id: true,
               currentUserIdOnRoster: true,
+              nextUserIdOnRoster: true,
               rosterOffHoursUntil: true,
               currentUserOnRoster: {
+                _id: true,
+                name: true,
+                email: true,
+                profilePictureId: true,
+              },
+              nextUserOnRoster: {
                 _id: true,
                 name: true,
                 email: true,
@@ -364,7 +410,30 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
             sort: {},
           }).catch(() => {
             return null;
-          });
+          }),
+          nextInRotationScheduleIds.length > 0
+            ? ModelAPI.getList<OnCallDutyPolicyScheduleLayerUser>({
+                modelType: OnCallDutyPolicyScheduleLayerUser,
+                query: {
+                  projectId: props.projectId,
+                  onCallDutyPolicyScheduleId: new Includes(
+                    nextInRotationScheduleIds,
+                  ),
+                },
+                limit: LIMIT_PER_PROJECT,
+                skip: 0,
+                select: {
+                  _id: true,
+                  onCallDutyPolicyScheduleId: true,
+                  onCallDutyPolicyScheduleLayerId: true,
+                  userId: true,
+                },
+                sort: {},
+              }).catch(() => {
+                return null;
+              })
+            : Promise.resolve(null),
+        ]);
 
         const fallbackUserLabel: string =
           translator.translateText("User") || "User";
@@ -379,14 +448,57 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
           const currentUserId: string = normalizeSummaryId(
             schedule.currentUserIdOnRoster,
           );
+          const nextUserId: string = normalizeSummaryId(
+            schedule.nextUserIdOnRoster,
+          );
           scheduleRosterById.set(normalizedScheduleId, {
             currentUserIdOnRoster: currentUserId || null,
+            nextUserIdOnRoster: nextUserId || null,
             rosterOffHoursUntil: schedule.rosterOffHoursUntil || null,
             currentUser: toRosterPerson(
               schedule.currentUserOnRoster,
               fallbackUserLabel,
             ),
+            nextUser: toRosterPerson(
+              schedule.nextUserOnRoster,
+              fallbackUserLabel,
+            ),
           });
+        }
+
+        if (layerUsersResult?.data && layerUsersResult.data.length > 0) {
+          const rowsBySchedule: Map<
+            string,
+            Array<{ layerId: string; userId: string }>
+          > = new Map();
+
+          for (const layerUser of layerUsersResult.data) {
+            const normalizedScheduleId: string = normalizeSummaryId(
+              layerUser.onCallDutyPolicyScheduleId,
+            );
+            const layerUserId: string = normalizeSummaryId(
+              layerUser.userId || layerUser.user?.id || layerUser.user?._id,
+            );
+            if (!normalizedScheduleId || !layerUserId) {
+              continue;
+            }
+            const bucket: Array<{ layerId: string; userId: string }> =
+              rowsBySchedule.get(normalizedScheduleId) || [];
+            bucket.push({
+              layerId: normalizeSummaryId(
+                layerUser.onCallDutyPolicyScheduleLayerId,
+              ),
+              userId: layerUserId,
+            });
+            rowsBySchedule.set(normalizedScheduleId, bucket);
+          }
+
+          for (const [scheduleIdKey, rows] of rowsBySchedule.entries()) {
+            largestRotationByScheduleId.set(
+              scheduleIdKey,
+              getLargestRotation(rows),
+            );
+          }
         }
       }
 
@@ -435,14 +547,20 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
           join.onCallDutyPolicySchedule?._id?.toString() ||
           "";
         const id: string = normalizeSummaryId(rawScheduleId);
+        const pageNextInRotation: boolean = Boolean(join.pageNextInRotation);
+        const scheduleEntryKey: string = id
+          ? `${id}:${pageNextInRotation ? "next" : "current"}`
+          : "";
         const ruleId: string = normalizeSummaryId(
           join.onCallDutyPolicyEscalationRuleId,
         );
         const rosterInfo:
           | {
               currentUserIdOnRoster: string | null;
+              nextUserIdOnRoster: string | null;
               rosterOffHoursUntil: Date | null;
               currentUser: OnCallRosterPerson | null;
+              nextUser: OnCallRosterPerson | null;
             }
           | undefined = id ? scheduleRosterById.get(id) : undefined;
         const currentUser: OnCallRosterPerson | null =
@@ -451,17 +569,49 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
             join.onCallDutyPolicySchedule?.currentUserOnRoster,
             fallbackUserLabel,
           );
-        const isCovered: boolean = Boolean(
+        const currentUserId: string =
           rosterInfo?.currentUserIdOnRoster ||
-            currentUser ||
+          currentUser?.id ||
+          normalizeSummaryId(
             join.onCallDutyPolicySchedule?.currentUserIdOnRoster,
+          );
+        const hasCurrentOnCall: boolean = Boolean(currentUserId || currentUser);
+        const rawNextUser: OnCallRosterPerson | null =
+          rosterInfo?.nextUser ||
+          toRosterPerson(
+            join.onCallDutyPolicySchedule?.nextUserOnRoster,
+            fallbackUserLabel,
+          );
+        const rawNextUserId: string =
+          rosterInfo?.nextUserIdOnRoster ||
+          rawNextUser?.id ||
+          normalizeSummaryId(join.onCallDutyPolicySchedule?.nextUserIdOnRoster);
+        const largestRotation: number | undefined = id
+          ? largestRotationByScheduleId.get(id)
+          : undefined;
+        /*
+         * Next in rotation pages the backup after whoever is on call, never
+         * the on-call person themselves: when every layer has only one person,
+         * or when no distinct next user exists on the roster, nobody is next
+         * in rotation (#16078).
+         */
+        const isNextDistinctFromCurrent: boolean = Boolean(
+          rawNextUserId && (!currentUserId || rawNextUserId !== currentUserId),
         );
+        const nextUser: OnCallRosterPerson | null =
+          pageNextInRotation &&
+          hasCurrentOnCall &&
+          largestRotation !== 1 &&
+          rawNextUser &&
+          (!currentUserId || rawNextUser.id !== currentUserId)
+            ? rawNextUser
+            : null;
         /*
          * Off hours (#12654): nobody is meant to be on call, and a page
          * that finds nobody waits until the hours begin - so the level
          * still reaches somebody, later.
          */
-        const offHoursUntil: Date | null = isCovered
+        const offHoursUntil: Date | null = hasCurrentOnCall
           ? null
           : ScheduleOnCallHours.getRosterOffHoursUntil(
               rosterInfo
@@ -469,13 +619,23 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
                 : join.onCallDutyPolicySchedule?.rosterOffHoursUntil,
               now,
             );
+        const isNobodyNextInRotation: boolean =
+          pageNextInRotation &&
+          hasCurrentOnCall &&
+          !offHoursUntil &&
+          (largestRotation === 1 ||
+            (!isNextDistinctFromCurrent &&
+              (Boolean(rosterInfo) || largestRotation !== undefined)));
+        const isCovered: boolean = pageNextInRotation
+          ? hasCurrentOnCall && !isNobodyNextInRotation
+          : hasCurrentOnCall;
         const scheduleName: string =
           join.onCallDutyPolicySchedule?.name?.toString() ||
           translator.translateTemplate("On-call schedule");
 
-        if (id) {
+        if (id && scheduleEntryKey) {
           scheduleEntries.push({
-            id,
+            id: scheduleEntryKey,
             name: scheduleName,
             ruleId,
           });
@@ -486,13 +646,16 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
               map = new Map<string, EscalationChainSchedule>();
               schedulesByRuleId.set(ruleId, map);
             }
-            if (!map.has(id)) {
-              map.set(id, {
+            if (!map.has(scheduleEntryKey)) {
+              map.set(scheduleEntryKey, {
                 id: rawScheduleId,
                 name: scheduleName,
+                pageNextInRotation,
                 isCovered,
+                isNobodyNextInRotation,
                 offHoursUntil,
                 currentUser,
+                nextUser,
               });
             }
           }
@@ -604,7 +767,12 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
         ).sort((a: EscalationChainSchedule, b: EscalationChainSchedule) => {
           return (
             compareNamesNaturally(a.name, b.name) ||
-            (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+            (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) ||
+            (a.pageNextInRotation === b.pageNextInRotation
+              ? 0
+              : a.pageNextInRotation
+                ? 1
+                : -1)
           );
         });
         const stepTeams: Array<EscalationChainResponder> = Array.from(
@@ -848,12 +1016,17 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
                   scheduleRoute = undefined;
                 }
 
+                const scheduleKey: string = `step-${step.ruleId}-schedule-${schedule.id}-${schedule.pageNextInRotation ? "next" : "current"}`;
                 const scheduleContent: ReactElement = (
                   <>
                     <Pill
                       text={schedule.name}
                       isUserContent={true}
-                      icon={IconProp.Calendar}
+                      icon={
+                        schedule.pageNextInRotation
+                          ? IconProp.Forward
+                          : IconProp.Calendar
+                      }
                       tone={
                         schedule.isCovered
                           ? PillTone.Info
@@ -863,7 +1036,58 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
                       }
                       dataTestId="policy-summary-schedule-pill"
                     />
-                    {schedule.currentUser ? (
+                    {schedule.pageNextInRotation && (
+                      <Pill
+                        text="Next in rotation"
+                        tone={
+                          schedule.isCovered || schedule.offHoursUntil
+                            ? PillTone.Neutral
+                            : PillTone.Warning
+                        }
+                        isDotHidden={true}
+                        size={PillSize.Small}
+                        dataTestId="policy-summary-schedule-next-in-rotation"
+                      />
+                    )}
+                    {schedule.pageNextInRotation ? (
+                      schedule.nextUser && !schedule.isNobodyNextInRotation ? (
+                        <span
+                          className="inline-flex min-w-0 items-center gap-1 text-xs text-gray-600"
+                          data-testid="policy-summary-schedule-next-user"
+                        >
+                          {getRosterAvatar(schedule.nextUser)}
+                          <span className="truncate">
+                            {schedule.nextUser.name}
+                          </span>
+                        </span>
+                      ) : schedule.offHoursUntil ? (
+                        <Pill
+                          text="Off hours"
+                          tone={PillTone.Neutral}
+                          icon={IconProp.Moon}
+                          size={PillSize.Small}
+                          dataTestId="policy-summary-schedule-off-hours"
+                        />
+                      ) : schedule.isNobodyNextInRotation ? (
+                        <Pill
+                          text={NO_ONE_NEXT_LABEL}
+                          tone={PillTone.Warning}
+                          icon={IconProp.Alert}
+                          size={PillSize.Small}
+                          dataTestId="policy-summary-schedule-no-one-next"
+                        />
+                      ) : !schedule.isCovered ? (
+                        <Pill
+                          text="No one on call"
+                          tone={PillTone.Warning}
+                          icon={IconProp.Alert}
+                          size={PillSize.Small}
+                          dataTestId="policy-summary-schedule-uncovered"
+                        />
+                      ) : (
+                        <></>
+                      )
+                    ) : schedule.currentUser ? (
                       <span
                         className="inline-flex min-w-0 items-center gap-1 text-xs text-gray-600"
                         data-testid="policy-summary-schedule-on-call"
@@ -902,7 +1126,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
 
                 return scheduleRoute ? (
                   <AppLink
-                    key={`step-${step.ruleId}-schedule-${schedule.id}`}
+                    key={scheduleKey}
                     to={scheduleRoute}
                     dataTestId="policy-summary-schedule-link"
                     className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-gray-200 bg-gray-50 px-2 py-1 text-xs transition-colors hover:border-indigo-300 hover:bg-indigo-50/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
@@ -911,7 +1135,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
                   </AppLink>
                 ) : (
                   <div
-                    key={`step-${step.ruleId}-schedule-${schedule.id}`}
+                    key={scheduleKey}
                     className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-gray-200 bg-gray-50 px-2 py-1 text-xs"
                   >
                     {scheduleContent}
