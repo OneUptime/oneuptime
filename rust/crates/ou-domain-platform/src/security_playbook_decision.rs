@@ -23,7 +23,7 @@ use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
-use ou_db_pg::{find_table, DatabaseRequestType, InteractionProps, PgService};
+use ou_db_pg::{find_table, DatabaseRequestType, DbError, InteractionProps, PgService};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::member_name;
@@ -51,6 +51,9 @@ use crate::PlatformError;
 
 /// `RUN_NOT_FOUND_MESSAGE`.
 pub const RUN_NOT_FOUND_MESSAGE: &str = "Playbook run not found.";
+/// `RUN_CHANGE_REFUSED_MESSAGE`: caller can see the run, but cannot approve, reject, or undo it.
+pub const RUN_CHANGE_REFUSED_MESSAGE: &str =
+    "You do not have permission to approve, reject or undo the steps of this playbook run.";
 /// What deciding on a run that does not wait is refused with.
 pub const NOT_WAITING_MESSAGE: &str =
     "This run is not waiting for an approval: somebody may have decided already.";
@@ -395,6 +398,170 @@ fn approval_decided_markdown(
         .lit(".")
         .build()
         .to_string()
+}
+
+/// Verifies the caller's `props` may read `run_id` inside `project_id` AND read its linked
+/// `SecurityCase` (`SecurityPlaybookRunAPI.readApproval`): a run or case the caller cannot see
+/// is refused with 404 [`RUN_NOT_FOUND_MESSAGE`].
+pub async fn assert_playbook_run_readable(
+    service: &PgService,
+    project_id: Uuid,
+    run_id: Uuid,
+    props: &InteractionProps,
+) -> Result<(), PlatformError> {
+    let run_table = find_table("SecurityPlaybookRun")
+        .ok_or_else(|| PlatformError::Internal("Unknown table: SecurityPlaybookRun".to_string()))?;
+    let select = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("projectId".to_string(), Value::Bool(true)),
+        ("securityCaseId".to_string(), Value::Bool(true)),
+    ]);
+    let row = match service
+        .find_one_by_id(run_table, run_id, Some(&select), props)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None)
+        | Err(
+            DbError::NotAuthorized(_)
+            | DbError::Forbidden(_)
+            | DbError::NotFound(_)
+            | DbError::TenantNotFound(_),
+        ) => {
+            return Err(PlatformError::NotFound(RUN_NOT_FOUND_MESSAGE.to_owned()));
+        }
+        Err(err) => return Err(crate::dashboards_integrations::map_db_error(err)),
+    };
+    let row_project = row
+        .get("projectId")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s.trim()).ok());
+    if row_project != Some(project_id) {
+        return Err(PlatformError::NotFound(RUN_NOT_FOUND_MESSAGE.to_owned()));
+    }
+    if let Some(case_id) = row
+        .get("securityCaseId")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s.trim()).ok())
+    {
+        let case_table = find_table("SecurityCase")
+            .ok_or_else(|| PlatformError::Internal("Unknown table: SecurityCase".to_string()))?;
+        let case_sel = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+        ]);
+        let case_visible = match service
+            .find_one_by_id(case_table, case_id, Some(&case_sel), props)
+            .await
+        {
+            Ok(Some(case_row)) => {
+                case_row
+                    .get("projectId")
+                    .and_then(Value::as_str)
+                    .and_then(|s| Uuid::parse_str(s.trim()).ok())
+                    == Some(project_id)
+            }
+            Ok(None)
+            | Err(
+                DbError::NotAuthorized(_)
+                | DbError::Forbidden(_)
+                | DbError::NotFound(_)
+                | DbError::TenantNotFound(_),
+            ) => false,
+            Err(err) => return Err(crate::dashboards_integrations::map_db_error(err)),
+        };
+        if !case_visible {
+            return Err(PlatformError::NotFound(RUN_NOT_FOUND_MESSAGE.to_owned()));
+        }
+    }
+    Ok(())
+}
+
+/// Verifies the caller's `props` may update `run_id` inside `project_id` AND read its linked
+/// `SecurityCase` (`SecurityPlaybookRunDecision.readRun`): enforces label scopes, team blocks,
+/// owned scope, and write permissions via `PgService::find_one_updatable_by_id`.
+/// A run or case the caller cannot read is refused with 404 [`RUN_NOT_FOUND_MESSAGE`]; a run
+/// they can read but not update is refused with 403/422 [`RUN_CHANGE_REFUSED_MESSAGE`].
+pub async fn assert_playbook_run_updatable(
+    service: &PgService,
+    project_id: Uuid,
+    run_id: Uuid,
+    props: &InteractionProps,
+) -> Result<(), PlatformError> {
+    let run_table = find_table("SecurityPlaybookRun")
+        .ok_or_else(|| PlatformError::Internal("Unknown table: SecurityPlaybookRun".to_string()))?;
+    let select = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("projectId".to_string(), Value::Bool(true)),
+        ("securityCaseId".to_string(), Value::Bool(true)),
+    ]);
+    let updatable = match service
+        .find_one_updatable_by_id(run_table, run_id, &select, props)
+        .await
+    {
+        Ok(found) => found,
+        Err(DbError::NotFound(_) | DbError::TenantNotFound(_)) => {
+            return Err(PlatformError::NotFound(RUN_NOT_FOUND_MESSAGE.to_owned()));
+        }
+        Err(DbError::NotAuthorized(_) | DbError::Forbidden(_)) => None,
+        Err(err) => return Err(crate::dashboards_integrations::map_db_error(err)),
+    };
+    let Some(row) = updatable else {
+        let refusal = service
+            .get_unwritten_by_id_error(run_table, run_id, props, DatabaseRequestType::Update)
+            .await;
+        return match refusal {
+            DbError::NotFound(_) | DbError::TenantNotFound(_) => {
+                Err(PlatformError::NotFound(RUN_NOT_FOUND_MESSAGE.to_owned()))
+            }
+            _ => Err(PlatformError::NotAuthorized(
+                RUN_CHANGE_REFUSED_MESSAGE.to_owned(),
+            )),
+        };
+    };
+    let row_project = row
+        .get("projectId")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s.trim()).ok());
+    if row_project != Some(project_id) {
+        return Err(PlatformError::NotFound(RUN_NOT_FOUND_MESSAGE.to_owned()));
+    }
+    if let Some(case_id) = row
+        .get("securityCaseId")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s.trim()).ok())
+    {
+        let case_table = find_table("SecurityCase")
+            .ok_or_else(|| PlatformError::Internal("Unknown table: SecurityCase".to_string()))?;
+        let case_sel = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+        ]);
+        let case_visible = match service
+            .find_one_by_id(case_table, case_id, Some(&case_sel), props)
+            .await
+        {
+            Ok(Some(case_row)) => {
+                case_row
+                    .get("projectId")
+                    .and_then(Value::as_str)
+                    .and_then(|s| Uuid::parse_str(s.trim()).ok())
+                    == Some(project_id)
+            }
+            Ok(None)
+            | Err(
+                DbError::NotAuthorized(_)
+                | DbError::Forbidden(_)
+                | DbError::NotFound(_)
+                | DbError::TenantNotFound(_),
+            ) => false,
+            Err(err) => return Err(crate::dashboards_integrations::map_db_error(err)),
+        };
+        if !case_visible {
+            return Err(PlatformError::NotFound(RUN_NOT_FOUND_MESSAGE.to_owned()));
+        }
+    }
+    Ok(())
 }
 
 /// Decides the step the run waits on (`SecurityPlaybookRunDecision.decide`), on PostgreSQL. The
@@ -854,6 +1021,21 @@ impl PlaybookApprovalPresses for PlatformPlaybookApprovalPresses {
                     PressOutcome::Refused(text)
                 }
                 ChatRefusal::NotConnected => refused(ApprovalAnswer::CouldNotCheck),
+            };
+        }
+        // Hold the press to the run's own label/team/owned update scope (`readRun`).
+        if let Err(error) = assert_playbook_run_updatable(
+            &self.service,
+            round.project_id,
+            round.run_id,
+            &member.props,
+        )
+        .await
+        {
+            return match error {
+                PlatformError::NotFound(_) => refused(ApprovalAnswer::NoLongerWaiting),
+                PlatformError::NotAuthorized(msg) => PressOutcome::Refused(msg),
+                _ => refused(ApprovalAnswer::CouldNotCheck),
             };
         }
 

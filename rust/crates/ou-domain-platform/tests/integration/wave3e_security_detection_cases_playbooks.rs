@@ -27,6 +27,7 @@ use ou_db_pg::{
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::security_blocklist_reconciler::{PolicyTransport, RewriteHostTransport};
 use ou_domain_platform::security_case_ai_hold::review_holds;
 use ou_domain_platform::security_data::{
     blocklist_source_ip_allows, hash_blocklist_secret, match_blocklist_secret,
@@ -38,7 +39,7 @@ use ou_domain_platform::security_detection::{
 };
 use ou_domain_platform::security_entity_risk::recorder::EntityRisk;
 use ou_domain_platform::security_playbook_blocklist::{
-    expire_security_blocks, reconcile_project_blocklist,
+    expire_security_blocks_with_transport, reconcile_project_blocklist_with_transport,
 };
 use ou_domain_platform::state::{
     BlocklistFeedEntry, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
@@ -1068,10 +1069,18 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     )
     .bind(cf_conn_id)
     .bind(project_id)
-    .bind(json!({ "apiBaseUrl": format!("http://127.0.0.1:{cf_port}"), "accountId": "acc-1", "zoneId": "z1" }))
+    .bind(json!({ "accountId": "acc-1", "zoneId": "z1" }))
     .bind(json!({ "apiToken": "cf-secret" }).to_string())
     .execute(&pool)
     .await?;
+
+    let cf_transport = Arc::new(RewriteHostTransport::new(
+        Arc::new(PolicyTransport::new(policy.clone())),
+        [(
+            "https://api.cloudflare.com/client/v4",
+            format!("http://127.0.0.1:{cf_port}"),
+        )],
+    ));
 
     // A person's active block of the case's attacker (a playbook's block step is
     // `ou-domain-security`'s): reconciling the project's blocklist applies it at Cloudflare.
@@ -1091,7 +1100,13 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .bind(case_id)
     .execute(&pool)
     .await?;
-    let _ = reconcile_project_blocklist(&deps, project_id, &policy).await?;
+    let _ = reconcile_project_blocklist_with_transport(
+        &deps,
+        project_id,
+        &policy,
+        Some(cf_transport.clone()),
+    )
+    .await?;
     assert_eq!(cf_state.blocks.load(Ordering::SeqCst), 1);
 
     // Expire block -> reconcile removes item from Cloudflare!
@@ -1102,9 +1117,14 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .bind(block_id)
     .execute(&pool)
     .await?;
-    assert_eq!(expire_security_blocks(&deps, &policy).await?, 1);
+    assert_eq!(
+        expire_security_blocks_with_transport(&deps, &policy, Some(cf_transport.clone())).await?,
+        1
+    );
     assert_eq!(cf_state.unblocks.load(Ordering::SeqCst), 1);
-    let _ = reconcile_project_blocklist(&deps, project_id, &policy).await?;
+    let _ =
+        reconcile_project_blocklist_with_transport(&deps, project_id, &policy, Some(cf_transport))
+            .await?;
 
     // 5. Firewall feed parity assertions (#14476 Finding 3)
     assert!(blocklist_source_ip_allows(

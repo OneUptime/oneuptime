@@ -39,10 +39,7 @@ const CROWDSTRIKE_IOC_DESCRIPTION_MAX_LENGTH: usize = 500;
 const CROWDSTRIKE_IOC_SCOPE_HINT: &str =
     "The connection's API client needs the IOC Management: Read and Write scopes.";
 
-fn falcon_base_url(cloud: &str, api_base_override: Option<&str>) -> Result<String, String> {
-    if let Some(override_url) = api_base_override.filter(|s| !s.trim().is_empty()) {
-        return Ok(override_url.trim_end_matches('/').to_string());
-    }
+fn falcon_base_url(cloud: &str) -> Result<String, String> {
     let host = match cloud {
         "us-1" | "" => "https://api.crowdstrike.com",
         "us-2" => "https://api.us-2.crowdstrike.com",
@@ -139,15 +136,14 @@ impl std::fmt::Debug for CrowdStrikeIocClient {
 }
 
 impl CrowdStrikeIocClient {
-    /// Creates a new Falcon IOC client.
+    /// Creates a new Falcon IOC client bound strictly to the official CrowdStrike cloud host.
     pub fn new(
         cloud: &str,
-        api_base_override: Option<&str>,
         client_id: String,
         client_secret: String,
         transport: Arc<dyn ConnectorTransport>,
     ) -> Result<Self, String> {
-        let base_url = falcon_base_url(cloud, api_base_override)?;
+        let base_url = falcon_base_url(cloud)?;
         Ok(Self {
             base_url,
             client_id,
@@ -800,13 +796,8 @@ pub async fn find_crowdstrike_destinations(
                 c
             }
         };
-        let api_override = config
-            .get("apiBaseUrl")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty());
         let client = CrowdStrikeIocClient::new(
             &cloud,
-            api_override,
             cfg_str("clientId"),
             sec_str("clientSecret"),
             Arc::clone(transport),

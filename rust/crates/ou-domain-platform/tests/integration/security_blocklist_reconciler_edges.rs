@@ -16,7 +16,9 @@ use ou_domain_platform::security_blocklist_reconciler::cloudflare::{
     find_cloudflare_destinations, find_cloudflare_project_ids_with_work, settle_cloudflare,
 };
 use ou_domain_platform::security_blocklist_reconciler::types::SupportVerdict;
-use ou_domain_platform::security_blocklist_reconciler::{reconcile_project, ReconcileDeps};
+use ou_domain_platform::security_blocklist_reconciler::{
+    reconcile_project, ReconcileDeps, RewriteHostTransport,
+};
 use ou_domain_platform::security_cloud_waf::service::blocklist_mutex_key;
 use ou_domain_platform::security_data_hooks::security_block_rules::{Action, IndicatorType};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
@@ -409,12 +411,16 @@ async fn cloudflare_reconciler_covers_free_plan_access_rules_drift_busy_retries_
     .await?;
 
     // Seed Cloudflare connection with zoneIds as comma string
-    let cf_base = format!("{}/client/v4", srv.base_url);
+    let base_transport = Arc::clone(&deps.transport);
+    let deps = deps.with_transport(Arc::new(RewriteHostTransport::new(
+        base_transport,
+        [("https://api.cloudflare.com", srv.base_url.as_str())],
+    )));
     let conn_id = seed_cf_conn(
         &pool,
         project_id,
         "Main CF",
-        json!({ "accountId": "acc-1", "zoneIds": "z1", "apiBaseUrl": cf_base }),
+        json!({ "accountId": "acc-1", "zoneIds": "z1" }),
         json!({ "apiToken": "cf-tok" }),
         json!({ "isEnabled": true, "setupRequestedAt": now.to_rfc3339() }),
         None,
@@ -880,12 +886,16 @@ async fn cloudflare_and_reconcile_polish_covers_no_rule_left_check_drift_errors_
     }))
     .await?;
 
-    let cf_base = format!("{}/client/v4", srv.base_url);
+    let base_transport = Arc::clone(&deps.transport);
+    let deps = deps.with_transport(Arc::new(RewriteHostTransport::new(
+        base_transport,
+        [("https://api.cloudflare.com", srv.base_url.as_str())],
+    )));
     let conn_id = seed_cf_conn(
         &pool,
         project_id,
         "Polish CF",
-        json!({ "accountId": "acc-p", "zoneIds": ["z-clean"], "apiBaseUrl": cf_base }),
+        json!({ "accountId": "acc-p", "zoneIds": ["z-clean"] }),
         json!({ "apiToken": "tok" }),
         json!({ "isEnabled": true, "setupRequestedAt": now.to_rfc3339() }),
         None,
@@ -1055,7 +1065,7 @@ async fn cloudflare_and_reconcile_polish_covers_no_rule_left_check_drift_errors_
         &pool,
         p_full_rules,
         "Full Rules CF",
-        json!({ "accountId": "acc-p", "zoneIds": ["z-full"], "apiBaseUrl": cf_base }),
+        json!({ "accountId": "acc-p", "zoneIds": ["z-full"] }),
         json!({ "apiToken": "tok" }),
         json!({ "isEnabled": true, "setupRequestedAt": now.to_rfc3339() }),
         None,

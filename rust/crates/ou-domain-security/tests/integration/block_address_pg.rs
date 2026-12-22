@@ -26,6 +26,7 @@ use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::security_blocklist_reconciler::{PolicyTransport, RewriteHostTransport};
 use ou_domain_platform::security_data_hooks::security_block_rules::{
     Action as BlockAction, BlockDuration, UNTIL_LIFTED_TAKES_ADMIN_MESSAGE,
 };
@@ -420,6 +421,7 @@ struct TestWorld {
     api_key: String,
     api_base: String,
     http: reqwest::Client,
+    cloudflare_mock_base: Mutex<Option<String>>,
     server_handle: JoinHandle<()>,
 }
 
@@ -739,6 +741,7 @@ async fn setup_world(pool: &PgPool, ch: Option<ClickHouseClient>) -> TestResult<
         api_key,
         api_base: format!("http://{addr}"),
         http: reqwest::Client::new(),
+        cloudflare_mock_base: Mutex::new(None),
         server_handle,
     })
 }
@@ -938,6 +941,7 @@ impl TestWorld {
     }
 
     async fn add_cloudflare_connection(&self, base_url: &str) -> TestResult<Uuid> {
+        *self.cloudflare_mock_base.lock() = Some(base_url.to_string());
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "SecurityEventConnection" (
@@ -945,17 +949,16 @@ impl TestWorld {
                    "config", "secrets", "blockingSettings", "createdAt", "updatedAt"
                ) VALUES (
                    $1, 1, $2, 'Cloudflare', 'cloudflare', TRUE,
-                   $3, '{}', '{"isEnabled":true}'::jsonb, NOW(), NOW()
+                   $3, $4, '{"isEnabled":true}'::jsonb, NOW(), NOW()
                )"#,
         )
         .bind(id)
         .bind(self.project)
         .bind(json!({
-            "apiToken": "cf-secret-token",
             "accountId": "acc-1",
-            "zoneId": "zone-1",
-            "apiBaseUrl": base_url
+            "zoneId": "zone-1"
         }))
+        .bind(json!({ "apiToken": "cf-secret-token" }).to_string())
         .execute(&self.pool)
         .await?;
         Ok(id)
@@ -1020,12 +1023,15 @@ impl TestWorld {
             allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
             ..SsrfPolicy::default()
         };
-        registry.register_job(
-            RUN_PLAYBOOK_JOB,
-            Arc::new(
-                SecurityResponseExecutor::new(self.deps.clone()).with_ssrf_policy(loopback_policy),
-            ),
-        );
+        let mut exec = SecurityResponseExecutor::new(self.deps.clone())
+            .with_ssrf_policy(loopback_policy.clone());
+        if let Some(cf_base) = self.cloudflare_mock_base.lock().clone() {
+            exec = exec.with_containment_transport(Arc::new(RewriteHostTransport::new(
+                Arc::new(PolicyTransport::new(loopback_policy)),
+                [("https://api.cloudflare.com/client/v4", cf_base)],
+            )));
+        }
+        registry.register_job(RUN_PLAYBOOK_JOB, Arc::new(exec));
         let jobs = self.drain_jobs(RUN_PLAYBOOK_JOB).await?;
         let count = jobs.len();
         let spec = find_job_spec(RUN_PLAYBOOK_JOB, false).ok_or("RunPlaybook spec")?;

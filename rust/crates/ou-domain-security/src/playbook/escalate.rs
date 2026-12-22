@@ -13,17 +13,12 @@
 use super::actions::{said, Outcome, StepContext};
 use super::engine::{ai_name, Run, EVENT_NOTIFICATION};
 use chrono::{DateTime, Utc};
-use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{find_table, InteractionProps};
 use ou_domain_platform::security_case_incident_links::{
-    apply_linked_resources, incident_declared_from_case_markdown, read_case_incident_links,
+    apply_linked_resources, declare_incident_for_case, read_case_incident_links,
+    DeclareIncidentError, DeclareIncidentForCase,
 };
-use ou_domain_platform::security_data_hooks::security_case_feed::{
-    create_security_case_feed_item, SecurityCaseFeedItem,
-};
-use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
-use ou_model_hooks::incident_feed::IncidentFeedEventType;
-use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
+use ou_markdown::FeedMarkdown;
 use ou_model_hooks::DashboardUrl;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
@@ -31,9 +26,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// A case's timeline line of an incident declared for it (`IncidentDeclared`).
-pub const EVENT_INCIDENT_DECLARED: &str = "IncidentDeclared";
-/// What a case with no number is called (`"Security case"`).
-const SECURITY_CASE: &str = "Security case";
+pub const EVENT_INCIDENT_DECLARED: &str =
+    ou_domain_platform::security_case_incident_links::EVENT_INCIDENT_DECLARED;
 /// What a policy run about an incident pages people with (`UserNotificationEventType`).
 const INCIDENT_CREATED: &str = "IncidentCreated";
 /// Why a policy run a step started waits (`OnCallDutyPolicyStatus.Scheduled`), and what it says.
@@ -357,102 +351,6 @@ impl StepContext<'_> {
                 "The incident severity this step names no longer exists.",
             ));
         };
-        let case_number = if self.case.number.is_empty() {
-            SECURITY_CASE
-        } else {
-            self.case.number.as_str()
-        };
-        let case_url = self.case_url();
-        let title = if self.case.title.is_empty() {
-            SECURITY_CASE
-        } else {
-            self.case.title.as_str()
-        };
-        // "Declared from security case [SEC-1](link).", and the case's own description below.
-        let declared = FeedMarkdown::template(
-            &["Declared from security case [", "](", ")."],
-            &[MarkdownArg::Text(case_number), MarkdownArg::Text(&case_url)],
-        );
-        let description = if self.case.description.is_empty() {
-            declared.clone()
-        } else {
-            let own = FeedMarkdown::as_markdown(&self.case.description);
-            FeedMarkdown::template(
-                &["", "\n\n", ""],
-                &[
-                    MarkdownArg::Markdown(&declared),
-                    MarkdownArg::Markdown(&own),
-                ],
-            )
-        };
-        let linked = match read_case_incident_links(
-            &self.deps.pool,
-            self.deps.clickhouse.as_ref(),
-            self.case.project_id,
-            self.case.id,
-        )
-        .await
-        {
-            Ok(linked) => linked,
-            Err(error) => {
-                tracing::error!(
-                    case_id = %self.case.id,
-                    "Security playbook: what case {case_number} names could not be read; the incident is declared without them: {error}"
-                );
-                Vec::new()
-            }
-        };
-        let incidents = find_table("Incident").ok_or("The Incident table is not known.")?;
-        let mut record = Map::from_iter([
-            ("projectId".to_string(), json!(self.case.project_id)),
-            (
-                "title".to_string(),
-                json!(format!("{case_number}: {title}")),
-            ),
-            ("incidentSeverityId".to_string(), json!(severity)),
-            ("description".to_string(), json!(description.as_str())),
-            ("isCreatedAutomatically".to_string(), json!(true)),
-        ]);
-        apply_linked_resources(&mut record, &linked);
-        let created = self
-            .deps
-            .service
-            .create(incidents, record, &InteractionProps::root(), Vec::new())
-            .await
-            .map_err(|error| format!("The incident could not be declared: {error}"))?;
-        let incident_id = created
-            .record
-            .get("_id")
-            .and_then(Value::as_str)
-            .and_then(|id| Uuid::try_parse(id).ok())
-            .ok_or("The incident was declared without an id.")?;
-        // Its number as the project writes it, else "#7", else "the incident".
-        let numbered: Option<(Option<String>, Option<i64>)> = sqlx::query_as(
-            r#"SELECT "incidentNumberWithPrefix", "incidentNumber"::bigint FROM "Incident"
-               WHERE "_id" = $1"#,
-        )
-        .bind(incident_id)
-        .fetch_optional(&self.deps.pool)
-        .await
-        .map_err(|error| format!("The incident's number could not be read: {error}"))?;
-        let incident_number = match numbered {
-            Some((Some(prefixed), _)) if !prefixed.is_empty() => prefixed,
-            Some((_, Some(number))) => format!("#{number}"),
-            _ => "the incident".to_string(),
-        };
-        // The case keeps the incident, without its hooks (`updateColumnsByIdWithoutHooks`).
-        sqlx::query(
-            r#"UPDATE "SecurityCase" SET "incidentId" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
-        )
-        .bind(self.case.id)
-        .bind(incident_id)
-        .execute(&self.deps.pool)
-        .await
-        .map_err(|error| format!("The case could not keep its incident: {error}"))?;
-        let incident_url = DashboardUrl::from_env(&self.deps.env).add_route(&format!(
-            "/{}/incidents/{incident_id}",
-            self.case.project_id
-        ));
         // "🚨 Declared incident [INC-7](link) (playbook **Triage**)." (`incidentDeclaredMarkdown`).
         let by = if self.run.is_ai() {
             let ai = ai_name(self.deps).await;
@@ -460,48 +358,40 @@ impl StepContext<'_> {
         } else {
             said(&[" (playbook **", "**)"], &[&self.run.playbook_name])
         };
-        let line = FeedMarkdown::template(
-            &["🚨 Declared incident [", "](", ")", "."],
-            &[
-                MarkdownArg::Text(&incident_number),
-                MarkdownArg::Text(&incident_url),
-                MarkdownArg::Markdown(&by),
-            ],
-        );
-        create_security_case_feed_item(
-            &self.deps.service,
-            &SecurityCaseFeedItem {
-                project_id: &self.case.project_id.to_string(),
-                security_case_id: &self.case.id.to_string(),
-                feed_info_in_markdown: line.as_str(),
-                event_type: EVENT_INCIDENT_DECLARED,
-                more_information_in_markdown: None,
-                display_color: None,
-                user_id: None,
-                posted_at: None,
-            },
-        )
-        .await;
-        let from_case: MarkdownText =
-            incident_declared_from_case_markdown(case_number, &case_url, &linked);
-        let feeds = RecordFeeds::new(
-            DashboardUrl::from_env(&self.deps.env),
-            Arc::clone(&self.deps.workspace_messaging),
-        );
-        let record = WorkspaceRecord::new(
-            self.case.project_id.to_string(),
-            WorkspaceEventType::Incident,
-            incident_id.to_string(),
-        );
-        let entry = RecordEntry::new(
-            IncidentFeedEventType::INCIDENT_UPDATED.as_str(),
-            from_case.as_str(),
-        );
-        let _ = feeds.write(&self.deps.service, &record, entry).await;
-        Ok(
-            Outcome::succeeded(said(&["Declared incident **", "**."], &[&incident_number]))
-                .written(),
-        )
+        let declared = match declare_incident_for_case(&DeclareIncidentForCase {
+            pool: &self.deps.pool,
+            service: &self.deps.service,
+            clickhouse: self.deps.clickhouse.as_ref(),
+            workspace_messaging: Arc::clone(&self.deps.workspace_messaging),
+            dashboard_url: DashboardUrl::from_env(&self.deps.env),
+            project_id: self.case.project_id,
+            case_id: self.case.id,
+            case_number: &self.case.number,
+            case_title: &self.case.title,
+            case_description: &self.case.description,
+            incident_severity_id: severity,
+            on_call_duty_policy_ids: &[],
+            declared_by: None,
+            actor_user_id: None,
+            timeline_by: Some(by),
+        })
+        .await
+        {
+            Ok(declared) => declared,
+            Err(DeclareIncidentError::BadData(msg))
+                if msg == "An incident is already declared for this case." =>
+            {
+                return Ok(Outcome::skipped(said(&[msg.as_str()], &[])));
+            }
+            Err(error) => {
+                return Err(format!("The incident could not be declared: {error}"));
+            }
+        };
+        Ok(Outcome::succeeded(said(
+            &["Declared incident **", "**."],
+            &[&declared.incident_number],
+        ))
+        .written())
     }
 }
 

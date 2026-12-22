@@ -177,7 +177,10 @@ impl PgPlatformStore {
             r#"SELECT e."_id", e."kind", e."name", e."fileName", e."eventUid",
                       e."eventSnapshot", f."name" AS "storedFileName", f."file" AS "fileBytes"
                FROM "SecurityCaseEvidence" e
-               LEFT JOIN "File" f ON f."_id" = e."fileId" AND f."deletedAt" IS NULL
+               LEFT JOIN "File" f
+                 ON f."_id" = e."fileId"
+                AND f."projectId" = e."projectId"
+                AND f."deletedAt" IS NULL
                WHERE e."securityCaseId" = $1 AND e."deletedAt" IS NULL
                ORDER BY e."createdAt" ASC, e."_id" ASC"#,
         )

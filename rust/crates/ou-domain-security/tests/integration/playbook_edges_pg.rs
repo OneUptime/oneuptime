@@ -1083,6 +1083,7 @@ async fn live_pg_playbook_step_edges_status_notify_data_store_respond_automate_a
         automatic_response: None,
         source: None,
         ssrf_policy: None,
+        transport: None,
     };
     let blk_res = block_addresses(&deps, blk_req.clone()).await;
     assert_eq!(blk_res.status, StepStatus::Failed);
